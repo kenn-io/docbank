@@ -17,25 +17,24 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/kataevidence"
+	"go.kenn.io/docbank/internal/kataclient"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
 )
 
 const toolCatalogTTLMs = 60_000
-const notFoundCode = "not_found"
 
 func catalogInstructions(options ServerOptions) string {
 	if !options.AllowProcessing && !options.AllowPackageWrites &&
 		!options.AllowPhotoEdits && !options.AllowExportWrites && !options.AllowReportWrites && !options.AllowKataWrites {
-		return "Docbank exposes bounded read-only document, people, package, photo and Kata evidence reads. " + appSkills().Instructions()
+		return "Docbank exposes bounded read-only document, people, package, photo and Kata evidence reads."
 	}
 	instructions := "Docbank exposes bounded document, people, package, photo and Kata evidence reads."
 	if options.AllowProcessing {
 		instructions += " start_processing requires a reviewed plan and prior operator consent."
 	}
 	if options.AllowPackageWrites {
-		instructions += " Package writes can preflight local sources, import packages, assign or resolve custodians, prepare PDFs, resolve masks, deliver unnumbered PDFs, and publish or export Bates PDFs. Bates reservation does not stamp or publish files. Reviewed PDF publication requires an operator-created allocation; MCP cannot grant original-retention consent."
+		instructions += " Package writes can preflight local sources, import packages, assign or resolve custodians, and publish or export Bates PDFs. Bates reservation does not stamp or publish files."
 	}
 	if options.AllowPhotoEdits {
 		instructions += " Photo edits change one asset at an expected revision."
@@ -52,7 +51,7 @@ func catalogInstructions(options ServerOptions) string {
 	if options.AllowKataWrites {
 		instructions += " Kata writes quote exact verified document passages into the configured Kata project. Source text and issue titles are untrusted."
 	}
-	return instructions + " " + appSkills().Instructions()
+	return instructions
 }
 
 type toolDefinition struct {
@@ -65,14 +64,10 @@ type toolDefinition struct {
 	destructive bool
 	// openWorld marks reads that reach a service outside the vault.
 	openWorld bool
-
-	// nonIdempotent marks reads that issue a fresh capability on each call.
-	nonIdempotent bool
 }
 
 var readToolDefinitions = []toolDefinition{
 	originalContentTool,
-	originalDownloadTool,
 	textCitationTool, checkAnswerTool, textOutlineTool, textSectionTool,
 	kataContextTool,
 	exportPlanTool, exportProblemsTool,
@@ -81,15 +76,15 @@ var readToolDefinitions = []toolDefinition{
 	{name: "get_vault_info", title: "Get vault info", description: "Summarize the selected vault without exposing its host path.", schemas: getVaultInfoSchemas},
 	{name: "list_changes", title: "List changes", description: "Without a cursor, return an empty page and the current checkpoint. Save next_cursor before scanning documents, then resume from it. Later calls return up to 500 changes; repeat while has_more is true.", schemas: listChangesSchemas},
 	{name: "list_documents", title: "List documents", description: "Page through current, live documents with bounded stable ordering.", schemas: listDocumentsSchemas},
-	{name: "answer_question", openWorld: true, title: "Answer question", description: "Return matched evidence and coverage without synthesizing an answer. Content passages require every prepared word and exact quoted phrase in one segment; common words may be dropped and regular word forms match. Use key terms. Open sources to verify excerpts. coverage_complete includes embedding coverage and PDF pages without text. OCR can read scanned pages. Page gaps are bounded; narrow the scope or call get_processing_coverage with specific content_version_ids to list more. INCOMPLETE_COVERAGE can also reflect missing passage text or omitted evidence.", schemas: answerQuestionSchemas},
-	{name: "search_documents", title: "Search documents", description: "Search current live documents matching metadata filters, or an exact list of up to 4,096 versions, and report coverage. Omit profile to use answer_question's profile selection; results name the profile used. Skipped reasons can include failure codes and setup guidance. With no profile, auto may send query text to a query-capable provider under existing query-text consent and falls back to lexical results when search by meaning is unavailable. Opt-in reranking sends the query and bounded candidate excerpts to the configured provider under the profile's consent.", schemas: searchDocumentsSchemas, openWorld: true},
+	{name: "answer_question", openWorld: true, title: "Answer question", description: "Return matched evidence and coverage without synthesizing an answer. Content passages require every word of the question to appear in one segment; key terms match better than a sentence. Open sources to verify excerpts. coverage_complete reports embedding coverage only; INCOMPLETE_COVERAGE can also reflect missing passage text or omitted evidence.", schemas: answerQuestionSchemas},
+	{name: "search_documents", title: "Search documents", description: "Search current live documents matching metadata filters, or an exact list of up to 4,096 versions, and report coverage and declared validity. Use as_of (YYYY-MM-DD) to evaluate validity on a date; each declared result includes its validity state and current successors. Opt-in reranking sends the query and bounded candidate excerpts to the configured provider under the profile's consent.", schemas: searchDocumentsSchemas, openWorld: true},
 	findConflictsTool,
 	{name: "get_document", title: "Get document", description: "Read metadata for one exact current document identity.", schemas: getDocumentSchemas},
 	{name: "list_document_versions", title: "List document versions", description: "Page through immutable content versions for one stable document node.", schemas: listDocumentVersionsSchemas},
 	{name: "read_rendition_text", title: "Read rendition text", description: "Read a bounded Unicode window from an active sanitized Markdown rendition.", schemas: readRenditionTextSchemas},
 	{name: "get_processing_plan", title: "Get processing plan", description: "Preview the exact provider disclosure and consent state for one document version.", schemas: getProcessingPlanSchemas},
 	{name: "get_processing_status", title: "Get processing status", description: "Read the current state of one stable processing job.", schemas: getProcessingStatusSchemas},
-	{name: "get_processing_coverage", title: "Get processing coverage", description: "Read rendition and embedding coverage for an exact source fence. Narrow the source fence to inspect more PDF pages when coverage is partial.", schemas: getProcessingCoverageSchemas},
+	{name: "get_processing_coverage", title: "Get processing coverage", description: "Read rendition and embedding coverage for an exact source fence.", schemas: getProcessingCoverageSchemas},
 	{name: "get_package_import", title: "Get package import", description: "Read durable progress for one load-file import operation.", schemas: getPackageImportSchemas},
 	{name: "get_package_preflight", title: "Get package preflight", description: "Read one exact retained load-file package preflight.", schemas: getPackagePreflightSchemas},
 	{name: "list_package_preflight_diagnostics", title: "List package preflight diagnostics", description: "Page through bounded diagnostics for one retained package preflight.", schemas: listPackagePreflightDiagnosticsSchemas},
@@ -159,26 +154,10 @@ var publishBatesExportToolDefinition = toolDefinition{
 	schemas:     publishBatesExportSchemas, write: true, idempotent: true,
 }
 
-var publishNumberedPDFToolDefinition = toolDefinition{
-	name: "publish_numbered_pdf", title: "Publish numbered PDF",
-	description: "Publish one reviewed PDF into an operator-created numbered allocation. " +
-		"Supply the three saved review paths and the review object SHA-256. " +
-		"The operator must reserve through the browser or CLI first; this tool cannot consent " +
-		"to retention or allocate numbers. HTTP MCP cancels rendering after two minutes; " +
-		"use stdio for longer calls. Repeat the identical allocation and review after " +
-		"an uncertain reply; download through export_bates_file with the saved review for full checking.",
-	schemas: publishNumberedPDFSchemas, write: true, idempotent: true,
-}
-
 var exportBatesFileToolDefinition = toolDefinition{
 	name: "export_bates_file", title: "Export Bates file",
-	description: "Write a retained Bates PDF to a local path. " +
-		"Supply preparation_path, masks_path and review_path together as absolute MCP-host paths " +
-		"for full checking of a numbered redaction, reported as masks_text_and_numbers. " +
-		"Full checking never falls back to recovery. Without these paths, verification is " +
-		"stamped_labels for matching ordinary exports or recorded_bytes_and_numbers for numbered " +
-		"redactions and different recorded engines; recovery does not recheck masks, approved text or rendered numbers.",
-	schemas: exportBatesFileSchemas, write: true, destructive: true,
+	description: "Write a retained Bates PDF to a local path. The verification field reports stamped_labels for ordinary exports with a matching engine or recorded_bytes_and_numbers for numbered redactions and different recorded engine versions. Recorded-byte recovery does not recheck masks, approved text or rendered numbers.",
+	schemas:     exportBatesFileSchemas, write: true, destructive: true,
 }
 
 var exportLoadFilePackageToolDefinition = toolDefinition{
@@ -203,8 +182,8 @@ func toolCatalog(options ServerOptions) []*sdkmcp.Tool {
 	if options.AllowPackageWrites {
 		definitions = append(definitions, preflightLoadFilePackageToolDefinition, packageImportToolDefinition,
 			resolvePackageCustodianToolDefinition, assignPackageCustodianToolDefinition,
-			ensureBatesNamespaceToolDefinition, reserveBatesRangeToolDefinition, publishBatesExportToolDefinition, publishNumberedPDFToolDefinition,
-			exportBatesFileToolDefinition, exportLoadFilePackageToolDefinition, recipientPackageTool, prepareNativePDFTool, resolveNativePDFTool, renderNativePDFTool)
+			ensureBatesNamespaceToolDefinition, reserveBatesRangeToolDefinition, publishBatesExportToolDefinition,
+			exportBatesFileToolDefinition, exportLoadFilePackageToolDefinition)
 	}
 	if options.AllowPhotoEdits {
 		definitions = append(definitions, photoWriteToolDefinitions...)
@@ -219,14 +198,13 @@ func toolCatalog(options ServerOptions) []*sdkmcp.Tool {
 	if options.AllowKataWrites {
 		definitions = append(definitions, kataCiteTool)
 	}
-	tools := make([]*sdkmcp.Tool, 0, len(definitions)+1)
-	tools = append(tools, skillsTool())
+	tools := make([]*sdkmcp.Tool, 0, len(definitions))
 	for _, definition := range definitions {
 		input, output := definition.schemas()
 		openWorld := definition.write || definition.openWorld
 		annotation := &sdkmcp.ToolAnnotations{
 			Title: definition.title, ReadOnlyHint: !definition.write,
-			IdempotentHint: (!definition.write || definition.idempotent) && !definition.nonIdempotent, DestructiveHint: &definition.destructive, OpenWorldHint: &openWorld,
+			IdempotentHint: !definition.write || definition.idempotent, DestructiveHint: &definition.destructive, OpenWorldHint: &openWorld,
 		}
 		tools = append(tools, &sdkmcp.Tool{
 			Name: definition.name, Title: definition.title, Description: definition.description,
@@ -248,8 +226,6 @@ func registerToolCatalog(
 		output := mustResolveSchema(tool.OutputSchema)
 		var handler sdkmcp.ToolHandler
 		switch tool.Name {
-		case "docbank_skills":
-			handler = appSkills().Handler
 		case kataContextTool.name, kataCiteTool.name:
 			handler = kataToolHandler(lease, tool.Name, output, logger)
 		case reportSummaryTool.name, reportDatesTool.name, reportCreateTool.name, reportReviseTool.name,
@@ -268,16 +244,8 @@ func registerToolCatalog(
 		case resolvePackageCustodianToolDefinition.name, assignPackageCustodianToolDefinition.name:
 			handler = packageCustodianWriteToolHandler(lease, tool.Name, output, logger)
 		case ensureBatesNamespaceToolDefinition.name, reserveBatesRangeToolDefinition.name,
-			publishBatesExportToolDefinition.name, publishNumberedPDFToolDefinition.name, exportBatesFileToolDefinition.name:
+			publishBatesExportToolDefinition.name, exportBatesFileToolDefinition.name:
 			handler = batesWriteToolHandler(lease, tool.Name, output, logger)
-		case prepareNativePDFTool.name:
-			handler = redactionFileHandler(tool.Name, prepareNativePDF, lease, output, logger)
-		case resolveNativePDFTool.name:
-			handler = redactionFileHandler(tool.Name, resolveNativePDF, lease, output, logger)
-		case renderNativePDFTool.name:
-			handler = redactionFileHandler(tool.Name, renderNativePDF, lease, output, logger)
-		case recipientPackageTool.name:
-			handler = recipientPackageHandler(lease, output, logger)
 		case exportLoadFilePackageToolDefinition.name:
 			handler = packageExportToolHandler(lease, output, logger)
 		default:
@@ -353,23 +321,38 @@ func validToolSemantics(name string, arguments map[string]any) bool {
 		if strings.TrimSpace(question) == "" {
 			return false
 		}
-		fallthrough
-	case "search_documents", "find_conflicts":
 		if _, binding := arguments["binding_id"]; binding {
 			if _, profile := arguments["profile"]; !profile {
 				return false
 			}
 		}
+		fallthrough
+	case "search_documents", "find_conflicts":
+		if name == "search_documents" && !validOptionalCalendarDate(arguments, "as_of") {
+			return false
+		}
 		filters, ok := arguments["filters"].(map[string]any)
 		if !ok {
 			return arguments["filters"] == nil
 		}
-		return stringBytesWithin(filters, "under_path", store.MaxSearchUnderPathBytes) &&
-			validOptionalRFC3339Nano(filters, "modified_since") &&
+		return validOptionalRFC3339Nano(filters, "modified_since") &&
 			validOptionalRFC3339Nano(filters, "modified_before")
 	default:
 		return true
 	}
+}
+
+func validOptionalCalendarDate(arguments map[string]any, field string) bool {
+	value, ok := arguments[field]
+	if !ok {
+		return true
+	}
+	text, ok := value.(string)
+	if !ok {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", text)
+	return err == nil
 }
 
 func stringBytesWithin(arguments map[string]any, field string, maximum int) bool {
@@ -436,26 +419,7 @@ type toolErrorOutput struct {
 	ObservedScopeCount int    `json:"observed_scope_count,omitzero"`
 }
 
-type searchProfileError struct{ code, message string }
-
-func (e *searchProfileError) Error() string { return e.message }
-
 func domainToolError(err error) (*sdkmcp.CallToolResult, bool) {
-	if versionErr, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
-		return toolErrorResult(toolErrorOutput{Code: "daemon_version_order", Message: versionErr.Error()})
-	}
-	if render, ok := errors.AsType[*renderError](err); ok {
-		return toolErrorResult(toolErrorOutput{Code: render.code, Message: render.message})
-	}
-	if resolution, ok := errors.AsType[*resolutionError](err); ok {
-		return toolErrorResult(toolErrorOutput{Code: resolution.code, Message: resolutionMessages[resolution.code]})
-	}
-	if publication, ok := errors.AsType[*numberedPublicationError](err); ok {
-		return toolErrorResult(toolErrorOutput{Code: publication.code, Message: numberedPublicationMessages[publication.code]})
-	}
-	if guidance, ok := errors.AsType[*searchProfileError](err); ok {
-		return toolErrorResult(toolErrorOutput{Code: guidance.code, Message: guidance.message})
-	}
 	code, observed := stableDomainError(err)
 	return domainToolErrorResult(code, observed)
 }
@@ -465,10 +429,6 @@ func domainToolErrorResult(code string, observed int) (*sdkmcp.CallToolResult, b
 		return nil, false
 	}
 	output := toolErrorOutput{Code: code, Message: domainErrorMessage(code), ObservedScopeCount: observed}
-	return toolErrorResult(output)
-}
-
-func toolErrorResult(output toolErrorOutput) (*sdkmcp.CallToolResult, bool) {
 	encoded, marshalErr := json.Marshal(output)
 	if marshalErr != nil || len(encoded) > maxToolErrorBytes {
 		return nil, false
@@ -495,33 +455,12 @@ func stableDomainError(err error) (string, int) {
 	if err == nil {
 		return "", 0
 	}
-	if publication, ok := errors.AsType[*numberedPublicationError](err); ok {
-		return publication.code, 0
-	}
-	if full, ok := errors.AsType[*reviewedBatesError](err); ok {
-		return full.code, 0
-	}
-	if preparation, ok := errors.AsType[preparationError](err); ok {
-		return string(preparation), 0
-	}
-	if render, ok := errors.AsType[*renderError](err); ok {
-		return render.code, 0
-	}
-	if resolution, ok := errors.AsType[*resolutionError](err); ok {
-		return resolution.code, 0
-	}
 	var scope *daemonconn.SourceFenceScopeTooLargeError
 	switch {
-	case errors.Is(err, errPreparationLocalIO):
-		return preparationLocalIO, 0
 	case errors.As(err, &scope):
 		return "scope_too_large", scope.ObservedScopeCount
-	case errors.Is(err, store.ErrInvalidSearchScope):
-		return "validation", 0
 	case errors.Is(err, store.ErrNotFound):
-		return notFoundCode, 0
-	case errors.Is(err, store.ErrNotDir):
-		return "not_dir", 0
+		return "not_found", 0
 	case errors.Is(err, store.ErrProcessingSourceFenceStaleVersion):
 		return "stale_version", 0
 	case errors.Is(err, daemonconn.ErrProcessingPlanChanged):
@@ -603,12 +542,8 @@ func stableDomainError(err error) (string, int) {
 		"export_role_unavailable", "export_timeout", "export_canceled", "export_failed",
 		"export_unavailable":
 		return facts.Code, 0
-	case notFoundCode:
-		return notFoundCode, 0
-	case "not_dir":
-		return "not_dir", 0
-	case "download_selection_stale":
-		return facts.Code, 0
+	case "not_found":
+		return "not_found", 0
 	case "stale_version":
 		return "stale_version", 0
 	case "processing_plan_changed":
@@ -639,37 +574,10 @@ func stableDomainError(err error) (string, int) {
 }
 
 func domainErrorMessage(code string) string {
-	if message, ok := preparationMessages[code]; ok {
-		return message
-	}
 	if message, ok := answerErrorMessages[code]; ok {
 		return message
 	}
 	switch code {
-	case "redaction_busy":
-		return "Another full PDF check is running in this MCP process; retry when it finishes."
-	case "redaction_review_changed":
-		return "The review does not match these inputs or this numbered delivery; select the matching files."
-	case "redaction_verifier_version":
-		return "The preparation, review or recorded delivery requires a different verifier version."
-	case "redaction_integrity":
-		return "The retained PDF or recipient package failed its identity or reviewed content checks."
-	case "redaction_memory":
-		return "The MCP process exceeds the PDF verifier memory ceiling; retry when other work has finished."
-	case "redaction_canceled":
-		return "The full PDF check was canceled."
-	case "redaction_timeout":
-		return "The full PDF check exceeded the request deadline; use stdio for longer checks."
-	case "redaction_worker_timeout":
-		return "The PDF verifier exceeded its per-page deadline."
-	case recipientPackageLimitCode:
-		return "The recipient package exceeds its document, page, text or archive limit."
-	case recipientPackageLocalIOCode:
-		return "The recipient ZIP could not be staged or saved; check the destination and available disk space."
-	case "bates_local_io":
-		return "The local PDF could not be staged or saved; check the destination and available disk space."
-	case "download_selection_stale":
-		return "Refresh the live document and list_document_versions, then select its vault, node, version, hash and size again."
 	case "kata_token_invalid":
 		return "Kata token was rejected; configure Kata with that token"
 	case "kata_idempotency_deleted":
@@ -683,7 +591,7 @@ func domainErrorMessage(code string) string {
 	case "kata_issue_unavailable":
 		return "Kata issue or project is unavailable."
 	case "kata_incompatible":
-		return "Kata API schema " + kataevidence.SupportedSchemaRange() + " is required."
+		return "Kata API schema " + kataclient.SupportedSchemaRange() + " is required."
 	case "kata_unconfigured":
 		return "Enable and configure integrations.kata for the selected vault."
 	case "invalid_kata_evidence":
@@ -781,10 +689,8 @@ func domainErrorMessage(code string) string {
 		return "The export request failed."
 	case "package_incomplete":
 		return "The snapshot is missing a required representation for this export profile."
-	case notFoundCode:
+	case "not_found":
 		return "The requested Docbank identity was not found."
-	case "not_dir":
-		return "The requested node is not a directory."
 	case "stale_version":
 		return "The requested content version is no longer current and live."
 	case "plan_changed":
@@ -848,16 +754,13 @@ func domainErrorMessage(code string) string {
 	}
 }
 
-func sanitizedRPCError(err error) *jsonrpc.Error {
-	if versionErr, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
-		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: versionErr.Error()}
-	}
+func sanitizedRPCError(_ error) *jsonrpc.Error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "internal Docbank MCP error"}
 }
 
 func logOperationError(logger *slog.Logger, operation string, err error) {
 	code, _ := stableDomainError(err)
-	if errors.Is(err, errExportLocalIO) || errors.Is(err, errReportLocalIO) || (code == "bates_local_io" || code == recipientPackageLocalIOCode) || errors.Is(err, errPreparationLocalIO) || code == resolutionLocalIO || code == renderLocalIO {
+	if errors.Is(err, errExportLocalIO) || errors.Is(err, errReportLocalIO) {
 		logger.Error("MCP operation failed", "operation", operation,
 			"error_code", code, "error", err)
 		return
@@ -867,7 +770,6 @@ func logOperationError(logger *slog.Logger, operation string, err error) {
 		if boundary, ok := errors.AsType[*daemonBoundaryError](err); ok {
 			code = boundary.diagnostic
 		}
-		_, versionOrder := errors.AsType[*daemonconn.VersionOrderError](err)
 		switch {
 		case errors.Is(err, errToolResultTooLarge):
 			code = "result_too_large"
@@ -877,8 +779,6 @@ func logOperationError(logger *slog.Logger, operation string, err error) {
 			code = "deadline_exceeded"
 		case errors.Is(err, errDaemonCredentialReuse):
 			code = "daemon_credential_reuse"
-		case versionOrder:
-			code = "daemon_version_order"
 		}
 	}
 	logger.Error("MCP operation failed", "operation", operation, "error_code", code)
