@@ -67,7 +67,7 @@ func executeReadTool(
 	case "answer_question":
 		output, links, err = answerQuestion(ctx, daemonAnswerSession(lease), raw)
 	case "search_documents":
-		output, links, err = searchDocuments(ctx, daemonDocumentSession(lease), raw)
+		output, links, err = searchDocuments(ctx, daemonDocumentSession(lease), raw, true)
 	case "get_document":
 		output, links, err = getDocument(ctx, lease, raw)
 	case "list_document_versions":
@@ -414,7 +414,6 @@ type sourceFenceOutput struct {
 
 type searchDocumentsOutput struct {
 	privateCache
-	MissLogID          string                              `json:"miss_log_id,omitzero"`
 	VaultID            string                              `json:"vault_id,omitzero"`
 	Fence              *sourceFenceOutput                  `json:"fence,omitzero"`
 	FenceFingerprint   string                              `json:"fence_fingerprint,omitzero"`
@@ -429,7 +428,7 @@ type searchDocumentsOutput struct {
 }
 
 func searchDocuments(
-	ctx context.Context, session documentReadSession, raw []byte,
+	ctx context.Context, session documentReadSession, raw []byte, recordMiss bool,
 ) (searchDocumentsOutput, []*sdkmcp.ResourceLink, error) {
 	var input searchDocumentsInput
 	if err := decodeReadArguments(raw, &input); err != nil {
@@ -441,41 +440,73 @@ func searchDocuments(
 		resolution api.DocumentSourceFenceResolution
 		vaultID    string
 		report     api.DocumentSearchReport
+		request    api.DocumentSearchRequest
 		documents  []api.DocumentSummary
 	}
-	result, err := documentRead(ctx, session, func(ctx context.Context, c documentClient) (response, error) {
+	result, err := documentRead(ctx, session, func(ctx context.Context, c documentClient) (out response, err error) {
+		defer func() {
+			if daemon, ok := c.(daemonDocumentClient); recordMiss && ok && err == nil && len(out.report.Results) == 0 {
+				receipt := api.DocumentSearchMiss(input.Query, input.Profile, out.request, out.report)
+				daemon.RecordMiss(ctx, receipt)
+			}
+		}()
 		request := api.DocumentSearchRequest{Query: input.Query, Mode: input.Mode, Limit: input.Limit,
 			Profile: input.Profile, BindingID: input.BindingID, Explain: input.Explain, Rerank: input.Rerank}
-		var resolution api.DocumentSourceFenceResolution
-		var report api.DocumentSearchReport
-		var callErr error
 		if input.Filters != nil {
 			request.Scope = &api.DocumentSearchScope{Kind: "all_live", Filters: input.Filters}
-			report, callErr = c.SearchDocuments(ctx, request)
+			out.request = request
+			out.report, err = c.SearchDocuments(ctx, request)
 		} else {
-			resolution, callErr = c.ResolveDocumentSourceFence(ctx, api.DocumentSourceFenceResolveRequest{ContentVersionIDs: input.ContentVersionIDs})
-			if callErr != nil {
-				return response{}, callErr
+			out.resolution, err = c.ResolveDocumentSourceFence(ctx, api.DocumentSourceFenceResolveRequest{
+				ContentVersionIDs: input.ContentVersionIDs})
+			if err != nil {
+				return response{}, err
 			}
-			request.Fence = api.DocumentSourceFence{VaultUID: resolution.Fence.VaultUID, ContentVersionIDs: slices.Clone(resolution.Fence.ContentVersionIDs)}
-			report, callErr = searchResolvedDocuments(ctx, c, request)
+			if len(out.resolution.Fence.ContentVersionIDs) == 0 {
+				request.Fence = api.DocumentSourceFence{VaultUID: out.resolution.Fence.VaultUID,
+					ContentVersionIDs: slices.Clone(out.resolution.Fence.ContentVersionIDs)}
+				out.request = request
+				err = c.ValidateDocumentSearch(ctx, api.DocumentSearchValidationRequest{
+					Query: input.Query, Mode: input.Mode, Limit: input.Limit, Profile: input.Profile,
+					BindingID: input.BindingID, Explain: input.Explain, Rerank: input.Rerank,
+				})
+				if err != nil {
+					return response{}, err
+				}
+				var reranking *api.DocumentSearchRerankingReceipt
+				if input.Rerank {
+					reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped"}
+				}
+				out.report = api.DocumentSearchReport{RequestedMode: effectiveSearchMode(input.Mode),
+					ActualMode: effectiveEmptySearchMode(input.Mode), Reranking: reranking,
+					Coverage: api.DocumentSearchCoverage{State: "complete"}, Degradations: []string{},
+					Results: []api.DocumentSearchResult{}, Trace: []api.DocumentSearchTrace{}}
+			} else {
+				request.Fence = api.DocumentSourceFence{VaultUID: out.resolution.Fence.VaultUID,
+					ContentVersionIDs: slices.Clone(out.resolution.Fence.ContentVersionIDs)}
+				out.request = request
+				out.report, err = searchResolvedDocuments(ctx, c, request)
+			}
 		}
-		if callErr != nil {
-			return response{}, callErr
+		if err != nil {
+			return response{}, err
 		}
-		if len(report.Results) == 0 {
-			return response{resolution: resolution, vaultID: resolution.Fence.VaultUID, report: report, documents: []api.DocumentSummary{}}, nil
+		if len(out.report.Results) == 0 {
+			out.vaultID = out.resolution.Fence.VaultUID
+			out.documents = []api.DocumentSummary{}
+			return out, nil
 		}
-		documents, callErr := resolveSearchSummaries(ctx, c, report.Results)
-		if callErr != nil {
-			return response{}, callErr
+		out.documents, err = resolveSearchSummaries(ctx, c, out.report.Results)
+		if err != nil {
+			return response{}, err
 		}
-		return response{resolution: resolution, vaultID: report.Results[0].VaultUID, report: report, documents: documents}, nil
+		out.vaultID = out.report.Results[0].VaultUID
+		return out, nil
 	})
 	if err != nil {
 		return searchDocumentsOutput{}, nil, err
 	}
-	output := searchDocumentsOutput{MissLogID: result.report.MissLogID, VaultID: result.vaultID,
+	output := searchDocumentsOutput{VaultID: result.vaultID,
 		RequestedMode: result.report.RequestedMode, ActualMode: result.report.ActualMode,
 		Coverage: searchCoverageOutput{BindingRequired: result.report.Coverage.BindingRequired,
 			ScopedDocuments:   result.report.Coverage.ScopedDocuments,
