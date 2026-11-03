@@ -11,9 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -42,9 +40,11 @@ var (
 	searchSimilarTo      string
 	searchVersion        string
 	searchRerank         bool
+	searchAsOf           string
 )
 
 type documentSearchCLIOptions struct {
+	AsOf              string
 	Mode              string
 	Profile           string
 	BindingID         string
@@ -61,7 +61,15 @@ var searchCmd = &cobra.Command{
   docbank search merger plan --under /cases/acme --json
   docbank search --tag urgent
   docbank search invocie --fuzzy --modified-since 2026-01-01T00:00:00Z`,
-	Long:    mcp.CLISearchHelp,
+	Long: `Words match prefixes on live names, then content.
+With a query embedding binding, plain search uses hybrid over live files and
+appends matching folders. Filters, --fuzzy, --limit above
+100, and --mode lexical use lexical search. A failed hybrid attempt prints
+"degraded: REASON" to stderr and returns lexical results.
+--json prints lexical hits or hybrid results plus folders.
+--agent prints an OK header and one line per hit.
+Explicit processing modes need --profile and --source-version UUIDs.
+See docs/usage/search.md.`,
 	GroupID: groupSearch,
 	Use:     "search [<query>...]",
 	Short:   "Find files and folders by name, text, tag, type, folder, or date",
@@ -71,7 +79,7 @@ var searchCmd = &cobra.Command{
 		}
 		if searchFuzzy {
 			for _, flag := range []string{
-				"mode", "profile", "binding", "source-version", "explain", "rerank", "similar-to",
+				"mode", "profile", "binding", "source-version", "explain", "rerank", "similar-to", "as-of",
 			} {
 				if cmd.Flags().Changed(flag) {
 					return usageError(fmt.Errorf("--fuzzy cannot be combined with --%s", flag))
@@ -85,7 +93,7 @@ var searchCmd = &cobra.Command{
 			if len(args) != 0 {
 				return usageError(errors.New("--similar-to does not accept query text"))
 			}
-			for _, flag := range []string{"mode", "explain", "rerank", "tag", "mime-type", "under", "modified-since", "modified-before", "source-present", "pdf-filter"} {
+			for _, flag := range []string{"mode", "explain", "rerank", "as-of", "tag", "mime-type", "under", "modified-since", "modified-before", "source-present", "pdf-filter"} {
 				if cmd.Flags().Changed(flag) {
 					return usageError(fmt.Errorf("--similar-to cannot be combined with --%s", flag))
 				}
@@ -124,6 +132,7 @@ var searchCmd = &cobra.Command{
 				return usageError(errors.New("--mode search cannot be combined with tag, MIME, directory, or time filters"))
 			}
 			options := documentSearchCLIOptions{
+				AsOf: searchAsOf,
 				Mode: searchMode, Profile: searchProfile, BindingID: searchBinding,
 				ContentVersionIDs: searchSourceVersions, Limit: searchLimit,
 				Explain: searchExplain, Rerank: searchRerank, JSON: searchJSON, Agent: searchAgent,
@@ -188,9 +197,15 @@ var searchCmd = &cobra.Command{
 		}
 		var underPath string
 		if searchUnder != "" {
-			opts.UnderNodeID = underSelector.id
-			opts.UnderPath = underSelector.path
-			underPath = underSelector.path
+			directory, resolveErr := underSelector.resolve(cmd.Context(), c)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			if directory.Kind != "dir" {
+				return fmt.Errorf("search scope %q: %w", searchUnder, store.ErrNotDir)
+			}
+			opts.UnderNodeID = directory.ID
+			underPath = directory.Path
 		}
 		query := strings.Join(args, " ")
 		var automatic automaticSearchOutcome
@@ -199,6 +214,15 @@ var searchCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
+		}
+		if searchAsOf != "" && automatic.report == nil {
+			if automatic.err != nil {
+				return automatic.err
+			}
+			if automatic.reason != "" {
+				return fmt.Errorf("automatic search failed: %s", automatic.reason)
+			}
+			return usageError(errors.New("--as-of requires automatic hybrid search or explicit processing search"))
 		}
 		// Lexical search runs after query embedding, so folder hits added to a
 		// hybrid report are as current as its revalidated results.
@@ -221,20 +245,13 @@ var searchCmd = &cobra.Command{
 		}()
 		var hints []searchHint
 		if empty && strings.TrimSpace(query) != "" {
-			coverageOpts := opts
-			if coverageOpts.UnderPath != "" {
-				// Keep diagnostics on the directory selected by the search receipt.
-				coverageOpts.UnderPath = ""
-				coverageOpts.UnderNodeID = rep.UnderNodeID
-			}
-			coverage, coverageErr := c.SearchTextCoverage(cmd.Context(), coverageOpts)
+			coverage, coverageErr := c.SearchTextCoverage(cmd.Context(), opts)
 			if coverageErr != nil {
 				slog.DebugContext(cmd.Context(), "search text coverage unavailable", "error", coverageErr)
 			}
 			scoped := opts.SourcePresent || opts.PDFFilter != "" || opts.TagID != "" ||
-				opts.MIMEType != "" || opts.UnderNodeID != 0 || opts.UnderPath != "" || opts.ModifiedSince != "" || opts.ModifiedBefore != ""
-			fuzzyRan := opts.Fuzzy && (rep.Fuzzy == nil || rep.Fuzzy.Status != store.FuzzyStatusNotRun)
-			hints = emptySearchHints(query, coverage, automatic.report == nil, scoped, fuzzyRan)
+				opts.MIMEType != "" || opts.UnderNodeID != 0 || opts.ModifiedSince != "" || opts.ModifiedBefore != ""
+			hints = emptySearchHints(query, coverage, automatic.report == nil, scoped, opts.Fuzzy)
 		}
 		defer func() {
 			if retErr == nil && !searchJSON {
@@ -259,7 +276,7 @@ var searchCmd = &cobra.Command{
 
 func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underPath string) error {
 	if rep.Fuzzy != nil && rep.Fuzzy.Status != store.FuzzyStatusComplete {
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "some filename matches may be missing (%s: %s); "+
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "incomplete fuzzy search (%s: %s); "+
 			"use a more specific ASCII query or --under; "+
 			"increase --limit if ordinary hits filled the page\n",
 			rep.Fuzzy.Status, strings.Join(rep.Fuzzy.Reasons, ", "))
@@ -277,8 +294,6 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 		}
 		if underPath != "" {
 			filters = append(filters, fmt.Sprintf("directory %q", underPath))
-		} else if rep.UnderNodeID != 0 {
-			filters = append(filters, "directory ID "+formatNodeSelector(rep.UnderNodeID))
 		}
 		if rep.ModifiedSince != "" {
 			filters = append(filters, fmt.Sprintf("modified since %q", rep.ModifiedSince))
@@ -340,7 +355,7 @@ func runSimilarSearch(cmd *cobra.Command, c *daemonconn.Connection, selector nod
 	if !slices.Contains(options.ContentVersionIDs, version) {
 		return usageError(errors.New("the selected version must occur in --source-version"))
 	}
-	profiles, err := c.API().ListDocumentProcessingProfiles(cmd.Context(), &apiclient.ListDocumentProcessingProfilesRequestOptions{})
+	profiles, err := c.API().ListDocumentProcessingProfiles(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -349,9 +364,6 @@ func runSimilarSearch(cmd *cobra.Command, c *daemonconn.Connection, selector nod
 		return usageError(errors.New("processing profile is unavailable"))
 	}
 	binding, err := selectDocumentSearchBinding("semantic", options.BindingID, profile.EmbeddingBindings)
-	if options.BindingID == "" && len(profile.EmbeddingBindings) == 2 && len(profile.MediaFallbackBindings) == 1 {
-		binding, err = "", nil
-	}
 	if err != nil {
 		return usageError(err)
 	}
@@ -373,25 +385,21 @@ func runSimilarSearch(cmd *cobra.Command, c *daemonconn.Connection, selector nod
 	if options.JSON {
 		return writeCLIJSON(cmd.OutOrStdout(), report)
 	}
-	planCommand := fmt.Sprintf("docbank processing plan id:%d --profile %s", report.Source.NodeID, options.Profile)
 	if options.Agent {
-		return writeSimilarSearchAgent(cmd, report, planCommand)
+		return writeSimilarSearchAgent(cmd, report)
 	}
-	return writeSimilarSearchReport(cmd, report, planCommand)
+	return writeSimilarSearchReport(cmd, report)
 }
 
-func writeSimilarSearchReport(cmd *cobra.Command, report api.DocumentSimilarReport, planCommand string) error {
+func writeSimilarSearchReport(cmd *cobra.Command, report api.DocumentSimilarReport) error {
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "similar to: id:%d (version %s)\nbinding: %s\n", report.Source.NodeID, report.Source.ContentVersionID, report.BindingID)
 	if report.State == "unavailable" {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "unavailable: no current embedding for binding %q on version %s\n", report.BindingID, report.Source.ContentVersionID)
-		if _, err := fmt.Fprintln(cmd.OutOrStdout(), "next:", planCommand); err != nil {
-			return fmt.Errorf("writing processing plan command: %w", err)
-		}
 		return nil
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "coverage: %s (%d/%d source documents complete)\n", report.Coverage.State, report.Coverage.CompleteDocuments, report.Coverage.ScopedDocuments)
 	if len(report.Results) == 0 {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no similar documents among the selected document versions")
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no similar documents inside the source fence")
 		return nil
 	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
@@ -418,7 +426,7 @@ func runDocumentSearch(cmd *cobra.Command, c *daemonconn.Connection, query strin
 		return err
 	}
 
-	profiles, err := c.API().ListDocumentProcessingProfiles(cmd.Context(), &apiclient.ListDocumentProcessingProfilesRequestOptions{})
+	profiles, err := c.API().ListDocumentProcessingProfiles(cmd.Context())
 
 	if err != nil {
 		return err
@@ -427,7 +435,7 @@ func runDocumentSearch(cmd *cobra.Command, c *daemonconn.Connection, query strin
 	if !found {
 		return usageError(fmt.Errorf("processing profile %q is not executable on this daemon", options.Profile))
 	}
-	bindingID, err := selectDocumentSearchBinding(options.Mode, options.BindingID, documentSearchBindings(profile, options))
+	bindingID, err := selectDocumentSearchBinding(options.Mode, options.BindingID, profile.EmbeddingBindings)
 	if err != nil {
 		return usageError(err)
 	}
@@ -437,6 +445,7 @@ func runDocumentSearch(cmd *cobra.Command, c *daemonconn.Connection, query strin
 		return err
 	}
 	report, err := c.SearchDocuments(cmd.Context(), api.DocumentSearchRequest{
+		AsOf:  options.AsOf,
 		Query: query, Mode: options.Mode, Limit: options.Limit, Profile: options.Profile,
 		BindingID: bindingID, Explain: options.Explain, Rerank: options.Rerank,
 		Fence: api.DocumentSourceFence{VaultUID: info.VaultID, ContentVersionIDs: options.ContentVersionIDs},
@@ -512,13 +521,6 @@ func findProcessingProfile(profiles []api.ProcessingProfileSummary, name string)
 	return api.ProcessingProfileSummary{}, false
 }
 
-func documentSearchBindings(profile api.ProcessingProfileSummary, options documentSearchCLIOptions) []string {
-	if options.BindingID == "" && (options.Mode == "semantic" || options.Mode == "hybrid") && len(profile.QueryEmbeddingBindings) == 1 {
-		return profile.QueryEmbeddingBindings
-	}
-	return profile.EmbeddingBindings
-}
-
 func selectDocumentSearchBinding(mode, requested string, bindings []string) (string, error) {
 	if mode == "lexical" || mode == "auto" {
 		if requested != "" {
@@ -554,7 +556,7 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 	if len(report.Results) == 0 && len(folders) == 0 {
 		message := "no matches in the search scope"
 		if fenced {
-			message = "no matches among the selected document versions"
+			message = "no matches inside the source fence"
 		}
 		if _, err := fmt.Fprintln(out, message); err != nil {
 			return fmt.Errorf("writing empty document search result: %w", err)
@@ -565,7 +567,7 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 		_, _ = fmt.Fprintln(w, "RANK\tSCORE\tSELECTOR\tVERSION\tPATH\tEXCERPT")
 		for _, result := range report.Results {
 			_, _ = fmt.Fprintf(w, "%d\t%.6g\t%s\t%s\t%s\t%s\n", result.Rank, result.Score,
-				formatNodeSelector(result.NodeID), result.ContentVersionID, result.Path, result.Excerpt)
+				formatNodeSelector(result.NodeID), result.ContentVersionID, result.Path+documentValidityReason(result), result.Excerpt)
 		}
 		if err := w.Flush(); err != nil {
 			return fmt.Errorf("writing document search results: %w", err)
@@ -583,6 +585,25 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 		_, _ = fmt.Fprintln(out, "results truncated at the requested limit")
 	}
 	return nil
+}
+
+func documentValidityReason(result api.DocumentSearchResult) string {
+	if result.Validity == nil {
+		return ""
+	}
+	switch result.Validity.State {
+	case "expired":
+		return " (expired)"
+	case "not_yet_effective":
+		return " (not yet effective)"
+	case "superseded":
+		names := []string{}
+		for _, next := range result.Validity.SupersededBy {
+			names = append(names, next.Path)
+		}
+		return " (superseded by " + strings.Join(names, ", ") + ")"
+	}
+	return ""
 }
 
 func writeDocumentSearchHeader(cmd *cobra.Command, report api.DocumentSearchReport) {
@@ -625,21 +646,22 @@ func writeFolderSearchHits(cmd *cobra.Command, folders []api.SearchHit, separate
 
 func init() {
 	searchCmd.Flags().StringVar(&searchPDFFilter, "pdf-filter", "", "e.g. pdf_has_javascript:true")
-	searchCmd.Flags().BoolVar(&searchSourcePresent, "source-present", false, "exclude documents whose watched source is known missing")
+	searchCmd.Flags().BoolVar(&searchSourcePresent, "source-present", false, "exclude documents whose watched source is known to be gone")
+	searchCmd.Flags().StringVar(&searchAsOf, "as-of", "", "evaluate validity on YYYY-MM-DD")
 	searchCmd.Flags().StringVar(&searchSimilarTo, "similar-to", "", "find similar files using the stored embedding of id:N or /path")
 	searchCmd.Flags().StringVar(&searchVersion, "version", "", "exact current source version for --similar-to")
 	searchCmd.Flags().IntVar(&searchLimit, "limit", defaultSearchLimit,
-		"maximum results (1-1000)")
+		"maximum results to return (1-1000)")
 	searchCmd.Flags().StringVar(&searchTag, "tag", "",
-		"filter by tag name or stable ID")
+		"require one tag by name or stable ID")
 	searchCmd.Flags().StringVar(&searchMIME, "mime-type", "",
-		"filter by current parameter-free media type")
+		"require one current parameter-free media type")
 	searchCmd.Flags().StringVar(&searchUnder, "under", "",
-		"descendants of a live directory path or id:N")
+		"require descendants of one live directory path or id:N")
 	searchCmd.Flags().StringVar(&searchSince, "modified-since", "",
-		"modified at or after an RFC3339 timestamp")
+		"require modification at or after an absolute RFC3339 timestamp")
 	searchCmd.Flags().StringVar(&searchBefore, "modified-before", "",
-		"modified before an RFC3339 timestamp")
+		"require modification before an absolute RFC3339 timestamp")
 	searchCmd.Flags().StringVar(&searchMode, "mode", "",
 		"mode: lexical (ordinary alone), semantic, hybrid, or auto")
 	searchCmd.Flags().StringVar(&searchProfile, "profile", "",
@@ -647,7 +669,7 @@ func init() {
 	searchCmd.Flags().StringVar(&searchBinding, "binding", "",
 		"embedding binding for semantic or hybrid search")
 	searchCmd.Flags().StringSliceVar(&searchSourceVersions, "source-version", nil,
-		"search only these document version UUIDs (repeatable)")
+		"allowed content-version UUID (repeat for a bounded source fence)")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false,
 		"show bounded retrieval stages without raw similarities or vectors")
 	searchCmd.Flags().BoolVar(&searchRerank, "rerank", false,

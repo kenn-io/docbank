@@ -1,6 +1,7 @@
 package retrieval
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -135,6 +136,9 @@ func (searcher *Searcher) Search(ctx context.Context, query Query) (Report, erro
 	for _, text := range append([]string{query.Text}, variants...) {
 		variant := query
 		variant.Text = text
+		if query.Order != nil {
+			variant.Limit = document.MaxRetrievalCandidateLimit
+		}
 		report, err := searcher.searchBase(ctx, variant)
 		if err != nil {
 			if searcher.expansion.Enabled {
@@ -147,7 +151,11 @@ func (searcher *Searcher) Search(ctx context.Context, query Query) (Report, erro
 		}
 		reports = append(reports, report)
 	}
-	report, err := mergeVariantReports(reports, query.Limit)
+	poolLimit := query.Limit
+	if query.Order != nil {
+		poolLimit = document.MaxRetrievalCandidateLimit
+	}
+	report, err := mergeVariantReports(reports, poolLimit)
 	if err != nil {
 		return Report{}, err
 	}
@@ -175,6 +183,16 @@ func (searcher *Searcher) Search(ctx context.Context, query Query) (Report, erro
 		}
 		report = revalidated
 	}
+	if query.Order != nil {
+		report.Results, err = query.Order(ctx, report.Results)
+		if err != nil {
+			return Report{}, err
+		}
+		if len(report.Results) > query.Limit {
+			report.Results = report.Results[:query.Limit]
+			report.Truncated = true
+		}
+	}
 	report, rerankingReceipt, rerankingDegradation, err := searcher.rerank(ctx, query, report)
 	if err != nil {
 		return Report{}, err
@@ -185,16 +203,14 @@ func (searcher *Searcher) Search(ctx context.Context, query Query) (Report, erro
 	if rerankingDegradation != DegradationNone {
 		report.Degradations = append(report.Degradations, rerankingDegradation)
 	}
-	for i := range report.Results {
-		report.Results[i].Excerpt = document.StripUnsafeControlCharacters(report.Results[i].Excerpt)
-		count := 0
-		for offset := range report.Results[i].Excerpt {
-			if count == 512 {
-				report.Results[i].Excerpt = report.Results[i].Excerpt[:offset]
-				break
-			}
-			count++
+	if query.Order != nil {
+		report.Results, err = query.Order(ctx, report.Results)
+		if err != nil {
+			return Report{}, err
 		}
+	}
+	for i := range report.Results {
+		report.Results[i].Rank = i + 1
 	}
 	return report, nil
 }
@@ -455,9 +471,9 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 		return nil, coverage, false, err
 	}
 	stored := authority.Lease.Generation
-	generation := authority.Opened
-	if generation == nil {
-		return nil, coverage, false, errors.New("semantic authority lacks opened generation")
+	generation, err := vectorindex.OpenGeneration(bytes.NewReader(stored.Bytes), int64(len(stored.Bytes)))
+	if err != nil {
+		return nil, coverage, false, err
 	}
 	metadata := generation.Metadata()
 	descriptor := authority.VectorSpace.Descriptor
@@ -487,7 +503,6 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 	seen := make(map[int64]struct{})
 	pageLimit := query.VectorLimit
 	for {
-		seenBefore := len(seen)
 		resolution, err := backend.ResolveSemanticCandidates(ctx, query.ProcessingProfileFingerprint,
 			query.BindingID, authority.InputKind, authority.VectorSpace.ID, stored.SourceManifestChecksum,
 			neighbors, pageLimit, query.Scope, seen)
@@ -537,8 +552,7 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 		if len(candidates) == query.VectorLimit || !resolution.Truncated {
 			break
 		}
-		if resolution.NextNeighbor < 0 || resolution.NextNeighbor >= len(neighbors) ||
-			(resolution.NextNeighbor == 0 && len(seen) == seenBefore) {
+		if resolution.NextNeighbor <= 0 || resolution.NextNeighbor >= len(neighbors) {
 			return nil, coverage, false, errors.New("semantic candidate page did not advance through neighbors")
 		}
 		neighbors = neighbors[resolution.NextNeighbor:]
@@ -616,10 +630,11 @@ func laneReport(requested, actual Mode, coverage Coverage,
 	for index, candidate := range candidates {
 		contribution := 1 / float64(ReciprocalRankK+candidate.Rank)
 		result := Result{Document: candidate.Document, Rank: index + 1, Score: contribution,
-			Path: candidate.Path, Excerpt: candidate.Excerpt, Evidence: candidate.Evidence, rerankExcerpt: candidate.Excerpt,
+			Path: candidate.Path, Evidence: candidate.Evidence, rerankExcerpt: candidate.Excerpt,
 			Explanation: []Contribution{{Lane: candidate.Lane, Rank: candidate.Rank,
 				Contribution: contribution}}}
 		if candidate.Lane == LaneLexical {
+			result.Excerpt = candidate.Excerpt
 			result.LexicalRank = candidate.Rank
 		} else {
 			result.SemanticRank = candidate.Rank

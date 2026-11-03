@@ -10,14 +10,12 @@ import (
 	"io"
 	"net/http"
 	"reflect"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/kit/embedlocal"
 
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
@@ -28,7 +26,6 @@ import (
 
 func registerProcessingRoutes(api huma.API, d Deps) {
 	registerLocalTextRoutes(api, d)
-	registerFaceSetupRoutes(api, d)
 	registerTextCitationRoute(api, d)
 	registerRedactionPreparationRoute(api, d)
 	registerTextNavigationRoutes(api, d)
@@ -52,30 +49,18 @@ func registerProcessingRoutes(api huma.API, d Deps) {
 	type profilesOutput struct{ Body []ProcessingProfileSummary }
 	huma.Register(api, huma.Operation{
 		OperationID: "listDocumentProcessingProfiles", Method: http.MethodGet,
-		Path: "/api/v1/processing/profiles", Summary: "List document-processing profiles",
-	}, func(_ context.Context, in *struct {
-		IncludeConfigured bool `query:"include_configured" doc:"Include configured profiles without an executable runtime"`
-	}) (*profilesOutput, error) {
+		Path: "/api/v1/processing/profiles", Summary: "List locally executable document-processing profiles",
+	}, func(_ context.Context, _ *struct{}) (*profilesOutput, error) {
 		if d.Processing == nil {
 			return nil, processingUnavailable()
 		}
-		result := processingProfileSummaries(d.Processing)
-		if in.IncludeConfigured {
-			seen := make(map[string]bool, len(result))
-			for _, profile := range result {
-				seen[profile.Name] = true
-			}
-			for name := range d.Cfg.ProcessingProfiles {
-				if seen[name] {
-					continue
-				}
-				fingerprint, err := configuredProfileFingerprint(d.Cfg, name)
-				if err != nil {
-					return nil, err
-				}
-				result = append(result, ProcessingProfileSummary{Name: name, Fingerprint: fingerprint})
-			}
-			sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
+		profiles := d.Processing.Profiles()
+		result := make([]ProcessingProfileSummary, len(profiles))
+		for index, profile := range profiles {
+			result[index] = ProcessingProfileSummary{Name: profile.Name, Fingerprint: profile.Fingerprint,
+				Rendition: profile.Rendition, EmbeddingBindings: profile.EmbeddingBindings,
+				QueryEmbeddingBindings: profile.QueryEmbeddingBindings,
+				RerankingAvailable:     profile.RerankingAvailable}
 		}
 		return &profilesOutput{Body: result}, nil
 	})
@@ -128,7 +113,7 @@ func registerProcessingRoutes(api huma.API, d Deps) {
 		request := processing.StartRequest{
 			Selector: processing.Selector{NodeID: input.Body.Selector.NodeID,
 				ContentVersionID: input.Body.Selector.ContentVersionID, Profile: input.Body.Selector.Profile},
-			PlanFingerprint: input.Body.PlanFingerprint, Consent: input.Body.Consent, PDFPassword: input.Body.PDFPassword,
+			PlanFingerprint: input.Body.PlanFingerprint, Consent: input.Body.Consent,
 		}
 		started, done := make(chan processing.Job, 1), make(chan processingStartResult, 1)
 		if err := startProcessingRun(ctx, d, request, started, done); err != nil {
@@ -646,12 +631,9 @@ func parseByteRange(value string, size int64) (int64, int64, error) {
 }
 
 func fromProcessingCoverage(report processing.Coverage) CoverageReport {
-	result := CoverageReport{VaultUID: report.VaultUID, ProfileFingerprint: report.ProfileFingerprint, PageCoverage: report.PageCoverage, PageCoverageUnavailable: report.PageCoverageUnavailable,
+	result := CoverageReport{VaultUID: report.VaultUID, ProfileFingerprint: report.ProfileFingerprint,
 		State: report.State, Renditions: fromProcessingCoverageClass(report.Renditions),
 		Embeddings: make([]CoverageClass, len(report.Embeddings))}
-	for _, gap := range report.PagesWithoutText {
-		result.PagesWithoutText = append(result.PagesWithoutText, PageTextGap{ContentVersionID: gap.ContentVersionID, Pages: gap.Pages})
-	}
 	for index, item := range report.Embeddings {
 		result.Embeddings[index] = fromProcessingCoverageClass(item)
 	}
@@ -697,6 +679,7 @@ func fromDocumentSearchReport(report processing.SearchReport, explain bool) Docu
 			ScopedDocuments: report.Coverage.ScopedDocuments, CompleteDocuments: report.Coverage.CompleteDocuments,
 			State: string(report.Coverage.State)}, Truncated: report.Truncated,
 		Results: make([]DocumentSearchResult, len(report.Results)), Degradations: make([]string, len(report.Degradations))}
+	result.AsOf = report.AsOf
 	if report.MediaSelections != nil {
 		result.MediaSelections = make([]DocumentMediaSelection, len(report.MediaSelections))
 		for i, selection := range report.MediaSelections {
@@ -711,6 +694,12 @@ func fromDocumentSearchReport(report processing.SearchReport, explain bool) Docu
 			ContentVersionID: item.Document.ContentVersionID, Rank: item.Rank, Score: item.Score,
 			Path: item.Path, Excerpt: item.Excerpt, LexicalRank: item.LexicalRank,
 			SemanticRank: item.SemanticRank, Evidence: make([]DocumentEvidenceReference, len(item.Evidence))}
+		if v := item.Validity; v != nil {
+			converted.Validity = &DocumentResultValidity{State: string(v.State), EffectiveFrom: v.EffectiveFrom, EffectiveTo: v.EffectiveTo, SupersededBy: make([]DocumentValiditySuccessor, 0, len(v.SupersededBy))}
+			for _, next := range v.SupersededBy {
+				converted.Validity.SupersededBy = append(converted.Validity.SupersededBy, DocumentValiditySuccessor{NodeID: next.NodeID, Path: next.Path, EffectiveFrom: next.EffectiveFrom})
+			}
+		}
 		for evidenceIndex, evidence := range item.Evidence {
 			convertedEvidence := DocumentEvidenceReference{Kind: evidence.Kind,
 				BuildID: evidence.BuildID, SegmentID: evidence.SegmentID,
@@ -808,23 +797,12 @@ func fromProcessingPlan(plan processing.Plan) ProcessingPlan {
 }
 
 func fromProcessingError(err error) error {
-	if restart, ok := errors.AsType[*embedlocal.RestartRequiredError](err); ok {
-		return NewError(http.StatusConflict, "embedding_restart_required", restart.Error())
-	}
-	if retained, ok := errors.AsType[*processing.LocalTextRetainedError](err); ok {
-		return NewError(http.StatusUnprocessableEntity, "processing_profile_unavailable", retained.Error())
-	}
 	detailPrefix := ""
 	if errors.Is(err, processing.ErrConsentSaved) {
 		detailPrefix = "processing consent was saved: "
 	}
 	if imageSource, ok := errors.AsType[*processing.ImageSourceIneligibleError](err); ok {
 		return NewError(http.StatusUnprocessableEntity, "rendition_source_ineligible", detailPrefix+imageSource.Error())
-	}
-	if pdfSource, ok := errors.AsType[*processing.PDFSourceIneligibleError](err); ok {
-		problem := NewError(http.StatusUnprocessableEntity, "rendition_source_ineligible", detailPrefix+"source is not eligible for the rendition profile; see rendition_ineligible_reason")
-		problem.RenditionIneligibleReason = string(pdfSource.Reason)
-		return problem
 	}
 	for _, item := range []struct {
 		target error
@@ -835,27 +813,21 @@ func fromProcessingError(err error) error {
 		{processing.ErrMediaSearchInvalid, http.StatusUnprocessableEntity, "invalid_media_search",
 			"media search selectors or mode are invalid"},
 		{processing.ErrRenditionRuntimeUnavailable, http.StatusServiceUnavailable, "rendition_runtime_unavailable", "the rendition provider is not ready"},
-		{processing.ErrEmbeddingRuntimeUnavailable, http.StatusServiceUnavailable, "embedding_runtime_unavailable", "the embedding server is unavailable"},
-		{processing.ErrEmbeddingAuthorizationHeld, http.StatusServiceUnavailable, "embedding_authorization_held", processing.ErrEmbeddingAuthorizationHeld.Error()},
 		{processing.ErrRenditionFailed, http.StatusUnprocessableEntity, "rendition_failed", "document rendition failed"},
 		{processing.ErrSourceIneligible, http.StatusUnprocessableEntity, "rendition_source_ineligible",
 			"source is not eligible for the rendition profile; see the plan's rendition_ineligible_reason"},
-		{processing.ErrPDFPasswordIncorrect, http.StatusUnprocessableEntity, "pdf_password_incorrect", "That password doesn't open this PDF."},
 		{processing.ErrPDFPasswordsUnreadable, http.StatusConflict, "rendition_operator_required", processing.ErrPDFPasswordsUnreadable.Error()},
 		{processing.ErrRenditionOperatorRequired, http.StatusConflict, "rendition_operator_required", "document rendition requires operator intervention"},
 		{processing.ErrForeignVault, http.StatusUnprocessableEntity, "foreign_vault", "source fence belongs to another vault"},
 		{processing.ErrProfileNotConfigured, http.StatusUnprocessableEntity, "processing_profile_unavailable", "processing profile is not configured"},
 		{processing.ErrPlanChanged, http.StatusConflict, "processing_plan_changed", "processing plan changed after preview"},
-		{processing.ErrRemoteEmbeddingSelected, http.StatusConflict, "embedding_server_selected", processing.ErrRemoteEmbeddingSelected.Error()},
-		{processing.ErrRestartPending, http.StatusConflict, "restart_pending", processing.ErrRestartPending.Error()},
 		{processing.ErrPurgePlanChanged, http.StatusConflict, "derivative_purge_plan_changed", "derivative purge plan changed after preview"},
 		{processing.ErrInvalidPurgeRequest, http.StatusUnprocessableEntity, "invalid_derivative_purge", "derivative purge request is invalid"},
 		{processing.ErrInvalidConsentExpiry, http.StatusUnprocessableEntity, "invalid_processing_consent_expiry", "processing consent expiry is invalid"},
-		{processing.ErrSemanticUnavailable, http.StatusUnprocessableEntity, "semantic_unavailable", "semantic retrieval is not configured"},
 		{processing.ErrRerankingUnavailable, http.StatusUnprocessableEntity, "reranking_unavailable", "reranking is not configured"},
 		{retrieval.ErrRerankingFailed, http.StatusBadGateway, "reranking_failed", "document reranking failed"},
 		{store.ErrVectorIndexSourceStale, http.StatusConflict, "stale_index", "vector index source changed"},
-		{store.ErrVectorIndexUnavailable, http.StatusConflict, "index_unavailable", "The search index needs building."},
+		{store.ErrInvalidSupersession, http.StatusUnprocessableEntity, "invalid_supersession", "document validity input or authority is invalid"},
 		{store.ErrInvalidProcessingSourceFence, http.StatusUnprocessableEntity, "validation", "source fence request is invalid"},
 		{store.ErrProcessingSourceFenceStaleVersion, http.StatusConflict, "stale_version", "content version is not current and live"},
 		{store.ErrProcessingConsentRequired, http.StatusPreconditionRequired, "processing_consent_required", "processing consent is required"},
@@ -932,6 +904,7 @@ func searchDocuments(ctx context.Context, service *processing.Service, input Doc
 		allLive = &options
 	}
 	report, err := service.Search(ctx, processing.SearchRequest{Query: input.Query, AllLive: allLive,
+		AsOf:         input.AsOf,
 		ContentFirst: input.ContentFirst,
 		Mode:         input.Mode, Limit: input.Limit, Profile: input.Profile,
 		BindingID: input.BindingID, Explain: input.Explain,
@@ -949,6 +922,6 @@ func searchFilterOptions(filters *DocumentSourceFenceFilters) store.SearchOption
 		return store.SearchOptions{}
 	}
 	return store.SearchOptions{SourcePresent: filters.SourcePresent, TagID: filters.TagID,
-		MIMEType: filters.MIMEType, UnderNodeID: filters.UnderNodeID, UnderPath: filters.UnderPath,
+		MIMEType: filters.MIMEType, UnderNodeID: filters.UnderNodeID,
 		ModifiedSince: filters.ModifiedSince, ModifiedBefore: filters.ModifiedBefore}
 }
