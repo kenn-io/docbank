@@ -1,39 +1,32 @@
 <script lang="ts">
-  import { Chip } from "@kenn-io/kit-ui";
   import FileTypeIcon from "./FileTypeIcon.svelte";
-  import { roleChipLabel, type MatchedRole } from "./personRoles.js";
 
   // A result's name with the folder it lives in as one muted line beneath, so a
   // long path never wraps or repeats the name. The folder keeps its end, which
-  // is the part that tells siblings apart. Chips show frozen roles held by
-  // positively named people and text mentions beneath the name.
+  // is the part that tells siblings apart.
   let {
     name,
     folder = "",
     mime,
     excerpt = "",
-    roles = [],
+    validityReason = "",
   }: {
     name: string;
     folder?: string;
     mime?: string;
     excerpt?: string;
-    roles?: readonly MatchedRole[];
+    validityReason?: string;
   } = $props();
 </script>
 
 <span class="result-name">
   <FileTypeIcon kind="file" {mime} />
   <span class="text">
-    {#if roles.length}<span class="title-line"
-        ><span class="title">{name}</span><span class="roles"
-          >{#each roles as role (role)}<Chip size="xs" tone="neutral" uppercase={false}
-              >{roleChipLabel(role)}</Chip
-            >{/each}</span
-        ></span
-      >{:else}<span class="title">{name}</span>{/if}
+    <span class="title">{name}</span>
     {#if folder}<span class="folder"><bdi>{folder}</bdi></span>{/if}
     {#if excerpt}<span class="excerpt">{excerpt}</span>{/if}
+    {#if validityReason}<span class="validity-reason" title={validityReason}>{validityReason}</span
+      >{/if}
   </span>
 </span>
 
@@ -50,7 +43,8 @@
   }
   .title,
   .folder,
-  .excerpt {
+  .excerpt,
+  .validity-reason {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -58,20 +52,10 @@
   .title {
     color: var(--text-primary);
     font-weight: var(--font-weight-medium);
-    min-width: 0;
-  }
-  .title-line {
-    display: grid;
-    gap: var(--space-1);
-    min-width: 0;
-  }
-  .roles {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-1);
   }
   .folder,
-  .excerpt {
+  .excerpt,
+  .validity-reason {
     color: var(--text-muted);
     font-size: var(--font-size-sm);
   }
