@@ -1,10 +1,8 @@
 <script lang="ts">
   import { webURL, webPath } from "./web-path.js";
   import VaultDrawer from "./VaultDrawer.svelte";
+  import TelemetryNotice from "./TelemetryNotice.svelte";
   import ToolPage from "./ToolPage.svelte";
-  import SettingsPage from "./SettingsPage.svelte";
-  import { provideSettingsNavigation } from "./settingsNavigation.js";
-  import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
   import ExportMenu from "./ExportMenu.svelte";
   import { reportAction, reportFailure, reportSearch } from "./action-events.js";
   import PhotoSearch from "./PhotoSearch.svelte";
@@ -16,7 +14,6 @@
   import FileIcon from "@lucide/svelte/icons/file";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import HistoryIcon from "@lucide/svelte/icons/history";
-  import SettingsIcon from "@lucide/svelte/icons/settings";
   import FoldersIcon from "@lucide/svelte/icons/folders";
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import HouseIcon from "@lucide/svelte/icons/house";
@@ -45,7 +42,6 @@
     MenuItem,
     MenuTrigger,
     Modal,
-    SearchByMeaningHint,
     SearchInput,
     FormField,
     SelectDropdown,
@@ -57,8 +53,6 @@
     ROOT_SCOPE,
     createShortcutManager,
     formatShortcutKeys,
-    overlayScrollbars,
-    type MenuAlign,
     type SortDirection,
   } from "@kenn-io/kit-ui";
   import AuditHistoryDrawer from "./AuditHistoryDrawer.svelte";
@@ -70,8 +64,7 @@
   import type { ExportInput } from "./exportState.js";
   import CollectionsDrawer from "./CollectionsDrawer.svelte";
   import FacetSidebar from "./FacetSidebar.svelte";
-  import FileTypeIcon from "./FileTypeIcon.svelte";
-  import { fileTypeLabel } from "./fileType.js";
+  import FileTypeIcon, { fileTypeLabel } from "./FileTypeIcon.svelte";
   import ManageTagsModal from "./ManageTagsModal.svelte";
   import type { BatchTagReceipt } from "./batch-tags.js";
   import ProcessingDialog from "./ProcessingDialog.svelte";
@@ -89,10 +82,10 @@
   import PhotoActionError from "./PhotoActionError.svelte";
   import { HiddenAccess } from "./hiddenAccess.svelte.js";
   import PeopleView from "./People.svelte";
-  import { People } from "./peopleState.svelte.js";
+  import { People } from "./people.svelte.js";
   import UserIcon from "@lucide/svelte/icons/user";
   import PhotoAlbumsIndex from "./PhotoAlbumsIndex.svelte";
-  import { PhotoAlbums, missingAlbum, photoDragType } from "./photoAlbums.svelte.js";
+  import { PhotoAlbums, photoDragType } from "./photoAlbums.svelte.js";
   import StarIcon from "@lucide/svelte/icons/star";
   import TargetIcon from "@lucide/svelte/icons/target";
   import { localPreferenceStorage } from "./browser-storage.js";
@@ -116,10 +109,9 @@
   import PanelResizer from "./PanelResizer.svelte";
   import { readPanelWidth, watchWidth } from "./panelWidth.js";
   import ResultName from "./ResultName.svelte";
-  import { roleListLabel } from "./personRoles.js";
   import { resultColumns } from "./resultColumns.js";
   import ResultsPager from "./ResultsPager.svelte";
-  import SnapshotActions from "./SnapshotActions.svelte";
+  import SnapshotActions, { type SnapshotActionChoice } from "./SnapshotActions.svelte";
   import TagRunNotice from "./TagRunNotice.svelte";
   import { canonicalQuery, parseQuery, type Query } from "./query.js";
   import { readQueryHighlights } from "./queryHighlights.js";
@@ -143,24 +135,10 @@
   import MailboxImportDrawer from "./MailboxImportDrawer.svelte";
   import LoadFileImportDrawer from "./LoadFileImportDrawer.svelte";
   import VersionHistoryDrawer from "./VersionHistoryDrawer.svelte";
-  import VaultSwitcher from "./VaultSwitcher.svelte";
-  import HostedVaultWorkspace from "./HostedVaultWorkspace.svelte";
-  import {
-    discoverProviderVaults,
-    hostedVaultKey,
-    hostedVaultRoutePath,
-    listProviders,
-    parseHostedVaultRoute,
-    type HostedBlockingProblem,
-    type HostedVaultRoute,
-    type HostedVaultTarget,
-    type ProviderDiscoveryState,
-    type ProviderSummary,
-  } from "./hostedVault.js";
   import { parseNodeVersionLink, resolveNodeVersionLink } from "./nodeVersionLink.js";
   import { APIError, isCurrentSessionError, mutationsInFlight } from "./api-transport.js";
   import { changeNodeTag, documentSearch, liveNodeTags } from "./receipts.js";
-  import { rememberSession, takeFragmentSession, type BrowserSession } from "./browser-session.js";
+  import { takeFragmentSession, type BrowserSession } from "./browser-session.js";
   import { getSignInStatus, signIn, tabSession } from "./web-login.js";
   import { startTelemetryReporting } from "./app-opened.js";
   import { startSessionReporting } from "./session-duration.js";
@@ -187,7 +165,7 @@
     snapshotTargetRevision,
     visibleSnapshotOverlay,
   } from "./snapshotOverlays.js";
-  import { SnapshotWorkspace, type SnapshotActionChoice } from "./snapshotWorkspace.svelte.js";
+  import { SnapshotWorkspace } from "./snapshotWorkspace.svelte.js";
   import { type SnapshotOptions, type SnapshotRow } from "./snapshots.js";
   import {
     selectedSourceFromNode,
@@ -213,8 +191,6 @@
     type TagHotkeyBindings,
   } from "./tag-hotkeys.js";
   import { VerifiedUploadChannel } from "./upload.js";
-  import UploadChannelNotice from "./UploadChannelNotice.svelte";
-  import { UploadReconnect, type UploadConnectionState } from "./uploadReconnect.js";
   import {
     evidenceKindLabels,
     naturalSearchFallbackNote,
@@ -232,6 +208,7 @@
     match?: generated.SearchHitMatch;
     excerpt?: string;
     evidence?: string[];
+    validity?: generated.DocumentResultValidity;
     naturalMode?: NaturalSearchMode;
   };
   type Snapshot = {
@@ -256,6 +233,7 @@
           | "history"
           | "provenance"
           | "jobs"
+          | "auditEvidence"
           | "storage"
           | "backups"
           | "bates"
@@ -263,6 +241,7 @@
           | "savedQueries"
           | "trash"
           | "tagCatalog"
+          | "telemetry"
           | "photoImport";
       }
     | {
@@ -281,6 +260,7 @@
     versions: "versions",
     provenance: "provenance",
     jobs: "jobs",
+    auditEvidence: "audit_evidence",
     storage: "storage",
     backups: "backups",
     bates: "bates",
@@ -288,6 +268,7 @@
     savedQueries: "saved_queries",
     trash: "trash",
     tagCatalog: "tag_catalog",
+    telemetry: "telemetry",
     termReports: "term_reports",
     processing: "processing",
     rendition: "rendition",
@@ -296,242 +277,14 @@
     loadFile: "load_file",
     photoImport: null,
   };
-  const systemPanelKinds: Panel["kind"][] = ["jobs", "backups", "storage"];
 
   let webSession = $state("");
-  let hostedRoute = $state<HostedVaultRoute | null>(parseHostedVaultRoute(webPath()));
-  let hostedProviders = $state<ProviderSummary[]>([]);
-  let hostedProvidersLoaded = $state(false);
-  let hostedProvidersError = $state<HostedBlockingProblem | null>(null);
-  let hostedDiscoveries = $state<Record<string, ProviderDiscoveryState | undefined>>({});
-  let hostedVaultNames = $state<Record<string, string>>({});
-  let hostedRootTick = $state(0);
-  let localVaultLoaded = false;
-  let hostedProvidersController: AbortController | undefined;
-  const hostedDiscoveryControllers = new Map<string, AbortController>();
-
-  const activeHostedProvider = $derived(
-    hostedRoute ? hostedProviders.find((entry) => entry.name === hostedRoute?.provider) : undefined,
-  );
-  const activeHostedDiscovery = $derived(
-    hostedRoute ? hostedDiscoveries[hostedRoute.provider] : undefined,
-  );
-  const activeHostedTarget = $derived.by<HostedVaultTarget | null>(() => {
-    if (!hostedRoute) return null;
-    const discoveredVault = activeHostedDiscovery?.result?.vaults.find(
-      (entry) => entry.id === hostedRoute?.vaultID,
-    );
-    const discoveryRev = activeHostedDiscovery?.result?.config_revision ?? "";
-    const providerMatches =
-      activeHostedProvider !== undefined &&
-      (!discoveryRev || activeHostedProvider.config_revision === discoveryRev);
-    const configRevision = providerMatches
-      ? activeHostedProvider.config_revision
-      : discoveryRev || activeHostedProvider?.config_revision || "";
-    return {
-      provider: hostedRoute.provider,
-      vaultID: hostedRoute.vaultID,
-      configRevision,
-      name:
-        discoveredVault?.name ||
-        hostedVaultNames[`${hostedRoute.provider}:${hostedRoute.vaultID}`] ||
-        hostedRoute.provider,
-      origin: providerMatches ? activeHostedProvider.origin : "",
-      browserOrigin: providerMatches ? activeHostedProvider.browser_origin : "",
-    };
-  });
-  const hostedWorkspaceKey = $derived(
-    activeHostedTarget ? hostedVaultKey(activeHostedTarget) : "local",
-  );
-  const hostedDiscoveryBlocking = $derived.by<HostedBlockingProblem | null>(() => {
-    if (!hostedRoute) return null;
-    if (hostedProvidersError) return hostedProvidersError;
-    if (hostedProvidersLoaded && !activeHostedProvider) {
-      return {
-        code: "provider_unknown",
-        detail: `No provider is named ${hostedRoute.provider}.`,
-      };
-    }
-    const disc = activeHostedDiscovery;
-    if (disc && !disc.loading) {
-      if (disc.result && !disc.result.enabled) {
-        return {
-          code: "storage_disabled",
-          detail: `Vault storage is off on ${hostedRoute.provider}.`,
-        };
-      }
-      if (disc.code === "sign_in_required" || disc.code === "access_denied") {
-        return { code: disc.code, detail: disc.error };
-      }
-    }
-    return null;
-  });
-
-  async function loadHostedProviders(session: string): Promise<void> {
-    hostedProvidersController?.abort();
-    const controller = new AbortController();
-    hostedProvidersController = controller;
-    hostedProvidersError = null;
-    try {
-      const next = await listProviders(session, controller.signal);
-      if (controller.signal.aborted || session !== webSession) return;
-      // Clear cached discoveries whose provider config_revision changed.
-      const nextRevisions = new Map(next.map((entry) => [entry.name, entry.config_revision]));
-      const keptDiscoveries: Record<string, ProviderDiscoveryState | undefined> = {};
-      for (const [name, state] of Object.entries(hostedDiscoveries)) {
-        const rev = nextRevisions.get(name);
-        if (rev && (!state?.result || state.result.config_revision === rev)) {
-          keptDiscoveries[name] = state;
-        }
-      }
-      hostedDiscoveries = keptDiscoveries;
-      hostedProviders = next;
-      hostedProvidersLoaded = true;
-    } catch (cause) {
-      if (controller.signal.aborted || session !== webSession) return;
-      if (cause instanceof APIError && cause.status === 401) {
-        handleFailure(cause);
-        return;
-      }
-      hostedProviders = [];
-      hostedProvidersLoaded = true;
-      if (
-        cause instanceof APIError &&
-        (cause.code === "hosted_browser_disabled" || cause.code === "provider_config_invalid")
-      ) {
-        hostedProvidersError = { code: cause.code, detail: cause.message };
-      } else if (cause instanceof APIError && cause.status >= 500) {
-        hostedProvidersError = {
-          code: cause.code || "provider_unavailable",
-          detail: cause.message,
-        };
-      } else if (hostedRoute) {
-        hostedProvidersError = {
-          code:
-            cause instanceof APIError
-              ? cause.code || "provider_unavailable"
-              : "provider_unavailable",
-          detail: cause instanceof Error ? cause.message : String(cause),
-        };
-      }
-    }
-  }
-
-  async function discoverHostedProvider(providerName: string, force = false): Promise<void> {
-    const session = webSession;
-    if (!session) return;
-    const existing = hostedDiscoveries[providerName];
-    if (!force && existing && (existing.loading || existing.result)) return;
-    hostedDiscoveryControllers.get(providerName)?.abort();
-    const controller = new AbortController();
-    hostedDiscoveryControllers.set(providerName, controller);
-    hostedDiscoveries = {
-      ...hostedDiscoveries,
-      [providerName]: {
-        loading: true,
-        result: existing?.result ?? null,
-        error: "",
-        code: "",
-      },
-    };
-    try {
-      const result = await discoverProviderVaults(session, providerName, controller.signal);
-      if (controller.signal.aborted || session !== webSession) return;
-      const currentSummary = hostedProviders.find((entry) => entry.name === providerName);
-      if (
-        (hostedProvidersLoaded && !currentSummary) ||
-        (currentSummary && currentSummary.config_revision !== result.config_revision)
-      ) {
-        await loadHostedProviders(session);
-        if (controller.signal.aborted || session !== webSession) return;
-      }
-      const updatedNames = { ...hostedVaultNames };
-      for (const v of result.vaults) {
-        updatedNames[`${providerName}:${v.id}`] = v.name;
-      }
-      hostedVaultNames = updatedNames;
-      hostedDiscoveries = {
-        ...hostedDiscoveries,
-        [providerName]: { loading: false, result, error: "", code: "" },
-      };
-    } catch (cause) {
-      if (controller.signal.aborted || session !== webSession) return;
-      if (cause instanceof APIError && cause.status === 401) {
-        handleFailure(cause);
-        return;
-      }
-      hostedDiscoveries = {
-        ...hostedDiscoveries,
-        [providerName]: {
-          loading: false,
-          result: null,
-          error: cause instanceof Error ? cause.message : String(cause),
-          code: cause instanceof APIError ? cause.code : "",
-        },
-      };
-    }
-  }
-
-  function ensureLocalVaultLoaded(session: string): void {
-    if (localVaultLoaded || !session) return;
-    localVaultLoaded = true;
-    void loadRoot();
-    void loadTagCatalog();
-    void loadNaturalProfiles(session);
-  }
-
-  function selectLocalVault(): void {
-    navOpen = false;
-    if (!hostedRoute) return;
-    hostedRoute = null;
-    photoMode = false;
-    docsPage = null;
-    pushPhotoHistory(null, "/");
-    ensureLocalVaultLoaded(webSession);
-  }
-
-  function enterHostedRoute(next: HostedVaultRoute): void {
-    navOpen = false;
-    activePanel = null;
-    reader = undefined;
-    shortcutHelpOpen = false;
-    manageTagsTarget = null;
-    batchTagsTargets = null;
-    photoMode = false;
-    docsPage = null;
-    hostedRoute = next;
-  }
-
-  function selectHostedVault(provider: ProviderSummary, vaultID: string, vaultName: string): void {
-    if (photoMode && retainedPhotoEditor() && !retainedPhotoEditor()!.canChangeTarget()) return;
-    hostedVaultNames = { ...hostedVaultNames, [`${provider.name}:${vaultID}`]: vaultName };
-    const next: HostedVaultRoute = { provider: provider.name, vaultID };
-    const changed =
-      hostedRoute?.provider !== next.provider || hostedRoute?.vaultID !== next.vaultID;
-    enterHostedRoute(next);
-    if (changed) {
-      pushPhotoHistory(null, hostedVaultRoutePath(provider.name, vaultID));
-    } else {
-      hostedRootTick += 1;
-    }
-  }
-
-  async function refreshHostedVaults(): Promise<void> {
-    const session = webSession;
-    if (!session) return;
-    await loadHostedProviders(session);
-    if (session !== webSession) return;
-    if (hostedRoute) {
-      await discoverHostedProvider(hostedRoute.provider, true);
-    }
-  }
-
   let hasProductions = $state(false);
   let productionsDiscoveryRevision = $state(0);
   $effect(() => {
     void productionsDiscoveryRevision;
     const session = webSession;
-    if (!session || hostedRoute) return;
+    if (!session) return;
     const controller = new AbortController();
     for (const listing of [
       generated.listPackages({ limit: 1 }, { session, signal: controller.signal }),
@@ -576,7 +329,7 @@
       const panel = activePanel?.kind === "versions" ? activePanel : null;
       nodeVersionError = "";
       nodeVersionLoading = false;
-      if (!session || !selection || hostedRoute) {
+      if (!session || !selection) {
         if (panel?.fromLink) activePanel = null;
         return;
       }
@@ -695,8 +448,6 @@
   );
   const albumScopeID = $derived(albumID || mapAlbumID);
   let photoAlbums = $state<PhotoAlbums>();
-  const scopedAlbum = $derived(photoAlbums?.items.find((item) => item.id === albumScopeID));
-  const missingPhotoAlbum = $derived(missingAlbum(photoAlbums, albumScopeID));
   let peopleView = $state<People>();
   let albumPhotos = $state<Photos>();
   let mapPhotos = $state<Photos>();
@@ -750,76 +501,32 @@
     event.preventDefault();
     event.returnValue = "";
   }
-  type DocsPage = "searches" | "productions" | "imports" | "trash" | "settings";
-  const docsPageTitles: Record<DocsPage, string> = {
-    searches: "Searches",
-    productions: "Productions",
-    imports: "Imports",
-    trash: "Trash",
-    settings: "Settings",
-  };
+  type DocsPage = "searches" | "productions" | "imports" | "trash";
   function pageAt(path: string): DocsPage | null {
     return path === "/searches" ||
       path === "/productions" ||
       path === "/imports" ||
-      path === "/trash" ||
-      path === "/settings"
+      path === "/trash"
       ? (path.slice(1) as DocsPage)
       : null;
   }
   let docsPage = $state(pageAt(webPath()));
-  const docsScreens: Record<DocsPage, generated.TelemetryEventPropertiesScreen | null> = {
+  const docsScreens = {
     searches: "saved_queries",
     productions: "bates",
     imports: "collections",
     trash: "trash",
-    settings: "settings",
-  };
+  } as const;
   function openDocsPage(page: DocsPage | null) {
     navOpen = false;
     if (docsPage === page) return;
-    const leavingSettings = docsPage === "settings";
     pushPhotoHistory(null, `${page ? `/${page}` : "/"}${location.search}${location.hash}`);
-    // Settings replaces the fragment with its section name; the kept query returns with the page.
-    if (leavingSettings && savedQueryDraft) replaceQueryURL(savedQueryDraft);
   }
   const leavePage = () => openDocsPage(null);
-  let settingsSection = $state(settingsSectionFromHash(location.hash));
-  function openSettings(section = "backups") {
-    if (photoMode && retainedPhotoEditor() && !retainedPhotoEditor()!.canChangeTarget()) return;
-    closePanel(activePanel)();
-    navOpen = false;
-    if (photoMode) {
-      clearPhotoNotice();
-      hiddenPhotoActionError = "";
-      const previous = activePhotos();
-      if (previous) previous.viewerReturn = undefined;
-      photoID = "";
-      photoMode = false;
-    }
-    settingsSection = settingsSectionFromHash(`#${section}`);
-    pushPhotoHistory(null, `/settings${location.search}#${settingsSection}`);
-  }
-  provideSettingsNavigation(openSettings);
   function syncPhotoLocation() {
     if (photoNavigation.blocked()) return;
     nodeVersionHash = location.hash;
-    const currentPath = webPath();
-    const nextHosted = parseHostedVaultRoute(currentPath);
-    if (nextHosted) {
-      enterHostedRoute(nextHosted);
-      if (webSession && !hostedDiscoveries[nextHosted.provider]) {
-        void discoverHostedProvider(nextHosted.provider, false);
-      }
-      photoNavigation.accept();
-      return;
-    }
-    if (hostedRoute) {
-      hostedRoute = null;
-      if (webSession) ensureLocalVaultLoaded(webSession);
-    }
-    if (!isPhotoPath(currentPath)) docsPage = pageAt(currentPath);
-    if (docsPage === "settings") settingsSection = settingsSectionFromHash(location.hash);
+    if (!isPhotoPath(webPath())) docsPage = pageAt(webPath());
     clearPhotoNotice();
     const id = new URLSearchParams(location.hash.slice(1)).get("photo") ?? "",
       path = webPath();
@@ -1181,8 +888,7 @@
     ].filter((photos): photos is Photos => !!photos);
     // The People directory reloads on return, so only an open one refreshes.
     const people = photoPath === "/photos/people" ? peopleView : undefined;
-    if (lists.some((photos) => photos.loading) || people?.loading || people?.suggestions.loading)
-      return false;
+    if (lists.some((photos) => photos.loading) || people?.loading) return false;
     // Documents show the same files, so they reload when the user returns to them.
     pendingPhotoDocuments = true;
     for (const photos of lists)
@@ -1196,7 +902,6 @@
         people?.refresh(),
       ]);
       listRefreshed = true;
-      if (people?.suggestions.error) throw new Error(people.suggestions.error);
     } finally {
       // A viewer's unavailable result must land after any older list rows.
       await settleReads(lists.map((photos) => photos.changed({ ...change, listRefreshed })));
@@ -1392,15 +1097,6 @@
   }
   let uploadChannel = $state<VerifiedUploadChannel | null>(null);
   let uploadChannelError = $state("");
-  let uploadConnectionState = $state<UploadConnectionState>("connecting");
-  let uploadReconnect: UploadReconnect | undefined;
-  let reconnectFocus: Element | null = null;
-  let reconnectFocusPending = false;
-  const reconnectUpload = (): void => {
-    reconnectFocus = document.activeElement?.closest('[role="dialog"]') ?? null;
-    reconnectFocusPending = !!document.activeElement?.matches(".notice button");
-    uploadReconnect?.retry();
-  };
   let directory = $state<Node | null>(null);
   let rows = $state<Row[]>([]);
   let stack = $state<Snapshot[]>([]);
@@ -1473,12 +1169,6 @@
   let naturalRerank = $state(false);
   let naturalSearchNote = $state("");
   let naturalProfilesError = $state("");
-  let naturalProfilesLoaded = $state(false);
-  // Shown as the shared Turn on hint rather than as text.
-  const searchByMeaningOff = "Search by meaning is off";
-  // Setup can outlast the Settings page, so its request and result belong to the session.
-  let localText = $state<SearchByMeaningSetup>({ readError: "", pending: false, error: "" });
-  let localTextRead: AbortController | undefined;
   let naturalRerankPending = $state(false);
   let naturalProfileDefaultPending = $state<{ request: number; session: string } | null>(null);
   let profileGeneration = 0;
@@ -1490,7 +1180,6 @@
   let auditError = $state("");
 
   let activePanel = $state<Panel | null>(null);
-  let vault = $state<VaultDrawer>();
   let exportHasJob = $state(false);
   let exportInput = $state<ExportInput | null>(null);
   let exportNotice = $state("");
@@ -1542,13 +1231,6 @@
   const snapshotActive = $derived(snapshot.state.status !== "idle");
   const tagBrowse = $derived(activeTagID !== "" && activeQuery === "");
   const panelScreen = $derived(activePanel ? panelScreens[activePanel.kind] : null);
-  // Upload drawers show their own channel notice, so the page banner would repeat it.
-  const uploadBannerVisible = $derived(
-    (uploadConnectionState === "failed" ||
-      uploadConnectionState === "manual" ||
-      uploadConnectionState === "fatal") &&
-      !(activePanel && ["photoImport", "upload", "mailbox", "loadFile"].includes(activePanel.kind)),
-  );
   const visibleScreen = $derived<generated.TelemetryEventPropertiesScreen>(
     shortcutHelpOpen
       ? "help"
@@ -1670,7 +1352,6 @@
     selectedSnapshotRows.map((row) => ({
       node_id: row.node_id,
       revision: snapshotTargetRevision(row, snapshot.overlays),
-      name: row.path,
     })),
   );
   const allVisibleSnapshotRowsSelected = $derived(
@@ -1690,22 +1371,10 @@
     naturalProfiles.some((profile) => profile.embedding_bindings.length > 0),
   );
   const sortedRows = $derived(orderRows(rows, sortField, sortDirection));
-  // Large result lists mount in steps so the first rows show sooner; the selected row is always mounted.
-  const ROW_STEP = 50;
-  let mountLimit = $state(ROW_STEP);
-  const mountedCount = $derived(
-    Math.max(mountLimit, sortedRows.findIndex((row) => row.node.id === selectedID) + 1),
-  );
-  $effect(() => {
-    if (mountedCount >= sortedRows.length) return;
-    const frame = requestAnimationFrame(() => (mountLimit = mountedCount + ROW_STEP));
-    return () => cancelAnimationFrame(frame);
-  });
   const visibleDocumentCount = $derived(
     sortedRows.filter((row) => row.node.kind === "file").length,
   );
   const showingResults = $derived(activeQuery !== "" || tagBrowse);
-  const emptyRoot = $derived(!showingResults && directory?.path === "/");
   const columns = $derived(
     snapshotActive
       ? resultColumns(snapshotResultsWidth, { match: false, actions: false })
@@ -1728,7 +1397,7 @@
     void inspectorGeneration;
     const source = selectedSource;
     const session = webSession;
-    if (!source || !session || hostedRoute) return;
+    if (!source || !session) return;
     // This live observation already matches the selected row.
     if (
       source.kind === "live" &&
@@ -1754,7 +1423,7 @@
     const controller = new AbortController();
     let current = true;
     inspectorHighlightSets = [];
-    if (!session || hostedRoute) return () => controller.abort();
+    if (!session) return () => controller.abort();
     void listSavedQueries(session, "highlight_set", 0, 1000)
       .then((page) => {
         if (!current) return;
@@ -1782,7 +1451,7 @@
     void key;
     snapshotQueryTerms = [];
     snapshotQueryHighlightError = "";
-    if (!inputs.session || !inputs.snapshot || hostedRoute) return () => controller.abort();
+    if (!inputs.session || !inputs.snapshot) return () => controller.abort();
     void readQueryHighlights(inputs.session, inputs.snapshot, controller.signal)
       .then((terms) => {
         if (current) snapshotQueryTerms = terms;
@@ -1839,7 +1508,6 @@
       ),
     ];
     const handleShortcut = (event: KeyboardEvent): void => {
-      if (hostedRoute) return;
       if (photoMode) {
         if (isPhotoShortcutSuppressed(event)) return;
         const rootHelpShortcut = event.shiftKey && (event.key === "/" || event.key === "?");
@@ -1878,28 +1546,13 @@
 
     mounted = true;
     const session = takeFragmentSession();
-    if (hostedRoute) {
-      // Clear unsupported #node or query fragments on hosted routes after
-      // taking the launcher session fragment, preserving /vaults/{provider}/{vault_id}.
-      savedQueryDraft = null;
-      queryDraftChanged = false;
-      queryDraftFromDefinition = false;
-      searchQuery = "";
-      if (location.hash) {
-        const clean = new URL(location.href);
-        clean.hash = "";
-        history.replaceState(history.state, "", clean.href);
-      }
-    }
     nodeVersionHash = location.hash;
-    if (!hostedRoute && !nodeVersionSelection && photoMode && photoID) {
+    if (!nodeVersionSelection && photoMode && photoID) {
       const url = new URL(location.href);
       url.hash = `photo=${encodeURIComponent(photoID)}`;
       photoNavigation.replace(history.state, url.href);
-    } else if (!hostedRoute && !nodeVersionSelection && savedQueryDraft)
-      replaceQueryURL(savedQueryDraft);
+    } else if (!nodeVersionSelection && savedQueryDraft) replaceQueryURL(savedQueryDraft);
     nodeVersionHash = location.hash;
-    settingsSection = settingsSectionFromHash(location.hash);
     photoNavigation.accept();
     if (session) activateBrowserSession(session);
     else
@@ -1920,75 +1573,41 @@
   });
 
   function activateBrowserSession(session: BrowserSession, keyLogin = false): void {
-    rememberSession(keyLogin ? null : session);
     disposeBrowserSession?.();
     webSession = session.token;
     hasProductions = false;
     keySession = keyLogin;
     error = "";
     uploadChannelError = "";
-    localVaultLoaded = false;
-    hostedProvidersLoaded = false;
-    hostedProvidersError = null;
-    if (!keyLogin || hostedRoute) {
-      void loadHostedProviders(session.token);
-    } else {
-      hostedProvidersLoaded = true;
-    }
-    if (hostedRoute) {
-      void discoverHostedProvider(hostedRoute.provider, true);
-    } else {
-      if (savedQueryDraft) queryBarOpen = true;
-      ensureLocalVaultLoaded(session.token);
-    }
+    if (savedQueryDraft) queryBarOpen = true;
+    void loadRoot();
+    void loadTagCatalog();
+    void loadNaturalProfiles(session.token);
     const reporter = startTelemetryReporting(session.token);
     telemetryReporting = reporter;
     sessionReporting = startSessionReporting(reporter);
-    uploadConnectionState = "connecting";
-    reconnectFocusPending = false;
-    reconnectFocus = null;
-    const reconnect = new UploadReconnect(session, (state, channel, cause) => {
-      if (!mounted || webSession !== session.token) return;
-      uploadConnectionState = state;
-      if (state === "connected" && channel) {
-        uploadChannel = channel;
-        uploadChannelError = "";
-        if (reconnectFocusPending) {
-          const target = reconnectFocus;
-          reconnectFocus = null;
-          reconnectFocusPending = false;
-          void tick().then(() => {
-            if (!mounted || webSession !== session.token) return;
-            if (!target) {
-              if (document.querySelector('[role="dialog"]')) return;
-              document.querySelector<HTMLElement>(".document-add-trigger")?.focus();
-              return;
-            }
-            if (!target.isConnected) return;
-            target
-              .querySelector<HTMLElement>(
-                ".chooser button:not(:disabled), .controls button:not(:disabled), .tool-body button:not(:disabled)",
-              )
-              ?.focus();
-          });
-        }
-      } else if (state === "fatal") {
-        if (cause instanceof APIError && (cause.status === 401 || cause.status === 403)) {
-          handleFailure(new APIError("Browser session rejected", 401, ""));
-        } else uploadChannelError = cause instanceof Error ? cause.message : String(cause);
-      } else if (state === "failed" || state === "manual") {
-        uploadChannelError = "Upload channel disconnected. Choose Reconnect.";
-      } else if (state === "reconnecting") uploadChannelError = "Reconnecting upload channel";
+    const channel = new VerifiedUploadChannel(session, undefined, () => {
+      if (uploadChannel !== channel) return;
+      uploadChannelError = keyLogin
+        ? "The verified upload channel ended. Reload and sign in again before selecting more files."
+        : "The verified upload channel ended. Run `docbank web` again before selecting more files.";
     });
-    uploadReconnect = reconnect;
-    reconnect.start();
+    void channel.connect().then(
+      () => {
+        if (mounted && webSession === session.token) uploadChannel = channel;
+        else channel.close();
+      },
+      (cause) => {
+        if (mounted && webSession === session.token)
+          uploadChannelError = cause instanceof Error ? cause.message : String(cause);
+      },
+    );
     const reporting = sessionReporting;
     disposeBrowserSession = () => {
       reporting.stop();
       reporter.stop();
       telemetryReporting = undefined;
-      reconnect.close();
-      if (uploadReconnect === reconnect) uploadReconnect = undefined;
+      channel.close();
     };
   }
 
@@ -2019,11 +1638,10 @@
   async function loadNaturalProfiles(session: string): Promise<void> {
     const request = ++profileGeneration;
     try {
-      const profiles = await generated.listDocumentProcessingProfiles(undefined, { session });
+      const profiles = await generated.listDocumentProcessingProfiles({ session });
       if (request !== profileGeneration || session !== webSession) return;
       naturalProfiles = profiles;
       naturalProfilesError = "";
-      naturalProfilesLoaded = true;
       const selected = selectNaturalSearchProfile(profiles);
       const defaultMode: NaturalSearchMode = selected ? "auto" : "names";
       if (snapshotActive) {
@@ -2049,7 +1667,6 @@
       if (request !== profileGeneration || session !== webSession) return;
       naturalProfileDefaultPending = null;
       naturalProfiles = [];
-      naturalProfilesLoaded = false;
       if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
       else
         naturalProfilesError = naturalSearchFallbackNote(
@@ -2080,7 +1697,7 @@
     row.focus({ preventScroll: true });
     row.scrollIntoView({ block: "nearest" });
     const dock = document.querySelector<HTMLElement>(".selection-dock");
-    const scroller = row.closest<HTMLElement>(".kit-table-viewport");
+    const scroller = row.closest<HTMLElement>(".kit-table-wrapper");
     if (!dock || !scroller) return;
     const rowBounds = row.getBoundingClientRect();
     const dockBounds = dock.getBoundingClientRect();
@@ -2234,7 +1851,6 @@
 
   function replaceRows(nextRows: Row[], reconcile: boolean): void {
     rows = nextRows;
-    if (!reconcile) mountLimit = ROW_STEP;
     bulkSelection = reconcile ? reconcileSelection(bulkSelection, nextRows) : clearSelection();
     pendingSelectionRange = false;
   }
@@ -2261,10 +1877,10 @@
   }
 
   function resetLocalSessionUI(): void {
-    rememberSession(null);
     readerRequest++;
     reader = undefined;
     clearToasts();
+    taggingOutcomeUnknown = false;
     leaveSnapshotMode();
     activePanel = null;
     savedQueryDraft = null;
@@ -2287,16 +1903,6 @@
     invalidateTagHotkeyMutation();
     disposeBrowserSession?.();
     disposeBrowserSession = undefined;
-    hostedProvidersController?.abort();
-    hostedProvidersController = undefined;
-    for (const c of hostedDiscoveryControllers.values()) c.abort();
-    hostedDiscoveryControllers.clear();
-    hostedProviders = [];
-    hostedProvidersLoaded = false;
-    hostedProvidersError = null;
-    hostedDiscoveries = {};
-    hostedVaultNames = {};
-    localVaultLoaded = false;
     sessionReporting = undefined;
     uploadChannel?.close();
     uploadChannel = null;
@@ -2326,9 +1932,6 @@
     activeQuery = "";
     activeTagID = "";
     naturalProfiles = [];
-    naturalProfilesLoaded = false;
-    localTextRead?.abort();
-    localText = { readError: "", pending: false, error: "" };
     naturalSearchMode = "names";
     naturalRerank = false;
     submittedSearchQuery = "";
@@ -2355,51 +1958,6 @@
       return;
     }
     error = cause instanceof Error ? cause.message : String(cause);
-  }
-
-  function readLocalTextStatus(): () => void {
-    localTextRead?.abort();
-    const controller = (localTextRead = new AbortController());
-    const session = webSession;
-    localText.readError = "";
-    void generated
-      .getLocalTextStatus({ session, signal: controller.signal })
-      .then((status) => {
-        if (controller.signal.aborted || session !== webSession) return;
-        localText.status = status;
-        if (status.active || status.restart_required) localText.error = "";
-      })
-      .catch((cause: unknown) => {
-        if (controller.signal.aborted || session !== webSession) return;
-        if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
-        else localText.readError = cause instanceof Error ? cause.message : String(cause);
-      });
-    return () => controller.abort();
-  }
-
-  // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
-  async function turnOnLocalText(): Promise<void> {
-    const session = webSession;
-    localText.pending = true;
-    localText.error = "";
-    let error = "";
-    try {
-      const plan = await generated.planLocalText({ server: "auto" }, { session });
-      await generated.applyLocalText(
-        { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
-        { session },
-      );
-    } catch (cause) {
-      if (session !== webSession) return;
-      if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
-      error = cause instanceof Error ? cause.message : String(cause);
-    }
-    if (session !== webSession) return;
-    localText.pending = false;
-    localText.error = error;
-    // Saving always leaves a restart pending, so a failed re-read still shows the restart step.
-    if (!error && localText.status) localText.status.restart_required = true;
-    readLocalTextStatus();
   }
 
   async function loadRoot(): Promise<void> {
@@ -2578,7 +2136,6 @@
           refreshing,
           session,
           controller.signal,
-          profile ? "" : searchByMeaningOff,
         );
         accepted = !!outcome;
         if (accepted && request === generation && requestedSort) applyResultSort(requestedSort);
@@ -2885,11 +2442,25 @@
         excerpt: result.excerpt || "",
         evidence: evidenceKindLabels(result.evidence.map((item) => item.kind)),
         naturalMode,
+        validity: result.validity,
       };
       hydrated.push(row);
     }
     if (request !== generation || session !== webSession || signal.aborted) return [];
     return hydrated;
+  }
+
+  function validityReason(validity: generated.DocumentResultValidity | undefined): string {
+    switch (validity?.state) {
+      case "superseded":
+        return `superseded by ${validity.superseded_by.map((next) => next.path).join(", ")}`;
+      case "expired":
+        return "expired";
+      case "not_yet_effective":
+        return "not yet effective";
+      default:
+        return "";
+    }
   }
 
   async function loadTaggedNodes(tagID: string, preferredSelectedID?: number): Promise<void> {
@@ -3027,7 +2598,6 @@
     return !!(
       naturalProfile &&
       searchSyntax === "simple" &&
-      query.sort.field !== "document_date" &&
       query.text.trim() &&
       (options?.page_size ?? 100) === 100 &&
       (!options?.profile || options.profile === naturalProfile.name) &&
@@ -3285,7 +2855,6 @@
       if (!inspectorRequestCurrent(request, tagGeneration, session, nodeID, sourceKey)) return;
       selectedLiveNode = listing.node;
       selectedLiveSourceKey = sourceKey ?? "";
-      selectedTagsError = "";
       selectedTags = sortTags(listing.items);
       selectedTagsTotal = listing.total;
       const source = selectedSource;
@@ -3449,14 +3018,11 @@
     batchTagsTargets = targets.map((target) => ({ ...target }));
   }
 
-  // A replay describes a historical success, so reload current observations
-  // instead of overwriting newer rows with the receipt's old revisions.
-  function refreshTaggedViews(): void {
-    const source = selectedSource;
-    const nodeID = selectedID;
+  function handleBatchTagsChanged(_receipt: BatchTagReceipt): void {
+    // A replay describes a historical success. Reload current observations
+    // instead of overwriting newer rows with the receipt's old revisions.
     refreshCurrentView();
-    if (source) void loadSelectedTags(source.nodeID, source.key);
-    else if (nodeID !== undefined) void loadSelectedTags(nodeID);
+    if (selectedID !== undefined) void loadSelectedTags(selectedID, selectedSource?.key);
   }
 
   function leaveSnapshotMode(resumeLive = false): void {
@@ -3741,6 +3307,12 @@
     void hiddenWorkspace?.refresh();
     void loadTagCatalog();
     refreshDocumentsView();
+  }
+
+  let taggingOutcomeUnknown = $state(false);
+  function handleUnknownTagging(): void {
+    taggingOutcomeUnknown = true;
+    refreshCurrentView();
   }
 
   function failToast(cause: unknown, session: string): void {
@@ -4104,53 +3676,6 @@
       ...parts.map((name, index) => ({ name, path: `/${parts.slice(0, index + 1).join("/")}` })),
     ];
   });
-  const tabTitle = $derived.by(() => {
-    let title: string;
-    if (!webSession) title = "Sign in";
-    else if (activePanel?.kind === "versions" && activePanel.fromLink) {
-      const linked = activePanel.linked;
-      const parent = linked?.node.path ? parentPath(linked.node.path) : "/";
-      title = nodeVersionError
-        ? "Version unavailable"
-        : linked
-          ? `${linked.node.name} (${linked.version.id})${parent === "/" ? "" : ` · ${parent}`}`
-          : "Version";
-    } else if (activePanel && systemPanelKinds.includes(activePanel.kind))
-      title = vault?.sectionLabel() ?? "System";
-    else if (reader) {
-      const parent = parentPath(reader.source.path);
-      title = parent === "/" ? reader.source.name : `${reader.source.name} · ${parent}`;
-    } else if (photoMode) {
-      const photoName = libraryWorkspace?.photoName();
-      const photos = activePhotos();
-      const person = photos?.personFilter;
-      if (hiddenMode) title = "Hidden";
-      else if (photoPath === "/photos/albums") title = "Albums";
-      else if (photoPath === "/photos/people") title = "People";
-      else if (missingPhotoAlbum) title = "Album not found";
-      else if (mapMode && (!tiles.tile_url || !photoValidated))
-        title = photoValidated && mapAlbumID && scopedAlbum ? `Map · ${scopedAlbum.name}` : "Map";
-      else if (photos?.comparing) title = "Compare photos";
-      else if (photos?.culling && photos.cull?.complete) title = "Pass complete";
-      else if (photoID || photos?.culling) title = (photoValidated && photoName) || "Photo";
-      else if (mapMode) title = mapAlbumID && scopedAlbum ? `Map · ${scopedAlbum.name}` : "Map";
-      else if (person && photos?.query.filters.person_ids?.includes(person.id))
-        title = photoValidated ? `${person.name} · Photos` : "Person photos";
-      else if (albumID) title = (photoValidated && scopedAlbum?.name) || "Album";
-      else title = "Photos";
-    } else if (docsPage) title = docsPageTitles[docsPage];
-    else if (activeQuery || queryBarOpen || snapshotActive) title = "Search";
-    else if (tagBrowse) title = activeTag?.name ?? "Tag";
-    else
-      title =
-        breadcrumbs.length > 2
-          ? `${breadcrumbs.at(-1)!.name} · ${parentPath(directory!.path!)}`
-          : breadcrumbs.at(-1)!.name;
-    return `${title} · Docbank`;
-  });
-  $effect(() => {
-    document.title = tabTitle;
-  });
 
   // Deep paths keep the first folder and the last two; the middle folds into a menu.
   const crumbItems = $derived<
@@ -4164,12 +3689,6 @@
         ]
       : breadcrumbs.map((crumb) => ({ key: crumb.path, ...crumb })),
   );
-
-  function openAllFiles(): void {
-    navOpen = false;
-    leavePage();
-    void openPath("/");
-  }
 
   async function openPath(path: string): Promise<void> {
     const request = ++generation;
@@ -4280,26 +3799,6 @@
   />
 {/snippet}
 
-{#snippet emptyAddMenu()}
-  {@render addMenu("start")}
-{/snippet}
-
-{#snippet addMenu(align: MenuAlign)}
-  <DocumentAddMenu
-    {align}
-    disabledReason={!directory || loading
-      ? "Waiting for the folder to load"
-      : uploadChannelError || (!uploadChannel ? "Connecting upload channel" : "")}
-    onselect={(choice) => {
-      if (!directory || loading || !uploadChannel || uploadChannelError) return;
-      activePanel =
-        choice === "files" || choice === "folder"
-          ? { kind: "upload", target: directory, picker: choice }
-          : { kind: choice, target: directory };
-    }}
-  />
-{/snippet}
-
 <svelte:window
   onpopstate={syncPhotoLocation}
   onhashchange={syncPhotoLocation}
@@ -4346,207 +3845,180 @@
   </main>
 {:else}
   <div class="app-shell">
+    <TelemetryNotice
+      {vaultID}
+      reporting={telemetryReporting}
+      onmanage={() => openPanel({ kind: "telemetry" })}
+    />
     <Toasts />
-    <nav
-      class="app-nav"
-      class:open={navOpen}
-      aria-label="Docbank navigation"
-      {@attach overlayScrollbars({ axis: "y" })}
-    >
+    <nav class="app-nav" class:open={navOpen} aria-label="Docbank navigation">
       <div class="brand">
         <span class="brand-mark"><LibraryIcon size="15" aria-hidden="true" /></span>
         Docbank
       </div>
-      <VaultSwitcher
-        providers={hostedProviders}
-        discoveries={hostedDiscoveries}
-        providersError={hostedProvidersError}
-        activeHosted={hostedRoute}
-        activeVaultName={activeHostedTarget?.name ?? ""}
-        onselectlocal={selectLocalVault}
-        onselecthosted={selectHostedVault}
-        ondiscover={(providerName, force) => void discoverHostedProvider(providerName, force)}
-        onretryproviders={() => void loadHostedProviders(webSession)}
-      />
-      {#if hostedRoute}
+      <div class="nav-group" aria-label="Workspaces">
+        <button
+          type="button"
+          class="nav-item"
+          aria-current={!photoMode ? "page" : undefined}
+          onclick={() => switchWorkspace(false)}
+          ><FileIcon size="16" aria-hidden="true" />Documents</button
+        >
+        <button
+          type="button"
+          class="nav-item"
+          aria-current={photoMode ? "page" : undefined}
+          onclick={() => switchWorkspace(true)}
+          ><ImageIcon size="16" aria-hidden="true" />Photos</button
+        >
+      </div>
+      {#if photoMode}
         <div class="nav-group">
           <button
             type="button"
             class="nav-item"
-            aria-current="page"
+            aria-current={photoPath === "/photos" ? "page" : undefined}
+            onclick={() => navigatePhotos("/photos")}
+            ><LibraryIcon size="16" aria-hidden="true" />Library</button
+          >
+          {#if tiles.tile_url || mapMode}<button
+              type="button"
+              class="nav-item"
+              aria-current={mapMode ? "page" : undefined}
+              onclick={() =>
+                navigatePhotos(
+                  mapMode ? photoPath : albumID ? `/photos/map/${albumID}` : "/photos/map",
+                )}><MapPinIcon size="16" aria-hidden="true" />Map</button
+            >{/if}
+          <button
+            type="button"
+            class="nav-item"
+            data-albums-nav
+            aria-current={photoPath === "/photos/albums" ? "page" : undefined}
+            onclick={() => navigatePhotos("/photos/albums")}
+            ><FoldersIcon size="16" aria-hidden="true" />Albums</button
+          >
+          {#if photoAlbums?.loadError}<span class="sidebar-album-error">Albums unavailable</span
+            ><Button size="sm" disabled={photoAlbums.busy} onclick={() => void photoAlbums?.load()}
+              >Retry albums</Button
+            >{/if}
+          {#each photoAlbums?.items ?? [] as album (album.id)}
+            <button
+              type="button"
+              class="nav-item album-item"
+              class:album-drop={dragOver === album.id}
+              title={album.name}
+              aria-current={albumID === album.id ? "page" : undefined}
+              onclick={() => navigatePhotos(`/photos/albums/${album.id}`)}
+              ondragover={(event) => {
+                if (event.dataTransfer?.types.includes(photoDragType) && photoAlbums?.drag) {
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "copy";
+                  dragOver = album.id;
+                }
+              }}
+              ondragleave={() => (dragOver = "")}
+              ondrop={(event) => {
+                dragOver = "";
+                void photoAlbums?.drop(album, event);
+              }}
+            >
+              {#if album.starred}<StarIcon size="14" aria-hidden="true" />{/if}<span
+                class="sidebar-album-name">{album.name}</span
+              ><span class="sidebar-album-count"
+                >{photoAlbums?.loadError || album.included_count === undefined
+                  ? "Count unavailable"
+                  : album.included_count.toLocaleString()}</span
+              >{#if photoAlbums?.targetID === album.id}<TargetIcon
+                  size="14"
+                  aria-label="B target"
+                />{/if}
+            </button>
+          {/each}
+          <button
+            type="button"
+            class="nav-item"
+            aria-current={photoPath === "/photos/people" ? "page" : undefined}
+            onclick={() => navigatePhotos("/photos/people")}
+            ><UserIcon size="16" aria-hidden="true" />People</button
+          >
+          <button
+            type="button"
+            class="nav-item"
+            aria-current={hiddenMode ? "page" : undefined}
+            onclick={() => navigatePhotos("/photos/hidden")}
+            ><EyeOffIcon size="16" aria-hidden="true" />Hidden</button
+          >
+          <button
+            type="button"
+            class="nav-item"
+            aria-label="Recoverable trash"
+            onclick={() => openPanel({ kind: "trash" })}
+            ><Trash2Icon size="16" aria-hidden="true" />Trash</button
+          >
+        </div>
+      {:else}
+        <div class="nav-group">
+          <button
+            type="button"
+            class="nav-item"
+            aria-current={!docsPage && !snapshotActive && !activeQuery && !tagBrowse
+              ? "page"
+              : undefined}
             onclick={() => {
               navOpen = false;
-              hostedRootTick += 1;
+              leavePage();
+              void openPath("/");
             }}
           >
             <HouseIcon size="16" aria-hidden="true" />All files
           </button>
-        </div>
-      {:else}
-        <div class="nav-group" aria-label="Workspaces">
           <button
             type="button"
             class="nav-item"
-            aria-current={!photoMode ? "page" : undefined}
-            onclick={() => switchWorkspace(false)}
-            ><FileIcon size="16" aria-hidden="true" />Documents</button
+            aria-label="Searches"
+            aria-current={docsPage === "searches" ? "page" : undefined}
+            onclick={() => openDocsPage("searches")}
           >
+            <BookmarkIcon size="16" aria-hidden="true" />Searches
+          </button>
+          {#if hasProductions || docsPage === "productions"}
+            <button
+              type="button"
+              class="nav-item"
+              aria-current={docsPage === "productions" ? "page" : undefined}
+              onclick={() => openDocsPage("productions")}
+            >
+              <StampIcon size="16" aria-hidden="true" />Productions
+            </button>
+          {/if}
           <button
             type="button"
             class="nav-item"
-            aria-current={photoMode ? "page" : undefined}
-            onclick={() => switchWorkspace(true)}
-            ><ImageIcon size="16" aria-hidden="true" />Photos</button
+            aria-label="Imports"
+            aria-current={docsPage === "imports" ? "page" : undefined}
+            onclick={() => openDocsPage("imports")}
           >
-        </div>
-        {#if photoMode}
-          <div class="nav-group">
-            <button
-              type="button"
-              class="nav-item"
-              aria-current={photoPath === "/photos" ? "page" : undefined}
-              onclick={() => navigatePhotos("/photos")}
-              ><LibraryIcon size="16" aria-hidden="true" />Library</button
-            >
-            {#if tiles.tile_url || mapMode}<button
-                type="button"
-                class="nav-item"
-                aria-current={mapMode ? "page" : undefined}
-                onclick={() =>
-                  navigatePhotos(
-                    mapMode ? photoPath : albumID ? `/photos/map/${albumID}` : "/photos/map",
-                  )}><MapPinIcon size="16" aria-hidden="true" />Map</button
-              >{/if}
-            <button
-              type="button"
-              class="nav-item"
-              data-albums-nav
-              aria-current={photoPath === "/photos/albums" ? "page" : undefined}
-              onclick={() => navigatePhotos("/photos/albums")}
-              ><FoldersIcon size="16" aria-hidden="true" />Albums</button
-            >
-            {#if photoAlbums?.loadError}<span class="sidebar-album-error">Albums unavailable</span
-              ><Button
-                size="sm"
-                disabled={photoAlbums.busy}
-                onclick={() => void photoAlbums?.load()}>Retry albums</Button
-              >{/if}
-            {#each photoAlbums?.items ?? [] as album (album.id)}
-              <button
-                type="button"
-                class="nav-item album-item"
-                class:album-drop={dragOver === album.id}
-                title={album.name}
-                aria-current={albumID === album.id ? "page" : undefined}
-                onclick={() => navigatePhotos(`/photos/albums/${album.id}`)}
-                ondragover={(event) => {
-                  if (event.dataTransfer?.types.includes(photoDragType) && photoAlbums?.drag) {
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = "copy";
-                    dragOver = album.id;
-                  }
-                }}
-                ondragleave={() => (dragOver = "")}
-                ondrop={(event) => {
-                  dragOver = "";
-                  void photoAlbums?.drop(album, event);
-                }}
-              >
-                {#if album.starred}<StarIcon size="14" aria-hidden="true" />{/if}<span
-                  class="sidebar-album-name">{album.name}</span
-                ><span class="sidebar-album-count"
-                  >{photoAlbums?.loadError || album.included_count === undefined
-                    ? "Count unavailable"
-                    : album.included_count.toLocaleString()}</span
-                >{#if photoAlbums?.targetID === album.id}<TargetIcon
-                    size="14"
-                    aria-label="B target"
-                  />{/if}
-              </button>
-            {/each}
-            <button
-              type="button"
-              class="nav-item"
-              aria-current={photoPath === "/photos/people" ? "page" : undefined}
-              onclick={() => navigatePhotos("/photos/people")}
-              ><UserIcon size="16" aria-hidden="true" />People</button
-            >
-            <button
-              type="button"
-              class="nav-item"
-              aria-current={hiddenMode ? "page" : undefined}
-              onclick={() => navigatePhotos("/photos/hidden")}
-              ><EyeOffIcon size="16" aria-hidden="true" />Hidden</button
-            >
-            <button
-              type="button"
-              class="nav-item"
-              aria-label="Recoverable trash"
-              onclick={() => openPanel({ kind: "trash" })}
-              ><Trash2Icon size="16" aria-hidden="true" />Trash</button
-            >
-          </div>
-        {:else}
-          <div class="nav-group">
-            <button
-              type="button"
-              class="nav-item"
-              aria-current={!docsPage && !snapshotActive && !activeQuery && !tagBrowse
-                ? "page"
-                : undefined}
-              onclick={openAllFiles}
-            >
-              <HouseIcon size="16" aria-hidden="true" />All files
-            </button>
-            <button
-              type="button"
-              class="nav-item"
-              aria-label="Searches"
-              aria-current={docsPage === "searches" ? "page" : undefined}
-              onclick={() => openDocsPage("searches")}
-            >
-              <BookmarkIcon size="16" aria-hidden="true" />Searches
-            </button>
-            {#if hasProductions || docsPage === "productions"}
-              <button
-                type="button"
-                class="nav-item"
-                aria-current={docsPage === "productions" ? "page" : undefined}
-                onclick={() => openDocsPage("productions")}
-              >
-                <StampIcon size="16" aria-hidden="true" />Productions
-              </button>
-            {/if}
-            <button
-              type="button"
-              class="nav-item"
-              aria-label="Imports"
-              aria-current={docsPage === "imports" ? "page" : undefined}
-              onclick={() => openDocsPage("imports")}
-            >
-              <HistoryIcon size="16" aria-hidden="true" />Imports
-            </button>
-            <button
-              type="button"
-              class="nav-item"
-              aria-label="Recoverable trash"
-              aria-current={docsPage === "trash" ? "page" : undefined}
-              onclick={() => openDocsPage("trash")}
-            >
-              <Trash2Icon size="16" aria-hidden="true" />Trash
-            </button>
-          </div>
-        {/if}
-        <div class="nav-group vault-nav">
-          <AppTooltip
-            text="Disk use, backups, protected folders, and search by meaning"
-            side="right"
-            ><button type="button" class="nav-item" onclick={() => openPanel({ kind: "storage" })}>
-              <ArchiveIcon size="16" aria-hidden="true" />System
-            </button></AppTooltip
+            <HistoryIcon size="16" aria-hidden="true" />Imports
+          </button>
+          <button
+            type="button"
+            class="nav-item"
+            aria-label="Recoverable trash"
+            aria-current={docsPage === "trash" ? "page" : undefined}
+            onclick={() => openDocsPage("trash")}
           >
+            <Trash2Icon size="16" aria-hidden="true" />Trash
+          </button>
         </div>
       {/if}
+      <div class="nav-group vault-nav">
+        <AppTooltip text="Disk use, backups, protected folders, and usage reporting" side="right"
+          ><button type="button" class="nav-item" onclick={() => openPanel({ kind: "storage" })}>
+            <ArchiveIcon size="16" aria-hidden="true" />System
+          </button></AppTooltip
+        >
+      </div>
     </nav>
     {#if navOpen}
       <button
@@ -4558,370 +4030,294 @@
     {/if}
 
     <div class="app-main" style:--content-inset={photoMode ? "var(--space-5)" : undefined}>
-      {#if hostedRoute}
-        {#if !hostedProvidersLoaded}
-          <div class="hosted-boot-loading" role="status">
-            <Spinner size={18} />
-            <span>Opening hosted vault…</span>
-          </div>
-        {:else if activeHostedTarget}
-          {#key hostedWorkspaceKey}
-            <HostedVaultWorkspace
-              session={webSession}
-              vault={activeHostedTarget}
-              discoveryBlocking={hostedDiscoveryBlocking}
-              {uploadChannel}
-              {uploadConnectionState}
-              {uploadChannelError}
-              rootNavigationTick={hostedRootTick}
-              {navOpen}
-              onopennav={() => (navOpen = !navOpen)}
-              onreconnectupload={reconnectUpload}
-              onauthfailure={handleFailure}
-              onbacktolocal={selectLocalVault}
-              onrefreshvaults={() => void refreshHostedVaults()}
-              onlock={() => void lock()}
-            />
-          {/key}
-        {/if}
-      {:else}
-        <TopBar class="app-top-bar">
-          {#snippet left()}
-            <span class="nav-toggle">
-              <IconAction
-                ariaLabel="Open navigation"
-                ariaExpanded={navOpen}
-                onclick={() => (navOpen = !navOpen)}
-              >
-                <MenuIcon size="18" aria-hidden="true" />
-              </IconAction>
-            </span>
-          {/snippet}
-          {#snippet search()}
-            {#if !photoMode}
-              <div class="search-controls">
-                <form
-                  class="search"
-                  onfocusin={() => (searchFocused = true)}
-                  onfocusout={() => (searchFocused = false)}
-                  onsubmit={(event) => {
-                    event.preventDefault();
-                    void submitDocumentSearch();
-                  }}
-                >
-                  <SearchInput
-                    bind:value={searchQuery}
-                    bind:inputEl={searchInputEl}
-                    placeholder={naturalSearchPlaceholder(searchSyntax)}
-                    ariaLabel="Search documents"
-                    block
-                    onclear={clearSearch}
-                  />
-                  {#if !searchFocused && !searchQuery}
-                    <span
-                      class="search-hint"
-                      onclick={() => searchInputEl?.focus()}
-                      role="presentation"
-                    >
-                      <AppTooltip text="Press / to search" align="end"
-                        ><KbdBadge keys={formatShortcutKeys("/")} /></AppTooltip
-                      >
-                    </span>
-                  {/if}
-                </form>
-                <SelectDropdown
-                  title="Search syntax"
-                  value={searchSyntax}
-                  options={searchSyntaxOptions}
-                  onchange={changeSearchSyntax}
-                />
-                {#if searchSyntax === "simple" && !snapshotActive && naturalSearchMode !== "names" && naturalProfile?.reranking_available}
-                  <label class="rerank-control">
-                    <Checkbox
-                      checked={naturalRerank}
-                      ariaLabel="Rerank results"
-                      onchange={changeNaturalRerank}
-                    />
-                    <span>Rerank results</span>
-                  </label>
-                {/if}
-                <AppTooltip text={queryDraftChanged ? "Unapplied changes" : ""}>
-                  <Button
-                    size="sm"
-                    ariaExpanded={queryBarOpen && !docsPage}
-                    onclick={() =>
-                      queryBarOpen && !docsPage ? closeQueryEditor() : openQueryEditor()}
-                  >
-                    <SlidersHorizontalIcon size="14" aria-hidden="true" />Advanced
-                    {#if queryDraftChanged}<span aria-hidden="true">•</span>{/if}
-                  </Button>
-                </AppTooltip>
-              </div>
-            {:else if photoSearchable && activePhotos()}
-              <div
-                class="search-controls"
-                inert={!!photoID || !!activePhotos()?.culling || !!activePhotos()?.comparing}
-              >
-                {#key activePhotos()}
-                  {#key activePhotos()?.queryResets}
-                    <PhotoSearch photos={activePhotos()!} />
-                  {/key}
-                {/key}
-              </div>
-            {:else if photoMode && photoPath !== "/photos/people" && !hiddenMode && photoValidated && photoState}
-              <!-- Library search stays in place on Albums and Map; submitting opens Library. -->
-              <div
-                class="search-controls"
-                role="search"
-                inert={!!photoID}
-                onsubmit={() => queueMicrotask(() => navigatePhotos("/photos"))}
-              >
-                {#key photoState.photos}
-                  {#key photoState.photos.queryResets}
-                    <PhotoSearch photos={photoState.photos} />
-                  {/key}
-                {/key}
-              </div>
-            {/if}
-          {/snippet}
-          {#snippet right()}
-            <div class="top-actions">
-              {#if !photoMode && !docsPage}
-                <ExportMenu
-                  downloadDisabled={!exportHasJob &&
-                    (snapshotActive
-                      ? (snapshotPage?.total ?? 0) === 0
-                      : visibleDocumentCount === 0)}
-                  ondownload={() => openExport()}
-                  onbates={() => openPanel({ kind: "bates" })}
-                />
-                <span class="divider" aria-hidden="true"></span>
-                <IconAction
-                  ariaLabel="Keyboard shortcuts and tag hotkeys"
-                  tip="Keyboard shortcuts and tag hotkeys (?)"
-                  onclick={openShortcutHelp}
-                >
-                  <KeyboardIcon size="16" aria-hidden="true" />
-                </IconAction>
-              {:else}
-                <IconAction
-                  ariaLabel="Keyboard shortcuts"
-                  tip="Keyboard shortcuts (?)"
-                  onclick={openShortcutHelp}
-                  ><KeyboardIcon size="16" aria-hidden="true" /></IconAction
-                >
-              {/if}
-              <IconAction ariaLabel="Settings" onclick={() => openSettings()}>
-                <SettingsIcon size="16" aria-hidden="true" />
-              </IconAction>
-              <ThemeToggle />
-              <IconAction
-                ariaLabel={keySession ? "Sign out" : "Lock web session"}
-                onclick={() => void lock()}
-              >
-                <LogOutIcon size="16" aria-hidden="true" />
-              </IconAction>
-            </div>
-          {/snippet}
-        </TopBar>
-
-        {#if photoMode && uploadBannerVisible}
-          <div class="banner error" data-kit-tone="danger">
-            <UploadChannelNotice
-              state={uploadConnectionState}
-              message={uploadChannelError}
-              onreconnect={reconnectUpload}
-            />
-          </div>
-        {/if}
-        {#if hiddenAccess?.lockError}<div class="photo-access-error">
-            <p role="alert">Hidden did not lock. {hiddenAccess.lockError}</p>
-            <Button
-              onclick={() => void (hiddenWorkspace ? hiddenWorkspace.lock() : hiddenAccess?.lock())}
-              >Retry lock</Button
+      <TopBar class="app-top-bar">
+        {#snippet left()}
+          <span class="nav-toggle">
+            <IconAction
+              ariaLabel="Open navigation"
+              ariaExpanded={navOpen}
+              onclick={() => (navOpen = !navOpen)}
             >
-          </div>{/if}
-        {#if savedQueryDraft && (queryBarOpen || queryDraftChanged)}
-          {#key queryEditorVersion}
-            <QueryBar
-              open={queryBarOpen && !photoMode && !docsPage}
-              session={webSession}
-              query={savedQueryDraft}
-              showExpression={queryDraftFromDefinition}
-              profile={snapshot.state.options?.profile ?? ""}
-              initialPageSize={snapshot.state.options?.page_size ?? 100}
-              runError={snapshot.state.error?.message}
-              profiles={naturalProfiles}
-              onchange={keepQueryDraft}
-              ondirty={(dirty, settings) => {
-                queryDraftRevision++;
-                queryDraftChanged = queryDraftFromDefinition || dirty;
-                queryDraftSettings = settings;
-              }}
-              onrun={(query, options) => {
-                if (keepsNaturalSearch(query, options)) {
-                  void runNaturalSearchSorted(query);
-                  return;
-                }
-                querySettingsApplied = true;
-                if (
-                  !snapshotActive &&
-                  activeQuery &&
-                  naturalSearchMode !== "names" &&
-                  naturalProfile
-                )
-                  filtersReplacedMeaningSearch = true;
-                void submitSnapshot(query, options);
-              }}
-              onsave={() => {
-                queryDraftChanged = true;
-                queryBarOpen = false;
-                openSavedQueries();
-              }}
-              onclose={closeQueryEditor}
-              oncancel={discardQueryDraft}
-              onauthfailure={handleFailure}
-            />
-          {/key}
-        {/if}
-
-        {#if photoMode}
-          {#if photoEventError}<p role="alert">{photoEventError}</p>{/if}
-          {#if hiddenMode && hiddenAccess}<HiddenPhotos
-              onperson={openPersonPhotos}
-              access={hiddenAccess}
-              undoState={photoUndo}
-              onhelp={openShortcutHelp}
-              tags={tagCatalog}
-              tagsError={tagCatalogError}
-              tagsLoading={tagCatalogLoading}
-              tagsTotal={tagCatalogTotal}
-              onloadtags={loadTagCatalog}
-              onloadmoretags={() => loadTagCatalog(true)}
-              onmetadatachanged={handlePhotoMetadataChanged}
-              onfaceschanged={handlePhotoFacesChanged}
-              shortcuts={shortcutManager}
-              bind:this={hiddenWorkspace}
-              onexport={requestExport}
-              {photoID}
-              onphotochange={changePhoto}
-              onconceal={clearPhoto}
-              onstate={(result, configuredVersion) => {
-                void acceptPhotoAccess(result, configuredVersion).catch((cause) => {
-                  void invalidateLibrary();
-                  photoAccessError = cause instanceof Error ? cause.message : String(cause);
-                });
-              }}
-              onaccessfailure={invalidateLibrary}
-              ontrashed={() => {
-                handleTrashed();
-                void hiddenWorkspace?.refresh();
-              }}
-              onunhidden={() => {
-                void invalidateLibrary();
-                void hiddenWorkspace?.refresh();
-              }}
-              onactionerror={(error) => (hiddenPhotoActionError = error)}
-              photoActionError={hiddenPhotoActionError}
-            />{:else if photoValidated && photoState}
-            <PhotoActionError
-              message={hiddenPhotoActionError}
-              ondismiss={() => (hiddenPhotoActionError = "")}
-            />
-            {#if photoPath === "/photos/people"}{#if peopleView}<PeopleView
-                  people={peopleView}
-                  cache={photoState.cache}
-                  onperson={openPersonPhotos}
-                />{/if}
-            {:else if photoPath === "/photos/albums"}{#if photoAlbums}<PhotoAlbumsIndex
-                  albums={photoAlbums}
-                  cache={photoState.cache}
-                  onnavigate={navigatePhotos}
-                  smartDisabled={photoState.photos.hiding || photoState.photos.trashing}
-                  onopensmart={(saved) => {
-                    if (saved.kind !== "query" || !photoState) return;
-                    if (photoState.photos.openSmartSet(saved)) navigatePhotos("/photos");
-                  }}
-                />{/if}
-            {:else if albumID}{#if albumPhotos}{#key albumPhotos}<PhotosWorkspace
-                    onperson={openPersonPhotos}
-                    {vaultID}
-                    onhelp={openShortcutHelp}
-                    tags={tagCatalog}
-                    tagsError={tagCatalogError}
-                    tagsLoading={tagCatalogLoading}
-                    tagsTotal={tagCatalogTotal}
-                    onloadtags={loadTagCatalog}
-                    onloadmoretags={() => loadTagCatalog(true)}
-                    onmetadatachanged={handlePhotoMetadataChanged}
-                    onfaceschanged={handlePhotoFacesChanged}
-                    shortcuts={shortcutManager}
-                    bind:this={libraryWorkspace}
-                    onexport={requestExport}
-                    photos={albumPhotos}
-                    cache={photoState.cache}
-                    albums={photoAlbums}
-                    {albumID}
-                    onnavigate={navigatePhotos}
-                    {photoID}
-                    onphotochange={changePhoto}
-                    ontrashed={(source) => handleTrashed(undefined, source)}
-                    onactionerror={(error) => (hiddenPhotoActionError = error)}
-                    onhidden={invalidateLibrary}
-                    oninvalidate={invalidateLibrary}
-                  />{/key}{/if}
-            {:else if mapMode}{#if mapAlbumID && missingPhotoAlbum}<EmptyState
-                  title="Album not found"
-                  ><Button onclick={() => navigatePhotos("/photos/albums")}>Back to albums</Button
-                  ></EmptyState
+              <MenuIcon size="18" aria-hidden="true" />
+            </IconAction>
+          </span>
+        {/snippet}
+        {#snippet search()}
+          {#if !photoMode}
+            <div class="search-controls">
+              <form
+                class="search"
+                onfocusin={() => (searchFocused = true)}
+                onfocusout={() => (searchFocused = false)}
+                onsubmit={(event) => {
+                  event.preventDefault();
+                  void submitDocumentSearch();
+                }}
+              >
+                <SearchInput
+                  bind:value={searchQuery}
+                  bind:inputEl={searchInputEl}
+                  placeholder={naturalSearchPlaceholder(searchSyntax)}
+                  ariaLabel="Search documents"
+                  block
+                  onclear={clearSearch}
+                />
+                {#if !searchFocused && !searchQuery}
+                  <span
+                    class="search-hint"
+                    onclick={() => searchInputEl?.focus()}
+                    role="presentation"
+                  >
+                    <AppTooltip text="Press / to search" align="end"
+                      ><KbdBadge keys={formatShortcutKeys("/")} /></AppTooltip
+                    >
+                  </span>
+                {/if}
+              </form>
+              <SelectDropdown
+                title="Search syntax"
+                value={searchSyntax}
+                options={searchSyntaxOptions}
+                onchange={changeSearchSyntax}
+              />
+              {#if searchSyntax === "simple" && !snapshotActive && naturalSearchMode !== "names" && naturalProfile?.reranking_available}
+                <label class="rerank-control">
+                  <Checkbox
+                    checked={naturalRerank}
+                    ariaLabel="Rerank results"
+                    onchange={changeNaturalRerank}
+                  />
+                  <span>Rerank results</span>
+                </label>
+              {/if}
+              <AppTooltip text={queryDraftChanged ? "Unapplied changes" : ""}>
+                <Button
+                  size="sm"
+                  ariaExpanded={queryBarOpen && !docsPage}
+                  onclick={() =>
+                    queryBarOpen && !docsPage ? closeQueryEditor() : openQueryEditor()}
                 >
-              {:else if !tiles.tile_url}<PhotosWorkspace
+                  <SlidersHorizontalIcon size="14" aria-hidden="true" />Advanced
+                  {#if queryDraftChanged}<span aria-hidden="true">•</span>{/if}
+                </Button>
+              </AppTooltip>
+            </div>
+          {:else if photoSearchable && activePhotos()}
+            <div
+              class="search-controls"
+              inert={!!photoID || !!activePhotos()?.culling || !!activePhotos()?.comparing}
+            >
+              {#key activePhotos()}
+                {#key activePhotos()?.queryResets}
+                  <PhotoSearch photos={activePhotos()!} />
+                {/key}
+              {/key}
+            </div>
+          {:else if photoMode && photoPath !== "/photos/people" && !hiddenMode && photoValidated && photoState}
+            <!-- Library search stays in place on Albums and Map; submitting opens Library. -->
+            <div
+              class="search-controls"
+              role="search"
+              inert={!!photoID}
+              onsubmit={() => queueMicrotask(() => navigatePhotos("/photos"))}
+            >
+              {#key photoState.photos}
+                {#key photoState.photos.queryResets}
+                  <PhotoSearch photos={photoState.photos} />
+                {/key}
+              {/key}
+            </div>
+          {/if}
+        {/snippet}
+        {#snippet right()}
+          <div class="top-actions">
+            {#if !photoMode && !docsPage}
+              <ExportMenu
+                downloadDisabled={!exportHasJob &&
+                  (snapshotActive ? (snapshotPage?.total ?? 0) === 0 : visibleDocumentCount === 0)}
+                ondownload={() => openExport()}
+                onbates={() => openPanel({ kind: "bates" })}
+              />
+              <span class="divider" aria-hidden="true"></span>
+              <IconAction
+                ariaLabel="Keyboard shortcuts and tag hotkeys"
+                tip="Keyboard shortcuts and tag hotkeys (?)"
+                onclick={openShortcutHelp}
+              >
+                <KeyboardIcon size="16" aria-hidden="true" />
+              </IconAction>
+            {:else}
+              <IconAction
+                ariaLabel="Keyboard shortcuts"
+                tip="Keyboard shortcuts (?)"
+                onclick={openShortcutHelp}><KeyboardIcon size="16" aria-hidden="true" /></IconAction
+              >
+            {/if}
+            <ThemeToggle />
+            <IconAction
+              ariaLabel={keySession ? "Sign out" : "Lock web session"}
+              onclick={() => void lock()}
+            >
+              <LogOutIcon size="16" aria-hidden="true" />
+            </IconAction>
+          </div>
+        {/snippet}
+      </TopBar>
+
+      {#if hiddenAccess?.lockError}<div class="photo-access-error">
+          <p role="alert">Hidden did not lock. {hiddenAccess.lockError}</p>
+          <Button
+            onclick={() => void (hiddenWorkspace ? hiddenWorkspace.lock() : hiddenAccess?.lock())}
+            >Retry lock</Button
+          >
+        </div>{/if}
+      {#if savedQueryDraft && (queryBarOpen || queryDraftChanged)}
+        {#key queryEditorVersion}
+          <QueryBar
+            open={queryBarOpen && !photoMode && !docsPage}
+            session={webSession}
+            query={savedQueryDraft}
+            showExpression={queryDraftFromDefinition}
+            profile={snapshot.state.options?.profile ?? ""}
+            initialPageSize={snapshot.state.options?.page_size ?? 100}
+            runError={snapshot.state.error?.message}
+            profiles={naturalProfiles}
+            onchange={keepQueryDraft}
+            ondirty={(dirty, settings) => {
+              queryDraftRevision++;
+              queryDraftChanged = queryDraftFromDefinition || dirty;
+              queryDraftSettings = settings;
+            }}
+            onrun={(query, options) => {
+              if (keepsNaturalSearch(query, options)) {
+                void runNaturalSearchSorted(query);
+                return;
+              }
+              querySettingsApplied = true;
+              if (!snapshotActive && activeQuery && naturalSearchMode !== "names" && naturalProfile)
+                filtersReplacedMeaningSearch = true;
+              void submitSnapshot(query, options);
+            }}
+            onsave={() => {
+              queryDraftChanged = true;
+              queryBarOpen = false;
+              openSavedQueries();
+            }}
+            onclose={closeQueryEditor}
+            oncancel={discardQueryDraft}
+            onauthfailure={handleFailure}
+          />
+        {/key}
+      {/if}
+
+      {#if photoMode}
+        {#if photoEventError}<p role="alert">{photoEventError}</p>{/if}
+        {#if hiddenMode && hiddenAccess}<HiddenPhotos
+            onperson={openPersonPhotos}
+            access={hiddenAccess}
+            undoState={photoUndo}
+            onhelp={openShortcutHelp}
+            tags={tagCatalog}
+            tagsError={tagCatalogError}
+            tagsLoading={tagCatalogLoading}
+            tagsTotal={tagCatalogTotal}
+            onloadtags={loadTagCatalog}
+            onloadmoretags={() => loadTagCatalog(true)}
+            onmetadatachanged={handlePhotoMetadataChanged}
+            onfaceschanged={handlePhotoFacesChanged}
+            shortcuts={shortcutManager}
+            bind:this={hiddenWorkspace}
+            onexport={requestExport}
+            {photoID}
+            onphotochange={changePhoto}
+            onconceal={clearPhoto}
+            onstate={(result, configuredVersion) => {
+              void acceptPhotoAccess(result, configuredVersion).catch((cause) => {
+                void invalidateLibrary();
+                photoAccessError = cause instanceof Error ? cause.message : String(cause);
+              });
+            }}
+            onaccessfailure={invalidateLibrary}
+            ontrashed={() => {
+              handleTrashed();
+              void hiddenWorkspace?.refresh();
+            }}
+            onunhidden={() => {
+              void invalidateLibrary();
+              void hiddenWorkspace?.refresh();
+            }}
+            onactionerror={(error) => (hiddenPhotoActionError = error)}
+            photoActionError={hiddenPhotoActionError}
+          />{:else if photoValidated && photoState}
+          <PhotoActionError
+            message={hiddenPhotoActionError}
+            ondismiss={() => (hiddenPhotoActionError = "")}
+          />
+          {#if photoPath === "/photos/people"}{#if peopleView}<PeopleView
+                people={peopleView}
+                cache={photoState.cache}
+                onperson={openPersonPhotos}
+              />{/if}
+          {:else if photoPath === "/photos/albums"}{#if photoAlbums}<PhotoAlbumsIndex
+                albums={photoAlbums}
+                cache={photoState.cache}
+                onnavigate={navigatePhotos}
+                smartDisabled={photoState.photos.hiding || photoState.photos.trashing}
+                onopensmart={(saved) => {
+                  if (saved.kind !== "query" || !photoState) return;
+                  if (photoState.photos.openSmartSet(saved)) navigatePhotos("/photos");
+                }}
+              />{/if}
+          {:else if albumID}{#if albumPhotos}{#key albumPhotos}<PhotosWorkspace
+                  onperson={openPersonPhotos}
+                  {vaultID}
+                  onhelp={openShortcutHelp}
+                  tags={tagCatalog}
+                  tagsError={tagCatalogError}
+                  tagsLoading={tagCatalogLoading}
+                  tagsTotal={tagCatalogTotal}
+                  onloadtags={loadTagCatalog}
+                  onloadmoretags={() => loadTagCatalog(true)}
+                  onmetadatachanged={handlePhotoMetadataChanged}
+                  onfaceschanged={handlePhotoFacesChanged}
+                  shortcuts={shortcutManager}
                   bind:this={libraryWorkspace}
-                  onperson={openPersonPhotos}
-                  {vaultID}
-                  onhelp={openShortcutHelp}
-                  tags={tagCatalog}
-                  tagsError={tagCatalogError}
-                  tagsLoading={tagCatalogLoading}
-                  tagsTotal={tagCatalogTotal}
-                  onloadtags={loadTagCatalog}
-                  onloadmoretags={() => loadTagCatalog(true)}
-                  onmetadatachanged={handlePhotoMetadataChanged}
-                  onfaceschanged={handlePhotoFacesChanged}
-                  shortcuts={shortcutManager}
-                  {mapMode}
-                  {tiles}
-                  photos={photoState.photos}
+                  onexport={requestExport}
+                  photos={albumPhotos}
                   cache={photoState.cache}
-                />{:else if mapPhotos}{#key mapPhotos}<PhotosWorkspace
-                    onperson={openPersonPhotos}
-                    {vaultID}
-                    onhelp={openShortcutHelp}
-                    tags={tagCatalog}
-                    tagsError={tagCatalogError}
-                    tagsLoading={tagCatalogLoading}
-                    tagsTotal={tagCatalogTotal}
-                    onloadtags={loadTagCatalog}
-                    onloadmoretags={() => loadTagCatalog(true)}
-                    onmetadatachanged={handlePhotoMetadataChanged}
-                    onfaceschanged={handlePhotoFacesChanged}
-                    shortcuts={shortcutManager}
-                    {mapMode}
-                    {tiles}
-                    bind:this={libraryWorkspace}
-                    onexport={requestExport}
-                    photos={mapPhotos}
-                    cache={photoState.cache}
-                    albums={photoAlbums}
-                    onnavigate={navigatePhotos}
-                    {photoID}
-                    onphotochange={changePhoto}
-                    ontrashed={(source) => handleTrashed(undefined, source)}
-                    onactionerror={(error) => (hiddenPhotoActionError = error)}
-                    onhidden={invalidateLibrary}
-                    oninvalidate={invalidateLibrary}
-                  />{/key}{/if}
-            {:else}{#key photoState.photos.contextID}<PhotosWorkspace
+                  albums={photoAlbums}
+                  {albumID}
+                  onnavigate={navigatePhotos}
+                  {photoID}
+                  onphotochange={changePhoto}
+                  ontrashed={(source) => handleTrashed(undefined, source)}
+                  onactionerror={(error) => (hiddenPhotoActionError = error)}
+                  onhidden={invalidateLibrary}
+                  oninvalidate={invalidateLibrary}
+                />{/key}{/if}
+          {:else if mapMode}{#if mapAlbumID && photoAlbums?.initialized && !photoAlbums.loading && !photoAlbums.busy && !photoAlbums.loadError && !photoAlbums.items.some((album) => album.id === mapAlbumID)}<EmptyState
+                title="Album not found"
+                ><Button onclick={() => navigatePhotos("/photos/albums")}>Back to albums</Button
+                ></EmptyState
+              >
+            {:else if !tiles.tile_url}<PhotosWorkspace
+                onperson={openPersonPhotos}
+                {vaultID}
+                onhelp={openShortcutHelp}
+                tags={tagCatalog}
+                tagsError={tagCatalogError}
+                tagsLoading={tagCatalogLoading}
+                tagsTotal={tagCatalogTotal}
+                onloadtags={loadTagCatalog}
+                onloadmoretags={() => loadTagCatalog(true)}
+                onmetadatachanged={handlePhotoMetadataChanged}
+                onfaceschanged={handlePhotoFacesChanged}
+                shortcuts={shortcutManager}
+                {mapMode}
+                {tiles}
+                photos={photoState.photos}
+                cache={photoState.cache}
+              />{:else if mapPhotos}{#key mapPhotos}<PhotosWorkspace
                   onperson={openPersonPhotos}
                   {vaultID}
                   onhelp={openShortcutHelp}
@@ -4934,16 +4330,11 @@
                   onmetadatachanged={handlePhotoMetadataChanged}
                   onfaceschanged={handlePhotoFacesChanged}
                   shortcuts={shortcutManager}
-                  uploadChannelError={uploadChannelError ||
-                    (!uploadChannel ? "The verified upload channel is unavailable." : "")}
-                  onadd={uploadChannel && !uploadChannelError
-                    ? () => openPanel({ kind: "photoImport" })
-                    : undefined}
                   {mapMode}
                   {tiles}
                   bind:this={libraryWorkspace}
                   onexport={requestExport}
-                  photos={photoState.photos}
+                  photos={mapPhotos}
                   cache={photoState.cache}
                   albums={photoAlbums}
                   onnavigate={navigatePhotos}
@@ -4954,945 +4345,917 @@
                   onhidden={invalidateLibrary}
                   oninvalidate={invalidateLibrary}
                 />{/key}{/if}
-          {:else if photoAccessError}<div class="photo-access-error">
-              <p role="alert">{photoAccessError}</p>
-              <Button onclick={() => void checkPhotoAccess?.()}>Retry</Button>
-            </div>{:else}<div class="photo-access-loading"><Spinner /></div>
+          {:else}{#key photoState.photos.contextID}<PhotosWorkspace
+                onperson={openPersonPhotos}
+                {vaultID}
+                onhelp={openShortcutHelp}
+                tags={tagCatalog}
+                tagsError={tagCatalogError}
+                tagsLoading={tagCatalogLoading}
+                tagsTotal={tagCatalogTotal}
+                onloadtags={loadTagCatalog}
+                onloadmoretags={() => loadTagCatalog(true)}
+                onmetadatachanged={handlePhotoMetadataChanged}
+                onfaceschanged={handlePhotoFacesChanged}
+                shortcuts={shortcutManager}
+                uploadChannelError={uploadChannelError ||
+                  (!uploadChannel ? "The verified upload channel is unavailable." : "")}
+                onadd={uploadChannel && !uploadChannelError
+                  ? () => openPanel({ kind: "photoImport" })
+                  : undefined}
+                {mapMode}
+                {tiles}
+                bind:this={libraryWorkspace}
+                onexport={requestExport}
+                photos={photoState.photos}
+                cache={photoState.cache}
+                albums={photoAlbums}
+                onnavigate={navigatePhotos}
+                {photoID}
+                onphotochange={changePhoto}
+                ontrashed={(source) => handleTrashed(undefined, source)}
+                onactionerror={(error) => (hiddenPhotoActionError = error)}
+                onhidden={invalidateLibrary}
+                oninvalidate={invalidateLibrary}
+              />{/key}{/if}
+        {:else if photoAccessError}<div class="photo-access-error">
+            <p role="alert">{photoAccessError}</p>
+            <Button onclick={() => void checkPhotoAccess?.()}>Retry</Button>
+          </div>{:else}<div class="photo-access-loading"><Spinner /></div>
+        {/if}
+      {:else if docsPage}
+        <ToolPage
+          title={docsPage === "searches"
+            ? "Searches"
+            : docsPage === "productions"
+              ? "Productions"
+              : docsPage === "imports"
+                ? "Imports"
+                : "Trash"}
+        >
+          {#if docsPage === "searches"}
+            {@render savedQueries(false, () => {})}
+            <TermReportDrawer
+              session={webSession}
+              initialExpression={searchQuery}
+              onclose={() => {}}
+              onauthfailure={handleFailure}
+            />
+          {:else if docsPage === "productions"}
+            <BatesExportDrawer
+              mode="productions"
+              session={webSession}
+              onclose={() => {}}
+              onauthfailure={handleFailure}
+            />
+          {:else if docsPage === "imports"}
+            <CollectionsDrawer
+              session={webSession}
+              onclose={() => {}}
+              onauthfailure={handleFailure}
+              onopenmember={openCollectionMember}
+              onqualityquery={openQueryEditor}
+              onnewquery={(id) =>
+                openQueryEditor(parseQuery(JSON.stringify({ filters: { collection_ids: [id] } })))}
+            />
+          {:else if docsPage === "trash"}
+            {@render trash(() => {})}
           {/if}
-        {:else if docsPage}
-          <ToolPage title={docsPageTitles[docsPage]}>
-            {#if docsPage === "searches"}
-              {@render savedQueries(false, () => {})}
-              <TermReportDrawer
-                session={webSession}
-                initialExpression={searchQuery}
-                onclose={() => {}}
-                onauthfailure={handleFailure}
-              />
-            {:else if docsPage === "productions"}
-              <BatesExportDrawer
-                mode="productions"
-                session={webSession}
-                onclose={() => {}}
-                onauthfailure={handleFailure}
-              />
-            {:else if docsPage === "imports"}
-              <CollectionsDrawer
-                session={webSession}
-                onclose={() => {}}
-                onauthfailure={handleFailure}
-                onallfiles={openAllFiles}
-                onopenmember={openCollectionMember}
-                onqualityquery={openQueryEditor}
-                onnewquery={(id) =>
-                  openQueryEditor(
-                    parseQuery(JSON.stringify({ filters: { collection_ids: [id] } })),
-                  )}
-              />
-            {:else if docsPage === "trash"}
-              {@render trash(() => {})}
-            {:else if docsPage === "settings"}
-              <SettingsPage
-                bind:section={settingsSection}
-                session={webSession}
-                tags={{
-                  items: tagCatalog,
-                  listed: tagCatalogListed,
-                  total: tagCatalogTotal,
-                  loading: tagCatalogLoading,
-                  error: tagCatalogError,
-                  onload: loadTagCatalog,
-                  onloadmore: () => loadTagCatalog(true),
-                  oncreated: () => void loadTagCatalog(false, true),
-                }}
-                searchByMeaning={localText}
-                onauthfailure={handleFailure}
-                onreadsearchbymeaning={readLocalTextStatus}
-                onturnonsearchbymeaning={turnOnLocalText}
-              />
-            {/if}
-          </ToolPage>
-        {:else}
-          {#if queryURLError}<p class="error" role="alert">
-              Query URL could not be loaded: {queryURLError}
-            </p>{/if}
+        </ToolPage>
+      {:else}
+        {#if queryURLError}<p class="error" role="alert">
+            Query URL could not be loaded: {queryURLError}
+          </p>{/if}
 
-          <main
-            class="workspace"
-            style:--inspector-width={inspectorWidth === undefined
-              ? "clamp(420px, 32vw, 480px)"
-              : `min(${inspectorWidth}px, 50vw)`}
+        <main
+          class="workspace"
+          style:--inspector-width={inspectorWidth === undefined
+            ? "clamp(420px, 32vw, 480px)"
+            : `min(${inspectorWidth}px, 50vw)`}
+        >
+          <section
+            class="browser"
+            class:hide-modified={!columns.modified}
+            class:hide-type={!columns.type}
+            class:hide-match={!columns.match}
+            aria-label="Vault browser"
+            {@attach (element) => watchWidth(element, (width) => (browserWidth = width))}
           >
-            <section
-              class="browser"
-              class:hide-modified={!columns.modified}
-              class:hide-type={!columns.type}
-              class:hide-match={!columns.match}
-              aria-label="Vault browser"
-              {@attach (element) => watchWidth(element, (width) => (browserWidth = width))}
-            >
-              {#if snapshotActive}
-                <div class="browser-toolbar">
-                  <div class="location">
-                    <div>
-                      <span class="location-kind kit-sr-only">Search results</span>
-                      <strong
-                        >{(snapshot.state.firstPage?.total ?? 0).toLocaleString()} result{snapshot
-                          .state.firstPage?.total === 1
-                          ? ""
-                          : "s"}</strong
-                      >
-                    </div>
-                  </div>
-                  <div class="toolbar-actions">
-                    {#if filtersReplacedMeaningSearch}<span role="status"
-                        >Filters search names and text only.</span
-                      >{/if}
-                    {#if snapshot.state.options?.profile}<span
-                        >Profile: {snapshot.state.options.profile}</span
-                      >{/if}
-                    <Button
-                      size="sm"
-                      disabled={snapshot.state.status !== "ready" ||
-                        !snapshot.state.firstPage?.total}
-                      onclick={() => openSnapshotActions("query")}
-                      ><TagIcon size={14} aria-hidden="true" /> Tag all…</Button
+            {#if snapshotActive}
+              <div class="browser-toolbar">
+                <div class="location">
+                  <div>
+                    <span class="location-kind kit-sr-only">Search results</span>
+                    <strong
+                      >{(snapshot.state.firstPage?.total ?? 0).toLocaleString()} result{snapshot
+                        .state.firstPage?.total === 1
+                        ? ""
+                        : "s"}</strong
                     >
-                    <Button size="sm" onclick={clearSearch}>Clear search</Button>
                   </div>
                 </div>
-                {#if snapshot.state.error}
-                  <div class="banner error" data-kit-tone="danger" role="alert">
-                    {snapshot.state.error.message}
-                  </div>
-                {/if}
-                {#if snapshot.retained && !snapshot.recoveryAction && !snapshot.actionsOpen}
-                  <TagRunNotice
-                    action={snapshot.retained}
-                    tags={tagCatalog}
-                    busy={snapshot.actionBusy}
-                    error={snapshot.actionError}
-                    onresume={() => void snapshot.resumeAction()}
-                    ondiscard={() => void snapshot.abandonAction()}
+                <div class="toolbar-actions">
+                  {#if filtersReplacedMeaningSearch}<span role="status"
+                      >Filters search names and text only.</span
+                    >{/if}
+                  {#if snapshot.state.options?.profile}<span
+                      >Profile: {snapshot.state.options.profile}</span
+                    >{/if}
+                  <Button
+                    size="sm"
+                    disabled={snapshot.state.status !== "ready" || !snapshot.state.firstPage?.total}
+                    onclick={() => openSnapshotActions("query")}
+                    ><TagIcon size={14} aria-hidden="true" /> Tag all…</Button
+                  >
+                  <Button size="sm" onclick={clearSearch}>Clear search</Button>
+                </div>
+              </div>
+              {#if snapshot.state.error}
+                <div class="banner error" role="alert">{snapshot.state.error.message}</div>
+              {/if}
+              {#if snapshot.retained && !snapshot.recoveryAction && !snapshot.actionsOpen}
+                <TagRunNotice
+                  action={snapshot.retained}
+                  tags={tagCatalog}
+                  busy={snapshot.actionBusy}
+                  error={snapshot.actionError}
+                  onresume={() => void snapshot.resumeAction()}
+                  ondiscard={() => void snapshot.abandonAction()}
+                />
+              {/if}
+              {#if snapshotPage && snapshotQuery}
+                <div class="snapshot-browser">
+                  <FacetSidebar
+                    facets={snapshotPage.facets}
+                    query={snapshotQuery}
+                    disabled={snapshot.state.status !== "ready"}
+                    {collectionNames}
+                    onchange={changeSnapshotQuery}
                   />
-                {/if}
-                {#if snapshotPage && snapshotQuery}
-                  <div class="snapshot-browser">
-                    <FacetSidebar
-                      facets={snapshotPage.facets}
-                      query={snapshotQuery}
-                      disabled={snapshot.state.status !== "ready"}
-                      {collectionNames}
-                      onchange={changeSnapshotQuery}
-                    />
-                    <section
-                      class="snapshot-results"
-                      aria-label="Frozen query results"
-                      {@attach (element) =>
-                        watchWidth(element, (width) => (snapshotResultsWidth = width))}
-                      data-snapshot-id={snapshotPage.snapshot_id}
-                      data-member-hash={snapshotPage.member_hash}
-                    >
-                      {#if snapshotPage.rows.length === 0}
-                        <EmptyState title="No matching documents">
-                          {#snippet icon()}<SearchIcon size="22" />{/snippet}
-                        </EmptyState>
-                      {:else}
-                        <Table class="snapshot-table" ariaLabel="Snapshot documents" zebra={false}>
-                          {#snippet header()}
-                            <th class="selection-column" scope="col">
-                              <Checkbox
-                                checked={allVisibleSnapshotRowsSelected}
-                                indeterminate={selectedSnapshotRows.length > 0 &&
-                                  !allVisibleSnapshotRowsSelected}
-                                ariaLabel="Select visible frozen documents"
-                                onchange={(checked) => snapshot.selectVisible(checked)}
-                              />
-                            </th>
-                            <TableHeaderCell
-                              label="Document"
-                              sortable
-                              sortDirection={snapshotQuery.sort.field === "name" ||
-                              snapshotQuery.sort.field === "path"
-                                ? snapshotQuery.sort.direction
-                                : null}
-                              onsort={() => sortSnapshot("name")}
+                  <section
+                    class="snapshot-results"
+                    aria-label="Frozen query results"
+                    {@attach (element) =>
+                      watchWidth(element, (width) => (snapshotResultsWidth = width))}
+                    data-snapshot-id={snapshotPage.snapshot_id}
+                    data-member-hash={snapshotPage.member_hash}
+                  >
+                    {#if snapshotPage.rows.length === 0}
+                      <EmptyState title="No matching documents">
+                        {#snippet icon()}<SearchIcon size="22" />{/snippet}
+                      </EmptyState>
+                    {:else}
+                      <Table class="snapshot-table" ariaLabel="Snapshot documents" zebra={false}>
+                        {#snippet header()}
+                          <th class="selection-column" scope="col">
+                            <Checkbox
+                              checked={allVisibleSnapshotRowsSelected}
+                              indeterminate={selectedSnapshotRows.length > 0 &&
+                                !allVisibleSnapshotRowsSelected}
+                              ariaLabel="Select visible frozen documents"
+                              onchange={(checked) => snapshot.selectVisible(checked)}
                             />
-                            <TableHeaderCell
-                              class="col-type"
-                              label="Type"
-                              sortable
-                              sortDirection={snapshotQuery.sort.field === "media_type"
-                                ? snapshotQuery.sort.direction
-                                : null}
-                              onsort={() => sortSnapshot("media_type")}
-                            />
-                            <TableHeaderCell
-                              label="Size"
-                              numeric
-                              sortable
-                              sortDirection={snapshotQuery.sort.field === "size"
-                                ? snapshotQuery.sort.direction
-                                : null}
-                              onsort={() => sortSnapshot("size")}
-                            />
-                            <TableHeaderCell
-                              class="col-modified"
-                              label="Modified"
-                              sortable
-                              sortDirection={snapshotQuery.sort.field === "modified_at"
-                                ? snapshotQuery.sort.direction
-                                : null}
-                              onsort={() => sortSnapshot("modified_at")}
-                            />
-                          {/snippet}
-                          {#snippet children()}
-                            {#each snapshotPage.rows as row (`${row.node_id}:${row.content_version_id}`)}
-                              <tr
-                                class:selected={row.node_id === snapshot.selectedID}
-                                tabindex="0"
-                                data-snapshot-node={row.node_id}
-                                aria-selected={row.node_id === snapshot.selectedID}
-                                onclick={(event) => {
+                          </th>
+                          <TableHeaderCell
+                            label="Document"
+                            sortable
+                            sortDirection={snapshotQuery.sort.field === "name" ||
+                            snapshotQuery.sort.field === "path"
+                              ? snapshotQuery.sort.direction
+                              : null}
+                            onsort={() => sortSnapshot("name")}
+                          />
+                          <TableHeaderCell
+                            class="col-type"
+                            label="Type"
+                            sortable
+                            sortDirection={snapshotQuery.sort.field === "media_type"
+                              ? snapshotQuery.sort.direction
+                              : null}
+                            onsort={() => sortSnapshot("media_type")}
+                          />
+                          <TableHeaderCell
+                            label="Size"
+                            numeric
+                            sortable
+                            sortDirection={snapshotQuery.sort.field === "size"
+                              ? snapshotQuery.sort.direction
+                              : null}
+                            onsort={() => sortSnapshot("size")}
+                          />
+                          <TableHeaderCell
+                            class="col-modified"
+                            label="Modified"
+                            sortable
+                            sortDirection={snapshotQuery.sort.field === "modified_at"
+                              ? snapshotQuery.sort.direction
+                              : null}
+                            onsort={() => sortSnapshot("modified_at")}
+                          />
+                        {/snippet}
+                        {#snippet children()}
+                          {#each snapshotPage.rows as row (`${row.node_id}:${row.content_version_id}`)}
+                            <tr
+                              class:selected={row.node_id === snapshot.selectedID}
+                              tabindex="0"
+                              data-snapshot-node={row.node_id}
+                              aria-selected={row.node_id === snapshot.selectedID}
+                              onclick={(event) => {
+                                snapshot.selectedID = row.node_id;
+                                if (event.detail < 2) reportAction(webSession, "document_opened");
+                              }}
+                              ondblclick={() =>
+                                openReader(
+                                  selectedSourceFromSnapshot(row, snapshotPage.observed_at),
+                                  currentInspectorNode?.id === row.node_id
+                                    ? currentInspectorNode.revision
+                                    : undefined,
+                                )}
+                              onkeydown={(event) => {
+                                if (event.key === "Enter") {
+                                  event.preventDefault();
+                                  event.stopPropagation();
                                   snapshot.selectedID = row.node_id;
-                                  if (event.detail < 2) reportAction(webSession, "document_opened");
-                                }}
-                                ondblclick={() =>
+                                  reportAction(webSession, "document_opened");
                                   openReader(
                                     selectedSourceFromSnapshot(row, snapshotPage.observed_at),
                                     currentInspectorNode?.id === row.node_id
                                       ? currentInspectorNode.revision
                                       : undefined,
-                                  )}
-                                onkeydown={(event) => {
-                                  if (event.key === "Enter") {
-                                    event.preventDefault();
-                                    event.stopPropagation();
-                                    snapshot.selectedID = row.node_id;
-                                    reportAction(webSession, "document_opened");
-                                    openReader(
-                                      selectedSourceFromSnapshot(row, snapshotPage.observed_at),
-                                      currentInspectorNode?.id === row.node_id
-                                        ? currentInspectorNode.revision
-                                        : undefined,
-                                    );
-                                  }
-                                }}
+                                  );
+                                }
+                              }}
+                            >
+                              <td
+                                class="selection-column"
+                                onclick={(event) => event.stopPropagation()}
+                                ondblclick={(event) => event.stopPropagation()}
                               >
-                                <td
-                                  class="selection-column"
-                                  onclick={(event) => event.stopPropagation()}
-                                  ondblclick={(event) => event.stopPropagation()}
-                                >
-                                  <Checkbox
-                                    checked={snapshot.selection.has(row.node_id)}
-                                    ariaLabel={`Select ${row.path}`}
-                                    onchange={(checked) => snapshot.toggleSelection(row, checked)}
-                                  />
-                                </td>
-                                <td
-                                  class="name-cell"
-                                  aria-label={row.matched_roles?.length
-                                    ? `${row.path}, people evidence: ${roleListLabel(row.matched_roles)}`
-                                    : row.path}
-                                >
-                                  <ResultName
-                                    name={row.name}
-                                    folder={parentPath(row.path)}
-                                    mime={row.mime_type}
-                                    roles={row.matched_roles}
-                                  />
-                                </td>
-                                <td class="type-cell col-type"
-                                  >{fileTypeLabel("file", row.mime_type)}</td
-                                >
-                                <td class="numeric">{formatBytes(row.size)}</td>
-                                <td class="date-cell col-modified">{formatDate(row.modified_at)}</td
-                                >
-                              </tr>
-                            {/each}
-                          {/snippet}
-                        </Table>
-                      {/if}
-                      <ResultsPager
-                        page={snapshotPage}
-                        offset={snapshot.state.offset}
-                        status={snapshot.state.status}
-                        onpage={(direction) => snapshot.page(direction)}
-                        onrunagain={runSnapshotAgain}
-                      />
-                    </section>
-                  </div>
-                {:else if snapshot.state.status === "loading"}
-                  <div class="loading"><Spinner size={16} /> Creating frozen snapshot…</div>
-                {:else}
-                  <div class="snapshot-failure">
-                    <p>Couldn't load the snapshot results.</p>
-                    {#if snapshot.state.query && snapshot.state.options}<Button
-                        onclick={runSnapshotAgain}>Run again</Button
-                      >{/if}
-                  </div>
-                {/if}
-              {:else}
-                <div class="browser-toolbar">
-                  <div class="location">
-                    <IconAction
-                      size="sm"
-                      ariaLabel="Back to previous directory"
-                      tip={stack.length === 0 ? "No previous folder" : "Back"}
-                      disabled={stack.length === 0}
-                      onclick={goBack}
-                    >
-                      <ArrowLeftIcon size="14" aria-hidden="true" />
-                    </IconAction>
-                    <div>
-                      <span class="location-kind" class:kit-sr-only={!tagBrowse}>
-                        {activeQuery
-                          ? "Search results"
-                          : tagBrowse
-                            ? "Documents tagged"
-                            : "Current folder"}
-                      </span>
-                      {#if activeQuery}
-                        <strong
-                          >{rows.length}{truncated ? "+" : ""} result{rows.length === 1
-                            ? ""
-                            : "s"}</strong
-                        >
-                      {:else if tagBrowse}
-                        <strong>{activeTag?.name ?? activeTagID}</strong>
-                      {:else}
-                        <nav class="breadcrumbs" aria-label="Folder path">
-                          <ol>
-                            {#each crumbItems as crumb, index (crumb.key)}
-                              <li>
-                                {#if index > 0}<ChevronRightIcon
-                                    size="16"
-                                    aria-hidden="true"
-                                  />{/if}
-                                {#if "hidden" in crumb}
-                                  <Menu>
-                                    <MenuTrigger ariaLabel="Folders in between">…</MenuTrigger>
-                                    <MenuContent ariaLabel="Folders in between">
-                                      {#each crumb.hidden as hidden (hidden.path)}
-                                        <MenuItem onselect={() => void openPath(hidden.path)}
-                                          >{hidden.name}</MenuItem
-                                        >
-                                      {/each}
-                                    </MenuContent>
-                                  </Menu>
-                                {:else if index === crumbItems.length - 1}
-                                  <span aria-current="page">{crumb.name}</span>
-                                {:else}
-                                  <button type="button" onclick={() => void openPath(crumb.path)}
-                                    >{crumb.name}</button
-                                  >
-                                {/if}
-                              </li>
-                            {/each}
-                          </ol>
-                        </nav>
-                      {/if}
-                    </div>
-                  </div>
-                  <div class="toolbar-actions">
-                    {#if tagBrowse}
-                      <span>
-                        {rows.length} shown
-                        {#if taggedTrashed > 0}
-                          · {taggedTrashed} trashed omitted{/if}
-                        {#if truncated}
-                          · first {taggedInspected} of {taggedTotal} assignments{/if}
-                      </span>
-                    {:else if !activeQuery}
-                      <span
-                        >{rows.length}{truncated ? "+" : ""} item{rows.length === 1
-                          ? ""
-                          : "s"}</span
-                      >
+                                <Checkbox
+                                  checked={snapshot.selection.has(row.node_id)}
+                                  ariaLabel={`Select ${row.path}`}
+                                  onchange={(checked) => snapshot.toggleSelection(row, checked)}
+                                />
+                              </td>
+                              <td class="name-cell" aria-label={row.path}>
+                                <ResultName
+                                  name={row.name}
+                                  folder={parentPath(row.path)}
+                                  mime={row.mime_type}
+                                />
+                              </td>
+                              <td class="type-cell col-type"
+                                >{fileTypeLabel("file", row.mime_type)}</td
+                              >
+                              <td class="numeric">{formatBytes(row.size)}</td>
+                              <td class="date-cell col-modified">{formatDate(row.modified_at)}</td>
+                            </tr>
+                          {/each}
+                        {/snippet}
+                      </Table>
                     {/if}
-                    <TagPicker
-                      value={tagFilterID}
-                      tags={tagCatalog}
-                      title={tagPickerTitle}
-                      placeholder="All tags"
-                      includeAll
-                      disabled={!directory && loading}
-                      onchange={changeTagFilter}
-                      manageDisabled={loading || tagCatalogLoading}
-                      onmanage={() => {
-                        if (loading || tagCatalogLoading) return;
-                        manageTagsTarget = null;
-                        activePanel = { kind: "tagCatalog" };
-                      }}
+                    <ResultsPager
+                      page={snapshotPage}
+                      offset={snapshot.state.offset}
+                      status={snapshot.state.status}
+                      onpage={(direction) => snapshot.page(direction)}
+                      onrunagain={runSnapshotAgain}
                     />
-                    <IconAction
-                      size="sm"
-                      ariaLabel="Refresh current view"
-                      tip="Refresh"
-                      onclick={refreshCurrentView}
-                    >
-                      <RefreshCwIcon size="14" aria-hidden="true" />
-                    </IconAction>
-                    {#if !showingResults}
-                      {@render addMenu("end")}
+                  </section>
+                </div>
+              {:else if snapshot.state.status === "loading"}
+                <div class="loading"><Spinner size={16} /> Creating frozen snapshot…</div>
+              {:else}
+                <div class="snapshot-failure">
+                  <p>No snapshot results were accepted.</p>
+                  {#if snapshot.state.query && snapshot.state.options}<Button
+                      onclick={runSnapshotAgain}>Run again</Button
+                    >{/if}
+                </div>
+              {/if}
+            {:else}
+              <div class="browser-toolbar">
+                <div class="location">
+                  <IconAction
+                    size="sm"
+                    ariaLabel="Back to previous directory"
+                    tip={stack.length === 0 ? "No previous folder" : "Back"}
+                    disabled={stack.length === 0}
+                    onclick={goBack}
+                  >
+                    <ArrowLeftIcon size="14" aria-hidden="true" />
+                  </IconAction>
+                  <div>
+                    <span class="location-kind" class:kit-sr-only={!tagBrowse}>
+                      {activeQuery
+                        ? "Search results"
+                        : tagBrowse
+                          ? "Documents tagged"
+                          : "Current folder"}
+                    </span>
+                    {#if activeQuery}
+                      <strong
+                        >{rows.length}{truncated ? "+" : ""} result{rows.length === 1
+                          ? ""
+                          : "s"}</strong
+                      >
+                    {:else if tagBrowse}
+                      <strong>{activeTag?.name ?? activeTagID}</strong>
+                    {:else}
+                      <nav class="breadcrumbs" aria-label="Folder path">
+                        <ol>
+                          {#each crumbItems as crumb, index (crumb.key)}
+                            <li>
+                              {#if index > 0}<ChevronRightIcon size="16" aria-hidden="true" />{/if}
+                              {#if "hidden" in crumb}
+                                <Menu>
+                                  <MenuTrigger ariaLabel="Folders in between">…</MenuTrigger>
+                                  <MenuContent ariaLabel="Folders in between">
+                                    {#each crumb.hidden as hidden (hidden.path)}
+                                      <MenuItem onselect={() => void openPath(hidden.path)}
+                                        >{hidden.name}</MenuItem
+                                      >
+                                    {/each}
+                                  </MenuContent>
+                                </Menu>
+                              {:else if index === crumbItems.length - 1}
+                                <span aria-current="page">{crumb.name}</span>
+                              {:else}
+                                <button type="button" onclick={() => void openPath(crumb.path)}
+                                  >{crumb.name}</button
+                                >
+                              {/if}
+                            </li>
+                          {/each}
+                        </ol>
+                      </nav>
                     {/if}
                   </div>
                 </div>
-
-                {#if error}
-                  <div class="banner error" data-kit-tone="danger" role="alert">{error}</div>
-                {/if}
-                {#if uploadBannerVisible}
-                  <div class="banner error" data-kit-tone="danger">
-                    <UploadChannelNotice
-                      state={uploadConnectionState}
-                      message={uploadChannelError}
-                      onreconnect={reconnectUpload}
-                    />
-                  </div>
-                {/if}
-                {#if naturalSearchNote === searchByMeaningOff}
-                  <!-- Discovery can finish after the search, so the hint waits for it to confirm. -->
-                  {#if naturalProfilesLoaded && !naturalProfile && !localText.status?.restart_required}
-                    <div class="banner search-note" role="status" aria-live="polite">
-                      <SearchByMeaningHint onturnon={() => openSettings("search-by-meaning")} />
-                    </div>
+                <div class="toolbar-actions">
+                  {#if tagBrowse}
+                    <span>
+                      {rows.length} shown
+                      {#if taggedTrashed > 0}
+                        · {taggedTrashed} trashed omitted{/if}
+                      {#if truncated}
+                        · first {taggedInspected} of {taggedTotal} assignments{/if}
+                    </span>
+                  {:else if !activeQuery}
+                    <span
+                      >{rows.length}{truncated ? "+" : ""} item{rows.length === 1 ? "" : "s"}</span
+                    >
                   {/if}
-                {:else if naturalSearchNote}
-                  <div class="banner search-note" role="status" aria-live="polite">
-                    {naturalSearchNote}
-                  </div>
-                {/if}
-                {#if naturalProfilesError}
-                  <div class="banner search-note" role="status">{naturalProfilesError}</div>
-                {/if}
-                {#if naturalRerankPending}
-                  <div class="banner search-note" role="status" aria-live="polite">
-                    Reranking results… Base results are shown.
-                  </div>
-                {/if}
-                {#if shortcutError}
-                  <div
-                    class="banner error"
-                    data-kit-tone="danger"
-                    role="alert"
-                    aria-label="Keyboard shortcut error"
+                  <TagPicker
+                    value={tagFilterID}
+                    tags={tagCatalog}
+                    title={tagPickerTitle}
+                    placeholder="All tags"
+                    includeAll
+                    disabled={!directory && loading}
+                    onchange={changeTagFilter}
+                    manageDisabled={loading || tagCatalogLoading}
+                    onmanage={() => {
+                      if (loading || tagCatalogLoading) return;
+                      manageTagsTarget = null;
+                      activePanel = { kind: "tagCatalog" };
+                    }}
+                  />
+                  <IconAction
+                    size="sm"
+                    ariaLabel="Refresh current view"
+                    tip="Refresh"
+                    onclick={refreshCurrentView}
                   >
-                    {shortcutError}
-                  </div>
-                {/if}
-                {#if shortcutNotice}
-                  <div
-                    class="banner shortcut-notice"
-                    role="status"
-                    aria-live="polite"
-                    aria-label="Keyboard shortcut status"
-                  >
-                    {shortcutNotice}
-                  </div>
-                {/if}
-                {#if loading}
-                  <div class="loading"><Spinner size={16} /> Loading vault…</div>
-                {:else if rows.length === 0}
-                  <EmptyState
-                    title={activeQuery
-                      ? "No matching documents"
-                      : tagBrowse
-                        ? "No documents with this tag"
-                        : emptyRoot
-                          ? "No documents yet"
-                          : "Empty folder"}
-                    description={tagBrowse && taggedTrashed > 0
-                      ? `${taggedTrashed} trashed assignment${taggedTrashed === 1 ? " is" : "s are"} omitted.`
-                      : emptyRoot
-                        ? "Add files or a folder to start your vault."
-                        : undefined}
-                    children={emptyRoot ? emptyAddMenu : undefined}
-                  >
-                    {#snippet icon()}
-                      {#if activeQuery}
-                        <SearchIcon size="22" />
-                      {:else if tagBrowse}
-                        <TagIcon size="22" />
-                      {:else}
-                        <FolderIcon size="22" />
-                      {/if}
-                    {/snippet}
-                  </EmptyState>
-                {:else}
-                  <Table ariaLabel="Documents" zebra={false} unsorted>
-                    {#snippet header()}
-                      <th class="selection-column" scope="col">
-                        {#if visibleDocumentCount > 0}<Checkbox
-                            checked={allVisibleDocumentsSelected}
-                            indeterminate={selectedCount > 0 && !allVisibleDocumentsSelected}
-                            ariaLabel="Select visible documents"
-                            onchange={selectAllVisibleDocuments}
-                          />{/if}
-                      </th>
-                      <TableHeaderCell
-                        label="Document"
-                        sortable
-                        sortDirection={sortField ===
-                        (activeQuery !== "" || tagBrowse ? "path" : "name")
-                          ? sortDirection
-                          : null}
-                        onsort={() => sortBy(activeQuery !== "" || tagBrowse ? "path" : "name")}
-                      />
-                      <TableHeaderCell
-                        class="col-type"
-                        label="Type"
-                        sortable
-                        sortDirection={sortField === "type" ? sortDirection : null}
-                        onsort={() => sortBy("type")}
-                      />
-                      <TableHeaderCell
-                        label="Size"
-                        numeric
-                        sortable
-                        sortDirection={sortField === "size" ? sortDirection : null}
-                        onsort={() => sortBy("size")}
-                      />
-                      <TableHeaderCell
-                        class="col-modified"
-                        label="Modified"
-                        sortable
-                        sortDirection={sortField === "modified" ? sortDirection : null}
-                        onsort={() => sortBy("modified")}
-                      />
-                      {#if activeQuery}<TableHeaderCell class="col-match" label="Match" />{/if}
-                      {#if similarAvailable}<TableHeaderCell
-                          ><span class="kit-sr-only">Actions</span></TableHeaderCell
-                        >{/if}
-                    {/snippet}
-                    {#snippet children()}
-                      {#each sortedRows.slice(0, mountedCount) as row (row.node.id)}
-                        <tr
-                          class:selected={row.node.id === selectedID}
-                          data-live-node={row.node.id}
-                          data-node-id={row.node.id}
-                          tabindex="0"
-                          aria-selected={row.node.id === selectedID}
-                          ondblclick={() => activate(row, true)}
-                          onclick={(event) => event.detail < 2 && openDocument(row.node.id)}
-                          onkeydown={(event) => {
-                            if (event.key === "Enter") {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              activate(row);
-                            }
-                          }}
-                        >
-                          <td
-                            class="selection-column"
-                            onclick={(event) => {
-                              event.stopPropagation();
-                              pendingSelectionRange = event.shiftKey;
-                            }}
-                            ondblclick={(event) => event.stopPropagation()}
-                            onkeydown={(event) => event.stopPropagation()}
-                          >
-                            {#if row.node.kind === "file"}
-                              <Checkbox
-                                checked={bulkSelection.selectedIDs.has(row.node.id)}
-                                ariaLabel={`Select ${activeQuery || tagBrowse ? row.path : row.node.name}`}
-                                onchange={(checked) => toggleBulkSelection(row, checked)}
-                              />
-                            {/if}
-                          </td>
-                          <td
-                            class:name-cell={showingResults}
-                            aria-label={showingResults &&
-                            row.node.kind === "file" &&
-                            !matchExcerpt(row)
-                              ? row.path
-                              : undefined}
-                          >
-                            {#if showingResults && row.node.kind === "file"}
-                              <ResultName
-                                name={row.node.name}
-                                folder={parentPath(row.path)}
-                                mime={row.node.mime_type}
-                                excerpt={matchExcerpt(row)}
-                              />
-                            {:else}
-                              <span class="document-name">
-                                <FileTypeIcon kind={row.node.kind} mime={row.node.mime_type} />
-                                <span>{showingResults ? row.path : row.node.name}</span>
-                              </span>
-                            {/if}
-                          </td>
-                          <td class="type-cell col-type"
-                            >{fileTypeLabel(row.node.kind, row.node.mime_type)}</td
-                          >
-                          <td class="numeric"
-                            >{row.node.kind === "dir" ? "—" : formatBytes(row.node.size)}</td
-                          >
-                          <td class="date-cell col-modified">{formatDate(row.node.modified_at)}</td>
-                          {#if activeQuery}
-                            <td class="col-match">
-                              <div class="search-evidence">
-                                {#if row.match}<Chip
-                                    size="xs"
-                                    tone={row.match === "content" ? "info" : "neutral"}
-                                    >{row.match}</Chip
-                                  >{/if}
-                                {#each row.evidence ?? [] as kind (kind)}<Chip size="xs" tone="info"
-                                    >{kind}</Chip
-                                  >{/each}
-                              </div>
-                            </td>
-                          {/if}
-                          {#if similarAvailable}
-                            <td
-                              onkeydown={(event) => event.stopPropagation()}
-                              ondblclick={(event) => event.stopPropagation()}
-                            >
-                              {#if row.node.kind === "file" && row.node.current_version_id}
-                                <IconAction
-                                  size="sm"
-                                  ariaLabel={`Find documents similar to ${row.node.name}`}
-                                  tip="Find similar documents"
-                                  onclick={(event) => {
-                                    event.stopPropagation();
-                                    activePanel = {
-                                      kind: "processing",
-                                      target: row,
-                                      intent: "similar",
-                                      scope: [
-                                        ...new Set(
-                                          rows
-                                            .filter((item) => item.node.kind === "file")
-                                            .flatMap((item) =>
-                                              item.node.current_version_id
-                                                ? [item.node.current_version_id]
-                                                : [],
-                                            ),
-                                        ),
-                                      ],
-                                    };
-                                  }}><ScanSearchIcon size="18" aria-hidden="true" /></IconAction
-                                >
-                              {/if}
-                            </td>
-                          {/if}
-                        </tr>
-                      {/each}
-                    {/snippet}
-                  </Table>
-                {/if}
-              {/if}
-            </section>
+                    <RefreshCwIcon size="14" aria-hidden="true" />
+                  </IconAction>
+                  {#if !showingResults}
+                    <DocumentAddMenu
+                      disabledReason={!directory || loading
+                        ? "Waiting for the folder to load"
+                        : uploadChannelError || (!uploadChannel ? "Connecting upload channel" : "")}
+                      onselect={(choice) => {
+                        if (!directory || loading || !uploadChannel || uploadChannelError) return;
+                        activePanel =
+                          choice === "files" || choice === "folder"
+                            ? { kind: "upload", target: directory, picker: choice }
+                            : { kind: choice, target: directory };
+                      }}
+                    />
+                  {/if}
+                </div>
+              </div>
 
-            <PanelResizer
-              name="documents"
-              label="Resize document inspector"
-              bind:width={inspectorWidth}
-              min={320}
-              max={720}
-            />
-            <aside
-              class="detail"
-              aria-label="Document inspector"
-              {@attach overlayScrollbars({ axis: "y" })}
-            >
-              {#if selectedSnapshot}
-                <DocumentInspector
-                  onpublished={() => productionsDiscoveryRevision++}
-                  onproductions={() => openDocsPage("productions")}
-                  session={webSession}
-                  source={selectedSource ?? undefined}
-                  authorizationRevision={currentInspectorNode?.revision}
-                  onauthfailure={handleFailure}
-                  node={currentInspectorNode ?? undefined}
-                  path={selectedSnapshot.path}
-                  snapshot={selectedSnapshot}
-                  collectionName={collectionNames[selectedSnapshot.display_collection_id ?? ""]}
-                  snapshotID={snapshot.state.page?.snapshot_id}
-                  onopen={selectedSource && hasDocumentReader(selectedSource)
+              {#if error}
+                <div class="banner error" role="alert">{error}</div>
+              {/if}
+              {#if naturalSearchNote}
+                <div class="banner search-note" role="status" aria-live="polite">
+                  {naturalSearchNote}
+                </div>
+              {/if}
+              {#if naturalProfilesError}
+                <div class="banner search-note" role="status">{naturalProfilesError}</div>
+              {/if}
+              {#if naturalRerankPending}
+                <div class="banner search-note" role="status" aria-live="polite">
+                  Reranking results… Base results are shown.
+                </div>
+              {/if}
+              {#if shortcutError}
+                <div class="banner error" role="alert" aria-label="Keyboard shortcut error">
+                  {shortcutError}
+                </div>
+              {/if}
+              {#if shortcutNotice}
+                <div
+                  class="banner shortcut-notice"
+                  role="status"
+                  aria-live="polite"
+                  aria-label="Keyboard shortcut status"
+                >
+                  {shortcutNotice}
+                </div>
+              {/if}
+              {#if loading}
+                <div class="loading"><Spinner size={16} /> Loading vault…</div>
+              {:else if rows.length === 0}
+                <EmptyState
+                  title={activeQuery
+                    ? "No matching documents"
+                    : tagBrowse
+                      ? "No documents with this tag"
+                      : "Empty folder"}
+                  description={tagBrowse && taggedTrashed > 0
+                    ? `${taggedTrashed} trashed assignment${taggedTrashed === 1 ? " is" : "s are"} omitted.`
+                    : undefined}
+                >
+                  {#snippet icon()}
+                    {#if activeQuery}
+                      <SearchIcon size="22" />
+                    {:else if tagBrowse}
+                      <TagIcon size="22" />
+                    {:else}
+                      <FolderIcon size="22" />
+                    {/if}
+                  {/snippet}
+                </EmptyState>
+              {:else}
+                <Table ariaLabel="Documents" zebra={false} unsorted>
+                  {#snippet header()}
+                    <th class="selection-column" scope="col">
+                      {#if visibleDocumentCount > 0}<Checkbox
+                          checked={allVisibleDocumentsSelected}
+                          indeterminate={selectedCount > 0 && !allVisibleDocumentsSelected}
+                          ariaLabel="Select visible documents"
+                          onchange={selectAllVisibleDocuments}
+                        />{/if}
+                    </th>
+                    <TableHeaderCell
+                      label="Document"
+                      sortable
+                      sortDirection={sortField ===
+                      (activeQuery !== "" || tagBrowse ? "path" : "name")
+                        ? sortDirection
+                        : null}
+                      onsort={() => sortBy(activeQuery !== "" || tagBrowse ? "path" : "name")}
+                    />
+                    <TableHeaderCell
+                      class="col-type"
+                      label="Type"
+                      sortable
+                      sortDirection={sortField === "type" ? sortDirection : null}
+                      onsort={() => sortBy("type")}
+                    />
+                    <TableHeaderCell
+                      label="Size"
+                      numeric
+                      sortable
+                      sortDirection={sortField === "size" ? sortDirection : null}
+                      onsort={() => sortBy("size")}
+                    />
+                    <TableHeaderCell
+                      class="col-modified"
+                      label="Modified"
+                      sortable
+                      sortDirection={sortField === "modified" ? sortDirection : null}
+                      onsort={() => sortBy("modified")}
+                    />
+                    {#if activeQuery}<TableHeaderCell class="col-match" label="Match" />{/if}
+                    {#if similarAvailable}<TableHeaderCell
+                        ><span class="kit-sr-only">Actions</span></TableHeaderCell
+                      >{/if}
+                  {/snippet}
+                  {#snippet children()}
+                    {#each sortedRows as row (row.node.id)}
+                      <tr
+                        class:selected={row.node.id === selectedID}
+                        data-live-node={row.node.id}
+                        data-node-id={row.node.id}
+                        tabindex="0"
+                        aria-selected={row.node.id === selectedID}
+                        ondblclick={() => activate(row, true)}
+                        onclick={(event) => event.detail < 2 && openDocument(row.node.id)}
+                        onkeydown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            activate(row);
+                          }
+                        }}
+                      >
+                        <td
+                          class="selection-column"
+                          onclick={(event) => {
+                            event.stopPropagation();
+                            pendingSelectionRange = event.shiftKey;
+                          }}
+                          ondblclick={(event) => event.stopPropagation()}
+                          onkeydown={(event) => event.stopPropagation()}
+                        >
+                          {#if row.node.kind === "file"}
+                            <Checkbox
+                              checked={bulkSelection.selectedIDs.has(row.node.id)}
+                              ariaLabel={`Select ${activeQuery || tagBrowse ? row.path : row.node.name}`}
+                              onchange={(checked) => toggleBulkSelection(row, checked)}
+                            />
+                          {/if}
+                        </td>
+                        <td
+                          class:name-cell={showingResults}
+                          aria-label={showingResults &&
+                          row.node.kind === "file" &&
+                          !matchExcerpt(row)
+                            ? row.path
+                            : undefined}
+                        >
+                          {#if showingResults && row.node.kind === "file"}
+                            <ResultName
+                              name={row.node.name}
+                              folder={parentPath(row.path)}
+                              mime={row.node.mime_type}
+                              excerpt={matchExcerpt(row)}
+                            />
+                          {:else}
+                            <span class="document-name">
+                              <FileTypeIcon kind={row.node.kind} mime={row.node.mime_type} />
+                              <span>{showingResults ? row.path : row.node.name}</span>
+                            </span>
+                          {/if}
+                          {#if validityReason(row.validity)}
+                            <div
+                              class="search-evidence validity-reason"
+                              title={validityReason(row.validity)}
+                            >
+                              {validityReason(row.validity)}
+                            </div>
+                          {/if}
+                        </td>
+                        <td class="type-cell col-type"
+                          >{fileTypeLabel(row.node.kind, row.node.mime_type)}</td
+                        >
+                        <td class="numeric"
+                          >{row.node.kind === "dir" ? "—" : formatBytes(row.node.size)}</td
+                        >
+                        <td class="date-cell col-modified">{formatDate(row.node.modified_at)}</td>
+                        {#if activeQuery}
+                          <td class="col-match">
+                            <div class="search-evidence">
+                              {#if row.match}<Chip
+                                  size="xs"
+                                  tone={row.match === "content" ? "info" : "neutral"}
+                                  >{row.match}</Chip
+                                >{/if}
+                              {#each row.evidence ?? [] as kind (kind)}<Chip size="xs" tone="info"
+                                  >{kind}</Chip
+                                >{/each}
+                            </div>
+                          </td>
+                        {/if}
+                        {#if similarAvailable}
+                          <td
+                            onkeydown={(event) => event.stopPropagation()}
+                            ondblclick={(event) => event.stopPropagation()}
+                          >
+                            {#if row.node.kind === "file" && row.node.current_version_id}
+                              <IconAction
+                                size="sm"
+                                ariaLabel={`Find documents similar to ${row.node.name}`}
+                                tip="Find similar documents"
+                                onclick={(event) => {
+                                  event.stopPropagation();
+                                  activePanel = {
+                                    kind: "processing",
+                                    target: row,
+                                    intent: "similar",
+                                    scope: [
+                                      ...new Set(
+                                        rows
+                                          .filter((item) => item.node.kind === "file")
+                                          .flatMap((item) =>
+                                            item.node.current_version_id
+                                              ? [item.node.current_version_id]
+                                              : [],
+                                          ),
+                                      ),
+                                    ],
+                                  };
+                                }}><ScanSearchIcon size="18" aria-hidden="true" /></IconAction
+                              >
+                            {/if}
+                          </td>
+                        {/if}
+                      </tr>
+                    {/each}
+                  {/snippet}
+                </Table>
+              {/if}
+            {/if}
+          </section>
+
+          <PanelResizer
+            name="documents"
+            label="Resize document inspector"
+            bind:width={inspectorWidth}
+            min={320}
+            max={720}
+          />
+          <aside class="detail" aria-label="Document inspector">
+            {#if selectedSnapshot}
+              <DocumentInspector
+                session={webSession}
+                source={selectedSource ?? undefined}
+                authorizationRevision={currentInspectorNode?.revision}
+                onauthfailure={handleFailure}
+                node={currentInspectorNode ?? undefined}
+                path={selectedSnapshot.path}
+                snapshot={selectedSnapshot}
+                collectionName={collectionNames[selectedSnapshot.display_collection_id ?? ""]}
+                snapshotID={snapshot.state.page?.snapshot_id}
+                onopen={selectedSource && hasDocumentReader(selectedSource)
+                  ? () => openReader(selectedSource, currentInspectorNode?.revision)
+                  : undefined}
+                previewAvailable={!!selectedSource &&
+                  currentInspectorNode?.id === selectedSource.nodeID}
+                overlay={selectedSnapshotOverlay ?? undefined}
+                protected={membership?.protected}
+                tags={selectedTags}
+                tagsLoading={selectedTagsLoading}
+                tagsError={selectedTagsError}
+                profiles={naturalProfiles}
+                onprocess={() => selectedSource && void processInspectedSource(selectedSource)}
+                onversions={() => (activePanel = { kind: "versions" })}
+                onprovenance={() => (activePanel = { kind: "provenance" })}
+                onhistory={() => (activePanel = { kind: "history" })}
+                onremovetag={currentInspectorNode && !currentInspectorNode.trashed_at
+                  ? removeInspectedTag
+                  : undefined}
+                tagsDisabled={removingTag || selectedTagsLoading || selectedTagsError !== ""}
+                tagsDisabledReason={selectedTagsError !== ""
+                  ? "Tags couldn't be loaded"
+                  : "Loading tags…"}
+                ontags={currentInspectorNode && !currentInspectorNode.trashed_at
+                  ? () => {
+                      if (currentInspectorNode)
+                        manageTagsTarget = {
+                          node: currentInspectorNode,
+                          path: currentInspectorPath,
+                        };
+                    }
+                  : undefined}
+                {trashing}
+                ontrash={currentInspectorNode && !currentInspectorNode.trashed_at
+                  ? () => void trashSnapshotDocument()
+                  : undefined}
+              >
+                {#snippet preview(ondisplay)}
+                  <VerifiedPreview
+                    {ondisplay}
+                    {processingRevision}
+                    onprocess={(source) => void processInspectedSource(source)}
+                    bind:activeTab={inspectorContentTab}
+                    session={webSession}
+                    source={selectedSource!}
+                    authorizationRevision={currentInspectorNode!.revision}
+                    profileName={snapshot.state.options?.profile ?? ""}
+                    observed={selectedRenditionObservation}
+                    queryTerms={snapshotQueryTerms}
+                    queryHighlightError={snapshotQueryHighlightError}
+                    highlightSets={inspectorHighlightSets}
+                    snapshotPosition={selectedSnapshotPosition}
+                    snapshotTotal={snapshotPage?.total}
+                    canPrevious={snapshot.state.status === "ready" &&
+                      (selectedSnapshotPosition ?? 0) > 0}
+                    canNext={snapshot.state.status === "ready" &&
+                      selectedSnapshotPosition !== undefined &&
+                      selectedSnapshotPosition + 1 < (snapshotPage?.total ?? 0)}
+                    snapshotExpired={snapshot.state.status === "expired"}
+                    onnavigate={(direction) => snapshot.navigateDocument(direction)}
+                    onreturnfocus={() =>
+                      document
+                        .querySelector<HTMLElement>(
+                          `tr[data-snapshot-node="${snapshot.selectedID}"]`,
+                        )
+                        ?.focus()}
+                    onauthfailure={handleFailure}
+                  />
+                {/snippet}
+              </DocumentInspector>
+            {:else if !snapshotActive && selected}
+              <DocumentInspector
+                session={webSession}
+                source={selectedSource ?? undefined}
+                authorizationRevision={currentInspectorNode?.revision}
+                onauthfailure={handleFailure}
+                node={selected.node}
+                path={selected.path}
+                protected={membership?.protected}
+                tags={selectedTags}
+                tagsLoading={selectedTagsLoading}
+                tagsError={selectedTagsError}
+                onremovetag={removeInspectedTag}
+                tagsDisabled={removingTag ||
+                  loading ||
+                  selectedTagsLoading ||
+                  selectedTagsError !== "" ||
+                  pendingTagHotkey !== "" ||
+                  liveSelectionNeedsRefresh}
+                tagsDisabledReason={liveSelectionNeedsRefresh
+                  ? "Refresh this view first"
+                  : selectedTagsError !== ""
+                    ? "Tags couldn't be loaded"
+                    : pendingTagHotkey !== ""
+                      ? "Applying a tag shortcut"
+                      : "Loading tags…"}
+                previewAvailable={selected.node.kind === "file" &&
+                  !!selectedSource &&
+                  currentInspectorNode?.id === selectedSource.nodeID &&
+                  !liveSelectionNeedsRefresh}
+                actionsDisabled={liveSelectionNeedsRefresh}
+                profiles={naturalProfiles}
+                ontags={() => {
+                  if (!loading && selected) manageTagsTarget = selected;
+                }}
+                onopen={selected.node.kind === "dir"
+                  ? () => {
+                      if (selected) void activate(selected);
+                    }
+                  : selectedSource && hasDocumentReader(selectedSource)
                     ? () => openReader(selectedSource, currentInspectorNode?.revision)
                     : undefined}
-                  previewAvailable={!!selectedSource &&
-                    currentInspectorNode?.id === selectedSource.nodeID}
-                  overlay={selectedSnapshotOverlay ?? undefined}
-                  protected={membership?.protected}
-                  tags={selectedTags}
-                  tagsLoading={selectedTagsLoading}
-                  tagsError={selectedTagsError}
-                  profiles={naturalProfiles}
-                  onprocess={() => selectedSource && void processInspectedSource(selectedSource)}
-                  onversions={() => (activePanel = { kind: "versions" })}
-                  onprovenance={() => (activePanel = { kind: "provenance" })}
-                  onhistory={() => (activePanel = { kind: "history" })}
-                  onremovetag={currentInspectorNode && !currentInspectorNode.trashed_at
-                    ? removeInspectedTag
-                    : undefined}
-                  tagsDisabled={removingTag || selectedTagsLoading || selectedTagsError !== ""}
-                  tagsDisabledReason={selectedTagsError !== ""
-                    ? "Tags couldn't be loaded"
-                    : "Loading tags…"}
-                  ontags={currentInspectorNode && !currentInspectorNode.trashed_at
-                    ? () => {
-                        if (currentInspectorNode)
-                          manageTagsTarget = {
-                            node: currentInspectorNode,
-                            path: currentInspectorPath,
-                          };
-                      }
-                    : undefined}
-                  {trashing}
-                  ontrash={currentInspectorNode && !currentInspectorNode.trashed_at
-                    ? () => void trashSnapshotDocument()
-                    : undefined}
-                >
-                  {#snippet preview(ondisplay)}
-                    <VerifiedPreview
-                      {ondisplay}
-                      {processingRevision}
-                      onprocess={(source) => void processInspectedSource(source)}
-                      bind:activeTab={inspectorContentTab}
-                      session={webSession}
-                      source={selectedSource!}
-                      authorizationRevision={currentInspectorNode!.revision}
-                      profileName={snapshot.state.options?.profile ?? ""}
-                      observed={selectedRenditionObservation}
-                      queryTerms={snapshotQueryTerms}
-                      queryHighlightError={snapshotQueryHighlightError}
-                      highlightSets={inspectorHighlightSets}
-                      snapshotPosition={selectedSnapshotPosition}
-                      snapshotTotal={snapshotPage?.total}
-                      canPrevious={snapshot.state.status === "ready" &&
-                        (selectedSnapshotPosition ?? 0) > 0}
-                      canNext={snapshot.state.status === "ready" &&
-                        selectedSnapshotPosition !== undefined &&
-                        selectedSnapshotPosition + 1 < (snapshotPage?.total ?? 0)}
-                      snapshotExpired={snapshot.state.status === "expired"}
-                      onnavigate={(direction) => snapshot.navigateDocument(direction)}
-                      onreturnfocus={() =>
-                        document
-                          .querySelector<HTMLElement>(
-                            `tr[data-snapshot-node="${snapshot.selectedID}"]`,
-                          )
-                          ?.focus()}
-                      onauthfailure={handleFailure}
-                    />
-                  {/snippet}
-                </DocumentInspector>
-              {:else if !snapshotActive && selected}
-                <DocumentInspector
-                  onpublished={() => productionsDiscoveryRevision++}
-                  onproductions={() => openDocsPage("productions")}
-                  session={webSession}
-                  source={selectedSource ?? undefined}
-                  authorizationRevision={currentInspectorNode?.revision}
-                  onauthfailure={handleFailure}
-                  node={selected.node}
-                  path={selected.path}
-                  protected={membership?.protected}
-                  tags={selectedTags}
-                  tagsLoading={selectedTagsLoading}
-                  tagsError={selectedTagsError}
-                  onremovetag={removeInspectedTag}
-                  tagsDisabled={removingTag ||
-                    loading ||
-                    selectedTagsLoading ||
-                    selectedTagsError !== "" ||
-                    pendingTagHotkey !== "" ||
-                    liveSelectionNeedsRefresh}
-                  tagsDisabledReason={liveSelectionNeedsRefresh
-                    ? "Refresh this view first"
-                    : selectedTagsError !== ""
-                      ? "Tags couldn't be loaded"
-                      : pendingTagHotkey !== ""
-                        ? "Applying a tag shortcut"
-                        : "Loading tags…"}
-                  previewAvailable={selected.node.kind === "file" &&
-                    !!selectedSource &&
-                    currentInspectorNode?.id === selectedSource.nodeID &&
-                    !liveSelectionNeedsRefresh}
-                  actionsDisabled={liveSelectionNeedsRefresh}
-                  profiles={naturalProfiles}
-                  ontags={() => {
-                    if (!loading && selected) manageTagsTarget = selected;
-                  }}
-                  onopen={selected.node.kind === "dir"
-                    ? () => {
-                        if (selected) void activate(selected);
-                      }
-                    : selectedSource && hasDocumentReader(selectedSource)
-                      ? () => openReader(selectedSource, currentInspectorNode?.revision)
-                      : undefined}
-                  onversions={selected.node.kind === "file"
-                    ? () => (activePanel = { kind: "versions" })
-                    : undefined}
-                  onprovenance={() => (activePanel = { kind: "provenance" })}
-                  onhistory={() => (activePanel = { kind: "history" })}
-                  onprocess={selected.node.kind === "file"
-                    ? () => {
-                        if (selected)
-                          activePanel = {
-                            kind: "processing",
-                            target: selected,
-                            intent: null,
-                            scope: [
-                              ...new Set(
-                                rows
-                                  .filter((item) => item.node.kind === "file")
-                                  .flatMap((item) =>
-                                    item.node.current_version_id
-                                      ? [item.node.current_version_id]
-                                      : [],
-                                  ),
-                              ),
-                            ],
-                          };
-                      }
-                    : undefined}
-                  {trashing}
-                  ontrash={() => {
-                    if (selected) void trashRow(selected);
-                  }}
-                >
-                  {#snippet preview(ondisplay)}
-                    <VerifiedPreview
-                      {ondisplay}
-                      {processingRevision}
-                      onprocess={(source) => void processInspectedSource(source)}
-                      bind:activeTab={inspectorContentTab}
-                      highlightSets={inspectorHighlightSets}
-                      session={webSession}
-                      source={selectedSource!}
-                      authorizationRevision={currentInspectorNode!.revision}
-                      snapshotPosition={selectedResultIndex >= 0 ? selectedResultIndex : undefined}
-                      snapshotTotal={selectedResultIndex >= 0 ? resultFiles.length : undefined}
-                      canPrevious={selectedResultIndex > 0}
-                      canNext={selectedResultIndex >= 0 &&
-                        selectedResultIndex + 1 < resultFiles.length}
-                      onnavigate={navigateResults}
-                      onreturnfocus={() =>
-                        document
-                          .querySelector<HTMLElement>(`tr[data-live-node="${selectedID}"]`)
-                          ?.focus()}
-                      onauthfailure={handleFailure}
-                    />
-                  {/snippet}
-                </DocumentInspector>
-              {:else}
-                <div class="inspector-empty"><EmptyState title="Select a document" /></div>
-              {/if}
-            </aside>
-          </main>
-          {#if snapshotActive && snapshot.state.firstPage}
-            <SelectionDock
-              selectedCount={snapshotTargets.length}
-              visibleDocumentCount={snapshotPage?.rows.length ?? 0}
-              truncated={(snapshotPage?.total ?? 0) > (snapshotPage?.rows.length ?? 0)}
-              context="snapshot"
-              onclear={() => snapshot.selectVisible(false)}
-              onselectvisible={() => snapshot.selectVisible()}
-              tagsDisabled={snapshot.state.status !== "ready"}
-              ontags={() => openSnapshotActions("selection")}
-              onexport={() => openExport(true)}
-              onreport={openSelectedReport}
-            />
-          {/if}
-          {#if !snapshotActive && selectedCount > 0}
-            <SelectionDock
-              {selectedCount}
-              {visibleDocumentCount}
-              {truncated}
-              onclear={clearBulkSelection}
-              onselectvisible={() => selectAllVisibleDocuments()}
-              ontags={() => openBatchTags(bulkTargets)}
-              tagsDisabled={loading || pendingTagHotkey !== ""}
-              oncsv={exportPageCSV}
-              onexport={() => openExport(true)}
-              onreport={openSelectedReport}
-            />
-          {/if}
+                onversions={selected.node.kind === "file"
+                  ? () => (activePanel = { kind: "versions" })
+                  : undefined}
+                onprovenance={() => (activePanel = { kind: "provenance" })}
+                onhistory={() => (activePanel = { kind: "history" })}
+                onprocess={selected.node.kind === "file"
+                  ? () => {
+                      if (selected)
+                        activePanel = {
+                          kind: "processing",
+                          target: selected,
+                          intent: null,
+                          scope: [
+                            ...new Set(
+                              rows
+                                .filter((item) => item.node.kind === "file")
+                                .flatMap((item) =>
+                                  item.node.current_version_id
+                                    ? [item.node.current_version_id]
+                                    : [],
+                                ),
+                            ),
+                          ],
+                        };
+                    }
+                  : undefined}
+                {trashing}
+                ontrash={() => {
+                  if (selected) void trashRow(selected);
+                }}
+              >
+                {#snippet preview(ondisplay)}
+                  <VerifiedPreview
+                    {ondisplay}
+                    {processingRevision}
+                    onprocess={(source) => void processInspectedSource(source)}
+                    bind:activeTab={inspectorContentTab}
+                    highlightSets={inspectorHighlightSets}
+                    session={webSession}
+                    source={selectedSource!}
+                    authorizationRevision={currentInspectorNode!.revision}
+                    snapshotPosition={selectedResultIndex >= 0 ? selectedResultIndex : undefined}
+                    snapshotTotal={selectedResultIndex >= 0 ? resultFiles.length : undefined}
+                    canPrevious={selectedResultIndex > 0}
+                    canNext={selectedResultIndex >= 0 &&
+                      selectedResultIndex + 1 < resultFiles.length}
+                    onnavigate={navigateResults}
+                    onreturnfocus={() =>
+                      document
+                        .querySelector<HTMLElement>(`tr[data-live-node="${selectedID}"]`)
+                        ?.focus()}
+                    onauthfailure={handleFailure}
+                  />
+                {/snippet}
+              </DocumentInspector>
+            {:else}
+              <div class="inspector-empty"><EmptyState title="Select a document" /></div>
+            {/if}
+          </aside>
+        </main>
+        {#if snapshotActive && snapshot.state.firstPage}
+          <SelectionDock
+            selectedCount={snapshotTargets.length}
+            visibleDocumentCount={snapshotPage?.rows.length ?? 0}
+            truncated={(snapshotPage?.total ?? 0) > (snapshotPage?.rows.length ?? 0)}
+            context="snapshot"
+            onclear={() => snapshot.selectVisible(false)}
+            onselectvisible={() => snapshot.selectVisible()}
+            tagsDisabled={snapshot.state.status !== "ready"}
+            ontags={() => openSnapshotActions("selection")}
+            onexport={() => openExport(true)}
+            onreport={openSelectedReport}
+          />
+        {/if}
+        {#if !snapshotActive && selectedCount > 0}
+          <SelectionDock
+            {selectedCount}
+            {visibleDocumentCount}
+            {truncated}
+            onclear={clearBulkSelection}
+            onselectvisible={() => selectAllVisibleDocuments()}
+            ontags={() => openBatchTags(bulkTargets)}
+            tagsDisabled={loading || pendingTagHotkey !== ""}
+            oncsv={exportPageCSV}
+            onexport={() => openExport(true)}
+            onreport={openSelectedReport}
+          />
         {/if}
       {/if}
     </div>
-    {#if !hostedRoute}
-      {#if reader}
-        <DocumentReader
-          onpublished={() => productionsDiscoveryRevision++}
-          onproductions={() => {
-            closeReader();
-            openDocsPage("productions");
-          }}
-          session={webSession}
-          source={reader.source}
-          authorizationRevision={reader.revision}
-          node={selectedTagsLoading ? undefined : (currentInspectorNode ?? undefined)}
-          actionsDisabled={liveSelectionNeedsRefresh}
-          onauthfailure={handleFailure}
-          onclose={closeReader}
-        />
+    {#if reader}
+      <DocumentReader
+        session={webSession}
+        source={reader.source}
+        authorizationRevision={reader.revision}
+        node={selectedTagsLoading ? undefined : (currentInspectorNode ?? undefined)}
+        actionsDisabled={liveSelectionNeedsRefresh}
+        onauthfailure={handleFailure}
+        onclose={closeReader}
+      />
+    {/if}
+    {#if shortcutHelpOpen}
+      <ShortcutHelpModal
+        context={photoMode ? "photos" : "documents"}
+        photoShortcuts={[
+          ...shortcutManager
+            .list()
+            .filter((shortcut) => shortcut.scope === `photos-${activePhotos()?.contextID}`),
+          ...(hiddenMode ? [] : [{ combo: "b", description: "Add selected photos to album" }]),
+        ]}
+        vaultReady={vaultID !== ""}
+        catalog={tagCatalog}
+        catalogTotal={tagCatalogTotal}
+        bindings={tagHotkeys}
+        onbindingchange={changeTagHotkeyBinding}
+        onclose={() => (shortcutHelpOpen = false)}
+      />
+    {/if}
+    {#each activePanel ? [activePanel] : [] as panel (panel)}
+      {#if panel.kind === "history" && currentInspectorNode && membership?.protected}
+        {#key `${webSession}:${currentInspectorNode.id}:${currentInspectorNode.revision}:${currentInspectorPath}`}
+          <AuditHistoryDrawer
+            session={webSession}
+            node={currentInspectorNode}
+            path={currentInspectorPath}
+            onclose={closePanel(panel)}
+            onauthfailure={handleFailure}
+          />
+        {/key}
       {/if}
-      {#if shortcutHelpOpen}
-        <ShortcutHelpModal
-          context={photoMode ? "photos" : "documents"}
-          photoShortcuts={[
-            ...shortcutManager
-              .list()
-              .filter((shortcut) => shortcut.scope === `photos-${activePhotos()?.contextID}`),
-            ...(hiddenMode ? [] : [{ combo: "b", description: "Add selected photos to album" }]),
-          ]}
-          vaultReady={vaultID !== ""}
-          catalog={tagCatalog}
-          catalogTotal={tagCatalogTotal}
-          bindings={tagHotkeys}
-          onbindingchange={changeTagHotkeyBinding}
-          onclose={() => (shortcutHelpOpen = false)}
-        />
-      {/if}
-      {#each activePanel ? [activePanel] : [] as panel (panel)}
-        {#if panel.kind === "history" && currentInspectorNode && membership?.protected}
-          {#key `${webSession}:${currentInspectorNode.id}:${currentInspectorNode.revision}:${currentInspectorPath}`}
-            <AuditHistoryDrawer
-              session={webSession}
-              node={currentInspectorNode}
-              path={currentInspectorPath}
-              onclose={closePanel(panel)}
-              onauthfailure={handleFailure}
-            />
-          {/key}
-        {/if}
-        {#if panel.kind === "versions"}
-          {#if panel.fromLink}
-            {#if !panel.linked && (nodeVersionLoading || nodeVersionError)}
-              <Modal title="Linked content version" onclose={closePanel(panel)}>
-                {#if nodeVersionError}<p role="alert">{nodeVersionError}</p>
-                {:else}<p><Spinner size={16} /> Loading linked version…</p>{/if}
-              </Modal>
-            {:else if panel.linked}
-              {@const node = panel.linked.node}
-              <VersionHistoryDrawer
-                session={webSession}
-                {node}
-                path={node.path ?? node.name}
-                pinnedVersion={panel.linked.version}
-                resolving={nodeVersionLoading}
-                unavailable={nodeVersionError}
-                onselect={selectLinkedVersion}
-                onclose={closePanel(panel)}
-                onauthfailure={handleFailure}
-              />
-            {/if}
-          {:else if currentInspectorNode?.kind === "file"}
+      {#if panel.kind === "versions"}
+        {#if panel.fromLink}
+          {#if !panel.linked && (nodeVersionLoading || nodeVersionError)}
+            <Modal title="Linked content version" onclose={closePanel(panel)}>
+              {#if nodeVersionError}<p role="alert">{nodeVersionError}</p>
+              {:else}<p><Spinner size={16} /> Loading linked version…</p>{/if}
+            </Modal>
+          {:else if panel.linked}
+            {@const node = panel.linked.node}
             <VersionHistoryDrawer
               session={webSession}
-              node={currentInspectorNode}
-              path={currentInspectorPath}
+              {node}
+              path={node.path ?? node.name}
+              pinnedVersion={panel.linked.version}
+              resolving={nodeVersionLoading}
+              unavailable={nodeVersionError}
+              onselect={selectLinkedVersion}
               onclose={closePanel(panel)}
               onauthfailure={handleFailure}
             />
           {/if}
-        {/if}
-        {#if panel.kind === "provenance" && currentInspectorNode?.kind === "file"}
-          <ProvenanceDrawer
+        {:else if currentInspectorNode?.kind === "file"}
+          <VersionHistoryDrawer
             session={webSession}
             node={currentInspectorNode}
             path={currentInspectorPath}
@@ -5900,241 +5263,166 @@
             onauthfailure={handleFailure}
           />
         {/if}
-        {#if panel.kind === "processing" && panel.target.node.kind === "file" && panel.intent === "similar"}
-          <SimilarDrawer
-            session={webSession}
-            node={panel.target.node}
-            path={panel.target.path}
-            scopeVersionIDs={panel.scope}
-            onclose={closePanel(panel)}
-            onauthfailure={handleFailure}
-          />
-        {:else if panel.kind === "processing" && panel.target.node.kind === "file"}
-          <ProcessingDialog
-            session={webSession}
-            node={panel.target.node}
-            path={panel.target.path}
-            onclose={closePanel(panel)}
-            onauthfailure={handleFailure}
-            onstart={(run) => void observeProcessing(webSession, run)}
-            onrendition={(attachmentID) => {
-              if (activePanel !== panel) return;
-              activePanel = {
-                kind: "rendition",
-                target: { attachmentID, path: panel.target.path },
-              };
-            }}
-          />
-        {/if}
-        {#if panel.kind === "rendition"}
-          <RenditionDrawer
-            session={webSession}
-            attachmentID={panel.target.attachmentID}
-            path={panel.target.path}
-            onclose={closePanel(panel)}
-            onauthfailure={handleFailure}
-          />
-        {/if}
-        {#if systemPanelKinds.includes(panel.kind)}
-          <VaultDrawer
-            bind:this={vault}
-            session={webSession}
-            initialTab={panel.kind}
-            onclose={closePanel(panel)}
-            onauthfailure={handleFailure}
-          />
-        {/if}
-        {#if panel.kind === "savedQueries"}
-          {@render savedQueries(true, closePanel(panel))}
-        {/if}
-
-        {#if panel.kind === "bates"}
-          {#key webSession}
-            <BatesExportDrawer
-              mode="create"
-              session={webSession}
-              oncomplete={() => {
-                hasProductions = true;
-              }}
-              onclose={closePanel(panel)}
-              onauthfailure={handleFailure}
-            />
-          {/key}
-        {/if}
-        {#if panel.kind === "termReports"}
-          <TermReportDrawer
-            session={webSession}
-            initialExpression={searchQuery}
-            initialDocuments={panel.documents}
-            onclose={closePanel(panel)}
-            onauthfailure={handleFailure}
-          />
-        {/if}
-
-        {#if panel.kind === "trash"}
-          {@render trash(closePanel(panel))}
-        {/if}
-        {#if panel.kind === "tagCatalog"}
-          <TagCatalogModal
-            session={webSession}
-            catalog={tagCatalog}
-            catalogTotal={tagCatalogTotal}
-            disabled={loading || tagCatalogLoading}
-            onclose={closePanel(panel)}
-            onchanged={handleTagDefinitionChanged}
-            onauthfailure={handleFailure}
-          />
-        {/if}
-        {#if panel.kind === "photoImport" && uploadChannel}
-          <PhotoImportDrawer
-            {vaultID}
-            session={webSession}
-            channel={uploadChannel}
-            disabledReason={uploadChannelError}
-            connectionState={uploadConnectionState}
-            onreconnect={reconnectUpload}
-            onclose={closePanel(panel)}
-            oncomplete={async () => {
-              await Promise.all([
-                photosChanged(),
-                directory &&
-                !activeQuery &&
-                !searchPending &&
-                !activeTagID &&
-                !tagFilterID &&
-                !snapshotActive
-                  ? loadDirectory(directory.id, false, selectedID, true)
-                  : undefined,
-              ]);
-            }}
-            onauthfailure={handleFailure}
-          />
-        {/if}
-        {#if panel.kind === "upload"}
-          <UploadDrawer
-            session={webSession}
-            channel={uploadChannel}
-            directory={panel.target}
-            initialPicker={panel.picker}
-            disabledReason={uploadChannelError}
-            connectionState={uploadConnectionState}
-            onreconnect={reconnectUpload}
-            onclose={closePanel(panel)}
-            oncomplete={async () => {
-              if (activePanel === panel) await loadDirectory(panel.target.id, false);
-            }}
-            onauthfailure={handleFailure}
-          />
-        {/if}
-        {#if panel.kind === "mailbox" && uploadChannel}
-          <MailboxImportDrawer
-            session={webSession}
-            channel={uploadChannel}
-            directory={panel.target}
-            disabledReason={uploadChannelError}
-            connectionState={uploadConnectionState}
-            onreconnect={reconnectUpload}
-            onclose={closePanel(panel)}
-            oncomplete={async () => {
-              if (activePanel === panel) await loadDirectory(panel.target.id, false);
-            }}
-            onauthfailure={handleFailure}
-            onexport={(collectionID, total) =>
-              requestExport({ label: "Completed mailbox import", collectionID, total })}
-          />
-        {/if}
-        {#if panel.kind === "loadFile" && uploadChannel}
-          <LoadFileImportDrawer
-            session={webSession}
-            channel={uploadChannel}
-            destination={panel.target.path ?? "/"}
-            disabledReason={uploadChannelError}
-            connectionState={uploadConnectionState}
-            onreconnect={reconnectUpload}
-            onclose={closePanel(panel)}
-            oncomplete={async () => {
-              hasProductions = true;
-              if (activePanel === panel) await loadDirectory(panel.target.id, false);
-            }}
-            onauthfailure={handleFailure}
-          />
-        {/if}
-      {/each}
-      {#if manageTagsTarget}
-        <ManageTagsModal
+      {/if}
+      {#if panel.kind === "provenance" && currentInspectorNode?.kind === "file"}
+        <ProvenanceDrawer
           session={webSession}
-          node={manageTagsTarget.node}
+          node={currentInspectorNode}
+          path={currentInspectorPath}
+          onclose={closePanel(panel)}
+          onauthfailure={handleFailure}
+        />
+      {/if}
+      {#if panel.kind === "processing" && panel.target.node.kind === "file" && panel.intent === "similar"}
+        <SimilarDrawer
+          session={webSession}
+          node={panel.target.node}
+          path={panel.target.path}
+          scopeVersionIDs={panel.scope}
+          onclose={closePanel(panel)}
+          onauthfailure={handleFailure}
+        />
+      {:else if panel.kind === "processing" && panel.target.node.kind === "file"}
+        <ProcessingDialog
+          session={webSession}
+          node={panel.target.node}
+          path={panel.target.path}
+          onclose={closePanel(panel)}
+          onauthfailure={handleFailure}
+          onstart={(run) => void observeProcessing(webSession, run)}
+          onrendition={(attachmentID) => {
+            if (activePanel !== panel) return;
+            activePanel = { kind: "rendition", target: { attachmentID, path: panel.target.path } };
+          }}
+        />
+      {/if}
+      {#if panel.kind === "rendition"}
+        <RenditionDrawer
+          session={webSession}
+          attachmentID={panel.target.attachmentID}
+          path={panel.target.path}
+          onclose={closePanel(panel)}
+          onauthfailure={handleFailure}
+        />
+      {/if}
+      {#if ["jobs", "auditEvidence", "backups", "storage", "telemetry"].includes(panel.kind)}
+        <VaultDrawer
+          session={webSession}
+          initialTab={panel.kind}
+          onclose={closePanel(panel)}
+          onauthfailure={handleFailure}
+        />
+      {/if}
+      {#if panel.kind === "savedQueries"}
+        {@render savedQueries(true, closePanel(panel))}
+      {/if}
+
+      {#if panel.kind === "bates"}
+        {#key webSession}
+          <BatesExportDrawer
+            mode="create"
+            session={webSession}
+            oncomplete={() => {
+              hasProductions = true;
+            }}
+            onclose={closePanel(panel)}
+            onauthfailure={handleFailure}
+          />
+        {/key}
+      {/if}
+      {#if panel.kind === "termReports"}
+        <TermReportDrawer
+          session={webSession}
+          initialExpression={searchQuery}
+          initialDocuments={panel.documents}
+          onclose={closePanel(panel)}
+          onauthfailure={handleFailure}
+        />
+      {/if}
+
+      {#if panel.kind === "trash"}
+        {@render trash(closePanel(panel))}
+      {/if}
+      {#if panel.kind === "tagCatalog"}
+        <TagCatalogModal
+          session={webSession}
           catalog={tagCatalog}
           catalogTotal={tagCatalogTotal}
-          assignedTags={selectedTags}
-          assignedTotal={selectedTagsTotal}
-          disabled={loading}
-          onclose={() => (manageTagsTarget = null)}
-          onchanged={(receipt, assigned) => {
-            const target = manageTagsTarget;
-            if (target) handleTagChanged(receipt, assigned, target.node.revision);
+          disabled={loading || tagCatalogLoading}
+          onclose={closePanel(panel)}
+          onchanged={handleTagDefinitionChanged}
+          onauthfailure={handleFailure}
+        />
+      {/if}
+      {#if panel.kind === "photoImport" && uploadChannel}
+        <PhotoImportDrawer
+          {vaultID}
+          session={webSession}
+          channel={uploadChannel}
+          disabledReason={uploadChannelError}
+          onclose={closePanel(panel)}
+          oncomplete={async () => {
+            await Promise.all([
+              photosChanged(),
+              directory &&
+              !activeQuery &&
+              !searchPending &&
+              !activeTagID &&
+              !tagFilterID &&
+              !snapshotActive
+                ? loadDirectory(directory.id, false, selectedID, true)
+                : undefined,
+            ]);
           }}
           onauthfailure={handleFailure}
         />
       {/if}
-      {#if batchTagsTargets}
-        <SnapshotActions
+      {#if panel.kind === "upload" && uploadChannel}
+        <UploadDrawer
           session={webSession}
-          scope="selection"
-          count={batchTagsTargets.length}
-          targets={batchTagsTargets}
-          catalog={tagCatalog}
-          disabled={loading}
-          onchanged={refreshTaggedViews}
-          oncreated={() => void loadTagCatalog(false, true)}
-          onclose={(recovered) => {
-            batchTagsTargets = null;
-            if (recovered) refreshTaggedViews();
+          channel={uploadChannel}
+          directory={panel.target}
+          initialPicker={panel.picker}
+          disabledReason={uploadChannelError}
+          onclose={closePanel(panel)}
+          oncomplete={async () => {
+            if (activePanel === panel) await loadDirectory(panel.target.id, false);
           }}
           onauthfailure={handleFailure}
         />
       {/if}
-      {#if snapshot.actionsOpen}
-        <SnapshotActions
+      {#if panel.kind === "mailbox" && uploadChannel}
+        <MailboxImportDrawer
           session={webSession}
-          scope={snapshot.actionsScope}
-          count={snapshot.actionsScope === "selection"
-            ? snapshotTargets.length
-            : (snapshot.state.firstPage?.total ?? 0)}
-          targets={snapshotTargets}
-          catalog={tagCatalog}
-          disabled={snapshotActive && snapshot.state.status !== "ready"}
-          preparing={snapshot.actionBusy}
-          errorMessage={snapshot.actionError}
-          onstart={(choice) => void startSnapshotAction(choice)}
-          onchanged={handleSnapshotSelectionTagged}
-          oncreated={() => void loadTagCatalog(false, true)}
-          onimport={(bytes) => void snapshot.importAction(bytes)}
-          onclose={(recovered) => {
-            snapshot.cancelAction();
-            if (recovered) refreshTaggedViews();
+          channel={uploadChannel}
+          directory={panel.target}
+          onclose={closePanel(panel)}
+          oncomplete={async () => {
+            if (activePanel === panel) await loadDirectory(panel.target.id, false);
+          }}
+          onauthfailure={handleFailure}
+          onexport={(collectionID, total) =>
+            requestExport({ label: "Completed mailbox import", collectionID, total })}
+        />
+      {/if}
+      {#if panel.kind === "loadFile" && uploadChannel}
+        <LoadFileImportDrawer
+          session={webSession}
+          channel={uploadChannel}
+          destination={panel.target.path ?? "/"}
+          onclose={closePanel(panel)}
+          oncomplete={async () => {
+            hasProductions = true;
+            if (activePanel === panel) await loadDirectory(panel.target.id, false);
           }}
           onauthfailure={handleFailure}
         />
       {/if}
-      {#if snapshot.recoveryJournal && snapshot.recoveryAction}
-        <ActionRecoveryModal
-          session={webSession}
-          sessionVaultID={snapshot.recoveryVaultID}
-          journal={snapshot.recoveryJournal}
-          initialAction={snapshot.recoveryAction}
-          tag={snapshot.recoveryTag}
-          disabled={snapshotActive && snapshot.state.status !== "ready"}
-          onprogress={(action, receipt) => snapshot.handleRecoveryProgress(action, receipt)}
-          onclose={() => snapshot.dismissRecovery()}
-          onauthfailure={handleFailure}
-        />
-      {/if}
-    {/if}
+    {/each}
     {#key webSession}
       <ExportDrawer
         session={webSession}
-        open={!hostedRoute && activePanel?.kind === "export"}
+        open={activePanel?.kind === "export"}
         input={exportInput}
         notice={exportHasJob ? exportNotice : ""}
         onclose={() => {
@@ -6149,6 +5437,80 @@
         }}
       />
     {/key}
+    {#if manageTagsTarget}
+      <ManageTagsModal
+        session={webSession}
+        node={manageTagsTarget.node}
+        catalog={tagCatalog}
+        catalogTotal={tagCatalogTotal}
+        assignedTags={selectedTags}
+        assignedTotal={selectedTagsTotal}
+        disabled={loading}
+        onclose={() => (manageTagsTarget = null)}
+        onchanged={(receipt, assigned) => {
+          const target = manageTagsTarget;
+          if (target) handleTagChanged(receipt, assigned, target.node.revision);
+        }}
+        onauthfailure={handleFailure}
+      />
+    {/if}
+    {#if batchTagsTargets}
+      <SnapshotActions
+        session={webSession}
+        scope="selection"
+        count={batchTagsTargets.length}
+        targets={batchTagsTargets}
+        catalog={tagCatalog}
+        disabled={loading}
+        onchanged={handleBatchTagsChanged}
+        onunknown={handleUnknownTagging}
+        oncreated={() => void loadTagCatalog(false, true)}
+        onclose={() => (batchTagsTargets = null)}
+        onauthfailure={handleFailure}
+      />
+    {/if}
+    {#if snapshot.actionsOpen}
+      <SnapshotActions
+        session={webSession}
+        scope={snapshot.actionsScope}
+        count={snapshot.actionsScope === "selection"
+          ? snapshotTargets.length
+          : (snapshot.state.firstPage?.total ?? 0)}
+        targets={snapshotTargets}
+        catalog={tagCatalog}
+        disabled={snapshotActive && snapshot.state.status !== "ready"}
+        preparing={snapshot.actionBusy}
+        errorMessage={snapshot.actionError}
+        onstart={(choice) => void startSnapshotAction(choice)}
+        onchanged={handleSnapshotSelectionTagged}
+        onunknown={handleUnknownTagging}
+        oncreated={() => void loadTagCatalog(false, true)}
+        onimport={(bytes) => void snapshot.importAction(bytes)}
+        onclose={() => snapshot.cancelAction()}
+        onauthfailure={handleFailure}
+      />
+    {/if}
+    {#if snapshot.recoveryJournal && snapshot.recoveryAction}
+      <ActionRecoveryModal
+        session={webSession}
+        sessionVaultID={snapshot.recoveryVaultID}
+        journal={snapshot.recoveryJournal}
+        initialAction={snapshot.recoveryAction}
+        tag={snapshot.recoveryTag}
+        disabled={snapshotActive && snapshot.state.status !== "ready"}
+        onprogress={(action, receipt) => snapshot.handleRecoveryProgress(action, receipt)}
+        onclose={() => snapshot.dismissRecovery()}
+        onauthfailure={handleFailure}
+      />
+    {/if}
+    {#if taggingOutcomeUnknown}
+      <Modal title="Tagging result unknown" onclose={() => (taggingOutcomeUnknown = false)}>
+        <p role="alert">The result is unknown. Check these documents' tags before trying again.</p>
+        {#snippet footer()}
+          <Button onclick={() => (taggingOutcomeUnknown = false)}>Dismiss</Button>
+        {/snippet}
+      </Modal>
+    {/if}
   </div>
 {/if}
 
@@ -6191,15 +5553,9 @@
     font-size: var(--font-size-xs);
   }
   .album-item {
-    min-height: var(--nav-subitem-height);
-    padding-block: var(--space-1);
+    min-height: 30px;
     padding-left: calc(var(--space-4) + 16px + var(--space-5));
     font-size: var(--font-size-sm);
-  }
-  @media (hover: none), (pointer: coarse) {
-    .album-item {
-      min-height: 44px;
-    }
   }
   .album-drop {
     outline: 2px solid var(--accent-blue);
@@ -6293,20 +5649,18 @@
     font-size: var(--font-size-sm);
   }
 
+  .search-evidence.validity-reason {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-size: var(--font-size-sm);
+  }
+
   .search-evidence {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2);
-  }
-
-  .hosted-boot-loading {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-3);
-    flex: 1;
-    min-height: 240px;
-    color: var(--text-muted);
-    font-size: var(--font-size-sm);
   }
 </style>
