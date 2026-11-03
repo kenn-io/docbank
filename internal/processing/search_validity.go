@@ -10,30 +10,18 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-// applyValidity drops candidates that left the search scope while reranking
-// waited, as retrieval does, and orders the rest with out-of-force matches last.
-func (service *Service) applyValidity(ctx context.Context, report *retrieval.Report, scope store.SearchOptions, asOf string) error {
-	results := report.Results
+func (service *Service) applyValidity(ctx context.Context, results []retrieval.Result, scope store.SearchOptions, asOf string) ([]retrieval.Result, error) {
 	ids := make([]int64, len(results))
 	for i, r := range results {
 		ids[i] = r.Document.NodeID
 	}
 	declarations, err := service.catalog.SearchResultValidity(ctx, scope, ids)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	kept := results[:0]
-	for _, r := range results {
-		if _, ok := declarations[r.Document.NodeID]; ok {
-			kept = append(kept, r)
-		}
-	}
-	if len(kept) != len(results) {
-		report.Truncated = true
-	}
-	results = kept
 	for i := range results {
 		r := &results[i]
+		r.Validity = nil
 		n := declarations[r.Document.NodeID]
 		if !n.Declared {
 			continue
@@ -45,7 +33,7 @@ func (service *Service) applyValidity(ctx context.Context, report *retrieval.Rep
 		state, _ := document.EvaluateValidity(asOf, n.Window, starts)
 		v := &retrieval.ResultValidity{State: state, EffectiveFrom: n.Window.From, EffectiveTo: n.Window.To, SupersededBy: []retrieval.ValiditySuccessor{}}
 		for _, next := range n.Successors {
-			if document.SuccessorApplies(asOf, n.Window, document.SuccessorStart{From: next.EffectiveFrom}) {
+			if next.EffectiveFrom == "" || next.EffectiveFrom <= asOf {
 				v.SupersededBy = append(v.SupersededBy, retrieval.ValiditySuccessor{NodeID: next.NodeID, Path: next.Path, EffectiveFrom: next.EffectiveFrom})
 			}
 		}
@@ -61,6 +49,5 @@ func (service *Service) applyValidity(ctx context.Context, report *retrieval.Rep
 	for i := range results {
 		results[i].Rank = i + 1
 	}
-	report.Results = results
-	return nil
+	return results, nil
 }

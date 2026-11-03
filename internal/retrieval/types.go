@@ -1,6 +1,7 @@
 package retrieval
 
 import (
+	"context"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/embedding"
 	"go.kenn.io/docbank/internal/store"
@@ -111,18 +112,17 @@ type ValiditySuccessor struct {
 }
 
 type Result struct {
-	Validity        *ResultValidity
-	Document        DocumentIdentity
-	Rank            int
-	Score           float64
-	RerankRelevance *float64
-	Path            string
-	Excerpt         string
-	LexicalRank     int
-	SemanticRank    int
-	Evidence        []EvidenceReference
-	Explanation     []Contribution
-	rerankExcerpt   string
+	Validity      *ResultValidity
+	Document      DocumentIdentity
+	Rank          int
+	Score         float64
+	Path          string
+	Excerpt       string
+	LexicalRank   int
+	SemanticRank  int
+	Evidence      []EvidenceReference
+	Explanation   []Contribution
+	rerankExcerpt string
 }
 
 type CoverageState string
@@ -182,6 +182,7 @@ type Report struct {
 }
 
 type Query struct {
+	Order func(context.Context, []Result) ([]Result, error)
 	Text  string
 	Mode  Mode
 	Limit int
