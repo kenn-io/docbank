@@ -463,31 +463,10 @@ func searchDocuments(
 			if err != nil {
 				return response{}, err
 			}
-			if len(out.resolution.Fence.ContentVersionIDs) == 0 {
-				request.Fence = api.DocumentSearchFence{VaultUID: out.resolution.Fence.VaultUID,
-					ContentVersionIDs: slices.Clone(out.resolution.Fence.ContentVersionIDs)}
-				out.request = request
-				err = c.ValidateDocumentSearch(ctx, api.DocumentSearchValidationRequest{
-					Query: input.Query, Mode: input.Mode, Limit: input.Limit, Profile: input.Profile,
-					BindingID: input.BindingID, Explain: input.Explain, Rerank: input.Rerank,
-				})
-				if err != nil {
-					return response{}, err
-				}
-				var reranking *api.DocumentSearchRerankingReceipt
-				if input.Rerank {
-					reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped"}
-				}
-				out.report = api.DocumentSearchReport{RequestedMode: effectiveSearchMode(input.Mode),
-					ActualMode: effectiveEmptySearchMode(input.Mode), Reranking: reranking,
-					Coverage: api.DocumentSearchCoverage{State: "complete"}, Degradations: []string{},
-					Results: []api.DocumentSearchResult{}, Trace: []api.DocumentSearchTrace{}}
-			} else {
-				request.Fence = api.DocumentSearchFence{VaultUID: out.resolution.Fence.VaultUID,
-					ContentVersionIDs: slices.Clone(out.resolution.Fence.ContentVersionIDs)}
-				out.request = request
-				out.report, err = searchResolvedDocuments(ctx, c, request)
-			}
+			request.Fence = api.DocumentSearchFence{VaultUID: out.resolution.Fence.VaultUID,
+				ContentVersionIDs: slices.Clone(out.resolution.Fence.ContentVersionIDs)}
+			out.request = request
+			out.report, err = c.SearchDocuments(ctx, request)
 		}
 		if err != nil {
 			return response{}, err
@@ -557,13 +536,6 @@ func encodeSearchEvidenceIDs(evidence []api.DocumentEvidenceReference) ([]string
 func effectiveSearchMode(mode string) string {
 	if mode == "" {
 		return "auto"
-	}
-	return mode
-}
-
-func effectiveEmptySearchMode(mode string) string {
-	if effectiveSearchMode(mode) == "auto" {
-		return "lexical"
 	}
 	return mode
 }
@@ -929,24 +901,10 @@ func boundedToolSuccess(
 	return result, nil
 }
 
-// searchResolvedDocuments validates empty scopes without issuing an unscoped search.
+// searchResolvedDocuments delegates a resolved fence, including an empty one,
+// so the document API owns mode and coverage resolution.
 func searchResolvedDocuments(ctx context.Context, c documentClient, req api.DocumentSearchRequest) (api.DocumentSearchReport, error) {
-	if len(req.Fence.ContentVersionIDs) > 0 {
-		return c.SearchDocuments(ctx, req)
-	}
-	err := c.ValidateDocumentSearch(ctx, api.DocumentSearchValidationRequest{
-		Query: req.Query, Mode: req.Mode, Limit: req.Limit, Profile: req.Profile,
-		BindingID: req.BindingID, Explain: req.Explain, Rerank: req.Rerank, ContentFirst: req.ContentFirst,
-	})
-	var reranking *api.DocumentSearchRerankingReceipt
-	if req.Rerank {
-		reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped"}
-	}
-	return api.DocumentSearchReport{
-		Reranking: reranking, RequestedMode: effectiveSearchMode(req.Mode), ActualMode: effectiveEmptySearchMode(req.Mode),
-		Coverage:     api.DocumentSearchCoverage{State: "complete"},
-		Degradations: []string{}, Results: []api.DocumentSearchResult{}, Trace: []api.DocumentSearchTrace{},
-	}, err
+	return c.SearchDocuments(ctx, req)
 }
 
 func resolveSearchSummaries(ctx context.Context, c documentClient, results []api.DocumentSearchResult) ([]api.DocumentSummary, error) {
