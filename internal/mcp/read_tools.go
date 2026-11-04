@@ -464,7 +464,7 @@ func searchDocuments(
 				return response{}, err
 			}
 			if len(out.resolution.Fence.ContentVersionIDs) == 0 {
-				request.Fence = api.DocumentSourceFence{VaultUID: out.resolution.Fence.VaultUID,
+				request.Fence = api.DocumentSearchFence{VaultUID: out.resolution.Fence.VaultUID,
 					ContentVersionIDs: slices.Clone(out.resolution.Fence.ContentVersionIDs)}
 				out.request = request
 				err = c.ValidateDocumentSearch(ctx, api.DocumentSearchValidationRequest{
@@ -483,7 +483,7 @@ func searchDocuments(
 					Coverage: api.DocumentSearchCoverage{State: "complete"}, Degradations: []string{},
 					Results: []api.DocumentSearchResult{}, Trace: []api.DocumentSearchTrace{}}
 			} else {
-				request.Fence = api.DocumentSourceFence{VaultUID: out.resolution.Fence.VaultUID,
+				request.Fence = api.DocumentSearchFence{VaultUID: out.resolution.Fence.VaultUID,
 					ContentVersionIDs: slices.Clone(out.resolution.Fence.ContentVersionIDs)}
 				out.request = request
 				out.report, err = searchResolvedDocuments(ctx, c, request)
