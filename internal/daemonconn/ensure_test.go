@@ -32,7 +32,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/daemon"
+	"go.kenn.io/docbank/internal/daemonauth"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/internal/version"
@@ -42,7 +43,7 @@ func TestMain(m *testing.M) {
 	if address := os.Getenv("DOCBANK_START_TEST_CHILD"); address != "" && os.Getenv(EnvBackgroundDaemon) == "1" {
 		runUnreadyDaemonChild(address)
 	}
-	os.Exit(packagetest.RunShardsWithLockRegistry(m))
+	os.Exit(packagetest.RunWithLockRegistry(m))
 }
 
 // runUnreadyDaemonChild stands in for a spawned daemon that has not published
@@ -88,7 +89,7 @@ func recordProcessExitWaits(t *testing.T) *processExitWaits {
 		waits.mu.Lock()
 		waits.budgets = append(waits.budgets, timeout)
 		waits.mu.Unlock()
-		if runtime.GOOS == "windows" && timeout == GracefulExitTimeout {
+		if runtime.GOOS == "windows" && timeout == daemon.GracefulExitTimeout {
 			return !kitdaemon.ProcessAlive(rec.PID), ctx.Err()
 		}
 		return waitDead(ctx, rec, timeout)
@@ -118,58 +119,6 @@ func TestDaemonStartFailureConfigDiagnostic(t *testing.T) {
 	}
 }
 
-func TestStartWaitsPastTheOldDeadline(t *testing.T) {
-	root, rec := startUnresponsiveRuntime(t)
-	path, err := RuntimeStore(root).Path(rec.PID)
-	require.NoError(t, err)
-	require.NoError(t, os.Remove(path))
-	child, err := os.FindProcess(rec.PID)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = child.Release() })
-	server := daemonTestServer(t, rec, version.Version)
-	rec.Address = strings.TrimPrefix(server.URL, "http://")
-	previous := startDetached
-	startDetached = func(_ context.Context, opts kitdaemon.StartDetachedOptions) error {
-		opts.AfterStart(&exec.Cmd{Process: child})
-		return nil
-	}
-	t.Cleanup(func() { startDetached = previous })
-
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		type result struct {
-			rec kitdaemon.RuntimeRecord
-			err error
-		}
-		done := make(chan result, 1)
-		go func() {
-			record, err := Start(ctx, root, false)
-			done <- result{record, err}
-		}()
-		defer func() {
-			cancel()
-			if done != nil {
-				<-done
-			}
-		}()
-		time.Sleep(2 * time.Minute)
-		synctest.Wait()
-		select {
-		case result := <-done:
-			done = nil
-			t.Fatalf("start returned before the daemon was ready: %v", result.err)
-		default:
-		}
-		require.True(t, kitdaemon.ProcessAlive(rec.PID))
-		_, err := RuntimeStore(root).Write(rec)
-		require.NoError(t, err)
-		got := <-done
-		done = nil
-		require.NoError(t, got.err)
-		assert.Equal(t, rec.PID, got.rec.PID)
-	})
-}
-
 func TestStartCancellationStopsUnreadyChild(t *testing.T) {
 	root := t.TempDir()
 	waits := recordProcessExitWaits(t)
@@ -181,7 +130,7 @@ func TestStartCancellationStopsUnreadyChild(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := Start(ctx, root, false)
+		_, err := Start(ctx, root)
 		done <- err
 	}()
 	// The child reports its PID once it runs, before any runtime record exists.
@@ -197,22 +146,22 @@ func TestStartCancellationStopsUnreadyChild(t *testing.T) {
 	t.Cleanup(func() {
 		_ = child.Kill()
 		_ = child.Release()
-		_, _ = waitDead(context.Background(), kitdaemon.RuntimeRecord{PID: pid}, ForcedExitTimeout)
+		_, _ = waitDead(context.Background(), kitdaemon.RuntimeRecord{PID: pid}, daemon.ForcedExitTimeout)
 	})
 	cancel()
 	select {
 	case err := <-done:
 		require.ErrorIs(t, err, context.Canceled)
-	case <-time.After(GracefulExitTimeout + ForcedExitTimeout + 5*time.Second):
+	case <-time.After(daemon.GracefulExitTimeout + daemon.ForcedExitTimeout + 5*time.Second):
 		stacktest.Dump(t)
 		t.Fatal("launcher did not return after cancellation")
 	}
 	assert.False(t, kitdaemon.ProcessAlive(pid), "failed startup must release its child process")
-	want := []time.Duration{GracefulExitTimeout}
+	want := []time.Duration{daemon.GracefulExitTimeout}
 	if runtime.GOOS == "windows" {
 		// Nothing can ask the child to stop gracefully, so the launcher kills it
 		// after the graceful budget.
-		want = append(want, ForcedExitTimeout)
+		want = append(want, daemon.ForcedExitTimeout)
 	}
 	assert.Equal(t, want, waits.list())
 }
@@ -277,13 +226,8 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	assert.False(t, discoverOptions(true).Accept(rec, info), "pre-range daemons must be replaced before reading content windows")
 	rec.Metadata[metaProtocolVersion] = "121" // Before preserving existing Nomic indexes.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "setup must replace daemons that create a separate local index")
-	rec.Metadata[metaProtocolVersion] = "122" // Before distinct unavailable-index search errors.
-	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without unavailable-index search errors must be replaced")
-	rec.Metadata[metaProtocolVersion] = "123" // Before face suggestions.
-	assert.False(t, discoverOptions(true).Accept(rec, info), "face suggestion clients must replace daemons without their routes")
-	rec.Metadata[metaProtocolVersion] = "130" // Before document date queries.
-	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without document date queries must be replaced")
-	assert.True(t, discoverOptions(false).Accept(rec, info), "status and stop must discover the older daemon")
+	rec.Metadata[metaProtocolVersion] = "122" // Before supersession declaration routes.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without supersession routes must be replaced")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"
 	assert.False(t, discoverOptions(true).Accept(rec, info), "an incompatible protocol must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see incompatible daemons")
@@ -315,15 +259,6 @@ func TestWebDiscoveryRequiresAdvertisedCapability(t *testing.T) {
 	}
 }
 
-func TestWebDiscoveryRejectsDaemonsBeforeUploadReconnect(t *testing.T) {
-	info := kitdaemon.PingInfo{Version: version.Version}
-	rec := NewRecord("127.0.0.1:1", "key", "tok", "127.0.0.1:2")
-	for _, revision := range []string{"126", "127"} {
-		rec.Metadata[metaProtocolVersion] = revision
-		assert.False(t, webDiscoverOptions().Accept(rec, info), "daemon revision %s cannot serve upload reconnect", revision)
-	}
-}
-
 func TestEnsureProbesVaultOwnershipBeforeStarting(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -345,8 +280,8 @@ func TestEnsureProbesVaultOwnershipBeforeStarting(t *testing.T) {
 				root = filepath.Join(root, "missing", "vault")
 			}
 			started := false
-			_, err := ensureDaemon(t.Context(), root, false,
-				func(context.Context, string, bool) (kitdaemon.RuntimeRecord, error) {
+			_, err := ensureDaemon(t.Context(), root,
+				func(context.Context, string) (kitdaemon.RuntimeRecord, error) {
 					started = true
 					if test.missing {
 						_, err := os.Stat(filepath.Dir(root))
@@ -367,78 +302,6 @@ func TestEnsureProbesVaultOwnershipBeforeStarting(t *testing.T) {
 			assert.Equal(t, !test.locked, started)
 		})
 	}
-}
-
-func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
-	for _, tc := range []struct {
-		name, binary, daemon   string
-		leaveRunning, pingless bool
-	}{
-		{"newer daemon", "v0.18.0", "v0.19.0", true, false},
-		{"older daemon", "v0.18.0", "v0.17.0", false, false},
-		{"source binary", "v0.18.0-70-gaaaaaaa", "v0.18.1", false, false},
-		{"source daemon", "v0.18.0", "v0.19.0-3-gabcdef0", false, false},
-		{"dirty daemon", "v0.18.0", "v0.19.0-dirty", false, false},
-		{"pingless", "v0.18.0", "v0.19.0", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			originalVersion := version.Version
-			version.Version = tc.binary
-			t.Cleanup(func() { version.Version = originalVersion })
-			root, rec := startUnresponsiveRuntime(t)
-			rec.Version = tc.daemon
-			if !tc.pingless {
-				server := daemonTestServer(t, rec, tc.daemon)
-				rec.Address = strings.TrimPrefix(server.URL, "http://")
-			}
-			_, err := RuntimeStore(root).Write(rec)
-			require.NoError(t, err)
-			started := false
-			result, err := ensureDaemon(t.Context(), root, false, func(context.Context, string, bool) (kitdaemon.RuntimeRecord, error) {
-				started = true
-				return kitdaemon.RuntimeRecord{}, nil
-			})
-			if tc.leaveRunning {
-				require.EqualError(t, err, fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", tc.daemon, rec.PID, tc.binary))
-				assert.False(t, started)
-				assert.True(t, kitdaemon.ProcessAlive(rec.PID))
-				if tc.pingless {
-					got, live, err := liveRuntimeRecord(root)
-					require.NoError(t, err)
-					require.True(t, live)
-					assert.Equal(t, rec.PID, got.PID)
-					return
-				}
-				got, _, found, findErr := Find(t.Context(), root)
-				require.NoError(t, findErr)
-				require.True(t, found)
-				got.SourcePath = ""
-				assert.Equal(t, rec, got)
-			} else {
-				require.NoError(t, err)
-				assert.True(t, started)
-				require.NotNil(t, result.Replaced)
-				assert.Equal(t, rec.PID, result.Replaced.PID)
-			}
-		})
-	}
-}
-
-func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion string) *httptest.Server {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case kitdaemon.DefaultPingPath:
-			_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: daemonVersion, PID: rec.PID})
-		case config.DaemonChallengePath:
-			_, _ = w.Write(challengeResponse(t, r, rec.Metadata[metaShutdownToken]))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
-	return server
 }
 
 func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {
@@ -462,11 +325,11 @@ func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {
 			_ = json.MarshalWrite(w, kitdaemon.PingInfo{
 				OK: true, Service: Service, Version: version.Version, PID: rec.PID,
 			})
-		} else if r.URL.Path == config.DaemonChallengePath {
+		} else if r.URL.Path == daemonauth.ChallengePath {
 			nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
 			assert.NoError(t, err)
 			_ = json.MarshalWrite(w, map[string]string{
-				"proof": config.DaemonAuthProof(rec.Metadata[metaShutdownToken], nonce),
+				"proof": daemonauth.Proof(rec.Metadata[metaShutdownToken], nonce),
 			})
 		} else if started.Load() && r.URL.Path == "/api/v1/text-citations/outline" {
 			assert.Equal(t, http.MethodPost, r.Method)
@@ -492,13 +355,11 @@ func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {
 	t.Cleanup(server.Close)
 	rec.Address = strings.TrimPrefix(server.URL, "http://")
 	// Protocol 119 ignores original-content ranges, even with the same dev version.
-	rec.Metadata[MetaExplicitStart] = "true"
 	rec.Metadata[metaProtocolVersion] = "119"
 	_, err := RuntimeStore(root).Write(rec)
 	require.NoError(t, err)
-	result, err := ensureDaemon(t.Context(), root, false,
-		func(_ context.Context, _ string, persistent bool) (kitdaemon.RuntimeRecord, error) {
-			assert.True(t, persistent, "replacement inherits the stopped owner's explicit lifetime")
+	result, err := ensureDaemon(t.Context(), root,
+		func(_ context.Context, _ string) (kitdaemon.RuntimeRecord, error) {
 			assert.False(t, kitdaemon.ProcessAlive(rec.PID))
 			started.Store(true)
 			return NewRecord(rec.Address, "new-key", "new-token", ""), nil
@@ -521,8 +382,8 @@ func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {
 
 func TestEnsureWebReplacesWebIncapableDaemon(t *testing.T) {
 	root, rec := startUnresponsiveRuntime(t)
-	result, err := ensureDaemonWithOptions(t.Context(), root, false,
-		func(_ context.Context, _ string, _ bool) (kitdaemon.RuntimeRecord, error) {
+	result, err := ensureDaemonWithOptions(t.Context(), root,
+		func(_ context.Context, _ string) (kitdaemon.RuntimeRecord, error) {
 			assert.False(t, kitdaemon.ProcessAlive(rec.PID))
 			return NewRecord("127.0.0.1:2", "new-key", "new-token", "127.0.0.1:3"), nil
 		}, webDiscoverOptions())
@@ -538,16 +399,12 @@ func TestEnsureWebReplacesWebIncapableDaemon(t *testing.T) {
 // Ensure signals only the verified PID and starts replacement after it exits.
 func TestEnsureStopsPinglessRuntimeBeforeReplacement(t *testing.T) {
 	root, rec := startUnresponsiveRuntime(t)
-	rec.Metadata[MetaExplicitStart] = "true"
-	_, err := RuntimeStore(root).Write(rec)
-	require.NoError(t, err)
 	canonicalRoot, err := filepath.EvalSymlinks(root)
 	require.NoError(t, err)
 	started := false
-	result, err := ensureDaemon(t.Context(), root, false,
-		func(_ context.Context, gotRoot string, persistent bool) (kitdaemon.RuntimeRecord, error) {
+	result, err := ensureDaemon(t.Context(), root,
+		func(_ context.Context, gotRoot string) (kitdaemon.RuntimeRecord, error) {
 			started = true
-			assert.False(t, persistent, "a draining owner contributes no explicit launch intent")
 			assert.Equal(t, canonicalRoot, gotRoot)
 			assert.False(t, kitdaemon.ProcessAlive(rec.PID),
 				"replacement must wait for the recorded owner to exit")
@@ -574,7 +431,7 @@ func TestEnsureRejectsForgedPingWithoutSendingRuntimeSecrets(t *testing.T) {
 				OK: true, Service: Service, Version: version.Version, PID: rec.PID,
 			})
 
-		case config.DaemonChallengePath:
+		case daemonauth.ChallengePath:
 			_ = json.MarshalWrite(w, map[string]string{"proof": "forged"})
 		default:
 			http.NotFound(w, r)
@@ -585,8 +442,8 @@ func TestEnsureRejectsForgedPingWithoutSendingRuntimeSecrets(t *testing.T) {
 	_, err := RuntimeStore(root).Write(rec)
 	require.NoError(t, err)
 
-	result, err := ensureDaemon(t.Context(), root, false,
-		func(_ context.Context, _ string, _ bool) (kitdaemon.RuntimeRecord, error) {
+	result, err := ensureDaemon(t.Context(), root,
+		func(_ context.Context, _ string) (kitdaemon.RuntimeRecord, error) {
 			assert.False(t, kitdaemon.ProcessAlive(rec.PID))
 			return NewRecord("127.0.0.1:2", "new-key", "new-token", ""), nil
 		})
@@ -605,7 +462,7 @@ func challengeResponse(t *testing.T, r *http.Request, token string) []byte {
 		t.Errorf("decoding challenge nonce: %v", err)
 		return nil
 	}
-	body, err := json.Marshal(map[string]string{"proof": config.DaemonAuthProof(token, nonce)})
+	body, err := json.Marshal(map[string]string{"proof": daemonauth.Proof(token, nonce)})
 	if err != nil {
 		t.Errorf("encoding challenge response: %v", err)
 		return nil
@@ -682,66 +539,11 @@ func TestProvenClientDelayedChallengeWrite(t *testing.T) {
 	})
 }
 
-// MCP pages vault changes over one proven socket, so a finished change read
-// must leave it reusable even when the chunk terminator trails the result.
-func TestProvenClientReusedAfterChangePage(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const token = "synthetic-change-page-token"
-		const head = "synthetic-change-head"
-		clientConn, serverConn := net.Pipe()
-		go func() {
-			defer func() { _ = serverConn.Close() }()
-			reader := bufio.NewReader(serverConn)
-			req, err := http.ReadRequest(reader)
-			if err != nil {
-				t.Errorf("reading challenge request: %v", err)
-				return
-			}
-			body := challengeResponse(t, req, token)
-			if _, err := fmt.Fprintf(serverConn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"+
-				"Content-Length: %d\r\n\r\n%s", len(body), body); err != nil {
-				t.Errorf("writing challenge response: %v", err)
-				return
-			}
-			for page := range 2 {
-				// The second page arrives only if the first left the socket open.
-				if req, err = http.ReadRequest(reader); err != nil {
-					return
-				}
-				assert.Equal(t, "/api/v1/changes", req.URL.Path)
-				record := `{"type":"result","cursor":"` + head + `"}` + "\n"
-				if _, err := fmt.Fprintf(serverConn, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n"+
-					"Transfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", len(record), record); err != nil {
-					t.Errorf("writing page %d result: %v", page, err)
-					return
-				}
-				// The daemon flushes each record and ends the stream in a later write.
-				time.Sleep(time.Second)
-				if _, err := io.WriteString(serverConn, "0\r\n\r\n"); err != nil {
-					return
-				}
-			}
-		}()
-		rec := NewRecord("127.0.0.1:1", "synthetic-api-key", token, "")
-		c, err := newProvenClientForDial(t.Context(), rec, func(context.Context, string, string) (net.Conn, error) {
-			return clientConn, nil
-		})
-		require.NoError(t, err)
-		defer func() { require.NoError(t, c.Close()) }()
-		limit := int64(500)
-		for range 2 {
-			cursor, err := c.WatchChanges(t.Context(), "synthetic-cursor", false, &limit, nil)
-			require.NoError(t, err)
-			require.Equal(t, head, cursor)
-		}
-	})
-}
-
 func TestProvenClientCloseBeforeFirstRequest(t *testing.T) {
 	const token = "synthetic-proof-token"
 	closed := make(chan struct{}, 1)
 	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != config.DaemonChallengePath {
+		if r.URL.Path != daemonauth.ChallengePath {
 			return
 		}
 		_, _ = w.Write(challengeResponse(t, r, token))
@@ -850,14 +652,9 @@ func TestProvenClientRejectsIncompleteProofHandoff(t *testing.T) {
 
 func TestStopSignalsPinglessDaemonWithoutSendingSecrets(t *testing.T) {
 	root, rec := startUnresponsiveRuntime(t)
-	rec.Metadata[MetaExplicitStart] = "true"
-	_, err := RuntimeStore(root).Write(rec)
-	require.NoError(t, err)
 	stopped, err := Stop(t.Context(), root)
+	assert.True(t, stopped, "the live runtime PID must be recognized as stopping")
 	require.NoError(t, err)
-	require.NotNil(t, stopped, "the live runtime PID must be recognized as stopping")
-	assert.Equal(t, rec.PID, stopped.PID)
-	assert.False(t, Explicit(*stopped), "a draining owner contributes no explicit launch intent")
 	assert.False(t, kitdaemon.ProcessAlive(rec.PID))
 }
 
@@ -865,14 +662,14 @@ func TestShutdownHTTPRejectionUsesProcessStop(t *testing.T) {
 	_, rec := startUnresponsiveRuntime(t)
 	rec.Metadata[metaShutdownToken] = "rejected-token"
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == config.DaemonChallengePath {
+		if r.URL.Path == daemonauth.ChallengePath {
 			nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
 			if err != nil {
 				http.Error(w, "bad nonce", http.StatusBadRequest)
 				return
 			}
 			_ = json.MarshalWrite(w, map[string]string{
-				"proof": config.DaemonAuthProof(rec.Metadata[metaShutdownToken], nonce),
+				"proof": daemonauth.Proof(rec.Metadata[metaShutdownToken], nonce),
 			})
 
 			return
@@ -888,10 +685,10 @@ func TestShutdownHTTPRejectionUsesProcessStop(t *testing.T) {
 	require.NoError(t, stopRecord(t.Context(), rec))
 	assert.False(t, kitdaemon.ProcessAlive(rec.PID))
 	if runtime.GOOS == "windows" {
-		assert.Equal(t, []time.Duration{GracefulExitTimeout, ForcedExitTimeout}, waits.list(),
+		assert.Equal(t, []time.Duration{daemon.GracefulExitTimeout, daemon.ForcedExitTimeout}, waits.list(),
 			"Windows must preserve graceful draining before native termination")
 	} else {
-		assert.Equal(t, []time.Duration{GracefulExitTimeout}, waits.list(),
+		assert.Equal(t, []time.Duration{daemon.GracefulExitTimeout}, waits.list(),
 			"a definitive rejection must take the graceful process-signal path, and SIGTERM stops the process")
 	}
 }
@@ -900,7 +697,7 @@ func TestStopMissingDaemonDoesNotCreateVault(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "missing")
 	stopped, err := Stop(t.Context(), root)
 	require.NoError(t, err)
-	assert.Nil(t, stopped)
+	assert.False(t, stopped)
 	_, err = os.Stat(root)
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
@@ -983,292 +780,15 @@ func TestUnresponsiveDaemonHelper(_ *testing.T) {
 func TestWaitDeadWaitsOutItsBudgetForALiveProcess(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		started := time.Now()
-		dead, err := waitDead(t.Context(), kitdaemon.RuntimeRecord{PID: os.Getpid()}, GracefulExitTimeout)
+		dead, err := waitDead(t.Context(), kitdaemon.RuntimeRecord{PID: os.Getpid()}, daemon.GracefulExitTimeout)
 		require.NoError(t, err)
 		assert.False(t, dead, "this test process is still running")
-		assert.Equal(t, GracefulExitTimeout, time.Since(started))
+		assert.Equal(t, daemon.GracefulExitTimeout, time.Since(started))
 
 		started = time.Now()
-		dead, err = waitDead(t.Context(), kitdaemon.RuntimeRecord{PID: 0}, GracefulExitTimeout)
+		dead, err = waitDead(t.Context(), kitdaemon.RuntimeRecord{PID: 0}, daemon.GracefulExitTimeout)
 		require.NoError(t, err)
 		assert.True(t, dead)
 		assert.Zero(t, time.Since(started), "an exited process ends the wait at once")
-	})
-}
-
-func TestRestartPreservesLifetime(t *testing.T) {
-	for _, explicit := range []bool{false, true} {
-		t.Run(strconv.FormatBool(explicit), func(t *testing.T) {
-			root := t.TempDir()
-			assertLocked := func() {
-				t.Helper()
-				if !explicit {
-					return
-				}
-				lock, err := (home.Layout{Root: root}).TryLockLaunch()
-				if lock != nil {
-					_ = lock.Release()
-				}
-				require.ErrorIs(t, err, home.ErrVaultLocked, "a racing autostart must wait throughout stop/start")
-			}
-			_, wasRunning, err := restart(t.Context(), root, false,
-				func(context.Context, string) (*kitdaemon.RuntimeRecord, error) {
-					assertLocked()
-					return &kitdaemon.RuntimeRecord{Metadata: map[string]string{MetaExplicitStart: strconv.FormatBool(explicit)}}, nil
-				},
-				func(_ context.Context, _ string, persistent bool) (kitdaemon.RuntimeRecord, error) {
-					assertLocked()
-					assert.Equal(t, explicit, persistent, "restarting a daemon keeps its lifetime")
-					return kitdaemon.RuntimeRecord{}, nil
-				})
-			require.NoError(t, err)
-			assert.True(t, wasRunning)
-		})
-	}
-}
-
-func TestFindOwnershipChallengeFailureModes(t *testing.T) {
-	const token = "synthetic-proof-token"
-
-	writeLiveRecord := func(t *testing.T, serverURL string) string {
-		t.Helper()
-		root := t.TempDir()
-		rec := NewRecord(strings.TrimPrefix(serverURL, "http://"), "synthetic-api-key", token, "")
-		_, err := RuntimeStore(root).Write(rec)
-		require.NoError(t, err)
-		return root
-	}
-
-	writePing := func(w http.ResponseWriter) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.MarshalWrite(w, kitdaemon.PingInfo{
-			OK: true, Service: Service, Version: version.Version, PID: os.Getpid(),
-		})
-	}
-
-	t.Run("closes challenge connection", func(t *testing.T) {
-		var sawClose atomic.Bool
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case kitdaemon.DefaultPingPath:
-				writePing(w)
-			case config.DaemonChallengePath:
-				sawClose.Store(r.Close)
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write(challengeResponse(t, r, token))
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(server.Close)
-		root := writeLiveRecord(t, server.URL)
-
-		_, _, ok, err := Find(t.Context(), root)
-		require.NoError(t, err)
-		require.True(t, ok)
-		assert.True(t, sawClose.Load(), "discovery challenge must not leave an idle keep-alive socket")
-	})
-
-	t.Run("transport drop reports unreachable", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case kitdaemon.DefaultPingPath:
-				writePing(w)
-			case config.DaemonChallengePath:
-				hijacker, ok := w.(http.Hijacker)
-				if !assert.True(t, ok) {
-					return
-				}
-				conn, _, err := hijacker.Hijack()
-				if !assert.NoError(t, err) {
-					return
-				}
-				_ = conn.Close()
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(server.Close)
-		root := writeLiveRecord(t, server.URL)
-
-		_, _, ok, err := Find(t.Context(), root)
-		assert.False(t, ok)
-		require.ErrorIs(t, err, kitdaemon.ErrDaemonUnreachable)
-	})
-
-	t.Run("caller cancellation propagates", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case kitdaemon.DefaultPingPath:
-				writePing(w)
-			case config.DaemonChallengePath:
-				cancel()
-				<-r.Context().Done()
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(server.Close)
-		root := writeLiveRecord(t, server.URL)
-
-		_, _, ok, err := Find(ctx, root)
-		assert.False(t, ok)
-		require.ErrorIs(t, err, context.Canceled)
-	})
-
-	t.Run("forged proof stays rejected without unreachable error", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case kitdaemon.DefaultPingPath:
-				writePing(w)
-			case config.DaemonChallengePath:
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.MarshalWrite(w, map[string]string{"proof": "forged"})
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(server.Close)
-		root := writeLiveRecord(t, server.URL)
-
-		_, _, ok, err := Find(t.Context(), root)
-		require.NoError(t, err)
-		assert.False(t, ok)
-	})
-
-	t.Run("truncated body after 200 headers reports unreachable", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case kitdaemon.DefaultPingPath:
-				writePing(w)
-			case config.DaemonChallengePath:
-				hijacker, ok := w.(http.Hijacker)
-				if !assert.True(t, ok) {
-					return
-				}
-				conn, _, err := hijacker.Hijack()
-				if !assert.NoError(t, err) {
-					return
-				}
-				_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"+
-					"Content-Length: 76\r\nConnection: close\r\n\r\n{\"proof\":\"abc")
-				_ = conn.Close()
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(server.Close)
-		root := writeLiveRecord(t, server.URL)
-
-		_, _, ok, err := Find(t.Context(), root)
-		assert.False(t, ok)
-		require.ErrorIs(t, err, kitdaemon.ErrDaemonUnreachable)
-	})
-
-	t.Run("malformed JSON body stays rejected without unreachable error", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case kitdaemon.DefaultPingPath:
-				writePing(w)
-			case config.DaemonChallengePath:
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, "not-json")
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(server.Close)
-		root := writeLiveRecord(t, server.URL)
-
-		_, _, ok, err := Find(t.Context(), root)
-		require.NoError(t, err)
-		assert.False(t, ok)
-	})
-
-	t.Run("non-200 status stays rejected without unreachable error", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case kitdaemon.DefaultPingPath:
-				writePing(w)
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(server.Close)
-		root := writeLiveRecord(t, server.URL)
-
-		_, _, ok, err := Find(t.Context(), root)
-		require.NoError(t, err)
-		assert.False(t, ok)
-	})
-}
-
-func TestProveEndpointOwnershipTimeouts(t *testing.T) {
-	const token = "synthetic-proof-token"
-
-	dialPipe := func(conn net.Conn) *http.Client {
-		return &http.Client{
-			Transport: &http.Transport{
-				Proxy:             nil,
-				DisableKeepAlives: true,
-				DialContext: func(context.Context, string, string) (net.Conn, error) {
-					return conn, nil
-				},
-			},
-		}
-	}
-	rec := NewRecord("127.0.0.1:1", "synthetic-api-key", token, "")
-
-	t.Run("header stall past probe budget reports unreachable timeout", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			clientConn, serverConn := net.Pipe()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				defer func() { _ = serverConn.Close() }()
-				if _, readErr := http.ReadRequest(bufio.NewReader(serverConn)); readErr != nil {
-					t.Errorf("reading challenge request: %v", readErr)
-					return
-				}
-				_, _ = io.Copy(io.Discard, serverConn)
-			}()
-			owned, err := proveEndpointOwnershipWithClient(t.Context(), rec, dialPipe(clientConn))
-			_ = clientConn.Close()
-			<-done
-			assert.False(t, owned)
-			require.ErrorIs(t, err, kitdaemon.ErrDaemonUnreachable)
-			require.ErrorIs(t, err, errOwnershipProofTimeout)
-		})
-	})
-
-	t.Run("body stall past probe budget reports unreachable timeout", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			clientConn, serverConn := net.Pipe()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				defer func() { _ = serverConn.Close() }()
-				req, readErr := http.ReadRequest(bufio.NewReader(serverConn))
-				if readErr != nil {
-					t.Errorf("reading challenge request: %v", readErr)
-					return
-				}
-				body := challengeResponse(t, req, token)
-				if _, writeErr := fmt.Fprintf(serverConn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"+
-					"Content-Length: %d\r\nConnection: close\r\n\r\n", len(body)); writeErr != nil {
-					t.Errorf("writing challenge headers: %v", writeErr)
-					return
-				}
-				_, _ = io.Copy(io.Discard, serverConn)
-			}()
-			owned, err := proveEndpointOwnershipWithClient(t.Context(), rec, dialPipe(clientConn))
-			_ = clientConn.Close()
-			<-done
-			assert.False(t, owned)
-			require.ErrorIs(t, err, kitdaemon.ErrDaemonUnreachable)
-			require.ErrorIs(t, err, errOwnershipProofTimeout)
-		})
 	})
 }
