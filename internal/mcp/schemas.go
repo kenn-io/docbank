@@ -801,7 +801,7 @@ func listDocumentVersionsSchemas() (schema, schema) {
 	input := rootObjectSchema(schema{
 		"node_id":         integerSchema(1, 0),
 		schemaLimitField:  integerSchema(1, 250),
-		schemaOffsetField: integerSchema(0, 1_000_000),
+		schemaOffsetField: integerSchema(0, 0),
 	}, "node_id")
 	item := objectSchema(schema{
 		"node_id":            integerSchema(1, 0),

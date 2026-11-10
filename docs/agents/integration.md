@@ -479,6 +479,13 @@ return only live current documents, or pass an optional exact nonnegative
 `size`. MCP agents can use `find_documents_by_hash` with `sha256` and optional
 `size` for the same bounded lookup.
 
+MCP pages can shorten to fit the response limit. Pass `next_offset` as the
+nonnegative `offset` to continue. An oversized single match has
+`metadata_truncated=true` and a bare media type; its media type or path can be
+empty to fit. Use HTTP `getNode` with the returned node ID for full current path
+metadata and `getContentVersion` with the version ID for the full immutable
+media type.
+
 ### Open an exact version in the browser
 
 To open a specific version in the authenticated web application, link to its
