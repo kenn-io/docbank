@@ -474,7 +474,10 @@ curl --fail-with-body --get \
 The response returns one page ordered with live current references first, then
 live prior versions, then trash. A result includes a path only when the node is
 live. An empty result means no content version currently references the hash,
-even if GC has not yet swept the unreferenced bytes.
+even if GC has not yet swept the unreferenced bytes. Set `live_current=true` to
+return only live current documents, or pass an optional exact nonnegative
+`size`. MCP agents can use `find_documents_by_hash` with `sha256` and optional
+`size` for the same bounded lookup.
 
 ### Open an exact version in the browser
 

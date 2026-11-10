@@ -2693,6 +2693,11 @@ that version is the node's current head, and a path only while the node is
 live. Results are bounded and deterministic: live current references, then live
 history, then trashed references.
 
+Set `live_current=true` to return only live current documents. Optional `size`
+matches the exact nonnegative byte size, and omitting it differs from
+`size=0`. Totals and paging apply after filtering. An unknown hash or size
+mismatch returns HTTP 200 with an empty `items` array.
+
 `GET /duplicates` finds hashes shared by at least two live current file nodes,
 returning `items`, `total`, and `total_references` for that population while
 excluding historical versions and trash. `limit` defaults to 50 and accepts 1
