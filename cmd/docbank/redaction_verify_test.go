@@ -13,6 +13,7 @@ import (
 	"image/draw"
 	"image/png"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/canonical"
@@ -129,6 +131,45 @@ func TestRedactionVerifyRejectsSelfConsistentPDF(t *testing.T) {
 			require.Empty(t, entries)
 		})
 	}
+}
+
+func TestRedactionRenderRejectsSelfConsistentPDF(t *testing.T) {
+	if runRedactionVerificationInSubprocess(t) {
+		return
+	}
+	f := newRedactionVerifyFixture(t)
+	archive := f.archive(t, "unmasked PDF")
+	_, err := daemonconn.VerifyRedactionArchive(t.Context(), bytes.NewReader(archive), int64(len(archive)), f.review)
+	require.NoError(t, err, "archive checks must accept the substitution")
+
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost+" /api/v1/redaction/render", r.Method+" "+r.URL.Path)
+		var request processing.RedactionRenderRequest
+		assert.NoError(t, json.UnmarshalRead(r.Body, &request))
+		assert.Equal(t, f.review.SHA256, request.ReviewSHA256)
+		assert.Equal(t, uuid.Nil(), request.AllocationID)
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Length", strconv.Itoa(len(archive)))
+		w.Header().Set("X-Content-Sha256", redactionPDFHash(archive))
+		w.Header().Set("X-Redaction-Review-Sha256", f.review.SHA256)
+		_, err := w.Write(archive)
+		assert.NoError(t, err)
+	})
+
+	dir := t.TempDir()
+	destination := filepath.Join(dir, "delivery.zip")
+	const original = "existing delivery"
+	require.NoError(t, os.WriteFile(destination, []byte(original), 0600))
+	args := append([]string{"redaction", "render"}, f.args[2:5]...)
+	output, err := runCLI(t, append(args, destination, "--overwrite", "--json")...)
+	require.Equal(t, exitIntegrity, commandExitCode(err, true), output)
+	require.Empty(t, output)
+	content, err := os.ReadFile(destination)
+	require.NoError(t, err)
+	require.Equal(t, original, string(content))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "failed verification must clean up the staged ZIP")
 }
 
 func TestRedactionVerifyErrors(t *testing.T) {
