@@ -21,7 +21,7 @@ import (
 func newProcessingLocalCommand() *cobra.Command {
 	var server, embeddingServer, embeddingModel string
 	var embeddingDimensions int
-	cmd := &cobra.Command{Use: "local", Short: "Set up vault-wide text indexing", Args: cobra.NoArgs,
+	cmd := &cobra.Command{Use: "local", Short: "Set up vault-wide text indexing or an embedding server", Args: cobra.NoArgs,
 		Example: "  docbank processing local --server local",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if server != "auto" && server != "local" {
@@ -65,17 +65,17 @@ func newProcessingLocalCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			saved, result := "text indexing choice saved", "Text indexing enabled for this vault and new imports."
+			if plan.Target != nil {
+				saved, result = "embedding server choice saved", "Switched to the embedding server."
+			}
 			_, _, err = daemonconn.Restart(cmd.Context(), layout.Root, false)
 			if err != nil {
-				return fmt.Errorf("text indexing choice saved; run docbank daemon start to activate it: %w", err)
-			}
-			result := "Text indexing enabled for this vault and new imports."
-			if plan.Target != nil {
-				result = "Switched to the embedding server."
+				return fmt.Errorf("%s; run docbank daemon start to activate it: %w", saved, err)
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), result)
 			if err != nil {
-				return fmt.Errorf("write text indexing result: %w", err)
+				return fmt.Errorf("write setup result: %w", err)
 			}
 			return nil
 		}}
