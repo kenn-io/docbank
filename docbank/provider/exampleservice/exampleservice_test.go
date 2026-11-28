@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/require"
@@ -91,11 +92,14 @@ func TestAnOpenWaitsForThePersonThenRenewsAndReleases(t *testing.T) {
 	require.Equal(t, waiting.ApprovalURL, s.ask(open).ApprovalURL, "asking again shows the same page")
 
 	require.Equal(t, "Approved 1 waiting open(s)\n", s.run("approve"))
+	before := time.Now().Truncate(time.Second)
 	ready := s.ask(open)
+	after := time.Now()
 	require.Equal(t, provider.StatusReady, ready.Status)
 	require.Equal(t, int64(1), ready.Access.Generation)
 	require.Equal(t, "https://vaults.example.test/documents/"+open.VaultID.String(), ready.Access.Mount)
-	require.Equal(t, exampleservice.CredentialLifetime, ready.Access.ExpiresAt.Sub(ready.Access.ApprovalExpiresAt.Add(-exampleservice.ApprovalLifetime)))
+	issued := ready.Access.ExpiresAt.Add(-exampleservice.CredentialLifetime)
+	require.False(t, issued.Before(before) || issued.After(after), "the credential lasts %s from %s", exampleservice.CredentialLifetime, issued)
 
 	repeated := s.ask(open)
 	require.Equal(t, provider.StatusConflict, repeated.Status, "a credential is returned once")
@@ -128,6 +132,21 @@ func TestAnOpenWaitsForThePersonThenRenewsAndReleases(t *testing.T) {
 	require.Equal(t, provider.StatusReady, s.ask(s.openRequest(connection, provider.ActionRead)).Status)
 	require.Equal(t, provider.StatusApprovalRequired, s.ask(s.openRequest(connection, provider.ActionRead, provider.ActionUpload)).Status)
 	require.Equal(t, provider.StatusApprovalRequired, s.ask(s.openRequest(s.connection(), provider.ActionRead)).Status)
+}
+
+func TestApprovingCoversEverythingAnInstallationIsWaitingFor(t *testing.T) {
+	t.Parallel()
+	s := newService(t)
+	connection := s.connection()
+	read := s.openRequest(connection, provider.ActionRead)
+	upload := s.openRequest(connection, provider.ActionUpload)
+	require.Equal(t, provider.StatusApprovalRequired, s.ask(read).Status)
+	require.Equal(t, provider.StatusApprovalRequired, s.ask(upload).Status)
+
+	require.Equal(t, "Approved 2 waiting open(s)\n", s.run("approve"))
+	require.Equal(t, provider.StatusReady, s.ask(read).Status)
+	require.Equal(t, provider.StatusReady, s.ask(upload).Status)
+	require.Equal(t, "Approved 0 waiting open(s)\n", s.run("approve"), "approved opens stop waiting")
 }
 
 func TestADeclinedOpenIsDeniedAndAnotherVaultIsUnknown(t *testing.T) {

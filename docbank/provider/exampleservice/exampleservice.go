@@ -280,24 +280,29 @@ func issue(response provider.Response, access *provider.Access) (provider.Respon
 }
 
 // decide records the person's answer to every waiting open. Approving covers
-// the actions each open asked for, replacing an earlier approval for that
-// installation and vault.
+// everything an installation is waiting to do with a vault, replacing its
+// earlier approval, and the approved opens stop waiting.
 func decide(state *State, approve bool, now time.Time, stdout io.Writer) error {
 	now = now.UTC().Truncate(time.Second)
 	decided := 0
+	wanted := map[string][]provider.Action{}
 	for id, pending := range state.Pending {
 		if pending.Declined {
 			continue
 		}
 		decided++
-		if approve {
-			state.Approvals[approvalKey(pending.InstallationID, pending.VaultID)] = Approval{
-				Actions: pending.Actions, ExpiresAt: now.Add(ApprovalLifetime),
-			}
+		if !approve {
+			pending.Declined = true
+			state.Pending[id] = pending
 			continue
 		}
-		pending.Declined = true
-		state.Pending[id] = pending
+		key := approvalKey(pending.InstallationID, pending.VaultID)
+		wanted[key] = append(wanted[key], pending.Actions...)
+		delete(state.Pending, id)
+	}
+	for key, actions := range wanted {
+		slices.Sort(actions)
+		state.Approvals[key] = Approval{Actions: slices.Compact(actions), ExpiresAt: now.Add(ApprovalLifetime)}
 	}
 	word := "Declined"
 	if approve {

@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"uuid"
 
@@ -69,7 +72,11 @@ approval ends, and never the credential.`,
 			return usageError(fmt.Errorf("no provider named %q; run docbank provider list", args[0]))
 		}
 		connection := config.HostedProviderConnection(file, entry)
-		discovery, err := discoverVaults(cmd.Context(), args[0], connection, entry.Helper)
+		// Without this an interrupt ends the process before it can end an
+		// open the service has already granted.
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		discovery, err := discoverVaults(ctx, args[0], connection, entry.Helper)
 		if err != nil {
 			return err
 		}
@@ -78,7 +85,7 @@ approval ends, and never the credential.`,
 			return usageError(err)
 		}
 		check := providerAccessCheck{name: args[0], helper: entry.Helper, browserOrigin: entry.BrowserOrigin, cmd: cmd}
-		access, err := check.run(cmd.Context(), connection, provider.VaultAccess{VaultID: vault.ID, VaultUUID: vault.VaultUUID, Actions: actions})
+		access, err := check.run(ctx, connection, provider.VaultAccess{VaultID: vault.ID, VaultUUID: vault.VaultUUID, Actions: actions})
 		if err != nil {
 			return err
 		}
@@ -154,6 +161,11 @@ func (check providerAccessCheck) run(ctx context.Context, connection provider.Co
 	}
 	opened, err := check.open(ctx, open)
 	if err != nil {
+		if _, ok := errors.AsType[unanswered](err); ok {
+			// The service may have opened the vault. Ending an open it
+			// never made changes nothing, so the result does not matter.
+			_ = check.release(context.WithoutCancel(ctx), open)
+		}
 		return provider.Access{}, err
 	}
 	// The open exists on the service from here, so end it even when the
@@ -165,14 +177,29 @@ func (check providerAccessCheck) run(ctx context.Context, connection provider.Co
 	return renewed, err
 }
 
+// unanswered is an exchange that ended without a result. The service may
+// have acted on the request all the same.
+type unanswered struct{ error }
+
+func (err unanswered) Unwrap() error { return err.error }
+
 // open asks for the open, and asks again with the same request while the
-// person decides, so the service keeps showing them one page.
+// person decides, so the service keeps showing them one page. --wait limits
+// everything after the first answer.
 func (check providerAccessCheck) open(ctx context.Context, open provider.Request) (provider.Access, error) {
-	deadline := time.Now().Add(providerAccessWait)
+	limited, cancel := context.WithTimeout(ctx, providerAccessWait)
+	defer cancel()
+	deadline, _ := limited.Deadline()
 	shown := ""
+	waiting := func() error {
+		return fmt.Errorf("provider %s is waiting for your approval at %s; approve there, then run this command again", check.name, shown)
+	}
+	response, err := check.ask(ctx, open, "open")
 	for {
-		response, err := check.ask(ctx, open, "open")
 		if err != nil {
+			if ctx.Err() == nil && limited.Err() != nil && shown != "" {
+				return provider.Access{}, unanswered{waiting()}
+			}
 			return provider.Access{}, err
 		}
 		if response.Status == provider.StatusReady {
@@ -184,17 +211,21 @@ func (check providerAccessCheck) open(ctx context.Context, open provider.Request
 		if err := provider.ValidateApprovalURL(response.ApprovalURL, check.browserOrigin); err != nil {
 			return provider.Access{}, fmt.Errorf("provider %s named an approval page Docbank does not trust: %w", check.name, err)
 		}
+		announce := response.ApprovalURL != shown
+		shown = response.ApprovalURL
 		if !time.Now().Add(providerAccessPoll).Before(deadline) {
-			return provider.Access{}, fmt.Errorf("provider %s is waiting for your approval at %s; approve there, then run this command again",
-				check.name, response.ApprovalURL)
+			return provider.Access{}, waiting()
 		}
-		if response.ApprovalURL != shown {
-			shown = response.ApprovalURL
+		if announce {
 			_, _ = fmt.Fprintf(check.cmd.ErrOrStderr(), "Approve this request in your browser:\n  %s\n", shown)
 		}
-		if err := providerAccessPause(ctx); err != nil {
+		if err := providerAccessPause(limited); err != nil {
+			if ctx.Err() == nil {
+				return provider.Access{}, waiting()
+			}
 			return provider.Access{}, err
 		}
+		response, err = check.ask(limited, open, "open")
 	}
 }
 
@@ -231,7 +262,7 @@ func (check providerAccessCheck) release(ctx context.Context, open provider.Requ
 func (check providerAccessCheck) ask(ctx context.Context, request provider.Request, verb string) (provider.Response, error) {
 	response, err := provider.Exchange(ctx, check.helper, request)
 	if err != nil {
-		return provider.Response{}, fmt.Errorf("asking provider %s to %s the vault: %w", check.name, verb, err)
+		return provider.Response{}, unanswered{fmt.Errorf("asking provider %s to %s the vault: %w", check.name, verb, err)}
 	}
 	return response, nil
 }

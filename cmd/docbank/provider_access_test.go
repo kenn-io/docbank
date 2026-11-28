@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -16,22 +19,74 @@ import (
 	"go.kenn.io/docbank/internal/config"
 )
 
-const providerExampleHelperArg = "docbank-provider-example-helper"
+const (
+	providerExampleHelperArg = "docbank-provider-example-helper"
+	providerFaultyHelperArg  = "docbank-provider-faulty-helper"
+)
+
+// Faults runFaultyExampleHelper can add to the example helper.
+const (
+	// faultDropsOpen opens the vault, then fails before answering.
+	faultDropsOpen = "drops-open"
+	// faultStallsWaiting never answers once an open is waiting for the person.
+	faultStallsWaiting = "stalls-waiting"
+)
+
+// runFaultyExampleHelper is the example helper with one fault, for the cases
+// where Docbank gets no answer to an open. args are the example helper's own,
+// starting with --state and the state file.
+func runFaultyExampleHelper(fault string, args []string) int {
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return 1
+	}
+	request, err := provider.DecodeRequest(bytes.NewReader(data))
+	if err != nil {
+		return 2
+	}
+	if fault == faultStallsWaiting && request.Operation == provider.OperationOpen {
+		state, err := exampleservice.Load(args[1])
+		if err != nil {
+			return 1
+		}
+		if _, waiting := state.Pending[request.RequestID]; waiting {
+			interrupted := make(chan os.Signal, 1)
+			signal.Notify(interrupted, os.Interrupt)
+			<-interrupted
+		}
+	}
+	var out bytes.Buffer
+	code := exampleservice.Run(args, bytes.NewReader(data), &out, os.Stderr)
+	var response provider.Response
+	if code == 0 && json.Unmarshal(out.Bytes(), &response) != nil {
+		return 1
+	}
+	if fault == faultDropsOpen && request.Operation == provider.OperationOpen && response.Status == provider.StatusReady {
+		return 1
+	}
+	_, _ = os.Stdout.Write(out.Bytes())
+	return code
+}
 
 // exampleProvider configures a connection named work to the example hosting
-// service and returns the service's state file.
-func exampleProvider(t *testing.T) string {
+// service and returns the service's state file. A fault makes the helper
+// misbehave as runFaultyExampleHelper describes.
+func exampleProvider(t *testing.T, fault ...string) string {
 	t.Helper()
 	t.Setenv(config.ProviderConfigHomeEnv, t.TempDir())
 	state := filepath.Join(t.TempDir(), "service.json")
 	exampleService(t, state, "init", "--vault", "Studio documents")
 	executable, err := os.Executable()
 	require.NoError(t, err)
+	helperMode := []string{providerExampleHelperArg}
+	if len(fault) > 0 {
+		helperMode = []string{providerFaultyHelperArg, fault[0]}
+	}
 	document, err := json.Marshal(map[string]any{
 		"version": 1, "name": "work",
 		"origin": "https://vaults.example.test", "mount_prefix": "/documents",
 		"browser_origin": "https://app.example.test",
-		"helper":         []string{executable, providerExampleHelperArg, "--state", state, "--browser-origin", "https://app.example.test"},
+		"helper":         append(append([]string{executable}, helperMode...), "--state", state, "--browser-origin", "https://app.example.test"),
 	})
 	require.NoError(t, err)
 	out, err := configureProvider(t, string(document))
@@ -119,4 +174,30 @@ func TestProviderAccessReportsADeclinedRequest(t *testing.T) {
 	out, err := runCLI(t, "provider", "access", "work", "Studio documents", "--wait", "1m")
 	require.ErrorContains(t, err, "provider work denied the open (approval_declined)", out)
 	require.Empty(t, exampleServiceState(t, state).Opens)
+}
+
+func TestProviderAccessEndsAnOpenWhoseAnswerWasLost(t *testing.T) {
+	state := exampleProvider(t, faultDropsOpen)
+	_, err := runCLI(t, "provider", "access", "work", "Studio documents", "--wait", "0")
+	require.ErrorContains(t, err, "waiting for your approval")
+	exampleService(t, state, "approve")
+
+	out, err := runCLI(t, "provider", "access", "work", "Studio documents", "--wait", "0")
+	require.ErrorContains(t, err, "asking provider work to open the vault", out)
+	opens := exampleServiceState(t, state).Opens
+	require.Len(t, opens, 1, "the service opened the vault before its helper failed")
+	for _, open := range opens {
+		require.True(t, open.Released)
+	}
+}
+
+func TestProviderAccessStopsWaitingWhenTheHelperStalls(t *testing.T) {
+	state := exampleProvider(t, faultStallsWaiting)
+	poll := providerAccessPoll
+	t.Cleanup(func() { providerAccessPoll = poll })
+	providerAccessPoll = 10 * time.Millisecond
+
+	out, err := runCLI(t, "provider", "access", "work", "Studio documents", "--wait", "1s")
+	require.ErrorContains(t, err, "waiting for your approval at https://app.example.test/approve/", out)
+	require.Len(t, exampleServiceState(t, state).Pending, 1, "the person can still approve the request")
 }
