@@ -475,7 +475,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			Principal:     "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
 		return service, err
 	}
-	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText, logger)
+	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText)
 	localText.CandidateTarget = func(target processing.LocalTextTarget, name string) (*processing.Service, []string, error) {
 		profiles, _, retained, err := serverCandidateProfiles(target, name)
 		if err != nil {

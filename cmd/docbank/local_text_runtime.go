@@ -72,7 +72,7 @@ func localTextSave(root string, restartPending *atomic.Bool, save func(string, c
 	}
 }
 
-func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, logger *slog.Logger) func([]string, processing.LocalTextTarget) error {
+func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error) func([]string, processing.LocalTextTarget) error {
 	return func(names []string, target processing.LocalTextTarget) error {
 		err := save(root, config.LocalTextConfig{Profiles: names, EmbeddingServer: target.EmbeddingServer, EmbeddingModel: target.EmbeddingModel, EmbeddingDimensions: target.EmbeddingDimensions})
 		if err == nil || errors.Is(err, atomicfile.ErrPublished) {
@@ -256,7 +256,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	p.MaxBatchItems = 0
 	p.Embedder = &embedconfig.Embedder{API: embedconfig.APIKit, BaseURL: target.EmbeddingServer, Model: target.EmbeddingModel, Dims: target.EmbeddingDimensions, FingerprintSalt: identity, TimeoutSeconds: 120, TrustPrivateNetwork: true}
 	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: openAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,
-		ProviderEgressConfig: config.ProviderEgressConfig{AllowedCIDRs: []string{"0.0.0.0/0", "::/0"}, ProxyMode: "disabled", ConnectTimeout: config.Duration(10 * time.Second), KeepAlive: config.Duration(30 * time.Second), TLSHandshakeTimeout: config.Duration(10 * time.Second)}}
+		AllowedCIDRs: []string{"0.0.0.0/0", "::/0"}, ProxyMode: "disabled", ConnectTimeout: config.Duration(10 * time.Second), KeepAlive: config.Duration(30 * time.Second), TLSHandshakeTimeout: config.Duration(10 * time.Second)}
 	if direct {
 		p.InputKind = string(document.EmbeddingInputOriginalFile)
 		p.MaxInputBytes = 20 << 20

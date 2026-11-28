@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -49,11 +48,12 @@ func TestLocalTextServerPairsMedia(t *testing.T) {
 				require.Contains(t, retained, "archive: contextual text stays with its provider")
 				return
 			}
-			if name == "kit" {
+			switch name {
+			case "kit":
 				media, err := serverEmbedding(cfg.EmbeddingProfiles["media"], processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12345/v1", EmbeddingModel: target.EmbeddingModel, EmbeddingDimensions: 2}, true, "")
 				require.NoError(t, err)
 				cfg.EmbeddingProfiles["media"] = media
-			} else if name == "text-only" {
+			case "text-only":
 				target.EmbeddingModel = "text-model"
 			}
 			candidate, retained, err := localTextServerCandidate(cfg, target, "photos")
@@ -214,6 +214,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, []string{"archive", "photos"}, choice.Profiles)
+	stop()
+	stopInProcess := startServe(t)
+	defer stopInProcess()
 	waitForDaemon(t, root)
 	connection, err = daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
@@ -225,28 +228,21 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	imageHash := fmt.Sprintf("%x", sha256.Sum256(imageData))
 	imageReceipt, err := connection.Upload(t.Context(), rootID, "image.png", "image/png", imageHash, int64(len(imageData)), bytes.NewReader(imageData))
 	require.NoError(t, err)
-	require.Eventually(t, func() bool {
-		result, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "photos", Query: "image", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
-		if err == nil {
-			for _, item := range result.Results {
-				if item.NodeID == imageReceipt.Node.ID {
-					return true
-				}
-			}
-		}
-		return false
-	}, 20*time.Second, 100*time.Millisecond)
-	require.Eventually(t, func() bool {
-		result, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "archive", Query: "lease renewal", Mode: "semantic", Limit: 2, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
-		if err == nil {
-			for _, item := range result.Results {
-				if item.NodeID == textReceipt.Node.ID {
-					return true
-				}
-			}
-		}
-		return false
-	}, 20*time.Second, 100*time.Millisecond)
+	settleDaemon(t)
+	imageResults, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "photos", Query: "image", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+	require.NoError(t, err)
+	var imageIDs []int64
+	for _, item := range imageResults.Results {
+		imageIDs = append(imageIDs, item.NodeID)
+	}
+	require.Contains(t, imageIDs, imageReceipt.Node.ID)
+	textResults, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "archive", Query: "lease renewal", Mode: "semantic", Limit: 2, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+	require.NoError(t, err)
+	var textIDs []int64
+	for _, item := range textResults.Results {
+		textIDs = append(textIDs, item.NodeID)
+	}
+	require.Contains(t, textIDs, textReceipt.Node.ID)
 	reject := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
@@ -276,7 +272,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, choice, after)
 	require.NoError(t, connection.Close())
-	stop()
+	stopInProcess()
 	// A removed profile and a server address config now refuses both warn instead of blocking startup.
 	choice.Profiles, choice.EmbeddingServer = append(choice.Profiles, "removed"), server.URL+"/embeddings"
 	require.NoError(t, saveLocalText(root, choice))

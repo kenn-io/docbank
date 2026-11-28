@@ -1973,8 +1973,7 @@ func (service *Service) mediaFallback(ctx context.Context, profile configuredPro
 	if err != nil {
 		return false, err
 	}
-	mediaType, _, err := mime.ParseMediaType(version.MimeType)
-	if err != nil || (mediaType != "application/pdf" && !strings.HasPrefix(mediaType, "image/") && !strings.HasPrefix(mediaType, "video/")) {
+	if !kitMediaType(version.MimeType) {
 		return false, nil
 	}
 	for kitName := range profile.mediaFallbackBindings {
@@ -1991,8 +1990,7 @@ func (service *Service) mediaFallback(ctx context.Context, profile configuredPro
 }
 
 func (service *Service) kitMediaEligible(ctx context.Context, version store.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {
-	mediaType, _, err := mime.ParseMediaType(version.MimeType)
-	if err != nil || (mediaType != "application/pdf" && !strings.HasPrefix(mediaType, "image/") && !strings.HasPrefix(mediaType, "video/")) {
+	if !kitMediaType(version.MimeType) {
 		return false, nil
 	}
 	work := EmbeddingWork{ProcessingProfile: profile.record, Binding: binding, Descriptor: profile.embedders[binding.Name].Descriptor(),
@@ -2012,6 +2010,11 @@ func (service *Service) kitMediaEligible(ctx context.Context, version store.Cont
 	}
 	facts, local := capability.UploadCapability().Facts()
 	return capability.Eligible && local && openaicompat.SupportedMedia(facts), nil
+}
+
+func kitMediaType(value string) bool {
+	mediaType, _, err := mime.ParseMediaType(value)
+	return err == nil && (mediaType == "application/pdf" || strings.HasPrefix(mediaType, "image/") || strings.HasPrefix(mediaType, "video/"))
 }
 
 func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []string) error {
