@@ -123,6 +123,24 @@ func TestKitMediaFallbackEligibility(t *testing.T) {
 	}
 }
 
+func TestKitMediaFallbackSkipsUnrelatedBlobs(t *testing.T) {
+	fixture := newPublicationFixture(t)
+	descriptor := embeddingWorkerDescriptor(t)
+	descriptor.ID = openaicompat.ProviderID
+	binding := document.EmbeddingBindingV1{Name: "kit", InputKind: document.EmbeddingInputOriginalFile, MaxInputBytes: media.MaxBytes, DisclosureFingerprint: workerHash("disclosure")}
+	profile := configuredProfile{record: fixture.profile, embedders: map[string]document.EmbeddingProvider{"kit": localTextEmbeddingProvider{descriptor: descriptor}}}
+	service := Service{blobs: fixture.blobs}
+	for _, mediaType := range []string{"text/plain", "audio/mpeg", "application/octet-stream"} {
+		t.Run(mediaType, func(t *testing.T) {
+			eligible, err := service.kitMediaEligible(t.Context(), store.ContentVersion{BlobHash: strings.Repeat("a", 64), Size: 100, MimeType: mediaType}, profile, binding)
+			require.NoError(t, err)
+			require.False(t, eligible)
+		})
+	}
+	_, err := service.kitMediaEligible(t.Context(), store.ContentVersion{BlobHash: strings.Repeat("a", 64), Size: 100, MimeType: "image/png"}, profile, binding)
+	require.Error(t, err)
+}
+
 func TestKitMediaIndexAndSearch(t *testing.T) {
 	t.Parallel()
 	items := []struct {

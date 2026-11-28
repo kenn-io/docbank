@@ -1984,6 +1984,10 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 }
 
 func (service *Service) kitMediaEligible(ctx context.Context, version store.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {
+	mediaType, _, err := mime.ParseMediaType(version.MimeType)
+	if err != nil || (mediaType != "application/pdf" && !strings.HasPrefix(mediaType, "image/") && !strings.HasPrefix(mediaType, "video/")) {
+		return false, nil
+	}
 	work := EmbeddingWork{ProcessingProfile: profile.record, Binding: binding, Descriptor: profile.embedders[binding.Name].Descriptor(),
 		SourceBlobHash: version.BlobHash, SourceBytes: version.Size, SourceMediaType: version.MimeType,
 		SourceFilename: syntheticFilename("", version.MimeType, false)}
