@@ -80,6 +80,19 @@ class ConverterTest(unittest.TestCase):
             self.assertFalse(output.exists())
             self.assertFalse((inside / "manifest").exists())
 
+    def test_reject_dangling_output_and_manifest(self):
+        for name, suffix in (("output-link", ""), ("manifest-link", ".manifest.json")):
+            with self.subTest(suffix=suffix):
+                output = self.root / name
+                link = pathlib.Path(str(output) + suffix)
+                link.symlink_to(self.root / "missing-target")
+                result = self.run_converter(name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("output or manifest already exists", result.stderr)
+                self.assertTrue(link.is_symlink())
+                if suffix:
+                    self.assertFalse(output.exists())
+
     def test_reject_repository_case_alias(self):
         repo = SCRIPT.resolve().parents[3]
         alias = repo.with_name(repo.name.upper())

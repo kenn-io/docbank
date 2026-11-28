@@ -83,7 +83,7 @@ def main():
     for path in (output, manifest_path):
         if inside_repository(path, repo):
             raise ValueError("output and manifest must be outside the repository")
-    if output.exists() or manifest_path.exists():
+    if output.exists() or output.is_symlink() or manifest_path.exists() or manifest_path.is_symlink():
         raise FileExistsError("output or manifest already exists")
     hashes = {key: sha(getattr(args, key)) for key in ("corpus", "queries", "qrels")}
     qrels_bytes = pathlib.Path(args.qrels).read_bytes()

@@ -142,8 +142,13 @@ func runPassageCorpus(ctx context.Context, root, label string, corpus embeddinge
 			}
 			metrics, scoreErr := embeddingeval.ScorePassageComparison(observation.Comparison, judgments)
 			observation.Metrics = metrics
-			observation.NDCGAt10 = [4]float64{metrics.Baseline.NDCGAt10, metrics.Current.NDCGAt10, metrics.P1.NDCGAt10, metrics.P3.NDCGAt10}
-			observation.HitAt1 = [4]float64{metrics.Baseline.HitAt1, metrics.Current.HitAt1, metrics.P1.HitAt1, metrics.P3.HitAt1}
+			comparison := observation.Comparison
+			available := prepareErr == nil && scoreErr == nil && (runErr == nil || comparison.Current.Failure != "" || comparison.P1.Failure != "" || comparison.P3.Failure != "")
+			for i, metric := range []*embeddingeval.MetricSet{&metrics.Baseline, &metrics.Current, &metrics.P1, &metrics.P3} {
+				if available && (i == 0 || [3]string{comparison.Current.Failure, comparison.P1.Failure, comparison.P3.Failure}[i-1] == "") {
+					observation.NDCGAt10[i], observation.HitAt1[i] = &metric.NDCGAt10, &metric.HitAt1
+				}
+			}
 			if e := errors.Join(runErr, scoreErr); e != nil {
 				observation.Failure = e.Error()
 			}

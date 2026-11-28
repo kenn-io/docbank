@@ -19,8 +19,8 @@ type passageObservation struct {
 	Proxy      bool                            `json:"Proxy"`
 	Comparison embeddingeval.PassageComparison `json:"Comparison"`
 	Metrics    embeddingeval.PassageMetrics    `json:"-"`
-	NDCGAt10   [4]float64                      `json:"NDCGAt10"`
-	HitAt1     [4]float64                      `json:"HitAt1"`
+	NDCGAt10   [4]*float64                     `json:"NDCGAt10"`
+	HitAt1     [4]*float64                     `json:"HitAt1"`
 	Failure    string                          `json:"Failure"`
 }
 type passageGateSummary struct {

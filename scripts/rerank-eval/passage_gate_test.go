@@ -125,8 +125,8 @@ func TestPassageGateRequiresEveryQueryAndControl(t *testing.T) {
 		metrics, err := embeddingeval.ScorePassageComparison(observation.Comparison, []embeddingeval.Judgment{{DocumentID: "0", Grade: 1}})
 		require.NoError(t, err)
 		observation.Metrics = metrics
-		observation.NDCGAt10 = [4]float64{metrics.Baseline.NDCGAt10, metrics.Current.NDCGAt10, metrics.P1.NDCGAt10, metrics.P3.NDCGAt10}
-		observation.HitAt1 = [4]float64{metrics.Baseline.HitAt1, metrics.Current.HitAt1, metrics.P1.HitAt1, metrics.P3.HitAt1}
+		observation.NDCGAt10 = [4]*float64{&metrics.Baseline.NDCGAt10, &metrics.Current.NDCGAt10, &metrics.P1.NDCGAt10, &metrics.P3.NDCGAt10}
+		observation.HitAt1 = [4]*float64{&metrics.Baseline.HitAt1, &metrics.Current.HitAt1, &metrics.P1.HitAt1, &metrics.P3.HitAt1}
 	}
 	observations := []passageObservation{}
 	for _, sample := range []struct {
@@ -255,9 +255,15 @@ func TestPassageSyntheticDriverKeepsFrozenBaselineAcrossRepeats(t *testing.T) {
 	}
 }
 
-type passageConstantRunner struct{ after func() }
+type passageConstantRunner struct {
+	after func()
+	fail  func() bool
+}
 
 func (r passageConstantRunner) RerankPassages(_ context.Context, _ string, inputs []embeddingeval.PassageInput) (embeddingeval.PassageScores, error) {
+	if r.fail != nil && r.fail() {
+		return embeddingeval.PassageScores{}, errors.New("synthetic arm failure")
+	}
 	scores := make([]embeddingeval.PassageScore, len(inputs))
 	for i, input := range inputs {
 		scores[i] = embeddingeval.PassageScore{DocumentID: input.DocumentID, Passage: input.Passage, Score: 1}
@@ -363,5 +369,119 @@ func TestPassageLiveOutputCollisionPreservesEvidence(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(dir, name))
 		require.NoError(t, err)
 		require.Equal(t, "retained complete evidence", string(got))
+	}
+}
+
+func TestPassageSavedPreparationFailureMetricsUnavailable(t *testing.T) {
+	profile, err := passageEmbeddingProfile()
+	require.NoError(t, err)
+	corpus := embeddingeval.Corpus{Documents: []embeddingeval.Document{{ID: "a", Text: "synthetic lantern"}}, Queries: []embeddingeval.Query{{ID: "q", Text: "", Judgments: []embeddingeval.Judgment{{DocumentID: "a", Grade: 1}}}}}
+	report := passageGateReport{}
+	require.NoError(t, runPassageCorpus(t.Context(), t.TempDir(), "short", corpus, &passageFakeEmbeddings{descriptor: profile.Descriptor}, passageConstantRunner{}, &report))
+	output := t.TempDir()
+	writePassageGateReport(t, output, &passageBudget{started: time.Now()}, &report)
+	data, err := os.ReadFile(filepath.Join(output, "observations.json"))
+	require.NoError(t, err)
+	var saved struct {
+		Observations []struct {
+			NDCGAt10 [4]*float64
+			HitAt1   [4]*float64
+			Failure  string
+		}
+		Summary struct {
+			Decision string
+			Failures int
+		}
+	}
+	require.NoError(t, json.Unmarshal(data, &saved))
+	require.Len(t, saved.Observations, 3)
+	for _, observation := range saved.Observations {
+		require.NotEmpty(t, observation.Failure)
+		require.Equal(t, [4]*float64{}, observation.NDCGAt10)
+		require.Equal(t, [4]*float64{}, observation.HitAt1)
+	}
+	require.Equal(t, "inconclusive", saved.Summary.Decision)
+	require.Equal(t, 3, saved.Summary.Failures)
+}
+
+func TestPassageSavedOtherMetricAvailability(t *testing.T) {
+	profile, err := passageEmbeddingProfile()
+	require.NoError(t, err)
+	for _, name := range []string{"early", "partial", "score"} {
+		t.Run(name, func(t *testing.T) {
+			corpus := embeddingeval.Corpus{Documents: []embeddingeval.Document{{ID: "a", Text: "synthetic lantern"}}, Queries: []embeddingeval.Query{{ID: "q", Text: "lantern", Judgments: []embeddingeval.Judgment{{DocumentID: "a", Grade: 1}}}}}
+			var runner embeddingeval.PassageRunner = passageConstantRunner{}
+			if name == "early" {
+				runner = nil
+			}
+			if name == "score" {
+				corpus.Queries[0].Judgments = nil
+			}
+
+			calls := 0
+			if name == "partial" {
+				runner = passageConstantRunner{fail: func() bool { calls++; return calls == 2 }}
+			}
+			report := passageGateReport{}
+			require.NoError(t, runPassageCorpus(t.Context(), t.TempDir(), "short", corpus, &passageFakeEmbeddings{descriptor: profile.Descriptor}, runner, &report))
+			output := t.TempDir()
+			writePassageGateReport(t, output, &passageBudget{started: time.Now()}, &report)
+			data, err := os.ReadFile(filepath.Join(output, "observations.json"))
+			require.NoError(t, err)
+			var saved struct {
+				Observations []struct {
+					NDCGAt10   [4]*float64
+					HitAt1     [4]*float64
+					Failure    string
+					Comparison embeddingeval.PassageComparison
+				}
+				Summary struct {
+					Decision string
+					Failures int
+				}
+			}
+			require.NoError(t, json.Unmarshal(data, &saved))
+			require.Len(t, saved.Observations, 3)
+			o := saved.Observations[0]
+			require.Equal(t, "inconclusive", saved.Summary.Decision)
+			for i := range 4 {
+				available := name == "partial" && i != 2
+				if available {
+					require.NotNil(t, o.NDCGAt10[i])
+					require.NotNil(t, o.HitAt1[i])
+				} else {
+					require.Nil(t, o.NDCGAt10[i])
+					require.Nil(t, o.HitAt1[i])
+				}
+			}
+			if name == "partial" {
+				require.NotEmpty(t, o.Comparison.P1.Failure)
+				require.Equal(t, o.Comparison.Baseline, o.Comparison.P1.Ranking)
+			}
+		})
+	}
+}
+
+func TestPassageEmptyRankingIsMeasuredZero(t *testing.T) {
+	comparison, err := embeddingeval.EvaluatePassages(t.Context(), "synthetic query", nil, passageConstantRunner{}, embeddingeval.PassageOptions{})
+	require.NoError(t, err)
+	metrics, err := embeddingeval.ScorePassageComparison(comparison, []embeddingeval.Judgment{{DocumentID: "missing", Grade: 1}})
+	require.NoError(t, err)
+	observation := passageObservation{Comparison: comparison, Metrics: metrics}
+	for i, metric := range []*embeddingeval.MetricSet{&metrics.Baseline, &metrics.Current, &metrics.P1, &metrics.P3} {
+		observation.NDCGAt10[i], observation.HitAt1[i] = &metric.NDCGAt10, &metric.HitAt1
+	}
+	data, err := json.Marshal(observation)
+	require.NoError(t, err)
+	var saved struct {
+		NDCGAt10 [4]*float64
+		HitAt1   [4]*float64
+	}
+	require.NoError(t, json.Unmarshal(data, &saved))
+	for i := range 4 {
+		require.NotNil(t, saved.NDCGAt10[i])
+		require.Zero(t, *saved.NDCGAt10[i])
+		require.NotNil(t, saved.HitAt1[i])
+		require.Zero(t, *saved.HitAt1[i])
 	}
 }
