@@ -1433,6 +1433,7 @@ server. See [Local text search](usage/document-processing.md#set-up-local-text-s
 With all three `--embedding-*` flags and no `--server`, `local` moves every
 consented profile it can to a Kit embedding server instead. See
 [Local text search](usage/document-processing.md#set-up-local-text-search).
+
 Not in the latest release yet.
 
 ```text
