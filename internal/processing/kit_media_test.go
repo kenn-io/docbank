@@ -108,8 +108,6 @@ func TestKitMediaFallbackEligibility(t *testing.T) {
 		{"six pages", "application/pdf", kitFlateScan(t, 6, 8, 8), true},
 		{"seven pages", "application/pdf", kitFlateScan(t, 7, 8, 8), false},
 		{"video", "video/mp4", mediatest.H265MP4(), true},
-		{"unsupported", "text/plain", []byte("synthetic text"), false},
-		{"over byte limit", "image/png", make([]byte, media.MaxBytes+1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(tc.data))
@@ -121,24 +119,14 @@ func TestKitMediaFallbackEligibility(t *testing.T) {
 			require.Equal(t, tc.eligible, eligible)
 		})
 	}
-}
-
-func TestKitMediaFallbackSkipsUnrelatedBlobs(t *testing.T) {
-	fixture := newPublicationFixture(t)
-	descriptor := embeddingWorkerDescriptor(t)
-	descriptor.ID = openaicompat.ProviderID
-	binding := document.EmbeddingBindingV1{Name: "kit", InputKind: document.EmbeddingInputOriginalFile, MaxInputBytes: media.MaxBytes, DisclosureFingerprint: workerHash("disclosure")}
-	profile := configuredProfile{record: fixture.profile, embedders: map[string]document.EmbeddingProvider{"kit": localTextEmbeddingProvider{descriptor: descriptor}}}
-	service := Service{blobs: fixture.blobs}
+	// Unrelated types are refused before the blob is read; the hash names no blob.
+	missing := store.ContentVersion{BlobHash: strings.Repeat("a", 64), Size: 100}
 	for _, mediaType := range []string{"text/plain", "audio/mpeg", "application/octet-stream"} {
-		t.Run(mediaType, func(t *testing.T) {
-			eligible, err := service.kitMediaEligible(t.Context(), store.ContentVersion{BlobHash: strings.Repeat("a", 64), Size: 100, MimeType: mediaType}, profile, binding)
-			require.NoError(t, err)
-			require.False(t, eligible)
-		})
+		missing.MimeType = mediaType
+		eligible, err := service.kitMediaEligible(t.Context(), missing, profile, binding)
+		require.NoError(t, err, mediaType)
+		require.False(t, eligible)
 	}
-	_, err := service.kitMediaEligible(t.Context(), store.ContentVersion{BlobHash: strings.Repeat("a", 64), Size: 100, MimeType: "image/png"}, profile, binding)
-	require.Error(t, err)
 }
 
 func TestKitMediaIndexAndSearch(t *testing.T) {

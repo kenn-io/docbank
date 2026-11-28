@@ -161,16 +161,11 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 	candidate.ProcessingProfiles = maps.Clone(cfg.ProcessingProfiles)
 	recipe, ok := cfg.ProcessingProfiles[name]
 	if !ok && name == config.LocalTextProfile {
-		cfg.EmbeddingProfiles = maps.Clone(cfg.EmbeddingProfiles)
-		cfg.RenditionProfiles = maps.Clone(cfg.RenditionProfiles)
-		cfg.RetrievalProfiles = maps.Clone(cfg.RetrievalProfiles)
-		cfg.ProcessingProfiles = maps.Clone(cfg.ProcessingProfiles)
-		var err error
-		cfg, err = cfg.WithLocalText()
+		local, err := localTextCandidate(cfg, "local", name)
 		if err != nil {
 			return cfg, nil, err
 		}
-		return localTextServerCandidate(cfg, target, name)
+		return localTextServerCandidate(local, target, name)
 	}
 	if !ok {
 		return cfg, nil, processing.ErrProfileNotConfigured
@@ -205,8 +200,6 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 			}
 			recipe.Embeddings = append(recipe.Embeddings, outputName)
 			fallback = binding
-		}
-		if fallback != "" {
 			retained = append(retained, name+": media over 20 MiB, six PDF pages, or two minutes remains with Voyage and supports export only")
 		}
 		p, err = serverEmbedding(p, target, direct || kitMedia, fallback)

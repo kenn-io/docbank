@@ -1213,10 +1213,10 @@ api_key = { env = "DOCBANK_EMBEDDING_PRIMARY_KEY" }
 # when embedder is present.
 ```
 
-For OpenAI-compatible APIs, `base_url` must end in `/v1` or `/v1/embeddings`.
-A Kit `base_url` can include a path prefix, which Docbank keeps and appends
-`/embed` to; a URL without a path gets `/v1/embed`, and one ending in
-`/embeddings` is rejected. Docbank rejects public-IP HTTP endpoints, and plaintext private-network endpoints require
+For other APIs, `base_url` must end in `/v1` or `/v1/embeddings`. A Kit
+`base_url` may add a path prefix, which Docbank keeps before `/embed`; without a
+path it uses `/v1/embed`. Docbank rejects public-IP
+HTTP endpoints, and plaintext private-network endpoints require
 `trust_private_network = true`. The existing CIDR and proxy controls still
 apply. `fingerprint_salt` records the configured model revision and, unless a
 `provider_revision_header` is configured, also supplies the deployment epoch.

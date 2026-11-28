@@ -298,8 +298,8 @@ func New(profile Profile, secrets SecretResolver, httpClient *http.Client) (*Cli
 	normalized.Descriptor = cloneDescriptor(descriptor)
 	client := &Client{profile: normalized, descriptor: cloneDescriptor(descriptor), secrets: secrets, http: &isolate}
 	baseURL := client.profile.Origin + "/v1"
-	if client.profile.API == embedconfig.APIKit {
-		baseURL = KitBaseURL(client.profile.Origin)
+	if client.profile.API == embedconfig.APIKit && strings.Count(client.profile.Origin, "/") > 2 {
+		baseURL = client.profile.Origin // a normalized Kit origin keeps only a printed path prefix
 	}
 	client.text, err = embedclient.New(embedclient.Options{
 		Model: embedconfig.Model{Name: client.descriptor.Model, Dimensions: client.descriptor.Dimension,
@@ -313,16 +313,6 @@ func New(profile Profile, secrets SecretResolver, httpClient *http.Client) (*Cli
 		return nil, fmt.Errorf("openaicompat: configure text transport: %w", err)
 	}
 	return client, nil
-}
-
-// KitBaseURL returns the Kit deployment URL used for an embedding endpoint.
-func KitBaseURL(origin string) string {
-	origin = strings.TrimSpace(origin)
-	endpoint, _ := url.Parse(origin)
-	if endpoint != nil && (endpoint.Path == "" || endpoint.Path == "/") {
-		return strings.TrimRight(origin, "/") + "/v1"
-	}
-	return origin
 }
 
 // Descriptor returns a defensive copy of the immutable provider contract.

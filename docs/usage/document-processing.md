@@ -41,48 +41,31 @@ indexed recipes use the built-in `local-text` profile with Nomic and the
 plaintext extractor. When no configured recipe moves, an existing saved built-in
 index continues adding missing content, while a moved recipe replaces that
 built-in selection for new imports. Mixed recipes keep image and other bindings
-on their configured providers. With `--server auto` or `--server local`, setup
-moves one profile; other configured profiles still need their providers.
-Restarting the daemon restores the saved profile, including existing watches.
+on their configured providers. Local setup moves one profile; other configured
+profiles still need their providers. Restarting the daemon restores the saved
+profile, including existing watches.
 
-To use an existing Kit embedding server instead, such as the address
-`kenn status` prints, supply its URL, model, and vector width together. Do not
-combine these flags with `--server`.
-
-Not in the latest release yet.
+To use a Kit embedding server instead, such as the address `kenn status`
+prints, pass its URL as printed, the model, and the vector width, without
+`--server`. Not in the latest release yet.
 
 ```bash
 docbank processing local --embedding-server https://embedding.example.com/api/v1/servers/example --embedding-model gemini-embedding-2 --embedding-dimensions 3072
 ```
 
-This moves every profile with active processing consent that has a binding the
-server can take. Profiles without consent keep their providers. If no profile
-can move, the command prints why each provider stays, saves nothing, and exits
-with an error. The preview lists each moved profile with its document count, then one
-`retained:` line for each provider that stays and why.
-
-Text bindings move to the server, except Voyage contextual text, which stays
-with Voyage. For models whose name starts with `gemini-embedding-2`, Voyage
-media moves file by file: PNG, JPEG, and WebP images, PDFs up to six pages, and
-MP4 videos up to two minutes, each up to 20 MiB, go to the server, and other
-files stay with Voyage and remain available for export. A text-only model
-leaves Voyage media and its existing capabilities unchanged. Other media
-bindings keep their providers. Voyage direct-file embeddings support export,
-not text search.
-
-Docbank sends anonymous requests to the URL as given with `/embed` appended; a
-URL without a path gets `/v1/embed`. Redirects are refused.
-
-Setup grants consent for the previewed profiles, checks the server with one
-embedding request, rebuilds each profile's index, saves the choice in
-`local-text.json`, and restarts the daemon. If the check or a rebuild fails,
-the saved choice stays unchanged and the granted consent remains. If the
-restart fails, the choice stays saved; run `docbank daemon start` to activate
-it. Restarting the daemon restores the saved profiles and skips,
-with a warning, any it can no longer move. Profiles added later keep their
-providers.
-
-Run `docbank processing local --server local` to return to local text search.
+This moves every profile with active processing consent; others keep their
+providers. Text moves except Voyage contextual text. With a `gemini-embedding-2`
+model, Kit media moves, and Voyage media moves file by file: PNG, JPEG, and
+WebP images, PDFs up to six pages, and MP4 videos up to two minutes, each up to
+20 MiB. Other files stay with Voyage, which supports export but not text
+search. A text-only model leaves media unchanged. The preview lists each moved
+profile and a `retained:` line for each provider that stays; if nothing can
+move, the command saves nothing and exits with an error. Setup checks the
+server with one anonymous request to the URL plus `/embed` (`/v1/embed` without
+a path), rebuilds each profile, saves the choice, and restarts the daemon. A
+failed check or rebuild keeps the previous choice. Restarts restore the saved
+profiles; profiles added later keep their providers. Run
+`docbank processing local --server local` to return to local text search.
 
 To return to your configured providers, delete `local-text.json` beside the
 vault's `config.toml` and run `docbank daemon restart`. Any documents added or

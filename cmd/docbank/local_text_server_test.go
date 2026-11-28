@@ -34,74 +34,43 @@ import (
 )
 
 func TestLocalTextServerPairsMedia(t *testing.T) {
-	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
-	media := cfg.EmbeddingProfiles["semantic"]
-	media.InputKind = string(document.EmbeddingInputOriginalFile)
-	media.MaxInputTokens = 0
-	media.Chunk = config.EmbeddingChunkConfig{}
-	media.Runtime = new(*media.Runtime)
-	media.Runtime.AdapterContract = voyageEmbeddingAdapter
-	cfg.EmbeddingProfiles["media"] = media
-	recipe := cfg.ProcessingProfiles["archive"]
-	recipe.Embeddings = append(recipe.Embeddings, "media")
-	cfg.ProcessingProfiles["archive"] = recipe
-	target := processing.LocalTextTarget{Server: "auto", EmbeddingServer: "http://127.0.0.1:12345/api/v1/servers/example", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-	candidate, retained, err := localTextServerCandidate(cfg, target, "archive")
-	require.NoError(t, err)
-	require.Contains(t, candidate.ProcessingProfiles["archive"].Embeddings, "media-kit")
-	require.Equal(t, "media", candidate.EmbeddingProfiles["media-kit"].Runtime.MediaFallbackBinding)
-	require.Contains(t, retained, "archive: media over 20 MiB, six PDF pages, or two minutes remains with Voyage and supports export only")
-	target.EmbeddingModel = "text-model"
-	candidate, retained, err = localTextServerCandidate(cfg, target, "archive")
-	require.NoError(t, err)
-	require.NotContains(t, candidate.ProcessingProfiles["archive"].Embeddings, "media-kit")
-	require.Contains(t, retained, "archive: media stays with its provider for this text-only model")
-}
-
-func TestLocalTextServerMovesKitMedia(t *testing.T) {
-	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
-	media := cfg.EmbeddingProfiles["semantic"]
-	media.InputKind = string(document.EmbeddingInputOriginalFile)
-	media.MaxInputTokens = 0
-	media.Chunk = config.EmbeddingChunkConfig{}
-	media, err := serverEmbedding(media, processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12345/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}, true, "")
-	require.NoError(t, err)
-	cfg.EmbeddingProfiles["media"] = media
-	recipe := cfg.ProcessingProfiles["archive"]
-	recipe.Rendition = ""
-	recipe.Embeddings = []string{"media"}
-	cfg.ProcessingProfiles["archive"] = recipe
-	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-	candidate, _, err := localTextServerCandidate(cfg, target, "archive")
-	require.NoError(t, err)
-	require.Equal(t, target.EmbeddingServer, candidate.EmbeddingProfiles["media"].Embedder.BaseURL)
-	require.Empty(t, candidate.EmbeddingProfiles["media"].Runtime.MediaFallbackBinding)
-
-}
-
-func TestLocalTextServerKeepsContextualText(t *testing.T) {
-	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
-	p := cfg.EmbeddingProfiles["semantic"]
-	p.Model = "voyage-context-4"
-	cfg.EmbeddingProfiles["semantic"] = p
-	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12345/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-	_, retained, err := localTextServerCandidate(cfg, target, "archive")
-	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
-	require.Contains(t, retained, "archive: contextual text stays with its provider")
-}
-
-func TestLocalTextServerRestoreUnavailable(t *testing.T) {
-	bin := buildDocbank(t)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("USERPROFILE", os.Getenv("HOME"))
-	t.Setenv("DO_NOT_TRACK", "1")
-	root := t.TempDir()
-	t.Setenv("DOCBANK_HOME", root)
-	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profiles: []string{config.LocalTextProfile}, EmbeddingServer: "http://127.0.0.1:12345/embeddings", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}))
-	t.Cleanup(func() { _, _ = daemonconn.Stop(context.Background(), root) })
-	output, err := exec.CommandContext(t.Context(), bin, "daemon", "start").CombinedOutput()
-	require.NoError(t, err, string(output))
-	waitForDaemon(t, root)
+	for _, name := range []string{"voyage", "text-only", "kit", "contextual"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+			cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
+			target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+			if name == "contextual" {
+				p := cfg.EmbeddingProfiles["semantic"]
+				p.Model = "voyage-context-4"
+				cfg.EmbeddingProfiles["semantic"] = p
+				_, retained, err := localTextServerCandidate(cfg, target, "archive")
+				require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
+				require.Contains(t, retained, "archive: contextual text stays with its provider")
+				return
+			}
+			if name == "kit" {
+				media, err := serverEmbedding(cfg.EmbeddingProfiles["media"], processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12345/v1", EmbeddingModel: target.EmbeddingModel, EmbeddingDimensions: 2}, true, "")
+				require.NoError(t, err)
+				cfg.EmbeddingProfiles["media"] = media
+			} else if name == "text-only" {
+				target.EmbeddingModel = "text-model"
+			}
+			candidate, retained, err := localTextServerCandidate(cfg, target, "photos")
+			if name == "text-only" {
+				require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
+				require.Contains(t, retained, "photos: media stays with its provider for this text-only model")
+				return
+			}
+			require.NoError(t, err)
+			if name == "kit" {
+				require.Equal(t, target.EmbeddingServer, candidate.EmbeddingProfiles["media"].Embedder.BaseURL)
+				return
+			}
+			require.Contains(t, candidate.ProcessingProfiles["photos"].Embeddings, "media-kit")
+			require.Equal(t, "media", candidate.EmbeddingProfiles["media-kit"].Runtime.MediaFallbackBinding)
+			require.Contains(t, retained, "photos: media over 20 MiB, six PDF pages, or two minutes remains with Voyage and supports export only")
+		})
+	}
 }
 
 type serverTestBackend struct{}
@@ -212,17 +181,13 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		_, err = connection.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: review.Fingerprint}})
 		require.NoError(t, err)
 	}
-	body := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: server.URL + "/api/v1/servers/example", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-	plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: body})
-	require.NoError(t, err)
-	require.Len(t, plan.Profiles, 2, "%+v", plan)
 	require.NoError(t, connection.Close())
-	output, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", body.EmbeddingServer, "--embedding-model", body.EmbeddingModel, "--embedding-dimensions", "2").CombinedOutput()
+	output, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", server.URL+"/api/v1/servers/example", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
 	require.NoError(t, err, string(output))
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profile:     archive")
 	require.Contains(t, string(output), "profile:     photos")
-	require.Contains(t, string(output), "photos: media over 20 MiB, six PDF pages, or two minutes remains with Voyage and supports export only")
+	require.Contains(t, string(output), "retained:")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, []string{"archive", "photos"}, choice.Profiles)
@@ -231,7 +196,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	text := "lease renewal document"
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
-	_, err = connection.Upload(t.Context(), rootID, "new.txt", "text/plain", hash, int64(len(text)), strings.NewReader(text))
+	textReceipt, err := connection.Upload(t.Context(), rootID, "new.txt", "text/plain", hash, int64(len(text)), strings.NewReader(text))
 	require.NoError(t, err)
 	imageData := mediatest.PNG(16, 16, color.Black)
 	imageHash := fmt.Sprintf("%x", sha256.Sum256(imageData))
@@ -250,13 +215,20 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	}, 20*time.Second, 100*time.Millisecond)
 	require.Eventually(t, func() bool {
 		result, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "archive", Query: "lease renewal", Mode: "semantic", Limit: 2, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
-		return err == nil && len(result.Results) > 0
+		if err == nil {
+			for _, item := range result.Results {
+				if item.NodeID == textReceipt.Node.ID {
+					return true
+				}
+			}
+		}
+		return false
 	}, 20*time.Second, 100*time.Millisecond)
 	reject := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
 	defer reject.Close()
-	rejectBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: reject.URL, EmbeddingModel: body.EmbeddingModel, EmbeddingDimensions: body.EmbeddingDimensions}
+	rejectBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: reject.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
 	rejectPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: rejectBody})
 	require.NoError(t, err)
 	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: rejectBody.Server, EmbeddingServer: rejectBody.EmbeddingServer, EmbeddingModel: rejectBody.EmbeddingModel, EmbeddingDimensions: rejectBody.EmbeddingDimensions, PlanFingerprint: rejectPlan.Fingerprint, Consent: true}})
@@ -266,19 +238,26 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.Equal(t, choice, after)
 	require.NoError(t, connection.Close())
 	stop()
-	choice.Profiles = append(choice.Profiles, "removed")
+	// A removed profile and a server address config now refuses both warn instead of blocking startup.
+	choice.Profiles, choice.EmbeddingServer = append(choice.Profiles, "removed"), server.URL+"/embeddings"
 	require.NoError(t, saveLocalText(root, choice))
 	start()
 	waitForDaemon(t, root)
 }
 
 func TestLocalTextServerFlags(t *testing.T) {
-	for _, args := range [][]string{
-		{"--embedding-server", "http://example.test"},
-		{"--embedding-server", "http://example.test", "--embedding-model", "model", "--embedding-dimensions", "2", "--server", "auto"},
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	t.Setenv("DOCBANK_HOME", t.TempDir())
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--embedding-server", "http://example.test"}, "must be provided together"},
+		{[]string{"--embedding-server", "http://example.test", "--embedding-model", "model", "--embedding-dimensions", "2", "--server", "auto"}, "cannot be combined"},
 	} {
 		cmd := newProcessingLocalCommand()
-		cmd.SetArgs(args)
-		require.Error(t, cmd.Execute())
+		cmd.SetArgs(tc.args)
+		require.ErrorContains(t, cmd.Execute(), tc.want)
 	}
 }

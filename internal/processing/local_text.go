@@ -43,40 +43,42 @@ type LocalTextProfilePlan struct {
 }
 
 type LocalTextPlan struct {
-	Fingerprint        string                 `json:"fingerprint"`
-	VaultUID           string                 `json:"vault_uid"`
-	Profile            string                 `json:"profile"`
-	Server             string                 `json:"server"`
-	ProfileFingerprint string                 `json:"profile_fingerprint"`
-	Models             []string               `json:"models"`
-	VectorEffect       string                 `json:"vector_effect"`
-	Managed            bool                   `json:"managed"`
-	Flow               []FlowHop              `json:"flow"`
-	RetainedClasses    []string               `json:"retained_classes"`
-	Scope              string                 `json:"scope"`
-	Target             *LocalTextTarget       `json:"target,omitempty"`
-	Profiles           []LocalTextProfilePlan `json:"profiles,omitempty"`
-	Retained           []string               `json:"retained,omitempty"`
+	Fingerprint        string    `json:"fingerprint"`
+	VaultUID           string    `json:"vault_uid"`
+	Profile            string    `json:"profile"`
+	Server             string    `json:"server"`
+	ProfileFingerprint string    `json:"profile_fingerprint"`
+	Models             []string  `json:"models"`
+	VectorEffect       string    `json:"vector_effect"`
+	Managed            bool      `json:"managed"`
+	Flow               []FlowHop `json:"flow"`
+	RetainedClasses    []string  `json:"retained_classes"`
+	Scope              string    `json:"scope"`
+
+	Target   *LocalTextTarget       `json:"target,omitempty"`
+	Profiles []LocalTextProfilePlan `json:"profiles,omitempty"`
+	Retained []string               `json:"retained,omitempty"`
 }
 
 // LocalTextSetup builds a private service for the reviewed profile. Activation
 // happens on daemon restart, so all consumers keep one effective identity.
 type LocalTextSetup struct {
-	Service         *Service
-	Candidate       func(mode, name string) (*Service, error)
-	CandidateTarget func(LocalTextTarget, string) (*Service, []string, error)
-	Selected        string
-	Startup         func(context.Context, bool, string) error
-	Save            func(string, string) error
-	SaveTarget      func([]string, LocalTextTarget) error
-	ActivityBegin   func()
-	ActivityEnd     func()
-	mu              sync.Mutex
-	failUnavailable bool
+	Service       *Service
+	Candidate     func(mode, name string) (*Service, error)
+	Selected      string
+	Startup       func(context.Context, bool, string) error
+	Save          func(string, string) error
+	ActivityBegin func()
+	ActivityEnd   func()
+	mu            sync.Mutex
 	// mu also guards the skip cache during the daemon's final idle check.
 	skips      map[localTextSkipKey]*localTextSkip
 	skipWarned bool
 	logger     *slog.Logger
+
+	CandidateTarget func(LocalTextTarget, string) (*Service, []string, error)
+	SaveTarget      func([]string, LocalTextTarget) error
+	failUnavailable bool
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -168,59 +170,45 @@ func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool
 }
 
 // reviewTarget prepares each affected recipe before approving or saving the choice.
-func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextTarget) (plan LocalTextPlan, services map[string]*Service, err error) {
-	if target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.CandidateTarget == nil {
-		return plan, nil, ErrProfileNotConfigured
-	}
-	services = make(map[string]*Service)
-	defer func() {
-		if err != nil {
-			for _, service := range services {
-				service.Stop()
-			}
-			services = nil
-		}
-	}()
-	plan = LocalTextPlan{VaultUID: setup.Service.catalog.VaultID(), Server: target.Server, Target: &target,
+// Callers stop the returned services on every path.
+func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextTarget) (LocalTextPlan, map[string]*Service, error) {
+	services := make(map[string]*Service)
+	plan := LocalTextPlan{VaultUID: setup.Service.catalog.VaultID(), Server: target.Server, Target: &target,
 		Scope: "this vault and new imports", VectorEffect: "Rebuild affected indexes"}
-	names := slices.Sorted(maps.Keys(setup.Service.profiles))
-	var active []string
-	for _, name := range names {
-		eligible, checkErr := setup.Service.ProfileConsentActive(ctx, name)
-		if checkErr != nil {
-			return plan, services, checkErr
-		}
-		if eligible {
-			active = append(active, name)
-		}
+	if target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.CandidateTarget == nil {
+		return plan, services, ErrProfileNotConfigured
 	}
-	for _, name := range active {
-		service, retained, candidateErr := setup.CandidateTarget(target, name)
-		plan.Retained = append(plan.Retained, retained...)
-		if errors.Is(candidateErr, ErrProfileNotConfigured) {
+	for _, name := range slices.Sorted(maps.Keys(setup.Service.profiles)) {
+		eligible, err := setup.Service.ProfileConsentActive(ctx, name)
+		if err != nil {
+			return plan, services, err
+		}
+		if !eligible {
 			continue
 		}
-		if candidateErr != nil {
-			return plan, services, candidateErr
+		service, retained, err := setup.CandidateTarget(target, name)
+		plan.Retained = append(plan.Retained, retained...)
+		if errors.Is(err, ErrProfileNotConfigured) {
+			continue
 		}
-		if service == nil {
-			return plan, services, ErrProfileNotConfigured
+		if err != nil {
+			return plan, services, err
 		}
 		services[name] = service
 		profile, ok := service.profiles[name]
 		if !ok {
 			return plan, services, ErrProfileNotConfigured
 		}
-		operation, operationErr := service.planForSource(ctx, Selector{Profile: name}, store.Node{}, store.ContentVersion{}, profile)
-		if operationErr != nil {
-			return plan, services, operationErr
+		operation, err := service.planForSource(ctx, Selector{Profile: name}, store.Node{}, store.ContentVersion{}, profile)
+		if err != nil {
+			return plan, services, err
 		}
 		reviewed := LocalTextProfilePlan{Name: name, Fingerprint: profile.record.Fingerprint}
 		fill := &LocalTextSetup{Service: service, Selected: name}
 		for after := ""; ; {
-			items, countErr := fill.pendingTargets(ctx, after, 1000, false)
-			if countErr != nil {
-				return plan, services, countErr
+			items, err := fill.pendingTargets(ctx, after, 1000, false)
+			if err != nil {
+				return plan, services, err
 			}
 			reviewed.Documents += len(items)
 			if len(items) < 1000 {
@@ -247,7 +235,11 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 	return plan, services, nil
 }
 
+// PlanTarget previews an embedding server switch, or local text without one.
 func (setup *LocalTextSetup) PlanTarget(ctx context.Context, target LocalTextTarget) (LocalTextPlan, error) {
+	if target == (LocalTextTarget{Server: target.Server}) {
+		return setup.Plan(ctx, target.Server)
+	}
 	plan, services, err := setup.reviewTarget(ctx, target)
 	for _, service := range services {
 		service.Stop()
@@ -256,17 +248,20 @@ func (setup *LocalTextSetup) PlanTarget(ctx context.Context, target LocalTextTar
 }
 
 func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTarget, fingerprint string) (LocalTextPlan, error) {
+	if target == (LocalTextTarget{Server: target.Server}) {
+		return setup.Apply(ctx, target.Server, fingerprint)
+	}
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
 	plan, services, err := setup.reviewTarget(ctx, target)
-	if err != nil {
-		return LocalTextPlan{}, err
-	}
 	defer func() {
 		for _, service := range services {
 			service.Stop()
 		}
 	}()
+	if err != nil {
+		return LocalTextPlan{}, err
+	}
 	if fingerprint == "" || plan.Fingerprint != fingerprint {
 		return LocalTextPlan{}, ErrPlanChanged
 	}
@@ -279,32 +274,25 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 			return LocalTextPlan{}, err
 		}
 	}
-	for _, profile := range plan.Profiles {
-		service := services[profile.Name]
-		for _, binding := range service.profiles[profile.Name].portable.Embeddings {
-			provider := service.profiles[profile.Name].embedders[binding.Name]
-			desc := provider.Descriptor()
-			if desc.ID != openaicompat.ProviderID || desc.Model != target.EmbeddingModel || !desc.SupportsTextQuery {
-				continue
-			}
-			auth := document.EmbeddingAuthorization{ProviderID: desc.ID, DescriptorFingerprint: desc.Fingerprint, PolicyFingerprint: desc.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: binding.MaxInputBytes, MaxResponseBytes: binding.MaxResponseBytes}
-			_, err := provider.Embed(ctx, []document.EmbeddingInput{{Key: "setup", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "setup"}}, auth)
-			if err != nil {
-				return LocalTextPlan{}, fmt.Errorf("%w: %w", ErrEmbeddingRuntimeUnavailable, err)
-			}
-			goto checked
+	// Every moved profile has a server binding; check the first through its own provider.
+	checked := services[plan.Profiles[0].Name].profiles[plan.Profiles[0].Name]
+	for _, binding := range checked.portable.Embeddings {
+		provider := checked.embedders[binding.Name]
+		desc := provider.Descriptor()
+		if desc.ID != openaicompat.ProviderID || desc.Model != target.EmbeddingModel {
+			continue
 		}
-	}
-	return LocalTextPlan{}, ErrProfileNotConfigured
-checked:
-	for _, profile := range plan.Profiles {
-		service := services[profile.Name]
-		if err := setup.rebuildTarget(ctx, service, profile.Name); err != nil {
-			return LocalTextPlan{}, fmt.Errorf("%w: activate embedding server selection: %w", ErrConsentSaved, err)
+		auth := document.EmbeddingAuthorization{ProviderID: desc.ID, DescriptorFingerprint: desc.Fingerprint, PolicyFingerprint: desc.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: binding.MaxInputBytes, MaxResponseBytes: binding.MaxResponseBytes}
+		if _, err := provider.Embed(ctx, []document.EmbeddingInput{{Key: "setup", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "setup"}}, auth); err != nil {
+			return LocalTextPlan{}, fmt.Errorf("%w: %w", ErrEmbeddingRuntimeUnavailable, err)
 		}
+		break
 	}
 	names := make([]string, 0, len(plan.Profiles))
 	for _, profile := range plan.Profiles {
+		if err := setup.rebuildTarget(ctx, services[profile.Name], profile.Name); err != nil {
+			return LocalTextPlan{}, fmt.Errorf("%w: activate embedding server selection: %w", ErrConsentSaved, err)
+		}
 		names = append(names, profile.Name)
 	}
 	if err := setup.Service.gate.MutateContext(ctx, func() error { return setup.SaveTarget(names, target) }); err != nil {

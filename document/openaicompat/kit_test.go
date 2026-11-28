@@ -144,26 +144,22 @@ func TestKitMediaIdentity(t *testing.T) {
 }
 
 func TestKitPrefixedServer(t *testing.T) {
-	for _, tc := range []struct{ name, path, requestPath string }{
-		{"root", "", "/v1/embed"}, {"v1", "/v1", "/v1/embed"}, {"prefix", "/api/v1/servers/synthetic", "/api/v1/servers/synthetic/embed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			backend := &kitBackend{}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				require.Equal(t, tc.requestPath, r.URL.Path)
-				r.URL.Path = "/v1/embed"
-				embedserver.Handler(backend, []string{"synthetic-model"}).ServeHTTP(w, r)
-			}))
-			defer server.Close()
-			profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
-			profile.API, profile.Origin = embedconfig.APIKit, server.URL+tc.path
-			profile.Descriptor = descriptorFor(t, profile)
-			client := newTestClient(t, profile, nil, http.DefaultTransport)
-			_, err := client.Embed(t.Context(), []document.EmbeddingInput{{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "receipt"}}, testAuthorization(profile.Descriptor))
-			require.NoError(t, err)
-			require.Len(t, backend.inputs, 1)
-		})
-	}
+	backend := &kitBackend{}
+	path := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path <- r.URL.Path
+		r.URL.Path = "/v1/embed"
+		embedserver.Handler(backend, []string{"synthetic-model"}).ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
+	profile.API, profile.Origin = embedconfig.APIKit, server.URL+"/api/v1/servers/synthetic"
+	profile.Descriptor = descriptorFor(t, profile)
+	client := newTestClient(t, profile, nil, http.DefaultTransport)
+	_, err := client.Embed(t.Context(), []document.EmbeddingInput{{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "receipt"}}, testAuthorization(profile.Descriptor))
+	require.NoError(t, err)
+	require.Equal(t, "/api/v1/servers/synthetic/embed", <-path)
+	require.Len(t, backend.inputs, 1)
 }
 
 func TestKitVideoRequestOmitsAudioExtraction(t *testing.T) {
