@@ -1430,6 +1430,18 @@ the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
 
+To use a Kit embedding server, pass all three `--embedding-*` flags without
+`--server`. The preview lists affected profiles and retained providers. Setup
+rebuilds their indexes, saves the selection, and restarts the daemon. See
+[Document processing](usage/document-processing.md#set-up-local-text-search)
+for media limits and retained Voyage bindings.
+
+Not in the latest release yet.
+
+```text
+docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
+```
+
 `faces` previews local face suggestions, downloads any missing runtime and
 model assets, and enables suggestions without a prompt, including faces in
 Hidden photos. If an older text embeddings server needs a restart, stop the

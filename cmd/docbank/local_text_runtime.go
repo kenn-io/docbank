@@ -10,13 +10,20 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
+	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
 )
 
@@ -31,8 +38,11 @@ func readLocalText(root string) (config.LocalTextConfig, error) {
 		if err == nil && choice.Version != 1 {
 			err = fmt.Errorf("unsupported local-text format version %d", choice.Version)
 		}
-		if err == nil && (choice.Profile == "" || (choice.Server != "auto" && choice.Server != "local")) {
+		if err == nil && choice.EmbeddingServer == "" && (choice.Profile == "" || (choice.Server != "auto" && choice.Server != "local")) {
 			err = errors.New("local-text selection requires a profile and auto or local server")
+		}
+		if err == nil && choice.EmbeddingServer != "" && (len(choice.Profiles) == 0 || choice.EmbeddingModel == "" || choice.EmbeddingDimensions <= 0 || choice.Profile != "" || choice.Server != "") {
+			err = errors.New("embedding server selection requires profiles, model and dimensions")
 		}
 	}
 	return choice, err
@@ -55,6 +65,16 @@ func localTextSave(root string, restartPending *atomic.Bool, save func(string, c
 				logger.Warn("record shared search by meaning choice", "error", markerErr)
 			}
 		}
+		if err == nil || errors.Is(err, atomicfile.ErrPublished) {
+			restartPending.Store(true)
+		}
+		return err
+	}
+}
+
+func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, logger *slog.Logger) func([]string, processing.LocalTextTarget) error {
+	return func(names []string, target processing.LocalTextTarget) error {
+		err := save(root, config.LocalTextConfig{Profiles: names, EmbeddingServer: target.EmbeddingServer, EmbeddingModel: target.EmbeddingModel, EmbeddingDimensions: target.EmbeddingDimensions})
 		if err == nil || errors.Is(err, atomicfile.ErrPublished) {
 			restartPending.Store(true)
 		}
@@ -134,6 +154,124 @@ func localTextCandidate(cfg config.Config, mode, name string) (config.Config, er
 	return candidate, nil
 }
 
+// localTextServerCandidate overlays one recipe with the reviewed server target.
+func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarget, name string) (config.Config, []string, error) {
+	candidate := cfg
+	candidate.EffectiveProfiles = nil
+	candidate.EmbeddingProfiles = maps.Clone(cfg.EmbeddingProfiles)
+	candidate.ProcessingProfiles = maps.Clone(cfg.ProcessingProfiles)
+	recipe, ok := cfg.ProcessingProfiles[name]
+	if !ok && name == config.LocalTextProfile {
+		cfg.EmbeddingProfiles = maps.Clone(cfg.EmbeddingProfiles)
+		cfg.RenditionProfiles = maps.Clone(cfg.RenditionProfiles)
+		cfg.RetrievalProfiles = maps.Clone(cfg.RetrievalProfiles)
+		cfg.ProcessingProfiles = maps.Clone(cfg.ProcessingProfiles)
+		var err error
+		cfg, err = cfg.WithLocalText()
+		if err != nil {
+			return cfg, nil, err
+		}
+		return localTextServerCandidate(cfg, target, name)
+	}
+	if !ok {
+		return cfg, nil, processing.ErrProfileNotConfigured
+	}
+	recipe.Embeddings = append([]string(nil), recipe.Embeddings...)
+	var retained []string
+	moved := false
+	for _, binding := range cfg.ProcessingProfiles[name].Embeddings {
+		p, err := cfg.EmbeddingProfile(binding)
+		if err != nil {
+			return cfg, nil, err
+		}
+		if p.InputKind == string(document.EmbeddingInputRenditionChunk) && strings.HasPrefix(p.Model, "voyage-context-4") {
+			retained = append(retained, name+": contextual text stays with its provider")
+			continue
+		}
+		direct := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Runtime != nil && p.Runtime.AdapterContract == voyageEmbeddingAdapter
+		if direct && !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
+			retained = append(retained, name+": Voyage media stays for this text-only model and supports export only")
+			continue
+		}
+		if !direct && p.InputKind != string(document.EmbeddingInputRenditionChunk) {
+			continue
+		}
+		outputName := binding
+		if direct {
+			outputName += "-kit"
+			for i := 0; ; i++ {
+				_, exists := candidate.EmbeddingProfiles[outputName]
+				if len(outputName) <= 63 && !slices.Contains(recipe.Embeddings, outputName) && !exists {
+					break
+				}
+				outputName = "kit-" + store.LengthPrefixedSHA256(binding, strconv.Itoa(i))[:32]
+			}
+			recipe.Embeddings = append(recipe.Embeddings, outputName)
+			retained = append(retained, name+": Voyage media outside 20 MiB, six PDF pages, or two minutes stays and supports export only")
+		}
+		p, err = serverEmbedding(p, target, direct, binding)
+		if err != nil {
+			return cfg, nil, err
+		}
+		candidate.EmbeddingProfiles[outputName] = p
+		moved = true
+	}
+	if !moved {
+		return cfg, retained, processing.ErrProfileNotConfigured
+	}
+	candidate.ProcessingProfiles = map[string]config.ProcessingProfileConfig{name: recipe}
+	return candidate, retained, nil
+}
+
+func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTextTarget, direct bool, fallback string) (config.EmbeddingProfileConfig, error) {
+	identity := store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+	compatibility := target.EmbeddingModel + "/search/v1"
+	input := config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileCustom), CompatibilityID: compatibility,
+		Document: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}, Query: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}}
+	if strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
+		input.Document.Template = "title: none | text: {{content}}"
+		input.Query.Template = "task: search result | query: {{content}}"
+	}
+	if target.EmbeddingModel == "nomic-embed-text" {
+		input = config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileNomic)}
+		compatibility = "nomic/search/v1"
+	}
+	p.Model, p.Dimensions, p.CompatibilityID, p.ModelInput = "", 0, compatibility, input
+	p.DescriptorID, p.DocumentFormatter, p.QueryFormatter = openaicompat.ProviderID, openaicompat.DocumentFormatterV1, openaicompat.QueryFormatterV1
+	p.Metric, p.Normalization, p.ScalarEncoding = "cosine", "unit_length", "float32"
+	p.AuthorizationFingerprint, p.DisclosureFingerprint = identity, identity
+	p.CredentialBinding, p.TrustBoundary = "credential:embedding-server", string(document.EmbeddingTrustOperatorNetwork)
+	p.MaxBatchItems = 0
+	p.Embedder = &embedconfig.Embedder{API: embedconfig.APIKit, BaseURL: target.EmbeddingServer, Model: target.EmbeddingModel, Dims: target.EmbeddingDimensions, FingerprintSalt: identity, TimeoutSeconds: 120, TrustPrivateNetwork: true}
+	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: openAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,
+		ProviderEgressConfig: config.ProviderEgressConfig{AllowedCIDRs: []string{"0.0.0.0/0", "::/0"}, ProxyMode: "disabled", ConnectTimeout: config.Duration(10 * time.Second), KeepAlive: config.Duration(30 * time.Second), TLSHandshakeTimeout: config.Duration(10 * time.Second)}}
+	if direct {
+		p.InputKind = string(document.EmbeddingInputOriginalFile)
+		p.MaxInputBytes = 20 << 20
+		p.MaxInputTokens = 0
+		p.Chunk = config.EmbeddingChunkConfig{}
+		p.Runtime.MediaFallbackBinding = fallback
+	}
+	c := config.Config{EmbeddingProfiles: map[string]config.EmbeddingProfileConfig{"target": p}}
+	resolved, err := c.EmbeddingProfile("target")
+	if err != nil {
+		return p, err
+	}
+	c.EmbeddingProfiles["target"] = resolved
+	modelInput, err := c.EmbeddingModelInput("target")
+	if err != nil {
+		return p, err
+	}
+	profile := openaicompat.Profile{API: embedconfig.APIKit, Origin: resolved.Runtime.Endpoint, Descriptor: config.EmbeddingDescriptor(resolved, modelInput), ModelInput: modelInput, DeploymentEpoch: resolved.Runtime.DeploymentEpoch, RequestTimeout: resolved.Runtime.RequestTimeout.Std(), MaxBatchItems: resolved.MaxBatchItems, MaxInputBytes: resolved.MaxInputBytes, MaxRequestBytes: resolved.Runtime.MaxRequestBytes, MaxResponseBytes: resolved.MaxResponseBytes, EgressPolicy: providerEgressPolicy(resolved.Runtime.ProviderEgressConfig)}
+	descriptor, _, err := finalizeOpenAIEmbeddingDescriptor(profile)
+	if err != nil {
+		return p, err
+	}
+	// Retain the original source form so resolution can derive all Kit settings again.
+	p.DescriptorFingerprint = descriptor.Fingerprint
+	return p, nil
+}
+
 func localTextStartup(ctx context.Context, managed bool, _ string) error {
 	if !managed {
 		return nil
@@ -161,7 +299,11 @@ func projectLocalTextProfile(cfg config.Config, profiles map[string]processing.P
 		return cfg, err
 	}
 	profiles[name] = selected
-	cfg.EffectiveProfiles = map[string]config.ResolvedProcessingProfile{name: resolved}
+	cfg.EffectiveProfiles = maps.Clone(cfg.EffectiveProfiles)
+	if cfg.EffectiveProfiles == nil {
+		cfg.EffectiveProfiles = make(map[string]config.ResolvedProcessingProfile)
+	}
+	cfg.EffectiveProfiles[name] = resolved
 	cfg.ProcessingProfiles = maps.Clone(cfg.ProcessingProfiles)
 	cfg.ProcessingProfiles[name] = candidate.ProcessingProfiles[name]
 	return cfg, nil

@@ -335,7 +335,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		choice = config.LocalTextConfig{}
 	}
 	inherited := false
-	if err == nil && choice.Profile == "" {
+	if err == nil && choice.Profile == "" && choice.EmbeddingServer == "" {
 		choice, err = inheritedLocalText(processingProfiles)
 		if err != nil {
 			logger.Warn("read shared search by meaning choice; indexing remains inactive", "error", err)
@@ -355,7 +355,36 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		profiles, err := executableProcessingProfiles(candidate, bundle)
 		return profiles, candidate, err
 	}
-	if choice.Profile != "" {
+	serverCandidateProfiles := func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
+		candidate, retained, err := localTextServerCandidate(baseConfig, target, name)
+		if err != nil {
+			return nil, candidate, retained, err
+		}
+		bundle, err := configureEmbeddingRuntimeBundle(candidate)
+		if err != nil {
+			return nil, candidate, retained, err
+		}
+		profiles, err := executableProcessingProfiles(candidate, bundle)
+		return profiles, candidate, retained, err
+	}
+	var selectedProfiles []string
+	if choice.EmbeddingServer != "" {
+		target := processing.LocalTextTarget{Server: choice.Server, EmbeddingServer: choice.EmbeddingServer, EmbeddingModel: choice.EmbeddingModel, EmbeddingDimensions: choice.EmbeddingDimensions}
+		for _, name := range choice.Profiles {
+			selected, candidate, _, err := serverCandidateProfiles(target, name)
+			if errors.Is(err, processing.ErrProfileNotConfigured) {
+				logger.Warn("restore embedding server selection; profile unavailable", "profile", name)
+				continue
+			}
+			if err == nil {
+				cfg, err = projectLocalTextProfile(cfg, processingProfiles, candidate, name, selected[name])
+			}
+			if err != nil {
+				return fmt.Errorf("restore embedding server selection for %s: %w", name, err)
+			}
+			selectedProfiles = append(selectedProfiles, name)
+		}
+	} else if choice.Profile != "" {
 		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile)
 		if err == nil && selected[choice.Profile].RenditionProvider == nil {
 			err = processing.ErrProfileNotConfigured
@@ -448,6 +477,20 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			MediaMaxBytes: cfg.Media.MaxSourceBytes,
 			Principal:     "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
 		return service, err
+	}
+	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText, logger)
+	localText.CandidateTarget = func(target processing.LocalTextTarget, name string) (*processing.Service, []string, error) {
+		profiles, _, retained, err := serverCandidateProfiles(target, name)
+		if err != nil {
+			return nil, retained, err
+		}
+		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: profiles,
+			MediaMaxBytes: cfg.Media.MaxSourceBytes, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
+		return service, retained, err
+	}
+	lanes := []*processing.LocalTextSetup{localText}
+	for _, name := range selectedProfiles {
+		lanes = append(lanes, &processing.LocalTextSetup{Service: processingService, Selected: name, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End})
 	}
 	pdfText := &processing.PDFTextRunner{Service: processingService}
 	if err := pdfText.Initialize(sigCtx); err != nil {
@@ -812,9 +855,11 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	if idleTimeout > 0 {
 		if err := jobSupervisor.Start("daemon.idle-timeout", func(ctx context.Context) error {
 			idleWatch(ctx, tracker, idleTimeout, logger, func(ctx context.Context) (bool, error) {
-				pending, err := localText.Pending(ctx)
-				if pending || err != nil {
-					return pending, err
+				for _, lane := range lanes {
+					pending, err := lane.Pending(ctx)
+					if pending || err != nil {
+						return pending, err
+					}
 				}
 				return pdfText.Pending(ctx)
 			}, stop)
@@ -835,6 +880,13 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	if choice.Profile != "" {
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
 			return runLocalText(ctx, localText, inherited, &inheritedReady, logger)
+		}); err != nil {
+			return err
+		}
+	}
+	for _, lane := range lanes[1:] {
+		if err := jobSupervisor.StartWorker("embed:local-text:"+lane.Selected, func(ctx context.Context) error {
+			return lane.Backfill(ctx, logger)
 		}); err != nil {
 			return err
 		}

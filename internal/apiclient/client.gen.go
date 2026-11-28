@@ -31622,6 +31622,8 @@ type FaceSuggestionFace = store.FaceSuggestionFace
 
 type Filters = query.Filters
 
+type FlowHop = processing.FlowHop
+
 type ForgetBackupSnapshotsRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema      *string  `json:"$schema,omitempty"`
@@ -31728,7 +31730,11 @@ type LocalTextPlan = api.LocalTextPlan
 
 type LocalTextPlanRequest = api.LocalTextPlanRequest
 
+type LocalTextProfilePlan = processing.LocalTextProfilePlan
+
 type LocalTextStatus = api.LocalTextStatus
+
+type LocalTextTarget = processing.LocalTextTarget
 
 type Locator = report.Locator
 
@@ -32557,6 +32563,8 @@ type ReviseTermReportRequest struct {
 type RolePolicy = bundle.RolePolicy
 
 type RoleSummary = bundle.RoleSummary
+
+type RuntimeDisclosure = processing.RuntimeDisclosure
 
 type SavedQuery = api.SavedQuery
 
