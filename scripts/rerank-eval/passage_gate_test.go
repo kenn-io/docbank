@@ -384,14 +384,14 @@ func TestPassageSavedPreparationFailureMetricsUnavailable(t *testing.T) {
 	require.NoError(t, err)
 	var saved struct {
 		Observations []struct {
-			NDCGAt10 [4]*float64
-			HitAt1   [4]*float64
-			Failure  string
-		}
+			NDCGAt10 [4]*float64 `json:"NDCGAt10"`
+			HitAt1   [4]*float64 `json:"HitAt1"`
+			Failure  string      `json:"Failure"`
+		} `json:"Observations"`
 		Summary struct {
-			Decision string
-			Failures int
-		}
+			Decision string `json:"Decision"`
+			Failures int    `json:"Failures"`
+		} `json:"Summary"`
 	}
 	require.NoError(t, json.Unmarshal(data, &saved))
 	require.Len(t, saved.Observations, 3)
@@ -430,15 +430,19 @@ func TestPassageSavedOtherMetricAvailability(t *testing.T) {
 			require.NoError(t, err)
 			var saved struct {
 				Observations []struct {
-					NDCGAt10   [4]*float64
-					HitAt1     [4]*float64
-					Failure    string
-					Comparison embeddingeval.PassageComparison
-				}
+					NDCGAt10   [4]*float64 `json:"NDCGAt10"`
+					HitAt1     [4]*float64 `json:"HitAt1"`
+					Comparison struct {
+						Baseline []string `json:"Baseline"`
+						P1       struct {
+							Failure string   `json:"Failure"`
+							Ranking []string `json:"Ranking"`
+						} `json:"P1"`
+					} `json:"Comparison"`
+				} `json:"Observations"`
 				Summary struct {
-					Decision string
-					Failures int
-				}
+					Decision string `json:"Decision"`
+				} `json:"Summary"`
 			}
 			require.NoError(t, json.Unmarshal(data, &saved))
 			require.Len(t, saved.Observations, 3)
@@ -474,8 +478,8 @@ func TestPassageEmptyRankingIsMeasuredZero(t *testing.T) {
 	data, err := json.Marshal(observation)
 	require.NoError(t, err)
 	var saved struct {
-		NDCGAt10 [4]*float64
-		HitAt1   [4]*float64
+		NDCGAt10 [4]*float64 `json:"NDCGAt10"`
+		HitAt1   [4]*float64 `json:"HitAt1"`
 	}
 	require.NoError(t, json.Unmarshal(data, &saved))
 	for i := range 4 {
