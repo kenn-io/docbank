@@ -38,6 +38,19 @@ type ProcessingClassCoverage struct {
 	Total                     int
 }
 
+// Add combines counts over disjoint source sets and recomputes the state.
+func (c ProcessingClassCoverage) Add(other ProcessingClassCoverage) ProcessingClassCoverage {
+	c.Complete += other.Complete
+	c.Unavailable += other.Unavailable
+	c.Stale += other.Stale
+	c.Ineligible += other.Ineligible
+	c.Rebuilding += other.Rebuilding
+	c.PreviousGenerationServing += other.PreviousGenerationServing
+	c.Total += other.Total
+	c.State = processingCoverageClassState(c)
+	return c
+}
+
 type ProcessingCoverageSnapshot struct {
 	Renditions ProcessingClassCoverage
 	Embeddings []ProcessingClassCoverage

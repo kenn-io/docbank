@@ -129,6 +129,42 @@ func TestKitMediaFallbackEligibility(t *testing.T) {
 	}
 }
 
+func TestKitMediaFallbackCoverage(t *testing.T) {
+	t.Parallel()
+	fixture, fake, _, original := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
+	var portable document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(original.Profile.CanonicalProfile, &portable))
+	portable.Rendition = nil
+	portable.RetentionDisclosure.RetainSanitizedMarkdown = false
+	portable.RetentionDisclosure.RetainProviderMarkdown = false
+	fallback := portable.Embeddings[0]
+	fallback.Name = "fallback"
+	portable.Embeddings = append(portable.Embeddings, fallback)
+	provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: original.BindingID, descriptor: original.Descriptor}
+	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(),
+		Principal: original.Authorization.Principal, Scope: original.Authorization.Scope,
+		Profiles: map[string]ProfileConfig{"media": {Profile: portable,
+			EmbeddingProviders:    map[string]document.EmbeddingProvider{original.BindingID: provider, "fallback": provider},
+			MediaFallbackBindings: map[string]string{original.BindingID: "fallback"}}}})
+	require.NoError(t, err)
+	t.Cleanup(service.Stop)
+	version, err := fixture.catalog.ContentVersionByID(t.Context(), original.ContentVersionID)
+	require.NoError(t, err)
+	selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "media"}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.NoError(t, err)
+	status, err := service.Status(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", status.State)
+	require.Equal(t, 1, status.CompletedBindings)
+	coverage, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}})
+	require.NoError(t, err)
+	require.Equal(t, "complete", coverage.State)
+}
+
 func TestKitMediaIndexAndSearch(t *testing.T) {
 	t.Parallel()
 	items := []struct {

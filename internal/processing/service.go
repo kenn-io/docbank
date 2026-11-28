@@ -1550,14 +1550,7 @@ func (service *Service) Coverage(ctx context.Context, profileName string, fence 
 	if err != nil {
 		return Coverage{}, err
 	}
-	bindings := make([]store.ProcessingCoverageBinding, len(profile.portable.Embeddings))
-	for i, binding := range profile.portable.Embeddings {
-		bindings[i] = store.ProcessingCoverageBinding{BindingID: binding.Name, VectorSpaceID: profile.vectorSpaces[binding.Name],
-			Required: binding.Activation == document.EmbeddingRequired}
-	}
-	snapshot, err := service.catalog.ProcessingCoverage(ctx, store.ProcessingCoverageScope{
-		ContentVersionIDs: ids, ProcessingProfileFingerprint: profile.record.Fingerprint, Bindings: bindings,
-	})
+	snapshot, err := service.coverageSnapshot(ctx, profile, ids)
 	if err != nil {
 		return Coverage{}, err
 	}
@@ -1830,21 +1823,9 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	bindings := make([]document.EmbeddingBindingV1, 0, len(profile.portable.Embeddings))
 	vectorSpaces := make([]string, 0, len(profile.portable.Embeddings))
 	var ineligibleErr error
-	skipped := make(map[string]bool, len(profile.mediaFallbackBindings))
-	for kitName, fallbackName := range profile.mediaFallbackBindings {
-		index := slices.IndexFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool { return binding.Name == kitName })
-		if index < 0 || profile.embedders[kitName] == nil {
-			return nil, fmt.Errorf("media binding %q is not configured", kitName)
-		}
-		eligible, inspectErr := service.kitMediaEligible(ctx, version, profile, profile.portable.Embeddings[index])
-		if inspectErr != nil {
-			return nil, inspectErr
-		}
-		if eligible {
-			skipped[fallbackName] = true
-		} else {
-			skipped[kitName] = true
-		}
+	skipped, err := service.mediaSkippedBindings(ctx, version, profile)
+	if err != nil {
+		return nil, err
 	}
 	for _, binding := range profile.portable.Embeddings {
 		if skipped[binding.Name] {
