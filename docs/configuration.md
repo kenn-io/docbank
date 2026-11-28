@@ -1214,8 +1214,9 @@ api_key = { env = "DOCBANK_EMBEDDING_PRIMARY_KEY" }
 ```
 
 For OpenAI-compatible APIs, `base_url` must end in `/v1` or `/v1/embeddings`.
-Kit accepts a path prefix and appends `/embed` to the supplied base. Docbank rejects public-IP
-HTTP endpoints, and plaintext private-network endpoints require
+A Kit `base_url` can include a path prefix, which Docbank keeps and appends
+`/embed` to; a URL without a path gets `/v1/embed`, and one ending in
+`/embeddings` is rejected. Docbank rejects public-IP HTTP endpoints, and plaintext private-network endpoints require
 `trust_private_network = true`. The existing CIDR and proxy controls still
 apply. `fingerprint_salt` records the configured model revision and, unless a
 `provider_revision_header` is configured, also supplies the deployment epoch.
@@ -1419,11 +1420,13 @@ it builds a separate `local-text` index with Nomic v1.5 and the plaintext
 extractor. Both `auto` and `local` select Kit's shared per-user server, while
 other processing profiles keep their configured providers.
 
-To select an existing Kit server for eligible text and media bindings, use
-`docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>`.
-The command previews retained providers, rebuilds affected indexes, and saves
-the server selection in `local-text.json`. The server receives anonymous requests.
-See [document processing](usage/document-processing.md#set-up-local-text-search)
+To use an existing Kit server instead, pass `--embedding-server`,
+`--embedding-model`, and `--embedding-dimensions` without `--server`. Setup
+moves eligible text and media bindings in every profile with active processing
+consent, previews the providers that stay and why, rebuilds the moved profiles'
+indexes, and saves the server, model, dimensions, and moved profile names in
+`local-text.json`. The server receives anonymous requests. See
+[document processing](usage/document-processing.md#set-up-local-text-search)
 for the supported media and retained-provider rules.
 
 The managed provider uses anonymous loopback requests. Consent identifies the

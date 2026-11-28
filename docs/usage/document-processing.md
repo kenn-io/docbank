@@ -41,12 +41,13 @@ indexed recipes use the built-in `local-text` profile with Nomic and the
 plaintext extractor. When no configured recipe moves, an existing saved built-in
 index continues adding missing content, while a moved recipe replaces that
 built-in selection for new imports. Mixed recipes keep image and other bindings
-on their configured providers. Setup moves one profile; other configured
-profiles still need their providers. Restarting the daemon restores the saved
-profile, including existing watches.
+on their configured providers. With `--server auto` or `--server local`, setup
+moves one profile; other configured profiles still need their providers.
+Restarting the daemon restores the saved profile, including existing watches.
 
-To use an existing Kit embedding server, supply its URL, model, and vector
-width together:
+To use an existing Kit embedding server instead, such as the address
+`kenn status` prints, supply its URL, model, and vector width together. Do not
+combine these flags with `--server`.
 
 Not in the latest release yet.
 
@@ -54,19 +55,32 @@ Not in the latest release yet.
 docbank processing local --embedding-server https://embedding.example.com/api/v1/servers/example --embedding-model gemini-embedding-2 --embedding-dimensions 3072
 ```
 
-The preview lists each affected profile and the providers that stay. Setup
-rebuilds the affected indexes, saves the choice, and restarts the daemon.
-It moves eligible profiles with active consent. New imports use the same selection. The server receives anonymous requests;
-it must accept them at the supplied URL with `/embed` appended. Do not combine
-these flags with `--server`.
+This moves every profile with active processing consent that has a binding the
+server can take. Profiles without consent keep their providers. If no profile
+can move, the command prints why each provider stays, saves nothing, and exits
+with an error; with no such reasons, it uses the built-in `local-text` profile
+instead. The preview lists each moved profile with its document count, then one
+`retained:` line for each provider that stays and why.
 
-Voyage contextual text stays with Voyage. For models whose name starts with
-`gemini-embedding-2`, supported Voyage media moves to the server: PNG, JPEG,
-and WebP images, PDFs up to six pages, and MP4 videos up to two minutes, each
-up to 20 MiB. Other media stays with Voyage. A text-only model leaves media
-with its existing provider. The preview explains these retained providers.
-Retained Voyage media supports export but not text search.
-If the rebuild fails, the saved selection stays unchanged.
+Text bindings move to the server, except Voyage contextual text, which stays
+with Voyage. For models whose name starts with `gemini-embedding-2`, Voyage
+media moves file by file: PNG, JPEG, and WebP images, PDFs up to six pages, and
+MP4 videos up to two minutes, each up to 20 MiB, go to the server, and other
+files stay with Voyage. A text-only model leaves Voyage media with Voyage. Other
+media bindings keep their providers. Retained Voyage media supports export but
+not text search.
+
+Docbank sends anonymous requests to the URL as given with `/embed` appended; a
+URL without a path gets `/v1/embed`. Redirects are refused.
+
+Setup grants consent for the previewed profiles, checks the server with one
+embedding request, rebuilds each profile's index, saves the choice in
+`local-text.json`, and restarts the daemon. If the check or a rebuild fails,
+the saved choice stays unchanged and the granted consent remains. If the
+restart fails, the choice stays saved; run `docbank daemon start` to activate
+it. Restarting the daemon restores the saved profiles and skips,
+with a warning, any it can no longer move. Profiles added later keep their
+providers.
 
 Run `docbank processing local --server local` to return to local text search.
 

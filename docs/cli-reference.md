@@ -1421,18 +1421,20 @@ After saving, `probe` prints the profile's `descriptor_fingerprint` and
 `disclosure_fingerprint`. See
 [Mistral OCR configuration](configuration.md#document-ocr-with-mistral).
 
-`local` previews text indexing for this vault and future imports, including
-provider disclosures, then enables it without a prompt and downloads any
-missing server and model files. An indexed compatible Nomic profile keeps its
+Without the `--embedding-*` flags, `local` previews text indexing for this
+vault and future imports, including provider disclosures, then enables it
+without a prompt and downloads any missing server and model files. An indexed compatible Nomic profile keeps its
 extractor, chunks, and vectors when it moves to the shared server, while setup
 previews a rebuild when another model requires a new built-in index. It saves
 the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
 
-To use a Kit embedding server, pass all three `--embedding-*` flags without
-`--server`. The preview lists affected profiles and retained providers. Setup
-rebuilds their indexes, saves the selection, and restarts the daemon. See
+To use a Kit embedding server instead, pass all three `--embedding-*` flags
+without `--server`. Setup moves eligible text and media bindings in every
+profile with active processing consent. The preview lists each moved profile
+and each provider that stays, with its reason. Setup rebuilds the moved
+profiles' indexes, saves the selection, and restarts the daemon. See
 [Document processing](usage/document-processing.md#set-up-local-text-search)
 for media limits and retained Voyage bindings.
 
