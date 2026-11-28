@@ -261,7 +261,7 @@ type Plan struct {
 	RenditionIneligibleReason string `json:",omitzero"`
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, failUnavailable bool }
 
 type StartRequest struct {
 	runOptions      processingRunOptions
@@ -1948,6 +1948,9 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			}
 			if status.State == "abandoned" {
 				return jobIDs, ErrPlanChanged
+			}
+			if options.failUnavailable && status.State == "retry_wait" && status.FailureCode == store.EmbeddingFailureProviderUnavailable {
+				return jobIDs, ErrEmbeddingRuntimeUnavailable
 			}
 			if status.State == "failed" && status.FailureCode == store.EmbeddingFailureAuthorization {
 				// Provider credentials and consent share a durable failure category.

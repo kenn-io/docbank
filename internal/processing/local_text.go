@@ -75,6 +75,7 @@ type LocalTextSetup struct {
 	ActivityBegin   func()
 	ActivityEnd     func()
 	mu              sync.Mutex
+	failUnavailable bool
 	// mu also guards the skip cache during the daemon's final idle check.
 	skips      map[localTextSkipKey]*localTextSkip
 	skipWarned bool
@@ -335,7 +336,7 @@ checked:
 }
 
 func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) error {
-	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger}
+	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, failUnavailable: true}
 	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
 		List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
 	return errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
@@ -580,7 +581,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		return nil
 	}
 	job, err := setup.Service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint,
-		runOptions: processingRunOptions{retryUnavailable: true, deferIndex: true}})
+		runOptions: processingRunOptions{retryUnavailable: true, deferIndex: true, failUnavailable: setup.failUnavailable}})
 	if errors.Is(err, document.ErrTokenizerLimit) {
 		setup.skip(item, "tokenizer_limit")
 		return nil
