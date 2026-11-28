@@ -74,6 +74,25 @@ func TestLocalTextServerPairsMedia(t *testing.T) {
 	}
 }
 
+func TestLocalTextServerReusesExistingKitMediaFallback(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
+	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+
+	kit, err := serverEmbedding(cfg.EmbeddingProfiles["media"], target, true, "media")
+	require.NoError(t, err)
+	cfg.EmbeddingProfiles["media-kit"] = kit
+	photos := cfg.ProcessingProfiles["photos"]
+	photos.Embeddings = append(photos.Embeddings, "media-kit")
+	cfg.ProcessingProfiles["photos"] = photos
+
+	candidate, _, err := localTextServerCandidate(cfg, target, "photos")
+	require.NoError(t, err)
+	require.Equal(t, []string{"media", "media-kit"}, candidate.ProcessingProfiles["photos"].Embeddings)
+	require.Equal(t, target.EmbeddingServer, candidate.EmbeddingProfiles["media-kit"].Embedder.BaseURL)
+	require.Equal(t, "media", candidate.EmbeddingProfiles["media-kit"].Runtime.MediaFallbackBinding)
+}
+
 type serverTestBackend struct{}
 
 func (serverTestBackend) Encode(_ context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {

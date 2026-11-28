@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -191,16 +192,14 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 		if !direct && !kitMedia && p.InputKind != string(document.EmbeddingInputRenditionChunk) {
 			continue
 		}
-		outputName := binding
-		fallback := ""
+		outputName, fallback := binding, mediaFallback(p)
 		if direct {
-			outputName += "-kit"
-			if _, exists := cfg.EmbeddingProfiles[outputName]; exists || len(outputName) > 63 {
-				return cfg, nil, fmt.Errorf("embedding binding %q cannot be created", outputName)
+			kitName, err := mediaKitBinding(cfg, &recipe, binding)
+			if err != nil {
+				return cfg, nil, err
 			}
-			recipe.Embeddings = append(recipe.Embeddings, outputName)
-			fallback = binding
 			retained = append(retained, name+": media over 20 MiB, six PDF pages, or two minutes remains with Voyage and supports export only")
+			outputName, fallback = kitName, binding
 		}
 		p, err = serverEmbedding(p, target, direct || kitMedia, fallback)
 		if err != nil {
@@ -214,6 +213,30 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 	}
 	candidate.ProcessingProfiles = map[string]config.ProcessingProfileConfig{name: recipe}
 	return candidate, retained, nil
+}
+
+// mediaFallback returns the provider binding that a Kit media profile pairs with.
+func mediaFallback(p config.EmbeddingProfileConfig) string {
+	if p.Runtime == nil {
+		return ""
+	}
+	return p.Runtime.MediaFallbackBinding
+}
+
+// mediaKitBinding returns the Kit binding paired with a direct media binding. A new
+// binding is appended to the recipe; an existing one is reused (and later rewritten in
+// place) only if it is already in the recipe and paired to the direct binding.
+func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, binding string) (string, error) {
+	name := binding + "-kit"
+	existing, exists := cfg.EmbeddingProfiles[name]
+	if !exists && len(name) <= 63 {
+		recipe.Embeddings = append(recipe.Embeddings, name)
+		return name, nil
+	}
+	if exists && slices.Contains(recipe.Embeddings, name) && existing.Embedder != nil && existing.Embedder.API == embedconfig.APIKit && mediaFallback(existing) == binding {
+		return name, nil
+	}
+	return "", fmt.Errorf("embedding binding %q cannot be created", name)
 }
 
 func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTextTarget, direct bool, fallback string) (config.EmbeddingProfileConfig, error) {
