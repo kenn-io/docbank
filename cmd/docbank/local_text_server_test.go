@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/docbank/document/voyage/voyagetest"
 	"go.kenn.io/docbank/internal/config"
@@ -63,12 +64,54 @@ func TestLocalTextServerPairsMedia(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, candidate.ProcessingProfiles["archive"].Embeddings, "media-kit")
 	require.Equal(t, "media", candidate.EmbeddingProfiles["media-kit"].Runtime.MediaFallbackBinding)
-	require.NotEmpty(t, retained)
+	require.Contains(t, retained, "archive: media over 20 MiB, six PDF pages, or two minutes remains with Voyage and supports export only")
 	target.EmbeddingModel = "text-model"
 	candidate, retained, err = localTextServerCandidate(cfg, target, "archive")
 	require.NoError(t, err)
 	require.NotContains(t, candidate.ProcessingProfiles["archive"].Embeddings, "media-kit")
+	require.Contains(t, retained, "archive: Voyage media stays with its provider for this text-only model")
+}
+
+func TestLocalTextServerMovesKitMedia(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	media := cfg.EmbeddingProfiles["semantic"]
+	media.InputKind = string(document.EmbeddingInputOriginalFile)
+	media.MaxInputTokens = 0
+	media.Chunk = config.EmbeddingChunkConfig{}
+	media, err := serverEmbedding(media, processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12345/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}, true, "")
+	require.NoError(t, err)
+	cfg.EmbeddingProfiles["media"] = media
+	recipe := cfg.ProcessingProfiles["archive"]
+	recipe.Rendition = ""
+	recipe.Embeddings = []string{"media"}
+	cfg.ProcessingProfiles["archive"] = recipe
+	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+	candidate, _, err := localTextServerCandidate(cfg, target, "archive")
+	require.NoError(t, err)
+	require.Equal(t, target.EmbeddingServer, candidate.EmbeddingProfiles["media"].Embedder.BaseURL)
+	require.Empty(t, candidate.EmbeddingProfiles["media"].Runtime.MediaFallbackBinding)
+
+	media.Runtime.MediaFallbackBinding = "voyage"
+	cfg.EmbeddingProfiles["media"] = media
+	voyageMedia := cfg.EmbeddingProfiles["semantic"]
+	voyageMedia.InputKind = string(document.EmbeddingInputOriginalFile)
+	voyageMedia.Chunk, voyageMedia.MaxInputTokens = config.EmbeddingChunkConfig{}, 0
+	voyageMedia.Runtime = new(*voyageMedia.Runtime)
+	voyageMedia.Runtime.AdapterContract = voyageEmbeddingAdapter
+	cfg.EmbeddingProfiles["voyage"] = voyageMedia
+	recipe.Embeddings = []string{"semantic", "voyage", "media"}
+	cfg.ProcessingProfiles["archive"] = recipe
+	candidate, retained, err := localTextServerCandidate(cfg, target, "archive")
+	require.NoError(t, err)
+	require.Equal(t, recipe.Embeddings, candidate.ProcessingProfiles["archive"].Embeddings)
+	require.Equal(t, "voyage", candidate.EmbeddingProfiles["media"].Runtime.MediaFallbackBinding)
+	require.Equal(t, target.EmbeddingServer, candidate.EmbeddingProfiles["media"].Embedder.BaseURL)
 	require.NotEmpty(t, retained)
+	target.EmbeddingModel = "text-model"
+	candidate, retained, err = localTextServerCandidate(cfg, target, "archive")
+	require.NoError(t, err)
+	require.Equal(t, media.Embedder.BaseURL, candidate.EmbeddingProfiles["media"].Embedder.BaseURL)
+	require.Contains(t, retained, "archive: Kit media stays with its provider for this text-only model")
 }
 
 func TestLocalTextServerKeepsContextualText(t *testing.T) {
@@ -103,6 +146,7 @@ func TestLocalTextServerCommand(t *testing.T) {
 	defer reject.Close()
 	data, err = exec.CommandContext(ctx, bin, "processing", "local", "--embedding-server", reject.URL, "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
 	require.Error(t, err, string(data))
+	require.Contains(t, string(data), "embedding server is unavailable")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Empty(t, choice.EmbeddingServer)
@@ -196,13 +240,32 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	t.Setenv("DO_NOT_TRACK", "1")
 	t.Setenv("DOCBANK_TEST_SOURCE_KEY", "synthetic")
+	t.Setenv("DOCBANK_TEST_SERVER_KEY", "synthetic")
 	handler := embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"})
 	server := httptest.NewServer(http.StripPrefix("/api/v1/servers/example", handler))
 	defer server.Close()
+	oldServer := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}))
+	defer oldServer.Close()
 	root := t.TempDir()
 	t.Setenv("DOCBANK_HOME", root)
 	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
 	cfg = addSyntheticVoyageMedia(t, root, cfg)
+	kitMedia, err := serverEmbedding(cfg.EmbeddingProfiles["media"], processing.LocalTextTarget{EmbeddingServer: oldServer.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}, true, "")
+	require.NoError(t, err)
+	kitMedia.Runtime.Anonymous = false
+	cfg.EmbeddingProfiles["kit_media"] = kitMedia
+	cfg.CredentialBindings["embedding-server"] = config.CredentialBindingConfig{EnvironmentVariable: "DOCBANK_TEST_SERVER_KEY"}
+	resolved, err := cfg.EmbeddingProfile("kit_media")
+	require.NoError(t, err)
+	input, err := cfg.EmbeddingModelInput("kit_media")
+	require.NoError(t, err)
+	descriptor, _, err := finalizeOpenAIEmbeddingDescriptor(openaicompat.Profile{API: resolved.Embedder.API, Origin: resolved.Runtime.Endpoint, Descriptor: config.EmbeddingDescriptor(resolved, input), ModelInput: input, SecretBinding: resolved.CredentialBinding, DeploymentEpoch: resolved.Runtime.DeploymentEpoch, RequestTimeout: resolved.Runtime.RequestTimeout.Std(), MaxBatchItems: resolved.MaxBatchItems, MaxInputBytes: resolved.MaxInputBytes, MaxRequestBytes: resolved.Runtime.MaxRequestBytes, MaxResponseBytes: resolved.MaxResponseBytes, EgressPolicy: providerEgressPolicy(resolved.Runtime.ProviderEgressConfig)})
+	require.NoError(t, err)
+	kitMedia.DescriptorFingerprint = descriptor.Fingerprint
+	cfg.EmbeddingProfiles["kit_media"] = kitMedia
+	kitRecipe := cfg.ProcessingProfiles["photos"]
+	kitRecipe.Embeddings = []string{"kit_media"}
+	cfg.ProcessingProfiles["kit_photos"] = kitRecipe
 	unused := cfg.ProcessingProfiles["archive"]
 	unused.ConsentFingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte("unused-consent")))
 	cfg.ProcessingProfiles["unused"] = unused
@@ -212,6 +275,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(configData), "[embedding_profiles.media.runtime]\n")
 	configData = bytes.Replace(configData, []byte("[embedding_profiles.media.runtime]\n"), []byte(fmt.Sprintf("[embedding_profiles.media.runtime]\ncapability_manifest = %q\n", cfg.EmbeddingProfiles["media"].Runtime.CapabilityManifest)), 1)
+	configData = bytes.Replace(configData, []byte("[embedding_profiles.kit_media.embedder]\n"), []byte("[embedding_profiles.kit_media.embedder]\napi = 'kit'\n"), 1)
 	require.NoError(t, os.WriteFile(configPath, configData, 0600))
 	start := func() {
 		output, err := exec.CommandContext(t.Context(), bin, "daemon", "start").CombinedOutput()
@@ -232,7 +296,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	rootID := catalog.RootID()
 	require.NoError(t, catalog.Close())
-	var textSelector api.ProcessingSelector
+	var textSelector, kitSelector api.ProcessingSelector
 	video := mediatest.H265MP4()
 	padding := make([]byte, (20<<20)-len(video)-8)
 	_, err = rand.New(rand.NewSource(1)).Read(padding)
@@ -241,6 +305,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	for _, item := range []struct{ name, mime, profile, content string }{
 		{"before.txt", "text/plain", "archive", "existing text"},
 		{"before.png", "image/png", "photos", string(mediatest.PNG(16, 16, color.White))},
+		{"kit.png", "image/png", "kit_photos", string(mediatest.PNG(16, 16, color.Black))},
 		{"before.mp4", "video/mp4", "photos", string(video)},
 	} {
 		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(item.content)))
@@ -249,6 +314,8 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		selector := api.ProcessingSelector{Profile: item.profile, NodeID: receipt.Node.ID, ContentVersionID: receipt.Node.CurrentVersionID}
 		if item.profile == "archive" {
 			textSelector = selector
+		} else if item.profile == "kit_photos" {
+			kitSelector = selector
 		}
 		review, err := connection.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 		require.NoError(t, err)
@@ -258,23 +325,31 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	body := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: server.URL + "/api/v1/servers/example", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
 	plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: body})
 	require.NoError(t, err)
-	require.Len(t, plan.Profiles, 2, "%+v", plan)
+	require.Len(t, plan.Profiles, 3, "%+v", plan)
 	require.NoError(t, connection.Close())
 	output, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", body.EmbeddingServer, "--embedding-model", body.EmbeddingModel, "--embedding-dimensions", "2").CombinedOutput()
 	require.NoError(t, err, string(output))
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profile:     archive")
 	require.Contains(t, string(output), "profile:     photos")
+	require.Contains(t, string(output), "profile:     kit_photos")
 	require.Contains(t, string(output), "retained:    embedding_vector_set, normalized_evidence, sanitized_markdown\n")
-	require.Contains(t, string(output), "photos: Voyage media outside 20 MiB, six PDF pages, or two minutes stays and supports export only")
+	require.Contains(t, string(output), "photos: media over 20 MiB, six PDF pages, or two minutes remains with Voyage and supports export only")
 	require.True(t, strings.HasSuffix(string(output), "\nSwitched to the embedding server.\n"), "%s", output)
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
-	require.Equal(t, []string{"archive", "photos"}, choice.Profiles)
+	require.Equal(t, []string{"archive", "kit_photos", "photos"}, choice.Profiles)
 	waitForDaemon(t, root)
 	connection, err = daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
 	defer connection.Close()
+	kitPlan, err := connection.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: kitSelector}})
+	require.NoError(t, err)
+	for _, hop := range kitPlan.Flow {
+		if hop.Capability == "embedding" {
+			require.Equal(t, body.EmbeddingServer, hop.RuntimeDisclosure.Endpoint)
+		}
+	}
 	text := "lease renewal document"
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 	_, err = connection.Upload(t.Context(), rootID, "new.txt", "text/plain", hash, int64(len(text)), strings.NewReader(text))
@@ -285,7 +360,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		result, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "photos", BindingID: "media-kit", Query: "image", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
-		if err != nil || len(result.Results) != 3 {
+		if err != nil || len(result.Results) < 4 {
 			return false
 		}
 		for _, item := range result.Results {
@@ -298,6 +373,17 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.Eventually(t, func() bool {
 		result, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "archive", Query: "lease renewal", Mode: "semantic", Limit: 2, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 		return err == nil && len(result.Results) > 0
+	}, 20*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool {
+		result, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "kit_photos", BindingID: "kit_media", Query: "image", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+		if err == nil {
+			for _, item := range result.Results {
+				if item.NodeID == imageReceipt.Node.ID {
+					return true
+				}
+			}
+		}
+		return false
 	}, 20*time.Second, 100*time.Millisecond)
 	backend := &failingMediaBackend{}
 	failing := httptest.NewServer(embedserver.Handler(backend, []string{"gemini-embedding-2"}))
@@ -348,6 +434,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	configData, err = os.ReadFile(configPath)
 	require.NoError(t, err)
 	configData = bytes.Replace(configData, []byte("[embedding_profiles.media.runtime]\n"), []byte(fmt.Sprintf("[embedding_profiles.media.runtime]\ncapability_manifest = %q\n", cfg.EmbeddingProfiles["media"].Runtime.CapabilityManifest)), 1)
+	configData = bytes.Replace(configData, []byte("[embedding_profiles.kit_media.embedder]\n"), []byte("[embedding_profiles.kit_media.embedder]\napi = 'kit'\n"), 1)
 	require.NoError(t, os.WriteFile(configPath, configData, 0600))
 	choice.Profiles = append(choice.Profiles, "removed")
 	require.NoError(t, saveLocalText(root, choice))

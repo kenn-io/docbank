@@ -66,8 +66,9 @@ Text bindings move to the server, except Voyage contextual text, which stays
 with Voyage. For models whose name starts with `gemini-embedding-2`, Voyage
 media moves file by file: PNG, JPEG, and WebP images, PDFs up to six pages, and
 MP4 videos up to two minutes, each up to 20 MiB, go to the server, and other
-files stay with Voyage. A text-only model leaves Voyage media with Voyage. Other
-media bindings keep their providers. Retained Voyage media supports export but
+files stay with Voyage and remain available for export. A text-only model
+leaves Voyage media and its existing capabilities unchanged. Other media
+bindings keep their providers. Voyage direct-file embeddings support export,
 not text search.
 
 Docbank sends anonymous requests to the URL as given with `/embed` appended; a

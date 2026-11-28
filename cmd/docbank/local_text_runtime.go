@@ -179,7 +179,17 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 	recipe.Embeddings = append([]string(nil), recipe.Embeddings...)
 	var retained []string
 	moved := false
+	paired := make(map[string]bool)
+	for _, binding := range recipe.Embeddings {
+		p := cfg.EmbeddingProfiles[binding]
+		if p.Embedder != nil && p.Embedder.API == embedconfig.APIKit && p.Runtime != nil && p.Runtime.MediaFallbackBinding != "" {
+			paired[p.Runtime.MediaFallbackBinding] = true
+		}
+	}
 	for _, binding := range cfg.ProcessingProfiles[name].Embeddings {
+		if paired[binding] {
+			continue
+		}
 		p, err := cfg.EmbeddingProfile(binding)
 		if err != nil {
 			return cfg, nil, err
@@ -189,14 +199,20 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 			continue
 		}
 		direct := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Runtime != nil && p.Runtime.AdapterContract == voyageEmbeddingAdapter
-		if direct && !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
-			retained = append(retained, name+": Voyage media stays for this text-only model and supports export only")
+		kitMedia := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Embedder != nil && p.Embedder.API == embedconfig.APIKit
+		if (direct || kitMedia) && !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
+			provider := "Voyage"
+			if kitMedia {
+				provider = "Kit"
+			}
+			retained = append(retained, name+": "+provider+" media stays with its provider for this text-only model")
 			continue
 		}
-		if !direct && p.InputKind != string(document.EmbeddingInputRenditionChunk) {
+		if !direct && !kitMedia && p.InputKind != string(document.EmbeddingInputRenditionChunk) {
 			continue
 		}
 		outputName := binding
+		fallback := ""
 		if direct {
 			outputName += "-kit"
 			for i := 0; ; i++ {
@@ -207,9 +223,14 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 				outputName = "kit-" + store.LengthPrefixedSHA256(binding, strconv.Itoa(i))[:32]
 			}
 			recipe.Embeddings = append(recipe.Embeddings, outputName)
-			retained = append(retained, name+": Voyage media outside 20 MiB, six PDF pages, or two minutes stays and supports export only")
+			fallback = binding
+		} else if kitMedia {
+			fallback = p.Runtime.MediaFallbackBinding
 		}
-		p, err = serverEmbedding(p, target, direct, binding)
+		if fallback != "" {
+			retained = append(retained, name+": media over 20 MiB, six PDF pages, or two minutes remains with Voyage and supports export only")
+		}
+		p, err = serverEmbedding(p, target, direct || kitMedia, fallback)
 		if err != nil {
 			return cfg, nil, err
 		}
