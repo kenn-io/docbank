@@ -3513,28 +3513,6 @@ export interface Filters {
   unevaluated?: boolean;
 }
 
-export interface RuntimeDisclosure {
-  Deployment: string;
-  Endpoint: string;
-  ImmediateProcessor: string;
-  MetadataClasses: string[];
-  Model: string;
-  ModelRevision: string;
-  RetainedArtifactRoles: string[];
-  UltimateProcessor: string;
-  VectorSpace: string;
-}
-
-export interface FlowHop {
-  Capability: string;
-  DiscloseFilename: boolean;
-  Filename: string;
-  InputClasses: string[];
-  ProviderID: string;
-  RuntimeDisclosure: RuntimeDisclosure;
-  TrustBoundary: string;
-}
-
 export interface ForgetBackupSnapshotsRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -3994,8 +3972,6 @@ export interface ProcessingFlowHop {
 export interface LocalTextProfilePlan {
   documents: number;
   fingerprint: string;
-  flow: FlowHop[];
-  models: string[];
   name: string;
 }
 

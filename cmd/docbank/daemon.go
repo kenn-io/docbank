@@ -372,15 +372,12 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		target := processing.LocalTextTarget{Server: choice.Server, EmbeddingServer: choice.EmbeddingServer, EmbeddingModel: choice.EmbeddingModel, EmbeddingDimensions: choice.EmbeddingDimensions}
 		for _, name := range choice.Profiles {
 			selected, candidate, _, err := serverCandidateProfiles(target, name)
-			if errors.Is(err, processing.ErrProfileNotConfigured) {
-				logger.Warn("restore embedding server selection; profile unavailable", "profile", name)
-				continue
-			}
 			if err == nil {
 				cfg, err = projectLocalTextProfile(cfg, processingProfiles, candidate, name, selected[name])
 			}
 			if err != nil {
-				return fmt.Errorf("restore embedding server selection for %s: %w", name, err)
+				logger.Warn("restore embedding server selection; profile unavailable", "profile", name, "error", err)
+				continue
 			}
 			selectedProfiles = append(selectedProfiles, name)
 		}

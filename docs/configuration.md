@@ -1420,15 +1420,6 @@ it builds a separate `local-text` index with Nomic v1.5 and the plaintext
 extractor. Both `auto` and `local` select Kit's shared per-user server, while
 other processing profiles keep their configured providers.
 
-To use an existing Kit server instead, pass `--embedding-server`,
-`--embedding-model`, and `--embedding-dimensions` without `--server`. Setup
-moves eligible text and media bindings in every profile with active processing
-consent, previews the providers that stay and why, rebuilds the moved profiles'
-indexes, and saves the server, model, dimensions, and moved profile names in
-`local-text.json`. The server receives anonymous requests. See
-[document processing](usage/document-processing.md#set-up-local-text-search)
-for the supported media and retained-provider rules.
-
 The managed provider uses anonymous loopback requests. Consent identifies the
 shared service and selection mode, so a new port after a restart keeps the
 grant. Revoking consent stops indexing and query provider calls, and a server

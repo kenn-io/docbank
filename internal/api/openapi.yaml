@@ -7657,38 +7657,6 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/query
         name: query
-    FlowHop:
-      additionalProperties: false
-      properties:
-        Capability:
-          type: string
-        DiscloseFilename:
-          type: boolean
-        Filename:
-          type: string
-        InputClasses:
-          items:
-            type: string
-          type: array
-        ProviderID:
-          type: string
-        RuntimeDisclosure:
-          $ref: "#/components/schemas/RuntimeDisclosure"
-        TrustBoundary:
-          type: string
-      required:
-        - Capability
-        - ProviderID
-        - TrustBoundary
-        - InputClasses
-        - DiscloseFilename
-        - Filename
-        - RuntimeDisclosure
-      type: object
-      x-go-type: processing.FlowHop
-      x-go-type-import:
-        path: go.kenn.io/docbank/internal/processing
-        name: processing
     ForgetBackupSnapshotsRequest:
       additionalProperties: false
       properties:
@@ -8783,21 +8751,11 @@ components:
           type: integer
         fingerprint:
           type: string
-        flow:
-          items:
-            $ref: "#/components/schemas/FlowHop"
-          type: array
-        models:
-          items:
-            type: string
-          type: array
         name:
           type: string
       required:
         - name
         - fingerprint
-        - models
-        - flow
         - documents
       type: object
       x-go-type: processing.LocalTextProfilePlan
@@ -19439,46 +19397,6 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/document/bundle
         name: bundle
-    RuntimeDisclosure:
-      additionalProperties: false
-      properties:
-        Deployment:
-          type: string
-        Endpoint:
-          type: string
-        ImmediateProcessor:
-          type: string
-        MetadataClasses:
-          items:
-            type: string
-          type: array
-        Model:
-          type: string
-        ModelRevision:
-          type: string
-        RetainedArtifactRoles:
-          items:
-            type: string
-          type: array
-        UltimateProcessor:
-          type: string
-        VectorSpace:
-          type: string
-      required:
-        - ImmediateProcessor
-        - UltimateProcessor
-        - Endpoint
-        - Deployment
-        - Model
-        - ModelRevision
-        - VectorSpace
-        - MetadataClasses
-        - RetainedArtifactRoles
-      type: object
-      x-go-type: processing.RuntimeDisclosure
-      x-go-type-import:
-        path: go.kenn.io/docbank/internal/processing
-        name: processing
     SavedQuery:
       additionalProperties: false
       properties:

@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -179,17 +178,7 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 	recipe.Embeddings = append([]string(nil), recipe.Embeddings...)
 	var retained []string
 	moved := false
-	paired := make(map[string]bool)
-	for _, binding := range recipe.Embeddings {
-		p := cfg.EmbeddingProfiles[binding]
-		if p.Embedder != nil && p.Embedder.API == embedconfig.APIKit && p.Runtime != nil && p.Runtime.MediaFallbackBinding != "" {
-			paired[p.Runtime.MediaFallbackBinding] = true
-		}
-	}
 	for _, binding := range cfg.ProcessingProfiles[name].Embeddings {
-		if paired[binding] {
-			continue
-		}
 		p, err := cfg.EmbeddingProfile(binding)
 		if err != nil {
 			return cfg, nil, err
@@ -201,11 +190,7 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 		direct := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Runtime != nil && p.Runtime.AdapterContract == voyageEmbeddingAdapter
 		kitMedia := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Embedder != nil && p.Embedder.API == embedconfig.APIKit
 		if (direct || kitMedia) && !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
-			provider := "Voyage"
-			if kitMedia {
-				provider = "Kit"
-			}
-			retained = append(retained, name+": "+provider+" media stays with its provider for this text-only model")
+			retained = append(retained, name+": media stays with its provider for this text-only model")
 			continue
 		}
 		if !direct && !kitMedia && p.InputKind != string(document.EmbeddingInputRenditionChunk) {
@@ -215,17 +200,11 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 		fallback := ""
 		if direct {
 			outputName += "-kit"
-			for i := 0; ; i++ {
-				_, exists := candidate.EmbeddingProfiles[outputName]
-				if len(outputName) <= 63 && !slices.Contains(recipe.Embeddings, outputName) && !exists {
-					break
-				}
-				outputName = "kit-" + store.LengthPrefixedSHA256(binding, strconv.Itoa(i))[:32]
+			if _, exists := cfg.EmbeddingProfiles[outputName]; exists || len(outputName) > 63 {
+				return cfg, nil, fmt.Errorf("embedding binding %q cannot be created", outputName)
 			}
 			recipe.Embeddings = append(recipe.Embeddings, outputName)
 			fallback = binding
-		} else if kitMedia {
-			fallback = p.Runtime.MediaFallbackBinding
 		}
 		if fallback != "" {
 			retained = append(retained, name+": media over 20 MiB, six PDF pages, or two minutes remains with Voyage and supports export only")
@@ -252,10 +231,6 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	if strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
 		input.Document.Template = "title: none | text: {{content}}"
 		input.Query.Template = "task: search result | query: {{content}}"
-	}
-	if target.EmbeddingModel == "nomic-embed-text" {
-		input = config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileNomic)}
-		compatibility = "nomic/search/v1"
 	}
 	p.Model, p.Dimensions, p.CompatibilityID, p.ModelInput = "", 0, compatibility, input
 	p.DescriptorID, p.DocumentFormatter, p.QueryFormatter = openaicompat.ProviderID, openaicompat.DocumentFormatterV1, openaicompat.QueryFormatterV1

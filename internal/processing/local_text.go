@@ -18,7 +18,6 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
-	"go.kenn.io/kit/embedconfig"
 )
 
 const localTextSkipLimit = 262_144
@@ -38,11 +37,9 @@ type LocalTextTarget struct {
 }
 
 type LocalTextProfilePlan struct {
-	Name        string    `json:"name"`
-	Fingerprint string    `json:"fingerprint"`
-	Models      []string  `json:"models"`
-	Flow        []FlowHop `json:"flow"`
-	Documents   int       `json:"documents"`
+	Name        string `json:"name"`
+	Fingerprint string `json:"fingerprint"`
+	Documents   int    `json:"documents"`
 }
 
 type LocalTextPlan struct {
@@ -175,12 +172,6 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 	if target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.CandidateTarget == nil {
 		return plan, nil, ErrProfileNotConfigured
 	}
-	if target.EmbeddingDimensions > 1000000 || strings.TrimSpace(target.EmbeddingModel) != target.EmbeddingModel {
-		return plan, nil, ErrProfileNotConfigured
-	}
-	if err := (embedconfig.Embedder{API: embedconfig.APIKit, BaseURL: target.EmbeddingServer, Model: target.EmbeddingModel, Dims: target.EmbeddingDimensions, TrustPrivateNetwork: true}).Validate(); err != nil {
-		return plan, nil, fmt.Errorf("%w: %v", ErrProfileNotConfigured, err)
-	}
 	services = make(map[string]*Service)
 	defer func() {
 		if err != nil {
@@ -203,17 +194,10 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 			active = append(active, name)
 		}
 	}
-	if len(active) == 0 {
-		active = []string{config.LocalTextProfile}
-	}
-	for i := 0; i < len(active); i++ {
-		name := active[i]
+	for _, name := range active {
 		service, retained, candidateErr := setup.CandidateTarget(target, name)
 		plan.Retained = append(plan.Retained, retained...)
 		if errors.Is(candidateErr, ErrProfileNotConfigured) {
-			if i == len(active)-1 && len(services) == 0 && len(plan.Retained) == 0 && !slices.Contains(active, config.LocalTextProfile) {
-				active = append(active, config.LocalTextProfile)
-			}
 			continue
 		}
 		if candidateErr != nil {
@@ -231,10 +215,7 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		if operationErr != nil {
 			return plan, services, operationErr
 		}
-		if plan.Profile == "" {
-			plan.Profile, plan.ProfileFingerprint = name, profile.record.Fingerprint
-		}
-		reviewed := LocalTextProfilePlan{Name: name, Fingerprint: profile.record.Fingerprint, Flow: operation.Flow}
+		reviewed := LocalTextProfilePlan{Name: name, Fingerprint: profile.record.Fingerprint}
 		fill := &LocalTextSetup{Service: service, Selected: name}
 		for after := ""; ; {
 			items, countErr := fill.pendingTargets(ctx, after, 1000, false)
@@ -249,10 +230,6 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		}
 		plan.Flow = append(plan.Flow, operation.Flow...)
 		plan.RetainedClasses = append(plan.RetainedClasses, operation.RetainedClasses...)
-		for _, binding := range profile.portable.Embeddings {
-			plan.Models = append(plan.Models, binding.Model)
-			reviewed.Models = append(reviewed.Models, binding.Model)
-		}
 		plan.Profiles = append(plan.Profiles, reviewed)
 	}
 	if len(services) == 0 {
@@ -261,6 +238,7 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		}
 		return plan, services, ErrProfileNotConfigured
 	}
+	plan.RetainedClasses = slices.Compact(slices.Sorted(slices.Values(plan.RetainedClasses)))
 	encoded, err := json.Marshal(plan, json.Deterministic(true))
 	if err != nil {
 		return plan, services, err

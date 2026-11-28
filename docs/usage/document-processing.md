@@ -58,8 +58,7 @@ docbank processing local --embedding-server https://embedding.example.com/api/v1
 This moves every profile with active processing consent that has a binding the
 server can take. Profiles without consent keep their providers. If no profile
 can move, the command prints why each provider stays, saves nothing, and exits
-with an error; with no such reasons, it uses the built-in `local-text` profile
-instead. The preview lists each moved profile with its document count, then one
+with an error. The preview lists each moved profile with its document count, then one
 `retained:` line for each provider that stays and why.
 
 Text bindings move to the server, except Voyage contextual text, which stays

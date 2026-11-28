@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -32,7 +31,7 @@ func newProcessingLocalCommand() *cobra.Command {
 					return usageError(errors.New("--embedding-server, --embedding-model, and --embedding-dimensions must be provided together"))
 				}
 				target := embedconfig.Embedder{API: embedconfig.APIKit, BaseURL: embeddingServer, Model: embeddingModel, Dims: embeddingDimensions, TrustPrivateNetwork: true}
-				if err := target.Validate(); err != nil || strings.TrimSpace(embeddingModel) != embeddingModel || embeddingDimensions > 1000000 {
+				if err := target.Validate(); err != nil {
 					return usageError(errors.New("invalid embedding server URL, model, or dimensions"))
 				}
 				if cmd.Flags().Changed("server") {
@@ -112,13 +111,7 @@ func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
 		_, _ = fmt.Fprintf(w, "profile:\t%s\nserver:\t%s\n", p.Profile, p.Server)
 	}
 	_, _ = fmt.Fprintf(w, "index:\t%s\nscope:\t%s\n", p.VectorEffect, p.Scope)
-	var classes []string
-	for _, class := range p.RetainedClasses {
-		if !slices.Contains(classes, class) {
-			classes = append(classes, class)
-		}
-	}
-	_, _ = fmt.Fprintf(w, "retained:\t%s\n", strings.Join(classes, ", "))
+	_, _ = fmt.Fprintf(w, "retained:\t%s\n", strings.Join(p.RetainedClasses, ", "))
 	for _, reason := range p.Retained {
 		_, _ = fmt.Fprintf(w, "retained:\t%s\n", reason)
 	}
