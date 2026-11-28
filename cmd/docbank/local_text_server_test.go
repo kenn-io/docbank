@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -64,6 +66,53 @@ func TestLocalTextServerPairsMedia(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, candidate.ProcessingProfiles["archive"].Embeddings, "media-kit")
 	require.NotEmpty(t, retained)
+}
+
+func TestLocalTextServerKeepsContextualText(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	p := cfg.EmbeddingProfiles["semantic"]
+	p.Model = "voyage-context-4"
+	cfg.EmbeddingProfiles["semantic"] = p
+	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12345/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+	_, retained, err := localTextServerCandidate(cfg, target, "archive")
+	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
+	require.Contains(t, retained, "archive: contextual text stays with its provider")
+}
+
+func TestLocalTextServerCommand(t *testing.T) {
+	bin := buildDocbank(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	t.Setenv("DO_NOT_TRACK", "1")
+	root := t.TempDir()
+	t.Setenv("DOCBANK_HOME", root)
+	server := httptest.NewServer(http.StripPrefix("/api/v1/servers/example", embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"})))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	t.Cleanup(func() { _, _ = daemonconn.Stop(context.Background(), root) })
+	data, err := exec.CommandContext(ctx, bin, "daemon", "start").CombinedOutput()
+	require.NoError(t, err, string(data))
+	before := waitForDaemon(t, root)
+	reject := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer reject.Close()
+	data, err = exec.CommandContext(ctx, bin, "processing", "local", "--embedding-server", reject.URL, "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
+	require.Error(t, err, string(data))
+	choice, err := readLocalText(root)
+	require.NoError(t, err)
+	require.Empty(t, choice.EmbeddingServer)
+	data, err = exec.CommandContext(ctx, bin, "processing", "local", "--embedding-server", server.URL+"/api/v1/servers/example", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
+	require.NoError(t, err, string(data))
+	output := string(data)
+	t.Logf("terminal output:\n%s", output)
+	require.Contains(t, output, "profile:     local-text")
+	require.Contains(t, output, "Text indexing enabled for this vault and new imports.")
+	choice, err = readLocalText(root)
+	require.NoError(t, err)
+	require.Equal(t, []string{config.LocalTextProfile}, choice.Profiles)
+	require.NotEqual(t, before.PID, waitForDaemon(t, root).PID)
 }
 
 type serverTestBackend struct{}
@@ -204,12 +253,30 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NotEmpty(t, results.Results)
 	review, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: body})
 	require.NoError(t, err)
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, server.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirect.Close()
+	redirectBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: redirect.URL, EmbeddingModel: body.EmbeddingModel, EmbeddingDimensions: body.EmbeddingDimensions}
+	redirectPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: redirectBody})
+	require.NoError(t, err)
+	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: redirectBody.Server, EmbeddingServer: redirectBody.EmbeddingServer, EmbeddingModel: redirectBody.EmbeddingModel, EmbeddingDimensions: redirectBody.EmbeddingDimensions, PlanFingerprint: redirectPlan.Fingerprint, Consent: true}})
+	require.Error(t, err)
+	afterRedirect, err := readLocalText(root)
+	require.NoError(t, err)
+	require.Equal(t, choice, afterRedirect)
 	server.Close()
 	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: body.Server, EmbeddingServer: body.EmbeddingServer, EmbeddingModel: body.EmbeddingModel, EmbeddingDimensions: body.EmbeddingDimensions, PlanFingerprint: review.Fingerprint, Consent: true}})
 	require.Error(t, err)
 	after, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, choice, after)
+	require.NoError(t, connection.Close())
+	stop()
+	choice.Profiles = append(choice.Profiles, "removed")
+	require.NoError(t, saveLocalText(root, choice))
+	stop = startServe(t)
+	waitForDaemon(t, root)
 }
 
 func TestLocalTextServerFlags(t *testing.T) {
