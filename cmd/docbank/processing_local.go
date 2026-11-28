@@ -69,7 +69,11 @@ func newProcessingLocalCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("text indexing choice saved; run docbank daemon start to activate it: %w", err)
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), "Text indexing enabled for this vault and new imports.")
+			result := "Text indexing enabled for this vault and new imports."
+			if plan.Target != nil {
+				result = "Switched to the embedding server."
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), result)
 			if err != nil {
 				return fmt.Errorf("write text indexing result: %w", err)
 			}
