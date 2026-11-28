@@ -1983,6 +1983,32 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	return jobIDs, service.rebuildVectorSpaces(ctx, vectorSpaces)
 }
 
+// mediaFallback reports whether a source routes to its profile's fallback binding.
+func (service *Service) mediaFallback(ctx context.Context, profile configuredProfile, versionID string) (bool, error) {
+	if len(profile.mediaFallbackBindings) == 0 {
+		return false, nil
+	}
+	version, err := service.catalog.ContentVersionByID(ctx, versionID)
+	if err != nil {
+		return false, err
+	}
+	mediaType, _, err := mime.ParseMediaType(version.MimeType)
+	if err != nil || (mediaType != "application/pdf" && !strings.HasPrefix(mediaType, "image/") && !strings.HasPrefix(mediaType, "video/")) {
+		return false, nil
+	}
+	for kitName := range profile.mediaFallbackBindings {
+		index := slices.IndexFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool { return binding.Name == kitName })
+		if index < 0 || profile.embedders[kitName] == nil {
+			return false, fmt.Errorf("media binding %q is not configured", kitName)
+		}
+		eligible, err := service.kitMediaEligible(ctx, version, profile, profile.portable.Embeddings[index])
+		if err != nil || !eligible {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
 func (service *Service) kitMediaEligible(ctx context.Context, version store.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {
 	mediaType, _, err := mime.ParseMediaType(version.MimeType)
 	if err != nil || (mediaType != "application/pdf" && !strings.HasPrefix(mediaType, "image/") && !strings.HasPrefix(mediaType, "video/")) {

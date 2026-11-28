@@ -29,6 +29,16 @@ type LocalTextRetainedError struct{ Reasons []string }
 
 func (e *LocalTextRetainedError) Error() string { return strings.Join(e.Reasons, "; ") }
 
+// EmbeddingRefusedError reports a provider that rejected the request's authorization.
+type EmbeddingRefusedError struct{ Server bool }
+
+func (e *EmbeddingRefusedError) Error() string {
+	if e.Server {
+		return fmt.Sprintf("the embedding server refused to embed documents (%s)", store.EmbeddingFailureAuthorization)
+	}
+	return fmt.Sprintf("the embedding provider refused to embed documents (%s)", store.EmbeddingFailureAuthorization)
+}
+
 type LocalTextTarget struct {
 	Server              string `json:"server"`
 	EmbeddingServer     string `json:"embedding_server"`
@@ -40,6 +50,8 @@ type LocalTextProfilePlan struct {
 	Name        string `json:"name"`
 	Fingerprint string `json:"fingerprint"`
 	Documents   int    `json:"documents"`
+	// Fallback counts media outside the server's limits that stays with its provider.
+	Fallback int `json:"fallback,omitempty"`
 }
 
 type LocalTextPlan struct {
@@ -211,6 +223,15 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 				return plan, services, err
 			}
 			reviewed.Documents += len(items)
+			for _, item := range items {
+				fallback, err := service.mediaFallback(ctx, profile, item.ContentVersionID)
+				if err != nil {
+					return plan, services, err
+				}
+				if fallback {
+					reviewed.Fallback++
+				}
+			}
 			if len(items) < 1000 {
 				break
 			}
@@ -572,6 +593,10 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			switch status.FailureCode {
 			case store.EmbeddingFailureInvalidResponse, store.EmbeddingFailureInputRejected, store.EmbeddingFailureStaleAuthority:
 				skipCode = string(status.FailureCode)
+			case store.EmbeddingFailureAuthorization:
+				embedder := profile.embedders[status.BindingID]
+				server := embedder != nil && embedder.Descriptor().ID == openaicompat.ProviderID
+				err = errors.Join(err, &EmbeddingRefusedError{Server: server})
 			default:
 				err = errors.Join(err, fmt.Errorf("local text embedding job %s failed: %s", id, status.FailureCode))
 			}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -205,7 +206,7 @@ func writeProcessingFlow(cmd *cobra.Command, hops []api.ProcessingFlowHop) error
 	_, _ = fmt.Fprintln(flow, "CAPABILITY\tPROVIDER\tBOUNDARY\tINPUTS\tFILENAME")
 	for _, hop := range hops {
 		_, _ = fmt.Fprintf(flow, "%s\t%s\t%s\t%s\t%s\n", hop.Capability, hop.ProviderID,
-			hop.TrustBoundary, displayList(hop.InputClasses), hop.Filename)
+			hop.TrustBoundary, displayList(hop.InputClasses), cmp.Or(hop.Filename, "-"))
 		runtime := hop.RuntimeDisclosure
 		_, _ = fmt.Fprintf(flow, "  processors\t%s -> %s\n", runtime.ImmediateProcessor, runtime.UltimateProcessor)
 		_, _ = fmt.Fprintf(flow, "  endpoint\t%s\n", runtime.Endpoint)

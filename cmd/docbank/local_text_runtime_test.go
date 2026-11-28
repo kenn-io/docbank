@@ -740,6 +740,27 @@ func TestLocalPlanPrintsScope(t *testing.T) {
 	require.Equal(t, "Selected synthetic documents", scope)
 }
 
+func TestLocalPlanLabelsServerProfiles(t *testing.T) {
+	t.Parallel()
+	var output bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&output)
+	plan := api.LocalTextPlan{Scope: "this vault and new imports", RetainedClasses: []string{"embedding_vector_set"},
+		Target:   &processing.LocalTextTarget{EmbeddingServer: "http://embeddings.example/v1", EmbeddingModel: "synthetic-model", EmbeddingDimensions: 2},
+		Profiles: []processing.LocalTextProfilePlan{{Name: "photos", Documents: 3, Fallback: 1}},
+		Retained: []string{"archive: contextual text stays with its provider", "photos: media stays"},
+		Flow:     []api.ProcessingFlowHop{{Capability: "embedding", ProviderID: "synthetic", TrustBoundary: "operator_network"}}}
+	require.NoError(t, writeLocalTextPlan(cmd, plan))
+	text := output.String()
+	require.Contains(t, text, "profile:     photos (3 documents; 1 outside server limits stay with their provider)\n")
+	require.Contains(t, text, "profile:     archive (not moved)\n")
+	require.NotContains(t, text, "photos (not moved)")
+	require.Contains(t, text, "kept:        archive: contextual text stays with its provider\n")
+	require.Contains(t, text, "\n\nCAPABILITY")
+	require.Regexp(t, `\nembedding +synthetic +operator_network +- +-\n`, text)
+	require.True(t, strings.HasSuffix(text, "\n\n"))
+}
+
 func TestFaceStartupReusesSelectedModel(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"image/color"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -171,6 +172,8 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	for _, item := range []struct{ name, mime, profile, content string }{
 		{"before.txt", "text/plain", "archive", "existing text"},
 		{"before.png", "image/png", "photos", string(mediatest.PNG(16, 16, color.White))},
+		// Three minutes is past the server's two-minute video limit.
+		{"long.mp4", "video/mp4", "photos", string(mediatest.MP4(16, 16, 3*60*1000))},
 	} {
 		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(item.content)))
 		receipt, err := connection.Upload(t.Context(), rootID, item.name, item.mime, hash, int64(len(item.content)), strings.NewReader(item.content))
@@ -186,8 +189,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err, string(output))
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profile:     archive")
-	require.Contains(t, string(output), "profile:     photos")
-	require.Contains(t, string(output), "retained:")
+	require.Contains(t, string(output), "profile:     photos (3 documents; 1 outside server limits stay with their provider)")
+	require.Contains(t, string(output), "kept:        photos: media over 20 MiB")
+	require.Contains(t, string(output), "\n\nSwitched to the embedding server.\n")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, []string{"archive", "photos"}, choice.Profiles)
@@ -233,6 +237,22 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: rejectBody.Server, EmbeddingServer: rejectBody.EmbeddingServer, EmbeddingModel: rejectBody.EmbeddingModel, EmbeddingDimensions: rejectBody.EmbeddingDimensions, PlanFingerprint: rejectPlan.Fingerprint, Consent: true}})
 	require.ErrorContains(t, err, "embedding server is unavailable")
+	// This server answers the setup check, then refuses every document.
+	refuse := httptest.NewServer(http.StripPrefix("/api/v1/servers/example", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Contains(body, []byte("query: setup")) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}).ServeHTTP(w, r)
+	})))
+	defer refuse.Close()
+	output, err = exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", refuse.URL+"/api/v1/servers/example", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
+	require.Error(t, err)
+	t.Logf("refused output:\n%s", output)
+	require.Contains(t, string(output), "\n\nerror: daemon error (502 embedding_refused): processing consent was saved: the embedding server refused to embed documents (authorization)\n")
+	require.Contains(t, string(output), "hint: the embedding server choice was not saved and the current setup stays active; check that "+refuse.URL+"/api/v1/servers/example is running")
 	after, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, choice, after)

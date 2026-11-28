@@ -8749,6 +8749,9 @@ components:
         documents:
           format: int64
           type: integer
+        fallback:
+          format: int64
+          type: integer
         fingerprint:
           type: string
         name:
