@@ -30,6 +30,14 @@ Data tools use the selected daemon and keep their ordinary authorization.
    limited to 32 MiB; `max_bytes` is at most 256 KiB. Decode `data_base64` and
    follow `next_offset` to `eof`. Verify the assembled size and SHA-256 before use.
    The tool writes no local file.
+   For a larger source, or to save a local copy, call `get_original_download_url`
+   with the same five fields. It returns a single-use `url` that expires after
+   two minutes and needs no API key. Download the whole file, then verify its
+   size and SHA-256 against `size` and `blob_hash`.
+7. To check figures in a drafted answer, save a citation for each cited span
+   (see the `resolve_text_citation` schema), then call `check_answer` with the
+   plain-text `answer` and 1–8 `citations`. `grounded` means each figure occurs
+   in the cited text. It does not prove the answer is correct.
 
 ## MCP equivalents and gaps
 
@@ -40,7 +48,7 @@ Data tools use the selected daemon and keep their ordinary authorization.
 | `docbank search` | `search_documents` | Optional profile; requires an explicit scope. See the search guide. |
 | `docbank document stat` | `get_document` | Needs an exact node/version pair obtained first. |
 | `docbank document cat` | `read_document_content` | Verified base64 windows, not a stdout byte stream. |
-| `docbank document get` | Operator CLI action | Save and verify a local copy with CLI access. |
+| `docbank document get` | `get_original_download_url` | Returns a single-use URL; the client downloads and verifies the file. |
 | `docbank document add` | Operator CLI action | No ordinary file-ingest MCP counterpart. |
 | `docbank backup init` / `docbank backup create` | Operator CLI action | No backup MCP counterpart. |
 

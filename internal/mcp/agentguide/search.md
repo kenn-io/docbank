@@ -31,8 +31,15 @@ proof that a document does not exist. Opt-in `rerank` sends the query and
 bounded candidate excerpts to the configured provider under existing reranking
 consent. No search argument grants consent.
 
-Results include exact node/version identities. Call `get_document` with that
-pair, select an active rendition, and use `read_rendition_text` to verify text.
+To gather evidence for a question, call `answer_question` with a `question` and
+`filters` or `content_version_ids`, not both. It returns matched `passages`,
+`leads` and a `status`, and it writes no answer. `ANSWERED` means an excerpt
+matched. It does not mean the excerpt answers the question. `NO_MATCH` does
+not prove the vault lacks an answer, and `INCOMPLETE_COVERAGE` means evidence
+may be missing.
+
+Search results include exact node/version identities. Call `get_document` with
+that pair, select an active rendition, and use `read_rendition_text` to verify text.
 For outlines or focused sections use `get_text_outline` and `read_text_section`.
 Use `resolve_text_citation` to resolve a retained text reference. Consult each
 tool's schema for its exact selectors; a search excerpt alone is not full evidence.
