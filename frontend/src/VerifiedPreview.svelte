@@ -385,15 +385,13 @@
                       authorizationRevision={displayedRevision}
                       {profileName}
                       observed={displayedObservation}
-                      {queryKey}
-                      queryTerms={!duplicateSource && !relatedSource ? queryTerms : []}
-                      queryHighlightError={!duplicateSource && !relatedSource
-                        ? queryHighlightError
-                        : ""}
-                      {highlightSets}
-                      onprocess={onprocess ? () => onprocess?.(displayedSource) : undefined}
-                      {onauthfailure}
-                    />
+                    {queryKey}
+                    {queryTerms}
+                    {queryHighlightError}
+                    {highlightSets}
+                    onprocess={onprocess ? () => onprocess?.(displayedSource) : undefined}
+                    {onauthfailure}
+                  />
                   {:else if tab.value === "text"}
                     <!-- Preview's reader shows this tab. -->
                   {:else if tab.value === "attachments"}
