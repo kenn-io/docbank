@@ -265,6 +265,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profile:     archive")
 	require.Contains(t, string(output), "profile:     photos")
+	require.Contains(t, string(output), "retained:    embedding_vector_set, normalized_evidence, sanitized_markdown\n")
 	require.Contains(t, string(output), "photos: Voyage media outside 20 MiB, six PDF pages, or two minutes stays and supports export only")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)

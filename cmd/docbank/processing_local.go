@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -107,7 +108,13 @@ func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
 		_, _ = fmt.Fprintf(w, "profile:\t%s\nserver:\t%s\n", p.Profile, p.Server)
 	}
 	_, _ = fmt.Fprintf(w, "index:\t%s\nscope:\t%s\n", p.VectorEffect, p.Scope)
-	_, _ = fmt.Fprintf(w, "retained:\t%s\n", strings.Join(p.RetainedClasses, ", "))
+	var classes []string
+	for _, class := range p.RetainedClasses {
+		if !slices.Contains(classes, class) {
+			classes = append(classes, class)
+		}
+	}
+	_, _ = fmt.Fprintf(w, "retained:\t%s\n", strings.Join(classes, ", "))
 	for _, reason := range p.Retained {
 		_, _ = fmt.Fprintf(w, "retained:\t%s\n", reason)
 	}
