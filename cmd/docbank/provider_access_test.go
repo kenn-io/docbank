@@ -28,7 +28,10 @@ const (
 const (
 	// faultDropsOpen opens the vault, then fails before answering.
 	faultDropsOpen = "drops-open"
-	// faultStallsWaiting never answers once an open is waiting for the person.
+	// faultAnswersOpenTwice opens the vault, then answers as if asked again.
+	faultAnswersOpenTwice = "answers-open-twice"
+	// faultStallsWaiting never answers once an open is waiting for the
+	// person. It leaves a file beside the state file when it stalls.
 	faultStallsWaiting = "stalls-waiting"
 )
 
@@ -50,6 +53,9 @@ func runFaultyExampleHelper(fault string, args []string) int {
 			return 1
 		}
 		if _, waiting := state.Pending[request.RequestID]; waiting {
+			if os.WriteFile(args[1]+".stalled", nil, 0o600) != nil {
+				return 1
+			}
 			interrupted := make(chan os.Signal, 1)
 			signal.Notify(interrupted, os.Interrupt)
 			<-interrupted
@@ -63,6 +69,10 @@ func runFaultyExampleHelper(fault string, args []string) int {
 	}
 	if fault == faultDropsOpen && request.Operation == provider.OperationOpen && response.Status == provider.StatusReady {
 		return 1
+	}
+	if fault == faultAnswersOpenTwice && request.Operation == provider.OperationOpen && response.Status == provider.StatusReady {
+		out.Reset()
+		code = exampleservice.Run(args, bytes.NewReader(data), &out, os.Stderr)
 	}
 	_, _ = os.Stdout.Write(out.Bytes())
 	return code
@@ -191,13 +201,31 @@ func TestProviderAccessEndsAnOpenWhoseAnswerWasLost(t *testing.T) {
 	}
 }
 
+func TestProviderAccessEndsAnOpenTheServiceSaysItAlreadyAnswered(t *testing.T) {
+	state := exampleProvider(t, faultAnswersOpenTwice)
+	_, err := runCLI(t, "provider", "access", "work", "Studio documents", "--wait", "0")
+	require.ErrorContains(t, err, "waiting for your approval")
+	exampleService(t, state, "approve")
+
+	out, err := runCLI(t, "provider", "access", "work", "Studio documents", "--wait", "0")
+	require.ErrorContains(t, err, "provider work already answered this open (already_issued)", out)
+	opens := exampleServiceState(t, state).Opens
+	require.Len(t, opens, 1)
+	for _, open := range opens {
+		require.True(t, open.Released)
+	}
+}
+
 func TestProviderAccessStopsWaitingWhenTheHelperStalls(t *testing.T) {
 	state := exampleProvider(t, faultStallsWaiting)
 	poll := providerAccessPoll
 	t.Cleanup(func() { providerAccessPoll = poll })
 	providerAccessPoll = 10 * time.Millisecond
 
-	out, err := runCLI(t, "provider", "access", "work", "Studio documents", "--wait", "1s")
+	started := time.Now()
+	out, err := runCLI(t, "provider", "access", "work", "Studio documents", "--wait", "5s")
 	require.ErrorContains(t, err, "waiting for your approval at https://app.example.test/approve/", out)
+	require.FileExists(t, state+".stalled", "the command asked again and the helper stalled")
+	require.Less(t, time.Since(started), provider.AttemptTimeout/2, "--wait ends the stalled call, not the helper timeout")
 	require.Len(t, exampleServiceState(t, state).Pending, 1, "the person can still approve the request")
 }

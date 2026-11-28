@@ -144,9 +144,11 @@ func TestApprovingCoversEverythingAnInstallationIsWaitingFor(t *testing.T) {
 	require.Equal(t, provider.StatusApprovalRequired, s.ask(upload).Status)
 
 	require.Equal(t, "Approved 2 waiting open(s)\n", s.run("approve"))
+	state, err := exampleservice.Load(s.state)
+	require.NoError(t, err)
+	require.Empty(t, state.Pending, "approved opens stop waiting")
 	require.Equal(t, provider.StatusReady, s.ask(read).Status)
 	require.Equal(t, provider.StatusReady, s.ask(upload).Status)
-	require.Equal(t, "Approved 0 waiting open(s)\n", s.run("approve"), "approved opens stop waiting")
 }
 
 func TestADeclinedOpenIsDeniedAndAnotherVaultIsUnknown(t *testing.T) {

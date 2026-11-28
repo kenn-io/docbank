@@ -177,8 +177,9 @@ func (check providerAccessCheck) run(ctx context.Context, connection provider.Co
 	return renewed, err
 }
 
-// unanswered is an exchange that ended without a result. The service may
-// have acted on the request all the same.
+// unanswered is an open Docbank holds no answer for: the exchange ended
+// without a result, or the service says it already answered. The service
+// may have opened the vault all the same.
 type unanswered struct{ error }
 
 func (err unanswered) Unwrap() error { return err.error }
@@ -204,6 +205,9 @@ func (check providerAccessCheck) open(ctx context.Context, open provider.Request
 		}
 		if response.Status == provider.StatusReady {
 			return *response.Access, nil
+		}
+		if response.Status == provider.StatusConflict {
+			return provider.Access{}, unanswered{check.refused(response)}
 		}
 		if response.Status != provider.StatusApprovalRequired {
 			return provider.Access{}, check.refused(response)

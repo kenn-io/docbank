@@ -131,7 +131,9 @@ go build -o example-helper ./docbank/provider/exampleservice/helper
 ./example-helper --state "$PWD/service.json" --vault "Studio documents" init
 ```
 
-Connect Docbank to it. Both paths in `helper` must be absolute:
+Connect Docbank to it. Both paths in `helper` must be absolute.
+
+Not in the latest release yet:
 
 ```sh
 docbank provider configure <<EOF
@@ -145,7 +147,9 @@ docbank provider access example "Studio documents" --wait 0
 
 The last command reports that the provider is waiting for your approval. The
 example service has no web page, so decide from the command line, then check
-again:
+again.
+
+Not in the latest release yet:
 
 ```sh
 ./example-helper --state "$PWD/service.json" approve
