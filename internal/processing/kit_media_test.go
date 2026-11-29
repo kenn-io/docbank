@@ -199,12 +199,8 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 	selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "media"}
 	plan, err := service.Plan(t.Context(), selector)
 	require.NoError(t, err)
-	job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.NoError(t, err)
-	status, err := service.Status(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.Equal(t, "completed", status.State)
-	require.Equal(t, 1, status.CompletedBindings)
 	coverage, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}})
 	require.NoError(t, err)
 	require.Equal(t, "complete", coverage.State)
@@ -247,14 +243,18 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 	}
 }
 
-func TestKitMediaFallbackSimilarity(t *testing.T) {
+func TestKitMediaFallbackStartAndSimilarity(t *testing.T) {
 	t.Parallel()
 	fixture, service, original, version := kitMediaFallbackFixture(t)
 	selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "media"}
 	plan, err := service.Plan(t.Context(), selector)
 	require.NoError(t, err)
-	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.NoError(t, err)
+	status, err := service.Status(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", status.State)
+	require.Equal(t, 1, status.CompletedBindings)
 	retained, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(kitFlateScan(t, 7, 8, 8)))
 	require.NoError(t, err)
 	retainedNode, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "retained.pdf", retained.Hash, retained.Size, "application/pdf", processingBlobPhysical(t, retained))
@@ -435,11 +435,15 @@ func TestKitMediaLimitBeforeBlobRead(t *testing.T) {
 func TestKitMediaSimilarityMixedProfile(t *testing.T) {
 	t.Parallel()
 	fixture, mediaService, original, version := kitMediaFallbackFixture(t)
-	_, textSetup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	descriptor := embeddingWorkerDescriptor(t)
+	descriptor.ModelRevision, descriptor.Fingerprint = "text-v1", ""
+	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
+	require.NoError(t, err)
+	_, textSetup := newLocalTextBackfillFixture(t, newWorkerProvider(t), localTextEmbeddingProvider{descriptor: descriptor})
 	text := textSetup.Service.profiles["pdf"]
 	portable := text.portable
 	portable.Embeddings = append(slices.Clone(portable.Embeddings), mediaService.profiles["media"].portable.Embeddings...)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"mixed": {Profile: portable, RenditionProvider: text.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": mediaService.profiles["media"].embedders[original.BindingID], original.BindingID: mediaService.profiles["media"].embedders[original.BindingID], "fallback": mediaService.profiles["media"].embedders["fallback"]}, Tokenizers: text.tokenizers}}})
+	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"mixed": {Profile: portable, RenditionProvider: text.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": text.embedders["chunk"], original.BindingID: mediaService.profiles["media"].embedders[original.BindingID], "fallback": mediaService.profiles["media"].embedders["fallback"]}, Tokenizers: text.tokenizers}}})
 	require.NoError(t, err)
 	t.Cleanup(service.Stop)
 	selector := Selector{Profile: "mixed", NodeID: version.NodeID, ContentVersionID: version.ID}

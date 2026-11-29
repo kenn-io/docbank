@@ -188,14 +188,29 @@ func TestLocalTextServerPlanCountsRebuildDocuments(t *testing.T) {
 	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
 	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
 	require.NoError(t, err)
+	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
+	require.NoError(t, err)
+	original, err := fixture.catalog.NodeByID(t.Context(), version.NodeID)
+	require.NoError(t, err)
+	_, _, err = fixture.catalog.ReplaceContent(t.Context(), original.ID, original.Revision, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+	require.NoError(t, err)
 	_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "another.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
 	require.NoError(t, err)
 	pending, err := setup.pendingTargets(t.Context(), "", 1000, false)
 	require.NoError(t, err)
 	require.Len(t, pending, 2)
+	for _, item := range pending {
+		require.NoError(t, setup.process(t.Context(), item))
+	}
+	pending, err = setup.pendingTargets(t.Context(), "", 1000, false)
+	require.NoError(t, err)
+	require.Empty(t, pending)
 	source := setup.Service.profiles["pdf"]
 	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []string, error) {
-		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: source.portable, RenditionProvider: source.provider, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
+		portable := source.portable
+		portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
+		portable.Embeddings[0].AuthorizationFingerprint = workerHash("candidate-auth")
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: source.provider, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
 		return service, nil, err
 	}
 	plan, err := setup.PlanTarget(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "synthetic-model", EmbeddingDimensions: 2})
