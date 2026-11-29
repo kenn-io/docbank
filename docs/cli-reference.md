@@ -660,6 +660,8 @@ switching from a daemon-owned watch without re-uploading unchanged files.
 
 ## docbank document validity
 
+Not in the latest release yet.
+
 ```text
 docbank document supersede <path-or-id> --replaces <path-or-id> [--note <text>] [--remove]
 docbank document effective <path-or-id> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--clear]
