@@ -22,7 +22,6 @@ var validityJSON bool
 var supersedeCmd = &cobra.Command{
 	Use:     "supersede <path-or-id>",
 	Short:   "Declare or remove a document replacement",
-	GroupID: groupDocuments,
 	Example: `  docbank document supersede /leases/new.pdf --replaces /leases/old.pdf`,
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -86,7 +85,6 @@ var supersedeCmd = &cobra.Command{
 var effectiveCmd = &cobra.Command{
 	Use:     "effective <path-or-id>",
 	Short:   "Set or clear the dates a document is in force",
-	GroupID: groupDocuments,
 	Example: `  docbank document effective /leases/new.pdf --from 2025-03-01 --to 2026-02-28`,
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -151,7 +149,6 @@ var effectiveCmd = &cobra.Command{
 var validityCmd = &cobra.Command{
 	Use:     "validity <path-or-id>",
 	Short:   "Show whether a document is in force on a date",
-	GroupID: groupDocuments,
 	Example: `  docbank document validity /leases/old.pdf --as-of 2024-06-01 --json`,
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -226,7 +223,5 @@ func init() {
 	effectiveCmd.Flags().BoolVar(&effectiveClear, "clear", false, "clear the declared effective window")
 	validityCmd.Flags().StringVar(&validityAsOf, "as-of", "", "evaluation date (YYYY-MM-DD; default daemon local date)")
 	validityCmd.Flags().BoolVar(&validityJSON, "json", false, "print JSON to stdout")
-	registerGroupedCommand(documentCmd, supersedeCmd, "supersede")
-	registerGroupedCommand(documentCmd, effectiveCmd, "effective")
-	registerGroupedCommand(documentCmd, validityCmd, "validity")
+	documentCmd.AddCommand(supersedeCmd, effectiveCmd, validityCmd)
 }
