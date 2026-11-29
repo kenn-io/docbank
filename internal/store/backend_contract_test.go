@@ -2805,6 +2805,8 @@ var backendSuites = []backendSuite{
 		}},
 	}},
 	{name: "document-snapshots", postgres: "native document workspaces", scope: "Frozen document rows, structured selection and facets including media family, name and body terms, selected rendition mentions, person roles and saved run receipts. PDF fact filters use pdf-fact-search. NEAR uses SQLite.", scenarios: []backendScenario{
+		{"DocumentDatePublished", func(t *testing.T) { t.Helper(); checkDocumentDateSearchPublishedEvent(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateSearchPublishedEvent(t, newPostgresQueryStore) }},
+		{"DocumentDateAllDay", func(t *testing.T) { t.Helper(); checkDocumentDateAllDayEventMatchesSecondDay(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateAllDayEventMatchesSecondDay(t, newPostgresQueryStore) }},
 		{"DocumentSnapshotFrozenRowsAndReceipts", func(t *testing.T) { t.Helper(); checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t, newPostgresQueryStore)

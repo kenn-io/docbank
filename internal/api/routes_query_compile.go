@@ -26,6 +26,17 @@ func (p *QueryPayload) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+func dateQueryError(err error) *Error {
+	if date, ok := errors.AsType[*query.DateError](err); ok {
+		problem := NewError(http.StatusBadRequest, date.Code, date.Err.Error())
+		if positioned, ok := errors.AsType[*query.ExpressionError](err); ok && positioned.End > positioned.Offset {
+			problem.Position = &ErrorPosition{Offset: positioned.Offset, End: positioned.End}
+		}
+		return problem
+	}
+	return nil
+}
+
 func (QueryPayload) Schema(r huma.Registry) *huma.Schema {
 	return r.Schema(reflect.TypeFor[savedQueryV1Schema](), true, "")
 }
@@ -70,10 +81,16 @@ func registerQueryCompileRoutes(api huma.API, d Deps) {
 		ctx = browserRoleSearchScope(ctx)
 		value, err := query.Parse(in.Body)
 		if err != nil {
+			if problem := dateQueryError(err); problem != nil {
+				return nil, problem
+			}
 			return nil, NewError(http.StatusUnprocessableEntity, "invalid_query", err.Error())
 		}
 		compiled, err := d.Store.CompileQuery(ctx, value)
 		if err != nil {
+			if problem := dateQueryError(err); problem != nil {
+				return nil, problem
+			}
 			if positioned, ok := errors.AsType[*query.ExpressionError](err); ok {
 				problem := NewError(http.StatusUnprocessableEntity, "invalid_query", positioned.Message)
 				if positioned.End > positioned.Offset {
@@ -83,7 +100,7 @@ func registerQueryCompileRoutes(api huma.API, d Deps) {
 			}
 			return nil, NewError(http.StatusInternalServerError, "internal", "Could not compile query")
 		}
-		canonical, fingerprint, err := query.CanonicalWithFingerprint(compiled.Query)
+		canonical, fingerprint, err := query.CanonicalWithFingerprint(value)
 		if err != nil {
 			return nil, NewError(http.StatusInternalServerError, "internal", "Could not encode query")
 		}
@@ -105,10 +122,16 @@ func registerQueryCompileRoutes(api huma.API, d Deps) {
 		ctx = browserRoleSearchScope(ctx)
 		value, err := query.Parse(in.Body)
 		if err != nil {
+			if problem := dateQueryError(err); problem != nil {
+				return nil, problem
+			}
 			return nil, NewError(http.StatusUnprocessableEntity, "invalid_query", err.Error())
 		}
 		compiled, err := d.Store.CompileQuery(ctx, value)
 		if err != nil {
+			if problem := dateQueryError(err); problem != nil {
+				return nil, problem
+			}
 			if positioned, ok := errors.AsType[*query.ExpressionError](err); ok {
 				problem := NewError(http.StatusUnprocessableEntity, "invalid_query", positioned.Message)
 				if positioned.End > positioned.Offset {
@@ -118,7 +141,7 @@ func registerQueryCompileRoutes(api huma.API, d Deps) {
 			}
 			return nil, NewError(http.StatusInternalServerError, "internal", "Could not compile query highlights")
 		}
-		fingerprint, err := query.Fingerprint(compiled.Query)
+		fingerprint, err := query.Fingerprint(value)
 		if err != nil {
 			return nil, NewError(http.StatusInternalServerError, "internal", "Could not fingerprint query highlights")
 		}

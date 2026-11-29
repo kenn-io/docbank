@@ -247,6 +247,41 @@ describe("snapshot transport and receipt validation", () => {
     ).rejects.toThrow(`Malformed snapshot receipt: ${error}.`);
   });
 
+  it.each([
+    ["a string timezone_defaulted", { timezone: "UTC", timezone_defaulted: "false" }],
+    ["timezone_defaulted without a zone", { timezone_defaulted: false }],
+    ["a zone without timezone_defaulted", { timezone: "UTC" }],
+  ])("shows a plain retry message for a receipt with %s", async (_name, zone) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(await page(zone)));
+    await expect(
+      createSnapshot(
+        "session",
+        query,
+        { profile: "archive", page_size: 50, facets: ["tags"] },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/^Invalid search response\. Try again\.$/);
+  });
+
+  it.each([true, false])(
+    "keeps a dated receipt's zone when timezone_defaulted is %s",
+    async (defaulted) => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        jsonResponse(await page({ timezone: "America/Toronto", timezone_defaulted: defaulted })),
+      );
+      const snapshot = await createSnapshot(
+        "session",
+        query,
+        { profile: "archive", page_size: 50, facets: ["tags"] },
+        new AbortController().signal,
+      );
+      expect(snapshot).toMatchObject({
+        timezone: "America/Toronto",
+        timezone_defaulted: defaulted,
+      });
+    },
+  );
+
   it("rejects a receipt for a different query", async () => {
     const other = parseQuery('{"text":"different"}');
     vi.spyOn(globalThis, "fetch").mockResolvedValue(

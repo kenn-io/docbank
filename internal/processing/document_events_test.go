@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	_ "time/tzdata"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -242,7 +243,7 @@ func TestAdaptersRecoverCanonicalLegacyRawEmailClaims(t *testing.T) {
 			name: "two digit year minute named zone",
 			raw:  "Tue, 2 Jan 24 03:04 PST", dateValue: "2024-01-02T03:04",
 			normalized: "2024-01-02T11:04:00Z",
-			precision:  "minute", zone: "named", zoneText: "PST",
+			precision:  "minute", zone: "offset", zoneText: "PST",
 		},
 		{
 			name: "four digit year seconds named zone",
@@ -265,6 +266,40 @@ func TestAdaptersRecoverCanonicalLegacyRawEmailClaims(t *testing.T) {
 			require.Equal(t, test.zone, sent.TimezoneKind)
 			require.Equal(t, test.zoneText, sent.ZoneText)
 		})
+	}
+}
+
+func TestRawEmailDateUsesDecoderValidation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw, utc string
+		valid    bool
+	}{
+		{"Tue, 10 Mar 2026 01:00:00 -0000", "", true},
+		{"Mon, 10 Mar 2026 01:00:00 +0000", "", false},
+		{"Tue, 10 Mar 2026 01:00:00 +1900", "2026-03-09T06:00:00.000000000Z", true},
+		{"Tue, 10 Mar 2026 01:00:00 -2359", "2026-03-11T00:59:00.000000000Z", true},
+		{"Tue, 10 Mar 2026 01:00:00 EST", "2026-03-10T06:00:00.000000000Z", true},
+	} {
+		event, ok := rawEmailDateEvent(tc.raw)
+		require.Equal(t, tc.valid, ok, tc.raw)
+		if ok {
+			require.Equal(t, tc.utc, event.UTCKey, tc.raw)
+		}
+	}
+}
+
+func TestCalendarTZIDResolvesOverlapAndLeavesGapFloating(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ value, utc, zone string }{
+		{"2026-11-01T01:30:00", "2026-11-01T05:30:00.000000000Z", "offset"},
+		{"2026-03-08T02:30:00", "", "named"},
+	} {
+		field := timestampField("calendar.start", "calendar", "DTSTART;TZID=America/Toronto", false, tc.value, tc.value, "second", "omitted")
+		event, err := metadataDateEvent(field)
+		require.NoError(t, err)
+		require.Equal(t, tc.utc, event.UTCKey)
+		require.Equal(t, document.EventTimezoneKind(tc.zone), event.TimezoneKind)
 	}
 }
 

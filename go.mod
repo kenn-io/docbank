@@ -57,6 +57,7 @@ require (
 )
 
 require (
+	cloud.google.com/go v0.123.0
 	cloud.google.com/go/auth v0.24.4 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	github.com/JohannesKaufmann/dom v0.3.1 // indirect

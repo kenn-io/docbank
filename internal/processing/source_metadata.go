@@ -1554,6 +1554,10 @@ func (c *metadataCollector) emailTimestamp(date document.EmailDateV1, raw string
 			stamp.Offset = stamp.Normalized[len(stamp.Normalized)-6:]
 		}
 	}
+	if err := document.ValidateSourceMetadataTimestamp(stamp); err != nil {
+		c.string("email.sent.raw", "email", "Date", raw, false)
+		return
+	}
 	c.addTimestamp("email.sent", "email", "Date", stamp)
 }
 

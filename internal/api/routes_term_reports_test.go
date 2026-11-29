@@ -122,6 +122,19 @@ func TestTermReportRejectsInvalidRequestAsClientError(t *testing.T) {
 	require.Contains(t, body, "invalid_report_scope")
 }
 
+func TestTermReportRejectsInvalidAdvancedDateWithPosition(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t, nil)
+	request := `{"version":1,"all_documents":true,"timezone":"UTC","coverage_mode":"available_only",` +
+		`"terms":[{"number":1,"expression":"date:2026-02-30","syntax":"advanced",` +
+		`"dates":{"start":"2026-01-01","end":"2026-12-31"}}]}`
+	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports",
+		map[string]string{"X-Api-Key": testAPIKey}, request)
+	require.Equal(t, http.StatusBadRequest, response.StatusCode, body)
+	require.Contains(t, body, "invalid_date")
+	require.Contains(t, body, `"position"`)
+}
+
 func TestTermReportRejectsMalformedRevisionAsClientError(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)

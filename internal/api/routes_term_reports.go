@@ -14,6 +14,9 @@ import (
 )
 
 func termReportError(err error) *Error {
+	if problem := dateQueryError(err); problem != nil {
+		return problem
+	}
 	if problem, ok := errors.AsType[*Error](err); ok {
 		return problem
 	}

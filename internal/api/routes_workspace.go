@@ -18,6 +18,13 @@ func registerWorkspaceQueryRoutes(api huma.API, d Deps, service *store.QuerySnap
 		MaxBodyBytes: maxWorkspaceQueryRequestBytes,
 	}, func(ctx context.Context, in *struct{ Body WorkspaceQueryCreateRequest }) (*struct{ Body WorkspaceQueryResponse }, error) {
 		ctx = browserRoleSearchScope(ctx)
+		if in.Body.Disclosure == "full" {
+			if ctx.Value(authenticationContextKey{}) != "master" {
+				return nil, NewError(http.StatusForbidden, "forbidden", "full disclosure requires an API key")
+			}
+		} else {
+			ctx = store.WithSafeDocumentDateSearch(ctx)
+		}
 		owner, ok := workspaceSnapshotOwner(ctx)
 		if !ok {
 			return nil, NewError(http.StatusUnauthorized, "unauthorized", "authenticated snapshot owner is missing")
@@ -86,10 +93,16 @@ func parseWorkspaceQuery(raw QueryPayload) (query.Query, error) {
 	if err == nil {
 		return value, nil
 	}
+	if problem := dateQueryError(err); problem != nil {
+		return query.Query{}, problem
+	}
 	return query.Query{}, NewError(http.StatusUnprocessableEntity, "invalid_query", err.Error())
 }
 
 func workspaceQueryError(err error) error {
+	if problem := dateQueryError(err); problem != nil {
+		return problem
+	}
 	if problem, ok := errors.AsType[*Error](err); ok {
 		return problem
 	}

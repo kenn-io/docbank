@@ -51,8 +51,10 @@ type compiledQueryFragment struct {
 // CompiledQuery is one resolved QueryV1 value compiled into an internal,
 // parameterized document-membership predicate.
 type CompiledQuery struct {
-	Query        query.Query
-	Dependencies []query.Dependency
+	Timezone          string
+	TimezoneDefaulted bool
+	Query             query.Query
+	Dependencies      []query.Dependency
 
 	postgres          bool
 	photoHidden       bool
@@ -61,6 +63,7 @@ type CompiledQuery struct {
 	positiveTextTerms []string
 	roleMatches       []compiledRoleMatch
 	safePeople        bool
+	safeDates         bool
 	eventState        DocumentEventState
 }
 
@@ -74,6 +77,9 @@ func compileQuery(
 
 // Photos use display metadata for every member; document queries use each file's metadata.
 type queryCompiler struct {
+	dateZone             string
+	fullDisclosure       bool
+	safeDates            bool
 	postgres             bool
 	photoDisplayMetadata bool
 	photoMetadataSet     bool
@@ -89,6 +95,10 @@ func (c queryCompiler) compile(
 	ctx context.Context, value query.Query, resolver query.Resolver,
 ) (CompiledQuery, error) {
 	c.safePeople, _ = ctx.Value(safeRoleSearchKey{}).(bool)
+	c.safeDates, _ = ctx.Value(safeDocumentDateSearchKey{}).(bool)
+	if c.safePeople {
+		c.safeDates = true
+	}
 	if r, ok := resolver.(queryResolver); ok {
 		c.postgres = r.postgres
 		if !c.photoDisplayMetadata {
@@ -106,6 +116,7 @@ func (c queryCompiler) compile(
 	if err != nil {
 		return CompiledQuery{}, err
 	}
+	zone, defaulted := resolveDocumentDateZones(&resolved, QueryDefaultZone(ctx))
 	if r, ok := resolver.(queryResolver); ok && !c.postgres && c.photoDisplayMetadata && c.photoMetadataSet {
 		c.photoMetadataDensity = func(value string) (bool, error) {
 			return r.photoMetadataHeadsFirst(ctx, value)
@@ -119,6 +130,7 @@ func (c queryCompiler) compile(
 		return CompiledQuery{}, fmt.Errorf("%w: lexical photo queries require SQLite", ErrInvalidPhotoQuery)
 	}
 	compiled := CompiledQuery{
+		Timezone: zone, TimezoneDefaulted: defaulted,
 		Query: resolved.Query, Dependencies: resolved.Dependencies,
 		postgres:          c.postgres,
 		photoHidden:       c.photoHidden,
@@ -126,6 +138,7 @@ func (c queryCompiler) compile(
 		positiveTextTerms: query.PositiveTextTerms(resolved),
 		eventState:        c.eventState,
 		safePeople:        c.safePeople,
+		safeDates:         c.safeDates,
 	}
 	compiled.roleMatches, err = c.collectRoleMatches(resolved)
 	if err != nil {
@@ -144,6 +157,14 @@ func (compiled CompiledQuery) PositiveTextTerms() []string {
 }
 
 func (c queryCompiler) compileResolvedQuery(resolved query.ResolvedQuery) (compiledQueryFragment, error) {
+	if c.photoDisplayMetadata && query.UsesDocumentDate(resolved.Query) {
+		return compiledQueryFragment{}, compileExpressionError(0, len(resolved.Query.Text), "document dates are only supported in Documents")
+	}
+	c.dateZone = "UTC"
+	if resolved.Query.Timezone != nil {
+		c.dateZone = *resolved.Query.Timezone
+	}
+	c.fullDisclosure = !c.safeDates
 	if resolved.Query.Sort.Field == "relevance" && !c.photoDisplayMetadata {
 		return compiledQueryFragment{},
 			compileExpressionError(0, len(resolved.Query.Text), "relevance sort is not supported by bound queries")
@@ -153,10 +174,18 @@ func (c queryCompiler) compileResolvedQuery(resolved query.ResolvedQuery) (compi
 	if resolved.Query.Syntax == "simple" {
 		expression = c.compileSimpleLexicalPredicate(resolved.Query.Text)
 	} else {
-		expression, err = c.compileResolvedExpression(resolved.Expression, "")
+		expression, err = c.compileDateScope(resolved.Expression, resolved.Query.Filters.DocumentDate)
 		if err != nil {
 			return compiledQueryFragment{}, err
 		}
+	}
+	if resolved.Query.Syntax == "simple" && resolved.Query.Filters.DocumentDate != nil {
+		f := resolved.Query.Filters.DocumentDate
+		part, dateErr := c.compileDatePredicate(dateScope{ranges: [][2]string{{f.From, f.To}}, kinds: f.Kinds, precisionGroups: datePrecisionGroup(f.Precisions)})
+		if dateErr != nil {
+			return compiledQueryFragment{}, dateErr
+		}
+		expression = joinCompiledFragments([]compiledQueryFragment{expression, part}, ` AND `)
 	}
 	filters, err := c.compileQueryFilters(resolved.Query.Filters, 0, len(resolved.Query.Text))
 	if err != nil {
@@ -226,8 +255,14 @@ func (c queryCompiler) compileResolvedExpression(expression *query.ResolvedExpre
 		if syntax.Field == "between" {
 			return c.compileBetween(expression)
 		}
+		if field == "" && query.IsDocumentDateField(syntax.Field) {
+			return c.compileDateScope(expression, nil)
+		}
 		return c.compileResolvedExpression(expression.Children[0], syntax.Field)
 	case query.ExpressionAnd, query.ExpressionOr:
+		if syntax.Kind == query.ExpressionAnd && field == "" {
+			return c.compileDateScope(expression, nil)
+		}
 		parts, err := c.compileAssociativeChildren(expression, field, syntax.Kind)
 		if err != nil {
 			return compiledQueryFragment{}, err

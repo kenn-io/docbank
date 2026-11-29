@@ -1037,6 +1037,12 @@ The compiler preserves expression scope and separate structured filters.
 Missing references, including negative tag and collection operands, fail with
 `422 invalid_query`, and expression errors include a `position` object with
 half-open UTF-8 byte `offset` and `end`. Backend failures stay server errors.
+
+Document date terms report their own errors. A malformed date or a date range
+with unrepresentable bounds returns `400 invalid_date`, an invalid zone returns
+`400 invalid_timezone`, and a day the zone skips returns `400 date_not_in_zone`.
+These errors carry the same `position` object when the term came from the
+expression.
 For grammar and limits, see
 [query grammar and limits](../usage/searching.md#preview-a-field-aware-query).
 Existing `/search` requests do not gain advanced syntax from this endpoint.
@@ -1048,6 +1054,12 @@ Existing `/search` requests do not gain advanced syntax from this endpoint.
 `profile`, `page_size` of 50, 100, or 250 (default 100), and any subset of
 `collections`, `tags`, `media_family`, `extension`, `modified`, `size`,
 `text_coverage`, `duplicates`, and `person_role` facets, up to nine dimensions.
+
+A snapshot of a query that uses document dates reports the zone it used in
+`timezone` and whether the server supplied it in `timezone_defaulted`. Other
+snapshots omit both fields. By default, date terms skip dates that are marked
+sensitive or involve a person marked sensitive. A request with the master API key may set `disclosure` to
+`full` to include those dates; `safe` is the default.
 
 Set `photos: true` to capture a Photos query in its photo ordering, returning
 one display-file row per matching asset along with an `asset_id` and its frozen
@@ -1121,7 +1133,8 @@ cache state and disappear on restart or shutdown.
 `POST /saved-queries/{saved_query_id}/runs` runs the saved query revision named
 by `If-Match`. Its body accepts only `profile`, `page_size`, `facets`,
 `photos`, and `replaces_snapshot_id`, and cannot replace the saved QueryV1
-payload. `photos` defaults to false for document-node execution; setting it to
+payload. Document date terms in a run skip sensitive dates, as a workspace
+query does without `disclosure: "full"`. `photos` defaults to false for document-node execution; setting it to
 true freezes grouped Library photo assets, rejects facets, and rejects hidden
 scope. With `photos: true`, `replaces_snapshot_id` protects a live snapshot
 owned by the caller from eviction while its replacement builds, while missing,
@@ -1262,14 +1275,16 @@ QueryV1 accepts these fields, applying defaults when a field is omitted:
 | `syntax` | `simple` or `advanced` | `simple` |
 | `mode` | `lexical`, `semantic`, or `hybrid` | `lexical` |
 | `filters` | Object described below | `{}` |
-| `sort.field` | `name`, `path`, `modified_at`, `size`, `media_type`, `relevance`, `capture_time`, `import_time`, or `added_time` | `name` |
+| `sort.field` | `name`, `path`, `modified_at`, `size`, `media_type`, `relevance`, `capture_time`, `import_time`, `added_time`, or `document_date` | `name` |
 | `sort.direction` | `asc` or `desc` | `asc` |
+| `timezone` | `UTC` or an IANA zone name containing `/` | `[web] timeline_timezone` for date queries |
 
 The `filters` object accepts the following saved choices. These are storage
 fields, not additional parameters for `GET /search`:
 
 | Fields | Values |
 |--------|--------|
+| `document_date` | Inclusive `from` and `to` civil dates (`YYYY-MM-DD`), optional `kinds` (`sent`, `received`, `document_date`, `authored`, `created`, `modified`, `captured`, `started`, `ended`, `printed`, `accessed`, `produced`, `exported`, `imported`, `observed`, or `vault_recorded`), and optional `precisions` (`exact`, `day`, or `coarse`) |
 | `paths`, `exclude_paths` | Absolute virtual paths; at most 64 in each set |
 | `collection_ids`, `exclude_collection_ids`, `tag_ids`, `exclude_tag_ids` | Canonical UUIDv4 values; at most 64 in each set |
 | `no_tags`, `has_duplicates`, `collapse_duplicates` | Boolean choices |

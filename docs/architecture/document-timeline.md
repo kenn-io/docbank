@@ -59,9 +59,12 @@ source also names a timezone.
 
 Docbank records each event's timezone state as UTC, a numeric offset, a named
 zone, omitted, or invalid. It computes a UTC key only for values at hour
-precision or finer that carry UTC or a valid numeric offset. A named zone stays
-on the event as a floating value because a name alone may be ambiguous, and
-omitted or invalid zones also stay floating. Unsupported leap seconds remain
+precision or finer whose zone fixes an instant. UTC and valid numeric offsets
+do. So does an email `Date` zone name the email decoder accepts, and a calendar
+`TZID` that names a loadable zone. Those events keep their original zone text.
+A `TZID` that does not load, a wall time that falls in a daylight-saving gap,
+and the email `-0000` zone keep the written date as a floating value, as do
+other named, omitted, or invalid zones. Unsupported leap seconds remain
 diagnostics, and Docbank never uses the machine's local timezone to complete a
 partial claim.
 
