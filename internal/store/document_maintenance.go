@@ -131,6 +131,17 @@ func (s *Store) refreshPhotoTimelineTx(ctx context.Context, tx *sql.Tx, nodeID i
   ON CONFLICT(file_id) DO UPDATE SET original_path=excluded.original_path,original_mtime=excluded.original_mtime,folder_key=excluded.folder_key`, fileID, pathBytes, mtime, folder); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM photo_file_technical WHERE file_id=$1`, fileID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO photo_file_technical(file_id, camera_make, camera_model, lens_make, lens_model, location_label, camera_make_folded, camera_model_folded, lens_make_folded, lens_model_folded)
+ SELECT f.file_id, t.camera_make, t.camera_model, t.lens_make, t.lens_model, t.location_label, t.camera_make_folded, t.camera_model_folded, t.lens_make_folded, t.lens_model_folded FROM photo_files f JOIN nodes n ON n.id=f.node_id
+ JOIN content_versions v ON v.version_id=n.current_version_id
+ JOIN source_metadata_heads h ON h.source_sha256=v.blob_hash
+ JOIN photo_technical_metadata t ON t.generation_id=h.generation_id
+ WHERE f.file_id=$1 AND f.role<>'sidecar'`, fileID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM photo_timeline WHERE file_id=$1`, fileID); err != nil {
 		return err
 	}

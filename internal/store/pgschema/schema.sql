@@ -2211,6 +2211,25 @@ CREATE TABLE {{schema}}.photo_timeline (
     folder_key    TEXT COLLATE "C"
 );
 
+CREATE TABLE {{schema}}.photo_file_technical (
+    file_id TEXT COLLATE "C" PRIMARY KEY REFERENCES {{schema}}.photo_files(file_id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    camera_make BYTEA,
+    camera_model BYTEA,
+    lens_make BYTEA,
+    lens_model BYTEA,
+    location_label BYTEA,
+    camera_make_folded BYTEA,
+    camera_model_folded BYTEA,
+    lens_make_folded BYTEA,
+    lens_model_folded BYTEA
+);
+
+CREATE INDEX photo_file_technical_location_label ON {{schema}}.photo_file_technical(location_label);
+CREATE INDEX photo_file_technical_camera_make_folded ON {{schema}}.photo_file_technical(camera_make_folded);
+CREATE INDEX photo_file_technical_camera_model_folded ON {{schema}}.photo_file_technical(camera_model_folded);
+CREATE INDEX photo_file_technical_lens_make_folded ON {{schema}}.photo_file_technical(lens_make_folded);
+CREATE INDEX photo_file_technical_lens_model_folded ON {{schema}}.photo_file_technical(lens_model_folded);
+
 CREATE TABLE {{schema}}.photo_source_claims (
     file_id TEXT COLLATE "C" PRIMARY KEY REFERENCES {{schema}}.photo_files(file_id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
     original_path BYTEA,

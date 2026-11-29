@@ -83,7 +83,6 @@ type queryCompiler struct {
 	postgres             bool
 	photoDisplayMetadata bool
 	photoMetadataSet     bool
-	photoMetadataDensity func(string) (bool, error)
 	pdfOnly              bool
 	photoHidden          bool
 	safePeople           bool
@@ -117,11 +116,6 @@ func (c queryCompiler) compile(
 		return CompiledQuery{}, err
 	}
 	zone, defaulted := resolveDocumentDateZones(&resolved, QueryDefaultZone(ctx))
-	if r, ok := resolver.(queryResolver); ok && !c.postgres && c.photoDisplayMetadata && c.photoMetadataSet {
-		c.photoMetadataDensity = func(value string) (bool, error) {
-			return r.photoMetadataHeadsFirst(ctx, value)
-		}
-	}
 	predicate, err := c.compileResolvedQuery(resolved)
 	if err != nil {
 		return CompiledQuery{}, err
@@ -497,9 +491,6 @@ func (c queryCompiler) compileScalarPredicate(field, value string, start, end in
 	if isPhotoScalarField(field) {
 		part, err := c.compilePhotoScalarPredicate(field, value)
 		if err != nil {
-			if probeErr, ok := errors.AsType[photoMetadataDensityError](err); ok {
-				return compiledQueryFragment{}, probeErr.error
-			}
 			return compiledQueryFragment{}, compileExpressionError(start, end, err.Error())
 		}
 		return part, nil

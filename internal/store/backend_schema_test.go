@@ -407,6 +407,7 @@ var backendByteStringColumns = map[string][]string{
 	"document_people":            {"raw_label", "evidence_id"},
 	"mailbox_archives":           {"description", "id", "owner"},
 	"media_sources":              {"provider", "origin_scope", "source_id"},
+	"photo_file_technical":       {"camera_make", "camera_model", "lens_make", "lens_model", "camera_make_folded", "camera_model_folded", "lens_make_folded", "lens_model_folded", "location_label"},
 	"photo_technical_metadata":   {"camera_make", "camera_model", "body_serial_number", "lens_make", "lens_model", "camera_make_folded", "camera_model_folded", "lens_make_folded", "lens_model_folded", "capture_time_raw", "location_label"},
 	"ingests":                    {"source_kind", "source_desc"},
 	"provenance":                 {"original_path"},

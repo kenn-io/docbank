@@ -269,6 +269,9 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 				node := createReleasedFixtureFile(t, legacy, "released.jpg", fakeHash("e5"), 8, "image/jpeg")
 				seedReleasedPhotoAsset(t, db, node.ID)
 				seedReleasedMtime(t, db, node.ID, "2024-03-05T10:00:00Z")
+				if version == 48 {
+					browsePhotoMetadata(t, legacy, node, "released", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Camera A")))
+				}
 				definition, err := legacy.CreateSavedQuery(t.Context(), "Released", "", SavedQueryKindQuery, []byte(`{}`))
 				require.NoError(t, err)
 				first := uuid.New().String()
@@ -309,6 +312,9 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 				require.NoError(t, err)
 				require.Nil(t, asset.HiddenAt)
 				require.Equal(t, node.ID, asset.Files[0].NodeID)
+				if version == 48 {
+					require.Equal(t, int64(1), browsePhotoPage(t, s, `{"filters":{"cameras":["Camera A"]}}`).Total)
+				}
 
 				person, err := s.CreatePerson(t.Context(), "Ada", "operator")
 				require.NoError(t, err)

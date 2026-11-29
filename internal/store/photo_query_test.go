@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json/v2"
 	"fmt"
 	"slices"
 	"strconv"
@@ -447,70 +448,57 @@ func TestPhotoBrowseActiveMetadata(t *testing.T) {
 	}
 }
 
-func TestPhotoMetadataMatchDensity(t *testing.T) {
+func TestPhotoTextMetadataUsesCurrentFileProjection(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node := browsePhotoNode(t, s, "density.jpg", browseHash("density"), "image/jpeg")
+	node := browsePhotoNode(t, s, "current.jpg", browseHash("current"), "image/jpeg")
 	for i := range 3 {
-		browsePhotoMetadata(t, s, node, fmt.Sprint("density", i), photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(`Camera "A"`)))
-		dense, err := (queryResolver{q: s.db}).photoMetadataHeadsFirst(t.Context(), `Camera "A"`)
-		require.NoError(t, err)
-		require.Equal(t, i >= 1, dense)
+		browsePhotoMetadata(t, s, node, fmt.Sprint("generation", i),
+			photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Camera A")),
+			photoMetadataField("image.exif.lens_model", "image.exif", "LensModel", photoString("Lens A")),
+			photoMetadataField("image.exif.gps_latitude", "image.exif", "GPSLatitude", photoString("41.9028")),
+			photoMetadataField("image.exif.gps_longitude", "image.exif", "GPSLongitude", photoString("12.4964")))
 	}
-	dense, err := (queryResolver{q: s.db}).photoMetadataHeadsFirst(t.Context(), "Rare")
-	require.NoError(t, err)
-	require.False(t, dense)
-	for _, tc := range []struct {
-		value string
-		scan  bool
-	}{
-		{`Camera "A"`, false}, {"Rare", true},
-	} {
-		compiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true}).compile(t.Context(), compilerQuery(t, fmt.Sprintf(`camera:%q`, tc.value)), queryResolver{q: s.db})
-		require.NoError(t, err)
-		plan := explainQueryPlan(t, s, "SELECT n.id FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE "+compiled.predicate.sql, compiled.predicate.args...)
-		require.Equal(t, tc.scan, strings.Contains(plan, "SCAN p"), tc.value)
-		if !tc.scan {
-			require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, compiled, ""))
+	var rows int
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_file_technical`).Scan(&rows))
+	require.Equal(t, 1, rows)
+	for _, text := range []string{`camera:"Camera A"`, `lens:"Lens A"`, `location:"Rome, Roma, Italy"`} {
+		for _, set := range []bool{false, true} {
+			compiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: set}).compile(t.Context(), compilerQuery(t, text), queryResolver{q: s.db})
+			require.NoError(t, err)
+			plan := explainQueryPlan(t, s, "SELECT n.id FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE "+compiled.predicate.sql, compiled.predicate.args...)
+			require.Contains(t, plan, "photo_file_technical", text)
+			require.NotContains(t, plan, "photo_technical_metadata", text)
+			require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, compiled, ""), text)
 		}
 	}
-	for i := range 8 {
-		other := browsePhotoNode(t, s, fmt.Sprintf("document-%d.txt", i), browseHash(fmt.Sprint("density-document", i)), "text/plain")
-		browsePhotoMetadata(t, s, other, "document-fields", photoMetadataField("title", "pdf.info", "Title", photoString("Document")))
-	}
-	dense, err = (queryResolver{q: s.db}).photoMetadataHeadsFirst(t.Context(), `Camera "A"`)
-	require.NoError(t, err)
-	require.False(t, dense)
-	compiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true}).compile(t.Context(), compilerQuery(t, `camera:"Camera \"A\""`), queryResolver{q: s.db})
-	require.NoError(t, err)
-	plan := explainQueryPlan(t, s, "SELECT n.id FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE "+compiled.predicate.sql, compiled.predicate.args...)
-	require.Contains(t, plan, "SCAN p")
-	for i := range 7 {
-		browsePhotoMetadata(t, s, node, fmt.Sprint("mixed-density", i), photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(`Camera "A"`)))
-		dense, err = (queryResolver{q: s.db}).photoMetadataHeadsFirst(t.Context(), `Camera "A"`)
-		require.NoError(t, err)
-		require.Equal(t, i == 6, dense)
-	}
+	browsePhotoMetadata(t, s, node, "new-head", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Camera B")))
+	require.Zero(t, browsePhotoPage(t, s, `{"filters":{"cameras":["Camera A"]}}`).Total)
+	require.Equal(t, int64(1), browsePhotoPage(t, s, `{"filters":{"cameras":["Camera B"]}}`).Total)
+
 }
 
-func TestPhotoMetadataMatchDensityLazy(t *testing.T) {
+func TestPhotoFacetTotalMatchesPageCount(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	for _, tc := range []struct {
-		text string
-		set  bool
-		want int
-	}{
-		{"", true, 0}, {"iso:100", true, 0}, {`gps:"-1,-1,1,1"`, true, 0},
-		{"camera:A", false, 0}, {"camera:A", true, 1},
-		{"camera:A OR camera:B OR lens:C OR location:Paris", true, 4},
-		{"camera:A OR camera:A OR lens:A OR location:A", true, 4},
-	} {
-		calls := 0
-		q := &photoStackGenerationQuerier{DB: s.db, beforeLoad: func() { calls++ }}
-		_, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: tc.set}).compile(t.Context(), compilerQuery(t, tc.text), queryResolver{q: q})
+	for i, camera := range []string{"Camera A", "Camera A", "Camera B"} {
+		node := browsePhotoNode(t, s, fmt.Sprintf("photo-%d.jpg", i), browseHash(fmt.Sprint("facet-total", i)), "image/jpeg")
+		browsePhotoMetadata(t, s, node, fmt.Sprint("metadata", i), photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)))
+	}
+	for _, raw := range []string{`{}`, `{"filters":{"cameras":["Camera A"]}}`, `{"filters":{"cameras":["Camera A"],"lenses":["missing"]}}`} {
+		value := snapshotTestQuery(t, raw)
+		plain, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: value}, nil)
 		require.NoError(t, err)
-		require.Equal(t, tc.want, calls, tc.text)
+		for _, dimensions := range [][]string{{"camera", "lens", "set"}, {"camera"}, {"camera", "lens"}} {
+			withFacets, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: value, Facets: dimensions}, nil)
+			require.NoError(t, err)
+			require.Equal(t, plain.Total, withFacets.Total, raw)
+			want, err := json.Marshal(plain.Items)
+			require.NoError(t, err)
+			got, err := json.Marshal(withFacets.Items)
+			require.NoError(t, err)
+			require.JSONEq(t, string(want), string(got), raw)
+		}
 	}
 }
 
@@ -1720,7 +1708,7 @@ func TestPhotoTimelineRefillsOnRestore(t *testing.T) {
 	run, err := source.BeginIngest(ctx, "cli", "restore")
 	require.NoError(t, err)
 	dated := ingestMtimePhoto(t, source, run, "dated.jpg", "2020-01-01T00:00:00Z")
-	browsePhotoMetadata(t, source, dated, "dated", exifCapture("2024-06-10T12:00:00Z"))
+	browsePhotoMetadata(t, source, dated, "dated", exifCapture("2024-06-10T12:00:00Z"), photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Camera A")))
 	ingestMtimePhoto(t, source, run, "restored.jpg", "2024-03-05T10:00:00Z")
 	// A pruned photo keeps no bound mtime in either vault: crop, revert, then drop every prior version.
 	pruned := ingestMtimePhoto(t, source, run, "pruned.jpg", "2024-04-01T10:00:00Z")
@@ -1735,6 +1723,7 @@ func TestPhotoTimelineRefillsOnRestore(t *testing.T) {
 	require.NoError(t, source.ExportMetadata(ctx, &exported))
 	target := newTestStore(t)
 	require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	require.Equal(t, int64(1), browsePhotoPage(t, target, `{"filters":{"cameras":["Camera A"]}}`).Total)
 	for _, name := range []string{"dated.jpg", "restored.jpg", "pruned.jpg"} {
 		require.Equal(t, photoModifiedTime(t, source, name), photoModifiedTime(t, target, name), name)
 	}

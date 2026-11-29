@@ -643,6 +643,8 @@ the embedded Natural Earth map has no matching country or simplified boundary.
 
 ### Photo timeline
 
+`photo_file_technical` holds current camera, lens, and location metadata for each non-sidecar photo file. The timeline refresh derives it from the current version's metadata head, including files without a capture date. Metadata export omits it, and restore rebuilds it with the timeline.
+
 Schema 37 adds `photo_timeline`, a derived row per non-sidecar photo file with a placement: the displayed version EXIF capture key and day, else the earliest observed unsuperseded modified time bound to any version with the same bytes. `modified_time` is set only when the mtime placed the photo. Browsing, facets, and date filters read this one indexed key.
 Schema 41 also stores a nullable `folder_key` for burst grouping.
 `docbank_photo_folder_v1(source_kind, source_desc, original_path)` derives a

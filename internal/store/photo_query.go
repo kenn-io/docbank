@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -256,23 +257,32 @@ func (s *Store) ListPhotoAssets(
 				if err != nil {
 					return err
 				}
+				scope = countScope
 			}
-			countSQL, countArgs, err := countScope.bind(`SELECT COUNT(*) FROM ` + countFrom +
-				` WHERE ` + countScope.where())
-			if err != nil {
-				return err
+			var totalFound bool
+			if len(dimensions) > 0 {
+				page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, defaultSnapshotMaterializeOptions(), new(int64))
+				if err != nil {
+					return err
+				}
+				for _, facet := range page.Facets {
+					if len(request.assetIDs) == 0 && facet.Available && facet.Total != nil && reflect.DeepEqual(queryWithoutSnapshotFacet(compiled.Query, facet.Dimension).Filters, compiled.Query.Filters) {
+						page.Total, totalFound = *facet.Total, true
+						break
+					}
+				}
 			}
-			if err := q.QueryRowContext(ctx, countSQL, countArgs...).Scan(&page.Total); err != nil {
-				return err
+			if !totalFound {
+				countSQL, countArgs, err := countScope.bind(`SELECT COUNT(*) FROM ` + countFrom + ` WHERE ` + countScope.where())
+				if err != nil {
+					return err
+				}
+				if err := q.QueryRowContext(ctx, countSQL, countArgs...).Scan(&page.Total); err != nil {
+					return err
+				}
 			}
 		} else {
 			page.Total = boundary.Total
-		}
-		if boundary == nil && len(dimensions) > 0 {
-			page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, defaultSnapshotMaterializeOptions(), new(int64))
-			if err != nil {
-				return err
-			}
 		}
 		if sortField == "relevance" {
 			page.Items, err = rankedPhotoRows(ctx, q, compiled, generation.ID, coverage, request.PageSize)

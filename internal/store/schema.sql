@@ -2311,6 +2311,25 @@ CREATE TABLE IF NOT EXISTS photo_timeline (
 CREATE INDEX IF NOT EXISTS photo_timeline_sort_key ON photo_timeline(sort_key);
 CREATE INDEX IF NOT EXISTS photo_timeline_folder ON photo_timeline(folder_key, sort_key) WHERE folder_key IS NOT NULL;
 
+-- Current technical metadata by file, derived and rebuilt alongside the timeline.
+CREATE TABLE IF NOT EXISTS photo_file_technical (
+    file_id TEXT PRIMARY KEY REFERENCES photo_files(file_id) ON DELETE CASCADE,
+    camera_make TEXT,
+    camera_model TEXT,
+    lens_make TEXT,
+    lens_model TEXT,
+    location_label TEXT,
+    camera_make_folded TEXT,
+    camera_model_folded TEXT,
+    lens_make_folded TEXT,
+    lens_model_folded TEXT
+);
+CREATE INDEX IF NOT EXISTS photo_file_technical_location_label ON photo_file_technical(location_label);
+CREATE INDEX IF NOT EXISTS photo_file_technical_camera_make_folded ON photo_file_technical(camera_make_folded);
+CREATE INDEX IF NOT EXISTS photo_file_technical_camera_model_folded ON photo_file_technical(camera_model_folded);
+CREATE INDEX IF NOT EXISTS photo_file_technical_lens_make_folded ON photo_file_technical(lens_make_folded);
+CREATE INDEX IF NOT EXISTS photo_file_technical_lens_model_folded ON photo_file_technical(lens_model_folded);
+
 -- Current displayed-byte provenance, including files without a timeline date.
 -- Folder fields share one earliest eligible live claim; mtime retains its own
 -- eligibility rule over the same node-scoped claim set.
@@ -2326,6 +2345,7 @@ CREATE TABLE IF NOT EXISTS photo_source_claims (
 CREATE TABLE IF NOT EXISTS photo_timeline_pending (node_id INTEGER PRIMARY KEY);
 
 CREATE TRIGGER IF NOT EXISTS photo_timeline_refresh AFTER INSERT ON photo_timeline_pending BEGIN
+    DELETE FROM photo_file_technical WHERE file_id IN (SELECT file_id FROM photo_files WHERE node_id = NEW.node_id);
     DELETE FROM photo_timeline WHERE file_id IN (SELECT file_id FROM photo_files WHERE node_id = NEW.node_id);
     DELETE FROM photo_source_claims WHERE file_id IN (SELECT file_id FROM photo_files WHERE node_id = NEW.node_id);
     INSERT INTO photo_source_claims(file_id, original_path, original_mtime, folder_key)
@@ -2354,6 +2374,13 @@ CREATE TRIGGER IF NOT EXISTS photo_timeline_refresh AFTER INSERT ON photo_timeli
             AND original_mtime IS NOT NULL AND substr(original_mtime, 1, 4) <> '0000'
          ORDER BY observed_at, identity LIMIT 1), f.folder
     FROM displayed x LEFT JOIN folders f ON f.file_id = x.file_id AND f.position = 1;
+    INSERT INTO photo_file_technical(file_id, camera_make, camera_model, lens_make, lens_model, location_label, camera_make_folded, camera_model_folded, lens_make_folded, lens_model_folded)
+    SELECT f.file_id, t.camera_make, t.camera_model, t.lens_make, t.lens_model, t.location_label, t.camera_make_folded, t.camera_model_folded, t.lens_make_folded, t.lens_model_folded
+    FROM photo_files f JOIN nodes n ON n.id=f.node_id
+    JOIN content_versions v ON v.version_id=n.current_version_id
+    JOIN source_metadata_heads h ON h.source_sha256=v.blob_hash
+    JOIN photo_technical_metadata t ON t.generation_id=h.generation_id
+    WHERE f.node_id=NEW.node_id AND f.role<>'sidecar';
     INSERT INTO photo_timeline(file_id, sort_key, day, modified_time, folder_key)
     SELECT f.file_id,
         COALESCE(NULLIF(t.capture_sort_key, ''), substr(c.original_mtime, 1, 19) || '.' || substr(

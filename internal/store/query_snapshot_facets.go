@@ -609,7 +609,7 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 		filters := queryWithoutSnapshotFacet(compiled.Query, dimension).Filters
 		var shared []string
 		for _, candidate := range dimensions {
-			if slices.Contains(photoFacetDimensions, candidate) && (candidate == compiledSetField) == (dimension == compiledSetField) && reflect.DeepEqual(filters, queryWithoutSnapshotFacet(compiled.Query, candidate).Filters) {
+			if slices.Contains(photoFacetDimensions, candidate) && reflect.DeepEqual(filters, queryWithoutSnapshotFacet(compiled.Query, candidate).Filters) {
 				shared = append(shared, candidate)
 			}
 		}
@@ -704,9 +704,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	lensModel := project(compiledLensField, `COALESCE(p.lens_model,'')`)
 	location := project(compiledLocationField, `COALESCE(p.location_label,'')`)
 	if len(grouped) > 0 {
-		legFrom := from + photoJoins(` CROSS JOIN content_versions v ON v.version_id=n.current_version_id
- LEFT JOIN source_metadata_heads h ON h.source_sha256=v.blob_hash
- LEFT JOIN photo_technical_metadata p ON p.generation_id=h.generation_id`, compiled.postgres)
+		legFrom := from + photoJoins(` LEFT JOIN photo_file_technical p ON p.file_id=f.file_id`, compiled.postgres)
 		legs = append(legs, `SELECT 'metadata','','','','',`+cameraMake+` AS camera_make,`+cameraModel+` AS camera_model,
  `+lensMake+` AS lens_make,`+lensModel+` AS lens_model,`+location+` AS location,'','',0,COUNT(*)
  FROM `+legFrom+where+` GROUP BY `+strings.Join(grouped, ","))
@@ -724,7 +722,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var bytes, projected int64
+	var bytes, projected, setBytes, setProjected int64
 	var group int64
 	for rows.Next() {
 		group++
@@ -773,14 +771,14 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		case "totals":
 			set := observations[compiledSetField]
 			set.total, set.missing = count, missing
-			projected += missing
-			bytes += 36 * missing
+			setProjected += missing
+			setBytes += 36 * missing
 		case "set":
 			set := observations[compiledSetField]
 			set.counts[setID] += count
 			set.preferLabel(compiledSetField, setID, setName)
-			projected += count
-			bytes += count * int64(36+len(setID)+len(setName))
+			setProjected += count
+			setBytes += count * int64(36+len(setID)+len(setName))
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -789,10 +787,13 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	if !slices.Contains(dimensions, compiledSetField) {
+	if len(dimensions) > 1 || !slices.Contains(dimensions, compiledSetField) {
 		// Charge the asset ID once, even when two legs read the same assets.
 		var assets int64
-		for _, observation := range observations {
+		for dimension, observation := range observations {
+			if dimension == compiledSetField {
+				continue
+			}
 			assets = max(assets, observation.total)
 		}
 		bytes += 36 * assets
@@ -802,9 +803,15 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	result := make([]SnapshotFacet, 0, len(dimensions))
 	for _, dimension := range dimensions {
 		observation := observations[dimension]
-		if exceeded || observation.limited {
+		dimensionBytes := bytes
+		dimensionExceeded := exceeded
+		if dimension == compiledSetField {
+			dimensionBytes = setBytes
+			dimensionExceeded = setProjected > options.FacetMemberLimit || setBytes > options.MaxSerializedBytes
+		}
+		if dimensionExceeded || observation.limited {
 			reason := "member_budget_exceeded"
-			if bytes > options.MaxSerializedBytes {
+			if dimensionBytes > options.MaxSerializedBytes {
 				reason = "byte_budget_exceeded"
 			}
 			result = append(result, unavailableSnapshotFacet(dimension, reason))
