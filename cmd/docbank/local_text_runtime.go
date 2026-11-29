@@ -153,11 +153,9 @@ func collectMediaBindings(choice *config.LocalTextConfig, names []string, target
 				bindings[p.Runtime.MediaFallbackBinding] = binding
 			}
 		}
-		if len(bindings) > 0 {
-			profile := choice.Targets[name]
-			profile.Bindings = bindings
-			choice.Targets[name] = profile
-		}
+		profile := choice.Targets[name]
+		profile.Bindings = bindings
+		choice.Targets[name] = profile
 	}
 	return nil
 }

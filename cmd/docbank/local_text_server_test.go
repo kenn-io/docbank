@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,6 +138,30 @@ func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 		require.Equal(t, media, *choice.Targets["photos"].Media)
 		require.Equal(t, bindings, choice.Targets["photos"].Bindings)
 	})
+}
+
+func TestLocalTextServerClearsRemovedMediaBindings(t *testing.T) {
+	root := t.TempDir()
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	cfg = addSyntheticVoyageMedia(t, root, cfg)
+	oldServer := config.LocalTextServer{Server: "http://server-a.example/v1", Model: "gemini-embedding-2", Dimensions: 2}
+	oldBindings := map[string]string{"media": "media-kit"}
+	choice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"photos": {Target: oldServer, Bindings: oldBindings}, "archive": {Target: oldServer, Bindings: oldBindings}}}
+	require.NoError(t, saveLocalText(root, choice))
+	recipe := cfg.ProcessingProfiles["photos"]
+	recipe.Embeddings = []string{"semantic"}
+	cfg.ProcessingProfiles["photos"] = recipe
+	var restart atomic.Bool
+	save := localTextSaveTarget(root, &restart, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []string, error) {
+		return localTextServerCandidateWithRetainedMedia(cfg, choice, target, name)
+	})
+	target := processing.LocalTextTarget{EmbeddingServer: "http://server-b.example/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+	require.NoError(t, save([]string{"photos"}, target))
+	saved, err := readLocalText(root)
+	require.NoError(t, err)
+	require.Empty(t, saved.Targets["photos"].Bindings)
+	require.Equal(t, oldBindings, saved.Targets["archive"].Bindings)
+	require.True(t, restart.Load())
 }
 
 func TestLocalTextServerFailedRestoreRemovesOriginalProfile(t *testing.T) {
