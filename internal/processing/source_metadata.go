@@ -1568,6 +1568,19 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 	validComponents := true
 	var components []string
 	for _, line := range lines {
+		// Preserve the calendar's descriptive fields before event dates can
+		// exhaust the shared source-metadata field budget.
+		if name, value, found := strings.Cut(line, ":"); found {
+			base, _, _ := strings.Cut(name, ";")
+			switch strings.ToUpper(base) {
+			case "SUMMARY":
+				c.string("title", "calendar", name, value, false)
+			case "DESCRIPTION":
+				c.string("description", "calendar", name, value, false)
+			case "ORGANIZER":
+				c.strings("creators", "calendar", name, []string{value})
+			}
+		}
 		name, value, found := strings.Cut(strings.TrimSpace(line), ":")
 		if !found {
 			continue
@@ -1633,10 +1646,6 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 			}
 		}
 		switch base {
-		case "SUMMARY":
-			c.string("title", "calendar", name, value, false)
-		case "DESCRIPTION":
-			c.string("description", "calendar", name, value, false)
 		case "DTSTART", "DTEND":
 			key := "calendar."
 			if len(stack) > 0 {
@@ -1666,8 +1675,6 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 			} else {
 				c.timestamp(key, "calendar", name, value)
 			}
-		case "ORGANIZER":
-			c.strings("creators", "calendar", name, []string{value})
 		}
 	}
 }

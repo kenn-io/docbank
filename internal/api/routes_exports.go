@@ -98,6 +98,7 @@ func registerExportRoutes(mux *http.ServeMux, api huma.API, d Deps, g *Operation
 				snapshotOwner, _ := workspaceSnapshotOwner(ctx)
 				id, hash := request.SnapshotID, request.MemberHash
 				if request.Kind != "snapshot" {
+					ctx = store.WithSafeDocumentDateSearch(ctx)
 					var page store.SnapshotPage
 					var err error
 					if request.Kind == "query" && request.Query != nil {

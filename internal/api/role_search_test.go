@@ -162,7 +162,20 @@ func TestSavedDateRunUsesSameSafeDisclosureAsWorkspace(t *testing.T) {
 		}
 		require.Len(t, rows, tc.count, tc.path)
 	}
+
+	for _, tc := range []struct{ name, body string }{
+		{"empty control", `{"operation_id":"11111111-1111-4111-8111-111111111111","kind":"query","query":{"v":1,"syntax":"advanced","mode":"lexical","filters":{},"sort":{"field":"name","direction":"asc"},"text":"date_kind:created date:2019-03-05"}}`},
+		{"direct date", `{"operation_id":"22222222-2222-4222-8222-222222222222","kind":"query","query":{"v":1,"syntax":"advanced","mode":"lexical","filters":{},"sort":{"field":"name","direction":"asc"},"text":"date_kind:created date:2019-03-04"}}`},
+		{"saved date", fmt.Sprintf(`{"operation_id":"33333333-3333-4333-8333-333333333333","kind":"saved_query","saved_query_id":%q,"saved_query_revision":1}`, saved.ID)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, result := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/exports/sources", map[string]string{"X-Api-Key": testAPIKey}, tc.body)
+			require.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode, result)
+			require.Equal(t, "export_limit", decodeProblem(t, result).Code)
+		})
+	}
 }
+
 func TestTermReportDateZoneAndSafeDisclosure(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
@@ -181,7 +194,7 @@ func TestTermReportDateZoneAndSafeDisclosure(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	event := document.DocumentEventV1{
 		Actors:  []document.DocumentEventActorV1{{ActorKey: "email:hidden@example.test", Address: "hidden@example.test", Claim: `{"address":"hidden@example.test"}`, DisplayName: "Hidden", Ordinal: 0, Role: "author", Sensitive: true}},
-		AxisKey: "2019-03-04T23:30:00.000000000", UTCKey: "2019-03-04T23:30:00.000000000Z", ClaimBasis: "source_asserted", DateKind: "created", DateValue: "2019-03-04T23:30:00", EvidenceID: "metadata/synthetic", EvidenceKind: "source_metadata", EvidenceLocator: "field:created", EvidenceSHA256: digest, ParseConfidence: "exact", Precision: "second", RawValue: "2019-03-04", SourceKey: "metadata/synthetic/created", TimezoneKind: "utc",
+		AxisKey: "2019-03-04T23:30:00.000000000", UTCKey: "2019-03-04T23:30:00.000000000Z", ClaimBasis: "source_asserted", DateKind: "created", DateValue: "2019-03-04T23:30:00", EvidenceID: "metadata/synthetic", EvidenceKind: "source_metadata", EvidenceLocator: "field:created", EvidenceSHA256: digest, ParseConfidence: "exact", Precision: "second", RawValue: "2019-03-04T23:30:00Z", SourceKey: "metadata/synthetic/created", TimezoneKind: "utc",
 	}
 	event.EventID = document.DocumentEventID(s.VaultID(), node.CurrentVersionID, event.SourceKey, event.DateKind, event.DateValue, event.Precision, event.TimezoneKind, event.EvidenceSHA256)
 	visible := event

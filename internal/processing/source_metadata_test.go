@@ -1774,3 +1774,26 @@ func TestSourceMetadataPDFFactsSearch(t *testing.T) {
 		assert.Equal(t, positive.ID, hits[0].Node.ID, filter)
 	}
 }
+
+func TestCalendarMetadataFieldLimitPreservesLateTitle(t *testing.T) {
+	t.Parallel()
+	var payload strings.Builder
+	payload.WriteString("BEGIN:VCALENDAR\r\n")
+	for range 256 {
+		payload.WriteString("BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20260309\r\nDTEND;VALUE=DATE:20260311\r\nEND:VEVENT\r\n")
+	}
+	payload.WriteString("BEGIN:VEVENT\r\nSUMMARY:Late synthetic title\r\nDESCRIPTION:Late synthetic description\r\nORGANIZER:mailto:organizer@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload.String()))
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(metadata.Fields), document.MaxSourceMetadataFields)
+	title, found := sourceMetadataString(metadata, "title")
+	require.True(t, found, "calendar title should remain available at the field limit")
+	require.Equal(t, "Late synthetic title", title)
+	description, found := sourceMetadataString(metadata, "description")
+	require.True(t, found)
+	require.Equal(t, "Late synthetic description", description)
+	creators, found := sourceMetadataStrings(metadata, "creators")
+	require.True(t, found)
+	require.Equal(t, []string{"mailto:organizer@example.test"}, creators)
+	require.Contains(t, sourceMetadataWarningCodes(metadata), "field_limit")
+}

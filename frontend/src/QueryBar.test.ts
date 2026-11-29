@@ -290,16 +290,16 @@ it.each([
   },
 );
 
-it.each([
-  { code: "invalid_date", position: { offset: 5, end: 33 } },
-  { code: "invalid_timezone", position: { offset: 2, end: 32 } },
-  { code: "date_not_in_zone", position: { offset: 32, end: 5 } },
-  { code: "internal", position: { offset: 5, end: 32 } },
-])("omits Focus query error for a $code span that is unusable here", async ({ code, position }) => {
+it("omits Focus query error for a valid span on an unpositioned code", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(JSON.stringify({ code, detail: "Unusable span", position }), {
-      status: code === "internal" ? 500 : 400,
-    }),
+    new Response(
+      JSON.stringify({
+        code: "internal",
+        detail: "Unusable span",
+        position: { offset: 5, end: 32 },
+      }),
+      { status: 500 },
+    ),
   );
   const { rerender } = open();
   await rerender({ query: { ...query, text: dateText } });

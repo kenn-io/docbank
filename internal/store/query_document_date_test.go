@@ -22,8 +22,12 @@ func checkDocumentDateSearchPublishedEvent(t *testing.T, open func(*testing.T) *
 	target := requireDocumentEventTarget(t, s, node.CurrentVersionID)
 	record := documentEventRecord(t, s.VaultID(), node.CurrentVersionID, "d1")
 	event := &record.Events[0]
-	event.DateValue, event.Precision, event.TimezoneKind = "2020-03-04", "date", "omitted"
-	event.AxisKey, event.UTCKey = "2020-03-04T00:00:00.000000000", ""
+	event.DateValue, event.Precision, event.TimezoneKind = "2020-03-05T01:30:00", "second", "offset"
+	event.RawValue, event.ZoneText, event.OffsetSeconds = "2020-03-05T01:30:00+02:00", "+02:00", new(7200)
+	event.AxisKey, err = document.EventAxisKey(event.DateValue, event.Precision, event.TimezoneKind, event.OffsetSeconds)
+	require.NoError(t, err)
+	event.UTCKey, _, err = document.EventUTCKey(event.DateValue, event.Precision, event.TimezoneKind, event.OffsetSeconds)
+	require.NoError(t, err)
 	event.EventID = document.DocumentEventID(s.VaultID(), node.CurrentVersionID, event.SourceKey, event.DateKind, event.DateValue, event.Precision, event.TimezoneKind, event.EvidenceSHA256)
 	record.Primaries = nil
 	for _, disclosure := range []string{"safe", "full"} {

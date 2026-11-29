@@ -214,7 +214,12 @@ func rawEmailDateEvent(raw string) (document.DocumentEventV1, bool) {
 		}
 		seconds := int(calendar.Sub(instant) / time.Second)
 		zoneText = zoneToken
-		if seconds == 0 && zoneToken == "+0000" {
+		if (strings.HasPrefix(zoneToken, "+") || strings.HasPrefix(zoneToken, "-")) &&
+			(seconds < -18*60*60 || seconds > 18*60*60) {
+			// The timeline contract treats out-of-range numeric offsets as
+			// floating while preserving the source's written zone.
+			zone = "invalid"
+		} else if seconds == 0 && zoneToken == "+0000" {
 			zone = "utc"
 		} else {
 			zone = "offset"
