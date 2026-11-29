@@ -321,7 +321,7 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 }
 
 // voyageMediaRetained names the media the server can't embed.
-const voyageMediaRetained = "GIFs, files over 20 MiB, PDFs over 6 pages, MP4s over 2 min stay on Voyage"
+const voyageMediaRetained = "Voyage keeps GIFs, files over 20 MiB, PDFs past 6 pages, MP4s past 2 min"
 
 func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, binding, saved string) (string, error) {
 	if saved != "" {

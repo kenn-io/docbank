@@ -47,7 +47,7 @@ func newProcessingLocalCommand() *cobra.Command {
 				if layout, resolveErr := home.Resolve(); resolveErr == nil {
 					file = filepath.Join(layout.Root, file)
 				}
-				return withHint(err, fmt.Sprintf(`Nothing changed. The file is %s. Delete it, run "docbank daemon restart", then run this command again.`, file))
+				return withHint(err, fmt.Sprintf(`Nothing changed. To use local text search, delete %s, run "docbank daemon restart", then run this command again.`, file))
 			}
 			if err != nil {
 				return err

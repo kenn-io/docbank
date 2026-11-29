@@ -56,7 +56,7 @@ var (
 	ErrConsentRequired           = errors.New("processing consent is required")
 	ErrConsentSaved              = errors.New("processing consent was saved")
 	ErrRestartPending            = errors.New("restart the daemon to activate the previous embedding server choice")
-	ErrRemoteEmbeddingSelected   = errors.New("embedding server is selected; remove local-text.json and restart the daemon before setting up local text search")
+	ErrRemoteEmbeddingSelected   = errors.New("an embedding server is selected, so local text search can't be set up")
 	ErrRenditionFailed           = store.ErrRenditionJobTerminal
 	ErrRenditionOperatorRequired = store.ErrRenditionJobOperatorRequired
 	ErrPDFPasswordsUnreadable    = errors.New("PDF passwords file can't be read; check media.pdf_passwords_file")
