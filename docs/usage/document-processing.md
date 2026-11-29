@@ -451,9 +451,14 @@ minutes and is removed on discard, sign-out, or daemon restart. Closing or
 reloading the tab requests cancellation of this preview and its transfers,
 without ending the browser session or canceling other exports and imports.
 Returning to a cached page leaves the editor closed. If a crash or lost cleanup
-request prevents removal, wait for expiry. There is no saved draft or restart
-recovery. A ready preview releases the rendering slot, though it can retain up
-to 1.53 GiB of private spool files. See
+request prevents removal, wait for expiry. There is no server-saved draft or
+automatic restart recovery. While editing, choose **Save JSON** in the **Masks**
+section to save the current masks file (`-PRIVATE-masks.json`), or **Load JSON**
+to load a masks file created for the same prepared PDF from an earlier browser
+session, the CLI, or MCP. Loading refuses masks from a different PDF or version
+and asks before replacing masks already in the review. A ready preview releases
+the rendering slot, though it can retain up to 1.53 GiB of private spool files.
+See
 [temporary-preview storage](../architecture/page-images.md#temporary-browser-redaction-previews).
 
 For later offline verification, expand **Private review files** and save the

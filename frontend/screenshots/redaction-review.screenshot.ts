@@ -1093,6 +1093,111 @@ test("reviews masks and downloads the exact verified PDF in the browser", async 
       .toBeLessThan(widthZoom);
     await page.setViewportSize({ width: 1440, height: 960 });
     await expect(reader.getByRole("textbox", { name: "Set zoom" })).toHaveValue(String(widthZoom));
+    // Agent/CLI masks.json -> browser visual review -> save draft -> reopen -> verified delivery.
+    const cliPrep = JSON.parse(await run("redaction", "prepare", "/two-pages.pdf", "--json"));
+    const croppedPrep = JSON.parse(await run("redaction", "prepare", "/cropped.pdf", "--json"));
+    expect(cliPrep.map.text.startsWith("SECRET")).toBe(true);
+    const cliMasks = [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        selector: { kind: "text", map_sha256: cliPrep.map.sha256, span: { start: 0, end: 6 } },
+      },
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        selector: { kind: "page", map_sha256: cliPrep.map.sha256, pages: [2] },
+      },
+    ];
+    const cliMasksPath = path.join(scratch, "cli-masks.json");
+    const wrongMasksPath = path.join(scratch, "wrong-pdf-masks.json");
+    await writeFile(cliMasksPath, JSON.stringify(cliMasks, null, 2));
+    await writeFile(
+      wrongMasksPath,
+      JSON.stringify([
+        {
+          id: "33333333-3333-4333-8333-333333333333",
+          selector: { kind: "page", map_sha256: croppedPrep.map.sha256, pages: [1] },
+        },
+      ]),
+    );
+    await reader.getByRole("button", { name: "Redact PDF", exact: true }).click();
+    await originalPage(1);
+    const pickMaskFile = async (filePath: string) => {
+      const chooser = page.waitForEvent("filechooser");
+      await drawer.getByRole("button", { name: "Load JSON", exact: true }).click();
+      await (await chooser).setFiles(filePath);
+    };
+    await pickMaskFile(wrongMasksPath);
+    await expect(drawer.getByRole("alert")).toContainText("different PDF or version");
+    await expect(drawer.getByText("No masks", { exact: true })).toBeVisible();
+    await expect(drawer.getByRole("button", { name: "Save JSON", exact: true })).toBeDisabled();
+
+    await pickMaskFile(cliMasksPath);
+    await expect(drawer.getByText("Text · Page 1", { exact: true })).toBeVisible();
+    await expect(drawer.getByText("Whole page 2", { exact: true })).toBeVisible();
+    // "SECRET" spans six glyph atoms on page 1.
+    await expect(drawer.locator('[data-review-page="1"] svg rect')).toHaveCount(6);
+    await page.screenshot({
+      path: path.join(captures!, "redaction-loaded-masks.png"),
+      animations: "disabled",
+    });
+
+    const draftDownload = page.waitForEvent("download");
+    await drawer.getByRole("button", { name: "Save JSON", exact: true }).click();
+    const savedDraft = await draftDownload;
+    expect(savedDraft.suggestedFilename()).toBe("two-pages-PRIVATE-masks.json");
+    const savedDraftPath = path.join(scratch, "reopen-masks.json");
+    await savedDraft.saveAs(savedDraftPath);
+    expect(JSON.parse(await readFile(savedDraftPath, "utf8"))).toEqual(cliMasks);
+
+    // Loading over existing masks asks before replacing.
+    await pickMaskFile(cliMasksPath);
+    const replaceDialog = page.getByRole("dialog", { name: "Replace current masks?" });
+    await expect(replaceDialog).toBeVisible();
+    await page.screenshot({
+      path: path.join(captures!, "redaction-replace-masks-modal.png"),
+      animations: "disabled",
+    });
+    await replaceDialog.getByRole("button", { name: "Keep current", exact: true }).click();
+    await expect(replaceDialog).toBeHidden();
+
+    // Close review, reopen, reload saved masks, preview, and verify the delivered ZIP offline.
+    await drawer.getByRole("button", { name: "Back to reading", exact: true }).click();
+    await page.getByRole("button", { name: "Discard and close", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await reader.getByRole("button", { name: "Redact PDF", exact: true }).click();
+    await originalPage(1);
+    await pickMaskFile(savedDraftPath);
+    await expect(drawer.getByText("Text · Page 1", { exact: true })).toBeVisible();
+    await expect(drawer.getByText("Whole page 2", { exact: true })).toBeVisible();
+    await createPreview();
+    await drawer.getByRole("combobox", { name: /^Page:/ }).click();
+    await drawer.getByRole("option", { name: "1 of 2", exact: true }).click();
+    await drawer.getByRole("button", { name: "Text", exact: true }).click();
+    await expect(drawer.getByLabel("Sanitized text for page 1")).toHaveText(
+      "[REDACTED] KEEP SECRET",
+    );
+    await drawer.getByRole("button", { name: "Next page", exact: true }).click();
+    await expect(drawer.getByLabel("Sanitized text for page 2")).toHaveText("[REDACTED]");
+    await drawer.getByText("Private review files", { exact: true }).click();
+    const reopenedInputs: string[] = [];
+    for (const kind of ["preparation", "masks", "review"]) {
+      const event = page.waitForEvent("download");
+      await drawer.getByRole("button", { name: `Save ${kind}`, exact: true }).click();
+      const d = await event;
+      const file = path.join(scratch, `reopened-${kind}.json`);
+      await d.saveAs(file);
+      reopenedInputs.push(file);
+    }
+    await drawer.getByRole("button", { name: "Download unnumbered ZIP", exact: true }).click();
+    const reopenedZipEvent = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download ZIP", exact: true }).click();
+    const reopenedZip = path.join(scratch, "reopened-delivery.zip");
+    await (await reopenedZipEvent).saveAs(reopenedZip);
+    await run("redaction", "verify", ...reopenedInputs, reopenedZip, "--json");
+    await drawer.getByRole("button", { name: "Back to reading", exact: true }).click();
+    await page.getByRole("button", { name: "Discard and close", exact: true }).click();
+    await expect(drawer).toBeHidden();
+
     await reader.getByRole("button", { name: "Close", exact: true }).click();
     await expect.poll(() => page.workers().length).toBe(0);
     expect(errors).toEqual([]);

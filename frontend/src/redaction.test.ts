@@ -1,6 +1,13 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vite-plus/test";
-import { decodePreparation, decodeExpansion } from "./redaction.js";
+import {
+  decodePreparation,
+  decodeExpansion,
+  decodeRedactionMasks,
+  maxRedactionMaskBytes,
+  parseRedactionMasksFile,
+  textMaskPages,
+} from "./redaction.js";
 import type { RedactionPreparation, RedactionMask } from "./generated/docbank.js";
 
 const fixture = JSON.parse(
@@ -113,4 +120,141 @@ it("accepts a checked text expansion or the server's explicit multi-span rectang
       [mask],
     ),
   ).toThrow();
+});
+
+it("decodes valid text, rectangle, and page mask files for the prepared PDF", () => {
+  const box = fixture.map.atoms[0]!.boxes[0]!;
+  const masks: RedactionMask[] = [
+    {
+      id: "11111111-1111-4111-8111-111111111111",
+      selector: { kind: "text", map_sha256: fixture.map.sha256, span: { start: 0, end: 6 } },
+    },
+    {
+      id: "22222222-2222-4222-8222-222222222222",
+      selector: { kind: "rectangle", map_sha256: fixture.map.sha256, boxes: [box] },
+    },
+    {
+      id: "33333333-3333-4333-8333-333333333333",
+      selector: { kind: "page", map_sha256: fixture.map.sha256, pages: [1] },
+    },
+  ];
+  const bytes = new TextEncoder().encode(JSON.stringify(masks, null, 2));
+  expect(parseRedactionMasksFile(bytes, fixture)).toEqual(masks);
+  expect(textMaskPages(fixture, { start: 0, end: 6 })).toEqual([1]);
+});
+
+it("rejects mask files bound to another PDF, malformed selectors, or over-budget inputs", () => {
+  const box = fixture.map.atoms[0]!.boxes[0]!;
+  const validText: RedactionMask = {
+    id: "11111111-1111-4111-8111-111111111111",
+    selector: { kind: "text", map_sha256: fixture.map.sha256, span: { start: 0, end: 6 } },
+  };
+  expect(() =>
+    decodeRedactionMasks(
+      [{ ...validText, selector: { ...validText.selector, map_sha256: "0".repeat(64) } }],
+      fixture,
+    ),
+  ).toThrow("different PDF or version");
+  expect(() =>
+    decodeRedactionMasks(
+      [
+        {
+          id: "22222222-2222-4222-8222-222222222222",
+          selector: {
+            kind: "rectangle",
+            map_sha256: fixture.map.sha256,
+            boxes: [{ ...box, frame_sha256: "0".repeat(64) }],
+          },
+        },
+      ],
+      fixture,
+    ),
+  ).toThrow("different PDF or version");
+  expect(() =>
+    decodeRedactionMasks(
+      [
+        {
+          id: "22222222-2222-4222-8222-222222222222",
+          selector: {
+            kind: "rectangle",
+            map_sha256: fixture.map.sha256,
+            boxes: [{ ...box, x1: fixture.map.pages[0]!.width + 1 }],
+          },
+        },
+      ],
+      fixture,
+    ),
+  ).toThrow("outside its page bounds");
+  expect(() =>
+    decodeRedactionMasks(
+      [
+        {
+          id: "33333333-3333-4333-8333-333333333333",
+          selector: { kind: "page", map_sha256: fixture.map.sha256, pages: [1, 1] },
+        },
+      ],
+      fixture,
+    ),
+  ).toThrow();
+  expect(() =>
+    decodeRedactionMasks(
+      [
+        {
+          id: "33333333-3333-4333-8333-333333333333",
+          selector: { kind: "page", map_sha256: fixture.map.sha256, pages: [2] },
+        },
+      ],
+      fixture,
+    ),
+  ).toThrow();
+  expect(() => decodeRedactionMasks([validText, validText], fixture)).toThrow("duplicate mask IDs");
+  expect(() =>
+    decodeRedactionMasks([{ ...validText, id: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA" }], fixture),
+  ).toThrow("UUIDv4");
+  expect(() => decodeRedactionMasks([{ ...validText, extra: true }], fixture)).toThrow();
+  expect(() =>
+    decodeRedactionMasks(
+      [
+        {
+          id: validText.id,
+          selector: { kind: "paragraph", map_sha256: fixture.map.sha256, unit_id: "p1" },
+        },
+      ],
+      fixture,
+    ),
+  ).toThrow("unsupported selector kind");
+  expect(() => decodeRedactionMasks([], fixture)).toThrow("at least one mask");
+  expect(() => decodeRedactionMasks({}, fixture)).toThrow("JSON array");
+  expect(() => parseRedactionMasksFile(new Uint8Array(maxRedactionMaskBytes + 1), fixture)).toThrow(
+    "1 MiB",
+  );
+  expect(() => parseRedactionMasksFile(new Uint8Array([0xff, 0xfe]), fixture)).toThrow("UTF-8");
+  expect(() => parseRedactionMasksFile(new TextEncoder().encode("{bad"), fixture)).toThrow(
+    "valid JSON",
+  );
+  // Multi-byte UTF-8 boundary check: "é" is 2 bytes [0xc3, 0xa9]; byte offset 1 splits it.
+  const utf8Prep = structuredClone(fixture);
+  utf8Prep.map.text = "é";
+  expect(() =>
+    decodeRedactionMasks(
+      [
+        {
+          id: validText.id,
+          selector: { kind: "text", map_sha256: utf8Prep.map.sha256, span: { start: 0, end: 1 } },
+        },
+      ],
+      utf8Prep,
+    ),
+  ).toThrow("invalid text span");
+  expect(
+    decodeRedactionMasks(
+      [
+        {
+          id: validText.id,
+          selector: { kind: "text", map_sha256: utf8Prep.map.sha256, span: { start: 0, end: 2 } },
+        },
+      ],
+      utf8Prep,
+    ),
+  ).toHaveLength(1);
 });
