@@ -60,6 +60,7 @@ func TestDocumentFactsPagesRejectChangedFacts(t *testing.T) {
 func TestDocumentFactsToolsUseSafeDisclosure(t *testing.T) {
 	f := newNativeExportFixture(t)
 	file := f.addFile(t, "example.txt", "synthetic")
+	publicDate := publishDocumentFactsTestDates(t, f.catalog, file.VersionID)
 	person, err := f.catalog.CreatePerson(t.Context(), "Bcc Person", "operator")
 	require.NoError(t, err)
 	_, err = f.catalog.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: file.VersionID, PersonID: person.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
@@ -83,6 +84,14 @@ func TestDocumentFactsToolsUseSafeDisclosure(t *testing.T) {
 				assertion, ok := assertions[0].(map[string]any)
 				require.True(t, ok)
 				require.Equal(t, "Visible Author", assertion["display_name"])
+			} else {
+				require.Equal(t, "published", output["state"])
+				claims, ok := output["claims"].([]any)
+				require.True(t, ok)
+				require.Len(t, claims, 1)
+				claim, ok := claims[0].(map[string]any)
+				require.True(t, ok)
+				require.Equal(t, publicDate, claim["event_id"])
 			}
 		}
 	}
@@ -93,6 +102,45 @@ func TestDocumentFactsToolsUseSafeDisclosure(t *testing.T) {
 			require.Contains(t, output["message"], "no current content version")
 		}
 	}
+}
+
+func publishDocumentFactsTestDates(t *testing.T, catalog *store.Store, versionID string) string {
+	t.Helper()
+	ctx := t.Context()
+	fingerprint := store.DocumentEventsDeriverFingerprint
+	targets, err := catalog.MissingDocumentEventTargetsAfter(ctx, fingerprint, "", 1)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	require.Equal(t, versionID, targets[0].ContentVersionID)
+	evidence, err := catalog.LoadDocumentEventEvidence(ctx, targets[0])
+	require.NoError(t, err)
+	source := document.DocumentEventSourceV1{
+		EvidenceKind: "source_metadata", EvidenceID: "synthetic-metadata", EvidenceSHA256: strings.Repeat("a", 64),
+	}
+	record := document.DocumentEventsV1{
+		VaultUID: catalog.VaultID(), ContentVersionID: versionID, ContractVersion: document.DocumentEventsContractV1,
+		DocumentKind: "other", Sources: []document.DocumentEventSourceV1{source},
+	}
+	for _, fixture := range []struct {
+		kind      document.DateKind
+		date      string
+		sensitive bool
+	}{{"created", "2026-03-10", false}, {"modified", "2026-03-11", true}} {
+		claim := document.DocumentEventV1{
+			DateKind: fixture.kind, DateValue: fixture.date, Precision: "date", TimezoneKind: "omitted",
+			AxisKey: fixture.date + "T00:00:00.000000000", ClaimBasis: "source_asserted", ParseConfidence: "exact",
+			EvidenceKind: source.EvidenceKind, EvidenceID: source.EvidenceID, EvidenceSHA256: source.EvidenceSHA256,
+			SourceKey: "synthetic/" + string(fixture.kind), Sensitive: fixture.sensitive,
+		}
+		claim.EventID = document.DocumentEventID(record.VaultUID, versionID, claim.SourceKey, claim.DateKind, claim.DateValue,
+			claim.Precision, claim.TimezoneKind, claim.EvidenceSHA256)
+		record.Events = append(record.Events, claim)
+	}
+	raw, _, err := document.MarshalDocumentEventsV1(record)
+	require.NoError(t, err)
+	_, err = catalog.PublishDocumentEvents(ctx, targets[0], fingerprint, evidence.InputsSHA256, raw)
+	require.NoError(t, err)
+	return record.Events[0].EventID
 }
 
 func TestDocumentDatesPagePreservesClaimsAndPrimaryWithinEnvelope(t *testing.T) {
