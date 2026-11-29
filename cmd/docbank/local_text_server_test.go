@@ -5,8 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"image/color"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -73,6 +76,42 @@ func TestLocalTextServerPairsMedia(t *testing.T) {
 			require.Equal(t, "media", candidate.EmbeddingProfiles["media-kit"].Runtime.MediaFallbackBinding)
 			require.Contains(t, retained, "photos: files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
 		})
+	}
+}
+
+func TestLocalTextServerPreviewExplainsGIF(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
+	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+	_, retained, err := localTextServerCandidateWithBindings(cfg, target, "photos", nil)
+	require.NoError(t, err)
+	var output bytes.Buffer
+	cmd := newProcessingLocalCommand()
+	cmd.SetOut(&output)
+	require.NoError(t, writeLocalTextPlan(cmd, api.LocalTextPlan{Target: &target, Retained: retained}))
+	require.Contains(t, output.String(), "GIF", "the preview must explain that GIF media stays with Voyage")
+}
+
+func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
+	for _, oldModel := range []string{"text-model", "gemini-embedding-2"} {
+		for _, newModel := range []string{"text-model", "gemini-embedding-2"} {
+			t.Run(oldModel+"_to_"+newModel, func(t *testing.T) {
+				root := t.TempDir()
+				old := config.LocalTextConfig{Profiles: []string{"archive", "photos"}, EmbeddingServer: "http://server-a.example/v1", EmbeddingModel: oldModel, EmbeddingDimensions: 2}
+				require.NoError(t, saveLocalText(root, old))
+				target := processing.LocalTextTarget{EmbeddingServer: "http://server-b.example/v1", EmbeddingModel: newModel, EmbeddingDimensions: 2}
+				// The photos profile lost consent and is absent from the second switch.
+				choice, err := mergeLocalTextTargets(root, []string{"archive"}, target)
+				require.NoError(t, err)
+				seen := map[string]processing.LocalTextTarget{}
+				_, _ = restoreLocalTextTargets(config.Config{}, map[string]processing.ProfileConfig{}, choice, func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
+					seen[name] = target
+					return nil, config.Config{}, nil, errors.New("synthetic projection")
+				}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				require.Equal(t, target, seen["archive"])
+				require.Equal(t, processing.LocalTextTarget{EmbeddingServer: old.EmbeddingServer, EmbeddingModel: old.EmbeddingModel, EmbeddingDimensions: old.EmbeddingDimensions}, seen["photos"], "an unselected profile must keep its previous server after restart")
+			})
+		}
 	}
 }
 
