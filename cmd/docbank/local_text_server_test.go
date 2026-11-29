@@ -161,6 +161,17 @@ func TestLocalTextServerModelInputAndBindingCollision(t *testing.T) {
 	require.Equal(t, bindings[1], repeated.ProcessingProfiles["photos"].Embeddings[1])
 }
 
+func TestLocalTextServerNomicTaggedModelInput(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "nomic-embed-text:latest", EmbeddingDimensions: 2}
+	candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
+	require.NoError(t, err)
+	input, err := candidate.EmbeddingModelInput("semantic")
+	require.NoError(t, err)
+	require.Equal(t, "search_document: passage", input.EncodeDocument("passage"))
+	require.Equal(t, "search_query: question", input.EncodeQuery("question"))
+}
+
 type serverTestBackend struct{}
 
 func (serverTestBackend) Encode(_ context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {

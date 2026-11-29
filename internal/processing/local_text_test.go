@@ -183,6 +183,26 @@ func TestLocalTextSelection(t *testing.T) {
 	require.Equal(t, "Keep existing index; replaces local-text for new imports; processes 2 documents before setup returns; embeds only new content", fallback.VectorEffect)
 }
 
+func TestLocalTextServerPlanCountsRebuildDocuments(t *testing.T) {
+	t.Parallel()
+	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
+	require.NoError(t, err)
+	_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "another.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+	require.NoError(t, err)
+	pending, err := setup.pendingTargets(t.Context(), "", 1000, false)
+	require.NoError(t, err)
+	require.Len(t, pending, 2)
+	source := setup.Service.profiles["pdf"]
+	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []string, error) {
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: source.portable, RenditionProvider: source.provider, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
+		return service, nil, err
+	}
+	plan, err := setup.PlanTarget(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "synthetic-model", EmbeddingDimensions: 2})
+	require.NoError(t, err)
+	require.Contains(t, plan.VectorEffect, "processes 2 documents before setup returns")
+}
+
 type localTextGrantGate struct {
 	*workerTestGate
 
