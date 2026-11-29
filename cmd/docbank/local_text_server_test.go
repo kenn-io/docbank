@@ -495,3 +495,39 @@ func TestLocalTextServerModelCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalTextServerEmbeddingGemmaInput(t *testing.T) {
+	const model = "embeddinggemma-2-text-r914f7f8"
+	var received []embedclient.Input
+	handler := embedserver.Handler(serverTestBackend{}, []string{model})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		var request struct {
+			Inputs []embedclient.Input `json:"inputs"`
+		}
+		require.NoError(t, json.Unmarshal(body, &request))
+		received = append(received, request.Inputs...)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	target := processing.LocalTextTarget{EmbeddingServer: server.URL, EmbeddingModel: model, EmbeddingDimensions: 2}
+	candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
+	require.NoError(t, err)
+	candidate.EmbeddingProfiles = map[string]config.EmbeddingProfileConfig{"semantic": candidate.EmbeddingProfiles["semantic"]}
+	bundle, err := configureEmbeddingRuntimeBundle(candidate)
+	require.NoError(t, err)
+	provider := bundle.providers["semantic"]
+	descriptor := provider.Descriptor()
+	auth := document.EmbeddingAuthorization{ProviderID: descriptor.ID, DescriptorFingerprint: descriptor.Fingerprint, PolicyFingerprint: descriptor.PolicyFingerprint, MaxBatchItems: 2, MaxInputBytes: 1024, MaxResponseBytes: 1 << 20}
+	_, err = document.ExecuteEmbedding(t.Context(), provider, []document.EmbeddingInput{
+		{Key: "document", Role: document.EmbeddingRoleDocument, Kind: document.EmbeddingInputRenditionChunk, Text: "synthetic passage"},
+		{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "synthetic question"},
+	}, auth)
+	require.NoError(t, err)
+	require.Len(t, received, 2)
+	require.Equal(t, "title: none | text: synthetic passage", received[0].Text)
+	require.Equal(t, "task: search result | query: synthetic question", received[1].Text)
+}

@@ -340,7 +340,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	compatibility := "server/" + store.LengthPrefixedSHA256(target.EmbeddingModel) + "/search/v1"
 	input := config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileCustom), CompatibilityID: compatibility,
 		Document: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}, Query: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}}
-	if mediaCapable(target.EmbeddingModel) {
+	if mediaCapable(target.EmbeddingModel) || target.EmbeddingModel == "embeddinggemma-2-text-r914f7f8" {
 		input.Document.Template = "title: none | text: {{content}}"
 		input.Query.Template = "task: search result | query: {{content}}"
 	}
