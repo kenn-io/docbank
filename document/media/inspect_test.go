@@ -1800,135 +1800,95 @@ func TestInspectBoundsVideoFramesFromValidatedSampleTables(t *testing.T) {
 	assert.Equal(t, media.CapabilityReasonVisualBounds, record.Reason)
 }
 
-// TestInspectCapabilityRejectsVideoWithoutSampleToChunkAuthority catches a
-// capability gate that accepts codec headers and sample sizes without proving
-// how those samples are assigned to media chunks.
-func TestInspectCapabilityRejectsVideoWithoutSampleToChunkAuthority(t *testing.T) {
+// TestInspectCapabilityRejectsMalformedVideoStructure catches capability gates
+// that accept broken MP4 sample tables, missing media payloads, out-of-bounds
+// or overlapping chunk assignments, or unreferenced sample-to-chunk runs.
+func TestInspectCapabilityRejectsMalformedVideoStructure(t *testing.T) {
 	t.Parallel()
-	video := decodableAVCMP4(t)
-	stsc := bytes.Index(video, []byte("stsc"))
-	require.NotEqual(t, -1, stsc)
-	copy(video[stsc:stsc+4], "free")
-	policy := inspectionPolicy(video, "clip.mp4", "video/mp4")
-	policy.MaxPixels = 16 * 16
-	policy.MaxFrames = 2
-	policy.MaxDurationMS = 1_000
+	tests := []struct {
+		name  string
+		build func(t *testing.T) []byte
+	}{
+		{
+			name: "missing sample-to-chunk authority",
+			build: func(t *testing.T) []byte {
+				t.Helper()
+				video := decodableAVCMP4(t)
+				stsc := bytes.Index(video, []byte("stsc"))
+				require.NotEqual(t, -1, stsc)
+				copy(video[stsc:stsc+4], "free")
+				return video
+			},
+		},
+		{
+			name: "missing chunk offsets",
+			build: func(t *testing.T) []byte {
+				t.Helper()
+				video := decodableAVCMP4(t)
+				stco := bytes.Index(video, []byte("stco"))
+				require.NotEqual(t, -1, stco)
+				copy(video[stco:stco+4], "free")
+				return video
+			},
+		},
+		{
+			name: "missing media data",
+			build: func(t *testing.T) []byte {
+				t.Helper()
+				video := decodableAVCMP4(t)
+				mdat := bytes.Index(video, []byte("mdat"))
+				require.NotEqual(t, -1, mdat)
+				copy(video[mdat:mdat+4], "free")
+				return video
+			},
+		},
+		{
+			name: "chunk outside media data",
+			build: func(t *testing.T) []byte {
+				t.Helper()
+				video := decodableAVCMP4(t)
+				stco := bytes.Index(video, []byte("stco"))
+				require.NotEqual(t, -1, stco)
+				binary.BigEndian.PutUint32(video[stco+12:stco+16], uint32(len(video)+1))
+				return video
+			},
+		},
+		{
+			name: "sample outside media data",
+			build: func(t *testing.T) []byte {
+				t.Helper()
+				video := decodableAVCMP4(t)
+				stsz := bytes.Index(video, []byte("stsz"))
+				require.NotEqual(t, -1, stsz)
+				binary.BigEndian.PutUint32(video[stsz+16:stsz+20], uint32(len(video)))
+				return video
+			},
+		},
+		{
+			name:  "overlapping video samples",
+			build: mp4WithOverlappingVideoChunks,
+		},
+		{
+			name:  "sample-to-chunk run without chunk",
+			build: mp4WithUnusedSampleToChunkRun,
+		},
+	}
 
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-	require.NoError(t, err)
-	assert.False(t, record.Eligible)
-	assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
-}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			video := test.build(t)
+			policy := inspectionPolicy(video, "clip.mp4", "video/mp4")
+			policy.MaxPixels = 16 * 16
+			policy.MaxFrames = 2
+			policy.MaxDurationMS = 1_000
 
-// TestInspectCapabilityRejectsVideoWithoutChunkOffsets catches a capability
-// gate that cannot establish where declared chunks reside in the source.
-func TestInspectCapabilityRejectsVideoWithoutChunkOffsets(t *testing.T) {
-	t.Parallel()
-	video := decodableAVCMP4(t)
-	stco := bytes.Index(video, []byte("stco"))
-	require.NotEqual(t, -1, stco)
-	copy(video[stco:stco+4], "free")
-	policy := inspectionPolicy(video, "clip.mp4", "video/mp4")
-	policy.MaxPixels = 16 * 16
-	policy.MaxFrames = 2
-	policy.MaxDurationMS = 1_000
-
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-	require.NoError(t, err)
-	assert.False(t, record.Eligible)
-	assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
-}
-
-// TestInspectCapabilityRejectsVideoWithoutMediaData catches a capability gate
-// that accepts chunk offsets without proving they point into an mdat payload.
-func TestInspectCapabilityRejectsVideoWithoutMediaData(t *testing.T) {
-	t.Parallel()
-	video := decodableAVCMP4(t)
-	mdat := bytes.Index(video, []byte("mdat"))
-	require.NotEqual(t, -1, mdat)
-	copy(video[mdat:mdat+4], "free")
-	policy := inspectionPolicy(video, "clip.mp4", "video/mp4")
-	policy.MaxPixels = 16 * 16
-	policy.MaxFrames = 2
-	policy.MaxDurationMS = 1_000
-
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-	require.NoError(t, err)
-	assert.False(t, record.Eligible)
-	assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
-}
-
-// TestInspectCapabilityRejectsVideoChunkOutsideMediaData catches a capability
-// gate that parses an offset table but never resolves its absolute positions.
-func TestInspectCapabilityRejectsVideoChunkOutsideMediaData(t *testing.T) {
-	t.Parallel()
-	video := decodableAVCMP4(t)
-	stco := bytes.Index(video, []byte("stco"))
-	require.NotEqual(t, -1, stco)
-	binary.BigEndian.PutUint32(video[stco+12:stco+16], uint32(len(video)+1))
-	policy := inspectionPolicy(video, "clip.mp4", "video/mp4")
-	policy.MaxPixels = 16 * 16
-	policy.MaxFrames = 2
-	policy.MaxDurationMS = 1_000
-
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-	require.NoError(t, err)
-	assert.False(t, record.Eligible)
-	assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
-}
-
-// TestInspectCapabilityRejectsVideoSampleOutsideMediaData catches a capability
-// gate that checks only each chunk's starting offset, not the declared sample
-// sizes assigned to that chunk.
-func TestInspectCapabilityRejectsVideoSampleOutsideMediaData(t *testing.T) {
-	t.Parallel()
-	video := decodableAVCMP4(t)
-	stsz := bytes.Index(video, []byte("stsz"))
-	require.NotEqual(t, -1, stsz)
-	binary.BigEndian.PutUint32(video[stsz+16:stsz+20], uint32(len(video)))
-	policy := inspectionPolicy(video, "clip.mp4", "video/mp4")
-	policy.MaxPixels = 16 * 16
-	policy.MaxFrames = 2
-	policy.MaxDurationMS = 1_000
-
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-	require.NoError(t, err)
-	assert.False(t, record.Eligible)
-	assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
-}
-
-// TestInspectCapabilityRejectsOverlappingVideoSamples catches a capability
-// gate that independently bounds samples but permits two chunk authorities to
-// claim the same media bytes.
-func TestInspectCapabilityRejectsOverlappingVideoSamples(t *testing.T) {
-	t.Parallel()
-	video := mp4WithOverlappingVideoChunks(t)
-	policy := inspectionPolicy(video, "clip.mp4", "video/mp4")
-	policy.MaxPixels = 16 * 16
-	policy.MaxFrames = 2
-	policy.MaxDurationMS = 1_000
-
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-	require.NoError(t, err)
-	assert.False(t, record.Eligible)
-	assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
-}
-
-// TestInspectCapabilityRejectsSampleToChunkRunWithoutChunk catches a mapper
-// that ignores a well-formed stsc run whose first chunk is absent from the
-// authoritative offset table.
-func TestInspectCapabilityRejectsSampleToChunkRunWithoutChunk(t *testing.T) {
-	t.Parallel()
-	video := mp4WithUnusedSampleToChunkRun(t)
-	policy := inspectionPolicy(video, "clip.mp4", "video/mp4")
-	policy.MaxPixels = 16 * 16
-	policy.MaxFrames = 2
-	policy.MaxDurationMS = 1_000
-
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-	require.NoError(t, err)
-	assert.False(t, record.Eligible)
-	assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
+			record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
+			require.NoError(t, err)
+			assert.False(t, record.Eligible)
+			assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
+		})
+	}
 }
 
 func mp4WithUnusedSampleToChunkRun(t *testing.T) []byte {
@@ -1965,10 +1925,15 @@ func mp4WithOverlappingVideoChunks(t *testing.T) []byte {
 	t.Helper()
 	video := decodableAVCMP4(t)
 	stsc := bytes.Index(video, []byte("stsc"))
+	stsz := bytes.Index(video, []byte("stsz"))
 	stco := bytes.Index(video, []byte("stco"))
 	require.NotEqual(t, -1, stsc)
+	require.NotEqual(t, -1, stsz)
 	require.NotEqual(t, -1, stco)
 	binary.BigEndian.PutUint32(video[stsc+16:stsc+20], 1)
+	// Point both chunks at sample 0's 24-byte NAL unit so both ranges are
+	// individually decodable and rejection depends solely on overlap detection.
+	binary.BigEndian.PutUint32(video[stsz+20:stsz+24], 24)
 	oldOffset := binary.BigEndian.Uint32(video[stco+12 : stco+16])
 	replacement := make([]byte, 24)
 	binary.BigEndian.PutUint32(replacement[:4], uint32(len(replacement)))

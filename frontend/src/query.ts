@@ -1,6 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import formatMetadata from "../../document/format_metadata.json";
 import {
   SavedQueryFiltersSchemaFlagsItem,
   SavedQueryFiltersSchemaLabelsItem,
@@ -975,35 +974,6 @@ class StrictJSONScanner {
 function preflightJSON(raw: string, allowFilterNull: boolean): void {
   if (encoder.encode(raw).byteLength > maxInputBytes) throw new Error("input exceeds 128 KiB");
   new StrictJSONScanner(raw, allowFilterNull).scan();
-}
-
-const queryFamilyByMIME = new Map(
-  formatMetadata.map((entry) => [entry.media_type, entry.query_family as MediaFamily]),
-);
-const queryFamilyByExtension = new Map(
-  formatMetadata.flatMap((entry) =>
-    entry.extensions.map((extension) => [extension, entry.query_family as MediaFamily] as const),
-  ),
-);
-
-export function classifyMedia(mediaType: string, filename: string): MediaFamily {
-  const trimmed = trimASCIIWhitespace(mediaType);
-  if (trimmed !== "") {
-    const essence = parseMediaType(trimmed);
-    if (essence === null) return "unknown";
-    if (essence !== "application/octet-stream") {
-      const exact = queryFamilyByMIME.get(essence);
-      if (exact) return exact;
-      if (essence.startsWith("image/")) return "image";
-      if (essence.startsWith("audio/") || essence.startsWith("video/")) return "audio_video";
-      return "unknown";
-    }
-  }
-  const base = filename.slice(Math.max(filename.lastIndexOf("/"), filename.lastIndexOf("\\")) + 1);
-  const dot = base.lastIndexOf(".");
-  if (dot <= 0 || dot === base.length - 1) return "unknown";
-  const extension = lowerASCII(base.slice(dot + 1));
-  return extension === null ? "unknown" : (queryFamilyByExtension.get(extension) ?? "unknown");
 }
 
 export function parseMediaType(value: string): string | null {

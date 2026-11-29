@@ -81,10 +81,6 @@ func GroupPhotoCandidates(candidates []PhotoImportCandidate) []PhotoImportGroup 
 	return groups
 }
 
-func discoverPhotoCandidates(ctx context.Context, root string) ([]PhotoImportCandidate, int64, error) {
-	return discoverPhotoCandidatesChecked(root, ctx.Err)
-}
-
 // discoverPhotoCandidatesChecked returns the supported camera files under
 // root and how many other regular files it skipped.
 func discoverPhotoCandidatesChecked(root string, check func() error) ([]PhotoImportCandidate, int64, error) {

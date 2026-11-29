@@ -125,35 +125,32 @@ func (transport *timeoutTransport) RoundTrip(request *http.Request) (*http.Respo
 	return nil, request.Context().Err()
 }
 
-func TestClientDoesNotRetryUnsuitableInput(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(http.StatusUnprocessableEntity)
-	}))
-	defer server.Close()
-	client := newTestClient(t, server.URL+"/glmocr/parse", 1<<20, 1)
+func TestClientDoesNotRetryNonRetryableStatus(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   int
+		wantKind ocr.ErrorKind
+	}{
+		{"unsuitable input", http.StatusUnprocessableEntity, ocr.ErrorRejected},
+		{"malformed service output", http.StatusFailedDependency, ocr.ErrorMalformedOutput},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(test.status)
+			}))
+			defer server.Close()
+			client := newTestClient(t, server.URL+"/glmocr/parse", 1<<20, 1)
 
-	_, err := client.Process(t.Context(), syntheticPNGSource(t))
-	require.Error(t, err)
-	assert.Equal(t, ocr.ErrorRejected, ocr.ErrorKindOf(err))
-	assert.Equal(t, int32(1), requests.Load())
-}
-
-func TestClientDoesNotRetryMalformedServiceOutput(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(http.StatusFailedDependency)
-	}))
-	defer server.Close()
-	client := newTestClient(t, server.URL+"/glmocr/parse", 1<<20, 1)
-
-	_, err := client.Process(t.Context(), syntheticPNGSource(t))
-	require.Error(t, err)
-	assert.Equal(t, ocr.ErrorMalformedOutput, ocr.ErrorKindOf(err))
-	assert.False(t, ocr.IsRetryable(err))
-	assert.Equal(t, int32(1), requests.Load())
+			_, err := client.Process(t.Context(), syntheticPNGSource(t))
+			require.Error(t, err)
+			assert.Equal(t, test.wantKind, ocr.ErrorKindOf(err))
+			assert.False(t, ocr.IsRetryable(err))
+			assert.Equal(t, int32(1), requests.Load())
+		})
+	}
 }
 
 func TestClientClassifiesSourceIOFailuresAsTransient(t *testing.T) {

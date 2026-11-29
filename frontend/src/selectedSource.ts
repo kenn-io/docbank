@@ -33,30 +33,6 @@ export interface RelatedSelectedSource extends SelectedSourceBase {
 
 export type SelectedSource = LiveSelectedSource | SnapshotSelectedSource | RelatedSelectedSource;
 
-// DB-17 can open a duplicate as a separate inspector context while retaining
-// the source selected from the frozen snapshot for an exact return path.
-export interface InspectorSourceSelection {
-  readonly frozen: SelectedSource;
-  readonly duplicate?: SelectedSource;
-}
-
-export function inspectorSource(selection: InspectorSourceSelection): SelectedSource {
-  return selection.duplicate ?? selection.frozen;
-}
-
-export function openDuplicateSource(
-  selection: InspectorSourceSelection,
-  duplicate: SelectedSource,
-): InspectorSourceSelection {
-  return { frozen: selection.frozen, duplicate };
-}
-
-export function closeDuplicateSource(
-  selection: InspectorSourceSelection,
-): InspectorSourceSelection {
-  return { frozen: selection.frozen };
-}
-
 function key(
   kind: SelectedSource["kind"],
   nodeID: number,

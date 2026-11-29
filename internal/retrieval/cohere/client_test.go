@@ -93,24 +93,25 @@ func TestRerankAcceptsDocumentedFractionalUsageAndPreservesItInReceipt(t *testin
 	assert.InDelta(t, 0.75, execution.Receipt.CachedTokens, 0)
 }
 
-func TestRerankRejectsNonzeroImageTokensForTextOnlyRequest(t *testing.T) {
-	client := testClient(t, testProfile(ModelPro), testSecrets{"secret:cohere-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		body := []byte(`{"id":"response-id","results":[{"index":0,"relevance_score":0.5},{"index":1,"relevance_score":0.4}],"meta":{"billed_units":{"image_tokens":2.25}}}`)
-		return jsonResponse(request, http.StatusOK, body), nil
-	}))
+func TestRerankRejectsNonzeroImageBillingForTextOnlyRequest(t *testing.T) {
+	tests := []struct {
+		name        string
+		billedUnits string
+	}{
+		{"image_tokens", `{"image_tokens":2.25}`},
+		{"images", `{"images":0.5}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			client := testClient(t, testProfile(ModelPro), testSecrets{"secret:cohere-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				body := []byte(`{"id":"response-id","results":[{"index":0,"relevance_score":0.5},{"index":1,"relevance_score":0.4}],"meta":{"billed_units":` + test.billedUnits + `}}`)
+				return jsonResponse(request, http.StatusOK, body), nil
+			}))
 
-	_, err := client.Rerank(context.Background(), rerankingRequest())
-	require.ErrorIs(t, err, ErrPermanentResponse)
-}
-
-func TestRerankRejectsNonzeroBilledImagesForTextOnlyRequest(t *testing.T) {
-	client := testClient(t, testProfile(ModelPro), testSecrets{"secret:cohere-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		body := []byte(`{"id":"response-id","results":[{"index":0,"relevance_score":0.5},{"index":1,"relevance_score":0.4}],"meta":{"billed_units":{"images":0.5}}}`)
-		return jsonResponse(request, http.StatusOK, body), nil
-	}))
-
-	_, err := client.Rerank(context.Background(), rerankingRequest())
-	require.ErrorIs(t, err, ErrPermanentResponse)
+			_, err := client.Rerank(t.Context(), rerankingRequest())
+			require.ErrorIs(t, err, ErrPermanentResponse)
+		})
+	}
 }
 
 func TestRerankAcceptsDocumentedResponseWithoutOptionalID(t *testing.T) {

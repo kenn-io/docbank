@@ -476,11 +476,6 @@ func exportMetadataSnapshot(ctx context.Context, tx metadataQuerier, w io.Writer
 	return exportMetadataSnapshotWithVaultIdentity(ctx, tx, w, currentMetadataLayout())
 }
 
-func exportBackupMetadataSnapshot(ctx context.Context, tx metadataQuerier, w io.Writer) error {
-	return exportMetadataSnapshotWithVaultIdentity(ctx, tx, w,
-		metadataSourceLayout{schemaVersion: currentStorageSchemaVersion, backupScoped: true})
-}
-
 // exportReleasedMetadataSnapshot exports the logical authority of a database
 // that still uses an earlier released storage schema.
 func exportReleasedMetadataSnapshot(

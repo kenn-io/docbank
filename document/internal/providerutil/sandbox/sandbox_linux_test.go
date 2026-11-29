@@ -504,22 +504,17 @@ func TestPrivateRootReportsChangedRuntime(t *testing.T) {
 	require.ErrorIs(t, err, ErrRuntimeIdentityMismatch)
 }
 
-func TestSupervisedRunnerClassifiesChildExit125(t *testing.T) {
+func TestSupervisedRunnerClassifiesReservedChildExitCodes(t *testing.T) {
 	runner, err := NewNativeRunner()
 	requireNativeNoError(t, err)
-	_, err = runner.Run(t.Context(), privateTestRequest(t,
-		buildSandboxHelper(t, "exit-125", "", "result.bin")))
-	skipUnavailable(t, err)
-	require.ErrorIs(t, err, ErrChildFailed)
-}
-
-func TestSupervisedRunnerClassifiesChildExit124(t *testing.T) {
-	runner, err := NewNativeRunner()
-	requireNativeNoError(t, err)
-	_, err = runner.Run(t.Context(), privateTestRequest(t,
-		buildSandboxHelper(t, "exit-124", "", "result.bin")))
-	skipUnavailable(t, err)
-	require.ErrorIs(t, err, ErrChildFailed)
+	for _, mode := range []string{"exit-125", "exit-124"} {
+		t.Run(mode, func(t *testing.T) {
+			_, err := runner.Run(t.Context(), privateTestRequest(t,
+				buildSandboxHelper(t, mode, "", "result.bin")))
+			skipUnavailable(t, err)
+			require.ErrorIs(t, err, ErrChildFailed)
+		})
+	}
 }
 
 func TestSupervisedRunnerClassifiesOutputOverflowSeparately(t *testing.T) {

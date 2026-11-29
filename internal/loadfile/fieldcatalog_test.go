@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/document"
 )
 
 func TestFieldCatalogResolvesAliases(t *testing.T) {
@@ -24,22 +23,4 @@ func TestFieldCatalogResolvesAliases(t *testing.T) {
 		require.Empty(t, entry.DateKind)
 		require.False(t, entry.Primary)
 	}
-	role, sensitive, ok := ActorRoleForColumn("BCC")
-	require.True(t, ok)
-	require.Equal(t, "blind_copy", role)
-	require.True(t, sensitive)
-	role, sensitive, ok = ActorRoleForColumn("Author")
-	require.True(t, ok)
-	require.Equal(t, "author", role)
-	require.False(t, sensitive)
-}
-
-func TestFieldCatalogActorKeyDelegatesToPersonGrammar(t *testing.T) {
-	got, err := ActorKey("name_alias", "Ada  Lovelace")
-	require.NoError(t, err)
-	wantIdentity, err := document.NormalizePersonIdentity("name_alias", "Ada  Lovelace")
-	require.NoError(t, err)
-	want, err := document.ActorKey(wantIdentity)
-	require.NoError(t, err)
-	require.Equal(t, want, got)
 }

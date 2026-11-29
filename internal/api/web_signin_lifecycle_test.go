@@ -245,57 +245,56 @@ func TestWebSignInStatusIsDisabledAwayFromSignInOrigin(t *testing.T) {
 	require.JSONEq(t, `{"enabled":false}`, status("backend.example.test:7777"))
 }
 
-func TestWebSignInMatchesBrowserCanonicalIPv6Origin(t *testing.T) {
+func TestWebSignInMatchesEquivalentBrowserOrigins(t *testing.T) {
 	t.Parallel()
-	configuredOrigin := "http://[2001:0db8:0000:0000:0000:0000:0000:0001]:08080"
-	browserOrigin := "http://[2001:db8::1]:8080"
-	_, catalog := newTestServer(t, func(d *api.Deps) {
-		d.WebLoginEnabled = true
-		d.Cfg.Web.PublicOrigin = configuredOrigin
-		d.Cfg.Web.TrustPrivateNetwork = true
-	})
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, browserOrigin+"/api/daemon/web-auth/login", strings.NewReader(`{"api_key":"`+testAPIKey+`"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", browserOrigin)
-	w := httptest.NewRecorder()
-	catalog.Server.Handler().ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-}
-
-func TestWebSignInMatchesDottedIPv4Origin(t *testing.T) {
-	t.Parallel()
-	origin := "http://127.0.0.1:7777"
-	_, catalog := newTestServer(t, func(d *api.Deps) {
-		d.WebLoginEnabled = true
-		d.Cfg.Web.PublicOrigin = origin
-	})
-	status := httptest.NewRequestWithContext(t.Context(), http.MethodGet, origin+"/api/daemon/web-auth", nil)
-	w := httptest.NewRecorder()
-	catalog.Server.Handler().ServeHTTP(w, status)
-	require.JSONEq(t, `{"enabled":true}`, w.Body.String())
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, origin+"/api/daemon/web-auth/login", strings.NewReader(`{"api_key":"`+testAPIKey+`"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", origin)
-	w = httptest.NewRecorder()
-	catalog.Server.Handler().ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-}
-
-func TestWebSignInMatchesBrowserIPv4MappedIPv6Origin(t *testing.T) {
-	t.Parallel()
-	configuredOrigin := "http://[::ffff:127.0.0.1]:7777"
-	browserOrigin := "http://[::ffff:7f00:1]:7777"
-	_, catalog := newTestServer(t, func(d *api.Deps) {
-		d.WebLoginEnabled = true
-		d.Cfg.Web.PublicOrigin = configuredOrigin
-		d.Cfg.Web.TrustPrivateNetwork = true
-	})
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, browserOrigin+"/api/daemon/web-auth/login", strings.NewReader(`{"api_key":"`+testAPIKey+`"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", browserOrigin)
-	w := httptest.NewRecorder()
-	catalog.Server.Handler().ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	tests := []struct {
+		name                string
+		configuredOrigin    string
+		browserOrigin       string
+		trustPrivateNetwork bool
+		checkStatus         bool
+	}{
+		{
+			name:                "canonical IPv6",
+			configuredOrigin:    "http://[2001:0db8:0000:0000:0000:0000:0000:0001]:08080",
+			browserOrigin:       "http://[2001:db8::1]:8080",
+			trustPrivateNetwork: true,
+		},
+		{
+			name:             "dotted IPv4",
+			configuredOrigin: "http://127.0.0.1:7777",
+			browserOrigin:    "http://127.0.0.1:7777",
+			checkStatus:      true,
+		},
+		{
+			name:                "IPv4-mapped IPv6",
+			configuredOrigin:    "http://[::ffff:127.0.0.1]:7777",
+			browserOrigin:       "http://[::ffff:7f00:1]:7777",
+			trustPrivateNetwork: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			_, catalog := newTestServer(t, func(d *api.Deps) {
+				d.WebLoginEnabled = true
+				d.Cfg.Web.PublicOrigin = test.configuredOrigin
+				d.Cfg.Web.TrustPrivateNetwork = test.trustPrivateNetwork
+			})
+			if test.checkStatus {
+				status := httptest.NewRequestWithContext(t.Context(), http.MethodGet, test.browserOrigin+"/api/daemon/web-auth", nil)
+				w := httptest.NewRecorder()
+				catalog.Server.Handler().ServeHTTP(w, status)
+				require.JSONEq(t, `{"enabled":true}`, w.Body.String())
+			}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, test.browserOrigin+"/api/daemon/web-auth/login", strings.NewReader(`{"api_key":"`+testAPIKey+`"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", test.browserOrigin)
+			w := httptest.NewRecorder()
+			catalog.Server.Handler().ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		})
+	}
 }
 
 func TestWebSignInAcceptsEscapeHeavyMaximumKey(t *testing.T) {

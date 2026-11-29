@@ -655,25 +655,6 @@ func validateUnreachableLooseLocations(
 	return nil
 }
 
-func retireLooseCandidates(
-	locations []packstore.ReadLocation,
-	retire func(packstore.ReadLocation) error,
-) (int, error) {
-	retired := 0
-	for _, location := range locations {
-		err := retire(location)
-		if errors.Is(err, fs.ErrNotExist) ||
-			errors.Is(err, packstore.ErrPhysicalMissing) {
-			continue
-		}
-		if err != nil {
-			return retired, fmt.Errorf("store %s: %w", location.StoreID, err)
-		}
-		retired++
-	}
-	return retired, nil
-}
-
 // Verify re-hashes one bounded canonical-hash page of catalog-authorized
 // content. Whole-catalog metadata verification remains daemon-only.
 func Verify(

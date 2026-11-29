@@ -496,14 +496,6 @@ func (s *Store) path(hash string) string {
 	return s.layout.LoosePath(parsed)
 }
 
-func (s *Store) compressedPath(hash string) string {
-	parsed, err := packstore.ParseHash(hash)
-	if err != nil {
-		return ""
-	}
-	return s.layout.CompressedLoosePath(parsed)
-}
-
 func validHash(hash string) bool {
 	_, err := packstore.ParseHash(hash)
 	return err == nil

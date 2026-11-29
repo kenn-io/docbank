@@ -681,3 +681,11 @@ func TestWriteRefusesInvalidExistingObject(t *testing.T) {
 	_, _, err = bs.WriteContext(t.Context(), strings.NewReader(content))
 	require.Error(t, err)
 }
+
+func (s *Store) compressedPath(hash string) string {
+	parsed, err := packstore.ParseHash(hash)
+	if err != nil {
+		return ""
+	}
+	return s.layout.CompressedLoosePath(parsed)
+}

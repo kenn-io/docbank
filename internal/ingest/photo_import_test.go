@@ -173,7 +173,7 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	if err := os.Symlink(linkTarget, link); err != nil {
 		t.Skipf("symbolic links unavailable: %v", err)
 	}
-	candidates, unsupported, err := discoverPhotoCandidates(t.Context(), root)
+	candidates, unsupported, err := discoverPhotoCandidatesChecked(root, t.Context().Err)
 	require.NoError(t, err)
 	require.Len(t, candidates, 3)
 	assert.Equal(t, int64(2), unsupported, ".DS_Store and notes.txt are counted, not imported")
@@ -183,7 +183,7 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	if err := os.Symlink(root, rootLink); err != nil {
 		t.Skipf("root symbolic links unavailable: %v", err)
 	}
-	candidates, _, err = discoverPhotoCandidates(t.Context(), rootLink)
+	candidates, _, err = discoverPhotoCandidatesChecked(rootLink, t.Context().Err)
 	require.NoError(t, err)
 	assert.NotEmpty(t, candidates)
 }

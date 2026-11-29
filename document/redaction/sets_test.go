@@ -1,7 +1,6 @@
 package redaction
 
 import (
-	"encoding/json/v2"
 	"strings"
 	"testing"
 
@@ -27,20 +26,6 @@ func TestValidateCreateRequestRejectsClientAuthorityAndBoundsInstructions(t *tes
 	invalidProfile := valid
 	invalidProfile.ProfileID = "../../caller-controlled"
 	require.Error(t, ValidateCreateRequest(invalidProfile))
-}
-
-func TestProductionCommandJSONUsesStableSnakeCaseAndOmitsInactiveUnionFields(t *testing.T) {
-	raw, err := json.Marshal(Change{Kind: "recipe", RecipeID: RecipeID600DPI})
-	require.NoError(t, err)
-	require.JSONEq(t, `{"kind":"recipe","recipe_id":"raster-redaction/v1-600dpi"}`, string(raw))
-
-	raw, err = json.Marshal(MembershipSealRequest{
-		OperationID: "55555555-5555-4555-8555-555555555555", ETag: 7, Total: 2,
-		MemberHash: strings.Repeat("a", 64),
-	})
-	require.NoError(t, err)
-	require.Contains(t, string(raw), `"operation_id"`)
-	require.Contains(t, string(raw), `"member_hash"`)
 }
 
 func TestValidateApplyRequestBoundsAtomicBatch(t *testing.T) {

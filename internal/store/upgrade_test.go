@@ -318,95 +318,34 @@ func TestOpenRejectsCurrentDatabaseWithoutPhotoXMPInputs(t *testing.T) {
 	}
 }
 
-func TestOpenRejectsCurrentDatabaseWithoutProvenanceVersionBindings(t *testing.T) {
+func TestOpenRejectsInvalidCurrentSchemaLayout(t *testing.T) {
 	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
-			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			s, err := Open(t.Context(), dbPath, test.driver)
-			require.NoError(t, err)
-			require.NoError(t, s.Close())
-
-			db, err := test.driver.Open(dbPath, docsqlite.OpenOptions{
-				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
-			})
-			require.NoError(t, err)
-			_, err = db.ExecContext(t.Context(), `DROP TABLE provenance_version_bindings`)
-			require.NoError(t, err)
-			require.NoError(t, db.Close())
-
-			reopened, err := Open(t.Context(), dbPath, test.driver)
-			if reopened != nil {
-				require.NoError(t, reopened.Close())
-			}
-			require.ErrorContains(t, err, "unexpected provenance_version_bindings layout")
-		})
+	tests := []struct {
+		change  string
+		wantErr string
+	}{
+		{"DROP TABLE provenance_version_bindings", "unexpected provenance_version_bindings layout"},
+		{"DROP TABLE persons", "unexpected persons layout"},
+		{"DROP TABLE package_preflights", "unexpected package_preflights layout"},
+		{"ALTER TABLE package_preflights DROP COLUMN source_ref", "unexpected package_preflights layout"},
+		{"DROP TABLE term_report_history", "unexpected term_report_history layout"},
+		{"ALTER TABLE term_report_history DROP COLUMN parent_id", "unexpected term_report_history layout"},
 	}
-}
-
-func TestOpenRejectsCurrentDatabaseWithoutPersonAuthority(t *testing.T) {
-	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
-			dbPath := filepath.Join(t.TempDir(), "docbank.db")
-			s, err := Open(t.Context(), dbPath, test.driver)
-			require.NoError(t, err)
-			require.NoError(t, s.Close())
-
-			db, err := test.driver.Open(dbPath, docsqlite.OpenOptions{
-				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
-			})
-			require.NoError(t, err)
-			_, err = db.ExecContext(t.Context(), `DROP TABLE persons`)
-			require.NoError(t, err)
-			require.NoError(t, db.Close())
-
-			reopened, err := Open(t.Context(), dbPath, test.driver)
-			if reopened != nil {
-				require.NoError(t, reopened.Close())
-			}
-			require.ErrorContains(t, err, "unexpected persons layout")
-		})
-	}
-}
-
-func TestOpenRejectsInvalidPackagePreflightLayout(t *testing.T) {
-	t.Parallel()
 	for _, driver := range v090UpgradeDrivers() {
-		for _, change := range []string{"DROP TABLE package_preflights", "ALTER TABLE package_preflights DROP COLUMN source_ref"} {
-			t.Run(driver.name+"/"+change, func(t *testing.T) {
+		for _, test := range tests {
+			t.Run(driver.name+"/"+test.change, func(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "docbank.db")
 				s, err := Open(t.Context(), dbPath, driver.driver)
 				require.NoError(t, err)
-				_, err = s.db.ExecContext(t.Context(), change)
+				_, err = s.db.ExecContext(t.Context(), test.change)
 				require.NoError(t, err)
 				require.NoError(t, s.Close())
+
 				reopened, err := Open(t.Context(), dbPath, driver.driver)
 				if reopened != nil {
 					require.NoError(t, reopened.Close())
 				}
-				require.ErrorContains(t, err, "unexpected package_preflights layout")
-			})
-		}
-	}
-}
-
-func TestOpenRejectsInvalidTermReportHistoryLayout(t *testing.T) {
-	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		for _, change := range []string{"DROP TABLE term_report_history", "ALTER TABLE term_report_history DROP COLUMN parent_id"} {
-			t.Run(driver.name+"/"+change, func(t *testing.T) {
-				dbPath := filepath.Join(t.TempDir(), "docbank.db")
-				s, err := Open(t.Context(), dbPath, driver.driver)
-				require.NoError(t, err)
-				_, err = s.db.ExecContext(t.Context(), change)
-				require.NoError(t, err)
-				require.NoError(t, s.Close())
-				reopened, err := Open(t.Context(), dbPath, driver.driver)
-				if reopened != nil {
-					require.NoError(t, reopened.Close())
-				}
-				require.ErrorContains(t, err, "unexpected term_report_history layout")
+				require.ErrorContains(t, err, test.wantErr)
 			})
 		}
 	}
