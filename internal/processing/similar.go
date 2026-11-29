@@ -55,28 +55,26 @@ func (service *Service) FindSimilar(ctx context.Context, request SimilarRequest)
 }
 
 func (service *Service) similarMediaBinding(ctx context.Context, profile configuredProfile, versionID string, selected document.EmbeddingBindingV1) (document.EmbeddingBindingV1, error) {
-	for kit, fallback := range profile.mediaFallbackBindings {
-		if selected.Name != kit && selected.Name != fallback {
-			continue
+	if len(profile.mediaFallbackBindings) == 0 {
+		return selected, nil
+	}
+	requested := make([]store.ProcessingCoverageBinding, 0, len(profile.portable.Embeddings))
+	for _, binding := range profile.portable.Embeddings {
+		requested = append(requested, store.ProcessingCoverageBinding{BindingID: binding.Name, VectorSpaceID: profile.vectorSpaces[binding.Name], Required: binding.Activation == document.EmbeddingRequired})
+	}
+	coverage, err := service.catalog.ProcessingCoverage(ctx, store.ProcessingCoverageScope{ContentVersionIDs: []string{versionID}, ProcessingProfileFingerprint: profile.record.Fingerprint, Bindings: requested})
+	if err != nil {
+		return selected, err
+	}
+	for _, item := range coverage.Embeddings {
+		if item.Name == selected.Name && (item.Complete > 0 || item.PreviousGenerationServing > 0) {
+			return selected, nil
 		}
-		var requested []store.ProcessingCoverageBinding
-		for _, name := range []string{kit, fallback} {
-			binding, err := selectEmbeddingBinding(profile.portable, name)
-			if err != nil {
-				return selected, err
-			}
-			requested = append(requested, store.ProcessingCoverageBinding{BindingID: name, VectorSpaceID: profile.vectorSpaces[name], Required: binding.Activation == document.EmbeddingRequired})
+	}
+	for _, item := range coverage.Embeddings {
+		if item.Complete > 0 || item.PreviousGenerationServing > 0 {
+			return selectEmbeddingBinding(profile.portable, item.Name)
 		}
-		coverage, err := service.catalog.ProcessingCoverage(ctx, store.ProcessingCoverageScope{ContentVersionIDs: []string{versionID}, ProcessingProfileFingerprint: profile.record.Fingerprint, Bindings: requested})
-		if err != nil {
-			return selected, err
-		}
-		for _, item := range coverage.Embeddings {
-			if item.Complete > 0 || item.PreviousGenerationServing > 0 {
-				return selectEmbeddingBinding(profile.portable, item.Name)
-			}
-		}
-		break
 	}
 	return selected, nil
 }

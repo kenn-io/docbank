@@ -272,12 +272,6 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 	if fingerprint == "" || plan.Fingerprint != fingerprint {
 		return LocalTextPlan{}, ErrPlanChanged
 	}
-	for _, profile := range plan.Profiles {
-		service := services[profile.Name]
-		if err := service.grantProfileConsent(ctx, service.profiles[profile.Name], nil); err != nil {
-			return LocalTextPlan{}, err
-		}
-	}
 	// Every moved profile has a server binding; check the first through its own provider.
 	checked := services[plan.Profiles[0].Name].profiles[plan.Profiles[0].Name]
 	for _, binding := range checked.portable.Embeddings {
@@ -288,9 +282,15 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 		}
 		auth := document.EmbeddingAuthorization{ProviderID: desc.ID, DescriptorFingerprint: desc.Fingerprint, PolicyFingerprint: desc.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: binding.MaxInputBytes, MaxResponseBytes: binding.MaxResponseBytes}
 		if _, err := provider.Embed(ctx, []document.EmbeddingInput{{Key: "setup", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "setup"}}, auth); err != nil {
-			return LocalTextPlan{}, fmt.Errorf("%w: %w: %w", ErrConsentSaved, ErrEmbeddingRuntimeUnavailable, err)
+			return LocalTextPlan{}, fmt.Errorf("%w: %w", ErrEmbeddingRuntimeUnavailable, err)
 		}
 		break
+	}
+	for _, profile := range plan.Profiles {
+		service := services[profile.Name]
+		if err := service.grantProfileConsent(ctx, service.profiles[profile.Name], nil); err != nil {
+			return LocalTextPlan{}, err
+		}
 	}
 	names := make([]string, 0, len(plan.Profiles))
 	for _, profile := range plan.Profiles {

@@ -66,8 +66,12 @@ media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error.
 
-Setup checks the server, rebuilds each profile, saves the choice, and restarts
-the daemon. If the check or rebuild fails, the previous choice stays active.
+Use HTTPS for public servers. HTTP supports loopback, private, and shared
+network addresses.
+
+Setup checks the server, grants consent, rebuilds each profile, saves the choice,
+and restarts the daemon. If the check fails, the previous consent and choice stay
+unchanged. If rebuilding fails, the previous choice stays active.
 Restarts restore saved profiles; profiles added later keep their providers.
 
 To switch to local text search, delete `local-text.json` beside the vault's

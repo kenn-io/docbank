@@ -126,7 +126,19 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 	return choice, nil
 }
 
-func mediaCapable(model string) bool { return strings.HasPrefix(model, "gemini-embedding-2") }
+func serverModelFamily(model string) string {
+	model, _, _ = strings.Cut(model, ":")
+	switch {
+	case strings.HasPrefix(model, "gemini-embedding-2"):
+		return "gemini"
+	case model == "embeddinggemma" || strings.HasPrefix(model, "embeddinggemma-2-text-") || strings.HasPrefix(model, "embeddinggemma2-text-"):
+		return "embeddinggemma"
+	default:
+		return ""
+	}
+}
+
+func mediaCapable(model string) bool { return serverModelFamily(model) == "gemini" }
 
 func collectMediaBindings(choice *config.LocalTextConfig, names []string, target processing.LocalTextTarget, candidate func(processing.LocalTextTarget, string) (config.Config, []string, error)) error {
 	for _, name := range names {
@@ -340,7 +352,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	compatibility := "server/" + store.LengthPrefixedSHA256(target.EmbeddingModel) + "/search/v1"
 	input := config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileCustom), CompatibilityID: compatibility,
 		Document: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}, Query: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}}
-	if mediaCapable(target.EmbeddingModel) || target.EmbeddingModel == "embeddinggemma-2-text-r914f7f8" {
+	if serverModelFamily(target.EmbeddingModel) != "" {
 		input.Document.Template = "title: none | text: {{content}}"
 		input.Query.Template = "task: search result | query: {{content}}"
 	}
@@ -358,6 +370,10 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	p.Embedder = &embedconfig.Embedder{API: embedconfig.APIKit, BaseURL: target.EmbeddingServer, Model: target.EmbeddingModel, Dims: target.EmbeddingDimensions, FingerprintSalt: identity, TimeoutSeconds: 120, TrustPrivateNetwork: true}
 	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: openAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,
 		AllowedCIDRs: []string{"0.0.0.0/0", "::/0"}, ProxyMode: "disabled", ConnectTimeout: config.Duration(10 * time.Second), KeepAlive: config.Duration(30 * time.Second), TLSHandshakeTimeout: config.Duration(10 * time.Second)}
+	endpoint, _ := url.Parse(target.EmbeddingServer)
+	if endpoint != nil && strings.EqualFold(endpoint.Scheme, "http") {
+		p.Runtime.AllowedCIDRs = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "::1/128", "fc00::/7"}
+	}
 	if direct {
 		p.InputKind = string(document.EmbeddingInputOriginalFile)
 		p.MaxInputBytes = 20 << 20

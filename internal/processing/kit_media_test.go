@@ -431,3 +431,25 @@ func TestKitMediaLimitBeforeBlobRead(t *testing.T) {
 		})
 	}
 }
+
+func TestKitMediaSimilarityMixedProfile(t *testing.T) {
+	t.Parallel()
+	fixture, mediaService, original, version := kitMediaFallbackFixture(t)
+	_, textSetup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	text := textSetup.Service.profiles["pdf"]
+	portable := text.portable
+	portable.Embeddings = append(slices.Clone(portable.Embeddings), mediaService.profiles["media"].portable.Embeddings...)
+	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"mixed": {Profile: portable, RenditionProvider: text.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": mediaService.profiles["media"].embedders[original.BindingID], original.BindingID: mediaService.profiles["media"].embedders[original.BindingID], "fallback": mediaService.profiles["media"].embedders["fallback"]}, Tokenizers: text.tokenizers}}})
+	require.NoError(t, err)
+	t.Cleanup(service.Stop)
+	selector := Selector{Profile: "mixed", NodeID: version.NodeID, ContentVersionID: version.ID}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, runOptions: processingRunOptions{directOnly: true}})
+	require.NoError(t, err)
+	require.NoError(t, fixture.blobs.Remove(version.BlobHash))
+	report, err := service.FindSimilar(t.Context(), SimilarRequest{Selector: selector, Fence: SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}}})
+	require.NoError(t, err)
+	require.Equal(t, original.BindingID, report.BindingID)
+	require.Nil(t, report.MissingCoverage)
+}

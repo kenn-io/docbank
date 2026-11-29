@@ -13,12 +13,15 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -32,6 +35,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/providerhttp"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/docbank/document/voyage/voyagetest"
 	"go.kenn.io/docbank/internal/config"
@@ -367,7 +371,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	refusedOutput, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", reject.URL, "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
 	require.Error(t, err)
 	t.Logf("server refusal output:\n%s", refusedOutput)
-	require.Contains(t, string(refusedOutput), "processing consent was saved")
+	require.NotContains(t, string(refusedOutput), "processing consent was saved")
 	require.Contains(t, string(refusedOutput), "embedding server choice was not saved")
 	after, err := readLocalText(root)
 	require.NoError(t, err)
@@ -497,37 +501,84 @@ func TestLocalTextServerModelCompatibility(t *testing.T) {
 }
 
 func TestLocalTextServerEmbeddingGemmaInput(t *testing.T) {
-	const model = "embeddinggemma-2-text-r914f7f8"
-	var received []embedclient.Input
-	handler := embedserver.Handler(serverTestBackend{}, []string{model})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
-		var request struct {
-			Inputs []embedclient.Input `json:"inputs"`
-		}
-		require.NoError(t, json.Unmarshal(body, &request))
-		received = append(received, request.Inputs...)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		handler.ServeHTTP(w, r)
-	}))
+	for _, model := range []string{"embeddinggemma-2-text-r914f7f8", "embeddinggemma:latest", "embeddinggemma2-text-f32-768-v1"} {
+		t.Run(model, func(t *testing.T) {
+			var received []embedclient.Input
+			handler := embedserver.Handler(serverTestBackend{}, []string{model})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				var request struct {
+					Inputs []embedclient.Input `json:"inputs"`
+				}
+				require.NoError(t, json.Unmarshal(body, &request))
+				received = append(received, request.Inputs...)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				handler.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+			target := processing.LocalTextTarget{EmbeddingServer: server.URL, EmbeddingModel: model, EmbeddingDimensions: 2}
+			candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
+			require.NoError(t, err)
+			candidate.EmbeddingProfiles = map[string]config.EmbeddingProfileConfig{"semantic": candidate.EmbeddingProfiles["semantic"]}
+			bundle, err := configureEmbeddingRuntimeBundle(candidate)
+			require.NoError(t, err)
+			provider := bundle.providers["semantic"]
+			descriptor := provider.Descriptor()
+			auth := document.EmbeddingAuthorization{ProviderID: descriptor.ID, DescriptorFingerprint: descriptor.Fingerprint, PolicyFingerprint: descriptor.PolicyFingerprint, MaxBatchItems: 2, MaxInputBytes: 1024, MaxResponseBytes: 1 << 20}
+			_, err = document.ExecuteEmbedding(t.Context(), provider, []document.EmbeddingInput{
+				{Key: "document", Role: document.EmbeddingRoleDocument, Kind: document.EmbeddingInputRenditionChunk, Text: "synthetic passage"},
+				{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "synthetic question"},
+			}, auth)
+			require.NoError(t, err)
+			require.Len(t, received, 2)
+			require.Equal(t, "title: none | text: synthetic passage", received[0].Text)
+			require.Equal(t, "task: search result | query: synthetic question", received[1].Text)
+		})
+	}
+}
+
+type syntheticResolver struct{ address netip.Addr }
+
+func (r syntheticResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return []netip.Addr{r.address}, nil
+}
+
+func TestLocalTextServerPlaintextEgress(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	defer server.Close()
-	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
-	target := processing.LocalTextTarget{EmbeddingServer: server.URL, EmbeddingModel: model, EmbeddingDimensions: 2}
-	candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
+	u, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	candidate.EmbeddingProfiles = map[string]config.EmbeddingProfileConfig{"semantic": candidate.EmbeddingProfiles["semantic"]}
-	bundle, err := configureEmbeddingRuntimeBundle(candidate)
-	require.NoError(t, err)
-	provider := bundle.providers["semantic"]
-	descriptor := provider.Descriptor()
-	auth := document.EmbeddingAuthorization{ProviderID: descriptor.ID, DescriptorFingerprint: descriptor.Fingerprint, PolicyFingerprint: descriptor.PolicyFingerprint, MaxBatchItems: 2, MaxInputBytes: 1024, MaxResponseBytes: 1 << 20}
-	_, err = document.ExecuteEmbedding(t.Context(), provider, []document.EmbeddingInput{
-		{Key: "document", Role: document.EmbeddingRoleDocument, Kind: document.EmbeddingInputRenditionChunk, Text: "synthetic passage"},
-		{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "synthetic question"},
-	}, auth)
-	require.NoError(t, err)
-	require.Len(t, received, 2)
-	require.Equal(t, "title: none | text: synthetic passage", received[0].Text)
-	require.Equal(t, "task: search result | query: synthetic question", received[1].Text)
+	cfg := localTextSourceConfig(t, server.URL, "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	for _, tc := range []struct {
+		name, scheme, ip string
+		want             string
+	}{{"loopback", "http", "127.0.0.1", "success"}, {"public HTTP", "http", "192.0.2.10", "denied"}, {"link-local HTTP", "http", "169.254.1.2", "denied"}, {"public HTTPS", "https", "192.0.2.10", "allowed"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := processing.LocalTextTarget{EmbeddingServer: tc.scheme + "://server.example:" + u.Port(), EmbeddingModel: "synthetic-model", EmbeddingDimensions: 2}
+			candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
+			require.NoError(t, err)
+			profile, err := candidate.EmbeddingProfile("semantic")
+			require.NoError(t, err)
+			transport, err := providerhttp.NewTransport(providerEgressPolicy(profile.Runtime.ProviderEgressConfig), syntheticResolver{netip.MustParseAddr(tc.ip)})
+			require.NoError(t, err)
+			defer transport.CloseIdleConnections()
+			ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.EmbeddingServer, nil)
+			require.NoError(t, err)
+			resp, err := (&http.Client{Transport: transport}).Do(req)
+			if tc.want == "success" {
+				require.NoError(t, err)
+				require.NoError(t, resp.Body.Close())
+				require.Equal(t, http.StatusNoContent, resp.StatusCode)
+			} else if tc.want == "denied" {
+				require.ErrorIs(t, err, providerhttp.ErrAddressDenied)
+			} else {
+				require.Error(t, err)
+				require.NotErrorIs(t, err, providerhttp.ErrAddressDenied)
+			}
+		})
+	}
 }
