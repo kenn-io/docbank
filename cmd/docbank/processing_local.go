@@ -45,9 +45,6 @@ func newProcessingLocalCommand() *cobra.Command {
 			closeClient := sync.OnceValue(c.Close)
 			defer func() { _ = closeClient() }()
 			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions}})
-			if code, _ := daemonconn.ProblemCode(err); code == "processing_profile_unavailable" && embeddingServer != "" {
-				return withHint(err, "nothing changed; each listed profile keeps its current provider")
-			}
 			if err != nil {
 				return err
 			}
@@ -61,7 +58,7 @@ func newProcessingLocalCommand() *cobra.Command {
 				return err
 			}
 			if err := applyLocalText(cmd.Context(), *plan); err != nil {
-				if code, _ := daemonconn.ProblemCode(err); plan.Target != nil && (code == "embedding_refused" || code == "embedding_runtime_unavailable") {
+				if code, _ := daemonconn.ProblemCode(err); plan.Target != nil && code == "embedding_runtime_unavailable" {
 					return withHint(err, fmt.Sprintf("the embedding server choice was not saved and the current setup stays active; check that %s is running and accepts requests from this computer, then run this command again", plan.Target.EmbeddingServer))
 				}
 				return err
@@ -70,13 +67,13 @@ func newProcessingLocalCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			saved, result := "text indexing choice saved", "Text indexing enabled for this vault and new imports."
+			result := "Text indexing enabled for this vault and new imports."
 			if plan.Target != nil {
-				saved, result = "embedding server choice saved", "Switched to the embedding server."
+				result = "Switched to the embedding server."
 			}
 			_, _, err = daemonconn.Restart(cmd.Context(), layout.Root, false)
 			if err != nil {
-				return withHint(fmt.Errorf("%s, but the daemon did not restart: %w", saved, err), `run "docbank daemon start" to activate it`)
+				return fmt.Errorf("text indexing choice saved; run docbank daemon start to activate it: %w", err)
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), result)
 			if err != nil {
@@ -97,12 +94,7 @@ func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (retErr error) 
 	if err != nil {
 		return err
 	}
-	defer func() {
-		// Join only a real close failure so the CLI can still unwrap transport errors.
-		if closeErr := c.Close(); closeErr != nil {
-			retErr = errors.Join(retErr, closeErr)
-		}
-	}()
+	defer func() { retErr = errors.Join(retErr, c.Close()) }()
 	body := &api.LocalTextApplyRequest{Server: plan.Server, PlanFingerprint: plan.Fingerprint, Consent: true}
 	if plan.Target != nil {
 		body.EmbeddingServer, body.EmbeddingModel, body.EmbeddingDimensions = plan.Target.EmbeddingServer, plan.Target.EmbeddingModel, plan.Target.EmbeddingDimensions
@@ -114,22 +106,8 @@ func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (retErr error) 
 func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 	if p.Target != nil {
-		moved := make(map[string]bool, len(p.Profiles))
 		for _, profile := range p.Profiles {
-			moved[profile.Name] = true
-			line := fmt.Sprintf("%s (%d documents)", profile.Name, profile.Documents)
-			if profile.Fallback > 0 {
-				line = fmt.Sprintf("%s (%d documents; %d outside server limits stay with their provider)", profile.Name, profile.Documents, profile.Fallback)
-			}
-			_, _ = fmt.Fprintf(w, "profile:\t%s\n", line)
-		}
-		// A retained reason can name a profile that has nothing to move.
-		for _, reason := range p.Retained {
-			name, _, _ := strings.Cut(reason, ": ")
-			if !moved[name] {
-				moved[name] = true
-				_, _ = fmt.Fprintf(w, "profile:\t%s (not moved)\n", name)
-			}
+			_, _ = fmt.Fprintf(w, "profile:\t%s\n", profile.Name)
 		}
 		_, _ = fmt.Fprintf(w, "server:\t%s\nmodel:\t%s\ndimensions:\t%d\n", p.Target.EmbeddingServer, p.Target.EmbeddingModel, p.Target.EmbeddingDimensions)
 	} else {
@@ -143,15 +121,8 @@ func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("write local text plan: %w", err)
 	}
-	// Blank lines separate the summary, the flow table, and the result.
-	if _, err := fmt.Fprintln(cmd.OutOrStdout()); err != nil {
-		return fmt.Errorf("write local text plan: %w", err)
-	}
 	if err := writeProcessingFlow(cmd, p.Flow); err != nil {
 		return err
-	}
-	if _, err := fmt.Fprintln(cmd.OutOrStdout()); err != nil {
-		return fmt.Errorf("write local text plan: %w", err)
 	}
 	return nil
 }

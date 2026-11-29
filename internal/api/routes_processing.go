@@ -814,9 +814,6 @@ func fromProcessingError(err error) error {
 	if errors.Is(err, processing.ErrConsentSaved) {
 		detailPrefix = "processing consent was saved: "
 	}
-	if refused, ok := errors.AsType[*processing.EmbeddingRefusedError](err); ok {
-		return NewError(http.StatusBadGateway, "embedding_refused", detailPrefix+refused.Error())
-	}
 	if imageSource, ok := errors.AsType[*processing.ImageSourceIneligibleError](err); ok {
 		return NewError(http.StatusUnprocessableEntity, "rendition_source_ineligible", detailPrefix+imageSource.Error())
 	}

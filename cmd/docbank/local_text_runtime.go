@@ -95,28 +95,15 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 	if err != nil {
 		return choice, err
 	}
-	if previous.EmbeddingServer == "" {
-		return choice, nil
-	}
-	choice.RetainedProfiles = maps.Clone(previous.RetainedProfiles)
-	if choice.RetainedProfiles == nil {
-		choice.RetainedProfiles = make(map[string]config.LocalTextServer)
-	}
-	choice.RetainedMedia = maps.Clone(previous.RetainedMedia)
-	if choice.RetainedMedia == nil {
-		choice.RetainedMedia = make(map[string]config.LocalTextServer)
-	}
-	oldTargets := maps.Clone(choice.RetainedProfiles)
-	for _, name := range previous.Profiles {
-		oldTargets[name] = config.LocalTextServer{Server: previous.EmbeddingServer, Model: previous.EmbeddingModel, Dimensions: previous.EmbeddingDimensions}
-		choice.RetainedProfiles[name] = oldTargets[name]
-	}
-	for _, name := range names {
-		delete(choice.RetainedProfiles, name)
-		if strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
-			delete(choice.RetainedMedia, name)
-		} else if previousTarget, ok := oldTargets[name]; ok && strings.HasPrefix(previousTarget.Model, "gemini-embedding-2") {
-			choice.RetainedMedia[name] = previousTarget
+	if !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
+		choice.MediaProfiles = maps.Clone(previous.MediaProfiles)
+		if previous.EmbeddingServer != "" && strings.HasPrefix(previous.EmbeddingModel, "gemini-embedding-2") {
+			if choice.MediaProfiles == nil {
+				choice.MediaProfiles = make(map[string]config.LocalTextServer)
+			}
+			for _, name := range previous.Profiles {
+				choice.MediaProfiles[name] = config.LocalTextServer{Server: previous.EmbeddingServer, Model: previous.EmbeddingModel, Dimensions: previous.EmbeddingDimensions}
+			}
 		}
 	}
 	return choice, nil
@@ -196,14 +183,7 @@ func localTextCandidate(cfg config.Config, mode, name string) (config.Config, er
 
 func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []string, error) {
 	if !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
-		previous, ok := choice.RetainedMedia[name]
-		if !ok {
-			previous, ok = choice.RetainedProfiles[name]
-			if slices.Contains(choice.Profiles, name) {
-				previous, ok = config.LocalTextServer{Server: choice.EmbeddingServer, Model: choice.EmbeddingModel, Dimensions: choice.EmbeddingDimensions}, true
-			}
-		}
-		if ok && strings.HasPrefix(previous.Model, "gemini-embedding-2") {
+		if previous, ok := choice.MediaProfiles[name]; ok {
 			var err error
 			cfg, _, err = localTextServerCandidate(cfg, processing.LocalTextTarget{EmbeddingServer: previous.Server, EmbeddingModel: previous.Model, EmbeddingDimensions: previous.Dimensions}, name)
 			if err != nil {
@@ -252,7 +232,7 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 		if !direct && !kitMedia && p.InputKind != string(document.EmbeddingInputRenditionChunk) {
 			continue
 		}
-		outputName, fallback := binding, mediaFallback(p)
+		outputName, fallback := binding, ""
 		if direct {
 			kitName, err := mediaKitBinding(cfg, &recipe, binding)
 			if err != nil {
@@ -275,25 +255,11 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 	return candidate, retained, nil
 }
 
-// mediaFallback returns the provider binding that a Kit media profile pairs with.
-func mediaFallback(p config.EmbeddingProfileConfig) string {
-	if p.Runtime == nil {
-		return ""
-	}
-	return p.Runtime.MediaFallbackBinding
-}
-
-// mediaKitBinding returns the Kit binding paired with a direct media binding. A new
-// binding is appended to the recipe; an existing one is reused (and later rewritten in
-// place) only if it is already in the recipe and paired to the direct binding.
 func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, binding string) (string, error) {
 	name := binding + "-kit"
-	existing, exists := cfg.EmbeddingProfiles[name]
+	_, exists := cfg.EmbeddingProfiles[name]
 	if !exists && len(name) <= 63 {
 		recipe.Embeddings = append(recipe.Embeddings, name)
-		return name, nil
-	}
-	if exists && slices.Contains(recipe.Embeddings, name) && existing.Embedder != nil && existing.Embedder.API == embedconfig.APIKit && mediaFallback(existing) == binding {
 		return name, nil
 	}
 	return "", fmt.Errorf("embedding binding %q cannot be created", name)
@@ -384,12 +350,14 @@ func projectLocalTextProfile(cfg config.Config, profiles map[string]processing.P
 func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.ProfileConfig, choice config.LocalTextConfig,
 	candidate func(processing.LocalTextTarget, string) (map[string]processing.ProfileConfig, config.Config, []string, error), logger *slog.Logger,
 ) (config.Config, []string) {
-	targets := maps.Clone(choice.RetainedProfiles)
-	if targets == nil {
-		targets = make(map[string]config.LocalTextServer)
-	}
+	targets := make(map[string]config.LocalTextServer)
 	for _, name := range choice.Profiles {
 		targets[name] = config.LocalTextServer{Server: choice.EmbeddingServer, Model: choice.EmbeddingModel, Dimensions: choice.EmbeddingDimensions}
+	}
+	for name, server := range choice.MediaProfiles {
+		if _, exists := targets[name]; !exists {
+			targets[name] = server
+		}
 	}
 	var selectedProfiles []string
 	for _, name := range slices.Sorted(maps.Keys(targets)) {

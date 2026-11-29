@@ -62,9 +62,7 @@ WebP images, PDFs up to six pages, and MP4 videos up to two minutes, each up to
 20 MiB. Other files stay with Voyage, which supports export but not text
 search. A text-only model leaves media unchanged. The preview lists each moved
 profile and a `retained:` line for each provider that stays; if nothing can
-move, the command saves nothing and exits with an error. Setup checks the
-server with one anonymous request to the URL plus `/embed` (`/v1/embed` without
-a path), rebuilds each profile, saves the choice, and restarts the daemon. A
+move, the command saves nothing and exits with an error. Setup checks the server, rebuilds each profile, saves the choice, and restarts the daemon. A
 failed check or rebuild keeps the previous choice. Restarts restore the saved
 profiles; profiles added later keep their providers. Run
 `docbank processing local --server local` to return to local text search.

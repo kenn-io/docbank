@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"image/color"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -73,25 +72,6 @@ func TestLocalTextServerPairsMedia(t *testing.T) {
 			require.Contains(t, retained, "photos: media over 20 MiB, six PDF pages, or two minutes remains with Voyage and supports export only")
 		})
 	}
-}
-
-func TestLocalTextServerReusesExistingKitMediaFallback(t *testing.T) {
-	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
-	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
-	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-
-	kit, err := serverEmbedding(cfg.EmbeddingProfiles["media"], target, true, "media")
-	require.NoError(t, err)
-	cfg.EmbeddingProfiles["media-kit"] = kit
-	photos := cfg.ProcessingProfiles["photos"]
-	photos.Embeddings = append(photos.Embeddings, "media-kit")
-	cfg.ProcessingProfiles["photos"] = photos
-
-	candidate, _, err := localTextServerCandidate(cfg, target, "photos")
-	require.NoError(t, err)
-	require.Equal(t, []string{"media", "media-kit"}, candidate.ProcessingProfiles["photos"].Embeddings)
-	require.Equal(t, target.EmbeddingServer, candidate.EmbeddingProfiles["media-kit"].Embedder.BaseURL)
-	require.Equal(t, "media", candidate.EmbeddingProfiles["media-kit"].Runtime.MediaFallbackBinding)
 }
 
 type serverTestBackend struct{}
@@ -217,9 +197,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err, string(output))
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profile:     archive")
-	require.Contains(t, string(output), "profile:     photos (4 documents; 1 outside server limits stay with their provider)")
+	require.Contains(t, string(output), "profile:     photos")
 	require.Contains(t, string(output), "kept:        photos: media over 20 MiB")
-	require.Contains(t, string(output), "\n\nSwitched to the embedding server.\n")
+	require.Contains(t, string(output), "Switched to the embedding server.")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, []string{"archive", "mixed", "photos"}, choice.Profiles)
@@ -261,22 +241,6 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: rejectBody.Server, EmbeddingServer: rejectBody.EmbeddingServer, EmbeddingModel: rejectBody.EmbeddingModel, EmbeddingDimensions: rejectBody.EmbeddingDimensions, PlanFingerprint: rejectPlan.Fingerprint, Consent: true}})
 	require.ErrorContains(t, err, "embedding server is unavailable")
-	// This server answers the setup check, then refuses every document.
-	refuse := httptest.NewServer(http.StripPrefix("/api/v1/servers/example", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil || !bytes.Contains(body, []byte("query: setup")) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}).ServeHTTP(w, r)
-	})))
-	defer refuse.Close()
-	output, err = exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", refuse.URL+"/api/v1/servers/example", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
-	require.Error(t, err)
-	t.Logf("refused output:\n%s", output)
-	require.Contains(t, string(output), "\n\nerror: daemon error (502 embedding_refused): processing consent was saved: the embedding server refused to embed documents (authorization)\n")
-	require.Contains(t, string(output), "hint: the embedding server choice was not saved and the current setup stays active; check that "+refuse.URL+"/api/v1/servers/example is running")
 	after, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, choice, after)

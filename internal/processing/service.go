@@ -261,7 +261,7 @@ type Plan struct {
 	RenditionIneligibleReason string `json:",omitzero"`
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, failUnavailable bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex bool }
 
 type StartRequest struct {
 	runOptions      processingRunOptions
@@ -1955,9 +1955,6 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			if status.State == "abandoned" {
 				return jobIDs, ErrPlanChanged
 			}
-			if options.failUnavailable && status.State == "retry_wait" && status.FailureCode == store.EmbeddingFailureProviderUnavailable {
-				return jobIDs, ErrEmbeddingRuntimeUnavailable
-			}
 			if status.State == "failed" && status.FailureCode == store.EmbeddingFailureAuthorization {
 				// Provider credentials and consent share a durable failure category.
 				// Preserve provider partial results when this binding still has consent.
@@ -1987,31 +1984,6 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		return jobIDs, nil
 	}
 	return jobIDs, service.rebuildVectorSpaces(ctx, vectorSpaces)
-}
-
-// mediaFallback reports whether a source routes to its profile's fallback binding.
-func (service *Service) mediaFallback(ctx context.Context, profile configuredProfile, versionID string) (bool, error) {
-	if len(profile.mediaFallbackBindings) == 0 {
-		return false, nil
-	}
-	version, err := service.catalog.ContentVersionByID(ctx, versionID)
-	if err != nil {
-		return false, err
-	}
-	if !kitMediaType(version.MimeType) {
-		return false, nil
-	}
-	for kitName := range profile.mediaFallbackBindings {
-		index := slices.IndexFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool { return binding.Name == kitName })
-		if index < 0 || profile.embedders[kitName] == nil {
-			return false, fmt.Errorf("media binding %q is not configured", kitName)
-		}
-		eligible, err := service.kitMediaEligible(ctx, version, profile, profile.portable.Embeddings[index])
-		if err != nil || !eligible {
-			return err == nil, err
-		}
-	}
-	return false, nil
 }
 
 func (service *Service) kitMediaEligible(ctx context.Context, version store.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {

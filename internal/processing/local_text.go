@@ -29,16 +29,6 @@ type LocalTextRetainedError struct{ Reasons []string }
 
 func (e *LocalTextRetainedError) Error() string { return strings.Join(e.Reasons, "; ") }
 
-// EmbeddingRefusedError reports a provider that rejected the request's authorization.
-type EmbeddingRefusedError struct{ Server bool }
-
-func (e *EmbeddingRefusedError) Error() string {
-	if e.Server {
-		return fmt.Sprintf("the embedding server refused to embed documents (%s)", store.EmbeddingFailureAuthorization)
-	}
-	return fmt.Sprintf("the embedding provider refused to embed documents (%s)", store.EmbeddingFailureAuthorization)
-}
-
 type LocalTextTarget struct {
 	Server              string `json:"server"`
 	EmbeddingServer     string `json:"embedding_server"`
@@ -49,9 +39,6 @@ type LocalTextTarget struct {
 type LocalTextProfilePlan struct {
 	Name        string `json:"name"`
 	Fingerprint string `json:"fingerprint"`
-	Documents   int    `json:"documents"`
-	// Fallback counts media outside the server's limits that stays with its provider.
-	Fallback int `json:"fallback,omitempty"`
 }
 
 type LocalTextPlan struct {
@@ -90,7 +77,6 @@ type LocalTextSetup struct {
 
 	CandidateTarget func(LocalTextTarget, string) (*Service, []string, error)
 	SaveTarget      func([]string, LocalTextTarget) error
-	failUnavailable bool
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -216,27 +202,6 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 			return plan, services, err
 		}
 		reviewed := LocalTextProfilePlan{Name: name, Fingerprint: profile.record.Fingerprint}
-		fill := &LocalTextSetup{Service: service, Selected: name}
-		for after := ""; ; {
-			items, err := fill.pendingTargets(ctx, after, 1000, false)
-			if err != nil {
-				return plan, services, err
-			}
-			reviewed.Documents += len(items)
-			for _, item := range items {
-				fallback, err := service.mediaFallback(ctx, profile, item.ContentVersionID)
-				if err != nil {
-					return plan, services, err
-				}
-				if fallback {
-					reviewed.Fallback++
-				}
-			}
-			if len(items) < 1000 {
-				break
-			}
-			after = items[len(items)-1].ContentVersionID
-		}
 		plan.Flow = append(plan.Flow, operation.Flow...)
 		plan.RetainedClasses = append(plan.RetainedClasses, operation.RetainedClasses...)
 		plan.Profiles = append(plan.Profiles, reviewed)
@@ -323,7 +288,7 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 }
 
 func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) error {
-	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, failUnavailable: true}
+	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger}
 	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
 		List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
 	return errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
@@ -568,7 +533,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		return nil
 	}
 	job, err := setup.Service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint,
-		runOptions: processingRunOptions{retryUnavailable: true, deferIndex: true, failUnavailable: setup.failUnavailable}})
+		runOptions: processingRunOptions{retryUnavailable: true, deferIndex: true}})
 	if errors.Is(err, document.ErrTokenizerLimit) {
 		setup.skip(item, "tokenizer_limit")
 		return nil
@@ -593,10 +558,6 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			switch status.FailureCode {
 			case store.EmbeddingFailureInvalidResponse, store.EmbeddingFailureInputRejected, store.EmbeddingFailureStaleAuthority:
 				skipCode = string(status.FailureCode)
-			case store.EmbeddingFailureAuthorization:
-				embedder := profile.embedders[status.BindingID]
-				server := embedder != nil && embedder.Descriptor().ID == openaicompat.ProviderID
-				err = errors.Join(err, &EmbeddingRefusedError{Server: server})
 			default:
 				err = errors.Join(err, fmt.Errorf("local text embedding job %s failed: %s", id, status.FailureCode))
 			}

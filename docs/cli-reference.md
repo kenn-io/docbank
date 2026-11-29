@@ -1430,9 +1430,7 @@ the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
 
-With all three `--embedding-*` flags and no `--server`, `local` moves every
-consented profile it can to a Kit embedding server instead. See
-[Local text search](usage/document-processing.md#set-up-local-text-search).
+See [Local text search](usage/document-processing.md#set-up-local-text-search) for embedding server setup.
 
 Not in the latest release yet.
 

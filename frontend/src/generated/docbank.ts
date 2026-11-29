@@ -3970,8 +3970,6 @@ export interface ProcessingFlowHop {
 }
 
 export interface LocalTextProfilePlan {
-  documents: number;
-  fallback?: number;
   fingerprint: string;
   name: string;
 }

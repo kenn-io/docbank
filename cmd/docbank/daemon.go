@@ -342,6 +342,15 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		}
 		inherited = choice.Profile != ""
 	}
+	if choice.EmbeddingServer != "" && strings.HasPrefix(choice.EmbeddingModel, "gemini-embedding-2") {
+		choice.MediaProfiles = maps.Clone(choice.MediaProfiles)
+		if choice.MediaProfiles == nil {
+			choice.MediaProfiles = make(map[string]config.LocalTextServer)
+		}
+		for _, name := range choice.Profiles {
+			choice.MediaProfiles[name] = config.LocalTextServer{Server: choice.EmbeddingServer, Model: choice.EmbeddingModel, Dimensions: choice.EmbeddingDimensions}
+		}
+	}
 	baseConfig := cfg
 	candidateProfiles := func(mode, name string) (map[string]processing.ProfileConfig, config.Config, error) {
 		candidate, err := localTextCandidate(baseConfig, mode, name)

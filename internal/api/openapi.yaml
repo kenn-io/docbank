@@ -8746,12 +8746,6 @@ components:
     LocalTextProfilePlan:
       additionalProperties: false
       properties:
-        documents:
-          format: int64
-          type: integer
-        fallback:
-          format: int64
-          type: integer
         fingerprint:
           type: string
         name:
@@ -8759,7 +8753,6 @@ components:
       required:
         - name
         - fingerprint
-        - documents
       type: object
       x-go-type: processing.LocalTextProfilePlan
       x-go-type-import:
