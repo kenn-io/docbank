@@ -2468,6 +2468,13 @@ expiry returns 404 `download_not_found`. Expiry and shutdown revoke tickets
 without removing retained content. For the MCP relay, proxy setup, and transfer
 limits, see [Download originals](../usage/mcp.md#download-originals).
 
+Browser cleanup uses authenticated `DELETE /api/daemon/web-download?ticket=…`.
+It returns 204 when the session cancels its ticket or the ticket is already
+absent, including after GET consumed it. This lets closing a reader race file
+delivery without a spurious error. Cancelling another session's retained ticket
+returns 404 and leaves that ticket usable. Cancellation never restores a spent
+ticket or interrupts a GET that already owns the download.
+
 `GET /nodes/{id}/provenance` returns the requested file node, its live path
 when one exists, and a bounded newest-ingest-first page from one read snapshot.
 Each fact carries its canonical SHA-256 identity, active/superseded state,
