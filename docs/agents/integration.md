@@ -590,6 +590,10 @@ display choices, and hide or unhide operations stay silent. Events carry node
 identity and revision, and an API key can observe file nodes belonging to hidden
 photos. Browser sessions cannot read this feed.
 
+Replacement declarations and effective-window edits stay silent. The feed
+cannot synchronize a validity cache. Read document validity again when you
+need a current answer. Trash and restore still publish their ordinary events.
+
 Email inventory selection and a new terminal body result each emit an event,
 including when a body changes from pending to unavailable. Republishing the
 selected inventory or an existing body result stays silent.

@@ -26,6 +26,12 @@ import (
 // checkMetadataImportCatalogsPostgres imports, by subtest name.
 func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 	seeds := retainedMetadataCatalogSeeds()
+	seeds["NUL validity note"] = func(t *testing.T) *Store {
+		t.Helper()
+		s := newTestStore(t)
+		seedNULValidityDeclarations(t, s)
+		return s
+	}
 	seeds["NUL watch"] = func(t *testing.T) *Store {
 		t.Helper()
 		return seedNULWatch(t, newTestStore(t))
@@ -424,6 +430,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 	t.Parallel()
 	seeds := metadataImportCatalogSeeds()
 	requiredKinds := map[string][]string{
+		"NUL validity note":               {"node_supersession", "node_effective_window"},
 		"NUL watch":                       {"watch_source"},
 		"NUL package header":              {"package", "package_volume"},
 		"NUL preview":                     {"visual_preview_generation"},

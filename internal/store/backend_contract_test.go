@@ -2577,7 +2577,7 @@ var backendSuites = []backendSuite{
 		{"AuditEnrollmentChangedPreview", nil, checkAuditEnrollmentChangedPreviewPostgres},
 		{"AuditEnrollmentPhotoReceipt", nil, checkAuditEnrollmentPhotoReceiptPostgres},
 	}},
-	{name: "documents", postgres: "native operations", scope: "Ordinary and audited creation, replacement, revert and moves; directory search-scope normalization; physical and photo effects.", scenarios: []backendScenario{
+	{name: "documents", postgres: "native operations", scope: "Ordinary and audited creation, replacement, revert and moves; directory search-scope normalization; validity declarations; physical and photo effects.", scenarios: []backendScenario{
 		{"SearchUnderPathNormalization", func(t *testing.T) {
 			t.Helper()
 			checkSearchUnderPathNormalization(t, newTestStore)
@@ -2592,6 +2592,11 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkDocumentWrites(t, newPostgresQueryStore)
 		}},
+		{"SupersessionLifecycle", nil, func(t *testing.T) {
+			t.Helper()
+			checkSupersessionLifecycle(t, newPostgresQueryStore(t))
+		}},
+		{"SupersessionMetadataGraphValidation", nil, checkSupersessionMetadataGraphValidationPostgres},
 		{"DocumentNegativeSize", nil, checkDocumentNegativeSizePostgres},
 		{"DocumentPhotoMaintenance", nil, checkDocumentPhotoMaintenancePostgres},
 		{"DocumentSidecarWork", nil, checkDocumentSidecarWorkPostgres},
