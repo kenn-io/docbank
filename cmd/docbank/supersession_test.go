@@ -153,6 +153,7 @@ func TestSupersessionCLIRejectsInvalidFlags(t *testing.T) {
 		{[]string{"document", "effective", "/new.txt", "--clear", "--from", "2025-01-01"}, "--clear"},
 		{[]string{"document", "effective", "/new.txt"}, "provide --from or --to"},
 		{[]string{"document", "effective", "/new.txt", "--from", "", "--to", "2025-03-01"}, "use --clear"},
+		{[]string{"document", "effective", "/new.txt", "--from", "2025-01-01", "--to", ""}, "use --clear"},
 	} {
 		_, err := runCLI(t, tc.args...)
 		require.ErrorContains(t, err, tc.want)
@@ -179,9 +180,9 @@ func TestValidityTextOutput(t *testing.T) {
 			view: api.NodeValidity{
 				Node: api.Node{ID: 5, Path: "/lease\x1b[31m.txt", Revision: 1}, State: "superseded", AsOf: "2025-06-01",
 				Predecessors: []api.SupersessionLink{{PredecessorID: 3, SuccessorID: 5, RecordedAt: "2025-01-01T00:00:00Z", Note: "a\nSuccessor: id:9"}},
-				Successors:   []api.SupersessionLink{{SuccessorID: 6, PredecessorID: 5, RecordedAt: "2025-01-01T00:00:00Z"}},
+				Successors:   []api.SupersessionLink{{SuccessorID: 6, PredecessorID: 5, RecordedAt: "2025-01-01T00:00:00Z", Note: "b\x1b[31m\nReplaces: id:9"}},
 			},
-			want: "\"/lease\\x1b[31m.txt\": superseded (as of 2025-06-01)\nReplaces: id:3 \"a\\nSuccessor: id:9\"\nSuccessor: id:6\n",
+			want: "\"/lease\\x1b[31m.txt\": superseded (as of 2025-06-01)\nReplaces: id:3 \"a\\nSuccessor: id:9\"\nSuccessor: id:6 \"b\\x1b[31m\\nReplaces: id:9\"\n",
 		},
 		{
 			name: "snapshot path",
