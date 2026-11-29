@@ -179,15 +179,18 @@ func (r *webDownloadRegistry) cancel(owner, token string) bool {
 	key := sha256.Sum256([]byte(token))
 	r.mu.Lock()
 	ticket, ok := r.tickets[key]
-	if ok && ticket.owner == owner {
-		delete(r.tickets, key)
-	} else {
-		ok = false
-	}
-	r.mu.Unlock()
 	if !ok {
+		r.mu.Unlock()
+		// A GET consumes the ticket before sending its body. Browser cleanup
+		// can race that response, and an absent ticket needs no further cleanup.
+		return true
+	}
+	if ticket.owner != owner {
+		r.mu.Unlock()
 		return false
 	}
+	delete(r.tickets, key)
+	r.mu.Unlock()
 	ticket.timer.Stop()
 	ticket.release()
 	return true

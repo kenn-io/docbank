@@ -253,6 +253,38 @@ test("reads PDFs and Markdown from file rows without a page runtime", async ({
   await expect(reader.getByRole("button", { name: "Redact PDF", exact: true })).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(frozenPDF).toBeFocused();
+  // Hold a consumed download at the network boundary, then close its reader.
+  // The server has already removed the ticket when browser cleanup cancels it.
+  let markConsumed!: () => void;
+  const consumed = new Promise<void>((resolve) => {
+    markConsumed = resolve;
+  });
+  let releaseResponse!: () => void;
+  const released = new Promise<void>((resolve) => {
+    releaseResponse = resolve;
+  });
+  const downloadRoute = "**/api/daemon/web-download/file?ticket=*";
+  await page.route(downloadRoute, async (route) => {
+    await route.fetch();
+    markConsumed();
+    await released;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await frozenPDF.dblclick();
+    await expect(reader).toBeVisible();
+    await consumed;
+    const cancellation = page.waitForResponse(
+      (response) =>
+        response.request().method() === "DELETE" &&
+        new URL(response.url()).pathname === "/api/daemon/web-download",
+    );
+    await page.keyboard.press("Escape");
+    expect((await cancellation).status()).toBe(204);
+  } finally {
+    releaseResponse();
+    await page.unrouteAll({ behavior: "wait" });
+  }
   expect(errors).toEqual([]);
   expect(externalRequests).toEqual([]);
 });

@@ -327,6 +327,12 @@ func TestWebPreviewTicketCancellationIsOwnerScopedAndSessionRevoked(t *testing.T
 	assert.Equal(t, http.StatusOK, response.StatusCode)
 	require.NoError(t, response.Body.Close())
 
+	// Serving a file consumes its ticket before the browser receives the body.
+	// Closing that preview can still send a cancellation for the same ticket.
+	response = cancelWebDownload(t, ts, firstSession, firstURL)
+	assert.Equal(t, http.StatusNoContent, response.StatusCode)
+	require.NoError(t, response.Body.Close())
+
 	cancelledURL := readyWebDownloadURL(t, prepareWebDownload(t, ts, firstSession, authority))
 	response = cancelWebDownload(t, ts, firstSession, cancelledURL)
 	assert.Equal(t, http.StatusNoContent, response.StatusCode)
@@ -336,6 +342,10 @@ func TestWebPreviewTicketCancellationIsOwnerScopedAndSessionRevoked(t *testing.T
 	response, err = ts.Client().Do(request)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusNotFound, response.StatusCode)
+	require.NoError(t, response.Body.Close())
+
+	response = cancelWebDownload(t, ts, firstSession, cancelledURL)
+	assert.Equal(t, http.StatusNoContent, response.StatusCode)
 	require.NoError(t, response.Body.Close())
 
 	revokedURL := readyWebDownloadURL(t, prepareWebDownload(t, ts, firstSession, authority))
