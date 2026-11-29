@@ -70,11 +70,13 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 		name      string
 		failure   error
 		rendition bool
+		probe     bool
 		expected  string
 	}{
-		{"rendition", nil, true, ""},
-		{"malformed", document.ErrEmbeddingInvalidResult, false, string(store.EmbeddingFailureInvalidResponse)},
-		{"rejected", errors.New("synthetic document rejection"), false, string(store.EmbeddingFailureInputRejected)},
+		{"rendition", nil, true, false, ""},
+		{"malformed", document.ErrEmbeddingInvalidResult, false, false, string(store.EmbeddingFailureInvalidResponse)},
+		{"rejected", errors.New("synthetic document rejection"), false, false, string(store.EmbeddingFailureInputRejected)},
+		{"probe", errors.New("synthetic probe failure"), false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -88,7 +90,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 				require.NoError(t, err)
 				var calls atomic.Int64
 				provider := localTextEmbeddingProvider{descriptor: descriptor, embed: func(context.Context) error {
-					if calls.Add(1) > 1 {
+					if calls.Add(1) > 1 || tc.probe {
 						return tc.failure
 					}
 					return nil
@@ -105,66 +107,47 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 				source := original.Service
 				saved := false
 				setup := &LocalTextSetup{Service: source, Selected: "pdf"}
+				var consent []store.ProviderOperationAuthorizationRequest
 				setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []string, error) {
 					profile := source.profiles["pdf"]
-					service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: profile.portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers, EmbeddingClassifiers: map[string]func(error) (EmbeddingProviderFailure, time.Duration){"chunk": func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderPermanent, 0 }}}}})
+					portable := profile.portable
+					portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
+					portable.Embeddings[0].AuthorizationFingerprint = workerHash("candidate-auth")
+					service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers, EmbeddingClassifiers: map[string]func(error) (EmbeddingProviderFailure, time.Duration){"chunk": func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderPermanent, 0 }}}}})
+					if err == nil {
+						consent = service.profileConsentRequests(service.profiles[name])
+					}
 					return service, nil, err
 				}
 				setup.SaveTarget = func([]string, LocalTextTarget) error { saved = true; return nil }
 				target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
 				plan, err := setup.PlanTarget(t.Context(), target)
 				require.NoError(t, err)
+				if tc.probe {
+					for _, request := range consent {
+						_, err = fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
+						require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+					}
+				}
 				_, err = setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
-				if tc.rendition {
+				if tc.probe {
+					require.ErrorIs(t, err, ErrEmbeddingRuntimeUnavailable)
+					require.NotErrorIs(t, err, ErrConsentSaved)
+					for _, request := range consent {
+						_, consentErr := fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
+						require.ErrorIs(t, consentErr, store.ErrProcessingConsentRequired)
+					}
+				} else if tc.rendition {
 					require.ErrorIs(t, err, ErrRenditionFailed)
 				} else {
 					require.ErrorContains(t, err, tc.expected)
 					require.Greater(t, calls.Load(), int64(1))
 				}
-				require.ErrorIs(t, err, ErrConsentSaved)
+				if !tc.probe {
+					require.ErrorIs(t, err, ErrConsentSaved)
+				}
 				require.False(t, saved)
 			})
 		})
-	}
-}
-
-func TestLocalTextServerProbeFailureLeavesConsentUnchanged(t *testing.T) {
-	t.Parallel()
-	descriptor := embeddingWorkerDescriptor(t)
-	descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
-	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
-	require.NoError(t, err)
-	provider := localTextEmbeddingProvider{descriptor: descriptor, embed: func(context.Context) error { return errors.New("synthetic probe failure") }}
-	fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
-	source := original.Service
-	setup := &LocalTextSetup{Service: source, Selected: "pdf"}
-	var consent []store.ProviderOperationAuthorizationRequest
-	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []string, error) {
-		profile := source.profiles["pdf"]
-		portable := profile.portable
-		portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
-		portable.Embeddings[0].AuthorizationFingerprint = workerHash("candidate-auth")
-		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}}})
-		if err == nil {
-			consent = service.profileConsentRequests(service.profiles[name])
-		}
-		return service, nil, err
-	}
-	saved := false
-	setup.SaveTarget = func([]string, LocalTextTarget) error { saved = true; return nil }
-	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
-	plan, err := setup.PlanTarget(t.Context(), target)
-	require.NoError(t, err)
-	for _, request := range consent {
-		_, err = fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
-		require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
-	}
-	_, err = setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
-	require.ErrorIs(t, err, ErrEmbeddingRuntimeUnavailable)
-	require.NotErrorIs(t, err, ErrConsentSaved)
-	require.False(t, saved)
-	for _, request := range consent {
-		_, err = fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
-		require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
 	}
 }

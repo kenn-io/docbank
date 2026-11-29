@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"maps"
 	"math"
 	"net/http/httptest"
 	"os"
@@ -189,6 +190,17 @@ func TestKitMediaFallbackStatus(t *testing.T) {
 	require.True(t, missingRequiredEmbedding(withOtherRequired, []store.EmbeddingJobStatus{{BindingID: "fallback", State: "completed"}}))
 }
 
+type cancelInspectionProvider struct {
+	document.EmbeddingProvider
+	cancel context.CancelFunc
+}
+
+func (p cancelInspectionProvider) Descriptor() document.EmbeddingDescriptor {
+	descriptor := p.EmbeddingProvider.Descriptor()
+	p.cancel()
+	return descriptor
+}
+
 func TestKitMediaFallbackCoverage(t *testing.T) {
 	t.Parallel()
 	fixture, service, original, version := kitMediaFallbackFixture(t)
@@ -247,8 +259,11 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 		}
 	}
 	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err = service.Coverage(canceled, "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{damagedNode.CurrentVersionID}})
+	defer cancel()
+	profile := service.profiles["media"]
+	profile.embedders = maps.Clone(profile.embedders)
+	profile.embedders[original.BindingID] = cancelInspectionProvider{EmbeddingProvider: profile.embedders[original.BindingID], cancel: cancel}
+	_, err = service.coverageSkippedBindings(canceled, damagedNode.CurrentVersionID, profile)
 	require.ErrorIs(t, err, context.Canceled)
 	other, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(16, 16, color.Black)))
 	require.NoError(t, err)
@@ -299,6 +314,30 @@ func TestKitMediaFallbackStartAndSimilarity(t *testing.T) {
 	similar, err := service.FindSimilar(t.Context(), SimilarRequest{Selector: selector, Fence: SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}}})
 	require.NoError(t, err)
 	require.Equal(t, original.BindingID, similar.BindingID)
+	t.Run("mixed profile", func(t *testing.T) {
+		mediaService := service
+		descriptor := embeddingWorkerDescriptor(t)
+		descriptor.ModelRevision, descriptor.Fingerprint = "text-v1", ""
+		descriptor, err := document.NewEmbeddingDescriptor(descriptor)
+		require.NoError(t, err)
+		_, textSetup := newLocalTextBackfillFixture(t, newWorkerProvider(t), localTextEmbeddingProvider{descriptor: descriptor})
+		text := textSetup.Service.profiles["pdf"]
+		portable := text.portable
+		portable.Embeddings = append(slices.Clone(portable.Embeddings), mediaService.profiles["media"].portable.Embeddings...)
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"mixed": {Profile: portable, RenditionProvider: text.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": text.embedders["chunk"], original.BindingID: mediaService.profiles["media"].embedders[original.BindingID], "fallback": mediaService.profiles["media"].embedders["fallback"]}, Tokenizers: text.tokenizers}}})
+		require.NoError(t, err)
+		t.Cleanup(service.Stop)
+		selector := Selector{Profile: "mixed", NodeID: version.NodeID, ContentVersionID: version.ID}
+		plan, err := service.Plan(t.Context(), selector)
+		require.NoError(t, err)
+		_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, runOptions: processingRunOptions{directOnly: true}})
+		require.NoError(t, err)
+		require.NoError(t, fixture.blobs.Remove(version.BlobHash))
+		report, err := service.FindSimilar(t.Context(), SimilarRequest{Selector: selector, Fence: SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}}})
+		require.NoError(t, err)
+		require.Equal(t, original.BindingID, report.BindingID)
+		require.Nil(t, report.MissingCoverage)
+	})
 }
 
 func TestKitMediaIndexAndSearch(t *testing.T) {
@@ -457,30 +496,4 @@ func TestKitMediaLimitBeforeBlobRead(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestKitMediaSimilarityMixedProfile(t *testing.T) {
-	t.Parallel()
-	fixture, mediaService, original, version := kitMediaFallbackFixture(t)
-	descriptor := embeddingWorkerDescriptor(t)
-	descriptor.ModelRevision, descriptor.Fingerprint = "text-v1", ""
-	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
-	require.NoError(t, err)
-	_, textSetup := newLocalTextBackfillFixture(t, newWorkerProvider(t), localTextEmbeddingProvider{descriptor: descriptor})
-	text := textSetup.Service.profiles["pdf"]
-	portable := text.portable
-	portable.Embeddings = append(slices.Clone(portable.Embeddings), mediaService.profiles["media"].portable.Embeddings...)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"mixed": {Profile: portable, RenditionProvider: text.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": text.embedders["chunk"], original.BindingID: mediaService.profiles["media"].embedders[original.BindingID], "fallback": mediaService.profiles["media"].embedders["fallback"]}, Tokenizers: text.tokenizers}}})
-	require.NoError(t, err)
-	t.Cleanup(service.Stop)
-	selector := Selector{Profile: "mixed", NodeID: version.NodeID, ContentVersionID: version.ID}
-	plan, err := service.Plan(t.Context(), selector)
-	require.NoError(t, err)
-	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, runOptions: processingRunOptions{directOnly: true}})
-	require.NoError(t, err)
-	require.NoError(t, fixture.blobs.Remove(version.BlobHash))
-	report, err := service.FindSimilar(t.Context(), SimilarRequest{Selector: selector, Fence: SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}}})
-	require.NoError(t, err)
-	require.Equal(t, original.BindingID, report.BindingID)
-	require.Nil(t, report.MissingCoverage)
 }

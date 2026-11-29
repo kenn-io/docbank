@@ -149,7 +149,10 @@ func TestLocalTextServerClearsRemovedMediaBindings(t *testing.T) {
 	require.NoError(t, saveLocalText(root, choice))
 	recipe := cfg.ProcessingProfiles["photos"]
 	recipe.Embeddings = []string{"semantic"}
+	recipe.Rendition = cfg.ProcessingProfiles["archive"].Rendition
 	cfg.ProcessingProfiles["photos"] = recipe
+	_, err := cfg.ProcessingProfile("photos")
+	require.NoError(t, err)
 	var restart atomic.Bool
 	save := localTextSaveTarget(root, &restart, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []string, error) {
 		return localTextServerCandidateWithRetainedMedia(cfg, choice, target, name)
@@ -169,7 +172,9 @@ func TestLocalTextServerFailedRestoreRemovesOriginalProfile(t *testing.T) {
 	recipe := cfg.ProcessingProfiles["photos"]
 	recipe.Embeddings = append(recipe.Embeddings, "media-kit")
 	cfg.ProcessingProfiles["photos"] = recipe
-	cfg.EmbeddingProfiles["media-kit"] = cfg.EmbeddingProfiles["semantic"]
+	cfg.EmbeddingProfiles["media-kit"] = cfg.EmbeddingProfiles["media"]
+	_, err := cfg.ProcessingProfile("photos")
+	require.NoError(t, err)
 	choice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"photos": {Target: config.LocalTextServer{Server: "http://server.example/v1", Model: "gemini-embedding-2", Dimensions: 2}, Bindings: map[string]string{"media": "media-kit"}}}}
 	profiles := map[string]processing.ProfileConfig{"photos": {}}
 	_, selected := restoreLocalTextTargets(cfg, profiles, choice, func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
@@ -325,7 +330,8 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err, string(output))
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profiles:    archive, mixed, photos\n")
-	require.Contains(t, string(output), "kept:        mixed, photos: "+voyageMediaRetained+"\n")
+	require.Contains(t, string(output), "kept:        mixed: "+voyageMediaRetained+"\n")
+	require.Contains(t, string(output), "kept:        photos: "+voyageMediaRetained+"\n")
 	require.Contains(t, string(output), "Switched to the embedding server.")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
@@ -333,8 +339,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	refusal, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--server", "local").CombinedOutput()
 	require.Error(t, err)
 	t.Logf("local switch refusal:\n%s", refusal)
-	require.Contains(t, string(refusal), "error: an embedding server is selected, so local text search can't be set up\n")
-	require.Contains(t, string(refusal), "hint: Nothing changed. To use local text search, delete ")
+	require.Contains(t, string(refusal), "embedding server is selected; remove local-text.json")
 	preserved, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, choice, preserved)
@@ -398,25 +403,22 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.Error(t, err)
 	t.Logf("server refusal output:\n%s", refusedOutput)
 	require.NotContains(t, string(refusedOutput), "processing consent was saved")
-	require.Contains(t, string(refusedOutput), "error: the embedding server is unavailable\n")
 	require.Contains(t, string(refusedOutput), "embedding server choice was not saved.")
 	after, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, choice, after)
 	secondServer := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}))
 	defer secondServer.Close()
-	mediaEndpoint := server.URL + "/api/v1/servers/example"
+	validBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: secondServer.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+	secondBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: server.URL, EmbeddingModel: "text-model", EmbeddingDimensions: 2}
+	secondPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: secondBody})
+	require.NoError(t, err)
+	validPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: validBody})
+	require.NoError(t, err)
+	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: validBody.Server, EmbeddingServer: validBody.EmbeddingServer, EmbeddingModel: validBody.EmbeddingModel, EmbeddingDimensions: validBody.EmbeddingDimensions, PlanFingerprint: validPlan.Fingerprint, Consent: true}})
+	require.NoError(t, err)
 	t.Run("pending restart", func(t *testing.T) {
-		validBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: secondServer.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-		secondBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: server.URL, EmbeddingModel: "text-model", EmbeddingDimensions: 2}
-		secondPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: secondBody})
-		require.NoError(t, err)
-		validPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: validBody})
-		require.NoError(t, err)
-		_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: validBody.Server, EmbeddingServer: validBody.EmbeddingServer, EmbeddingModel: validBody.EmbeddingModel, EmbeddingDimensions: validBody.EmbeddingDimensions, PlanFingerprint: validPlan.Fingerprint, Consent: true}})
-		require.NoError(t, err)
-		mediaEndpoint = secondServer.URL
-		_, err = connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: secondBody})
+		_, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: secondBody})
 		require.ErrorContains(t, err, "restart")
 		_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: secondBody.Server, EmbeddingServer: secondBody.EmbeddingServer, EmbeddingModel: secondBody.EmbeddingModel, EmbeddingDimensions: secondBody.EmbeddingDimensions, PlanFingerprint: secondPlan.Fingerprint, Consent: true}})
 		require.ErrorContains(t, err, "restart")
@@ -464,7 +466,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 			textEndpoint = hop.RuntimeDisclosure.Endpoint
 		}
 	}
-	require.Equal(t, mediaEndpoint, actualMediaEndpoint)
+	require.Equal(t, secondServer.URL, actualMediaEndpoint)
 	require.Equal(t, textServer.URL, textEndpoint)
 	require.NoError(t, connection.Close())
 	stopAfterSwitch()

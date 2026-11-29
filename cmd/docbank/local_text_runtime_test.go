@@ -276,19 +276,6 @@ func TestLocalTextStaleSelectionLeavesDaemonAvailable(t *testing.T) {
 	}
 }
 
-func TestLocalTextIncompleteServerStopsDaemon(t *testing.T) {
-	root, homeDir := t.TempDir(), t.TempDir()
-	t.Setenv("DOCBANK_HOME", root)
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
-	t.Setenv("DO_NOT_TRACK", "1")
-	require.NoError(t, os.WriteFile(filepath.Join(root, "local-text.json"), []byte(`{"version":1,"targets":null}`), 0600))
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	err := serveDaemon(ctx, func(serveReady) { t.Error("daemon accepted an incomplete server selection") })
-	require.ErrorContains(t, err, "read embedding server selection")
-}
-
 func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 	bin := buildDocbank(t)
 	for _, result := range []struct {

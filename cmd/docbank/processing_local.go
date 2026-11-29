@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -42,13 +40,6 @@ func newProcessingLocalCommand() *cobra.Command {
 			closeClient := sync.OnceValue(c.Close)
 			defer func() { _ = closeClient() }()
 			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions}})
-			if code, _ := daemonconn.ProblemCode(err); code == "embedding_server_selected" {
-				file := "local-text.json"
-				if layout, resolveErr := home.Resolve(); resolveErr == nil {
-					file = filepath.Join(layout.Root, file)
-				}
-				return withHint(err, fmt.Sprintf(`Nothing changed. To use local text search, delete %s, run "docbank daemon restart", then run this command again.`, file))
-			}
 			if err != nil {
 				return err
 			}
@@ -121,27 +112,7 @@ func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
 	}
 	_, _ = fmt.Fprintf(w, "index:\t%s\nscope:\t%s\n", p.VectorEffect, p.Scope)
 	_, _ = fmt.Fprintf(w, "retained:\t%s\n", strings.Join(p.RetainedClasses, ", "))
-	// Reasons arrive as "profile: reason"; print each reason once with its profiles.
-	var reasons []string
-	profiles := make(map[string][]string)
-	for _, retained := range p.Retained {
-		name, reason, ok := strings.Cut(retained, ": ")
-		if !ok {
-			name, reason = "", retained
-		}
-		names, seen := profiles[reason]
-		if !seen {
-			reasons = append(reasons, reason)
-		}
-		if name != "" && !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-		profiles[reason] = names
-	}
-	for _, reason := range reasons {
-		if names := profiles[reason]; len(names) > 0 {
-			reason = strings.Join(names, ", ") + ": " + reason
-		}
+	for _, reason := range p.Retained {
 		_, _ = fmt.Fprintf(w, "kept:\t%s\n", reason)
 	}
 	if err := w.Flush(); err != nil {

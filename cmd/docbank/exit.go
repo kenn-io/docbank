@@ -38,37 +38,18 @@ func missingBackupRepository(err error) bool {
 // words) and leaves the original error chain available for classification.
 func cliErrorMessage(err error) string {
 	message := err.Error()
-	for cause := err; cause != nil; cause = unwrapSingle(cause) {
-		wrapped := unwrapSingle(cause)
+	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+		wrapped := errors.Unwrap(cause)
 		if wrapped != nil && cause.Error() == "error executing request: "+wrapped.Error() {
 			if before, ok := strings.CutSuffix(message, cause.Error()); ok {
 				message = before + wrapped.Error()
 			}
 		}
 	}
-	// Exit codes and hints still use the problem code. The message keeps only
-	// the daemon's detail.
-	if code, ok := daemonconn.ProblemCode(err); ok {
-		if status, ok := daemonconn.ResponseStatus(err); ok {
-			message = strings.Replace(message, fmt.Sprintf("daemon error (%d %s): ", status, code), "", 1)
-		}
-	}
 	if missingBackupRepository(err) {
 		message = strings.Replace(message, "pass repo or set [backup]", "pass --repo <dir> or set [backup]", 1)
 	}
 	return message
-}
-
-// unwrapSingle also follows errors.Join results that hold one error, such as a
-// request error joined with a nil close error.
-func unwrapSingle(err error) error {
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		if errs := joined.Unwrap(); len(errs) == 1 {
-			return errs[0]
-		}
-		return nil
-	}
-	return errors.Unwrap(err)
 }
 
 type exitError struct {
