@@ -1666,6 +1666,9 @@ func embeddingDocumentBinding(name string, profile EmbeddingProfileConfig) docum
 		QueryFormatter: profile.QueryFormatter, ScalarEncoding: profile.ScalarEncoding, TrustBoundary: profile.TrustBoundary,
 		ModelInput: modelInput,
 	}
+	if profile.Runtime != nil {
+		result.MediaFallbackBinding = profile.Runtime.MediaFallbackBinding
+	}
 	if profile.InputKind == string(document.EmbeddingInputRenditionChunk) {
 		result.Chunk = &document.EmbeddingChunkPolicyV1{
 			ContextFingerprint: profile.Chunk.ContextFingerprint, Formatter: profile.Chunk.Formatter,

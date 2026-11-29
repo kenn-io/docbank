@@ -77,7 +77,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), result)
 			if err != nil {
-				return fmt.Errorf("write setup result: %w", err)
+				return fmt.Errorf("write text indexing result: %w", err)
 			}
 			return nil
 		}}
@@ -121,10 +121,7 @@ func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("write local text plan: %w", err)
 	}
-	if err := writeProcessingFlow(cmd, p.Flow); err != nil {
-		return err
-	}
-	return nil
+	return writeProcessingFlow(cmd, p.Flow)
 }
 
 // installLocalText installs the shared embeddings server when it is missing.

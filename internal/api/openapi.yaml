@@ -6701,6 +6701,8 @@ components:
         max_response_bytes:
           format: int64
           type: integer
+        media_fallback_binding:
+          type: string
         metric:
           type: string
         model:

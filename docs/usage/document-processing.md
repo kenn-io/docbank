@@ -60,9 +60,8 @@ providers. Text moves except Voyage contextual text. With a `gemini-embedding-2`
 model, Kit media moves, and Voyage media moves file by file: PNG, JPEG, and
 WebP images, PDFs up to six pages, and MP4 videos up to two minutes, each up to
 20 MiB. Files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay
-with Voyage. The default semantic search uses the Kit binding. To search retained
-files, run `docbank search --binding <name>` with their Voyage binding.
-`docbank processing profiles` lists binding names. A text-only model leaves
+with Voyage. The default semantic search uses the Kit binding. Semantic search
+can't reach files that stay with Voyage. A text-only model leaves
 media unchanged. The preview lists each moved profile and each retained
 provider with a reason.
 If nothing can move, the command saves nothing and exits with an error.
@@ -80,7 +79,7 @@ while local indexing was selected need processing under the configured
 profile.
 
 Moving a recipe processes the previewed document count before setup returns, and
-restarting resumes background indexing for the saved profile. Revoking
+restarting resumes background indexing for each saved profile. Revoking
 processing consent stops provider calls.
 
 Both `--server auto` and `--server local` use the shared per-user `kennembed`

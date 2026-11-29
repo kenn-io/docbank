@@ -72,13 +72,14 @@ type LocalTextSetup struct {
 	ActivityEnd   func()
 	mu            sync.Mutex
 	// mu also guards the skip cache during the daemon's final idle check.
-	skips               map[localTextSkipKey]*localTextSkip
-	skipWarned          bool
-	logger              *slog.Logger
-	failInvalidResponse bool
+	skips      map[localTextSkipKey]*localTextSkip
+	skipWarned bool
+	logger     *slog.Logger
+	strict     bool
 
 	CandidateTarget func(LocalTextTarget, string) (*Service, []string, error)
 	SaveTarget      func([]string, LocalTextTarget) error
+	RestartPending  func() bool
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -178,6 +179,9 @@ func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool
 // Callers stop the returned services on every path.
 func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextTarget) (LocalTextPlan, map[string]*Service, error) {
 	services := make(map[string]*Service)
+	if setup.RestartPending != nil && setup.RestartPending() {
+		return LocalTextPlan{}, services, ErrRestartPending
+	}
 	plan := LocalTextPlan{VaultUID: setup.Service.catalog.VaultID(), Server: target.Server, Target: &target,
 		Scope: "this vault and new imports", VectorEffect: "Rebuild affected indexes"}
 	if target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.CandidateTarget == nil {
@@ -295,7 +299,7 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 }
 
 func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) error {
-	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, failInvalidResponse: true}
+	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, strict: true}
 	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
 		List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
 	return errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
@@ -564,12 +568,22 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		if status.State == "failed" {
 			switch status.FailureCode {
 			case store.EmbeddingFailureInvalidResponse:
-				if setup.failInvalidResponse {
+				if setup.strict {
 					err = errors.Join(err, fmt.Errorf("embedding job %s failed: %s", id, status.FailureCode))
 				} else {
 					skipCode = string(status.FailureCode)
 				}
-			case store.EmbeddingFailureInputRejected, store.EmbeddingFailureStaleAuthority:
+			case store.EmbeddingFailureInputRejected:
+				fatal, checkErr := setup.rejectedServerInput(ctx, profile, item, status.BindingID)
+				if checkErr != nil {
+					return checkErr
+				}
+				if fatal {
+					err = errors.Join(err, fmt.Errorf("embedding job %s failed: %s", id, status.FailureCode))
+				} else {
+					skipCode = string(status.FailureCode)
+				}
+			case store.EmbeddingFailureStaleAuthority:
 				skipCode = string(status.FailureCode)
 			default:
 				err = errors.Join(err, fmt.Errorf("local text embedding job %s failed: %s", id, status.FailureCode))
@@ -580,6 +594,32 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		setup.skip(item, skipCode)
 	}
 	return err
+}
+
+func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile configuredProfile, item store.DocumentSummary, name string) (bool, error) {
+	if !setup.strict {
+		return false, nil
+	}
+	provider := profile.embedders[name]
+	if provider == nil || provider.Descriptor().ID != openaicompat.ProviderID {
+		return false, nil
+	}
+	for _, binding := range profile.portable.Embeddings {
+		if binding.Name != name {
+			continue
+		}
+		if binding.InputKind == document.EmbeddingInputRenditionChunk {
+			return true, nil
+		}
+		if binding.InputKind == document.EmbeddingInputOriginalFile {
+			version, err := setup.Service.catalog.ContentVersionByID(ctx, item.ContentVersionID)
+			if err != nil {
+				return false, err
+			}
+			return setup.Service.kitMediaEligible(ctx, version, profile, binding)
+		}
+	}
+	return false, nil
 }
 
 func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {

@@ -55,6 +55,7 @@ var (
 	ErrPlanChanged               = errors.New("processing plan changed after preview")
 	ErrConsentRequired           = errors.New("processing consent is required")
 	ErrConsentSaved              = errors.New("processing consent was saved")
+	ErrRestartPending            = errors.New("restart the daemon to activate the previous embedding server choice")
 	ErrRemoteEmbeddingSelected   = errors.New("embedding server is selected; remove local-text.json and restart the daemon before setting up local text search")
 	ErrRenditionFailed           = store.ErrRenditionJobTerminal
 	ErrRenditionOperatorRequired = store.ErrRenditionJobOperatorRequired
@@ -490,7 +491,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		if err := validateProfileName(name); err != nil {
 			return nil, err
 		}
-		canonical, fingerprints, err := document.CanonicalProfile(supplied.Profile)
+		canonical, fingerprints, err := document.CanonicalProfile(profileWithMediaPairs(supplied.Profile, supplied.MediaFallbackBindings))
 		if err != nil {
 			return nil, fmt.Errorf("processing profile %q: %w", name, err)
 		}
@@ -1410,19 +1411,46 @@ func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerp
 	if (configuredProfile{portable: profile}).hasFaces() {
 		return Status{}, ErrProfileNotConfigured
 	}
+	embeddings = selectedMediaJobs(profile, jobID, embeddings)
 	status := aggregateStatus(jobID, rendition, embeddings)
-	if status.State == "completed" && service.missingRequiredEmbedding(profileFingerprint, profile, embeddings) {
+	if status.State == "completed" && missingRequiredEmbedding(profile, embeddings) {
 		status.State, status.Phase = "partial", "embedding"
 	}
 	return status, nil
 }
 
-func (service *Service) missingRequiredEmbedding(fingerprint string, profile document.ProcessingProfileV1, embeddings []store.EmbeddingJobStatus) bool {
+func selectedMediaJobs(profile document.ProcessingProfileV1, jobID string, jobs []store.EmbeddingJobStatus) []store.EmbeddingJobStatus {
+	for _, job := range jobs {
+		if job.ID != jobID || job.State != "completed" {
+			continue
+		}
+		for _, binding := range profile.Embeddings {
+			if binding.MediaFallbackBinding == "" {
+				continue
+			}
+			alternative := ""
+			switch job.BindingID {
+			case binding.Name:
+				alternative = binding.MediaFallbackBinding
+			case binding.MediaFallbackBinding:
+				alternative = binding.Name
+			}
+			if alternative != "" {
+				return slices.DeleteFunc(slices.Clone(jobs), func(other store.EmbeddingJobStatus) bool { return other.BindingID == alternative })
+			}
+		}
+	}
+	return jobs
+}
+
+func missingRequiredEmbedding(profile document.ProcessingProfileV1, embeddings []store.EmbeddingJobStatus) bool {
 	var pairs map[string]string
-	for _, configured := range service.profiles {
-		if configured.record.Fingerprint == fingerprint {
-			pairs = configured.mediaFallbackBindings
-			break
+	for _, binding := range profile.Embeddings {
+		if binding.MediaFallbackBinding != "" {
+			if pairs == nil {
+				pairs = make(map[string]string)
+			}
+			pairs[binding.Name] = binding.MediaFallbackBinding
 		}
 	}
 	hasJob := func(name string) bool {
@@ -1444,6 +1472,16 @@ func (service *Service) missingRequiredEmbedding(fingerprint string, profile doc
 		}
 	}
 	return false
+}
+
+func profileWithMediaPairs(profile document.ProcessingProfileV1, pairs map[string]string) document.ProcessingProfileV1 {
+	profile.Embeddings = slices.Clone(profile.Embeddings)
+	for i := range profile.Embeddings {
+		if fallback := pairs[profile.Embeddings[i].Name]; fallback != "" {
+			profile.Embeddings[i].MediaFallbackBinding = fallback
+		}
+	}
+	return profile
 }
 
 func aggregateStatus(jobID string, rendition *store.RenditionJob,

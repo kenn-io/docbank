@@ -342,15 +342,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		}
 		inherited = choice.Profile != ""
 	}
-	if choice.EmbeddingServer != "" && strings.HasPrefix(choice.EmbeddingModel, "gemini-embedding-2") {
-		choice.MediaProfiles = maps.Clone(choice.MediaProfiles)
-		if choice.MediaProfiles == nil {
-			choice.MediaProfiles = make(map[string]config.LocalTextServer)
-		}
-		for _, name := range choice.Profiles {
-			choice.MediaProfiles[name] = config.LocalTextServer{Server: choice.EmbeddingServer, Model: choice.EmbeddingModel, Dimensions: choice.EmbeddingDimensions}
-		}
-	}
+	choice.MediaProfiles = mediaServers(choice)
 	baseConfig := cfg
 	candidateProfiles := func(mode, name string) (map[string]processing.ProfileConfig, config.Config, error) {
 		candidate, err := localTextCandidate(baseConfig, mode, name)
@@ -486,6 +478,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []string, error) {
 		return localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
 	})
+	localText.RestartPending = restartPending.Load
 	localText.CandidateTarget = func(target processing.LocalTextTarget, name string) (*processing.Service, []string, error) {
 		profiles, _, retained, err := serverCandidateProfiles(target, name)
 		if err != nil {

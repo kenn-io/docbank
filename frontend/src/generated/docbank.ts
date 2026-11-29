@@ -2830,6 +2830,7 @@ export interface EmbeddingBindingV1 {
   max_input_bytes: number;
   max_input_tokens: number;
   max_response_bytes: number;
+  media_fallback_binding?: string;
   metric: string;
   model: string;
   model_input: ModelInputContract;

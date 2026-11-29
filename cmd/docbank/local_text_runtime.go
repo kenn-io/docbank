@@ -99,18 +99,25 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 		return choice, err
 	}
 	choice.MediaBindings = maps.Clone(previous.MediaBindings)
-	if !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
-		choice.MediaProfiles = maps.Clone(previous.MediaProfiles)
-		if previous.EmbeddingServer != "" && strings.HasPrefix(previous.EmbeddingModel, "gemini-embedding-2") {
-			if choice.MediaProfiles == nil {
-				choice.MediaProfiles = make(map[string]config.LocalTextServer)
-			}
-			for _, name := range previous.Profiles {
-				choice.MediaProfiles[name] = config.LocalTextServer{Server: previous.EmbeddingServer, Model: previous.EmbeddingModel, Dimensions: previous.EmbeddingDimensions}
-			}
-		}
+	if !mediaCapable(target.EmbeddingModel) {
+		choice.MediaProfiles = mediaServers(previous)
 	}
 	return choice, nil
+}
+
+func mediaCapable(model string) bool { return strings.HasPrefix(model, "gemini-embedding-2") }
+
+func mediaServers(choice config.LocalTextConfig) map[string]config.LocalTextServer {
+	servers := maps.Clone(choice.MediaProfiles)
+	if choice.EmbeddingServer != "" && mediaCapable(choice.EmbeddingModel) {
+		if servers == nil {
+			servers = make(map[string]config.LocalTextServer)
+		}
+		for _, name := range choice.Profiles {
+			servers[name] = config.LocalTextServer{Server: choice.EmbeddingServer, Model: choice.EmbeddingModel, Dimensions: choice.EmbeddingDimensions}
+		}
+	}
+	return servers
 }
 
 func collectMediaBindings(choice *config.LocalTextConfig, names []string, target processing.LocalTextTarget, candidate func(processing.LocalTextTarget, string) (config.Config, []string, error)) error {
@@ -209,7 +216,7 @@ func localTextCandidate(cfg config.Config, mode, name string) (config.Config, er
 }
 
 func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []string, error) {
-	if !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
+	if !mediaCapable(target.EmbeddingModel) {
 		if previous, ok := choice.MediaProfiles[name]; ok {
 			var err error
 			cfg, _, err = localTextServerCandidateWithBindings(cfg, processing.LocalTextTarget{EmbeddingServer: previous.Server, EmbeddingModel: previous.Model, EmbeddingDimensions: previous.Dimensions}, name, choice.MediaBindings[name])
@@ -221,11 +228,7 @@ func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.
 	return localTextServerCandidateWithBindings(cfg, target, name, choice.MediaBindings[name])
 }
 
-// localTextServerCandidate overlays one recipe with the reviewed server target.
-func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarget, name string) (config.Config, []string, error) {
-	return localTextServerCandidateWithBindings(cfg, target, name, nil)
-}
-
+// localTextServerCandidateWithBindings overlays one recipe with the reviewed server target.
 func localTextServerCandidateWithBindings(cfg config.Config, target processing.LocalTextTarget, name string, saved map[string]string) (config.Config, []string, error) {
 	candidate := cfg
 	candidate.EffectiveProfiles = nil
@@ -256,7 +259,7 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 		}
 		direct := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Runtime != nil && p.Runtime.AdapterContract == voyageEmbeddingAdapter
 		kitMedia := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Embedder != nil && p.Embedder.API == embedconfig.APIKit
-		if (direct || kitMedia) && !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
+		if (direct || kitMedia) && !mediaCapable(target.EmbeddingModel) {
 			provider := "Voyage"
 			if kitMedia {
 				provider = "Kit"
@@ -273,12 +276,12 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 			if err != nil {
 				return cfg, nil, err
 			}
-			retained = append(retained, name+": files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage; use docbank search --binding "+binding+" to search them")
+			retained = append(retained, name+": files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
 			outputName, fallback = kitName, binding
 		} else if kitMedia {
 			fallback = p.Runtime.MediaFallbackBinding
 			if fallback != "" {
-				retained = append(retained, name+": files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage; use docbank search --binding "+fallback+" to search them")
+				retained = append(retained, name+": files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
 			}
 		}
 		p, err = serverEmbedding(p, target, direct || kitMedia, fallback)
@@ -325,7 +328,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	compatibility := target.EmbeddingModel + "/search/v1"
 	input := config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileCustom), CompatibilityID: compatibility,
 		Document: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}, Query: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}}
-	if strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
+	if mediaCapable(target.EmbeddingModel) {
 		input.Document.Template = "title: none | text: {{content}}"
 		input.Query.Template = "task: search result | query: {{content}}"
 	}

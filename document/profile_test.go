@@ -204,6 +204,8 @@ func TestCanonicalProfileRejectsInvalidPolicy(t *testing.T) {
 		{"unknown embedding normalization", func(p *document.ProcessingProfileV1) { p.Embeddings[0].Normalization = "provider_default" }, "normalization"},
 		{"unknown embedding metric", func(p *document.ProcessingProfileV1) { p.Embeddings[0].Metric = "provider_default" }, "metric"},
 		{"duplicate binding name", func(p *document.ProcessingProfileV1) { p.Embeddings[1].Name = "direct" }, "duplicated"},
+		{"missing media fallback", func(p *document.ProcessingProfileV1) { p.Embeddings[0].MediaFallbackBinding = "missing" }, "media fallback"},
+		{"self media fallback", func(p *document.ProcessingProfileV1) { p.Embeddings[0].MediaFallbackBinding = p.Embeddings[0].Name }, "media fallback"},
 		{"unknown input kind", func(p *document.ProcessingProfileV1) { p.Embeddings[0].InputKind = "summary" }, "input kind"},
 		{"retained sanitized markdown with photo description", func(p *document.ProcessingProfileV1) {
 			p.Rendition.AdapterContract = vision.AdapterContract
