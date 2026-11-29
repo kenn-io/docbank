@@ -172,17 +172,17 @@ func TestKitMediaFallbackStatus(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "partial", status.State)
 	status, err = service.profileStatus(t.Context(), "kit-job", fingerprint, nil, []store.EmbeddingJobStatus{
-		{ID: "kit-job", BindingID: original.BindingID, State: "completed"},
-		{ID: "old-fallback", BindingID: "fallback", State: "failed", Activation: document.EmbeddingOptional, FailureCode: store.EmbeddingFailureAuthorization},
+		{ID: "kit-job", BindingID: original.BindingID, State: "completed", Activation: document.EmbeddingRequired},
+		{ID: "old-fallback", BindingID: "fallback", State: "failed", Activation: document.EmbeddingRequired, FailureCode: store.EmbeddingFailureAuthorization},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "completed", status.State, "a completed media job is independent of an older failed alternative")
 	status, err = service.profileStatus(t.Context(), "old-fallback", fingerprint, nil, []store.EmbeddingJobStatus{
-		{ID: "kit-job", BindingID: original.BindingID, State: "completed"},
-		{ID: "old-fallback", BindingID: "fallback", State: "failed", Activation: document.EmbeddingOptional, FailureCode: store.EmbeddingFailureAuthorization},
+		{ID: "kit-job", BindingID: original.BindingID, State: "completed", Activation: document.EmbeddingRequired},
+		{ID: "old-fallback", BindingID: "fallback", State: "failed", Activation: document.EmbeddingRequired, FailureCode: store.EmbeddingFailureAuthorization},
 	})
 	require.NoError(t, err)
-	require.Equal(t, "partial", status.State, "a requested failed job remains visible")
+	require.Equal(t, "failed", status.State, "a requested failed job remains visible")
 	withOtherRequired := service.profiles["media"].portable
 	otherRequired := withOtherRequired.Embeddings[0]
 	otherRequired.Name, otherRequired.MediaFallbackBinding = "other-required", ""
