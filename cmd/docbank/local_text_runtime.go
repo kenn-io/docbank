@@ -99,8 +99,19 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 		return choice, err
 	}
 	choice.MediaBindings = maps.Clone(previous.MediaBindings)
-	if !mediaCapable(target.EmbeddingModel) {
-		choice.MediaProfiles = mediaServers(previous)
+	choice.RetainedProfiles = maps.Clone(previous.RetainedProfiles)
+	if choice.RetainedProfiles == nil {
+		choice.RetainedProfiles = make(map[string]config.LocalTextServer)
+	}
+	for _, name := range previous.Profiles {
+		choice.RetainedProfiles[name] = config.LocalTextServer{Server: previous.EmbeddingServer, Model: previous.EmbeddingModel, Dimensions: previous.EmbeddingDimensions}
+	}
+	choice.MediaProfiles = mediaServers(previous)
+	for _, name := range names {
+		delete(choice.RetainedProfiles, name)
+		if mediaCapable(target.EmbeddingModel) {
+			delete(choice.MediaProfiles, name)
+		}
 	}
 	return choice, nil
 }
@@ -276,12 +287,12 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 			if err != nil {
 				return cfg, nil, err
 			}
-			retained = append(retained, name+": files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
+			retained = append(retained, name+": unsupported media such as GIF, files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
 			outputName, fallback = kitName, binding
 		} else if kitMedia {
 			fallback = p.Runtime.MediaFallbackBinding
 			if fallback != "" {
-				retained = append(retained, name+": files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
+				retained = append(retained, name+": unsupported media such as GIF, files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
 			}
 		}
 		p, err = serverEmbedding(p, target, direct || kitMedia, fallback)
@@ -412,7 +423,10 @@ func projectLocalTextProfile(cfg config.Config, profiles map[string]processing.P
 func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.ProfileConfig, choice config.LocalTextConfig,
 	candidate func(processing.LocalTextTarget, string) (map[string]processing.ProfileConfig, config.Config, []string, error), logger *slog.Logger,
 ) (config.Config, []string) {
-	targets := make(map[string]config.LocalTextServer)
+	targets := maps.Clone(choice.RetainedProfiles)
+	if targets == nil {
+		targets = make(map[string]config.LocalTextServer)
+	}
 	for _, name := range choice.Profiles {
 		targets[name] = config.LocalTextServer{Server: choice.EmbeddingServer, Model: choice.EmbeddingModel, Dimensions: choice.EmbeddingDimensions}
 	}

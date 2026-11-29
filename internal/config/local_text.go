@@ -28,6 +28,7 @@ type LocalTextConfig struct {
 	EmbeddingModel      string                       `json:"embedding_model,omitempty"`
 	EmbeddingDimensions int                          `json:"embedding_dimensions,omitempty"`
 	Profiles            []string                     `json:"profiles,omitempty"`
+	RetainedProfiles    map[string]LocalTextServer   `json:"retained_profiles,omitempty"`
 	MediaProfiles       map[string]LocalTextServer   `json:"media_profiles,omitempty"`
 	MediaBindings       map[string]map[string]string `json:"media_bindings,omitempty"`
 }

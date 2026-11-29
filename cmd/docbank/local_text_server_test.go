@@ -74,7 +74,7 @@ func TestLocalTextServerPairsMedia(t *testing.T) {
 			}
 			require.Contains(t, candidate.ProcessingProfiles["photos"].Embeddings, "media-kit")
 			require.Equal(t, "media", candidate.EmbeddingProfiles["media-kit"].Runtime.MediaFallbackBinding)
-			require.Contains(t, retained, "photos: files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
+			require.Contains(t, retained, "photos: unsupported media such as GIF, files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
 		})
 	}
 }
@@ -113,6 +113,25 @@ func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 			})
 		}
 	}
+	t.Run("separate text and media servers", func(t *testing.T) {
+		root := t.TempDir()
+		media := config.LocalTextServer{Server: "http://server-a.example/v1", Model: "gemini-embedding-2", Dimensions: 2}
+		old := config.LocalTextConfig{Profiles: []string{"archive", "photos"}, EmbeddingServer: "http://server-b.example/v1", EmbeddingModel: "text-model", EmbeddingDimensions: 2, MediaProfiles: map[string]config.LocalTextServer{"photos": media}}
+		require.NoError(t, saveLocalText(root, old))
+		target := processing.LocalTextTarget{EmbeddingServer: "http://server-c.example/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+		choice, err := mergeLocalTextTargets(root, []string{"archive"}, target)
+		require.NoError(t, err)
+		require.NoError(t, saveLocalText(root, choice))
+		choice, err = readLocalText(root)
+		require.NoError(t, err)
+		seen := map[string]processing.LocalTextTarget{}
+		_, _ = restoreLocalTextTargets(config.Config{}, map[string]processing.ProfileConfig{}, choice, func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
+			seen[name] = target
+			return nil, config.Config{}, nil, errors.New("synthetic projection")
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		require.Equal(t, processing.LocalTextTarget{EmbeddingServer: old.EmbeddingServer, EmbeddingModel: old.EmbeddingModel, EmbeddingDimensions: old.EmbeddingDimensions}, seen["photos"])
+		require.Equal(t, media, choice.MediaProfiles["photos"])
+	})
 }
 
 func TestLocalTextServerModelInputAndBindingCollision(t *testing.T) {
@@ -269,7 +288,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profile:     archive")
 	require.Contains(t, string(output), "profile:     photos")
-	require.Contains(t, string(output), "kept:        photos: files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
+	require.Contains(t, string(output), "kept:        photos: unsupported media such as GIF, files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
 	require.Contains(t, string(output), "Switched to the embedding server.")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
