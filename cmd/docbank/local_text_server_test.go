@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"go.kenn.io/docbank/internal/api"
@@ -59,7 +60,7 @@ func TestLocalTextServerPairsMedia(t *testing.T) {
 			candidate, retained, err := localTextServerCandidate(cfg, target, "photos")
 			if name == "text-only" {
 				require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
-				require.Contains(t, retained, "photos: media stays with its provider for this text-only model")
+				require.Contains(t, retained, "photos: Voyage media stays with its provider for this text-only model")
 				return
 			}
 			require.NoError(t, err)
@@ -69,9 +70,36 @@ func TestLocalTextServerPairsMedia(t *testing.T) {
 			}
 			require.Contains(t, candidate.ProcessingProfiles["photos"].Embeddings, "media-kit")
 			require.Equal(t, "media", candidate.EmbeddingProfiles["media-kit"].Runtime.MediaFallbackBinding)
-			require.Contains(t, retained, "photos: media over 20 MiB, six PDF pages, or two minutes remains with Voyage and supports export only")
+			require.Contains(t, retained, "photos: files over 20 MiB, PDFs over six pages, and MP4s over two minutes remain with Voyage and support export only")
 		})
 	}
+}
+
+func TestLocalTextServerModelInputAndBindingCollision(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
+	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "nomic-embed-text", EmbeddingDimensions: 2}
+	candidate, _, err := localTextServerCandidate(cfg, target, "archive")
+	require.NoError(t, err)
+	input, err := candidate.EmbeddingModelInput("semantic")
+	require.NoError(t, err)
+	require.Equal(t, "search_document: passage", input.EncodeDocument("passage"))
+	require.Equal(t, "search_query: question", input.EncodeQuery("question"))
+
+	unrelated := cfg.EmbeddingProfiles["semantic"]
+	cfg.EmbeddingProfiles["media-kit"] = unrelated
+	target.EmbeddingModel = "gemini-embedding-2"
+	candidate, _, err = localTextServerCandidate(cfg, target, "photos")
+	require.NoError(t, err)
+	bindings := candidate.ProcessingProfiles["photos"].Embeddings
+	require.Len(t, bindings, 2)
+	require.NotEqual(t, "media-kit", bindings[1])
+	require.Equal(t, unrelated, candidate.EmbeddingProfiles["media-kit"])
+	require.Equal(t, "media", candidate.EmbeddingProfiles[bindings[1]].Runtime.MediaFallbackBinding)
+
+	repeated, _, err := localTextServerCandidate(cfg, target, "photos")
+	require.NoError(t, err)
+	require.Equal(t, bindings[1], repeated.ProcessingProfiles["photos"].Embeddings[1])
 }
 
 type serverTestBackend struct{}
@@ -198,11 +226,18 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profile:     archive")
 	require.Contains(t, string(output), "profile:     photos")
-	require.Contains(t, string(output), "kept:        photos: media over 20 MiB")
+	require.Contains(t, string(output), "kept:        photos: files over 20 MiB, PDFs over six pages, and MP4s over two minutes remain with Voyage and support export only")
 	require.Contains(t, string(output), "Switched to the embedding server.")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, []string{"archive", "mixed", "photos"}, choice.Profiles)
+	refusal, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--server", "local").CombinedOutput()
+	require.Error(t, err)
+	t.Logf("local switch refusal:\n%s", refusal)
+	require.Contains(t, string(refusal), "embedding server is selected")
+	preserved, err := readLocalText(root)
+	require.NoError(t, err)
+	require.Equal(t, choice, preserved)
 	stop()
 	stopInProcess := startServe(t)
 	defer stopInProcess()
@@ -244,6 +279,24 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	after, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, choice, after)
+	var requests atomic.Int64
+	malformed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}).ServeHTTP(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"vectors":[]}`))
+	}))
+	defer malformed.Close()
+	malformedBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: malformed.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+	malformedPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: malformedBody})
+	require.NoError(t, err)
+	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: malformedBody.Server, EmbeddingServer: malformedBody.EmbeddingServer, EmbeddingModel: malformedBody.EmbeddingModel, EmbeddingDimensions: malformedBody.EmbeddingDimensions, PlanFingerprint: malformedPlan.Fingerprint, Consent: true}})
+	require.Error(t, err)
+	require.Greater(t, requests.Load(), int64(1))
+	afterMalformed, err := readLocalText(root)
+	require.NoError(t, err)
+	require.Equal(t, choice, afterMalformed)
 	require.NoError(t, connection.Close())
 	stopInProcess()
 	start()

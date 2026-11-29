@@ -462,6 +462,16 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
 		Startup: localTextStartup,
 		Save:    localTextSave(layout.Root, &restartPending, saveLocalText, logger),
+		CheckLocal: func() error {
+			current, err := readLocalText(layout.Root)
+			if err != nil {
+				return err
+			}
+			if current.EmbeddingServer != "" {
+				return processing.ErrRemoteEmbeddingSelected
+			}
+			return nil
+		},
 	}
 	localText.Candidate = func(mode, name string) (*processing.Service, error) {
 		profiles, _, err := candidateProfiles(mode, name)

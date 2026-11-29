@@ -59,17 +59,21 @@ This moves every profile with active processing consent; others keep their
 providers. Text moves except Voyage contextual text. With a `gemini-embedding-2`
 model, Kit media moves, and Voyage media moves file by file: PNG, JPEG, and
 WebP images, PDFs up to six pages, and MP4 videos up to two minutes, each up to
-20 MiB. Other files stay with Voyage, which supports export but not text
-search. A text-only model leaves media unchanged. The preview lists each moved
-profile and a `retained:` line for each provider that stays; if nothing can
-move, the command saves nothing and exits with an error. Setup checks the server, rebuilds each profile, saves the choice, and restarts the daemon. A
-failed check or rebuild keeps the previous choice. Restarts restore the saved
-profiles; profiles added later keep their providers. Run
-`docbank processing local --server local` to return to local text search.
+20 MiB. Files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay
+with Voyage and support export only. A text-only model leaves media unchanged.
+The preview lists each moved profile and each retained provider with a reason.
+If nothing can move, the command saves nothing and exits with an error.
 
-To return to your configured providers, delete `local-text.json` beside the
-vault's `config.toml` and run `docbank daemon restart`. Any documents added or
-changed while local indexing was selected need processing under the configured
+Setup checks the server, rebuilds each profile, saves the choice, and restarts
+the daemon. If the check or rebuild fails, the previous choice stays active.
+Restarts restore saved profiles; profiles added later keep their providers.
+`nomic-embed-text` uses Nomic's search prefixes for documents and queries.
+
+To switch to local text search, delete `local-text.json` beside the vault's
+`config.toml` and restart the daemon. Then run
+`docbank processing local --server local`. To return to configured providers,
+delete the same file and restart the daemon. Any documents added or changed
+while local indexing was selected need processing under the configured
 profile.
 
 Moving a recipe processes the previewed document count before setup returns, and

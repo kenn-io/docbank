@@ -67,19 +67,26 @@ type LocalTextSetup struct {
 	Selected      string
 	Startup       func(context.Context, bool, string) error
 	Save          func(string, string) error
+	CheckLocal    func() error
 	ActivityBegin func()
 	ActivityEnd   func()
 	mu            sync.Mutex
 	// mu also guards the skip cache during the daemon's final idle check.
-	skips      map[localTextSkipKey]*localTextSkip
-	skipWarned bool
-	logger     *slog.Logger
+	skips               map[localTextSkipKey]*localTextSkip
+	skipWarned          bool
+	logger              *slog.Logger
+	failInvalidResponse bool
 
 	CandidateTarget func(LocalTextTarget, string) (*Service, []string, error)
 	SaveTarget      func([]string, LocalTextTarget) error
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
+	if setup.CheckLocal != nil {
+		if err := setup.CheckLocal(); err != nil {
+			return LocalTextPlan{}, nil, err
+		}
+	}
 	name, effect := "", "local-text (separate; adds missing content)"
 	var service *Service
 	names := slices.Sorted(maps.Keys(setup.Service.profiles))
@@ -288,7 +295,7 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 }
 
 func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) error {
-	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger}
+	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, failInvalidResponse: true}
 	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
 		List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
 	return errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
@@ -556,7 +563,13 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		}
 		if status.State == "failed" {
 			switch status.FailureCode {
-			case store.EmbeddingFailureInvalidResponse, store.EmbeddingFailureInputRejected, store.EmbeddingFailureStaleAuthority:
+			case store.EmbeddingFailureInvalidResponse:
+				if setup.failInvalidResponse {
+					err = errors.Join(err, fmt.Errorf("embedding job %s failed: %s", id, status.FailureCode))
+				} else {
+					skipCode = string(status.FailureCode)
+				}
+			case store.EmbeddingFailureInputRejected, store.EmbeddingFailureStaleAuthority:
 				skipCode = string(status.FailureCode)
 			default:
 				err = errors.Join(err, fmt.Errorf("local text embedding job %s failed: %s", id, status.FailureCode))
