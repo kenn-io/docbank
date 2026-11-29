@@ -192,6 +192,7 @@ func TestKitMediaFallbackStatus(t *testing.T) {
 
 type cancelInspectionProvider struct {
 	document.EmbeddingProvider
+
 	cancel context.CancelFunc
 }
 
