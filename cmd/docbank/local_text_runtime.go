@@ -273,12 +273,12 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 			if err != nil {
 				return cfg, nil, err
 			}
-			retained = append(retained, name+": files over 20 MiB, PDFs over six pages, and MP4s over two minutes remain with Voyage and support export only")
+			retained = append(retained, name+": files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage; use docbank search --binding "+binding+" to search them")
 			outputName, fallback = kitName, binding
 		} else if kitMedia {
 			fallback = p.Runtime.MediaFallbackBinding
 			if fallback != "" {
-				retained = append(retained, name+": files over 20 MiB, PDFs over six pages, and MP4s over two minutes remain with Voyage and support export only")
+				retained = append(retained, name+": files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage; use docbank search --binding "+fallback+" to search them")
 			}
 		}
 		p, err = serverEmbedding(p, target, direct || kitMedia, fallback)

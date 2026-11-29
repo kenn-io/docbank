@@ -70,7 +70,7 @@ func TestLocalTextServerPairsMedia(t *testing.T) {
 			}
 			require.Contains(t, candidate.ProcessingProfiles["photos"].Embeddings, "media-kit")
 			require.Equal(t, "media", candidate.EmbeddingProfiles["media-kit"].Runtime.MediaFallbackBinding)
-			require.Contains(t, retained, "photos: files over 20 MiB, PDFs over six pages, and MP4s over two minutes remain with Voyage and support export only")
+			require.Contains(t, retained, "photos: files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage; use docbank search --binding media to search them")
 		})
 	}
 }
@@ -226,7 +226,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profile:     archive")
 	require.Contains(t, string(output), "profile:     photos")
-	require.Contains(t, string(output), "kept:        photos: files over 20 MiB, PDFs over six pages, and MP4s over two minutes remain with Voyage and support export only")
+	require.Contains(t, string(output), "kept:        photos: files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage; use docbank search --binding media to search them")
 	require.Contains(t, string(output), "Switched to the embedding server.")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)

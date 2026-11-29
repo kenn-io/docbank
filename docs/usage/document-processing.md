@@ -60,8 +60,11 @@ providers. Text moves except Voyage contextual text. With a `gemini-embedding-2`
 model, Kit media moves, and Voyage media moves file by file: PNG, JPEG, and
 WebP images, PDFs up to six pages, and MP4 videos up to two minutes, each up to
 20 MiB. Files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay
-with Voyage and support export only. A text-only model leaves media unchanged.
-The preview lists each moved profile and each retained provider with a reason.
+with Voyage. The default semantic search uses the Kit binding. To search retained
+files, run `docbank search --binding <name>` with their Voyage binding.
+`docbank processing profiles` lists binding names. A text-only model leaves
+media unchanged. The preview lists each moved profile and each retained
+provider with a reason.
 If nothing can move, the command saves nothing and exits with an error.
 
 Setup checks the server, rebuilds each profile, saves the choice, and restarts
