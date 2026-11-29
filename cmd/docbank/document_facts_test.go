@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,9 +95,14 @@ func TestDocumentFactsCommands(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, table, "Synthetic Author")
 	require.NotContains(t, table, "Synthetic Blind Recipient")
-	fullTable, err := runCLI(t, "document", "people", "/notes.txt", "--full")
+	fullOutput, err := runCLI(t, "document", "people", "/notes.txt", "--full", "--json")
 	require.NoError(t, err)
-	require.Contains(t, fullTable, "Synthetic Blind Recipient")
+	var people api.VersionPeople
+	require.NoError(t, json.Unmarshal([]byte(fullOutput), &people), "decode full people JSON")
+	require.Equal(t, f.nodes["notes.txt"].CurrentVersionID, people.ContentVersionID)
+	require.True(t, slices.ContainsFunc(people.Assertions, func(assertion api.VersionPersonAssertion) bool {
+		return assertion.PersonID == blind.PersonID && assertion.Role == "blind_copy"
+	}), "full people JSON must contain the Bcc assertion")
 	dateOutput, err := runCLI(t, "document", "dates", "/notes.txt", "--json")
 	require.NoError(t, err)
 	var dates api.VersionDates
