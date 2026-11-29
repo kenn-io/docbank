@@ -61,8 +61,9 @@ Docbank records each event's timezone state as UTC, a numeric offset, a named
 zone, omitted, or invalid. It computes a UTC key only for values at hour
 precision or finer whose zone fixes an instant. UTC and valid numeric offsets
 do. So does an email `Date` zone name the email decoder accepts, and a calendar
-`TZID` that names a loadable zone. Those events keep their original zone text. A
-`TZID` that does not load, a wall time that falls in a daylight-saving gap, and
+`TZID` of `UTC` or a loadable IANA zone with a slash, such as
+`America/New_York`. Those events keep their original zone text. An unsupported
+`TZID`, a wall time that falls in a daylight-saving gap, and
 the email `-0000` zone keep the written date as a floating value, as do other
 named, omitted, or invalid zones. Email dates with numeric offsets beyond
 ±18:00 also stay floating on their written date. Zones load from the host's

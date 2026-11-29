@@ -8,11 +8,6 @@ import (
 	"go.kenn.io/docbank/internal/query"
 )
 
-func TestDocumentDateSearchPublishedEvent(t *testing.T) {
-	t.Parallel()
-	checkDocumentDateSearchPublishedEvent(t, newTestStore)
-}
-
 func checkDocumentDateSearchPublishedEvent(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
@@ -52,11 +47,6 @@ func checkDocumentDateSearchPublishedEvent(t *testing.T, open func(*testing.T) *
 		}
 	}
 }
-func TestDocumentDateAllDayEventMatchesSecondDay(t *testing.T) {
-	t.Parallel()
-	checkDocumentDateAllDayEventMatchesSecondDay(t, newTestStore)
-}
-
 func checkDocumentDateAllDayEventMatchesSecondDay(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
@@ -104,11 +94,6 @@ func checkDocumentDateAllDayEventMatchesSecondDay(t *testing.T, open func(*testi
 	require.Empty(t, compiledFixtureIDs(t, s.db, compiled, ""))
 	compiled = compileFixtureQuery(t, s, "date_kind:ended date:2026-03-11", query.Filters{})
 	require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, compiled, ""))
-}
-
-func TestDocumentDateSortKeepsPendingFileLast(t *testing.T) {
-	t.Parallel()
-	checkDocumentDateSortKeepsPendingFileLast(t, newTestStore)
 }
 
 func checkDocumentDateSortKeepsPendingFileLast(t *testing.T, open func(*testing.T) *Store) {
