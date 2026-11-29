@@ -197,3 +197,11 @@ func mustUUID(t *testing.T, value string) Value {
 	require.NoError(t, err)
 	return encoded
 }
+
+func hashCanonical(record Record) ([sha256.Size]byte, error) {
+	encoded, err := encodeCanonical(record)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return sha256.Sum256(encoded), nil
+}

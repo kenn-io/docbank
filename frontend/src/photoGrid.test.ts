@@ -1,6 +1,5 @@
 import { expect, it } from "vite-plus/test";
 import {
-  computeJustified,
   createPhotoGrouper,
   createPhotoChunks,
   createPhotoSeek,
@@ -407,9 +406,13 @@ it("names the top visible photo's month across orders with bounded row reads", (
 });
 
 it("fits panoramas and full justified rows within the available width", () => {
-  const layout = computeJustified(
-    [{ aspect: 20 }, ...Array.from({ length: 20 }, () => ({ aspect: 1.5 }))],
-    { containerWidth: 800, targetRowHeight: 200 },
+  const layout = computeMonthLayout(
+    [
+      { ...photo(0), width_px: 2000, height_px: 100 },
+      ...Array.from({ length: 20 }, (_, i) => photo(i + 1)),
+    ],
+    800,
+    200,
   );
   for (const row of layout.rows) {
     expect(row.items.at(-1)!.x + row.items.at(-1)!.width).toBeLessThanOrEqual(800.001);

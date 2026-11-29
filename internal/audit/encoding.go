@@ -167,14 +167,6 @@ func Hash(record Record) ([sha256.Size]byte, error) {
 	return sha256.Sum256(encoded), nil
 }
 
-func hashCanonical(record Record) ([sha256.Size]byte, error) {
-	encoded, err := encodeCanonical(record)
-	if err != nil {
-		return [sha256.Size]byte{}, err
-	}
-	return sha256.Sum256(encoded), nil
-}
-
 func appendRecord(dst *[]byte, record Record, depth int) error {
 	if depth > maxValueDepth {
 		return fmt.Errorf("audit-encoding value nesting exceeds %d levels", maxValueDepth)

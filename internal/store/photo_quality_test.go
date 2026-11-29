@@ -22,7 +22,10 @@ func TestPhotoQualityRetention(t *testing.T) {
 	browsePhotoNode(t, s, "pending.jpg", browseHash("pending-quality"), "image/jpeg")
 	require.NoError(t, s.PublishPhotoQualitySignals(ctx, qualityTarget(ready), document.PhotoQualitySignals{Blur: 1, Framing: 0.5}, ""))
 	var backup bytes.Buffer
-	require.NoError(t, exportBackupMetadataSnapshot(ctx, s.db, &backup))
+	snapshot, err := s.BeginMetadataSnapshot(ctx)
+	require.NoError(t, err)
+	require.NoError(t, snapshot.ExportBackup(ctx, &backup))
+	require.NoError(t, snapshot.Close())
 	require.NotContains(t, backup.String(), "photo_quality_signals")
 	restored, err := OpenForRestore(t.Context(), filepath.Join(t.TempDir(), "restore.db"), s.driver)
 	require.NoError(t, err)

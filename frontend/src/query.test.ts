@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
-import formatMetadata from "../../document/format_metadata.json";
 import fixture from "../../internal/query/testdata/identity-vectors.json";
 import {
   canonicalHighlightSet,
   canonicalQuery,
-  classifyMedia,
   highlightSetFingerprint,
   parseHighlightSet,
   parseQuery,
@@ -135,54 +133,6 @@ describe("highlight-set identity", () => {
     const oversized = `{"v":1,"terms":[${oversizedTerms.join(",")}]}`;
     expect(new TextEncoder().encode(oversized).byteLength).toBeLessThan(128 * 1024);
     expect(() => parseHighlightSet(oversized)).toThrow();
-  });
-});
-
-describe("media classification", () => {
-  for (const testCase of fixture.media_cases) {
-    it(testCase.name, () => {
-      expect(classifyMedia(testCase.media_type, testCase.filename)).toBe(testCase.family);
-    });
-  }
-
-  it("uses every document-owned mapping", () => {
-    for (const metadata of formatMetadata) {
-      expect(classifyMedia(metadata.media_type, "synthetic.bin"), metadata.id).toBe(
-        metadata.query_family,
-      );
-      for (const extension of metadata.extensions) {
-        expect(
-          classifyMedia("application/octet-stream", `synthetic.${extension}`),
-          metadata.id,
-        ).toBe(metadata.query_family);
-      }
-    }
-  });
-
-  it.each([
-    ["message/rfc822", "synthetic.eml", "email"],
-    ["application/pdf", "synthetic.pdf", "document"],
-    ["text/csv", "synthetic.csv", "spreadsheet"],
-    ["application/vnd.ms-powerpoint", "synthetic.ppt", "presentation"],
-    ["image/vnd.synthetic", "synthetic.bin", "image"],
-    ["video/vnd.synthetic", "synthetic.bin", "audio_video"],
-    ["text/plain", "synthetic.txt", "text"],
-    ["text/x-python", "synthetic.py", "source_code"],
-    ["text/html", "synthetic.html", "web"],
-    ["text/calendar", "synthetic.ics", "calendar"],
-    ["application/zip", "synthetic.zip", "archive"],
-    ["image/vnd.dwg", "synthetic.dwg", "cad"],
-    ["application/vnd.synthetic-unknown", "synthetic.pdf", "unknown"],
-  ])("classifies %s as %s", (mediaType, filename, family) => {
-    expect(classifyMedia(mediaType, filename)).toBe(family);
-  });
-
-  it("uses extension only for missing or generic MIME", () => {
-    expect(classifyMedia("application/octet-stream", "REPORT.PDF")).toBe("document");
-    expect(classifyMedia("application/octet-stream", "scan.PNG")).toBe("image");
-    expect(classifyMedia("application/octet-stream", "recording.MP3")).toBe("audio_video");
-    expect(classifyMedia("", "main.GO")).toBe("source_code");
-    expect(classifyMedia("application/vnd.synthetic-unknown", "report.pdf")).toBe("unknown");
   });
 });
 

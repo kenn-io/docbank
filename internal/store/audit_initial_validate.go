@@ -110,25 +110,6 @@ func auditAuthorityCounts(ctx context.Context, tx metadataQuerier) ([5]int64, er
 	return counts, nil
 }
 
-func loadInitialAuditProjection(
-	ctx context.Context, tx metadataQuerier,
-) (initialAuditAuthority, initialAuditScope, error) {
-	authority, err := loadAuditAuthorityProjection(ctx, tx)
-	if err != nil {
-		return authority, initialAuditScope{}, err
-	}
-	records, err := loadInitialAuditRecords(ctx, tx)
-	if err != nil {
-		return authority, initialAuditScope{}, err
-	}
-	scopes, err := loadAuditScopeProjections(ctx, tx)
-	if err != nil {
-		return authority, initialAuditScope{}, err
-	}
-	scope, err := initialAuditScopeProjection(scopes, records)
-	return authority, scope, err
-}
-
 func loadAuditAuthorityProjection(
 	ctx context.Context, tx metadataQuerier,
 ) (initialAuditAuthority, error) {

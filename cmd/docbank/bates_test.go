@@ -26,19 +26,20 @@ func TestBatesNamespacesCLIListsAndCreatesViaDaemon(t *testing.T) {
 	require.Equal(t, namespace.NamespaceID, page.Items[0].NamespaceID)
 }
 
-func TestBatesPlanCLIRequiresNamespace(t *testing.T) {
-	_, err := runCLI(t, "bates", "plan", "snapshot")
-	require.ErrorContains(t, err, "--namespace is required")
-}
-
-func TestBatesReserveCLIRequiresRecipe(t *testing.T) {
-	_, err := runCLI(t, "bates", "reserve", "22222222-2222-4222-8222-222222222222")
-	require.ErrorContains(t, err, "--recipe is required")
-}
-
-func TestBatesExportRunRequiresRecipe(t *testing.T) {
-	_, err := runCLI(t, "bates", "export", "run", "11111111-1111-4111-8111-111111111111")
-	require.ErrorContains(t, err, "--recipe is required")
+func TestBatesCLIRequiresFlags(t *testing.T) {
+	for _, test := range []struct {
+		name, wantErr string
+		args          []string
+	}{
+		{"plan namespace", "--namespace is required", []string{"bates", "plan", "snapshot"}},
+		{"reserve recipe", "--recipe is required", []string{"bates", "reserve", "22222222-2222-4222-8222-222222222222"}},
+		{"export run recipe", "--recipe is required", []string{"bates", "export", "run", "11111111-1111-4111-8111-111111111111"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := runCLI(t, test.args...)
+			require.ErrorContains(t, err, test.wantErr)
+		})
+	}
 }
 
 func TestBatesPlanRecipeRoundTripsAndNeverOverwrites(t *testing.T) {

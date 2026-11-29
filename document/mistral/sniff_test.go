@@ -22,6 +22,13 @@ import (
 	"go.kenn.io/docbank/internal/canonical"
 )
 
+const (
+	maxZIPEntries    = 10_000
+	compoundNoStream = uint32(0xffffffff)
+)
+
+var compoundFileMagic = []byte{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1}
+
 func TestDetectFormatRecognizesBoundedDocumentFamilies(t *testing.T) {
 	docx := documentZIP(t, map[string]string{
 		ooxmlContentTypesName: docxContentTypes("application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"), "word/document.xml": "<document/>",
@@ -404,7 +411,7 @@ func TestDetectFormatBoundsCompoundAllocationBeforeReadingSectors(t *testing.T) 
 	binary.LittleEndian.PutUint16(header[28:30], 0xfffe)
 	binary.LittleEndian.PutUint16(header[30:32], 9)
 	binary.LittleEndian.PutUint32(header[44:48], ^uint32(0))
-	_, err = compoundDirectoryNames(bytes.NewReader(header), MaxDocumentBytes)
+	_, err = formatdetect.CompoundDirectoryNames(bytes.NewReader(header), MaxDocumentBytes)
 	require.ErrorContains(t, err, "allocation table exceeds limits")
 }
 

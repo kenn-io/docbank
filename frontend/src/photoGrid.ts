@@ -17,8 +17,6 @@ export type PhotoGridRow = Pick<
 };
 import { rotatedDimensions } from "./photoRotation.js";
 
-export type LayoutItem = { aspect: number };
-
 export type LayoutOptions = {
   containerWidth: number;
   targetRowHeight: number;
@@ -33,10 +31,6 @@ export type Row = {
 };
 
 export type Layout = { rows: Row[]; totalHeight: number };
-
-export function computeJustified(items: LayoutItem[], opts: LayoutOptions): Layout {
-  return justify(items.length, (i) => items[i]!.aspect, opts);
-}
 
 function justify(
   count: number,

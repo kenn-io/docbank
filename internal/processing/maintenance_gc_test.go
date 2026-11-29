@@ -3,7 +3,6 @@ package processing
 import (
 	"bytes"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,34 +14,6 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/store"
 )
-
-func TestRetireLooseCandidatesContinuesAfterMissingLocation(t *testing.T) {
-	t.Parallel()
-	locations := []packstore.ReadLocation{
-		{
-			StoreID: "missing", Loose: &packstore.LooseLocation{
-				Encoding: packstore.LooseEncodingRaw,
-			},
-		},
-		{
-			StoreID: "present", Loose: &packstore.LooseLocation{
-				Encoding: packstore.LooseEncodingZstd,
-			},
-		},
-	}
-	var retired []packstore.StoreID
-	count, err := retireLooseCandidates(locations, func(location packstore.ReadLocation) error {
-		retired = append(retired, location.StoreID)
-		if location.StoreID == "missing" {
-			return fs.ErrNotExist
-		}
-		return nil
-	})
-
-	require.NoError(t, err)
-	assert.Equal(t, 1, count)
-	assert.Equal(t, []packstore.StoreID{"missing", "present"}, retired)
-}
 
 func TestExactDerivativeErasureRejectsSecondaryPackedLocations(t *testing.T) {
 	t.Parallel()

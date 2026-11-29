@@ -201,34 +201,29 @@ func TestSavedQueryRunMetadataValidationRejectsCorruptDatabaseAuthority(t *testi
 	assert.Error(t, s.ExportMetadata(t.Context(), &bytes.Buffer{}))
 }
 
-func TestSavedQueryRunMetadataValidationRejectsPartialPreviousAuthority(t *testing.T) {
+func TestSavedQueryRunMetadataValidationRejectsCorruptStoredRows(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	definition, err := s.CreateSavedQuery(t.Context(), "root", "", SavedQueryKindQuery, []byte(`{}`))
-	require.NoError(t, err)
-	service := newQuerySnapshotService(s, querySnapshotServiceOptions{HMACKey: bytes.Repeat([]byte{0x55}, 32)})
-	run, _, err := service.RunSaved(t.Context(), "owner", definition.ID, definition.Revision, SnapshotRequest{}, nil)
-	require.NoError(t, err)
-	require.NoError(t, service.Close())
-	_, err = s.db.ExecContext(t.Context(), `UPDATE saved_query_runs SET previous_member_hash=member_hash WHERE run_id=?`, run.RunID)
-	require.NoError(t, err)
-	err = s.ValidateMetadata(t.Context())
-	require.ErrorContains(t, err, "previous")
-}
-
-func TestSavedQueryRunMetadataValidationRejectsNoncanonicalTimestamp(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	definition, err := s.CreateSavedQuery(t.Context(), "root", "", SavedQueryKindQuery, []byte(`{}`))
-	require.NoError(t, err)
-	service := newQuerySnapshotService(s, querySnapshotServiceOptions{HMACKey: bytes.Repeat([]byte{0x56}, 32)})
-	run, _, err := service.RunSaved(t.Context(), "owner", definition.ID, definition.Revision, SnapshotRequest{}, nil)
-	require.NoError(t, err)
-	require.NoError(t, service.Close())
-	_, err = s.db.ExecContext(t.Context(), `UPDATE saved_query_runs SET ran_at='2026-09-11T12:00:00Z' WHERE run_id=?`, run.RunID)
-	require.NoError(t, err)
-	err = s.ValidateMetadata(t.Context())
-	require.ErrorContains(t, err, "ran_at")
+	for _, test := range []struct {
+		name, query, wantErr string
+		keyByte              byte
+	}{
+		{"partial previous authority", `UPDATE saved_query_runs SET previous_member_hash=member_hash WHERE run_id=?`, "previous", 0x55},
+		{"noncanonical timestamp", `UPDATE saved_query_runs SET ran_at='2026-09-11T12:00:00Z' WHERE run_id=?`, "ran_at", 0x56},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestStore(t)
+			definition, err := s.CreateSavedQuery(t.Context(), "root", "", SavedQueryKindQuery, []byte(`{}`))
+			require.NoError(t, err)
+			service := newQuerySnapshotService(s, querySnapshotServiceOptions{HMACKey: bytes.Repeat([]byte{test.keyByte}, 32)})
+			run, _, err := service.RunSaved(t.Context(), "owner", definition.ID, definition.Revision, SnapshotRequest{}, nil)
+			require.NoError(t, err)
+			require.NoError(t, service.Close())
+			_, err = s.db.ExecContext(t.Context(), test.query, run.RunID)
+			require.NoError(t, err)
+			require.ErrorContains(t, s.ValidateMetadata(t.Context()), test.wantErr)
+		})
+	}
 }
 
 func mutateSavedQueryRunMetadataRecord(

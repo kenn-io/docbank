@@ -4,8 +4,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-
-	"go.kenn.io/docbank/document"
 )
 
 // CatalogEntry describes a retained sender field. Package scope may prepend
@@ -119,24 +117,4 @@ func ResolveColumn(header string) (CatalogEntry, bool) {
 		}
 	}
 	return CatalogEntry{}, false
-}
-
-func ActorRoleForColumn(header string) (role string, sensitive, ok bool) {
-	entry, ok := ResolveColumn(header)
-	if !ok {
-		return "", false, false
-	}
-	if entry.Canonical == "loadfile.custodian" || entry.Canonical == "loadfile.custodian.additional" {
-		return "custodian", true, true
-	}
-	role, ok = strings.CutPrefix(entry.Canonical, "loadfile.actor.")
-	return role, role == "blind_copy", ok
-}
-
-func ActorKey(kind, value string) (string, error) {
-	identity, err := document.NormalizePersonIdentity(document.PersonIdentityKind(kind), value)
-	if err != nil {
-		return "", err
-	}
-	return document.ActorKey(identity)
 }

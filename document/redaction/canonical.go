@@ -288,8 +288,6 @@ func NormalizeTextMap(value TextMap) TextMap {
 	return value
 }
 
-func canonicalTextMap(value TextMap) ([]byte, string, error) { return CanonicalTextMap(value) }
-
 func sha256Hex(value []byte) string {
 	digest := sha256.Sum256(value)
 	return hex.EncodeToString(digest[:])

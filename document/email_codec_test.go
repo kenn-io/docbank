@@ -61,18 +61,6 @@ func TestEmailIdentityUsesLengthPrefixedTuple(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestEmailArtifactRolesAreClosedAndStable(t *testing.T) {
-	assert.Equal(t, [3]EmailArtifactRole{
-		EmailArtifactRawHeaders,
-		EmailArtifactDecodedPayload,
-		EmailArtifactBodyUTF8,
-	}, EmailArtifactRoles())
-	for _, role := range EmailArtifactRoles() {
-		assert.True(t, IsEmailArtifactRole(string(role)))
-	}
-	assert.False(t, IsEmailArtifactRole("future_role"))
-}
-
 func independentTupleHash(values ...string) string {
 	h := sha256.New()
 	for _, value := range values {

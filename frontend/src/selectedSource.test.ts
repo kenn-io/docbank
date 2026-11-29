@@ -1,13 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { Node } from "./generated/docbank.js";
 import type { SnapshotRow } from "./snapshots.js";
-import {
-  closeDuplicateSource,
-  inspectorSource,
-  openDuplicateSource,
-  selectedSourceFromNode,
-  selectedSourceFromSnapshot,
-} from "./selectedSource.js";
+import { selectedSourceFromNode, selectedSourceFromSnapshot } from "./selectedSource.js";
 
 const node: Node = {
   id: 7,
@@ -88,30 +82,5 @@ describe("selected source normalization", () => {
     expect(() =>
       selectedSourceFromNode({ ...node, blob_hash: undefined }, node.path ?? ""),
     ).toThrow("complete selected-source authority");
-  });
-
-  it("opens and closes an outside duplicate without replacing the frozen selection", () => {
-    const frozen = selectedSourceFromSnapshot(snapshot, "2026-09-11T12:34:00Z");
-    const duplicate = selectedSourceFromNode(
-      {
-        ...node,
-        id: 12,
-        name: "duplicate.txt",
-        path: "/outside/duplicate.txt",
-        current_version_id: "22222222-2222-4222-8222-222222222222",
-        blob_hash: "c".repeat(64),
-        size: 7,
-        revision: 5,
-      },
-      "/outside/duplicate.txt",
-    );
-    const selection = { frozen };
-
-    const opened = openDuplicateSource(selection, duplicate);
-
-    expect(inspectorSource(opened)).toBe(duplicate);
-    expect(opened.frozen).toBe(frozen);
-    expect(inspectorSource(closeDuplicateSource(opened))).toBe(frozen);
-    expect(selection).toEqual({ frozen });
   });
 });

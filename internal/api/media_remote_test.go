@@ -191,26 +191,24 @@ func TestRemoteRecordingManualHTTPRejectsExtraArtifactPart(t *testing.T) {
 	require.Empty(t, status.ContentVersionID)
 }
 
-func TestMediaAcquisitionPlanRejectsOversizedCanonicalURLWithoutEcho(t *testing.T) {
+func TestMediaAcquisitionPlanRejectsOversizedURLWithoutEcho(t *testing.T) {
 	t.Parallel()
-	ts, _ := newTestServer(t, configureMediaTestService(t))
-	secret := strings.Repeat("c", 8193)
-	body := `{"operation_id":"00000000-0000-0000-0000-000000000460","reference_url":"https://recordings.invalid/call","canonical_url":"` + secret + `"}`
-	response, responseBody := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/media/acquisition-plan",
-		map[string]string{"X-Api-Key": testAPIKey}, body)
-	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, responseBody)
-	require.NotContains(t, responseBody, secret)
-	require.Contains(t, responseBody, "invalid media reference body")
-}
-
-func TestMediaAcquisitionPlanRejectsOversizedReferenceURLWithoutEcho(t *testing.T) {
-	t.Parallel()
-	ts, _ := newTestServer(t, configureMediaTestService(t))
-	secret := strings.Repeat("r", 8193)
-	body := `{"operation_id":"00000000-0000-0000-0000-000000000461","reference_url":"` + secret + `","canonical_url":"https://recordings.invalid/call"}`
-	response, responseBody := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/media/acquisition-plan",
-		map[string]string{"X-Api-Key": testAPIKey}, body)
-	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, responseBody)
-	require.NotContains(t, responseBody, secret)
-	require.Contains(t, responseBody, "invalid media reference body")
+	const valid = "https://recordings.invalid/call"
+	for _, test := range []struct {
+		name, opID, ref, canonical, secret string
+	}{
+		{"canonical URL", "00000000-0000-0000-0000-000000000460", valid, strings.Repeat("c", 8193), strings.Repeat("c", 8193)},
+		{"reference URL", "00000000-0000-0000-0000-000000000461", strings.Repeat("r", 8193), valid, strings.Repeat("r", 8193)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ts, _ := newTestServer(t, configureMediaTestService(t))
+			body := `{"operation_id":"` + test.opID + `","reference_url":"` + test.ref + `","canonical_url":"` + test.canonical + `"}`
+			response, responseBody := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/media/acquisition-plan",
+				map[string]string{"X-Api-Key": testAPIKey}, body)
+			require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, responseBody)
+			require.NotContains(t, responseBody, test.secret)
+			require.Contains(t, responseBody, "invalid media reference body")
+		})
+	}
 }

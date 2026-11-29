@@ -184,40 +184,41 @@ func TestResponsePolicyCancellationAtDeadline(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
-func TestResponsePolicyCancellationCause(t *testing.T) {
-	ctx, cancel := context.WithCancelCause(t.Context())
-	cancel(context.DeadlineExceeded)
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://example.com", nil)
-	require.NoError(t, err)
-	profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
-	client := newTestClient(t, profile, nil, roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, context.Canceled
-	}))
-	response, err := (responsePolicy{client: client}).RoundTrip(request)
-	if response != nil {
-		defer func() { _ = response.Body.Close() }()
+func TestResponsePolicyCancellation(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		cause error
+		want  error
+	}{
+		{"preserves cause", context.DeadlineExceeded, context.DeadlineExceeded},
+		{"preserves cancellation", nil, context.Canceled},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var ctx context.Context
+			if test.cause != nil {
+				var cancel context.CancelCauseFunc
+				ctx, cancel = context.WithCancelCause(t.Context())
+				cancel(test.cause)
+			} else {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(t.Context())
+				cancel()
+			}
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://example.com", nil)
+			require.NoError(t, err)
+			profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
+			client := newTestClient(t, profile, nil, roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, context.Canceled
+			}))
+			response, err := (responsePolicy{client: client}).RoundTrip(request)
+			if response != nil {
+				defer func() { _ = response.Body.Close() }()
+			}
+			require.ErrorIs(t, err, test.want)
+			_, err = readBounded(request, failingReader{}, 100)
+			require.ErrorIs(t, err, test.want)
+		})
 	}
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	_, err = readBounded(request, failingReader{}, 100)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-}
-
-func TestResponsePolicyPreservesCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://example.com", nil)
-	require.NoError(t, err)
-	profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
-	client := newTestClient(t, profile, nil, roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, context.Canceled
-	}))
-	response, err := (responsePolicy{client: client}).RoundTrip(request)
-	if response != nil {
-		defer func() { _ = response.Body.Close() }()
-	}
-	require.ErrorIs(t, err, context.Canceled)
-	_, err = readBounded(request, failingReader{}, 100)
-	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestEmbedReportsTimeout(t *testing.T) {

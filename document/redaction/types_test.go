@@ -370,7 +370,7 @@ func TestCanonicalTextMapMatchesFixedVectorAndEveryIdentityFieldParticipates(t *
 		Contract: "aligned-text/v1", SHA256: "ignored", PDFSHA256: "p", EvidenceSHA256: "e", Text: "x",
 		Pages: []Page{}, Atoms: []Atom{}, Units: []Unit{}, Gaps: []Gap{},
 	}
-	encoded, digest, err := canonicalTextMap(value)
+	encoded, digest, err := CanonicalTextMap(value)
 	require.NoError(t, err)
 	require.Equal(t, `{"atoms":[],"contract":"aligned-text/v1","evidence_sha256":"e","gaps":[],"pages":[],"pdf_sha256":"p","text":"x","units":[]}`, string(encoded)) //nolint:testifylint // Exact canonical bytes are the durable contract.
 	oracleBytes, oracleDigest := independentCanonicalSelfDigest(value)
@@ -378,7 +378,7 @@ func TestCanonicalTextMapMatchesFixedVectorAndEveryIdentityFieldParticipates(t *
 	require.Equal(t, oracleDigest, digest)
 
 	value.SHA256 = "different"
-	secondBytes, secondDigest, err := canonicalTextMap(value)
+	secondBytes, secondDigest, err := CanonicalTextMap(value)
 	require.NoError(t, err)
 	require.Equal(t, encoded, secondBytes)
 	require.Equal(t, digest, secondDigest)
@@ -397,7 +397,7 @@ func TestCanonicalTextMapMatchesFixedVectorAndEveryIdentityFieldParticipates(t *
 		t.Run(name, func(t *testing.T) {
 			changed := value
 			mutate(&changed)
-			_, changedDigest, err := canonicalTextMap(changed)
+			_, changedDigest, err := CanonicalTextMap(changed)
 			require.NoError(t, err)
 			require.NotEqual(t, digest, changedDigest)
 		})
@@ -562,7 +562,7 @@ func validTextMap() TextMap {
 }
 
 func textMapDigest(value TextMap) string {
-	_, digest, err := canonicalTextMap(value)
+	_, digest, err := CanonicalTextMap(value)
 	if err != nil {
 		panic(err)
 	}

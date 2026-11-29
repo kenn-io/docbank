@@ -1018,27 +1018,6 @@ func auditRecordsByOptionalSequence(
 	return result, nil
 }
 
-func auditScopeRecordsByCount(
-	records []storedAuditRecord, scope initialAuditScope,
-) (map[int64]storedAuditRecord, error) {
-	result := make(map[int64]storedAuditRecord, len(records))
-	for _, record := range records {
-		if record.index.scopeID == nil || *record.index.scopeID != scope.scopeID ||
-			record.index.entryCount == nil {
-			return nil, errors.New("audit scope-chain record has invalid relational identity")
-		}
-		count := *record.index.entryCount
-		if count < 1 || count > scope.entryCount || result[count].record.Kind != "" {
-			return nil, fmt.Errorf("audit scope chain has invalid or duplicate entry %d", count)
-		}
-		result[count] = record
-	}
-	if int64(len(result)) != scope.entryCount {
-		return nil, errors.New("audit scope chain is incomplete")
-	}
-	return result, nil
-}
-
 func auditScopeRecordsByScope(
 	records []storedAuditRecord, scopes []initialAuditScope,
 ) (map[string]map[int64]storedAuditRecord, error) {

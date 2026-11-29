@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -614,4 +615,44 @@ func TestAuditValidationRejectsEventSequenceDivergence(t *testing.T) {
 		require.NoError(t, err)
 		require.ErrorContains(t, s.ValidateMetadata(t.Context()), "sequence number does not match its operation record")
 	}
+}
+
+func loadInitialAuditProjection(
+	ctx context.Context, tx metadataQuerier,
+) (initialAuditAuthority, initialAuditScope, error) {
+	authority, err := loadAuditAuthorityProjection(ctx, tx)
+	if err != nil {
+		return authority, initialAuditScope{}, err
+	}
+	records, err := loadInitialAuditRecords(ctx, tx)
+	if err != nil {
+		return authority, initialAuditScope{}, err
+	}
+	scopes, err := loadAuditScopeProjections(ctx, tx)
+	if err != nil {
+		return authority, initialAuditScope{}, err
+	}
+	scope, err := initialAuditScopeProjection(scopes, records)
+	return authority, scope, err
+}
+
+func auditScopeRecordsByCount(
+	records []storedAuditRecord, scope initialAuditScope,
+) (map[int64]storedAuditRecord, error) {
+	result := make(map[int64]storedAuditRecord, len(records))
+	for _, record := range records {
+		if record.index.scopeID == nil || *record.index.scopeID != scope.scopeID ||
+			record.index.entryCount == nil {
+			return nil, errors.New("audit scope-chain record has invalid relational identity")
+		}
+		count := *record.index.entryCount
+		if count < 1 || count > scope.entryCount || result[count].record.Kind != "" {
+			return nil, fmt.Errorf("audit scope chain has invalid or duplicate entry %d", count)
+		}
+		result[count] = record
+	}
+	if int64(len(result)) != scope.entryCount {
+		return nil, errors.New("audit scope chain is incomplete")
+	}
+	return result, nil
 }
