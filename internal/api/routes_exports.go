@@ -29,6 +29,9 @@ func exportOwner(ctx context.Context) (string, error) {
 	return owner, nil
 }
 func exportProblem(err error) *Error {
+	if problem := dateQueryError(err); problem != nil {
+		return problem
+	}
 	switch {
 	case errors.Is(err, store.ErrPhotoSnapshotExportUnsupported):
 		return NewError(http.StatusUnprocessableEntity, "photo_snapshot_export_unsupported", err.Error())

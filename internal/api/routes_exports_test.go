@@ -20,6 +20,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -478,5 +479,50 @@ func TestExportDerivedRolesFreezeReceiptsAcrossHeadReplacement(t *testing.T) {
 	if target := os.Getenv("DOCBANK_EXPORT_PROOF"); target != "" {
 		require.NoError(t, os.WriteFile(target, archive, 0600))
 		t.Logf("proof_sha256=%s proof_size=%d plan=%s", ticket.Receipt.SHA256, ticket.Receipt.Size, plan.Fingerprint)
+	}
+}
+
+func TestDocumentDateHTTPErrorMapping(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t, nil)
+	const exportSources = "/api/v1/exports/sources"
+	const structured = `"timezone":"Pacific/Apia","filters":{"document_date":{"from":"2011-12-30","to":"2011-12-30"}}`
+	const queryHeader = `"v":1,"syntax":"advanced","mode":"lexical","sort":{"field":"name","direction":"asc"}`
+	for _, tc := range []struct {
+		name, path, payload, code string
+		positioned                bool
+	}{
+		{"workspace control", "/api/v1/workspace/queries", `{"query":{` + structured + `}}`, "date_not_in_zone", false},
+		{
+			"query export structured", exportSources,
+			`{"operation_id":"11111111-1111-4111-8111-111111111111","kind":"query","query":{` +
+				queryHeader + `,"text":"",` + structured + `}}`,
+			"date_not_in_zone", false,
+		},
+		{
+			"query export positioned control", exportSources,
+			`{"operation_id":"22222222-2222-4222-8222-222222222222","kind":"query","query":{` +
+				queryHeader + `,"filters":{},"timezone":"Pacific/Apia","text":"date:2011-12-30"}}`,
+			"date_not_in_zone", true,
+		},
+		{"photo browse parse", "/api/v1/photos/assets/query", `{"query":{"timezone":"EST"}}`, "invalid_timezone", false},
+		{
+			"photo export parse", exportSources,
+			`{"operation_id":"33333333-3333-4333-8333-333333333333","kind":"photos","photos":{"hidden":false,"query":{` +
+				queryHeader + `,"text":"","filters":{},"timezone":"EST"}}}`,
+			"invalid_timezone", false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, tc.path, map[string]string{"X-Api-Key": testAPIKey}, tc.payload)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+			problem := decodeProblem(t, body)
+			require.Equal(t, tc.code, problem.Code)
+			if tc.positioned {
+				require.NotNil(t, problem.Position)
+			} else {
+				require.Nil(t, problem.Position)
+			}
+		})
 	}
 }
