@@ -261,6 +261,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	settleDaemon(t)
 	imageResults, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "photos", Query: "image", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 	require.NoError(t, err)
+	cliSearch, err := exec.CommandContext(t.Context(), bin, "search", "image", "--mode", "semantic", "--profile", "photos", "--source-version", imageReceipt.Node.CurrentVersionID, "--json").CombinedOutput()
+	require.NoError(t, err, string(cliSearch))
+	require.Contains(t, string(cliSearch), "image.png")
 	var imageIDs []int64
 	for _, item := range imageResults.Results {
 		imageIDs = append(imageIDs, item.NodeID)
