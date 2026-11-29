@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/processing"
 )
 
-// RenderNativePDFTo verifies the archive in a caller-owned private file before publication.
+// RenderNativePDFTo verifies the archive and its PDF in a caller-owned private file before publication.
 func (c *Connection) RenderNativePDFTo(ctx context.Context, request processing.RedactionRenderRequest, output *os.File) (processing.RedactionArchive, error) {
 	var result processing.RedactionArchive
 	review, err := processing.MatchRedactionReview(request.Preparation, request.Masks, request.Preparation.Selection.Revision, request.ReviewSHA256)
@@ -44,9 +44,9 @@ func (c *Connection) RenderNativePDFTo(ctx context.Context, request processing.R
 			artifact.ManifestSHA256 != contents.Receipt.Numbered.ArtifactManifestSHA256 || artifact.BlobSHA256 != contents.Receipt.PDF.SHA256 || artifact.Size != contents.Receipt.PDF.Size {
 			return result, integrityErrorf("numbered archive differs from retained artifact")
 		}
-		if err := pdfproduction.VerifySaved(ctx, contents.PDF, contents.PDF.Size(), review.Resolved, review.Recipe, contents.Presentation); err != nil {
-			return result, err
-		}
+	}
+	if err := pdfproduction.VerifySaved(ctx, contents.PDF, contents.PDF.Size(), review.Resolved, review.Recipe, contents.Presentation); err != nil {
+		return result, err
 	}
 	return archive, nil
 }

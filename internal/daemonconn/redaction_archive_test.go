@@ -33,7 +33,7 @@ func TestRedactionClientArchive(t *testing.T) {
 		require.ErrorIs(t, err, ErrIntegrity)
 		require.Zero(t, reader.reads, "reject oversized input before reading any ZIP bytes")
 	})
-	request := processing.RedactionRenderRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}
+	inputs := processing.RedactionResolveRequest{Preparation: prep, Masks: masks}
 	for _, scenario := range []string{"valid", "review", "changed text", "duplicate", "missing", "extra", "deflate", "digest", "interrupted"} {
 		t.Run(scenario, func(t *testing.T) {
 			data := redactionArchiveFixture(t, review, scenario)
@@ -57,7 +57,7 @@ func TestRedactionClientArchive(t *testing.T) {
 			file, err := os.Create(filepath.Join(t.TempDir(), "archive.zip"))
 			require.NoError(t, err)
 			defer func() { _ = file.Close() }()
-			got, err := client.RenderNativePDFTo(t.Context(), request, file)
+			got, _, err := client.RenderUnnumberedPDFTo(t.Context(), inputs, review, file)
 			switch scenario {
 			case "valid":
 				require.NoError(t, err)

@@ -364,11 +364,15 @@ I/O failures exit 1. Docbank never retries a write automatically. If you see an
 output or cleanup error after a reported save, inspect the named archive before
 retrying.
 
-The daemon verifies the fresh PDF before building the ZIP, and the CLI verifies
-the transferred archive, its inventory, file hashes, receipt, and reviewed text
-before publishing a single file. Client checks do not independently verify the
-source pixels. Plain rendering retains no job, attachment, or output for later
-download. A killed daemon may leave private files in its spool; see the
+The daemon verifies the fresh PDF before building the ZIP. After download, the
+CLI checks the archive, file hashes, receipt, and sanitized text. It then checks
+the masks, text, and structure of the PDF inside the staged ZIP against the
+review before saving. This local check can take up to 60 seconds per page and
+uses a 1 GiB memory ceiling for the whole CLI process. For comparison against
+the original page pixels, the CLI relies on the daemon.
+
+Plain rendering retains no job, attachment, or output for later download. A
+killed daemon may leave private files in its spool. See the
 [staging bounds](../architecture/page-images.md#native-pdf-mask-execution).
 Agents can use these CLI commands or the authenticated
 `POST /api/v1/redaction/resolve` and `/api/v1/redaction/render` routes. Browser
