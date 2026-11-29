@@ -47,7 +47,7 @@ func checkSupersessionMetadataGraphValidationPostgres(t *testing.T) {
 	}), ErrInvalidSupersession)
 }
 
-func seedNULValidityDeclarations(t *testing.T, s *Store) (Node, Node) {
+func seedNULValidityDeclarations(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
 	predecessor, err := s.CreateFile(ctx, s.RootID(), "before.txt", fakeHash("beef"), 1, "text/plain")
@@ -58,5 +58,4 @@ func seedNULValidityDeclarations(t *testing.T, s *Store) (Node, Node) {
 	require.NoError(t, err)
 	_, err = s.PutEffectiveWindow(ctx, successor.ID, successor.Revision, "2025-01-01", "")
 	require.NoError(t, err)
-	return predecessor, successor
 }

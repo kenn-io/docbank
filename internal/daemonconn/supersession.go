@@ -68,5 +68,13 @@ func (c *Connection) NodeValidity(ctx context.Context, nodeID int64, asOf string
 	if view == nil || view.Node.ID != nodeID || view.Node.Revision < 1 || view.AsOf == "" || document.ValidateDate(view.AsOf) != nil || (asOf != "" && view.AsOf != asOf) {
 		return api.NodeValidity{}, &responseDecodeError{err: errors.New("document validity response does not match the requested node and date")}
 	}
-	return *view, nil
+	if err := document.ValidateEffectiveWindow(document.EffectiveWindow{From: view.EffectiveFrom, To: view.EffectiveTo}); err != nil {
+		return api.NodeValidity{}, &responseDecodeError{err: fmt.Errorf("invalid effective window in document validity response: %w", err)}
+	}
+	switch document.ValidityState(view.State) {
+	case document.ValidityCurrent, document.ValiditySuperseded, document.ValidityExpired, document.ValidityNotYetEffective:
+		return *view, nil
+	default:
+		return api.NodeValidity{}, &responseDecodeError{err: fmt.Errorf("unexpected document validity state %q", view.State)}
+	}
 }
