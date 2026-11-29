@@ -1,8 +1,10 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,23 +17,34 @@ import (
 func TestProcessingCoverageGroupsKeepOneSnapshot(t *testing.T) {
 	t.Parallel()
 	s, version, profile, _ := newEmbeddingCatalogFixture(t)
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 	record := embeddingSetFixture(ctx, s, version, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(ctx, record))
 	require.NoError(t, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{Key: EmbeddingHeadKey{version, record.BindingID, record.InputKind}, SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime, FencingToken: 1}))
 	scope := ProcessingCoverageScope{ContentVersionIDs: []string{version}, ProcessingProfileFingerprint: profile.Fingerprint, Bindings: []ProcessingCoverageBinding{{BindingID: "optional"}}}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	ready := make(chan struct{})
+	close(ready)
+	queries := 0
+	var purgeErr error
+	reader := *s
+	// Purge after the first scope finishes and before the second reads.
+	reader.db = sql.OpenDB(photoSearchBeginConnector{db: s.db, start: func() {}, release: ready, query: func(query string) {
+		if strings.Contains(query, "SELECT COALESCE(h.attachment_id,'')") {
+			queries++
+			if queries == 2 {
+				_, purgeErr = s.PurgeDerivatives(ctx, PurgeRequest{All: true})
+			}
+		}
+	}})
+	t.Cleanup(func() { require.NoError(t, reader.db.Close()) })
+	groups, err := reader.ProcessingCoverageGroups(ctx, []ProcessingCoverageScope{scope, scope})
+	require.NoError(t, purgeErr)
 	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
-	before, err := s.processingCoverageTx(ctx, tx, scope)
-	require.NoError(t, err)
-	_, err = s.PurgeDerivatives(ctx, PurgeRequest{All: true})
-	require.NoError(t, err)
-	after, err := s.processingCoverageTx(ctx, tx, scope)
-	require.NoError(t, err)
-	require.Equal(t, before, after)
-	require.Equal(t, 1, after.Embeddings[0].Complete)
-	require.NoError(t, tx.Commit())
+	require.Equal(t, 2, queries)
+	require.Len(t, groups, 2)
+	require.Equal(t, groups[0], groups[1])
+	require.Equal(t, 1, groups[0].Embeddings[0].Complete)
 	current, err := s.ProcessingCoverage(ctx, scope)
 	require.NoError(t, err)
 	require.Zero(t, current.Embeddings[0].Complete)

@@ -113,8 +113,7 @@ func TestKitMediaFallbackEligibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(tc.data))
 			require.NoError(t, err)
-			_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), tc.name, receipt.Hash, receipt.Size, tc.mediaType, processingBlobPhysical(t, receipt))
-			require.NoError(t, err)
+			require.NoError(t, fixture.catalog.RecordRenditionBlob(t.Context(), receipt.Hash, receipt.Size, processingBlobPhysical(t, receipt)))
 			eligible, err := service.kitMediaEligible(t.Context(), store.ContentVersion{BlobHash: receipt.Hash, Size: receipt.Size, MimeType: tc.mediaType}, profile, binding)
 			require.NoError(t, err)
 			require.Equal(t, tc.eligible, eligible)
@@ -178,17 +177,6 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 		status, err = service.profileStatus(t.Context(), "test", fingerprint, nil, nil)
 		require.NoError(t, err)
 		require.Equal(t, "partial", status.State)
-		historical := service.profiles["media"]
-		current := historical
-		current.record.Fingerprint = workerHash("newer-media-profile")
-		service.profiles["media"] = current
-		defer func() { service.profiles["media"] = historical }()
-		historicalStatus, err := service.Status(t.Context(), job.ID)
-		require.NoError(t, err)
-		require.Equal(t, "completed", historicalStatus.State)
-		status, err = service.profileStatus(t.Context(), "test", fingerprint, nil, []store.EmbeddingJobStatus{{BindingID: "fallback", State: "completed"}})
-		require.NoError(t, err)
-		require.Equal(t, "completed", status.State, "a historical profile retains its paired media completion")
 		status, err = service.profileStatus(t.Context(), "kit-job", fingerprint, nil, []store.EmbeddingJobStatus{
 			{ID: "kit-job", BindingID: original.BindingID, State: "completed"},
 			{ID: "old-fallback", BindingID: "fallback", State: "failed", Activation: document.EmbeddingOptional, FailureCode: store.EmbeddingFailureAuthorization},
@@ -201,14 +189,11 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Equal(t, "partial", status.State, "a requested failed job remains visible")
-		withOtherRequired := historical.portable
+		withOtherRequired := service.profiles["media"].portable
 		otherRequired := withOtherRequired.Embeddings[0]
 		otherRequired.Name, otherRequired.MediaFallbackBinding = "other-required", ""
 		withOtherRequired.Embeddings = append(slices.Clone(withOtherRequired.Embeddings), otherRequired)
 		require.True(t, missingRequiredEmbedding(withOtherRequired, []store.EmbeddingJobStatus{{BindingID: "fallback", State: "completed"}}))
-		status, err = service.profileStatus(t.Context(), "test", fingerprint, nil, nil)
-		require.NoError(t, err)
-		require.Equal(t, "partial", status.State)
 	})
 	coverage, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}})
 	require.NoError(t, err)

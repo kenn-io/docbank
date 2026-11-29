@@ -53,12 +53,18 @@ func TestSearchSimilarUsesDaemonSelectorAnd4096Fence(t *testing.T) {
 		versions = append(versions, uuid.New().String())
 	}
 	calls := 0
+	paired := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/nodes/42":
 			assert.NoError(t, json.MarshalWrite(w, api.Node{ID: 42, Kind: "file", CurrentVersionID: processingTestVersionID}))
 		case "/api/v1/processing/profiles":
-			assert.NoError(t, json.MarshalWrite(w, []api.ProcessingProfileSummary{{Name: "private", EmbeddingBindings: []string{"semantic"}}}))
+			profile := api.ProcessingProfileSummary{Name: "private", EmbeddingBindings: []string{"semantic"}}
+			if paired {
+				profile.EmbeddingBindings = []string{"semantic", "fallback"}
+				profile.MediaFallbackBindings = map[string]string{"semantic": "fallback"}
+			}
+			assert.NoError(t, json.MarshalWrite(w, []api.ProcessingProfileSummary{profile}))
 		case "/api/v1/vault":
 			assert.NoError(t, json.MarshalWrite(w, api.VaultIdentity{VaultID: vault}))
 		case "/api/v1/search/similar":
@@ -69,6 +75,9 @@ func TestSearchSimilarUsesDaemonSelectorAnd4096Fence(t *testing.T) {
 			assert.Equal(t, int64(42), request.Selector.NodeID)
 			assert.Equal(t, "private", request.Selector.Profile)
 			assert.Equal(t, processingTestVersionID, request.Selector.ContentVersionID)
+			if paired {
+				assert.Empty(t, request.BindingID)
+			}
 			assert.NoError(t, json.MarshalWrite(w, api.DocumentSimilarReport{State: "unavailable", Source: api.DocumentSimilarSource{NodeID: 42, ContentVersionID: processingTestVersionID}, BindingID: "semantic",
 				MissingCoverage: &api.DocumentMissingCoverage{Kind: "embedding", BindingID: "semantic", ProfileFingerprint: strings.Repeat("a", 64), ContentVersionID: processingTestVersionID}, Coverage: api.DocumentSearchCoverage{State: "unknown"}}))
 		default:
@@ -93,6 +102,9 @@ func TestSearchSimilarUsesDaemonSelectorAnd4096Fence(t *testing.T) {
 	output.Reset()
 	require.NoError(t, runSimilarSearch(command, daemonconn.New(server.URL, "key"), selector, processingTestVersionID, options))
 	assert.Contains(t, output.String(), `"state":"unavailable"`)
+	paired = true
+	output.Reset()
+	require.NoError(t, runSimilarSearch(command, daemonconn.New(server.URL, "key"), selector, processingTestVersionID, options))
 	options.ContentVersionIDs = versions[1:]
 	require.ErrorContains(t, runSimilarSearch(command, daemonconn.New(server.URL, "key"), selector, "", options), "selected version")
 }
