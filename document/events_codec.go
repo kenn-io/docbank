@@ -226,7 +226,7 @@ func validateDocumentEventsV1WithLimits(value DocumentEventsV1, limits documentE
 			return fmt.Errorf("document event %d duplicates an event ID", index)
 		}
 		eventIDs[event.EventID] = struct{}{}
-		eventSensitivity[event.EventID] = eventHasSensitiveEvidence(event)
+		eventSensitivity[event.EventID] = EventHasSensitiveEvidence(event)
 		actorCount += len(event.Actors)
 		if actorCount > MaxDocumentEventActors {
 			return fmt.Errorf("document events contain more than %d actor associations", MaxDocumentEventActors)

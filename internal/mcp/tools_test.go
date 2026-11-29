@@ -32,7 +32,7 @@ func TestToolNames(t *testing.T) {
 
 const (
 	defaultToolCatalogBudget  = 150_000
-	allWriteToolCatalogBudget = 242_000
+	allWriteToolCatalogBudget = 247_641
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
@@ -148,7 +148,7 @@ func TestDefaultToolCatalogIsFixedBoundedAndReadOnly(t *testing.T) {
 		"list_document_versions", "read_rendition_text", "get_processing_plan",
 		"get_processing_status", "get_processing_coverage", "get_package_import",
 		"get_package_preflight", "list_package_preflight_diagnostics",
-		"list_package_custodians", "find_people", "get_person",
+		"list_package_custodians", "find_people", "get_document_dates", "get_document_people", "get_person",
 		"list_packages", "get_package", "list_package_members", "get_package_record",
 		"lookup_bates_label",
 		"list_bates_namespaces", "preview_bates_stamp", "get_bates_allocation",

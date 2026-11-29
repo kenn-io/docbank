@@ -310,6 +310,14 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		return r.Method == http.MethodGet && err == nil &&
 			(len(values) == 0 || len(values) == 1 && len(values["source_id"]) == 1 && invalid == nil)
 	}
+	if id, ok := versionFactsPath(r.URL.Path); ok {
+		values, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || r.Method != http.MethodGet || !validPageJobPathID(id) {
+			return false
+		}
+		disclosure := values.Get("disclosure")
+		return len(values) == 0 || len(values) == 1 && len(values["disclosure"]) == 1 && (disclosure == "safe" || disclosure == "full")
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/redaction/") {
 		return redactionBrowserRequestAllowed(r)
 	}
