@@ -1346,6 +1346,13 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkDocumentPeopleFactsMergeResolvesCandidate(t, newPostgresQueryStore)
 		}},
+		{"DocumentPeopleFactsRejectedCandidateKeepsName", func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsRejectedCandidateKeepsName(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsRejectedCandidateKeepsName(t, newPostgresQueryStore)
+		}},
 		{"DocumentPeopleFactsSafeHiddenVisibilityUsesCallerSession", func(t *testing.T) {
 			t.Helper()
 			checkDocumentPeopleFactsSafeHiddenVisibilityUsesCallerSession(t, newTestStore)

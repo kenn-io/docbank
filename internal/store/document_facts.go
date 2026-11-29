@@ -218,9 +218,9 @@ func (s *Store) unresolvedPeopleFactsTx(ctx context.Context, tx *sql.Tx, version
 		return nil, err
 	}
 	type occurrenceInfo struct {
-		label                       string
-		sensitive, linked, rejected bool
-		candidateIDs                []string
+		label             string
+		sensitive, linked bool
+		candidateIDs      []string
 	}
 	evidence := make(map[peopleFactOccurrence]occurrenceInfo)
 	var order []peopleFactOccurrence
@@ -260,8 +260,6 @@ func (s *Store) unresolvedPeopleFactsTx(ctx context.Context, tx *sql.Tx, version
 			switch candidate.State {
 			case personCandidateStateOpen:
 				info.candidateIDs = append(info.candidateIDs, candidate.CandidateID)
-			case personCandidateStateRejected:
-				info.rejected = true
 			case "linked":
 				info.linked = info.linked || effective[personRole{candidate.DecidedPersonID, occurrence.Role}]
 			}
@@ -273,7 +271,7 @@ func (s *Store) unresolvedPeopleFactsTx(ctx context.Context, tx *sql.Tx, version
 	boundActors := make(map[string]bool)
 	for _, key := range order {
 		info := evidence[key]
-		if safe && info.sensitive || info.linked || info.rejected && len(info.candidateIDs) == 0 {
+		if safe && info.sensitive || info.linked {
 			continue
 		}
 		if !strings.HasPrefix(key.actorKey, "name_alias:") && document.ValidPersonIdentityText(key.actorKey) {

@@ -160,6 +160,49 @@ func checkDocumentPeopleFactsMergeResolvesCandidate(t *testing.T, newStore func(
 	require.Empty(t, facts.Unresolved)
 }
 
+func checkDocumentPeopleFactsRejectedCandidateKeepsName(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	s := newStore(t)
+	ctx := t.Context()
+	version, target := ingestDocumentEventTarget(t, s, "rejected-candidate.txt", "d6")
+	record := documentEventRecord(t, s.VaultID(), version.ID, "d6")
+	record.Events[0].Actors = []document.DocumentEventActorV1{{
+		Role: "author", ActorKey: "name_alias:synthetic author", DisplayName: "Synthetic Author", Claim: "Synthetic Author",
+	}}
+	_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	require.NoError(t, err)
+	_, err = s.PrepareDocumentPeopleInputs(ctx, version.ID)
+	require.NoError(t, err)
+	open, _, err := s.PersonCandidates(ctx, "open", 10, 0)
+	require.NoError(t, err)
+	require.Len(t, open, 1)
+	_, err = s.DecidePersonCandidate(ctx, nil, CandidateDecision{
+		CandidateID: open[0].CandidateID, ExpectedRevision: open[0].Revision, Action: "reject",
+	})
+	require.NoError(t, err)
+	input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
+	require.NoError(t, err)
+	_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
+		People: document.DocumentPeopleV1{
+			ContractVersion: document.PersonContractV1, ContentVersionID: version.ID,
+			EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{},
+		},
+		Resolution: DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a6"),
+		ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID,
+		BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+	})
+	require.NoError(t, err)
+	for _, safe := range []bool{true, false} {
+		facts, err := s.DocumentPeopleFacts(ctx, version.ID, safe)
+		require.NoError(t, err)
+		require.Equal(t, "published", facts.State)
+		require.Len(t, facts.Unresolved, 1)
+		require.Equal(t, "Synthetic Author", facts.Unresolved[0].Label)
+		require.Equal(t, "metadata/d6", facts.Unresolved[0].EvidenceID)
+		require.Empty(t, facts.Unresolved[0].CandidateIDs)
+	}
+}
+
 func checkDocumentPeopleFactsAssertionsAndRetiredPerson(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	s := newStore(t)
