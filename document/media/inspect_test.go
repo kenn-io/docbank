@@ -1925,10 +1925,15 @@ func mp4WithOverlappingVideoChunks(t *testing.T) []byte {
 	t.Helper()
 	video := decodableAVCMP4(t)
 	stsc := bytes.Index(video, []byte("stsc"))
+	stsz := bytes.Index(video, []byte("stsz"))
 	stco := bytes.Index(video, []byte("stco"))
 	require.NotEqual(t, -1, stsc)
+	require.NotEqual(t, -1, stsz)
 	require.NotEqual(t, -1, stco)
 	binary.BigEndian.PutUint32(video[stsc+16:stsc+20], 1)
+	// Point both chunks at sample 0's 24-byte NAL unit so both ranges are
+	// individually decodable and rejection depends solely on overlap detection.
+	binary.BigEndian.PutUint32(video[stsz+20:stsz+24], 24)
 	oldOffset := binary.BigEndian.Uint32(video[stco+12 : stco+16])
 	replacement := make([]byte, 24)
 	binary.BigEndian.PutUint32(replacement[:4], uint32(len(replacement)))

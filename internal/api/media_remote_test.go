@@ -194,20 +194,57 @@ func TestRemoteRecordingManualHTTPRejectsExtraArtifactPart(t *testing.T) {
 func TestMediaAcquisitionPlanRejectsOversizedURLWithoutEcho(t *testing.T) {
 	t.Parallel()
 	const valid = "https://recordings.invalid/call"
+	sizedURL := func(fill string, length int) string {
+		prefix := valid + "?token="
+		return prefix + strings.Repeat(fill, length-len(prefix))
+	}
 	for _, test := range []struct {
-		name, opID, ref, canonical, secret string
+		name string
+		body func(length int) (api.MediaReferenceBody, string)
 	}{
-		{"canonical URL", "00000000-0000-0000-0000-000000000460", valid, strings.Repeat("c", 8193), strings.Repeat("c", 8193)},
-		{"reference URL", "00000000-0000-0000-0000-000000000461", strings.Repeat("r", 8193), valid, strings.Repeat("r", 8193)},
+		{
+			name: "canonical URL",
+			body: func(length int) (api.MediaReferenceBody, string) {
+				secret := sizedURL("c", length)
+				return api.MediaReferenceBody{
+					OperationID:  "00000000-0000-4000-8000-000000000460",
+					ReferenceURL: valid,
+					CanonicalURL: secret,
+					Occurrence:   api.MediaOccurrenceBody{Ref: "call", Revision: "1", Filename: "call.wav"},
+				}, secret
+			},
+		},
+		{
+			name: "reference URL",
+			body: func(length int) (api.MediaReferenceBody, string) {
+				secret := sizedURL("r", length)
+				return api.MediaReferenceBody{
+					OperationID:  "00000000-0000-4000-8000-000000000461",
+					ReferenceURL: secret,
+					CanonicalURL: valid,
+					Occurrence:   api.MediaOccurrenceBody{Ref: "call", Revision: "1", Filename: "call.wav"},
+				}, secret
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			ts, _ := newTestServer(t, configureMediaTestService(t))
-			body := `{"operation_id":"` + test.opID + `","reference_url":"` + test.ref + `","canonical_url":"` + test.canonical + `"}`
+
+			atLimit, _ := test.body(8192)
+			validPayload, err := json.Marshal(atLimit)
+			require.NoError(t, err)
+			okResponse, okBody := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/media/acquisition-plan",
+				map[string]string{"X-Api-Key": testAPIKey}, string(validPayload))
+			require.Equal(t, http.StatusOK, okResponse.StatusCode, okBody)
+
+			overLimit, secret := test.body(8193)
+			invalidPayload, err := json.Marshal(overLimit)
+			require.NoError(t, err)
 			response, responseBody := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/media/acquisition-plan",
-				map[string]string{"X-Api-Key": testAPIKey}, body)
+				map[string]string{"X-Api-Key": testAPIKey}, string(invalidPayload))
 			require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, responseBody)
-			require.NotContains(t, responseBody, test.secret)
+			require.NotContains(t, responseBody, secret)
 			require.Contains(t, responseBody, "invalid media reference body")
 		})
 	}
