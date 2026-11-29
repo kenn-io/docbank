@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -35,11 +36,29 @@ func readLocalText(root string) (config.LocalTextConfig, error) {
 	}
 	if err == nil {
 		err = json.Unmarshal(data, &choice, json.RejectUnknownMembers(true))
+		if choice.Targets == nil {
+			var fields map[string]jsontext.Value
+			if json.Unmarshal(data, &fields) == nil {
+				if _, present := fields["targets"]; present {
+					choice.Targets = make(map[string]config.LocalTextSelection)
+				}
+			}
+		}
 		if err == nil && choice.Version != 1 {
 			err = fmt.Errorf("unsupported local-text format version %d", choice.Version)
 		}
-		if err == nil && choice.EmbeddingServer == "" && (choice.Profile == "" || (choice.Server != "auto" && choice.Server != "local")) {
+		if err == nil && choice.Targets == nil && (choice.Profile == "" || (choice.Server != "auto" && choice.Server != "local")) {
 			err = errors.New("local-text selection requires a profile and auto or local server")
+		}
+		if err == nil && choice.Targets != nil {
+			if len(choice.Targets) == 0 || choice.Profile != "" || choice.Server != "" {
+				err = errors.New("embedding server selection requires profiles, model and dimensions")
+			}
+			for name, profile := range choice.Targets {
+				if name == "" || profile.Target.Server == "" || profile.Target.Model == "" || profile.Target.Dimensions <= 0 || (profile.Media != nil && (profile.Media.Server == "" || profile.Media.Model == "" || profile.Media.Dimensions <= 0)) {
+					err = errors.New("embedding server selection requires profiles, model and dimensions")
+				}
+			}
 		}
 	}
 	return choice, err
@@ -86,61 +105,30 @@ func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(str
 }
 
 func mergeLocalTextTargets(root string, names []string, target processing.LocalTextTarget) (config.LocalTextConfig, error) {
-	choice := config.LocalTextConfig{Profiles: names, EmbeddingServer: target.EmbeddingServer, EmbeddingModel: target.EmbeddingModel, EmbeddingDimensions: target.EmbeddingDimensions}
 	previous, err := readLocalText(root)
 	if err != nil {
-		return choice, err
+		return config.LocalTextConfig{}, err
 	}
-	choice.MediaBindings = maps.Clone(previous.MediaBindings)
-	choice.RetainedProfiles = maps.Clone(previous.RetainedProfiles)
-	if choice.RetainedProfiles == nil {
-		choice.RetainedProfiles = make(map[string]config.LocalTextServer)
+	choice := config.LocalTextConfig{Targets: maps.Clone(previous.Targets)}
+	if choice.Targets == nil {
+		choice.Targets = make(map[string]config.LocalTextSelection)
 	}
-	for _, name := range previous.Profiles {
-		choice.RetainedProfiles[name] = config.LocalTextServer{Server: previous.EmbeddingServer, Model: previous.EmbeddingModel, Dimensions: previous.EmbeddingDimensions}
-	}
-	choice.MediaProfiles = mediaServers(previous)
 	for _, name := range names {
-		delete(choice.RetainedProfiles, name)
+		profile := choice.Targets[name]
 		if mediaCapable(target.EmbeddingModel) {
-			delete(choice.MediaProfiles, name)
+			profile.Media = nil
+		} else if mediaCapable(profile.Target.Model) {
+			profile.Media = new(profile.Target)
 		}
-	}
-	for name, server := range choice.RetainedProfiles {
-		if mediaCapable(server.Model) {
-			delete(choice.MediaProfiles, name)
-		}
+		profile.Target = config.LocalTextServer{Server: target.EmbeddingServer, Model: target.EmbeddingModel, Dimensions: target.EmbeddingDimensions}
+		choice.Targets[name] = profile
 	}
 	return choice, nil
 }
 
 func mediaCapable(model string) bool { return strings.HasPrefix(model, "gemini-embedding-2") }
 
-func mediaServers(choice config.LocalTextConfig) map[string]config.LocalTextServer {
-	servers := maps.Clone(choice.MediaProfiles)
-	for name, server := range choice.RetainedProfiles {
-		if mediaCapable(server.Model) {
-			if servers == nil {
-				servers = make(map[string]config.LocalTextServer)
-			}
-			servers[name] = server
-		}
-	}
-	if choice.EmbeddingServer != "" && mediaCapable(choice.EmbeddingModel) {
-		if servers == nil {
-			servers = make(map[string]config.LocalTextServer)
-		}
-		for _, name := range choice.Profiles {
-			servers[name] = config.LocalTextServer{Server: choice.EmbeddingServer, Model: choice.EmbeddingModel, Dimensions: choice.EmbeddingDimensions}
-		}
-	}
-	return servers
-}
-
 func collectMediaBindings(choice *config.LocalTextConfig, names []string, target processing.LocalTextTarget, candidate func(processing.LocalTextTarget, string) (config.Config, []string, error)) error {
-	if choice.MediaBindings == nil {
-		choice.MediaBindings = make(map[string]map[string]string)
-	}
 	for _, name := range names {
 		projected, _, err := candidate(target, name)
 		if err != nil {
@@ -154,7 +142,9 @@ func collectMediaBindings(choice *config.LocalTextConfig, names []string, target
 			}
 		}
 		if len(bindings) > 0 {
-			choice.MediaBindings[name] = bindings
+			profile := choice.Targets[name]
+			profile.Bindings = bindings
+			choice.Targets[name] = profile
 		}
 	}
 	return nil
@@ -233,16 +223,21 @@ func localTextCandidate(cfg config.Config, mode, name string) (config.Config, er
 }
 
 func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []string, error) {
+	selected := choice.Targets[name]
 	if !mediaCapable(target.EmbeddingModel) {
-		if previous, ok := choice.MediaProfiles[name]; ok {
+		previous := selected.Media
+		if mediaCapable(selected.Target.Model) {
+			previous = &selected.Target
+		}
+		if previous != nil {
 			var err error
-			cfg, _, err = localTextServerCandidateWithBindings(cfg, processing.LocalTextTarget{EmbeddingServer: previous.Server, EmbeddingModel: previous.Model, EmbeddingDimensions: previous.Dimensions}, name, choice.MediaBindings[name])
+			cfg, _, err = localTextServerCandidateWithBindings(cfg, processing.LocalTextTarget{EmbeddingServer: previous.Server, EmbeddingModel: previous.Model, EmbeddingDimensions: previous.Dimensions}, name, selected.Bindings)
 			if err != nil {
 				return cfg, nil, err
 			}
 		}
 	}
-	return localTextServerCandidateWithBindings(cfg, target, name, choice.MediaBindings[name])
+	return localTextServerCandidateWithBindings(cfg, target, name, selected.Bindings)
 }
 
 // localTextServerCandidateWithBindings overlays one recipe with the reviewed server target.
@@ -430,16 +425,9 @@ func projectLocalTextProfile(cfg config.Config, profiles map[string]processing.P
 func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.ProfileConfig, choice config.LocalTextConfig,
 	candidate func(processing.LocalTextTarget, string) (map[string]processing.ProfileConfig, config.Config, []string, error), logger *slog.Logger,
 ) (config.Config, []string) {
-	targets := maps.Clone(choice.RetainedProfiles)
-	if targets == nil {
-		targets = make(map[string]config.LocalTextServer)
-	}
-	for _, name := range choice.Profiles {
-		targets[name] = config.LocalTextServer{Server: choice.EmbeddingServer, Model: choice.EmbeddingModel, Dimensions: choice.EmbeddingDimensions}
-	}
 	var selectedProfiles []string
-	for _, name := range slices.Sorted(maps.Keys(targets)) {
-		server := targets[name]
+	for _, name := range slices.Sorted(maps.Keys(choice.Targets)) {
+		server := choice.Targets[name].Target
 		target := processing.LocalTextTarget{EmbeddingServer: server.Server, EmbeddingModel: server.Model, EmbeddingDimensions: server.Dimensions}
 		selected, projected, _, err := candidate(target, name)
 		if err == nil {
@@ -447,6 +435,7 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 		}
 		if err != nil {
 			logger.Warn("restore embedding server selection; profile unavailable", "profile", name, "error", err)
+			delete(profiles, name)
 			continue
 		}
 		selectedProfiles = append(selectedProfiles, name)

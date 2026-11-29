@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
+	"golang.org/x/sync/errgroup"
 )
 
 // mediaSkippedBindings names the binding of each media fallback pair that
@@ -41,13 +42,26 @@ func (service *Service) mediaSkippedBindings(ctx context.Context, version store.
 func (service *Service) coverageSnapshot(ctx context.Context, profile configuredProfile, ids []string) (store.ProcessingCoverageSnapshot, error) {
 	groups, order := map[string][]string{}, []string{}
 	skips := map[string]map[string]bool{}
-	for _, id := range ids {
-		skipped := map[string]bool{}
-		if len(profile.mediaFallbackBindings) != 0 {
-			var err error
-			if skipped, err = service.coverageSkippedBindings(ctx, id, profile); err != nil {
-				return store.ProcessingCoverageSnapshot{}, err
-			}
+	var routes []map[string]bool
+	if len(profile.mediaFallbackBindings) != 0 {
+		routes = make([]map[string]bool, len(ids))
+		group, groupCtx := errgroup.WithContext(ctx)
+		group.SetLimit(8)
+		for i, id := range ids {
+			group.Go(func() error {
+				var err error
+				routes[i], err = service.coverageSkippedBindings(groupCtx, id, profile)
+				return err
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return store.ProcessingCoverageSnapshot{}, err
+		}
+	}
+	for i, id := range ids {
+		var skipped map[string]bool
+		if routes != nil {
+			skipped = routes[i]
 		}
 		names := make([]string, 0, len(skipped))
 		for name := range skipped {

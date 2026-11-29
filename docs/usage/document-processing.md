@@ -62,8 +62,8 @@ WebP images, PDFs up to six pages, and MP4 videos up to two minutes, each up to
 20 MiB. Files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay
 with Voyage. The default semantic search uses the Kit binding. Semantic search
 can't reach files that stay with Voyage. A text-only model leaves
-media unchanged. The preview lists each moved profile and each retained
-provider with a reason.
+media unchanged. The preview lists each moved profile and the providers retained
+within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error.
 
 Setup checks the server, rebuilds each profile, saves the choice, and restarts

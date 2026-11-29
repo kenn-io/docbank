@@ -331,18 +331,20 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 
 	choice, err := readLocalText(layout.Root)
 	if err != nil {
+		if choice.Targets != nil {
+			return fmt.Errorf("read embedding server selection: %w", err)
+		}
 		logger.Warn("read local text selection; indexing remains inactive", "error", err)
 		choice = config.LocalTextConfig{}
 	}
 	inherited := false
-	if err == nil && choice.Profile == "" && choice.EmbeddingServer == "" {
+	if err == nil && choice.Profile == "" && choice.Targets == nil {
 		choice, err = inheritedLocalText(processingProfiles)
 		if err != nil {
 			logger.Warn("read shared search by meaning choice; indexing remains inactive", "error", err)
 		}
 		inherited = choice.Profile != ""
 	}
-	choice.MediaProfiles = mediaServers(choice)
 	baseConfig := cfg
 	candidateProfiles := func(mode, name string) (map[string]processing.ProfileConfig, config.Config, error) {
 		candidate, err := localTextCandidate(baseConfig, mode, name)
@@ -369,7 +371,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		return profiles, candidate, retained, err
 	}
 	var selectedProfiles []string
-	if choice.EmbeddingServer != "" {
+	if choice.Targets != nil {
 		cfg, selectedProfiles = restoreLocalTextTargets(cfg, processingProfiles, choice, serverCandidateProfiles, logger)
 	} else if choice.Profile != "" {
 		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile)
@@ -459,7 +461,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			if err != nil {
 				return err
 			}
-			if current.EmbeddingServer != "" {
+			if current.Targets != nil {
 				return processing.ErrRemoteEmbeddingSelected
 			}
 			return nil

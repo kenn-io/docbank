@@ -75,10 +75,9 @@
 
   async function findSimilar(existing?: number): Promise<void> {
     const request = existing ?? ++generation;
-    const binding = profiles.find((item) => item.name === profileName)?.embedding_bindings[0];
     report = null;
     error = "";
-    if (!binding || !node.current_version_id) return;
+    if (!profileName || !node.current_version_id) return;
     if (scopeVersionIDs.length === 0 || scopeVersionIDs.length > maxScope) return;
     busy = true;
     try {
@@ -95,7 +94,6 @@
       if (request !== generation) return;
       const next = await documentSimilar(session, {
         selector: { ...plan.selector },
-        binding_id: binding,
         limit: 20,
         fence: { vault_uid: plan.vault_uid, content_version_ids: [...scopeVersionIDs] },
       });

@@ -198,6 +198,25 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 	coverage, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}})
 	require.NoError(t, err)
 	require.Equal(t, "complete", coverage.State)
+	var pending []string
+	for i := range 16 {
+		data, mime := mediatest.PNG(16, 16, color.Black), "image/png"
+		if i%2 != 0 {
+			data, mime = kitFlateScan(t, 7, 8, 8), "application/pdf"
+		}
+		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("pending-%d", i), written.Hash, written.Size, mime, processingBlobPhysical(t, written))
+		require.NoError(t, err)
+		pending = append(pending, node.CurrentVersionID)
+	}
+	pendingCoverage, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: pending})
+	require.NoError(t, err)
+	require.Len(t, pendingCoverage.Embeddings, 2)
+	for _, binding := range pendingCoverage.Embeddings {
+		require.Equal(t, 8, binding.Total)
+		require.Equal(t, 8, binding.Unavailable)
+	}
 	retained, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(kitFlateScan(t, 7, 8, 8)))
 	require.NoError(t, err)
 	retainedNode, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "retained.pdf", retained.Hash, retained.Size, "application/pdf", processingBlobPhysical(t, retained))

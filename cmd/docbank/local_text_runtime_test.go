@@ -210,7 +210,10 @@ func TestLocalTextSaveRestartRequired(t *testing.T) {
 
 func TestLocalTextSelectionFormat(t *testing.T) {
 	t.Parallel()
-	for _, data := range []string{`{"version":1`, `{"version":1,"profile":"local-text","server":"invalid"}`, `{"profile":"local-text","server":"local"}`, `{"version":2,"profile":"local-text","server":"local"}`, `{"version":1,"profile":"local-text","server":"local","typo":true}`} {
+	for _, data := range []string{`{"version":1`, `{"version":1,"profile":"local-text","server":"invalid"}`, `{"profile":"local-text","server":"local"}`, `{"version":2,"profile":"local-text","server":"local"}`, `{"version":1,"profile":"local-text","server":"local","typo":true}`,
+		`{"version":1,"targets":{}}`,
+		`{"version":1,"targets":{"archive":{"target":{"server":"http://server.example/v1","dimensions":2}}}}`,
+		`{"version":1,"targets":{"archive":{"target":{"server":"http://server.example/v1","model":"text-model"}}}}`} {
 		t.Run(data, func(t *testing.T) {
 			root := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(root, "local-text.json"), []byte(data), 0600))
@@ -263,6 +266,23 @@ func TestLocalTextStaleSelectionLeavesDaemonAvailable(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, status.Active)
 			require.False(t, status.RestartRequired)
+		})
+	}
+}
+
+func TestLocalTextIncompleteServerStopsDaemon(t *testing.T) {
+	for _, data := range []string{`{"version":1,"targets":{"archive":{"target":{"server":"http://server.example/v1"}}}}`, `{"version":1,"targets":null}`, `{"version":1,"targets":[]}`} {
+		t.Run(data, func(t *testing.T) {
+			root, homeDir := t.TempDir(), t.TempDir()
+			t.Setenv("DOCBANK_HOME", root)
+			t.Setenv("HOME", homeDir)
+			t.Setenv("USERPROFILE", homeDir)
+			t.Setenv("DO_NOT_TRACK", "1")
+			require.NoError(t, os.WriteFile(filepath.Join(root, "local-text.json"), []byte(data), 0600))
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			err := serveDaemon(ctx, func(serveReady) { t.Error("daemon accepted an incomplete server selection") })
+			require.ErrorContains(t, err, "read embedding server selection")
 		})
 	}
 }

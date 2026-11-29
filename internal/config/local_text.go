@@ -24,13 +24,13 @@ type LocalTextConfig struct {
 	Profile string `json:"profile"`
 	Server  string `json:"server"`
 
-	EmbeddingServer     string                       `json:"embedding_server,omitempty"`
-	EmbeddingModel      string                       `json:"embedding_model,omitempty"`
-	EmbeddingDimensions int                          `json:"embedding_dimensions,omitempty"`
-	Profiles            []string                     `json:"profiles,omitempty"`
-	RetainedProfiles    map[string]LocalTextServer   `json:"retained_profiles,omitempty"`
-	MediaProfiles       map[string]LocalTextServer   `json:"media_profiles,omitempty"`
-	MediaBindings       map[string]map[string]string `json:"media_bindings,omitempty"`
+	Targets map[string]LocalTextSelection `json:"targets,omitempty"`
+}
+
+type LocalTextSelection struct {
+	Target   LocalTextServer   `json:"target"`
+	Media    *LocalTextServer  `json:"media,omitempty"`
+	Bindings map[string]string `json:"bindings,omitempty"`
 }
 
 type LocalTextServer struct {

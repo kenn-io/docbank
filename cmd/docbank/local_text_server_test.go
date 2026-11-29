@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -85,25 +86,27 @@ func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 	media := config.LocalTextServer{Server: "http://server-a.example/v1", Model: "gemini-embedding-2", Dimensions: 2}
 	t.Run("derived media server", func(t *testing.T) {
 		root := t.TempDir()
-		require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profiles: []string{"archive", "photos"}, EmbeddingServer: media.Server, EmbeddingModel: media.Model, EmbeddingDimensions: media.Dimensions}))
+		require.NoError(t, saveLocalText(root, config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"archive": {Target: media}, "photos": {Target: media}}}))
 		text := processing.LocalTextTarget{EmbeddingServer: "http://server-b.example/v1", EmbeddingModel: "text-model", EmbeddingDimensions: 2}
 		choice, err := mergeLocalTextTargets(root, []string{"archive"}, text)
 		require.NoError(t, err)
 		seen := restore(choice)
 		require.Equal(t, text, seen["archive"])
 		require.Equal(t, processing.LocalTextTarget{EmbeddingServer: media.Server, EmbeddingModel: media.Model, EmbeddingDimensions: media.Dimensions}, seen["photos"])
-		require.Equal(t, media, choice.RetainedProfiles["photos"])
-		require.NotContains(t, choice.MediaProfiles, "photos")
-		require.Equal(t, media, choice.MediaProfiles["archive"])
+		require.Equal(t, media, choice.Targets["photos"].Target)
+		require.Nil(t, choice.Targets["photos"].Media)
+		require.Equal(t, media, *choice.Targets["archive"].Media)
 		require.NoError(t, saveLocalText(root, choice))
 		choice, err = mergeLocalTextTargets(root, []string{"photos"}, text)
 		require.NoError(t, err)
-		require.Equal(t, media, choice.MediaProfiles["photos"])
-		require.Equal(t, media, choice.MediaProfiles["archive"])
+		require.Equal(t, media, *choice.Targets["photos"].Media)
+		require.Equal(t, media, *choice.Targets["archive"].Media)
 	})
 	t.Run("separate text and media servers", func(t *testing.T) {
 		root := t.TempDir()
-		old := config.LocalTextConfig{Profiles: []string{"archive", "photos"}, EmbeddingServer: "http://server-b.example/v1", EmbeddingModel: "text-model", EmbeddingDimensions: 2, MediaProfiles: map[string]config.LocalTextServer{"photos": media}}
+		oldTarget := config.LocalTextServer{Server: "http://server-b.example/v1", Model: "text-model", Dimensions: 2}
+		bindings := map[string]string{"media": "media-kit", "images": "images-kit"}
+		old := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"archive": {Target: oldTarget}, "photos": {Target: oldTarget, Media: &media, Bindings: bindings}}}
 		require.NoError(t, saveLocalText(root, old))
 		target := processing.LocalTextTarget{EmbeddingServer: "http://server-c.example/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
 		choice, err := mergeLocalTextTargets(root, []string{"archive"}, target)
@@ -112,9 +115,27 @@ func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 		choice, err = readLocalText(root)
 		require.NoError(t, err)
 		seen := restore(choice)
-		require.Equal(t, processing.LocalTextTarget{EmbeddingServer: old.EmbeddingServer, EmbeddingModel: old.EmbeddingModel, EmbeddingDimensions: old.EmbeddingDimensions}, seen["photos"])
-		require.Equal(t, media, choice.MediaProfiles["photos"])
+		require.Equal(t, processing.LocalTextTarget{EmbeddingServer: oldTarget.Server, EmbeddingModel: oldTarget.Model, EmbeddingDimensions: oldTarget.Dimensions}, seen["photos"])
+		require.Equal(t, media, *choice.Targets["photos"].Media)
+		require.Equal(t, bindings, choice.Targets["photos"].Bindings)
 	})
+}
+
+func TestLocalTextServerFailedRestoreRemovesOriginalProfile(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
+	recipe := cfg.ProcessingProfiles["photos"]
+	recipe.Embeddings = append(recipe.Embeddings, "media-kit")
+	cfg.ProcessingProfiles["photos"] = recipe
+	cfg.EmbeddingProfiles["media-kit"] = cfg.EmbeddingProfiles["semantic"]
+	choice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"photos": {Target: config.LocalTextServer{Server: "http://server.example/v1", Model: "gemini-embedding-2", Dimensions: 2}, Bindings: map[string]string{"media": "media-kit"}}}}
+	profiles := map[string]processing.ProfileConfig{"photos": {}}
+	_, selected := restoreLocalTextTargets(cfg, profiles, choice, func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
+		candidate, retained, err := localTextServerCandidateWithRetainedMedia(cfg, choice, target, name)
+		return nil, candidate, retained, err
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.Empty(t, selected)
+	require.NotContains(t, profiles, "photos")
 }
 
 func TestLocalTextServerNomicTaggedModelInput(t *testing.T) {
@@ -283,7 +304,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.Contains(t, string(output), "Switched to the embedding server.")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
-	require.Equal(t, []string{"archive", "mixed", "photos"}, choice.Profiles)
+	require.Equal(t, []string{"archive", "mixed", "photos"}, slices.Sorted(maps.Keys(choice.Targets)))
 	refusal, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--server", "local").CombinedOutput()
 	require.Error(t, err)
 	t.Logf("local switch refusal:\n%s", refusal)
@@ -360,11 +381,17 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
 	defer reject.Close()
+	refusedOutput, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", reject.URL, "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
+	require.Error(t, err)
+	t.Logf("server refusal output:\n%s", refusedOutput)
+	require.Contains(t, string(refusedOutput), "processing consent was saved")
+	require.Contains(t, string(refusedOutput), "embedding server choice was not saved")
 	rejectBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: reject.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
 	rejectPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: rejectBody})
 	require.NoError(t, err)
 	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: rejectBody.Server, EmbeddingServer: rejectBody.EmbeddingServer, EmbeddingModel: rejectBody.EmbeddingModel, EmbeddingDimensions: rejectBody.EmbeddingDimensions, PlanFingerprint: rejectPlan.Fingerprint, Consent: true}})
 	require.ErrorContains(t, err, "embedding server is unavailable")
+	require.ErrorContains(t, err, "processing consent was saved")
 	after, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, choice, after)
@@ -475,6 +502,28 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.Equal(t, textServer.URL, textEndpoint)
 	require.NoError(t, connection.Close())
 	stopAfterSwitch()
+	choice, err = readLocalText(root)
+	require.NoError(t, err)
+	conflict := choice.Targets["photos"].Bindings["media"]
+	require.NotEmpty(t, conflict)
+	cfg.EmbeddingProfiles[conflict] = cfg.EmbeddingProfiles["media"]
+	recipe := cfg.ProcessingProfiles["photos"]
+	recipe.Embeddings = append(recipe.Embeddings, conflict)
+	cfg.ProcessingProfiles["photos"] = recipe
+	writeDaemonEmbeddingConfig(t, root, cfg)
+	configData, err = os.ReadFile(configPath)
+	require.NoError(t, err)
+	configData = bytes.Replace(configData, []byte("[embedding_profiles.media.runtime]\n"), []byte(fmt.Sprintf("[embedding_profiles.media.runtime]\ncapability_manifest = %q\n", cfg.EmbeddingProfiles["media"].Runtime.CapabilityManifest)), 1)
+	conflictHeader := fmt.Sprintf("[embedding_profiles.%s.runtime]\n", conflict)
+	configData = bytes.Replace(configData, []byte(conflictHeader), []byte(conflictHeader+fmt.Sprintf("capability_manifest = %q\n", cfg.EmbeddingProfiles["media"].Runtime.CapabilityManifest)), 1)
+	require.NoError(t, os.WriteFile(configPath, configData, 0600))
+	start()
+	connection, err = daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	profiles, err := connection.API().ListDocumentProcessingProfiles(t.Context(), &apiclient.ListDocumentProcessingProfilesRequestOptions{})
+	require.NoError(t, err)
+	require.False(t, slices.ContainsFunc(*profiles, func(p api.ProcessingProfileSummary) bool { return p.Name == "photos" }))
+	require.NoError(t, connection.Close())
 }
 
 func TestLocalTextServerFlags(t *testing.T) {
