@@ -537,14 +537,25 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 	if err != nil {
 		return err
 	}
+	directOnly := false
 	if plan.RenditionIneligibleReason != "" {
-		if profileRenditionInput(profile) == document.RenditionInputOriginalFile {
-			setup.skip(item, "")
+		if profileRenditionInput(profile) != document.RenditionInputOriginalFile {
+			return nil
 		}
-		return nil
+		version, err := setup.Service.catalog.ContentVersionByID(ctx, item.ContentVersionID)
+		if err != nil {
+			return err
+		}
+		directOnly = kitMediaType(version.MimeType) && slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
+			return binding.InputKind == document.EmbeddingInputOriginalFile
+		})
+		if !directOnly {
+			setup.skip(item, "")
+			return nil
+		}
 	}
 	job, err := setup.Service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint,
-		runOptions: processingRunOptions{retryUnavailable: true, deferIndex: true}})
+		runOptions: processingRunOptions{retryUnavailable: true, deferIndex: true, directOnly: directOnly}})
 	if errors.Is(err, document.ErrTokenizerLimit) {
 		setup.skip(item, "tokenizer_limit")
 		return nil
@@ -590,7 +601,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			}
 		}
 	}
-	if err == nil && skipCode != "" {
+	if err == nil && (skipCode != "" || directOnly) {
 		setup.skip(item, skipCode)
 	}
 	return err

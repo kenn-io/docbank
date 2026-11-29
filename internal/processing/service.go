@@ -263,7 +263,7 @@ type Plan struct {
 	RenditionIneligibleReason string `json:",omitzero"`
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly bool }
 
 type StartRequest struct {
 	runOptions      processingRunOptions
@@ -943,7 +943,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 				ContentVersionID: version.ID})
 		}
 	}
-	if profile.portable.Rendition != nil {
+	if profile.portable.Rendition != nil && !request.runOptions.directOnly {
 		var renditionRun renditionRun
 		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, renditionProgress)
 		if announced.ID != "" {
@@ -1892,6 +1892,9 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		return nil, err
 	}
 	for _, binding := range profile.portable.Embeddings {
+		if options.directOnly && binding.InputKind != document.EmbeddingInputOriginalFile {
+			continue
+		}
 		if skipped[binding.Name] {
 			continue
 		}

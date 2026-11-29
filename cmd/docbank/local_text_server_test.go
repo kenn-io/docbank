@@ -277,6 +277,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		imageIDs = append(imageIDs, item.NodeID)
 	}
 	require.Contains(t, imageIDs, imageReceipt.Node.ID)
+	mixedMedia, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "mixed", BindingID: "media-kit", Query: "image", Mode: "semantic", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(mixedMedia.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == mixedSelector.NodeID }), "setup must index the existing mixed-profile image")
 	textResults, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "archive", Query: "lease renewal", Mode: "semantic", Limit: 2, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 	require.NoError(t, err)
 	var textIDs []int64
@@ -284,6 +287,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		textIDs = append(textIDs, item.NodeID)
 	}
 	require.Contains(t, textIDs, textReceipt.Node.ID)
+	mixedText, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "mixed", BindingID: "semantic", Query: "lease renewal", Mode: "semantic", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(mixedText.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == textReceipt.Node.ID }), "mixed-profile text indexing must continue")
 	reject := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
@@ -385,6 +391,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	}
 	require.Contains(t, imageIDs, imageReceipt.Node.ID)
 	require.Contains(t, imageIDs, newImageReceipt.Node.ID)
+	mixedMedia, err = connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "mixed", BindingID: "media-kit", Query: "image", Mode: "semantic", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(mixedMedia.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == newImageReceipt.Node.ID }), "later imports must be indexed by the mixed profile")
 	mixedPlan, err := connection.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: mixedSelector}})
 	require.NoError(t, err)
 	var actualMediaEndpoint, textEndpoint string
