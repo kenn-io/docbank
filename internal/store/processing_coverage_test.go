@@ -27,16 +27,15 @@ func TestProcessingCoverageGroupsKeepOneSnapshot(t *testing.T) {
 	close(ready)
 	queries := 0
 	var purgeErr error
-	reader := *s
 	// Purge after the first scope finishes and before the second reads.
-	reader.db = sql.OpenDB(photoSearchBeginConnector{db: s.db, start: func() {}, release: ready, query: func(query string) {
+	reader := &Store{db: sql.OpenDB(photoSearchBeginConnector{db: s.db, start: func() {}, release: ready, query: func(query string) {
 		if strings.Contains(query, "SELECT COALESCE(h.attachment_id,'')") {
 			queries++
 			if queries == 2 {
 				_, purgeErr = s.PurgeDerivatives(ctx, PurgeRequest{All: true})
 			}
 		}
-	}})
+	}}), postgresSchema: s.postgresSchema}
 	t.Cleanup(func() { require.NoError(t, reader.db.Close()) })
 	groups, err := reader.ProcessingCoverageGroups(ctx, []ProcessingCoverageScope{scope, scope})
 	require.NoError(t, purgeErr)

@@ -250,7 +250,6 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 		}
 		require.Equal(t, 1, binding.Unavailable)
 	}
-
 }
 
 func TestKitMediaFallbackSimilarity(t *testing.T) {

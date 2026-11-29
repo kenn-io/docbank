@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -79,7 +78,7 @@ func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 		_, _ = restoreLocalTextTargets(config.Config{}, map[string]processing.ProfileConfig{}, choice, func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
 			seen[name] = target
 			return nil, config.Config{}, nil, errors.New("synthetic projection")
-		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		}, slog.New(slog.DiscardHandler))
 		return seen
 	}
 	media := config.LocalTextServer{Server: "http://server-a.example/v1", Model: "gemini-embedding-2", Dimensions: 2}
@@ -132,7 +131,7 @@ func TestLocalTextServerFailedRestoreRemovesOriginalProfile(t *testing.T) {
 	_, selected := restoreLocalTextTargets(cfg, profiles, choice, func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
 		candidate, retained, err := localTextServerCandidateWithRetainedMedia(cfg, choice, target, name)
 		return nil, candidate, retained, err
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}, slog.New(slog.DiscardHandler))
 	require.Empty(t, selected)
 	require.NotContains(t, profiles, "photos")
 }
@@ -148,7 +147,6 @@ func TestLocalTextServerNomicTaggedModelInput(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "search_document: passage", input.EncodeDocument("passage"))
 	require.Equal(t, "search_query: question", input.EncodeQuery("question"))
-
 }
 
 func TestLocalTextServerBindingCollision(t *testing.T) {

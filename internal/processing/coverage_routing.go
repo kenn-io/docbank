@@ -55,7 +55,7 @@ func (service *Service) coverageSnapshot(ctx context.Context, profile configured
 			})
 		}
 		if err := group.Wait(); err != nil {
-			return store.ProcessingCoverageSnapshot{}, err
+			return store.ProcessingCoverageSnapshot{}, fmt.Errorf("checking media fallback coverage: %w", err)
 		}
 	}
 	for i, id := range ids {

@@ -611,7 +611,7 @@ func normalizeProfile(profile Profile) (Profile, document.EmbeddingDescriptor, e
 		}
 	}
 	if err != nil {
-		return Profile{}, document.EmbeddingDescriptor{}, err
+		return Profile{}, document.EmbeddingDescriptor{}, fmt.Errorf("validating embedding endpoint: %w", err)
 	}
 	profile.Origin = origin
 	if profile.RequestTimeout == 0 {

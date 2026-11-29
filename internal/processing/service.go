@@ -1113,7 +1113,7 @@ func (service *Service) RunDerivativePurge(ctx context.Context,
 		if !report.CatalogCommitted {
 			return purgeErr
 		}
-		outcome := "completed"
+		outcome := statusCompleted
 		if errors.Is(purgeErr, packstore.ErrPackRetirementDeferred) {
 			outcome = "deferred"
 		} else if purgeErr != nil {
@@ -1426,7 +1426,7 @@ func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerp
 
 func selectedMediaJobs(profile document.ProcessingProfileV1, jobID string, jobs []store.EmbeddingJobStatus) []store.EmbeddingJobStatus {
 	for _, job := range jobs {
-		if job.ID != jobID || job.State != "completed" {
+		if job.ID != jobID || job.State != statusCompleted {
 			continue
 		}
 		for _, binding := range profile.Embeddings {
