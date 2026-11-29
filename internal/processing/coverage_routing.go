@@ -2,6 +2,7 @@ package processing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -42,11 +43,8 @@ func (service *Service) coverageSnapshot(ctx context.Context, profile configured
 	for _, id := range ids {
 		skipped := map[string]bool{}
 		if len(profile.mediaFallbackBindings) != 0 {
-			version, err := service.catalog.ContentVersionByID(ctx, id)
-			if err != nil {
-				return store.ProcessingCoverageSnapshot{}, err
-			}
-			if skipped, err = service.mediaSkippedBindings(ctx, version, profile); err != nil {
+			var err error
+			if skipped, err = service.coverageSkippedBindings(ctx, id, profile); err != nil {
 				return store.ProcessingCoverageSnapshot{}, err
 			}
 		}
@@ -94,4 +92,15 @@ func (service *Service) coverageSnapshot(ctx context.Context, profile configured
 		}
 	}
 	return merged, nil
+}
+
+func (service *Service) coverageSkippedBindings(ctx context.Context, id string, profile configuredProfile) (map[string]bool, error) {
+	version, err := service.catalog.ContentVersionByID(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return map[string]bool{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return service.mediaSkippedBindings(ctx, version, profile)
 }

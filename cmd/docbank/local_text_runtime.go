@@ -74,12 +74,52 @@ func localTextSave(root string, restartPending *atomic.Bool, save func(string, c
 
 func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error) func([]string, processing.LocalTextTarget) error {
 	return func(names []string, target processing.LocalTextTarget) error {
-		err := save(root, config.LocalTextConfig{Profiles: names, EmbeddingServer: target.EmbeddingServer, EmbeddingModel: target.EmbeddingModel, EmbeddingDimensions: target.EmbeddingDimensions})
-		if err == nil || errors.Is(err, atomicfile.ErrPublished) {
-			restartPending.Store(true)
-		}
-		return err
+		return saveLocalTextTarget(root, restartPending, save, names, target)
 	}
+}
+
+func saveLocalTextTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, names []string, target processing.LocalTextTarget) error {
+	choice, err := mergeLocalTextTargets(root, names, target)
+	if err == nil {
+		err = save(root, choice)
+	}
+	if err == nil || errors.Is(err, atomicfile.ErrPublished) {
+		restartPending.Store(true)
+	}
+	return err
+}
+
+func mergeLocalTextTargets(root string, names []string, target processing.LocalTextTarget) (config.LocalTextConfig, error) {
+	choice := config.LocalTextConfig{Profiles: names, EmbeddingServer: target.EmbeddingServer, EmbeddingModel: target.EmbeddingModel, EmbeddingDimensions: target.EmbeddingDimensions}
+	previous, err := readLocalText(root)
+	if err != nil {
+		return choice, err
+	}
+	if previous.EmbeddingServer == "" {
+		return choice, nil
+	}
+	choice.RetainedProfiles = maps.Clone(previous.RetainedProfiles)
+	if choice.RetainedProfiles == nil {
+		choice.RetainedProfiles = make(map[string]config.LocalTextServer)
+	}
+	choice.RetainedMedia = maps.Clone(previous.RetainedMedia)
+	if choice.RetainedMedia == nil {
+		choice.RetainedMedia = make(map[string]config.LocalTextServer)
+	}
+	oldTargets := maps.Clone(choice.RetainedProfiles)
+	for _, name := range previous.Profiles {
+		oldTargets[name] = config.LocalTextServer{Server: previous.EmbeddingServer, Model: previous.EmbeddingModel, Dimensions: previous.EmbeddingDimensions}
+		choice.RetainedProfiles[name] = oldTargets[name]
+	}
+	for _, name := range names {
+		delete(choice.RetainedProfiles, name)
+		if strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
+			delete(choice.RetainedMedia, name)
+		} else if previousTarget, ok := oldTargets[name]; ok && strings.HasPrefix(previousTarget.Model, "gemini-embedding-2") {
+			choice.RetainedMedia[name] = previousTarget
+		}
+	}
+	return choice, nil
 }
 
 func inheritedLocalText(profiles map[string]processing.ProfileConfig) (config.LocalTextConfig, error) {
@@ -152,6 +192,26 @@ func localTextCandidate(cfg config.Config, mode, name string) (config.Config, er
 	p.Runtime.ServerMode = mode
 	candidate.EmbeddingProfiles[config.LocalTextProfile] = p
 	return candidate, nil
+}
+
+func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []string, error) {
+	if !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
+		previous, ok := choice.RetainedMedia[name]
+		if !ok {
+			previous, ok = choice.RetainedProfiles[name]
+			if slices.Contains(choice.Profiles, name) {
+				previous, ok = config.LocalTextServer{Server: choice.EmbeddingServer, Model: choice.EmbeddingModel, Dimensions: choice.EmbeddingDimensions}, true
+			}
+		}
+		if ok && strings.HasPrefix(previous.Model, "gemini-embedding-2") {
+			var err error
+			cfg, _, err = localTextServerCandidate(cfg, processing.LocalTextTarget{EmbeddingServer: previous.Server, EmbeddingModel: previous.Model, EmbeddingDimensions: previous.Dimensions}, name)
+			if err != nil {
+				return cfg, nil, err
+			}
+		}
+	}
+	return localTextServerCandidate(cfg, target, name)
 }
 
 // localTextServerCandidate overlays one recipe with the reviewed server target.
@@ -319,6 +379,33 @@ func projectLocalTextProfile(cfg config.Config, profiles map[string]processing.P
 	cfg.ProcessingProfiles = maps.Clone(cfg.ProcessingProfiles)
 	cfg.ProcessingProfiles[name] = candidate.ProcessingProfiles[name]
 	return cfg, nil
+}
+
+func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.ProfileConfig, choice config.LocalTextConfig,
+	candidate func(processing.LocalTextTarget, string) (map[string]processing.ProfileConfig, config.Config, []string, error), logger *slog.Logger,
+) (config.Config, []string) {
+	targets := maps.Clone(choice.RetainedProfiles)
+	if targets == nil {
+		targets = make(map[string]config.LocalTextServer)
+	}
+	for _, name := range choice.Profiles {
+		targets[name] = config.LocalTextServer{Server: choice.EmbeddingServer, Model: choice.EmbeddingModel, Dimensions: choice.EmbeddingDimensions}
+	}
+	var selectedProfiles []string
+	for _, name := range slices.Sorted(maps.Keys(targets)) {
+		server := targets[name]
+		target := processing.LocalTextTarget{EmbeddingServer: server.Server, EmbeddingModel: server.Model, EmbeddingDimensions: server.Dimensions}
+		selected, projected, _, err := candidate(target, name)
+		if err == nil {
+			cfg, err = projectLocalTextProfile(cfg, profiles, projected, name, selected[name])
+		}
+		if err != nil {
+			logger.Warn("restore embedding server selection; profile unavailable", "profile", name, "error", err)
+			continue
+		}
+		selectedProfiles = append(selectedProfiles, name)
+	}
+	return cfg, selectedProfiles
 }
 
 func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited bool, ready *atomic.Bool, logger *slog.Logger) error {

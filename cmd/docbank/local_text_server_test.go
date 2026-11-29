@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -162,6 +163,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", root)
 	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
 	cfg = addSyntheticVoyageMedia(t, root, cfg)
+	mixed := cfg.ProcessingProfiles["archive"]
+	mixed.Embeddings = append(mixed.Embeddings, "media")
+	cfg.ProcessingProfiles["mixed"] = mixed
 	unused := cfg.ProcessingProfiles["archive"]
 	unused.ConsentFingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte("unused-consent")))
 	cfg.ProcessingProfiles["unused"] = unused
@@ -188,9 +192,11 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	rootID := catalog.RootID()
 	require.NoError(t, catalog.Close())
+	var mixedSelector api.ProcessingSelector
 	for _, item := range []struct{ name, mime, profile, content string }{
 		{"before.txt", "text/plain", "archive", "existing text"},
 		{"before.png", "image/png", "photos", string(mediatest.PNG(16, 16, color.White))},
+		{"mixed.png", "image/png", "mixed", string(mediatest.PNG(16, 16, color.White))},
 		// Three minutes is past the server's two-minute video limit.
 		{"long.mp4", "video/mp4", "photos", string(mediatest.MP4(16, 16, 3*60*1000))},
 	} {
@@ -198,6 +204,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		receipt, err := connection.Upload(t.Context(), rootID, item.name, item.mime, hash, int64(len(item.content)), strings.NewReader(item.content))
 		require.NoError(t, err)
 		selector := api.ProcessingSelector{Profile: item.profile, NodeID: receipt.Node.ID, ContentVersionID: receipt.Node.CurrentVersionID}
+		if item.profile == "mixed" {
+			mixedSelector = selector
+		}
 		review, err := connection.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 		require.NoError(t, err)
 		_, err = connection.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: review.Fingerprint}})
@@ -208,12 +217,12 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err, string(output))
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profile:     archive")
-	require.Contains(t, string(output), "profile:     photos (3 documents; 1 outside server limits stay with their provider)")
+	require.Contains(t, string(output), "profile:     photos (4 documents; 1 outside server limits stay with their provider)")
 	require.Contains(t, string(output), "kept:        photos: media over 20 MiB")
 	require.Contains(t, string(output), "\n\nSwitched to the embedding server.\n")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
-	require.Equal(t, []string{"archive", "photos"}, choice.Profiles)
+	require.Equal(t, []string{"archive", "mixed", "photos"}, choice.Profiles)
 	stop()
 	stopInProcess := startServe(t)
 	defer stopInProcess()
@@ -273,6 +282,46 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.Equal(t, choice, after)
 	require.NoError(t, connection.Close())
 	stopInProcess()
+	start()
+	textServer := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{"text-model"}))
+	defer textServer.Close()
+	output, err = exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", textServer.URL, "--embedding-model", "text-model", "--embedding-dimensions", "2").CombinedOutput()
+	require.NoError(t, err, string(output))
+	stop()
+	stopAfterSwitch := startServe(t)
+	defer stopAfterSwitch()
+	connection, err = daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	newImage := mediatest.PNG(16, 16, color.RGBA{R: 255, A: 255})
+	newImageHash := fmt.Sprintf("%x", sha256.Sum256(newImage))
+	newImageReceipt, err := connection.Upload(t.Context(), rootID, "after-switch.png", "image/png", newImageHash, int64(len(newImage)), bytes.NewReader(newImage))
+	require.NoError(t, err)
+	settleDaemon(t)
+	imageResults, err = connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "photos", Query: "image", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+	require.NoError(t, err)
+	imageIDs = nil
+	for _, item := range imageResults.Results {
+		imageIDs = append(imageIDs, item.NodeID)
+	}
+	require.Contains(t, imageIDs, imageReceipt.Node.ID)
+	require.Contains(t, imageIDs, newImageReceipt.Node.ID)
+	mixedPlan, err := connection.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: mixedSelector}})
+	require.NoError(t, err)
+	var mediaEndpoint, textEndpoint string
+	for _, hop := range mixedPlan.Flow {
+		if hop.Capability == "embedding" && slices.Contains(hop.InputClasses, "original_file") && hop.ProviderID == "openai-compatible.embeddings-v1" {
+			mediaEndpoint = hop.RuntimeDisclosure.Endpoint
+		}
+		if hop.Capability == "embedding" && slices.Contains(hop.InputClasses, "rendition_chunk") {
+			textEndpoint = hop.RuntimeDisclosure.Endpoint
+		}
+	}
+	require.Equal(t, server.URL+"/api/v1/servers/example", mediaEndpoint)
+	require.Equal(t, textServer.URL, textEndpoint)
+	require.NoError(t, connection.Close())
+	stopAfterSwitch()
+	choice, err = readLocalText(root)
+	require.NoError(t, err)
 	// A removed profile and a server address config now refuses both warn instead of blocking startup.
 	choice.Profiles, choice.EmbeddingServer = append(choice.Profiles, "removed"), server.URL+"/embeddings"
 	require.NoError(t, saveLocalText(root, choice))

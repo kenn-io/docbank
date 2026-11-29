@@ -24,10 +24,18 @@ type LocalTextConfig struct {
 	Profile string `json:"profile"`
 	Server  string `json:"server"`
 
-	EmbeddingServer     string   `json:"embedding_server,omitempty"`
-	EmbeddingModel      string   `json:"embedding_model,omitempty"`
-	EmbeddingDimensions int      `json:"embedding_dimensions,omitempty"`
-	Profiles            []string `json:"profiles,omitempty"`
+	EmbeddingServer     string                     `json:"embedding_server,omitempty"`
+	EmbeddingModel      string                     `json:"embedding_model,omitempty"`
+	EmbeddingDimensions int                        `json:"embedding_dimensions,omitempty"`
+	Profiles            []string                   `json:"profiles,omitempty"`
+	RetainedProfiles    map[string]LocalTextServer `json:"retained_profiles,omitempty"`
+	RetainedMedia       map[string]LocalTextServer `json:"retained_media,omitempty"`
+}
+
+type LocalTextServer struct {
+	Server     string `json:"server"`
+	Model      string `json:"model"`
+	Dimensions int    `json:"dimensions"`
 }
 
 func localTextFingerprint(value string) string {

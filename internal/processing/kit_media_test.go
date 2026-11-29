@@ -138,6 +138,7 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 	portable.Rendition = nil
 	portable.RetentionDisclosure.RetainSanitizedMarkdown = false
 	portable.RetentionDisclosure.RetainProviderMarkdown = false
+	portable.Embeddings[0].Activation = document.EmbeddingRequired
 	fallback := portable.Embeddings[0]
 	fallback.Name = "fallback"
 	portable.Embeddings = append(portable.Embeddings, fallback)
@@ -152,6 +153,14 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 	t.Cleanup(service.Stop)
 	version, err := fixture.catalog.ContentVersionByID(t.Context(), original.ContentVersionID)
 	require.NoError(t, err)
+	t.Run("stale source", func(t *testing.T) {
+		missing := "00000000-0000-4000-8000-000000000001"
+		coverage, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID, missing}})
+		require.NoError(t, err)
+		for _, binding := range coverage.Embeddings {
+			require.Equal(t, 1, binding.Stale)
+		}
+	})
 	selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "media"}
 	plan, err := service.Plan(t.Context(), selector)
 	require.NoError(t, err)
@@ -161,6 +170,15 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "completed", status.State)
 	require.Equal(t, 1, status.CompletedBindings)
+	t.Run("fallback and missing jobs", func(t *testing.T) {
+		fingerprint := service.profiles["media"].record.Fingerprint
+		status, err := service.profileStatus(t.Context(), "test", fingerprint, nil, []store.EmbeddingJobStatus{{BindingID: "fallback", State: "completed"}})
+		require.NoError(t, err)
+		require.Equal(t, "completed", status.State)
+		status, err = service.profileStatus(t.Context(), "test", fingerprint, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, "partial", status.State)
+	})
 	coverage, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}})
 	require.NoError(t, err)
 	require.Equal(t, "complete", coverage.State)

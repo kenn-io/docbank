@@ -1410,14 +1410,39 @@ func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerp
 		return Status{}, ErrProfileNotConfigured
 	}
 	status := aggregateStatus(jobID, rendition, embeddings)
-	for _, binding := range profile.Embeddings {
-		if status.State == "completed" && binding.Activation == document.EmbeddingRequired &&
-			!slices.ContainsFunc(embeddings, func(job store.EmbeddingJobStatus) bool { return job.BindingID == binding.Name }) {
-			status.State, status.Phase = "partial", "embedding"
+	if status.State == "completed" && service.missingRequiredEmbedding(profileFingerprint, profile, embeddings) {
+		status.State, status.Phase = "partial", "embedding"
+	}
+	return status, nil
+}
+
+func (service *Service) missingRequiredEmbedding(fingerprint string, profile document.ProcessingProfileV1, embeddings []store.EmbeddingJobStatus) bool {
+	var pairs map[string]string
+	for _, configured := range service.profiles {
+		if configured.record.Fingerprint == fingerprint {
+			pairs = configured.mediaFallbackBindings
 			break
 		}
 	}
-	return status, nil
+	hasJob := func(name string) bool {
+		return slices.ContainsFunc(embeddings, func(job store.EmbeddingJobStatus) bool { return job.BindingID == name })
+	}
+	for _, binding := range profile.Embeddings {
+		if binding.Activation != document.EmbeddingRequired || hasJob(binding.Name) {
+			continue
+		}
+		paired := false
+		for kit, fallback := range pairs {
+			if (binding.Name == kit && hasJob(fallback)) || (binding.Name == fallback && hasJob(kit)) {
+				paired = true
+				break
+			}
+		}
+		if !paired {
+			return true
+		}
+	}
+	return false
 }
 
 func aggregateStatus(jobID string, rendition *store.RenditionJob,

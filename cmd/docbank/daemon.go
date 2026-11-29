@@ -356,7 +356,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		return profiles, candidate, err
 	}
 	serverCandidateProfiles := func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
-		candidate, retained, err := localTextServerCandidate(baseConfig, target, name)
+		candidate, retained, err := localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
 		if err != nil {
 			return nil, candidate, retained, err
 		}
@@ -369,18 +369,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	}
 	var selectedProfiles []string
 	if choice.EmbeddingServer != "" {
-		target := processing.LocalTextTarget{Server: choice.Server, EmbeddingServer: choice.EmbeddingServer, EmbeddingModel: choice.EmbeddingModel, EmbeddingDimensions: choice.EmbeddingDimensions}
-		for _, name := range choice.Profiles {
-			selected, candidate, _, err := serverCandidateProfiles(target, name)
-			if err == nil {
-				cfg, err = projectLocalTextProfile(cfg, processingProfiles, candidate, name, selected[name])
-			}
-			if err != nil {
-				logger.Warn("restore embedding server selection; profile unavailable", "profile", name, "error", err)
-				continue
-			}
-			selectedProfiles = append(selectedProfiles, name)
-		}
+		cfg, selectedProfiles = restoreLocalTextTargets(cfg, processingProfiles, choice, serverCandidateProfiles, logger)
 	} else if choice.Profile != "" {
 		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile)
 		if err == nil && selected[choice.Profile].RenditionProvider == nil {
