@@ -60,6 +60,9 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	require.NotEmpty(t, plan.VectorEffect)
 	require.Len(t, plan.Flow, 3)
 	require.Equal(t, "query_embedding", plan.Flow[2].Capability)
+	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", browser, api.LocalTextPlanRequest{Server: "local"})
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	request := api.LocalTextApplyRequest{Server: plan.Server, PlanFingerprint: plan.Fingerprint}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusPreconditionRequired, response.StatusCode, body)

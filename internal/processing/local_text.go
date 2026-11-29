@@ -213,6 +213,16 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 			return plan, services, err
 		}
 		reviewed := LocalTextProfilePlan{Name: name, Fingerprint: profile.record.Fingerprint}
+		count, err := (&LocalTextSetup{Service: service, Selected: name}).pendingTargetCount(ctx)
+		if err != nil {
+			return plan, services, err
+		}
+		if len(plan.Profiles) == 0 {
+			plan.VectorEffect += "; documents before setup returns: "
+		} else {
+			plan.VectorEffect += ", "
+		}
+		plan.VectorEffect += fmt.Sprintf("%s %d", name, count)
 		plan.Flow = append(plan.Flow, operation.Flow...)
 		plan.RetainedClasses = append(plan.RetainedClasses, operation.RetainedClasses...)
 		plan.Profiles = append(plan.Profiles, reviewed)
@@ -312,22 +322,28 @@ func (setup *LocalTextSetup) Plan(ctx context.Context, mode string) (LocalTextPl
 	}
 	defer service.Stop()
 	if plan.Profile != config.LocalTextProfile {
-		fill := &LocalTextSetup{Service: service, Selected: plan.Profile}
-		count, after := 0, ""
-		for {
-			items, err := fill.pendingTargets(ctx, after, 1000, false)
-			if err != nil {
-				return plan, err
-			}
-			count += len(items)
-			if len(items) < 1000 {
-				break
-			}
-			after = items[len(items)-1].ContentVersionID
+		count, err := (&LocalTextSetup{Service: service, Selected: plan.Profile}).pendingTargetCount(ctx)
+		if err != nil {
+			return plan, err
 		}
 		plan.VectorEffect += fmt.Sprintf("; processes %d documents before setup returns; embeds only new content", count)
 	}
 	return plan, nil
+}
+
+func (setup *LocalTextSetup) pendingTargetCount(ctx context.Context) (int, error) {
+	count, after := 0, ""
+	for {
+		items, err := setup.pendingTargets(ctx, after, 1000, false)
+		if err != nil {
+			return 0, err
+		}
+		count += len(items)
+		if len(items) < 1000 {
+			return count, nil
+		}
+		after = items[len(items)-1].ContentVersionID
+	}
 }
 
 func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string) (LocalTextPlan, error) {

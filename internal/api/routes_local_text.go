@@ -76,6 +76,9 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{OperationID: "planLocalText", Method: http.MethodPost,
 		Path: "/api/v1/processing/local/plans", Summary: "Preview vault-wide text indexing"},
 		func(ctx context.Context, input *planInput) (*output, error) {
+			if browserSessionRequest(ctx) && input.Body.EmbeddingServer != "" {
+				return nil, NewError(http.StatusForbidden, "web_session_read_only", "Browser sessions cannot select an embedding server.")
+			}
 			if d.LocalText == nil {
 				return nil, processingUnavailable()
 			}
@@ -89,6 +92,9 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{OperationID: "applyLocalText", Method: http.MethodPost,
 		Path: "/api/v1/processing/local/setup", Summary: "Approve vault-wide and ongoing text indexing"},
 		func(ctx context.Context, input *applyInput) (*output, error) {
+			if browserSessionRequest(ctx) && input.Body.EmbeddingServer != "" {
+				return nil, NewError(http.StatusForbidden, "web_session_read_only", "Browser sessions cannot select an embedding server.")
+			}
 			if d.LocalText == nil {
 				return nil, processingUnavailable()
 			}

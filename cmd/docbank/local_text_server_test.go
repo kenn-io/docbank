@@ -166,6 +166,7 @@ func TestLocalTextServerNomicTaggedModelInput(t *testing.T) {
 	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "nomic-embed-text:latest", EmbeddingDimensions: 2}
 	candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
 	require.NoError(t, err)
+	require.Equal(t, "nomic-embed-text:latest", candidate.EmbeddingProfiles["semantic"].Embedder.Model)
 	input, err := candidate.EmbeddingModelInput("semantic")
 	require.NoError(t, err)
 	require.Equal(t, "search_document: passage", input.EncodeDocument("passage"))
@@ -299,6 +300,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profile:     archive")
 	require.Contains(t, string(output), "profile:     photos")
+	require.Contains(t, string(output), "documents before setup returns: archive 4, mixed 4, photos 4")
 	require.Contains(t, string(output), "kept:        photos: unsupported media such as GIF, files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
 	require.Contains(t, string(output), "Switched to the embedding server.")
 	choice, err := readLocalText(root)

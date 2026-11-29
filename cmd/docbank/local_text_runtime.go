@@ -343,7 +343,8 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 		input.Document.Template = "title: none | text: {{content}}"
 		input.Query.Template = "task: search result | query: {{content}}"
 	}
-	if target.EmbeddingModel == "nomic-embed-text" {
+	model, _, _ := strings.Cut(target.EmbeddingModel, ":")
+	if model == "nomic-embed-text" {
 		input = config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileNomic)}
 		compatibility = "nomic/search/v1"
 	}
