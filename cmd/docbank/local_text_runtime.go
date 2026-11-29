@@ -113,6 +113,11 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 			delete(choice.MediaProfiles, name)
 		}
 	}
+	for name, server := range choice.RetainedProfiles {
+		if mediaCapable(server.Model) {
+			delete(choice.MediaProfiles, name)
+		}
+	}
 	return choice, nil
 }
 
@@ -120,6 +125,14 @@ func mediaCapable(model string) bool { return strings.HasPrefix(model, "gemini-e
 
 func mediaServers(choice config.LocalTextConfig) map[string]config.LocalTextServer {
 	servers := maps.Clone(choice.MediaProfiles)
+	for name, server := range choice.RetainedProfiles {
+		if mediaCapable(server.Model) {
+			if servers == nil {
+				servers = make(map[string]config.LocalTextServer)
+			}
+			servers[name] = server
+		}
+	}
 	if choice.EmbeddingServer != "" && mediaCapable(choice.EmbeddingModel) {
 		if servers == nil {
 			servers = make(map[string]config.LocalTextServer)
@@ -430,11 +443,6 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 	}
 	for _, name := range choice.Profiles {
 		targets[name] = config.LocalTextServer{Server: choice.EmbeddingServer, Model: choice.EmbeddingModel, Dimensions: choice.EmbeddingDimensions}
-	}
-	for name, server := range choice.MediaProfiles {
-		if _, exists := targets[name]; !exists {
-			targets[name] = server
-		}
 	}
 	var selectedProfiles []string
 	for _, name := range slices.Sorted(maps.Keys(targets)) {

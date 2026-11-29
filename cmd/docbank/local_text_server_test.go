@@ -134,6 +134,23 @@ func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 	})
 }
 
+func TestLocalTextServerRetainedMediaIsDerivedFromRetainedProfile(t *testing.T) {
+	root := t.TempDir()
+	media := config.LocalTextServer{Server: "http://server-a.example/v1", Model: "gemini-embedding-2", Dimensions: 2}
+	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profiles: []string{"archive", "photos"}, EmbeddingServer: media.Server, EmbeddingModel: media.Model, EmbeddingDimensions: media.Dimensions}))
+	text := processing.LocalTextTarget{EmbeddingServer: "http://server-b.example/v1", EmbeddingModel: "text-model", EmbeddingDimensions: 2}
+	choice, err := mergeLocalTextTargets(root, []string{"archive"}, text)
+	require.NoError(t, err)
+	require.Equal(t, media, choice.RetainedProfiles["photos"])
+	require.NotContains(t, choice.MediaProfiles, "photos", "the retained profile already records its media server")
+	require.Equal(t, media, choice.MediaProfiles["archive"])
+	require.NoError(t, saveLocalText(root, choice))
+	choice, err = mergeLocalTextTargets(root, []string{"photos"}, text)
+	require.NoError(t, err)
+	require.Equal(t, media, choice.MediaProfiles["photos"], "a later text-only switch must retain the omitted profile's media server")
+	require.Equal(t, media, choice.MediaProfiles["archive"])
+}
+
 func TestLocalTextServerModelInputAndBindingCollision(t *testing.T) {
 	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
 	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
