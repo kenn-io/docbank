@@ -246,19 +246,39 @@ func (s *Store) ListPhotoAssets(
 				return ErrInvalidPhotoCursor
 			}
 		}
-		if boundary == nil {
-			countScope := scope
-			if len(request.assetIDs) == 0 {
-				countCompiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: request.Hidden}).compile(ctx, request.Query, queryResolver{q: q, postgres: postgres})
-				if err != nil {
-					return err
-				}
-				countScope, err = scope.withCompiledMatch(countCompiled)
-				if err != nil {
-					return err
-				}
-				scope = countScope
+		matchedFirst := boundary == nil && sortField != "relevance" && len(request.assetIDs) == 0 && !reflect.DeepEqual(compiled.Query.Filters, query.Filters{})
+		var population compiledQueryFragment
+		countScope := scope
+		if boundary == nil && len(request.assetIDs) == 0 {
+			countCompiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: request.Hidden}).compile(ctx, request.Query, queryResolver{q: q, postgres: postgres})
+			if err != nil {
+				return err
 			}
+			countScope, err = scope.withCompiledMatch(countCompiled)
+			if err != nil {
+				return err
+			}
+			if matchedFirst {
+				population, err = photoBrowsePopulation(countCompiled, generation.ID, coverage)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		bindMatched := func(statement string, extra ...any) (string, []any, error) {
+			cte := `matched_assets AS MATERIALIZED (SELECT DISTINCT member.asset_id FROM (` + population.sql + `) matched JOIN photo_files member ON member.node_id=matched.node_id)`
+			prefix, args, err := bindQueryPopulationForBackend(compiledQueryFragment{args: population.args, relations: population.relations}, coverage, generation.ID, postgres)
+			if err != nil {
+				return "", nil, err
+			}
+			if prefix == "" {
+				statement = `WITH ` + cte + ` ` + statement
+			} else {
+				statement = strings.TrimSpace(prefix) + `, ` + cte + ` ` + statement
+			}
+			return bindCompiledRead(statement, postgres), append(args, extra...), nil
+		}
+		if boundary == nil {
 			var totalFound bool
 			if len(dimensions) > 0 {
 				page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, defaultSnapshotMaterializeOptions(), new(int64))
@@ -274,6 +294,9 @@ func (s *Store) ListPhotoAssets(
 			}
 			if !totalFound {
 				countSQL, countArgs, err := countScope.bind(`SELECT COUNT(*) FROM ` + countFrom + ` WHERE ` + countScope.where())
+				if matchedFirst {
+					countSQL, countArgs, err = bindMatched(`SELECT COUNT(*) FROM matched_assets`)
+				}
 				if err != nil {
 					return err
 				}
@@ -310,6 +333,13 @@ func (s *Store) ListPhotoAssets(
 					continue
 				}
 				pageFrom, key := from, sortKey
+				useMatched := matchedFirst && boundary == nil
+				if useMatched {
+					pageFrom = `matched_assets matched CROSS JOIN photo_assets a ON a.asset_id=matched.asset_id ` + strings.TrimPrefix(displayFrom, `photo_assets a`)
+					if sortField == "added_time" {
+						pageFrom += photoJoins(` CROSS JOIN photo_set_members sm ON sm.asset_id=a.asset_id`, postgres)
+					}
+				}
 				order := key + ` ` + primary + `,a.asset_id ASC`
 				where := key + `>''`
 				var args []any
@@ -318,7 +348,9 @@ func (s *Store) ListPhotoAssets(
 					args = append(args, compiled.Query.Filters.SetIDs[0])
 				}
 				if missing {
-					pageFrom = displayFrom
+					if !useMatched {
+						pageFrom = displayFrom
+					}
 					if sortField == "added_time" {
 						continue
 					}
@@ -339,6 +371,9 @@ func (s *Store) ListPhotoAssets(
 				args = append(args, limit-len(result))
 				pageSQL, pageArgs, err := scope.bind(`SELECT `+photoBrowseSelect+`,`+key+`,0 FROM `+pageFrom+` WHERE `+scope.where()+` AND `+where+
 					` ORDER BY `+order+` LIMIT ?`, args...)
+				if useMatched {
+					pageSQL, pageArgs, err = bindMatched(`SELECT `+photoBrowseSelect+`,`+key+`,0 FROM `+pageFrom+` WHERE `+photoBrowseLiveDisplay+` AND `+photoVisibilityPredicate(request.Hidden)+` AND `+where+` ORDER BY `+order+` LIMIT ?`, args...)
+				}
 				if err != nil {
 					return nil, err
 				}

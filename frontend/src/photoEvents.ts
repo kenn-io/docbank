@@ -6,7 +6,7 @@ import {
 } from "./photoEventOwner.js";
 
 /** What the next pass should know: its retry may keep pages an earlier attempt already read, and the lists have reloaded. */
-export type PhotoChange = { resume?: boolean; listRefreshed?: boolean };
+export type PhotoChange = { resume?: boolean; listRefreshed?: boolean; since?: number };
 
 /** Waits for every read, then throws the first failure, so a pass never starts over a read still running. */
 export async function settleReads(reads: (Promise<unknown> | undefined)[]) {
@@ -89,7 +89,8 @@ export function watchPhotoEvents(
     connections = 0,
     resumable = false,
     newer = false,
-    notBefore = 0;
+    notBefore = 0,
+    since: number | undefined;
   let controller = new AbortController();
   let pass: ReturnType<typeof setTimeout> | undefined,
     retry: ReturnType<typeof setTimeout> | undefined;
@@ -99,6 +100,7 @@ export function watchPhotoEvents(
     pass = setTimeout(() => void run(), Math.max(0, notBefore - Date.now()));
   };
   const mark = () => {
+    if (since === undefined) since = performance.now();
     newer = true;
     resumable = false;
     dirty = true;
@@ -113,13 +115,15 @@ export function watchPhotoEvents(
   const run = async () => {
     pass = undefined;
     if (stopped || running || !dirty || document.visibilityState !== "visible") return;
-    const change = { resume: resumable || undefined };
+    const change = { resume: resumable || undefined, since };
+    since = undefined;
     dirty = newer = false;
     running = true;
     const began = Date.now();
     let delay = passSpacing;
     try {
       if ((await refresh(change)) === false) {
+        since = Math.min(since ?? Infinity, change.since ?? Infinity);
         dirty = true;
         resumable = false;
       } else {
@@ -127,6 +131,7 @@ export function watchPhotoEvents(
         resumable = false;
       }
     } catch {
+      since = Math.min(since ?? Infinity, change.since ?? Infinity);
       requeue();
       delay = Math.min(30_000, passSpacing * 2 ** failures++);
     } finally {

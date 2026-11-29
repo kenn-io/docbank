@@ -412,6 +412,7 @@ export class Photos {
   selection = $state<SelectionState<string>>(clearSelection<string>());
   allResults = $state(false);
   started = $state(false);
+  firstReadAt = 0;
   private expired = false;
   get refreshRequired() {
     return this.expired && this.query.mode !== "lexical";
@@ -798,6 +799,7 @@ export class Photos {
     this.scrollTop = 0;
     this.clearSelection();
     void this.loadTimeline();
+    this.startEarlyFacets();
     return this.loadMore();
   }
 
@@ -840,6 +842,7 @@ export class Photos {
     let signal = controller.signal;
     try {
       const first = !this.started;
+      if (first) this.firstReadAt = performance.now();
       let pages = 0;
       do {
         signal = this.projection
@@ -853,6 +856,8 @@ export class Photos {
           this.timelineLoading = false;
         }
         if (page.snapshot_id) {
+          this.facetsController.abort();
+          this.facetsLoading = false;
           this.facets = [];
           this.timeline = undefined;
           this.needsFacets = false;
@@ -902,8 +907,10 @@ export class Photos {
       );
       if (first && !controller.signal.aborted) {
         if (this.fallbackReason && !this.timeline) void this.loadTimeline();
-        this.needsFacets = true;
-        void this.retryFacets();
+        if (!this.facetsRead) {
+          this.needsFacets = true;
+          void this.retryFacets();
+        }
       }
       if (!controller.signal.aborted) return { accepted: true, empty: this.total === 0 };
     } catch (cause) {
@@ -1024,6 +1031,7 @@ export class Photos {
     this.controller = new AbortController();
     this.facetsController.abort();
     this.facetsLoading = false;
+    this.facetsRead = undefined;
     this.authored.validating = false;
     this.staged = undefined;
     this.loading = false;
@@ -1365,12 +1373,15 @@ export class Photos {
     this.controller = new AbortController();
     this.facetsController.abort();
     this.facetsLoading = false;
+    this.facetsRead = undefined;
+    this.startEarlyFacets();
     const controller = this.controller;
     let signal = controller.signal;
     this.replacement = mode;
     this.backgroundRefresh = live;
     const query = this.query;
     this.loading = true;
+    this.firstReadAt = performance.now();
     if (!live || this.error !== this.refusedQueryError) this.error = "";
     const count = this.items.length;
     // A live refresh counts rows instead: a tail that moved to the front says nothing about the prefix.
@@ -1451,15 +1462,19 @@ export class Photos {
       this.countStale = false;
       this.relevanceAvailable = staged.relevanceAvailable;
       if (!staged.snapshotID !== !this.snapshotID) [this.timeline, this.facets] = [undefined, []];
-      if (staged.snapshotID) this.timelineController.abort();
+      if (staged.snapshotID) {
+        this.timelineController.abort();
+        this.facetsController.abort();
+        this.facetsLoading = false;
+      }
       this.timelineLoading &&= !staged.snapshotID;
       this.snapshotID = staged.snapshotID;
       this.fallbackReason = staged.fallbackReason;
       this.truncated = staged.truncated;
       this.coverageIncomplete = staged.coverageIncomplete;
-      if (!live || this.countsHidden) this.facets = [];
+      if ((!live && !this.facetsRead) || this.countsHidden) this.facets = [];
       if (staged.snapshotID) this.timeline = undefined;
-      this.facetsError = "";
+      if (!this.facetsRead) this.facetsError = "";
       this.cursor = cursor;
       this.started = true;
       if (staged.fallbackReason && !staged.snapshotID && !this.timeline) void this.loadTimeline();
@@ -1482,8 +1497,10 @@ export class Photos {
       this.staged = undefined;
       await restore?.();
       if (!controller.signal.aborted) {
-        this.needsFacets = true;
-        this.facetsRead = this.retryFacets();
+        if (!this.facetsRead) {
+          this.needsFacets = true;
+          this.facetsRead = this.retryFacets();
+        }
       }
       return !controller.signal.aborted;
     } catch (cause) {
@@ -1632,8 +1649,14 @@ export class Photos {
     return this.withoutCounts || !this.filtersOpen;
   }
 
-  async retryFacets() {
-    if (this.disposed || !this.started || this.facetsLoading || this.countsHidden) return;
+  private startEarlyFacets() {
+    if (this.query.mode === "lexical" && !this.countsHidden)
+      this.facetsRead = this.retryFacets(true);
+  }
+
+  async retryFacets(early = false) {
+    if (this.disposed || (!this.started && !early) || this.facetsLoading || this.countsHidden)
+      return;
     if (this.snapshotID || (this.query.mode !== "lexical" && !this.fallbackReason)) {
       this.needsFacets = false;
       return;

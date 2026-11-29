@@ -5477,6 +5477,32 @@ it.each(["a first page still loading", "a write in flight"] as const)(
   },
 );
 
+it("keeps a first page started after catch-up and refreshes it for a later event", async () => {
+  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
+  livePhotoStubs();
+  const lists = { count: 0 };
+  const ordinary = photoFetchUrls(lists);
+  let finish!: (response: Response) => void;
+  stubPhotoFetch(async (url, init) => {
+    if (url.endsWith("/photos/assets/query") && lists.count === 0) {
+      lists.count++;
+      return new Promise<Response>((resolve) => (finish = resolve));
+    }
+    return ordinary(url, init);
+  });
+  const since = performance.now() - 1;
+  render(App);
+  await waitFor(() => expect(finish).toBeDefined());
+  await waitFor(async () => expect(await photoEventPass()({ since })).not.toBe(false));
+  expect(lists.count).toBe(1);
+  finish(Response.json({ items: [photo(1)], total: 1 }));
+  await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" });
+  await waitFor(async () =>
+    expect(await photoEventPass()({ since: performance.now() + 1 })).not.toBe(false),
+  );
+  expect(lists.count).toBeGreaterThan(1);
+});
+
 it("rereads the albums on a live pass", async () => {
   history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
   livePhotoStubs();

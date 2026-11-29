@@ -160,6 +160,24 @@ func TestPhotoBrowseMetadataMatch(t *testing.T) {
 			}
 		}
 	}
+	for _, direction := range []string{"asc", "desc"} {
+		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":{"cameras":["Camera A"]},"sort":{"field":"name","direction":"`+direction+`"}}`), PageSize: 1}
+		firstPage, err := s.ListPhotoAssets(t.Context(), request, nil)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, firstPage.Total)
+		require.Len(t, firstPage.Items, 1)
+		require.NotNil(t, firstPage.Next)
+		secondPage, err := s.ListPhotoAssets(t.Context(), request, firstPage.Next)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, secondPage.Total)
+		require.Len(t, secondPage.Items, 1)
+		require.Nil(t, secondPage.Next)
+		want := []string{"first.jpg", "second.jpg"}
+		if direction == "desc" {
+			want[0], want[1] = want[1], want[0]
+		}
+		require.Equal(t, want, []string{firstPage.Items[0].Name, secondPage.Items[0].Name})
+	}
 }
 
 func checkPhotoBrowseISOAndAssetPredicates(t *testing.T, open func(*testing.T) *Store) {

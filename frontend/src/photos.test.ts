@@ -4016,3 +4016,47 @@ it.each([false, true])("grows backing select-all IDs while paging, targets=%s", 
   stop?.();
   photos.dispose();
 });
+
+it("starts lexical filter counts while the first page is pending and cancels both on query change", async () => {
+  const requests: { body: any; signal: AbortSignal; finish: (response: Response) => void }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((finish) => {
+        requests.push({ body: JSON.parse(String(init.body)), signal: init.signal!, finish });
+      }),
+  );
+  const photos = new Photos("scope", vi.fn());
+  photos.filtersOpen = true;
+  const first = photos.setQuery({ ...photoQuery, filters: { cameras: ["Camera A"] } });
+  await vi.waitFor(() => expect(requests).toHaveLength(2));
+  expect(requests.filter((request) => request.body.facets?.length)).toHaveLength(1);
+  const second = photos.setQuery({ ...photoQuery, filters: { cameras: ["Camera B"] } });
+  await vi.waitFor(() => expect(requests).toHaveLength(4));
+  expect(requests[0]!.signal.aborted).toBe(true);
+  expect(requests[1]!.signal.aborted).toBe(true);
+  for (const request of requests)
+    request.finish(Response.json({ items: [], total: 0, facets: [] }));
+  await Promise.all([first, second]);
+  photos.dispose();
+});
+
+it("waits for a non-lexical first page before starting counts", async () => {
+  const requests: { body: any; finish: (response: Response) => void }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((finish) => {
+        requests.push({ body: JSON.parse(String(init.body)), finish });
+      }),
+  );
+  const photos = new Photos("scope", vi.fn());
+  photos.filtersOpen = true;
+  const loading = photos.setQuery({ ...photoQuery, mode: "semantic", text: "sunset" });
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0]!.body.facets).toEqual([]);
+  requests[0]!.finish(Response.json({ items: [], total: 0, snapshot_id: "snapshot" }));
+  await loading;
+  expect(requests).toHaveLength(1);
+  photos.dispose();
+});
