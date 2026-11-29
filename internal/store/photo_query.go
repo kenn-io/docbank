@@ -351,7 +351,7 @@ func (s *Store) ListPhotoAssets(
 				pageFrom, key := from, sortKey
 				useMatched := matchedFirst && boundary == nil && (len(dimensions) == 0 || request.PageSize != 1)
 				if useMatched {
-					pageFrom = `matched_assets matched CROSS JOIN photo_assets a ON a.asset_id=matched.asset_id ` + strings.TrimPrefix(displayFrom, `photo_assets a`)
+					pageFrom = photoBrowseMatchedFrom(postgres)
 					if sortField == "added_time" {
 						pageFrom += photoJoins(` CROSS JOIN photo_set_members sm ON sm.asset_id=a.asset_id`, postgres)
 					}
@@ -427,6 +427,10 @@ func (s *Store) ListPhotoAssets(
 		return s.hydratePhotoPreviews(ctx, q, request, page.Items)
 	})
 	return page, err
+}
+
+func photoBrowseMatchedFrom(postgres bool) string {
+	return `matched_assets matched` + photoJoins(` CROSS JOIN photo_assets a ON a.asset_id=matched.asset_id`, postgres) + ` ` + strings.TrimPrefix(photoJoins(photoBrowseDisplayFrom, postgres), `photo_assets a`)
 }
 
 // photoBrowseScopeFrom holds only the relations photoBrowseScope.where reads.

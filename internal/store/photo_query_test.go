@@ -2233,3 +2233,17 @@ func TestPhotoBrowseRestoresConnectionCache(t *testing.T) {
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `PRAGMA cache_size`).Scan(&cacheSize))
 	require.Equal(t, -4096, cacheSize)
 }
+
+func TestPhotoBrowseMatchedPostgresJoin(t *testing.T) {
+	from := photoBrowseMatchedFrom(true)
+	require.Contains(t, from, `JOIN photo_assets a ON a.asset_id=matched.asset_id`)
+	require.NotContains(t, from, `CROSS JOIN photo_assets a ON`)
+}
+
+func TestPhotoFileReferenceIndexes(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	plan := explainQueryPlan(t, s, `DELETE FROM photo_files WHERE file_id=?`, "00000000-0000-4000-8000-000000000000")
+	require.Contains(t, plan, "photo_assets_display_file")
+	require.Contains(t, plan, "photo_assets_display_override_file")
+}
