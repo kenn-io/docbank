@@ -65,6 +65,9 @@ func newReleasedFixtureStore(t *testing.T, path string, driver docsqlite.Driver,
 	if feedTables == 0 {
 		_, err = db.ExecContext(t.Context(), `CREATE TEMP TABLE vault_changes(seq INTEGER PRIMARY KEY,kind TEXT,node_id INTEGER,node_revision INTEGER)`)
 		require.NoError(t, err)
+	} else {
+		_, err = db.ExecContext(t.Context(), `INSERT INTO vault_change_head(singleton,epoch) VALUES(1,'20000000-0000-4000-8000-000000000048')`)
+		require.NoError(t, err)
 	}
 	_, err = db.ExecContext(t.Context(), `INSERT INTO vault_metadata(singleton,vault_uid,schema_version) VALUES(1,?,?)`, releasedFixtureVaultID, version)
 	require.NoError(t, err)
@@ -169,9 +172,6 @@ func TestUpgradeReleasedV0170KeepsLocalState(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
 			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0170SQL, 48)
-			_, err := db.ExecContext(ctx, `INSERT INTO vault_change_head(singleton,epoch) VALUES(1,'20000000-0000-4000-8000-000000000048')`)
-			require.NoError(t, err)
-
 			run, err := legacy.BeginIngest(ctx, "watch", "archive")
 			require.NoError(t, err)
 			_, err = legacy.IngestFileExact(ctx, run, legacy.RootID(), "note.txt", fakeHash("c1"), 4, "text/plain", "note.txt", "")

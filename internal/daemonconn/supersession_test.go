@@ -53,21 +53,25 @@ func TestSupersessionClientBindsValidityDate(t *testing.T) {
 	for _, tc := range []struct {
 		name, requestedDate, date string
 		nodeID, revision          int64
+		from, to, state           string
 		bad                       bool
 	}{
-		{"requested", "2025-06-01", "2025-06-01", 3, 1, false},
-		{"wrong date", "2025-06-01", "2025-06-02", 3, 1, true},
-		{"wrong node", "2025-06-01", "2025-06-01", 4, 1, true},
-		{"daemon date", "", "2025-06-01", 3, 1, false},
-		{"missing daemon date", "", "", 3, 1, true},
-		{"invalid daemon date", "", "2025-02-30", 3, 1, true},
-		{"missing revision", "", "2025-06-01", 3, 0, true},
+		{"requested", "2025-06-01", "2025-06-01", 3, 1, "", "", "current", false},
+		{"wrong date", "2025-06-01", "2025-06-02", 3, 1, "", "", "current", true},
+		{"wrong node", "2025-06-01", "2025-06-01", 4, 1, "", "", "current", true},
+		{"daemon date", "", "2025-06-01", 3, 1, "", "2025-07-01", "current", false},
+		{"missing daemon date", "", "", 3, 1, "", "", "current", true},
+		{"invalid daemon date", "", "2025-02-30", 3, 1, "", "", "current", true},
+		{"missing revision", "", "2025-06-01", 3, 0, "", "", "current", true},
+		{"invalid effective date", "", "2025-06-01", 3, 1, "not-a-date", "", "current", true},
+		{"reversed effective window", "", "2025-06-01", 3, 1, "2025-08-01", "2025-07-01", "current", true},
+		{"unknown state", "", "2025-06-01", 3, 1, "", "", "unknown", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, tc.requestedDate, r.URL.Query().Get("as_of"))
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.MarshalWrite(w, api.NodeValidity{Node: api.Node{ID: tc.nodeID, Revision: tc.revision}, AsOf: tc.date, State: "current"})
+				_ = json.MarshalWrite(w, api.NodeValidity{Node: api.Node{ID: tc.nodeID, Revision: tc.revision}, AsOf: tc.date, State: tc.state, EffectiveFrom: tc.from, EffectiveTo: tc.to})
 			}))
 			t.Cleanup(server.Close)
 			view, err := New(server.URL, "synthetic-key").NodeValidity(t.Context(), 3, tc.requestedDate)
