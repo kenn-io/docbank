@@ -155,6 +155,12 @@ func TestKitPrefixedServer(t *testing.T) {
 	profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
 	profile.API, profile.Origin = embedconfig.APIKit, server.URL+"/api/v1/servers/synthetic"
 	profile.Descriptor = descriptorFor(t, profile)
+	for _, suffix := range []string{"?token=synthetic", "#fragment"} {
+		invalid := profile
+		invalid.Origin += suffix
+		_, err := New(invalid, nil, &http.Client{Transport: http.DefaultTransport})
+		require.Error(t, err)
+	}
 	client := newTestClient(t, profile, nil, http.DefaultTransport)
 	_, err := client.Embed(t.Context(), []document.EmbeddingInput{{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "receipt"}}, testAuthorization(profile.Descriptor))
 	require.NoError(t, err)

@@ -605,9 +605,6 @@ func normalizeProfile(profile Profile) (Profile, document.EmbeddingDescriptor, e
 			if err == nil {
 				_, err = embedconfig.CanonicalEndpoint(profile.Origin, true)
 			}
-			if err == nil && (endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "") {
-				err = errors.New("openaicompat: invalid Kit base URL")
-			}
 			if err == nil {
 				origin += strings.TrimRight(endpoint.EscapedPath(), "/")
 			}

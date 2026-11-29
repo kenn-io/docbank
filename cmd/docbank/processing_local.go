@@ -13,7 +13,6 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
 )
 
@@ -29,10 +28,6 @@ func newProcessingLocalCommand() *cobra.Command {
 			if cmd.Flags().Changed("embedding-server") || cmd.Flags().Changed("embedding-model") || cmd.Flags().Changed("embedding-dimensions") {
 				if embeddingServer == "" || embeddingModel == "" || embeddingDimensions <= 0 {
 					return usageError(errors.New("--embedding-server, --embedding-model, and --embedding-dimensions must be provided together"))
-				}
-				target := embedconfig.Embedder{API: embedconfig.APIKit, BaseURL: embeddingServer, Model: embeddingModel, Dims: embeddingDimensions, TrustPrivateNetwork: true}
-				if err := target.Validate(); err != nil {
-					return usageError(errors.New("invalid embedding server URL, model, or dimensions"))
 				}
 				if cmd.Flags().Changed("server") {
 					return usageError(errors.New("--server cannot be combined with --embedding-server"))

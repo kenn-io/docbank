@@ -272,9 +272,6 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 	if fingerprint == "" || plan.Fingerprint != fingerprint {
 		return LocalTextPlan{}, ErrPlanChanged
 	}
-	if setup.SaveTarget == nil {
-		return LocalTextPlan{}, ErrProfileNotConfigured
-	}
 	for _, profile := range plan.Profiles {
 		service := services[profile.Name]
 		if err := service.grantProfileConsent(ctx, service.profiles[profile.Name], nil); err != nil {

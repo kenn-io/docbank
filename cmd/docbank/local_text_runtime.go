@@ -41,9 +41,6 @@ func readLocalText(root string) (config.LocalTextConfig, error) {
 		if err == nil && choice.EmbeddingServer == "" && (choice.Profile == "" || (choice.Server != "auto" && choice.Server != "local")) {
 			err = errors.New("local-text selection requires a profile and auto or local server")
 		}
-		if err == nil && choice.EmbeddingServer != "" && (len(choice.Profiles) == 0 || choice.EmbeddingModel == "" || choice.EmbeddingDimensions <= 0 || choice.Profile != "" || choice.Server != "") {
-			err = errors.New("embedding server selection requires profiles, model and dimensions")
-		}
 	}
 	return choice, err
 }
@@ -74,22 +71,18 @@ func localTextSave(root string, restartPending *atomic.Bool, save func(string, c
 
 func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, candidate func(processing.LocalTextTarget, string) (config.Config, []string, error)) func([]string, processing.LocalTextTarget) error {
 	return func(names []string, target processing.LocalTextTarget) error {
-		return saveLocalTextTarget(root, restartPending, save, names, target, candidate)
+		choice, err := mergeLocalTextTargets(root, names, target)
+		if err == nil {
+			err = collectMediaBindings(&choice, names, target, candidate)
+		}
+		if err == nil {
+			err = save(root, choice)
+		}
+		if err == nil || errors.Is(err, atomicfile.ErrPublished) {
+			restartPending.Store(true)
+		}
+		return err
 	}
-}
-
-func saveLocalTextTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, names []string, target processing.LocalTextTarget, candidate func(processing.LocalTextTarget, string) (config.Config, []string, error)) error {
-	choice, err := mergeLocalTextTargets(root, names, target)
-	if err == nil {
-		err = collectMediaBindings(&choice, names, target, candidate)
-	}
-	if err == nil {
-		err = save(root, choice)
-	}
-	if err == nil || errors.Is(err, atomicfile.ErrPublished) {
-		restartPending.Store(true)
-	}
-	return err
 }
 
 func mergeLocalTextTargets(root string, names []string, target processing.LocalTextTarget) (config.LocalTextConfig, error) {

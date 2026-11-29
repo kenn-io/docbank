@@ -358,11 +358,7 @@ func runSimilarSearch(cmd *cobra.Command, c *daemonconn.Connection, selector nod
 	}
 	binding, err := selectDocumentSearchBinding("semantic", options.BindingID, profile.EmbeddingBindings)
 	if options.BindingID == "" && len(profile.EmbeddingBindings) == 2 && len(profile.MediaFallbackBindings) == 1 {
-		for kit, fallback := range profile.MediaFallbackBindings {
-			if slices.Contains(profile.EmbeddingBindings, kit) && slices.Contains(profile.EmbeddingBindings, fallback) {
-				binding, err = "", nil
-			}
-		}
+		binding, err = "", nil
 	}
 	if err != nil {
 		return usageError(err)

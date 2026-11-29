@@ -69,7 +69,6 @@ If nothing can move, the command saves nothing and exits with an error.
 Setup checks the server, rebuilds each profile, saves the choice, and restarts
 the daemon. If the check or rebuild fails, the previous choice stays active.
 Restarts restore saved profiles; profiles added later keep their providers.
-`nomic-embed-text` uses Nomic's search prefixes for documents and queries.
 
 To switch to local text search, delete `local-text.json` beside the vault's
 `config.toml` and restart the daemon. Then run

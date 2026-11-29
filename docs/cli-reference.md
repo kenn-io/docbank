@@ -1430,8 +1430,6 @@ the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
 
-See [Local text search](usage/document-processing.md#set-up-local-text-search) for embedding server setup.
-
 Not in the latest release yet.
 
 ```text

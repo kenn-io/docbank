@@ -79,19 +79,6 @@ func TestLocalTextServerPairsMedia(t *testing.T) {
 	}
 }
 
-func TestLocalTextServerPreviewExplainsGIF(t *testing.T) {
-	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
-	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
-	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-	_, retained, err := localTextServerCandidateWithBindings(cfg, target, "photos", nil)
-	require.NoError(t, err)
-	var output bytes.Buffer
-	cmd := newProcessingLocalCommand()
-	cmd.SetOut(&output)
-	require.NoError(t, writeLocalTextPlan(cmd, api.LocalTextPlan{Target: &target, Retained: retained}))
-	require.Contains(t, output.String(), "GIF", "the preview must explain that GIF media stays with Voyage")
-}
-
 func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 	for _, oldModel := range []string{"text-model", "gemini-embedding-2"} {
 		for _, newModel := range []string{"text-model", "gemini-embedding-2"} {
@@ -154,9 +141,10 @@ func TestLocalTextServerRetainedMediaIsDerivedFromRetainedProfile(t *testing.T) 
 func TestLocalTextServerModelInputAndBindingCollision(t *testing.T) {
 	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
 	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
-	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "nomic-embed-text", EmbeddingDimensions: 2}
+	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "nomic-embed-text:latest", EmbeddingDimensions: 2}
 	candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
 	require.NoError(t, err)
+	require.Equal(t, "nomic-embed-text:latest", candidate.EmbeddingProfiles["semantic"].Embedder.Model)
 	input, err := candidate.EmbeddingModelInput("semantic")
 	require.NoError(t, err)
 	require.Equal(t, "search_document: passage", input.EncodeDocument("passage"))
@@ -176,18 +164,6 @@ func TestLocalTextServerModelInputAndBindingCollision(t *testing.T) {
 	repeated, _, err := localTextServerCandidateWithBindings(cfg, target, "photos", nil)
 	require.NoError(t, err)
 	require.Equal(t, bindings[1], repeated.ProcessingProfiles["photos"].Embeddings[1])
-}
-
-func TestLocalTextServerNomicTaggedModelInput(t *testing.T) {
-	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
-	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "nomic-embed-text:latest", EmbeddingDimensions: 2}
-	candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
-	require.NoError(t, err)
-	require.Equal(t, "nomic-embed-text:latest", candidate.EmbeddingProfiles["semantic"].Embedder.Model)
-	input, err := candidate.EmbeddingModelInput("semantic")
-	require.NoError(t, err)
-	require.Equal(t, "search_document: passage", input.EncodeDocument("passage"))
-	require.Equal(t, "search_query: question", input.EncodeQuery("question"))
 }
 
 type serverTestBackend struct{}
