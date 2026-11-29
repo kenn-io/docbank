@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json/v2"
 	"fmt"
 	"image/color"
 	"net/http"
@@ -200,7 +201,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	rootID := catalog.RootID()
 	require.NoError(t, catalog.Close())
-	var mixedSelector api.ProcessingSelector
+	var mixedSelector, retainedSelector api.ProcessingSelector
 	for _, item := range []struct{ name, mime, profile, content string }{
 		{"before.txt", "text/plain", "archive", "existing text"},
 		{"before.png", "image/png", "photos", string(mediatest.PNG(16, 16, color.White))},
@@ -214,6 +215,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		selector := api.ProcessingSelector{Profile: item.profile, NodeID: receipt.Node.ID, ContentVersionID: receipt.Node.CurrentVersionID}
 		if item.profile == "mixed" {
 			mixedSelector = selector
+		}
+		if item.name == "long.mp4" {
+			retainedSelector = selector
 		}
 		review, err := connection.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 		require.NoError(t, err)
@@ -277,6 +281,35 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		imageIDs = append(imageIDs, item.NodeID)
 	}
 	require.Contains(t, imageIDs, imageReceipt.Node.ID)
+	t.Run("api similarity", func(t *testing.T) {
+		vault, err := connection.API().VaultIdentity(t.Context())
+		require.NoError(t, err)
+		for _, tc := range []struct {
+			selector api.ProcessingSelector
+			binding  string
+		}{{imageSelector, "media-kit"}, {retainedSelector, "media"}} {
+			report, err := connection.SimilarDocuments(t.Context(), api.DocumentSimilarRequest{Selector: tc.selector, Limit: 5, Fence: api.DocumentSourceFence{VaultUID: vault.VaultID, ContentVersionIDs: []string{tc.selector.ContentVersionID}}})
+			require.NoError(t, err)
+			require.Equal(t, tc.binding, report.BindingID)
+		}
+		report, err := connection.SimilarDocuments(t.Context(), api.DocumentSimilarRequest{Selector: imageSelector, BindingID: "media", Limit: 5, Fence: api.DocumentSourceFence{VaultUID: vault.VaultID, ContentVersionIDs: []string{imageSelector.ContentVersionID}}})
+		require.NoError(t, err)
+		require.Equal(t, "media", report.BindingID, "an explicit binding remains authoritative")
+		_, err = connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "photos", BindingID: "media", Query: "image", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+		require.Error(t, err, "stored-vector similarity does not enable Voyage text queries")
+	})
+	t.Run("cli similarity", func(t *testing.T) {
+		for _, tc := range []struct {
+			selector api.ProcessingSelector
+			binding  string
+		}{{imageSelector, "media-kit"}, {retainedSelector, "media"}} {
+			output, err := exec.CommandContext(t.Context(), bin, "search", "--similar-to", fmt.Sprintf("id:%d", tc.selector.NodeID), "--profile", "photos", "--source-version", tc.selector.ContentVersionID, "--json").CombinedOutput()
+			require.NoError(t, err, string(output))
+			var report api.DocumentSimilarReport
+			require.NoError(t, json.Unmarshal(output, &report))
+			require.Equal(t, tc.binding, report.BindingID)
+		}
+	})
 	mixedMedia, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "mixed", BindingID: "media-kit", Query: "image", Mode: "semantic", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 	require.NoError(t, err)
 	require.True(t, slices.ContainsFunc(mixedMedia.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == mixedSelector.NodeID }), "setup must index the existing mixed-profile image")

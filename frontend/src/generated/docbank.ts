@@ -7652,10 +7652,13 @@ export interface ProcessingPlanRequest {
   selector: ProcessingSelector;
 }
 
+export type ProcessingProfileSummaryMediaFallbackBindings = {[key: string]: string};
+
 export interface ProcessingProfileSummary {
   embedding_bindings: string[];
   /** @pattern ^[0-9a-f]{64}$ */
   fingerprint: string;
+  media_fallback_bindings?: ProcessingProfileSummaryMediaFallbackBindings;
   name: string;
   query_embedding_bindings: string[];
   rendition: boolean;

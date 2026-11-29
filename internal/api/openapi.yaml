@@ -17195,6 +17195,10 @@ components:
         fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
+        media_fallback_bindings:
+          additionalProperties:
+            type: string
+          type: object
         name:
           type: string
         query_embedding_bindings:

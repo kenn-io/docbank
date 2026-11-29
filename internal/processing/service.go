@@ -240,6 +240,7 @@ type ProfileSummary struct {
 	Rendition              bool
 	EmbeddingBindings      []string
 	QueryEmbeddingBindings []string
+	MediaFallbackBindings  map[string]string
 	RerankingAvailable     bool
 }
 
@@ -716,8 +717,8 @@ func (service *Service) Profiles() []ProfileSummary {
 		sort.Strings(queryBindings)
 		result = append(result, ProfileSummary{Name: name, Fingerprint: profile.record.Fingerprint,
 			Rendition: profile.portable.Rendition != nil, EmbeddingBindings: bindings,
-			QueryEmbeddingBindings: queryBindings,
-			RerankingAvailable:     profile.rerankingProvider != nil})
+			QueryEmbeddingBindings: queryBindings, MediaFallbackBindings: maps.Clone(profile.mediaFallbackBindings),
+			RerankingAvailable: profile.rerankingProvider != nil})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	return result

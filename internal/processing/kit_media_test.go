@@ -213,6 +213,20 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 	coverage, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}})
 	require.NoError(t, err)
 	require.Equal(t, "complete", coverage.State)
+	retained, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(kitFlateScan(t, 7, 8, 8)))
+	require.NoError(t, err)
+	retainedNode, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "retained.pdf", retained.Hash, retained.Size, "application/pdf", processingBlobPhysical(t, retained))
+	require.NoError(t, err)
+	retainedSelector := Selector{NodeID: retainedNode.ID, ContentVersionID: retainedNode.CurrentVersionID, Profile: "media"}
+	retainedPlan, err := service.Plan(t.Context(), retainedSelector)
+	require.NoError(t, err)
+	_, err = service.Start(t.Context(), StartRequest{Selector: retainedSelector, PlanFingerprint: retainedPlan.Fingerprint, Consent: true})
+	require.NoError(t, err)
+	require.NoError(t, fixture.blobs.Remove(retained.Hash))
+	retainedSimilar, err := service.FindSimilar(t.Context(), SimilarRequest{Selector: retainedSelector, Fence: SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{retainedNode.CurrentVersionID}}})
+	require.NoError(t, err)
+	require.Equal(t, "fallback", retainedSimilar.BindingID)
+	require.Nil(t, retainedSimilar.MissingCoverage)
 	other, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(16, 16, color.Black)))
 	require.NoError(t, err)
 	otherNode, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "missing.png", other.Hash, other.Size, "image/png", processingBlobPhysical(t, other))
@@ -220,6 +234,10 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 	require.NoError(t, fixture.blobs.Remove(other.Hash))
 	_, err = service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID, otherNode.CurrentVersionID}})
 	require.NoError(t, err)
+	require.NoError(t, fixture.blobs.Remove(version.BlobHash))
+	similar, err := service.FindSimilar(t.Context(), SimilarRequest{Selector: selector, Fence: SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}}})
+	require.NoError(t, err, "stored-vector similarity does not need the original blob")
+	require.Equal(t, original.BindingID, similar.BindingID)
 }
 
 func TestKitMediaIndexAndSearch(t *testing.T) {
