@@ -93,7 +93,7 @@ func writeVersionPeopleTable(out io.Writer, result *apiclient.VersionPeople) err
 		return fmt.Errorf("writing people state: %w", err)
 	}
 	w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
-	type personRow struct{ id, role, name, reason string }
+	type personRow struct{ role, name, reason string }
 	seen := make(map[personRow]bool)
 	writeRow := func(row personRow) {
 		if seen[row] {
@@ -103,7 +103,7 @@ func writeVersionPeopleTable(out io.Writer, result *apiclient.VersionPeople) err
 		_, _ = fmt.Fprintf(w, "%s\t%q\t%s\n", row.role, row.name, row.reason)
 	}
 	for _, edge := range result.Edges {
-		writeRow(personRow{edge.PersonID, documentFactLabel(edge.Role), edge.DisplayName, documentFactLabel(edge.Basis)})
+		writeRow(personRow{documentFactLabel(edge.Role), edge.DisplayName, documentFactLabel(edge.Basis)})
 	}
 	for _, assertion := range result.Assertions {
 		if assertion.Action == "assert" && slices.ContainsFunc(result.Edges, func(edge apiclient.VersionPersonEdge) bool {
@@ -111,10 +111,10 @@ func writeVersionPeopleTable(out io.Writer, result *apiclient.VersionPeople) err
 		}) {
 			continue
 		}
-		writeRow(personRow{assertion.PersonID, documentFactLabel(assertion.Role), assertion.DisplayName, assertion.Action})
+		writeRow(personRow{documentFactLabel(assertion.Role), assertion.DisplayName, assertion.Action})
 	}
 	for _, unresolved := range result.Unresolved {
-		writeRow(personRow{"", documentFactLabel(unresolved.Role), unresolved.RawLabel, "unresolved"})
+		writeRow(personRow{documentFactLabel(unresolved.Role), unresolved.RawLabel, "unresolved"})
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("writing people table: %w", err)

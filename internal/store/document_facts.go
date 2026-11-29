@@ -94,6 +94,7 @@ type DocumentPeopleFacts struct {
 // UnresolvedPersonOccurrence groups the available matches for a single source claim.
 type UnresolvedPersonOccurrence struct {
 	PersonCandidateOccurrence
+
 	ActorKey, Label string
 	CandidateIDs    []string
 }

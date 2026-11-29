@@ -165,7 +165,7 @@ func TestDocumentPeopleTableDeduplicatesEvidenceRows(t *testing.T) {
 	}
 	var table strings.Builder
 	require.NoError(t, writeVersionPeopleTable(&table, &result))
-	require.Equal(t, 2, strings.Count(table.String(), "Matched by identity"))
+	require.Equal(t, 1, strings.Count(table.String(), "Matched by identity"))
 	require.Equal(t, 1, strings.Count(table.String(), "unresolved"))
 	var structured strings.Builder
 	require.NoError(t, writeVersionJSON(&structured, &result))
