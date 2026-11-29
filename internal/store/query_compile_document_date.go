@@ -190,12 +190,12 @@ func (c queryCompiler) compileDatePredicate(scope dateScope) (compiledQueryFragm
 		source, endSource := "k.source_key", "ending.source_key"
 		start, end := ".start", ".end"
 		position := "instr"
-		calendarPattern := "%/calendar.%"
+		calendarPattern := "%/calendar.event.e______.start%"
 		if c.postgres {
 			source, endSource = "encode(k.source_key,'hex')", "encode(ending.source_key,'hex')"
 			start, end = "2e7374617274", "2e656e64"
 			position = "strpos"
-			calendarPattern = "%2f63616c656e6461722e%"
+			calendarPattern = "%2f63616c656e6461722e6576656e742e65____________2e7374617274%"
 		}
 		startPos := position + `(` + source + `,'` + start + `')`
 		endPos := position + `(` + endSource + `,'` + end + `')`

@@ -730,6 +730,7 @@ email was sent, rather than by when the file changed. For example,
 `date_kind:authored` to match authored dates instead of each document's
 primary date, or `date_precision:day` to match date-only values. The precision
 values are `exact`, `day`, and `coarse`; coarse covers month and year values.
+A multi-day all-day calendar event matches each of its days.
 Date, kind, and precision terms joined by AND must match the same date, and
 several kinds in that group are alternatives. Each OR branch and NOT term is
 matched separately. `NOT date:` does not match a document whose dates are not

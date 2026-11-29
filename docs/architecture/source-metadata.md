@@ -42,11 +42,17 @@ fields:
 | `office.core` | OOXML core and application properties | `title`, `creators`, `subject`, `description`, `keywords`, `language`, `created`, `modified`, `page_count`, `office.core.word_count` |
 | `office.custom` | OOXML custom properties | `office.custom.<normalized_name>` |
 | `email` | RFC 5322 messages | `email.from`, `.to`, `.cc`, `.bcc`, `.subject`, `.sent`, `.received`; `attachment_count` |
-| `calendar` | iCalendar | `title`, `description`, `creators`, `calendar.start`, `.end`, `.start.raw`, `.end.raw` |
+| `calendar` | iCalendar | `title`, `description`, `creators`; `calendar.start`, `.end`, `.start.raw`, `.end.raw`; per `VEVENT`, `calendar.event.e000001.start` and the matching `.end` and `.raw` keys |
 | `media.id3` | ID3 tags | `title`, `creators`, `created`, `media.id3.album` |
 
 In this table, a leading dot adds the namespace prefix. For example,
 `.camera_model` means `image.exif.camera_model`.
+
+Each `VEVENT` gets its own numbered keys, starting at `e000001`, so a start
+and end from different events never pair. A `.raw` key holds a date whose
+`TZID` names a zone. Dates outside a `VEVENT`, and every date in a file whose
+components are not properly nested, keep the flat keys. Metadata extracted
+earlier keeps its flat keys until the original is extracted again.
 
 Docbank publishes latitude and longitude together only when both coordinates
 have valid hemisphere markers and valid degree, minute, and second ranges. If a
@@ -61,7 +67,7 @@ Other callers must enforce their own disclosure boundary.
 
 ## PDF evidence
 
-The v22 extractor fingerprint queues retained originals of every format,
+The v23 extractor fingerprint queues retained originals of every format,
 including photos and email, for re-extraction through the existing global
 backfill.
 

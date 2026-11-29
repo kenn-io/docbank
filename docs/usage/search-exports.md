@@ -210,7 +210,7 @@ are the required fields and optional controls:
 | `version` | Must be `1`. |
 | `all_documents`, `collection_ids`, `selected_documents` | Choose exactly one scope: `all_documents: true`, a nonempty collection ID list, or the selected-document object below. Use `all_documents: false` for either list scope. |
 | `profile` | Configured processing profile name. Required when several profiles exist. Omission returns `invalid_profile`. A sole configured profile is selected automatically. |
-| `timezone` | Required IANA timezone, such as `UTC` or `America/New_York`. `Local` is rejected. Cutoffs are literal calendar dates in this zone. |
+| `timezone` | Required IANA timezone, such as `UTC` or `America/New_York`. `Local` is rejected. Cutoffs are literal calendar dates in this zone. Advanced [document date terms](searching.md#find-documents-by-their-own-date) use this zone unless a saved scope pinned its own, and skip sensitive dates. A date term needs `UTC` or a zone name containing `/`; `EST` returns `400 invalid_timezone`, while other terms still accept it. |
 | `source_timezone` | Optional source timezone for timestamps that omit one. |
 | `numeric_date_order` | Optional `MDY` or `DMY` interpretation of ambiguous numeric dates. Omit to leave ambiguity unresolved. |
 | `coverage_mode` | `strict` (default) rejects incomplete search or family coverage in the date ranges. `available_only` retains the gaps in coverage totals. |

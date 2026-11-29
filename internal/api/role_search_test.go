@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/report"
 )
 
 // Every snapshot-building route refuses Bcc, including inside saved queries.
@@ -160,5 +161,65 @@ func TestSavedDateRunUsesSameSafeDisclosureAsWorkspace(t *testing.T) {
 			rows = response.Rows
 		}
 		require.Len(t, rows, tc.count, tc.path)
+	}
+}
+func TestTermReportDateZoneAndSafeDisclosure(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	ctx := t.Context()
+	hash, size, err := s.Blobs.WriteContext(ctx, strings.NewReader("synthetic letter"))
+	require.NoError(t, err)
+	node, err := s.CreateFile(ctx, s.RootID(), "letter.txt", hash, size, "text/plain")
+	require.NoError(t, err)
+	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, store.DocumentEventsDeriverFingerprint))
+	targets, err := s.MissingDocumentEventTargetsAfter(ctx, store.DocumentEventsDeriverFingerprint, "", 100)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	target := targets[0]
+	evidence, err := s.LoadDocumentEventEvidence(ctx, target)
+	require.NoError(t, err)
+	digest := strings.Repeat("a", 64)
+	event := document.DocumentEventV1{
+		Actors:  []document.DocumentEventActorV1{{ActorKey: "email:hidden@example.test", Address: "hidden@example.test", Claim: `{"address":"hidden@example.test"}`, DisplayName: "Hidden", Ordinal: 0, Role: "author", Sensitive: true}},
+		AxisKey: "2019-03-04T23:30:00.000000000", UTCKey: "2019-03-04T23:30:00.000000000Z", ClaimBasis: "source_asserted", DateKind: "created", DateValue: "2019-03-04T23:30:00", EvidenceID: "metadata/synthetic", EvidenceKind: "source_metadata", EvidenceLocator: "field:created", EvidenceSHA256: digest, ParseConfidence: "exact", Precision: "second", RawValue: "2019-03-04", SourceKey: "metadata/synthetic/created", TimezoneKind: "utc",
+	}
+	event.EventID = document.DocumentEventID(s.VaultID(), node.CurrentVersionID, event.SourceKey, event.DateKind, event.DateValue, event.Precision, event.TimezoneKind, event.EvidenceSHA256)
+	visible := event
+	visible.Actors = []document.DocumentEventActorV1{}
+	visible.DateKind, visible.DateValue = "modified", "2020-03-04T23:30:00"
+	visible.AxisKey, visible.UTCKey = "2020-03-04T23:30:00.000000000", "2020-03-04T23:30:00.000000000Z"
+	visible.RawValue, visible.SourceKey = "2020-03-04T23:30:00Z", "metadata/synthetic/modified"
+	visible.EventID = document.DocumentEventID(s.VaultID(), node.CurrentVersionID, visible.SourceKey, visible.DateKind, visible.DateValue, visible.Precision, visible.TimezoneKind, visible.EvidenceSHA256)
+	safe, ok := document.SelectPrimaryEvent([]document.DocumentEventV1{visible}, "other", "vault", "safe")
+	require.True(t, ok)
+	primary, ok := document.SelectPrimaryEvent([]document.DocumentEventV1{event, visible}, "other", "vault", "full")
+	require.True(t, ok)
+	record := document.DocumentEventsV1{VaultUID: s.VaultID(), ContentVersionID: node.CurrentVersionID, ContractVersion: document.DocumentEventsContractV1, DocumentKind: "other", Diagnostics: []document.DocumentEventDiagnosticV1{}, Events: []document.DocumentEventV1{event, visible}, Primaries: []document.DocumentEventPrimaryV1{safe, primary}, Sources: []document.DocumentEventSourceV1{{EvidenceID: event.EvidenceID, EvidenceKind: event.EvidenceKind, EvidenceSHA256: digest}}}
+	raw, _, err := document.MarshalDocumentEventsV1(record)
+	require.NoError(t, err)
+	_, err = s.PublishDocumentEvents(ctx, target, store.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, raw)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, zone, expression string
+		want                   int64
+	}{
+		{"sensitive hidden", "UTC", "date_kind:created date:2019-03-04", 0},
+		{"Singapore next day", "Asia/Singapore", "date_kind:modified date:2020-03-05", 1},
+		{"UTC same day only", "UTC", "date_kind:modified date:2020-03-05", 0},
+		{"plain EST grammar", "EST", "synthetic", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := report.Request{Version: 1, AllDocuments: true, Timezone: tc.zone, CoverageMode: "available_only", Terms: []report.Term{{Number: 1, Expression: tc.expression, Syntax: "advanced", Dates: report.DateRange{Start: "2018-01-01", End: "2100-01-01"}}}}
+			body, err := json.Marshal(request)
+			require.NoError(t, err)
+			resp, result := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports", map[string]string{"X-Api-Key": testAPIKey}, string(body))
+			require.Equal(t, http.StatusOK, resp.StatusCode, result)
+			var summary report.Summary
+			require.NoError(t, json.Unmarshal([]byte(result), &summary))
+			require.Len(t, summary.Counts, 1)
+			if tc.name != "plain EST grammar" {
+				require.Equal(t, tc.want, summary.Counts[0].Hits)
+			}
+		})
 	}
 }

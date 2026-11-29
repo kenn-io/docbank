@@ -177,13 +177,14 @@ func rawEmailDateEvent(raw string) (document.DocumentEventV1, bool) {
 		calendar.Day() != day || calendar.Hour() != hour || calendar.Minute() != minute || calendar.Second() != second {
 		return document.DocumentEventV1{}, false
 	}
-	if prefix, _, found := strings.Cut(strings.TrimSpace(raw), ","); found && !strings.EqualFold(prefix, calendar.Weekday().String()[:3]) {
-		return document.DocumentEventV1{}, false
-	}
 	if decoded.State != document.EmailDateParsed {
 		// Normalize only previously accepted legacy syntax before applying the
 		// decoder's calendar and timezone validation.
 		normalized := calendar.Format("02 Jan 2006 15:04:05")
+		trimmed := strings.TrimSpace(raw)
+		if len(trimmed) >= 4 && trimmed[3] == ',' {
+			normalized = trimmed[:4] + " " + normalized
+		}
 		if match[8] != "" {
 			normalized += " " + match[8]
 		}

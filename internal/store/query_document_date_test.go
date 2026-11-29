@@ -104,7 +104,12 @@ func checkDocumentDateAllDayEventMatchesSecondDay(t *testing.T, open func(*testi
 
 func TestDocumentDateSortKeepsPendingFileLast(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	checkDocumentDateSortKeepsPendingFileLast(t, newTestStore)
+}
+
+func checkDocumentDateSortKeepsPendingFileLast(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
 	ctx := t.Context()
 	indexed, err := s.CreateFile(ctx, s.RootID(), "indexed.txt", fakeHash("f1"), 1, "text/plain")
 	require.NoError(t, err)
