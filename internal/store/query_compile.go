@@ -173,11 +173,13 @@ func (c queryCompiler) compileResolvedQuery(resolved query.ResolvedQuery) (compi
 	var err error
 	if resolved.Query.Syntax == "simple" {
 		expression = c.compileSimpleLexicalPredicate(resolved.Query.Text)
+	} else if filter := resolved.Query.Filters.DocumentDate; filter != nil {
+		expression, err = c.compileDateScope(resolved.Expression, filter)
 	} else {
-		expression, err = c.compileDateScope(resolved.Expression, resolved.Query.Filters.DocumentDate)
-		if err != nil {
-			return compiledQueryFragment{}, err
-		}
+		expression, err = c.compileResolvedExpression(resolved.Expression, "")
+	}
+	if err != nil {
+		return compiledQueryFragment{}, err
 	}
 	if resolved.Query.Syntax == "simple" && resolved.Query.Filters.DocumentDate != nil {
 		f := resolved.Query.Filters.DocumentDate

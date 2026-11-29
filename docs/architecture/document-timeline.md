@@ -64,10 +64,11 @@ do. So does an email `Date` zone name the email decoder accepts, and a calendar
 `TZID` that names a loadable zone. Those events keep their original zone text. A
 `TZID` that does not load, a wall time that falls in a daylight-saving gap, and
 the email `-0000` zone keep the written date as a floating value, as do other
-named, omitted, or invalid zones. Zones load from the host's zoneinfo database,
-with a copy built into Docbank as the fallback. Unsupported leap seconds remain
-diagnostics, and Docbank never uses the machine's local timezone to complete a
-partial claim.
+named, omitted, or invalid zones. Email dates with numeric offsets beyond
+±18:00 also stay floating on their written date. Zones load from the host's
+zoneinfo database, with a copy built into Docbank as the fallback. Unsupported
+leap seconds remain diagnostics, and Docbank never uses the machine's local
+timezone to complete a partial claim.
 
 An all-day calendar event matches each day from its start up to, but not
 including, its `DTEND`, when both dates come from the same `VEVENT`. Older flat
