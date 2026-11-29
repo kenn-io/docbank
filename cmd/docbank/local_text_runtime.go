@@ -298,12 +298,12 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 			if err != nil {
 				return cfg, nil, err
 			}
-			retained = append(retained, name+": unsupported media such as GIF, files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
+			retained = append(retained, name+": "+voyageMediaRetained)
 			outputName, fallback = kitName, binding
 		} else if kitMedia {
 			fallback = p.Runtime.MediaFallbackBinding
 			if fallback != "" {
-				retained = append(retained, name+": unsupported media such as GIF, files over 20 MiB, PDFs over six pages, and MP4s over two minutes stay with Voyage and remain available for export")
+				retained = append(retained, name+": "+voyageMediaRetained)
 			}
 		}
 		p, err = serverEmbedding(p, target, direct || kitMedia, fallback)
@@ -319,6 +319,9 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 	candidate.ProcessingProfiles = map[string]config.ProcessingProfileConfig{name: recipe}
 	return candidate, retained, nil
 }
+
+// voyageMediaRetained names the media the server can't embed.
+const voyageMediaRetained = "GIFs, files over 20 MiB, PDFs over 6 pages, MP4s over 2 min stay on Voyage"
 
 func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, binding, saved string) (string, error) {
 	if saved != "" {

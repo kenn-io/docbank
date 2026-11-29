@@ -183,7 +183,7 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		return LocalTextPlan{}, services, ErrRestartPending
 	}
 	plan := LocalTextPlan{VaultUID: setup.Service.catalog.VaultID(), Server: target.Server, Target: &target,
-		Scope: "this vault and new imports", VectorEffect: "Rebuild affected indexes"}
+		Scope: "this vault and new imports", VectorEffect: "rebuild affected indexes"}
 	if target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.CandidateTarget == nil {
 		return plan, services, ErrProfileNotConfigured
 	}
@@ -218,11 +218,14 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 			return plan, services, err
 		}
 		if len(plan.Profiles) == 0 {
-			plan.VectorEffect += "; documents before setup returns: "
+			documents := "documents"
+			if count == 1 {
+				documents = "document"
+			}
+			plan.VectorEffect = fmt.Sprintf("rebuild %s (%d %s)", name, count, documents)
 		} else {
-			plan.VectorEffect += ", "
+			plan.VectorEffect += fmt.Sprintf(", %s (%d)", name, count)
 		}
-		plan.VectorEffect += fmt.Sprintf("%s %d", name, count)
 		plan.Flow = append(plan.Flow, operation.Flow...)
 		plan.RetainedClasses = append(plan.RetainedClasses, operation.RetainedClasses...)
 		plan.Profiles = append(plan.Profiles, reviewed)
@@ -233,6 +236,7 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		}
 		return plan, services, ErrProfileNotConfigured
 	}
+	plan.VectorEffect += " before setup finishes"
 	plan.RetainedClasses = slices.Compact(slices.Sorted(slices.Values(plan.RetainedClasses)))
 	encoded, err := json.Marshal(plan, json.Deterministic(true))
 	if err != nil {

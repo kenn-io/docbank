@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -40,6 +42,13 @@ func newProcessingLocalCommand() *cobra.Command {
 			closeClient := sync.OnceValue(c.Close)
 			defer func() { _ = closeClient() }()
 			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions}})
+			if code, _ := daemonconn.ProblemCode(err); code == "embedding_server_selected" {
+				file := "local-text.json"
+				if layout, resolveErr := home.Resolve(); resolveErr == nil {
+					file = filepath.Join(layout.Root, file)
+				}
+				return withHint(err, fmt.Sprintf(`Nothing changed. The file is %s. Delete it, run "docbank daemon restart", then run this command again.`, file))
+			}
 			if err != nil {
 				return err
 			}
@@ -54,7 +63,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			}
 			if err := applyLocalText(cmd.Context(), *plan); err != nil {
 				if code, _ := daemonconn.ProblemCode(err); plan.Target != nil && code == "embedding_runtime_unavailable" {
-					return withHint(err, fmt.Sprintf("the embedding server choice was not saved and the current setup stays active; check that %s is running and accepts requests from this computer, then run this command again", plan.Target.EmbeddingServer))
+					return withHint(err, fmt.Sprintf("The embedding server choice was not saved. Your current setup stays active. Check that %s is running and reachable from this computer, then run this command again.", plan.Target.EmbeddingServer))
 				}
 				return err
 			}
@@ -101,16 +110,38 @@ func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (retErr error) 
 func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 	if p.Target != nil {
+		names := make([]string, 0, len(p.Profiles))
 		for _, profile := range p.Profiles {
-			_, _ = fmt.Fprintf(w, "profile:\t%s\n", profile.Name)
+			names = append(names, profile.Name)
 		}
+		_, _ = fmt.Fprintf(w, "profiles:\t%s\n", strings.Join(names, ", "))
 		_, _ = fmt.Fprintf(w, "server:\t%s\nmodel:\t%s\ndimensions:\t%d\n", p.Target.EmbeddingServer, p.Target.EmbeddingModel, p.Target.EmbeddingDimensions)
 	} else {
 		_, _ = fmt.Fprintf(w, "profile:\t%s\nserver:\t%s\n", p.Profile, p.Server)
 	}
 	_, _ = fmt.Fprintf(w, "index:\t%s\nscope:\t%s\n", p.VectorEffect, p.Scope)
 	_, _ = fmt.Fprintf(w, "retained:\t%s\n", strings.Join(p.RetainedClasses, ", "))
-	for _, reason := range p.Retained {
+	// Reasons arrive as "profile: reason"; print each reason once with its profiles.
+	var reasons []string
+	profiles := make(map[string][]string)
+	for _, retained := range p.Retained {
+		name, reason, ok := strings.Cut(retained, ": ")
+		if !ok {
+			name, reason = "", retained
+		}
+		names, seen := profiles[reason]
+		if !seen {
+			reasons = append(reasons, reason)
+		}
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+		profiles[reason] = names
+	}
+	for _, reason := range reasons {
+		if names := profiles[reason]; len(names) > 0 {
+			reason = strings.Join(names, ", ") + ": " + reason
+		}
 		_, _ = fmt.Fprintf(w, "kept:\t%s\n", reason)
 	}
 	if err := w.Flush(); err != nil {

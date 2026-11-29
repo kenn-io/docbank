@@ -215,7 +215,7 @@ func TestLocalTextServerPlanCountsRebuildDocuments(t *testing.T) {
 	}
 	plan, err := setup.PlanTarget(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "synthetic-model", EmbeddingDimensions: 2})
 	require.NoError(t, err)
-	require.Contains(t, plan.VectorEffect, "documents before setup returns: pdf 2")
+	require.Contains(t, plan.VectorEffect, "rebuild pdf (2 documents) before setup finishes")
 }
 
 type localTextGrantGate struct {
