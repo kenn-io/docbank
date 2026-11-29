@@ -13,8 +13,9 @@ person, you pass the revision returned by the preceding read.
 
 ## Read a document's people
 
-Use `docbank document people <path-or-id>` or
-`GET /api/v1/versions/{version_id}/people`. Only API keys can use
+Not in the latest release yet: `docbank document people <path-or-id>`.
+
+You can also use `GET /api/v1/versions/{version_id}/people`. Only API keys can use
 `disclosure=full`; safe reads omit Bcc and unsupported provisional people.
 
 People reads stay pending until dates and the first people result are ready.

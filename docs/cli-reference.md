@@ -446,6 +446,8 @@ one identity, assertion, assignment, or external UID.
 
 ## docbank document dates and people
 
+Not in the latest release yet.
+
 ```sh
 docbank document dates <path-or-id> [--json] [--full]
 docbank document people <path-or-id> [--json] [--full]
