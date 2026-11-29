@@ -22,7 +22,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -546,9 +545,15 @@ func TestLocalTextServerModelInput(t *testing.T) {
 	}
 }
 
-type syntheticResolver struct{ address netip.Addr }
+type syntheticResolver struct {
+	address netip.Addr
+	cancel  context.CancelFunc
+}
 
 func (r syntheticResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	if r.cancel != nil {
+		r.cancel()
+	}
 	return []netip.Addr{r.address}, nil
 }
 
@@ -568,23 +573,30 @@ func TestLocalTextServerPlaintextEgress(t *testing.T) {
 			require.NoError(t, err)
 			profile, err := candidate.EmbeddingProfile("semantic")
 			require.NoError(t, err)
-			transport, err := providerhttp.NewTransport(providerEgressPolicy(profile.Runtime.ProviderEgressConfig), syntheticResolver{netip.MustParseAddr(tc.ip)})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			resolver := syntheticResolver{address: netip.MustParseAddr(tc.ip)}
+			if tc.want == "allowed" {
+				resolver.cancel = cancel
+			}
+			transport, err := providerhttp.NewTransport(providerEgressPolicy(profile.Runtime.ProviderEgressConfig), resolver)
 			require.NoError(t, err)
 			defer transport.CloseIdleConnections()
-			ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
-			defer cancel()
+			if tc.want == "allowed" {
+				_, err = transport.DialTLSContext(ctx, "tcp", "server.example:"+u.Port())
+				require.ErrorIs(t, err, context.Canceled)
+				return
+			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.EmbeddingServer, nil)
 			require.NoError(t, err)
 			resp, err := (&http.Client{Transport: transport}).Do(req)
-			if tc.want == "success" {
+			switch tc.want {
+			case "success":
 				require.NoError(t, err)
 				require.NoError(t, resp.Body.Close())
 				require.Equal(t, http.StatusNoContent, resp.StatusCode)
-			} else if tc.want == "denied" {
+			case "denied":
 				require.ErrorIs(t, err, providerhttp.ErrAddressDenied)
-			} else {
-				require.Error(t, err)
-				require.NotErrorIs(t, err, providerhttp.ErrAddressDenied)
 			}
 		})
 	}

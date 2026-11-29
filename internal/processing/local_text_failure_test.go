@@ -65,6 +65,7 @@ func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 }
 
 func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		failure   error
@@ -128,6 +129,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 }
 
 func TestLocalTextServerProbeFailureLeavesConsentUnchanged(t *testing.T) {
+	t.Parallel()
 	descriptor := embeddingWorkerDescriptor(t)
 	descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
 	descriptor, err := document.NewEmbeddingDescriptor(descriptor)

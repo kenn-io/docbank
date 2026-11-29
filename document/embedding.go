@@ -416,7 +416,7 @@ func validateEmbeddingDescriptorFields(descriptor EmbeddingDescriptor) error {
 		return errors.New("embedding model must contain 1-1024 characters")
 	}
 	for _, c := range descriptor.Model {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("_.-/:@", c)) {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("_.-/:@", c) {
 			return errors.New("embedding model contains unsupported characters")
 		}
 	}

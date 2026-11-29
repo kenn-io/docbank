@@ -81,6 +81,7 @@ func newLocalTextMixedFixture(t *testing.T, renderer document.RenditionProvider)
 }
 
 func TestLocalTextSkipsIneligiblePhotoDescription(t *testing.T) {
+	t.Parallel()
 	f := newPhotoDescriptionFixture(t)
 	descriptor := embeddingWorkerDescriptor(t)
 	descriptor.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile}
