@@ -156,6 +156,30 @@ func TestDocumentPeopleTableAssertionSupport(t *testing.T) {
 	}
 }
 
+func TestDocumentDatesTableDeduplicatesEvidenceRows(t *testing.T) {
+	first := api.VersionDateClaim{
+		EventID: "event-a", EvidenceID: "source-a", EvidenceKind: "source_metadata",
+		DateKind: "created", DateValue: "2024-03-15", Precision: "date",
+		ClaimBasis: "source_asserted", When: api.WhenV1{State: "date", ZoneState: "omitted"},
+	}
+	second := first
+	second.EventID, second.EvidenceID = "event-b", "source-b"
+	primary := first
+	primary.EventID, primary.EvidenceID, primary.Primary = "event-c", "source-c", true
+	result := api.VersionDates{State: "published", Claims: []api.VersionDateClaim{first, second, primary}}
+
+	var table strings.Builder
+	require.NoError(t, writeVersionDatesTable(&table, &result))
+	require.Equal(t, 2, strings.Count(table.String(), first.DateValue))
+	require.Contains(t, table.String(), "\n* ")
+
+	var structured strings.Builder
+	require.NoError(t, writeVersionJSON(&structured, &result))
+	var decoded api.VersionDates
+	require.NoError(t, json.Unmarshal([]byte(structured.String()), &decoded))
+	require.Equal(t, result.Claims, decoded.Claims)
+}
+
 func TestDocumentPeopleTableDeduplicatesEvidenceRows(t *testing.T) {
 	a := api.VersionPersonEdge{PersonID: "person-a", DisplayName: "Shared", Role: "author", Basis: "identifier_match", EvidenceID: "source-a", External: []api.FactExternal{}}
 	b := a

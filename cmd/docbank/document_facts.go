@@ -75,12 +75,20 @@ func writeVersionDatesTable(out io.Writer, result *apiclient.VersionDates) error
 		}
 	}
 	w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
+	seen := make(map[string]bool)
 	for _, claim := range result.Claims {
 		mark := " "
 		if claim.Primary {
 			mark = "*"
 		}
-		_, _ = fmt.Fprintf(w, "%s %s\t%s\t%q (state=%s, zone=%q)\t%s\t%s\n", mark, documentFactLabel(string(claim.DateKind)), claim.DateValue, claim.ZoneText, claim.When.State, claim.When.ZoneState, claim.Precision, documentFactLabel(claim.ClaimBasis))
+		row := fmt.Sprintf("%s %s\t%s\t%q (state=%s, zone=%q)\t%s\t%s\n",
+			mark, documentFactLabel(string(claim.DateKind)), claim.DateValue, claim.ZoneText,
+			claim.When.State, claim.When.ZoneState, claim.Precision, documentFactLabel(claim.ClaimBasis))
+		if seen[row] {
+			continue
+		}
+		seen[row] = true
+		_, _ = io.WriteString(w, row)
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("writing dates table: %w", err)
