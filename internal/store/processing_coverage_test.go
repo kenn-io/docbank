@@ -13,6 +13,7 @@ import (
 )
 
 func TestProcessingCoverageGroupsKeepOneSnapshot(t *testing.T) {
+	t.Parallel()
 	s, version, profile, _ := newEmbeddingCatalogFixture(t)
 	ctx := t.Context()
 	record := embeddingSetFixture(ctx, s, version, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
