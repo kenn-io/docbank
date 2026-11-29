@@ -907,20 +907,21 @@
     ].filter((photos): photos is Photos => !!photos);
     // The People directory reloads on return, so only an open one refreshes.
     const people = photoPath === "/photos/people" ? peopleView : undefined;
-    const stale = lists.filter(
-      (photos) => change.since === undefined || photos.error || photos.firstReadAt <= change.since,
-    );
-    if (stale.some((photos) => photos.loading) || people?.loading || people?.suggestions.loading)
+    if (
+      lists.some((photos) => photos.loading || photos.timelineLoading || photos.facetsLoading) ||
+      people?.loading ||
+      people?.suggestions.loading
+    )
       return false;
     // Documents show the same files, so they reload when the user returns to them.
     pendingPhotoDocuments = true;
-    for (const photos of stale)
+    for (const photos of lists.filter((photos) => photos.needsChange(change)))
       if (photos.started || photos.loading) photos.resumeStaged = !!change.resume;
     let listRefreshed = false;
     try {
       await settleReads([
-        photosChanged(undefined, undefined, true, stale),
-        stale.includes(hiddenWorkspace?.activePhotos()!)
+        photosChanged(undefined, undefined, true, change),
+        hiddenWorkspace?.activePhotos()?.needsChange(change)
           ? hiddenWorkspace?.refresh(true)
           : undefined,
         refreshDefinitions(),
@@ -3395,7 +3396,7 @@
     source?: Photos,
     affectedAlbumID?: string,
     live = false,
-    only?: Photos[],
+    change?: PhotoChange,
   ): Promise<void> {
     const visible = albumID ? albumPhotos : mapMode ? mapPhotos : photoState?.photos;
     const loaded = [photoState?.photos, albumPhotos, mapPhotos].filter(
@@ -3404,7 +3405,7 @@
     const stale = loaded.filter(
       (photos) =>
         photos !== source &&
-        (!only || only.includes(photos)) &&
+        (!change || photos.needsChange(change)) &&
         (!affectedAlbumID || photos.query.filters?.set_ids?.includes(affectedAlbumID)),
     );
     await settleReads([

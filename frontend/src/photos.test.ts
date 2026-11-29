@@ -3586,6 +3586,7 @@ it.each([
         items: [photo(2)],
         total: 2,
         facets: [],
+        change_seq: 0,
         relevance_available: true,
         snapshot_id: "image-snapshot",
       });
@@ -3649,6 +3650,7 @@ it("retains accepted Meaning matches and selection while live refresh hydrates t
         : [photo(3), photo(1)],
       total: 2,
       facets: [],
+      change_seq: 0,
       relevance_available: true,
       snapshot_id: accepted ? "accepted" : "replacement",
     };
@@ -3694,6 +3696,7 @@ it("continues a metadata fallback with the captured query", async () => {
     items: [photo(request.cursor ? 2 : 1)],
     total: 2,
     facets: [],
+    change_seq: 0,
     relevance_available: true,
     requested_mode: mode,
     actual_mode: "lexical",
@@ -3728,6 +3731,7 @@ it.each(["reload", "revalidateAuthored"] as const)(
       map_items: request.query.text ? [] : [mapPhoto(1)],
       total: request.query.text ? 0 : 1,
       facets: [],
+      change_seq: 0,
       relevance_available: false,
     }));
     const photos = new Photos(
@@ -3774,6 +3778,7 @@ it("keeps relevance order across refresh and fallback", async () => {
         items: [photo(1)],
         total: 1,
         facets: [],
+        change_seq: 0,
         relevance_available: true,
         actual_mode: "lexical" as const,
         fallback_reason: "provider_unavailable",
@@ -3782,6 +3787,7 @@ it("keeps relevance order across refresh and fallback", async () => {
     return {
       items: [photo(1), photo(2)],
       total: 2,
+      change_seq: 0,
       relevance_available: true,
       snapshot_id: "full-snapshot",
       facets: [],
@@ -3837,11 +3843,12 @@ function photoTimelineTransitionFixture(initialMode: Query["mode"], deferCounts 
   let fallback = false;
   vi.spyOn(api, "listPhotoAssets").mockImplementation(async (request) =>
     request.facets?.length
-      ? { items: [], total: 7, facets: [metadataFacet], relevance_available: true }
+      ? { items: [], total: 7, facets: [metadataFacet], change_seq: 0, relevance_available: true }
       : {
           items: [photo(1)],
           total: 1,
           facets: [],
+          change_seq: 0,
           relevance_available: true,
           ...(request.query.mode === "lexical"
             ? { actual_mode: "lexical" }
@@ -4058,5 +4065,30 @@ it("waits for a non-lexical first page before starting counts", async () => {
   requests[0]!.finish(Response.json({ items: [], total: 0, snapshot_id: "snapshot" }));
   await loading;
   expect(requests).toHaveLength(1);
+  photos.dispose();
+});
+
+it("refreshes when an event is newer than any displayed read", async () => {
+  vi.spyOn(snapshots, "fetchPhotoTimeline").mockResolvedValue({
+    ...photoTimelineCounts(),
+    change_seq: 4,
+  });
+  vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    return Promise.resolve(
+      Response.json({
+        items: [],
+        total: 0,
+        facets: [],
+        change_seq: request.facets?.length ? 6 : 5,
+      }),
+    );
+  });
+  const photos = new Photos("scope", vi.fn());
+  photos.filtersOpen = true;
+  await photos.setQuery({ ...photoQuery, filters: { cameras: ["Camera A"] } });
+  await vi.waitFor(() => expect(photos.facetsLoading || photos.timelineLoading).toBe(false));
+  expect(photos.needsChange({ seq: 4 })).toBe(false);
+  expect(photos.needsChange({ seq: 5 })).toBe(true);
   photos.dispose();
 });

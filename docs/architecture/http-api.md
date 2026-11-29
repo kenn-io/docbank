@@ -1695,15 +1695,17 @@ path.
 ## Live photo changes
 
 `GET /photos/events` returns an authenticated `text/event-stream`. Each
-`change` frame is `{}`: it signals that a committed change touched data Photos
-reads, without naming any photo. Every frame goes to every open stream,
-including streams without a Hidden unlock; each client refetches what it shows,
-and the read path hides photos from locked viewers. Unread frames merge into
-one. The stream sends no initial event and never replays missed changes, so
-clients refetch after every connection. The daemon sends a keepalive comment
-every 15 seconds and allows at most 128 concurrent streams across all clients;
-further requests return `429 photo_event_stream_limit`. Writers signal changes
-only while a stream is open.
+`change` frame carries `{"seq":n}` without naming any photo. The sequence
+increases for committed changes and resets when the daemon restarts. The stream
+response's `X-Docbank-Photo-Sequence` header gives its current value. Photo page
+and timeline responses carry `change_seq`, sampled before the read begins; a
+client can skip a delayed event covered by every displayed read. Every frame
+goes to every open stream, including streams without a Hidden unlock, and the
+read path hides photos from locked viewers. Unread frames merge into one. The
+stream never replays missed changes, so clients refresh on reconnect. The
+daemon sends a keepalive comment every 15 seconds and allows at most 128
+concurrent streams across all clients; further requests return
+`429 photo_event_stream_limit`.
 
 ## Batch tag assignment
 

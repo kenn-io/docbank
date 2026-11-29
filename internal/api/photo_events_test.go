@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -51,10 +52,16 @@ func TestPhotoEventsReachLockedStream(t *testing.T) {
 	response, err := ts.Client().Do(request)
 	require.NoError(t, err)
 	defer func() { _ = response.Body.Close() }()
+	connected, err := strconv.ParseUint(response.Header.Get("X-Docbank-Photo-Sequence"), 10, 64)
+	require.NoError(t, err)
 	scanner := bufio.NewScanner(response.Body)
 	_, err = s.SetPhotoAssetExcluded(store.WithPhotoHiddenToken(ctx, token), asset.ID, asset.Revision, true)
 	require.NoError(t, err)
-	require.JSONEq(t, `{}`, readPhotoChangeData(t, scanner, response.Body))
+	var event struct {
+		Seq uint64 `json:"seq"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(readPhotoChangeData(t, scanner, response.Body)), &event))
+	require.Greater(t, event.Seq, connected)
 }
 
 func TestPhotoEventsStreamLimitAndShutdown(t *testing.T) {

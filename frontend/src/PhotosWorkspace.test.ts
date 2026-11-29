@@ -4583,6 +4583,7 @@ it.each([
       items: [photo(1)],
       total: 1,
       facets: [],
+      change_seq: 0,
       relevance_available: true,
       snapshot_id: "accepted-meaning",
     });

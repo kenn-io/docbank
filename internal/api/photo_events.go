@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -19,7 +20,7 @@ func registerPhotoEvents(shutdown context.Context, mux *http.ServeMux, api huma.
 		Summary: "Observe photo changes as server-sent events",
 		Tags:    []string{"Photo events"},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "SSE change frames contain the JSON {} and name no photo. Every frame reaches every stream, locked or not; each client refetches through the read path that hides photos from locked viewers. Clients must refetch on connection and reconnect to recover missed changes.", Content: map[string]*huma.MediaType{"text/event-stream": {Schema: &huma.Schema{Type: openAPIStringType}}}},
+			"200": {Description: "SSE change frames contain a change sequence and name no photo. Every frame reaches every stream, locked or not; each client refetches through the read path that hides photos from locked viewers. Clients must refetch on connection and reconnect to recover missed changes.", Content: map[string]*huma.MediaType{"text/event-stream": {Schema: &huma.Schema{Type: openAPIStringType}}}},
 			"429": {Description: "The daemon's concurrent photo event stream limit is reached.", Content: map[string]*huma.MediaType{new(Error).ContentType("application/json"): {Schema: api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[Error](), true, "")}}},
 		},
 	})
@@ -37,6 +38,7 @@ func registerPhotoEvents(shutdown context.Context, mux *http.ServeMux, api huma.
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Accel-Buffering", "no")
+		w.Header().Set("X-Docbank-Photo-Sequence", fmt.Sprint(d.Store.PhotoChangeSequence()))
 		controller := http.NewResponseController(w)
 		write := func(frame string) error {
 			_ = controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
@@ -64,7 +66,7 @@ func registerPhotoEvents(shutdown context.Context, mux *http.ServeMux, api huma.
 				if !ok {
 					return
 				}
-				if write("event: change\ndata: {}\n\n") != nil {
+				if write(fmt.Sprintf("event: change\ndata: {\"seq\":%d}\n\n", d.Store.PhotoChangeSequence())) != nil {
 					return
 				}
 			case <-ticker.C:

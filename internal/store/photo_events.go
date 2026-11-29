@@ -32,9 +32,13 @@ type photoEventFeed struct {
 	sync.Mutex
 
 	closed      bool
+	seq         atomic.Uint64
 	subscribers map[chan struct{}]struct{}
 	installed   atomic.Bool // The writer connection holds capture triggers.
 }
+
+// PhotoChangeSequence is the latest committed change delivered by the feed.
+func (s *Store) PhotoChangeSequence() uint64 { return s.photoEvents.seq.Load() }
 
 // SubscribePhotoEvents delivers one signal per committed change to data Photos reads, until the caller unsubscribes or the store closes.
 // Signals that go unread merge into one.
@@ -82,6 +86,7 @@ func (s *Store) publishPhotoChange() {
 	f := &s.photoEvents
 	f.Lock()
 	defer f.Unlock()
+	f.seq.Add(1)
 	for ch := range f.subscribers {
 		select {
 		case ch <- struct{}{}:

@@ -128,6 +128,7 @@ func fromStorePhotoSearchStatus(ranking *store.PhotoRanking) PhotoSearchStatus {
 }
 
 type PhotoBrowsePage struct {
+	ChangeSeq uint64 `json:"change_seq"`
 	PhotoSearchStatus
 
 	MemberHash         string           `json:"member_hash,omitempty"`
@@ -185,6 +186,7 @@ func (PhotoCaptureDayFacet) Schema(r huma.Registry) *huma.Schema {
 // PhotoTimeline returns capture-day counts with the query evidence that
 // produced them. It creates no snapshot, rows, or cursors.
 type PhotoTimeline struct {
+	ChangeSeq    uint64                     `json:"change_seq"`
 	Query        QueryPayload               `json:"query"`
 	Dependencies []WorkspaceQueryDependency `json:"dependencies"`
 	Generation   WorkspaceQueryGeneration   `json:"generation"`
@@ -202,7 +204,8 @@ func fromStorePhotoTimeline(projection store.SnapshotProjection) (PhotoTimeline,
 		return PhotoTimeline{}, errors.New("photo timeline must contain exactly one facet")
 	}
 	return PhotoTimeline{
-		Query: wire.Query, Dependencies: wire.Dependencies, Generation: wire.Generation,
+		ChangeSeq: projection.ChangeSeq,
+		Query:     wire.Query, Dependencies: wire.Dependencies, Generation: wire.Generation,
 		Coverage: wire.Coverage, ObservedAt: wire.ObservedAt,
 		Facets: []PhotoCaptureDayFacet{PhotoCaptureDayFacet(wire.Facets[0])},
 	}, nil

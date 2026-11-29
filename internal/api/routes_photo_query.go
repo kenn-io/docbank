@@ -137,6 +137,7 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 			d.Logger.Warn("compute photo best shots", "error", err)
 		}
 		wire := PhotoBrowsePage{
+			ChangeSeq:          page.ChangeSeq,
 			GroupingIncomplete: page.GroupingIncomplete,
 			Items:              make([]PhotoBrowseRow, len(page.Items)), Total: page.Total, BurstGapSeconds: page.BurstGapSeconds,
 			Facets: fromStoreFacets(page.Facets), RelevanceAvailable: page.RelevanceAvailable,

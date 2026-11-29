@@ -2133,6 +2133,11 @@ func (s *Store) acquireLexicalGeneration(
 	return &LexicalGenerationLease{Generation: generation, store: s}, nil
 }
 
+type lexicalRead struct {
+	*sql.Conn
+	changeSeq uint64
+}
+
 func (s *Store) withLexicalGenerationRead(
 	ctx context.Context, fn func(queryer metadataQuerier, generation LexicalGeneration) error,
 ) (retErr error) {
@@ -2153,6 +2158,7 @@ func (s *Store) withLexicalGenerationRead(
 		}
 		retErr = errors.Join(retErr, conn.Close())
 	}()
+	changeSeq := s.PhotoChangeSequence()
 	begin := "BEGIN DEFERRED"
 	if s.postgresSchema != "" {
 		begin = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
@@ -2178,7 +2184,7 @@ func (s *Store) withLexicalGenerationRead(
 	if lease != nil {
 		generation = lease.Generation
 	}
-	if err := fn(conn, generation); err != nil {
+	if err := fn(lexicalRead{conn, changeSeq}, generation); err != nil {
 		return err
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {

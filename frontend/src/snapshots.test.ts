@@ -559,6 +559,7 @@ it("decodes photo timeline counts without accepting snapshot authority", async (
   });
   const full = await page();
   const counts = {
+    change_seq: 3,
     query: full.query,
     dependencies: full.dependencies,
     generation: full.generation,

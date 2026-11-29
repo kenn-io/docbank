@@ -5477,29 +5477,27 @@ it.each(["a first page still loading", "a write in flight"] as const)(
   },
 );
 
-it("keeps a first page started after catch-up and refreshes it for a later event", async () => {
+it("skips a delayed event covered by the list and refreshes for a newer one", async () => {
   history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
   livePhotoStubs();
+  vi.mocked(snapshots.fetchPhotoTimeline).mockResolvedValue({
+    ...photoTimelineCounts(),
+    change_seq: 5,
+  });
   const lists = { count: 0 };
   const ordinary = photoFetchUrls(lists);
-  let finish!: (response: Response) => void;
   stubPhotoFetch(async (url, init) => {
-    if (url.endsWith("/photos/assets/query") && lists.count === 0) {
+    if (url.endsWith("/photos/assets/query")) {
       lists.count++;
-      return new Promise<Response>((resolve) => (finish = resolve));
+      return Response.json({ items: [photo(1)], total: 1, change_seq: 5 });
     }
     return ordinary(url, init);
   });
-  const since = performance.now() - 1;
   render(App);
-  await waitFor(() => expect(finish).toBeDefined());
-  await waitFor(async () => expect(await photoEventPass()({ since })).not.toBe(false));
-  expect(lists.count).toBe(1);
-  finish(Response.json({ items: [photo(1)], total: 1 }));
   await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" });
-  await waitFor(async () =>
-    expect(await photoEventPass()({ since: performance.now() + 1 })).not.toBe(false),
-  );
+  await waitFor(async () => expect(await photoEventPass()({ seq: 4 })).not.toBe(false));
+  expect(lists.count).toBe(1);
+  await waitFor(async () => expect(await photoEventPass()({ seq: 6 })).not.toBe(false));
   expect(lists.count).toBeGreaterThan(1);
 });
 

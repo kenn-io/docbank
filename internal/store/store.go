@@ -529,7 +529,7 @@ func (s *Store) storageTx(ctx context.Context, counts bool, fn func(tx *sql.Tx) 
 	if dropped {
 		s.photoEvents.installed.Store(false)
 	}
-	if changed || !capture && s.hasPhotoSubscribers() {
+	if changed || !capture {
 		s.publishPhotoChange()
 	}
 	return nil

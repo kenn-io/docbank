@@ -49,7 +49,7 @@ it("refreshes a follower once on start without opening a stream while another ta
   const refresh = vi.fn((_change: PhotoChange) => Promise.resolve());
   const follower = watchPhotoEvents("synthetic", refresh, vi.fn());
   await vi.advanceTimersByTimeAsync(0);
-  expect(refresh).toHaveBeenCalledExactlyOnceWith({ resume: undefined, since: expect.any(Number) });
+  expect(refresh).toHaveBeenCalledExactlyOnceWith({ resume: undefined, seq: undefined });
   expect(fetch).not.toHaveBeenCalled();
   follower.stop();
 });
@@ -251,7 +251,7 @@ it("retries a failed pass with backoff and a pass that asks to wait without a fa
   watcher.stop();
 });
 
-it("keeps the oldest event time across a deferred pass and records later events", async () => {
+it("retains the latest sequence when an event arrives during a deferred pass", async () => {
   vi.useFakeTimers();
   const { stream } = serveStream();
   const refresh = vi
@@ -259,32 +259,9 @@ it("keeps the oldest event time across a deferred pass and records later events"
     .mockResolvedValueOnce(false)
     .mockResolvedValue(undefined);
   const watcher = watchPhotoEvents("synthetic", refresh, vi.fn());
-  await vi.advanceTimersByTimeAsync(0);
-  const first = refresh.mock.calls[0]![0].since!;
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(refresh.mock.calls[1]![0].since).toBe(first);
-  stream.write("data: {}\n\n");
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(refresh.mock.calls[2]![0].since).toBeGreaterThan(first);
-  watcher.stop();
-});
-
-it("includes a newer event while a catch-up pass is deferred", async () => {
-  vi.useFakeTimers();
-  const { stream } = serveStream();
-  const refresh = vi
-    .fn<(change: PhotoChange) => Promise<boolean | void>>()
-    .mockResolvedValueOnce(false)
-    .mockResolvedValue(undefined);
-  const watcher = watchPhotoEvents("synthetic", refresh, vi.fn());
-  await vi.advanceTimersByTimeAsync(0);
-  const first = refresh.mock.calls[0]![0].since!;
   await vi.advanceTimersByTimeAsync(500);
-  const firstRead = performance.now();
-  expect(firstRead).toBeGreaterThan(first);
-  await vi.advanceTimersByTimeAsync(250);
-  stream.write("data: {}\n\n");
-  await vi.advanceTimersByTimeAsync(250);
-  expect(refresh.mock.calls[1]![0].since).toBeGreaterThan(firstRead);
+  stream.write('data: {"seq":7}\n\n');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(refresh.mock.calls[1]![0].seq).toBe(7);
   watcher.stop();
 });

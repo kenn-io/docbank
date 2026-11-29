@@ -236,3 +236,21 @@ func TestPhotoEventsSignalRenditionHeartbeat(t *testing.T) {
 	require.NoError(t, err)
 	requirePhotoSignal(t, events, "a heartbeat")
 }
+
+func TestPhotoReadSequenceCoversCommittedChanges(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	events, stop := s.SubscribePhotoEvents()
+	defer stop()
+	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
+	before, err := s.ListPhotoAssets(t.Context(), request, nil)
+	require.NoError(t, err)
+	browsePhotoNode(t, s, "sequence.jpg", browseHash("sequence"), "image/jpeg")
+	requirePhotoSignal(t, events, "the committed photo")
+	eventSeq := s.PhotoChangeSequence()
+	after, err := s.ListPhotoAssets(t.Context(), request, nil)
+	require.NoError(t, err)
+	require.Less(t, before.ChangeSeq, eventSeq)
+	require.GreaterOrEqual(t, after.ChangeSeq, eventSeq)
+	require.EqualValues(t, 1, after.Total)
+}

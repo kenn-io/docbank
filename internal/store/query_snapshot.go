@@ -123,6 +123,7 @@ type SnapshotProjection struct {
 	SafeDates           bool               `json:"safe_dates,omitempty"`
 	Timezone            string             `json:"timezone,omitempty"`
 	TimezoneDefaulted   bool               `json:"timezone_defaulted"`
+	ChangeSeq           uint64             `json:"change_seq"`
 	PhotoProjection     string             `json:"photo_projection,omitempty"`
 	PhotoRanking        *PhotoRanking      `json:"photo_ranking,omitempty"`
 	Photos              bool               `json:"photos,omitempty"`
@@ -233,7 +234,21 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 	defer cancel()
 
 	var projection SnapshotProjection
-	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) error {
+	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) (retErr error) {
+		if !postgres && request.FacetsOnly && slices.Contains(facets, "capture_day") {
+			conn := q.(lexicalRead).Conn
+			var previous int
+			if err := conn.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&previous); err != nil {
+				return err
+			}
+			if _, err := conn.ExecContext(ctx, `PRAGMA cache_size=-65536`); err != nil {
+				return err
+			}
+			defer func() {
+				_, err := conn.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA cache_size=%d`, previous))
+				retErr = errors.Join(retErr, err)
+			}()
+		}
 		if postgres && request.PhotoRanking != nil {
 			return fmt.Errorf("%w: ranked photo snapshots require SQLite", ErrInvalidPhotoQuery)
 		}
@@ -277,6 +292,7 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 		projection = SnapshotProjection{
 			SafeDates: compiled.safeDates && compiled.Timezone != "",
 			Timezone:  compiled.Timezone, TimezoneDefaulted: compiled.TimezoneDefaulted,
+			ChangeSeq:       q.(lexicalRead).changeSeq,
 			PhotoProjection: request.PhotoProjection, PhotoRanking: request.PhotoRanking, Photos: options.Photos, Query: value, Dependencies: slices.Clone(compiled.Dependencies),
 			Coverage: coverage, PageSize: pageSize,
 			ObservedAt: options.Now().UTC(), Rows: make([]SnapshotRow, 0), Facets: make([]SnapshotFacet, 0, len(facets)),

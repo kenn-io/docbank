@@ -4,12 +4,13 @@ const photoEventOwner = "docbank-photo-events";
 let channel: BroadcastChannel | undefined;
 const photoEventChannel = () => (channel ??= new BroadcastChannel(photoEventOwner));
 
-export function announcePhotoEvent() {
-  photoEventChannel().postMessage(null);
+export function announcePhotoEvent(seq?: number) {
+  photoEventChannel().postMessage(seq);
 }
 
-export function onPhotoEventSignal(receive: () => void) {
-  const listener = () => receive();
+export function onPhotoEventSignal(receive: (seq?: number) => void) {
+  const listener = (event: MessageEvent) =>
+    receive(typeof event.data === "number" ? event.data : undefined);
   photoEventChannel().addEventListener("message", listener);
   return () => photoEventChannel().removeEventListener("message", listener);
 }

@@ -115,6 +115,7 @@ type PhotoBrowseRow struct {
 }
 
 type PhotoBrowsePage struct {
+	ChangeSeq          uint64
 	GroupingIncomplete bool
 	Items              []PhotoBrowseRow
 	Total              int64
@@ -159,8 +160,9 @@ func (s *Store) ListPhotoAssets(
 		if err != nil {
 			return err
 		}
-		if !postgres && boundary == nil && (len(dimensions) > 0 || !reflect.DeepEqual(compiled.Query.Filters, query.Filters{})) {
-			conn := q.(*sql.Conn)
+		page.ChangeSeq = q.(lexicalRead).changeSeq
+		if !postgres && boundary == nil {
+			conn := q.(lexicalRead).Conn
 			var previous int
 			if err := conn.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&previous); err != nil {
 				return err

@@ -412,7 +412,19 @@ export class Photos {
   selection = $state<SelectionState<string>>(clearSelection<string>());
   allResults = $state(false);
   started = $state(false);
-  firstReadAt = 0;
+  private pageChangeSeq?: number;
+  private facetChangeSeq?: number;
+  private timelineChangeSeq?: number;
+
+  needsChange(change: PhotoChange) {
+    if (change.seq === undefined || this.error || this.timelineError || this.facetsError)
+      return true;
+    const reads = [this.pageChangeSeq];
+    if (!this.hidden && this.projection !== "map" && !this.snapshotID)
+      reads.push(this.timelineChangeSeq);
+    if (!this.countsHidden && !this.snapshotID) reads.push(this.facetChangeSeq);
+    return reads.some((seq) => seq === undefined || seq < change.seq!);
+  }
   private expired = false;
   get refreshRequired() {
     return this.expired && this.query.mode !== "lexical";
@@ -777,6 +789,7 @@ export class Photos {
       return;
     }
     this.query = next;
+    this.pageChangeSeq = this.facetChangeSeq = this.timelineChangeSeq = undefined;
     this.seek = "";
     this.snapshotID = "";
     this.fallbackReason = "";
@@ -842,7 +855,6 @@ export class Photos {
     let signal = controller.signal;
     try {
       const first = !this.started;
-      if (first) this.firstReadAt = performance.now();
       let pages = 0;
       do {
         signal = this.projection
@@ -850,6 +862,7 @@ export class Photos {
           : controller.signal;
         const page = await this.page(this.query, signal, this.cursor);
         if (signal.aborted) throw signal.reason;
+        if (first && pages === 0) this.pageChangeSeq = page.change_seq;
         this.snapshotID = page.snapshot_id ?? "";
         if (page.snapshot_id) {
           this.timelineController.abort();
@@ -1160,6 +1173,7 @@ export class Photos {
         controller.signal,
       );
       if (controller.signal.aborted || this.snapshotID) return;
+      this.timelineChangeSeq = page.change_seq;
       const facet = page.facets[0];
       if (facet?.available) {
         this.timeline = facet;
@@ -1381,7 +1395,6 @@ export class Photos {
     this.backgroundRefresh = live;
     const query = this.query;
     this.loading = true;
-    this.firstReadAt = performance.now();
     if (!live || this.error !== this.refusedQueryError) this.error = "";
     const count = this.items.length;
     // A live refresh counts rows instead: a tail that moved to the front says nothing about the prefix.
@@ -1420,7 +1433,10 @@ export class Photos {
         staged.truncated = page.truncated ?? false;
         staged.coverageIncomplete = page.coverage_incomplete ?? false;
         if (signal.aborted) throw signal.reason;
-        if (!cursor) staged.relevanceAvailable = page.relevance_available;
+        if (!cursor) {
+          staged.relevanceAvailable = page.relevance_available;
+          this.pageChangeSeq = page.change_seq;
+        }
         const reachedPreviously = reachedPrefix;
         staged.pages++;
         let capped = false;
@@ -1681,6 +1697,7 @@ export class Photos {
         { session: this.session, signal: controller.signal },
       );
       if (controller.signal.aborted) return;
+      this.facetChangeSeq = page.change_seq;
       this.facets = (page.facets ?? []) as SnapshotPage["facets"];
       this.needsFacets = false;
       const unavailable = this.facets.filter((facet) => !facet.available);

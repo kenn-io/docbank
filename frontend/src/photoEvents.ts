@@ -6,7 +6,7 @@ import {
 } from "./photoEventOwner.js";
 
 /** What the next pass should know: its retry may keep pages an earlier attempt already read, and the lists have reloaded. */
-export type PhotoChange = { resume?: boolean; listRefreshed?: boolean; since?: number };
+export type PhotoChange = { resume?: boolean; listRefreshed?: boolean; seq?: number };
 
 /** Waits for every read, then throws the first failure, so a pass never starts over a read still running. */
 export async function settleReads(reads: (Promise<unknown> | undefined)[]) {
@@ -20,7 +20,7 @@ const frameLimit = 65536;
 export async function readPhotoEvents(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
-  receive: () => void,
+  receive: (seq?: number) => void,
   timeout = photoEventIdleTimeout,
 ) {
   const reader = body.getReader(),
@@ -40,7 +40,16 @@ export async function readPhotoEvents(
         const data = [...buffered.slice(0, match.index).matchAll(/^data: ?(.*)$/gm)]
           .map((line) => line[1])
           .join("\n");
-        if (data) receive();
+        if (data) {
+          let seq: number | undefined;
+          try {
+            const parsed = JSON.parse(data);
+            if (Number.isSafeInteger(parsed.seq) && parsed.seq >= 0) seq = parsed.seq;
+          } catch {
+            /* Treat an invalid event as a change. */
+          }
+          receive(seq);
+        }
         buffered = buffered.slice(match.index + match[0].length);
       }
       if (buffered.length > frameLimit) throw new Error("Photo event exceeds frame limit");
@@ -62,7 +71,9 @@ async function openPhotoEvents(session: string, signal: AbortSignal) {
       signal: AbortSignal.any([signal, connecting.signal]),
     });
     if (!response.body) throw new Error("Photo event stream unavailable");
-    return response.body;
+    const header = response.headers.get("X-Docbank-Photo-Sequence");
+    const seq = header === null ? undefined : Number(header);
+    return { body: response.body, seq: Number.isSafeInteger(seq) && seq! >= 0 ? seq : undefined };
   } finally {
     clearTimeout(deadline);
   }
@@ -87,10 +98,11 @@ export function watchPhotoEvents(
     dirty = false,
     failures = 0,
     connections = 0,
+    connected = false,
     resumable = false,
     newer = false,
     notBefore = 0,
-    since: number | undefined;
+    seq: number | undefined;
   let controller = new AbortController();
   let pass: ReturnType<typeof setTimeout> | undefined,
     retry: ReturnType<typeof setTimeout> | undefined;
@@ -99,8 +111,8 @@ export function watchPhotoEvents(
     clearTimeout(pass);
     pass = setTimeout(() => void run(), Math.max(0, notBefore - Date.now()));
   };
-  const mark = () => {
-    since = performance.now();
+  const mark = (next?: number) => {
+    seq = next === undefined ? undefined : Math.max(seq ?? 0, next);
     newer = true;
     resumable = false;
     dirty = true;
@@ -115,15 +127,15 @@ export function watchPhotoEvents(
   const run = async () => {
     pass = undefined;
     if (stopped || running || !dirty || document.visibilityState !== "visible") return;
-    const change = { resume: resumable || undefined, since };
-    since = undefined;
+    const change = { resume: resumable || undefined, seq };
+    seq = undefined;
     dirty = newer = false;
     running = true;
     const began = Date.now();
     let delay = passSpacing;
     try {
       if ((await refresh(change)) === false) {
-        since = Math.max(since ?? -Infinity, change.since ?? -Infinity);
+        seq = dirty ? (seq === undefined ? undefined : Math.max(seq, change.seq ?? 0)) : change.seq;
         dirty = true;
         resumable = false;
       } else {
@@ -131,7 +143,7 @@ export function watchPhotoEvents(
         resumable = false;
       }
     } catch {
-      since = Math.max(since ?? -Infinity, change.since ?? -Infinity);
+      seq = dirty ? (seq === undefined ? undefined : Math.max(seq, change.seq ?? 0)) : change.seq;
       requeue();
       delay = Math.min(30_000, passSpacing * 2 ** failures++);
     } finally {
@@ -145,15 +157,18 @@ export function watchPhotoEvents(
     const current = controller;
     try {
       await withPhotoEventOwnership(current.signal, async (signal) => {
-        const body = await openPhotoEvents(session, signal);
+        const { body, seq } = await openPhotoEvents(session, signal);
         connections = 0;
         opened();
         // The server subscribes before it sends headers and replays nothing, so refetch what came earlier.
-        announcePhotoEvent();
-        mark();
-        await readPhotoEvents(body, signal, () => {
-          announcePhotoEvent();
-          mark();
+        // A new daemon can restart its sequence, so reconnects force one refresh.
+        const catchup = connected ? undefined : seq;
+        connected = true;
+        announcePhotoEvent(catchup);
+        mark(catchup);
+        await readPhotoEvents(body, signal, (seq) => {
+          announcePhotoEvent(seq);
+          mark(seq);
         });
       });
     } catch (cause) {

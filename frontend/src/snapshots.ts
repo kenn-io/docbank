@@ -874,7 +874,7 @@ export async function createSnapshot(
 export type PhotoTimelineCounts = Pick<
   WorkspaceQueryResponse,
   "query" | "dependencies" | "generation" | "coverage" | "observed_at"
-> & { facets: CaptureDayFacet[] };
+> & { facets: CaptureDayFacet[]; change_seq: number };
 
 export async function fetchPhotoTimeline(
   session: string,
@@ -888,14 +888,18 @@ export async function fetchPhotoTimeline(
   const raw = record(await boundedJSON(response), "timeline");
   keys(
     raw,
-    ["query", "dependencies", "generation", "coverage", "observed_at", "facets"],
+    ["query", "dependencies", "generation", "coverage", "observed_at", "facets", "change_seq"],
     ["$schema"],
     "timeline",
   );
   if (!Array.isArray(raw.facets) || raw.facets.length !== 1)
     malformed("timeline response is inconsistent");
   const facet = parseFacet(raw.facets[0], 0, true);
-  return { ...parseQueryEvidence(raw, query), facets: [facet] };
+  return {
+    ...parseQueryEvidence(raw, query),
+    facets: [facet],
+    change_seq: integer(raw.change_seq, "change_seq"),
+  };
 }
 
 function sameAuthority(left: SnapshotPage, right: SnapshotPage): boolean {

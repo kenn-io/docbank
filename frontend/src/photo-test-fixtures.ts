@@ -269,6 +269,7 @@ export function photoTimelineCounts(
   const unavailable = facet.available === false;
   const missing = facet.missing ?? 0;
   return {
+    change_seq: 0,
     query: {
       v: 1,
       mode: "lexical",

@@ -490,6 +490,10 @@ func TestPhotoTextMetadataUsesCurrentFileProjection(t *testing.T) {
 			require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, s.db, compiled, ""), text)
 		}
 	}
+	page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":{"cameras":["Camera A"]}}`), Facets: []string{"camera"}}, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, page.Total)
+	require.Equal(t, "Camera A", page.Facets[0].Values[0].Label)
 	browsePhotoMetadata(t, s, node, "new-head", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Camera B")))
 	require.Zero(t, browsePhotoPage(t, s, `{"filters":{"cameras":["Camera A"]}}`).Total)
 	require.Equal(t, int64(1), browsePhotoPage(t, s, `{"filters":{"cameras":["Camera B"]}}`).Total)
@@ -2222,6 +2226,10 @@ func TestPhotoBrowseRestoresConnectionCache(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Facets, 1)
 	var cacheSize int
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `PRAGMA cache_size`).Scan(&cacheSize))
+	require.Equal(t, -4096, cacheSize)
+	_, err = s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: snapshotTestQuery(t, `{}`), FacetsOnly: true, Facets: []string{"capture_day"}})
+	require.NoError(t, err)
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `PRAGMA cache_size`).Scan(&cacheSize))
 	require.Equal(t, -4096, cacheSize)
 }

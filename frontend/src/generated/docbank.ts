@@ -6692,6 +6692,8 @@ export interface PhotoBrowsePage {
      * @maximum 30
      */
   burst_gap_seconds?: number;
+  /** @minimum 0 */
+  change_seq: number;
   coverage_incomplete?: boolean;
   facets: PhotoBrowsePageFacetsItem[];
   fallback_reason?: string;
@@ -7268,6 +7270,8 @@ export interface WorkspaceQueryGeneration {
 export interface PhotoTimeline {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** @minimum 0 */
+  change_seq: number;
   coverage: WorkspaceQueryCoverage;
   dependencies: WorkspaceQueryDependency[];
   /**
