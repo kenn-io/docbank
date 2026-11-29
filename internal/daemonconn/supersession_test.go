@@ -51,22 +51,26 @@ func TestSupersessionClientBindsMutationReceipts(t *testing.T) {
 
 func TestSupersessionClientBindsValidityDate(t *testing.T) {
 	for _, tc := range []struct {
-		name, date string
-		nodeID     int64
-		bad        bool
+		name, requestedDate, date string
+		nodeID, revision          int64
+		bad                       bool
 	}{
-		{"requested", "2025-06-01", 3, false},
-		{"wrong date", "2025-06-02", 3, true},
-		{"wrong node", "2025-06-01", 4, true},
+		{"requested", "2025-06-01", "2025-06-01", 3, 1, false},
+		{"wrong date", "2025-06-01", "2025-06-02", 3, 1, true},
+		{"wrong node", "2025-06-01", "2025-06-01", 4, 1, true},
+		{"daemon date", "", "2025-06-01", 3, 1, false},
+		{"missing daemon date", "", "", 3, 1, true},
+		{"invalid daemon date", "", "2025-02-30", 3, 1, true},
+		{"missing revision", "", "2025-06-01", 3, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "2025-06-01", r.URL.Query().Get("as_of"))
+				assert.Equal(t, tc.requestedDate, r.URL.Query().Get("as_of"))
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.MarshalWrite(w, api.NodeValidity{Node: api.Node{ID: tc.nodeID, Revision: 1}, AsOf: tc.date, State: "current"})
+				_ = json.MarshalWrite(w, api.NodeValidity{Node: api.Node{ID: tc.nodeID, Revision: tc.revision}, AsOf: tc.date, State: "current"})
 			}))
 			t.Cleanup(server.Close)
-			view, err := New(server.URL, "synthetic-key").NodeValidity(t.Context(), 3, "2025-06-01")
+			view, err := New(server.URL, "synthetic-key").NodeValidity(t.Context(), 3, tc.requestedDate)
 			if tc.bad {
 				require.Error(t, err)
 				assert.True(t, IsResponseDecodeError(err))
