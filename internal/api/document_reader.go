@@ -48,7 +48,7 @@ func processingProfileSummaries(service *processing.Service) []ProcessingProfile
 	for index, profile := range profiles {
 		result[index] = ProcessingProfileSummary{Name: profile.Name, Fingerprint: profile.Fingerprint,
 			Rendition: profile.Rendition, EmbeddingBindings: profile.EmbeddingBindings,
-			QueryEmbeddingBindings: profile.QueryEmbeddingBindings, RerankingAvailable: profile.RerankingAvailable}
+			QueryEmbeddingBindings: profile.QueryEmbeddingBindings, MediaFallbackBindings: profile.MediaFallbackBindings, RerankingAvailable: profile.RerankingAvailable}
 	}
 	return result
 }

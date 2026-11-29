@@ -96,6 +96,7 @@ describe("similar documents drawer", () => {
       versionID,
       report.source.content_version_id,
     ]);
+    expect(similar.mock.calls[0]?.[1]).not.toHaveProperty("binding_id");
     expect(action).toHaveBeenCalledExactlyOnceWith("short-lived", "semantic", false);
   });
 

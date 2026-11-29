@@ -10,10 +10,13 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -22,6 +25,22 @@ const localTextSkipLimit = 262_144
 
 type localTextSkipKey struct{ version, name string }
 type localTextSkip struct{ seen bool }
+
+type LocalTextRetainedError struct{ Reasons []string }
+
+func (e *LocalTextRetainedError) Error() string { return strings.Join(e.Reasons, "; ") }
+
+type LocalTextTarget struct {
+	Server              string `json:"server"`
+	EmbeddingServer     string `json:"embedding_server"`
+	EmbeddingModel      string `json:"embedding_model"`
+	EmbeddingDimensions int    `json:"embedding_dimensions"`
+}
+
+type LocalTextProfilePlan struct {
+	Name        string `json:"name"`
+	Fingerprint string `json:"fingerprint"`
+}
 
 type LocalTextPlan struct {
 	Fingerprint        string    `json:"fingerprint"`
@@ -35,6 +54,10 @@ type LocalTextPlan struct {
 	Flow               []FlowHop `json:"flow"`
 	RetainedClasses    []string  `json:"retained_classes"`
 	Scope              string    `json:"scope"`
+
+	Target   *LocalTextTarget       `json:"target,omitempty"`
+	Profiles []LocalTextProfilePlan `json:"profiles,omitempty"`
+	Retained []string               `json:"retained,omitempty"`
 }
 
 // LocalTextSetup builds a private service for the reviewed profile. Activation
@@ -45,6 +68,7 @@ type LocalTextSetup struct {
 	Selected      string
 	Startup       func(context.Context, bool, string) error
 	Save          func(string, string) error
+	CheckLocal    func() error
 	ActivityBegin func()
 	ActivityEnd   func()
 	mu            sync.Mutex
@@ -52,9 +76,19 @@ type LocalTextSetup struct {
 	skips      map[localTextSkipKey]*localTextSkip
 	skipWarned bool
 	logger     *slog.Logger
+	strict     bool
+
+	CandidateTarget func(LocalTextTarget, string) (*Service, []string, error)
+	SaveTarget      func([]string, LocalTextTarget) error
+	RestartPending  func() bool
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
+	if setup.CheckLocal != nil {
+		if err := setup.CheckLocal(); err != nil {
+			return LocalTextPlan{}, nil, err
+		}
+	}
 	name, effect := "", "local-text (separate; adds missing content)"
 	var service *Service
 	names := slices.Sorted(maps.Keys(setup.Service.profiles))
@@ -142,6 +176,147 @@ func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool
 	return false, nil
 }
 
+// reviewTarget prepares each affected recipe before approving or saving the choice.
+// Callers stop the returned services on every path.
+func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextTarget) (LocalTextPlan, map[string]*Service, error) {
+	services := make(map[string]*Service)
+	if setup.RestartPending != nil && setup.RestartPending() {
+		return LocalTextPlan{}, services, ErrRestartPending
+	}
+	plan := LocalTextPlan{VaultUID: setup.Service.catalog.VaultID(), Server: target.Server, Target: &target,
+		Scope: "this vault and new imports", VectorEffect: "rebuild affected indexes"}
+	if target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.CandidateTarget == nil {
+		return plan, services, ErrProfileNotConfigured
+	}
+	for _, name := range slices.Sorted(maps.Keys(setup.Service.profiles)) {
+		eligible, err := setup.Service.ProfileConsentActive(ctx, name)
+		if err != nil {
+			return plan, services, err
+		}
+		if !eligible {
+			continue
+		}
+		service, retained, err := setup.CandidateTarget(target, name)
+		plan.Retained = append(plan.Retained, retained...)
+		if errors.Is(err, ErrProfileNotConfigured) {
+			continue
+		}
+		if err != nil {
+			return plan, services, err
+		}
+		services[name] = service
+		profile, ok := service.profiles[name]
+		if !ok {
+			return plan, services, ErrProfileNotConfigured
+		}
+		operation, err := service.planForSource(ctx, Selector{Profile: name}, store.Node{}, store.ContentVersion{}, profile)
+		if err != nil {
+			return plan, services, err
+		}
+		reviewed := LocalTextProfilePlan{Name: name, Fingerprint: profile.record.Fingerprint}
+		count, err := (&LocalTextSetup{Service: service, Selected: name}).pendingTargetCount(ctx)
+		if err != nil {
+			return plan, services, err
+		}
+		if len(plan.Profiles) == 0 {
+			documents := "documents"
+			if count == 1 {
+				documents = "document"
+			}
+			plan.VectorEffect = fmt.Sprintf("rebuild %s (%d %s)", name, count, documents)
+		} else {
+			plan.VectorEffect += fmt.Sprintf(", %s (%d)", name, count)
+		}
+		plan.Flow = append(plan.Flow, operation.Flow...)
+		plan.RetainedClasses = append(plan.RetainedClasses, operation.RetainedClasses...)
+		plan.Profiles = append(plan.Profiles, reviewed)
+	}
+	if len(services) == 0 {
+		if len(plan.Retained) > 0 {
+			return plan, services, &LocalTextRetainedError{Reasons: plan.Retained}
+		}
+		return plan, services, ErrProfileNotConfigured
+	}
+	plan.VectorEffect += " before setup finishes"
+	plan.RetainedClasses = slices.Compact(slices.Sorted(slices.Values(plan.RetainedClasses)))
+	encoded, err := json.Marshal(plan, json.Deterministic(true))
+	if err != nil {
+		return plan, services, err
+	}
+	plan.Fingerprint = fmt.Sprintf("%x", sha256.Sum256(encoded))
+	return plan, services, nil
+}
+
+// PlanTarget previews an embedding server switch, or local text without one.
+func (setup *LocalTextSetup) PlanTarget(ctx context.Context, target LocalTextTarget) (LocalTextPlan, error) {
+	if target == (LocalTextTarget{Server: target.Server}) {
+		return setup.Plan(ctx, target.Server)
+	}
+	plan, services, err := setup.reviewTarget(ctx, target)
+	for _, service := range services {
+		service.Stop()
+	}
+	return plan, err
+}
+
+func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTarget, fingerprint string) (LocalTextPlan, error) {
+	if target == (LocalTextTarget{Server: target.Server}) {
+		return setup.Apply(ctx, target.Server, fingerprint)
+	}
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	plan, services, err := setup.reviewTarget(ctx, target)
+	defer func() {
+		for _, service := range services {
+			service.Stop()
+		}
+	}()
+	if err != nil {
+		return LocalTextPlan{}, err
+	}
+	if fingerprint == "" || plan.Fingerprint != fingerprint {
+		return LocalTextPlan{}, ErrPlanChanged
+	}
+	err = ErrEmbeddingRuntimeUnavailable
+	checked := services[plan.Profiles[0].Name].profiles[plan.Profiles[0].Name]
+	for _, binding := range checked.portable.Embeddings {
+		desc := checked.embedders[binding.Name].Descriptor()
+		if desc.ID != openaicompat.ProviderID || desc.Model != target.EmbeddingModel || binding.AuthorizationFingerprint != store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions)) {
+			continue
+		}
+		auth := document.EmbeddingAuthorization{ProviderID: desc.ID, DescriptorFingerprint: desc.Fingerprint, PolicyFingerprint: desc.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: binding.MaxInputBytes, MaxResponseBytes: binding.MaxResponseBytes}
+		_, err = checked.embedders[binding.Name].Embed(ctx, []document.EmbeddingInput{{Key: "setup", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "setup"}}, auth)
+		break
+	}
+	if err != nil {
+		return LocalTextPlan{}, fmt.Errorf("%w: %w", ErrEmbeddingRuntimeUnavailable, err)
+	}
+	for _, profile := range plan.Profiles {
+		service := services[profile.Name]
+		if err := service.grantProfileConsent(ctx, service.profiles[profile.Name], nil); err != nil {
+			return LocalTextPlan{}, err
+		}
+	}
+	names := make([]string, 0, len(plan.Profiles))
+	for _, profile := range plan.Profiles {
+		if err := setup.rebuildTarget(ctx, services[profile.Name], profile.Name); err != nil {
+			return LocalTextPlan{}, fmt.Errorf("%w: activate embedding server selection: %w", ErrConsentSaved, err)
+		}
+		names = append(names, profile.Name)
+	}
+	if err := setup.Service.gate.MutateContext(ctx, func() error { return setup.SaveTarget(names, target) }); err != nil {
+		return LocalTextPlan{}, fmt.Errorf("%w: save embedding server selection: %w", ErrConsentSaved, err)
+	}
+	return plan, nil
+}
+
+func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) error {
+	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, strict: true}
+	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
+		List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
+	return errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
+}
+
 func (setup *LocalTextSetup) Plan(ctx context.Context, mode string) (LocalTextPlan, error) {
 	plan, service, err := setup.review(ctx, mode)
 	if err != nil {
@@ -149,22 +324,28 @@ func (setup *LocalTextSetup) Plan(ctx context.Context, mode string) (LocalTextPl
 	}
 	defer service.Stop()
 	if plan.Profile != config.LocalTextProfile {
-		fill := &LocalTextSetup{Service: service, Selected: plan.Profile}
-		count, after := 0, ""
-		for {
-			items, err := fill.pendingTargets(ctx, after, 1000, false)
-			if err != nil {
-				return plan, err
-			}
-			count += len(items)
-			if len(items) < 1000 {
-				break
-			}
-			after = items[len(items)-1].ContentVersionID
+		count, err := (&LocalTextSetup{Service: service, Selected: plan.Profile}).pendingTargetCount(ctx)
+		if err != nil {
+			return plan, err
 		}
 		plan.VectorEffect += fmt.Sprintf("; processes %d documents before setup returns; embeds only new content", count)
 	}
 	return plan, nil
+}
+
+func (setup *LocalTextSetup) pendingTargetCount(ctx context.Context) (int, error) {
+	count, after := 0, ""
+	for {
+		items, err := setup.pendingTargets(ctx, after, 1000, false)
+		if err != nil {
+			return 0, err
+		}
+		count += len(items)
+		if len(items) < 1000 {
+			return count, nil
+		}
+		after = items[len(items)-1].ContentVersionID
+	}
 }
 
 func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string) (LocalTextPlan, error) {
@@ -316,6 +497,8 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 			bindings++
 		}
 	}
+	// Each pair routes a source to exactly one binding.
+	bindings -= len(profile.mediaFallbackBindings)
 	var result []store.DocumentSummary
 	for len(result) < limit {
 		items, err := setup.Service.catalog.MissingProcessingTargetsAfter(ctx, profile.record.Fingerprint, after, bindings, 1000)
@@ -372,19 +555,31 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 	if err != nil {
 		return err
 	}
+	directOnly := false
 	if plan.RenditionIneligibleReason != "" {
-		if profileRenditionInput(profile) == document.RenditionInputOriginalFile {
+		if profileRenditionInput(profile) != document.RenditionInputOriginalFile {
 			setup.skip(item, "")
+			return nil
 		}
-		return nil
+		version, err := setup.Service.catalog.ContentVersionByID(ctx, item.ContentVersionID)
+		if err != nil {
+			return err
+		}
+		directOnly = kitMediaType(version.MimeType) && slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
+			return binding.InputKind == document.EmbeddingInputOriginalFile
+		})
+		if !directOnly {
+			setup.skip(item, "")
+			return nil
+		}
 	}
 	job, err := setup.Service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint,
-		runOptions: processingRunOptions{retryUnavailable: true, deferIndex: true}})
+		runOptions: processingRunOptions{retryUnavailable: true, deferIndex: true, directOnly: directOnly}})
 	if errors.Is(err, document.ErrTokenizerLimit) {
 		setup.skip(item, "tokenizer_limit")
 		return nil
 	}
-	if errors.Is(err, ErrRenditionFailed) {
+	if errors.Is(err, ErrRenditionFailed) && !setup.strict {
 		setup.skip(item, "rendition_failed")
 		return nil
 	}
@@ -402,17 +597,59 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		}
 		if status.State == "failed" {
 			switch status.FailureCode {
-			case store.EmbeddingFailureInvalidResponse, store.EmbeddingFailureInputRejected, store.EmbeddingFailureStaleAuthority:
+			case store.EmbeddingFailureInvalidResponse:
+				if setup.strict {
+					err = errors.Join(err, fmt.Errorf("embedding job %s failed: %s", id, status.FailureCode))
+				} else {
+					skipCode = string(status.FailureCode)
+				}
+			case store.EmbeddingFailureInputRejected:
+				fatal, checkErr := setup.rejectedServerInput(ctx, profile, item, status.BindingID)
+				if checkErr != nil {
+					return checkErr
+				}
+				if fatal {
+					err = errors.Join(err, fmt.Errorf("embedding job %s failed: %s", id, status.FailureCode))
+				} else {
+					skipCode = string(status.FailureCode)
+				}
+			case store.EmbeddingFailureStaleAuthority:
 				skipCode = string(status.FailureCode)
 			default:
 				err = errors.Join(err, fmt.Errorf("local text embedding job %s failed: %s", id, status.FailureCode))
 			}
 		}
 	}
-	if err == nil && skipCode != "" {
+	if err == nil && (skipCode != "" || directOnly) {
 		setup.skip(item, skipCode)
 	}
 	return err
+}
+
+func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile configuredProfile, item store.DocumentSummary, name string) (bool, error) {
+	if !setup.strict {
+		return false, nil
+	}
+	provider := profile.embedders[name]
+	if provider == nil || provider.Descriptor().ID != openaicompat.ProviderID {
+		return false, nil
+	}
+	for _, binding := range profile.portable.Embeddings {
+		if binding.Name != name {
+			continue
+		}
+		if binding.InputKind == document.EmbeddingInputRenditionChunk {
+			return true, nil
+		}
+		if binding.InputKind == document.EmbeddingInputOriginalFile {
+			version, err := setup.Service.catalog.ContentVersionByID(ctx, item.ContentVersionID)
+			if err != nil {
+				return false, err
+			}
+			return setup.Service.kitMediaEligible(ctx, version, profile, binding)
+		}
+	}
+	return false, nil
 }
 
 func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {

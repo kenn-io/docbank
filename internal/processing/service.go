@@ -29,6 +29,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
+	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/upload"
 	"go.kenn.io/docbank/internal/blob"
@@ -54,6 +55,8 @@ var (
 	ErrPlanChanged               = errors.New("processing plan changed after preview")
 	ErrConsentRequired           = errors.New("processing consent is required")
 	ErrConsentSaved              = errors.New("processing consent was saved")
+	ErrRestartPending            = errors.New("restart the daemon to activate the previous embedding server choice")
+	ErrRemoteEmbeddingSelected   = errors.New("embedding server is selected; remove local-text.json and restart the daemon before setting up local text search")
 	ErrRenditionFailed           = store.ErrRenditionJobTerminal
 	ErrRenditionOperatorRequired = store.ErrRenditionJobOperatorRequired
 	ErrPDFPasswordsUnreadable    = errors.New("PDF passwords file can't be read; check media.pdf_passwords_file")
@@ -117,6 +120,7 @@ type configuredProfile struct {
 	tokenizers                map[string]document.Tokenizer
 	renderDisclosure          RuntimeDisclosure
 	embedDisclosures          map[string]RuntimeDisclosure
+	mediaFallbackBindings     map[string]string
 }
 
 func (profile configuredProfile) hasFaces() bool {
@@ -235,6 +239,7 @@ type ProfileSummary struct {
 	Rendition              bool
 	EmbeddingBindings      []string
 	QueryEmbeddingBindings []string
+	MediaFallbackBindings  map[string]string
 	RerankingAvailable     bool
 }
 
@@ -258,7 +263,7 @@ type Plan struct {
 	RenditionIneligibleReason string `json:",omitzero"`
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly bool }
 
 type StartRequest struct {
 	runOptions      processingRunOptions
@@ -553,6 +558,12 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			}
 		}
 		for _, binding := range profile.Embeddings {
+			if binding.MediaFallbackBinding != "" {
+				if configured.mediaFallbackBindings == nil {
+					configured.mediaFallbackBindings = make(map[string]string)
+				}
+				configured.mediaFallbackBindings[binding.Name] = binding.MediaFallbackBinding
+			}
 			provider := supplied.EmbeddingProviders[binding.Name]
 			if renditionInterfaceNil(provider) {
 				return nil, fmt.Errorf("processing profile %q embedding %q is unavailable", name, binding.Name)
@@ -710,8 +721,8 @@ func (service *Service) Profiles() []ProfileSummary {
 		sort.Strings(queryBindings)
 		result = append(result, ProfileSummary{Name: name, Fingerprint: profile.record.Fingerprint,
 			Rendition: profile.portable.Rendition != nil, EmbeddingBindings: bindings,
-			QueryEmbeddingBindings: queryBindings,
-			RerankingAvailable:     profile.rerankingProvider != nil})
+			QueryEmbeddingBindings: queryBindings, MediaFallbackBindings: maps.Clone(profile.mediaFallbackBindings),
+			RerankingAvailable: profile.rerankingProvider != nil})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	return result
@@ -937,7 +948,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 				ContentVersionID: version.ID})
 		}
 	}
-	if profile.portable.Rendition != nil {
+	if profile.portable.Rendition != nil && !request.runOptions.directOnly {
 		var renditionRun renditionRun
 		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, renditionProgress)
 		if announced.ID != "" {
@@ -1405,15 +1416,67 @@ func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerp
 	if (configuredProfile{portable: profile}).hasFaces() {
 		return Status{}, ErrProfileNotConfigured
 	}
+	embeddings = selectedMediaJobs(profile, jobID, embeddings)
 	status := aggregateStatus(jobID, rendition, embeddings)
-	for _, binding := range profile.Embeddings {
-		if status.State == "completed" && binding.Activation == document.EmbeddingRequired &&
-			!slices.ContainsFunc(embeddings, func(job store.EmbeddingJobStatus) bool { return job.BindingID == binding.Name }) {
-			status.State, status.Phase = "partial", "embedding"
-			break
-		}
+	if status.State == "completed" && missingRequiredEmbedding(profile, embeddings) {
+		status.State, status.Phase = "partial", "embedding"
 	}
 	return status, nil
+}
+
+func selectedMediaJobs(profile document.ProcessingProfileV1, jobID string, jobs []store.EmbeddingJobStatus) []store.EmbeddingJobStatus {
+	for _, job := range jobs {
+		if job.ID != jobID || job.State != statusCompleted {
+			continue
+		}
+		for _, binding := range profile.Embeddings {
+			if binding.MediaFallbackBinding == "" {
+				continue
+			}
+			alternative := ""
+			switch job.BindingID {
+			case binding.Name:
+				alternative = binding.MediaFallbackBinding
+			case binding.MediaFallbackBinding:
+				alternative = binding.Name
+			}
+			if alternative != "" {
+				return slices.DeleteFunc(slices.Clone(jobs), func(other store.EmbeddingJobStatus) bool { return other.BindingID == alternative })
+			}
+		}
+	}
+	return jobs
+}
+
+func missingRequiredEmbedding(profile document.ProcessingProfileV1, embeddings []store.EmbeddingJobStatus) bool {
+	var pairs map[string]string
+	for _, binding := range profile.Embeddings {
+		if binding.MediaFallbackBinding != "" {
+			if pairs == nil {
+				pairs = make(map[string]string)
+			}
+			pairs[binding.Name] = binding.MediaFallbackBinding
+		}
+	}
+	hasJob := func(name string) bool {
+		return slices.ContainsFunc(embeddings, func(job store.EmbeddingJobStatus) bool { return job.BindingID == name })
+	}
+	for _, binding := range profile.Embeddings {
+		if binding.Activation != document.EmbeddingRequired || hasJob(binding.Name) {
+			continue
+		}
+		paired := false
+		for kit, fallback := range pairs {
+			if (binding.Name == kit && hasJob(fallback)) || (binding.Name == fallback && hasJob(kit)) {
+				paired = true
+				break
+			}
+		}
+		if !paired {
+			return true
+		}
+	}
+	return false
 }
 
 func aggregateStatus(jobID string, rendition *store.RenditionJob,
@@ -1546,14 +1609,7 @@ func (service *Service) Coverage(ctx context.Context, profileName string, fence 
 	if err != nil {
 		return Coverage{}, err
 	}
-	bindings := make([]store.ProcessingCoverageBinding, len(profile.portable.Embeddings))
-	for i, binding := range profile.portable.Embeddings {
-		bindings[i] = store.ProcessingCoverageBinding{BindingID: binding.Name, VectorSpaceID: profile.vectorSpaces[binding.Name],
-			Required: binding.Activation == document.EmbeddingRequired}
-	}
-	snapshot, err := service.catalog.ProcessingCoverage(ctx, store.ProcessingCoverageScope{
-		ContentVersionIDs: ids, ProcessingProfileFingerprint: profile.record.Fingerprint, Bindings: bindings,
-	})
+	snapshot, err := service.coverageSnapshot(ctx, profile, ids)
 	if err != nil {
 		return Coverage{}, err
 	}
@@ -1769,6 +1825,17 @@ func (service *Service) prepareSearch(
 			return preparedSearch{}, bindingErr
 		}
 		if bindingErr == nil {
+			if request.BindingID == "" && mode != retrieval.ModeLexical {
+				for kit, fallback := range profile.mediaFallbackBindings {
+					if binding.Name == fallback {
+						binding, bindingErr = selectDocumentSearchBinding(profile.portable, kit, mode)
+						if bindingErr != nil {
+							return preparedSearch{}, bindingErr
+						}
+						break
+					}
+				}
+			}
 			if mode == retrieval.ModeSemantic && !profile.embedders[binding.Name].Descriptor().SupportsTextQuery {
 				return preparedSearch{}, ErrSemanticUnavailable
 			}
@@ -1815,7 +1882,17 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	bindings := make([]document.EmbeddingBindingV1, 0, len(profile.portable.Embeddings))
 	vectorSpaces := make([]string, 0, len(profile.portable.Embeddings))
 	var ineligibleErr error
+	skipped, err := service.mediaSkippedBindings(ctx, version, profile)
+	if err != nil {
+		return nil, err
+	}
 	for _, binding := range profile.portable.Embeddings {
+		if options.directOnly && binding.InputKind != document.EmbeddingInputOriginalFile {
+			continue
+		}
+		if skipped[binding.Name] {
+			continue
+		}
 		var generation store.EmbeddingInputGenerationRecord
 		switch binding.InputKind {
 		case document.EmbeddingInputImage:
@@ -1944,6 +2021,34 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		return jobIDs, nil
 	}
 	return jobIDs, service.rebuildVectorSpaces(ctx, vectorSpaces)
+}
+
+func (service *Service) kitMediaEligible(ctx context.Context, version store.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {
+	if !kitMediaType(version.MimeType) {
+		return false, nil
+	}
+	work := EmbeddingWork{ProcessingProfile: profile.record, Binding: binding, Descriptor: profile.embedders[binding.Name].Descriptor(),
+		SourceBlobHash: version.BlobHash, SourceBytes: version.Size, SourceMediaType: version.MimeType,
+		SourceFilename: syntheticFilename("", version.MimeType, false)}
+	if version.Size < 1 || version.Size > embeddingSourceLimit(work) {
+		return false, nil
+	}
+	reader, err := service.blobs.OpenContext(ctx, version.BlobHash)
+	if err != nil {
+		return false, err
+	}
+	capability, inspectErr := media.InspectCapability(ctx, reader, directEmbeddingInspectionPolicy(work))
+	closeErr := reader.Close()
+	if inspectErr != nil || closeErr != nil {
+		return false, errors.Join(inspectErr, closeErr)
+	}
+	facts, local := capability.UploadCapability().Facts()
+	return capability.Eligible && local && openaicompat.SupportedMedia(facts), nil
+}
+
+func kitMediaType(value string) bool {
+	mediaType, _, err := mime.ParseMediaType(value)
+	return err == nil && (mediaType == "application/pdf" || strings.HasPrefix(mediaType, "image/") || strings.HasPrefix(mediaType, "video/"))
 }
 
 func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []string) error {

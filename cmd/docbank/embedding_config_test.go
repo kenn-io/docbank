@@ -39,6 +39,7 @@ func TestKitEmbeddingConfigCredentialsPreserveDescriptorAndRequests(t *testing.T
 			t.Cleanup(server.Close)
 			cfg, descriptor := syntheticLoopbackOpenAIConfig(t, server.URL, variable)
 			root := t.TempDir()
+			require.NoError(t, os.Chmod(root, 0o700))
 			keyFile := filepath.Join(root, "embedding.key")
 			key := strconv.Quote("synthetic-first")
 			switch source {

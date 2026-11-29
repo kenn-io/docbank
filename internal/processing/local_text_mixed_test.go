@@ -3,6 +3,7 @@ package processing
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"image/color"
 	"testing"
 
@@ -77,4 +78,38 @@ func newLocalTextMixedFixture(t *testing.T, renderer document.RenditionProvider)
 	require.NoError(t, err)
 	t.Cleanup(service.Stop)
 	return fixture, &LocalTextSetup{Service: service, Selected: "mixed"}
+}
+
+func TestLocalTextSkipsIneligiblePhotoDescription(t *testing.T) {
+	t.Parallel()
+	f := newPhotoDescriptionFixture(t)
+	descriptor := embeddingWorkerDescriptor(t)
+	descriptor.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile}
+	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
+	require.NoError(t, err)
+	var embeddings document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, descriptor).CanonicalProfile, &embeddings))
+	portable := f.profile
+	portable.Embeddings = embeddings.Embeddings[:1]
+	portable.Embeddings[0].InputKind = document.EmbeddingInputOriginalFile
+	portable.Embeddings[0].Chunk = nil
+	portable.Embeddings[0].MaxInputTokens = 0
+	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"vision": {Profile: portable, RenditionProvider: f.service.profiles["vision"].provider, RenditionDisclosure: RuntimeDisclosure{Endpoint: f.server.URL}, EmbeddingProviders: map[string]document.EmbeddingProvider{portable.Embeddings[0].Name: localTextEmbeddingProvider{descriptor: descriptor}}}}})
+	require.NoError(t, err)
+	t.Cleanup(service.Stop)
+	setup := &LocalTextSetup{Service: service, Selected: "vision"}
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["vision"], nil))
+	written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
+	require.NoError(t, err)
+	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "document.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+	require.NoError(t, err)
+	item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
+	require.Equal(t, document.RenditionInputDerivedUpload, profileRenditionInput(service.profiles["vision"]))
+	plan, err := service.Plan(t.Context(), Selector{Profile: "vision", NodeID: node.ID, ContentVersionID: node.CurrentVersionID})
+	require.NoError(t, err)
+	require.NotEmpty(t, plan.RenditionIneligibleReason)
+	require.NoError(t, setup.process(t.Context(), item))
+	targets, err := setup.targets(t.Context(), "", 50)
+	require.NoError(t, err)
+	require.NotContains(t, targets, item)
 }

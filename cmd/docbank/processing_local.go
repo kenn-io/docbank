@@ -17,12 +17,21 @@ import (
 )
 
 func newProcessingLocalCommand() *cobra.Command {
-	var server string
-	cmd := &cobra.Command{Use: "local", Short: "Set up vault-wide text indexing", Args: cobra.NoArgs,
+	var server, embeddingServer, embeddingModel string
+	var embeddingDimensions int
+	cmd := &cobra.Command{Use: "local", Short: "Set up vault-wide text indexing or an embedding server", Args: cobra.NoArgs,
 		Example: "  docbank processing local --server local",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if server != "auto" && server != "local" {
 				return usageError(errors.New("--server must be auto or local"))
+			}
+			if cmd.Flags().Changed("embedding-server") || cmd.Flags().Changed("embedding-model") || cmd.Flags().Changed("embedding-dimensions") {
+				if embeddingServer == "" || embeddingModel == "" || embeddingDimensions <= 0 {
+					return usageError(errors.New("--embedding-server, --embedding-model, and --embedding-dimensions must be provided together"))
+				}
+				if cmd.Flags().Changed("server") {
+					return usageError(errors.New("--server cannot be combined with --embedding-server"))
+				}
 			}
 			c, err := daemonconn.Ensure(cmd.Context())
 			if err != nil {
@@ -30,7 +39,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			}
 			closeClient := sync.OnceValue(c.Close)
 			defer func() { _ = closeClient() }()
-			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: server}})
+			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions}})
 			if err != nil {
 				return err
 			}
@@ -44,23 +53,33 @@ func newProcessingLocalCommand() *cobra.Command {
 				return err
 			}
 			if err := applyLocalText(cmd.Context(), *plan); err != nil {
+				if code, _ := daemonconn.ProblemCode(err); plan.Target != nil && code == "embedding_runtime_unavailable" {
+					return withHint(err, fmt.Sprintf("The embedding server choice was not saved. Your current setup stays active. Check that %s is running and reachable from this computer, then run this command again.", plan.Target.EmbeddingServer))
+				}
 				return err
 			}
 			layout, err := home.Resolve()
 			if err != nil {
 				return err
 			}
+			result := "Text indexing enabled for this vault and new imports."
+			if plan.Target != nil {
+				result = "Switched to the embedding server."
+			}
 			_, _, err = daemonconn.Restart(cmd.Context(), layout.Root, false)
 			if err != nil {
 				return fmt.Errorf("text indexing choice saved; run docbank daemon start to activate it: %w", err)
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), "Text indexing enabled for this vault and new imports.")
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), result)
 			if err != nil {
 				return fmt.Errorf("write text indexing result: %w", err)
 			}
 			return nil
 		}}
 	cmd.Flags().StringVar(&server, "server", "auto", "embedding server: auto or local")
+	cmd.Flags().StringVar(&embeddingServer, "embedding-server", "", "embedding server URL")
+	cmd.Flags().StringVar(&embeddingModel, "embedding-model", "", "embedding model")
+	cmd.Flags().IntVar(&embeddingDimensions, "embedding-dimensions", 0, "embedding dimensions")
 	return cmd
 }
 
@@ -71,14 +90,31 @@ func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (retErr error) 
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, c.Close()) }()
-	_, err = c.API().ApplyLocalText(ctx, &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: plan.Server, PlanFingerprint: plan.Fingerprint, Consent: true}})
+	body := &api.LocalTextApplyRequest{Server: plan.Server, PlanFingerprint: plan.Fingerprint, Consent: true}
+	if plan.Target != nil {
+		body.EmbeddingServer, body.EmbeddingModel, body.EmbeddingDimensions = plan.Target.EmbeddingServer, plan.Target.EmbeddingModel, plan.Target.EmbeddingDimensions
+	}
+	_, err = c.API().ApplyLocalText(ctx, &apiclient.ApplyLocalTextRequestOptions{Body: body})
 	return err
 }
 
 func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintf(w, "profile:\t%s\nserver:\t%s\nindex:\t%s\nscope:\t%s\n", p.Profile, p.Server, p.VectorEffect, p.Scope)
+	if p.Target != nil {
+		names := make([]string, 0, len(p.Profiles))
+		for _, profile := range p.Profiles {
+			names = append(names, profile.Name)
+		}
+		_, _ = fmt.Fprintf(w, "profiles:\t%s\n", strings.Join(names, ", "))
+		_, _ = fmt.Fprintf(w, "server:\t%s\nmodel:\t%s\ndimensions:\t%d\n", p.Target.EmbeddingServer, p.Target.EmbeddingModel, p.Target.EmbeddingDimensions)
+	} else {
+		_, _ = fmt.Fprintf(w, "profile:\t%s\nserver:\t%s\n", p.Profile, p.Server)
+	}
+	_, _ = fmt.Fprintf(w, "index:\t%s\nscope:\t%s\n", p.VectorEffect, p.Scope)
 	_, _ = fmt.Fprintf(w, "retained:\t%s\n", strings.Join(p.RetainedClasses, ", "))
+	for _, reason := range p.Retained {
+		_, _ = fmt.Fprintf(w, "kept:\t%s\n", reason)
+	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("write local text plan: %w", err)
 	}

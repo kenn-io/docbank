@@ -297,10 +297,14 @@ func New(profile Profile, secrets SecretResolver, httpClient *http.Client) (*Cli
 	isolate.Timeout = 0
 	normalized.Descriptor = cloneDescriptor(descriptor)
 	client := &Client{profile: normalized, descriptor: cloneDescriptor(descriptor), secrets: secrets, http: &isolate}
+	baseURL := client.profile.Origin + "/v1"
+	if client.profile.API == embedconfig.APIKit && strings.Count(client.profile.Origin, "/") > 2 {
+		baseURL = client.profile.Origin // a normalized Kit origin keeps only a printed path prefix
+	}
 	client.text, err = embedclient.New(embedclient.Options{
 		Model: embedconfig.Model{Name: client.descriptor.Model, Dimensions: client.descriptor.Dimension,
 			Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone, EncodingFormat: "float"},
-		Deployment: embedconfig.Deployment{API: client.profile.API, BaseURL: client.profile.Origin + "/v1", TrustPrivateNetwork: true},
+		Deployment: embedconfig.Deployment{API: client.profile.API, BaseURL: baseURL, TrustPrivateNetwork: true},
 		Batch:      embedconfig.Batch{Items: client.profile.MaxBatchItems},
 		Transport:  embedconfig.Transport{MaxResponseBytes: int(client.profile.MaxResponseBytes)},
 		HTTP:       &http.Client{Transport: responsePolicy{client: client}, CheckRedirect: providerhttp.RefuseRedirects, Timeout: client.profile.RequestTimeout},
@@ -367,7 +371,7 @@ func (client *Client) Embed(ctx context.Context, inputs []document.EmbeddingInpu
 			if !local || metadata.MediaFamily != facts.MediaFamily || metadata.MediaType != facts.MediaType ||
 				metadata.ByteLength > media.MaxBytes || metadata.ByteLength != facts.SourceBytes || metadata.SHA256 != facts.SourceSHA256 ||
 				metadata.CapabilityRecordChecksum != facts.Checksum || metadata.InputKind != document.RenditionInputOriginalFile ||
-				facts.DescriptorFingerprint != client.descriptor.Fingerprint || !supportedMedia(facts) {
+				facts.DescriptorFingerprint != client.descriptor.Fingerprint || !SupportedMedia(facts) {
 				return document.EmbeddingResult{}, fmt.Errorf("openaicompat: unsupported media inspection: %w", ErrPermanentResponse)
 			}
 			op := providerutil.NewResumedOperation(ctx, providerutil.Provider("openaicompat"), client.profile.RequestTimeout)
@@ -554,7 +558,8 @@ func (client *Client) validateRevisionEcho(header http.Header) error {
 	return nil
 }
 
-func supportedMedia(f document.UploadCapabilityFacts) bool {
+// SupportedMedia reports whether inspected media meets the Kit adapter's format limits.
+func SupportedMedia(f document.UploadCapabilityFacts) bool {
 	switch f.MediaFamily {
 	case "image":
 		return (f.MediaType == "image/png" || f.MediaType == "image/jpeg" || f.MediaType == "image/webp") && f.Pixels > 0 && f.Frames > 0
@@ -593,8 +598,20 @@ func normalizeProfile(profile Profile) (Profile, document.EmbeddingDescriptor, e
 	}
 
 	origin, err := validateOrigin(profile.Origin)
+	if profile.API == embedconfig.APIKit {
+		endpoint, parseErr := url.Parse(profile.Origin)
+		if parseErr == nil && endpoint.Path != "" && endpoint.Path != "/" {
+			origin, err = validateOrigin(endpoint.Scheme + "://" + endpoint.Host)
+			if err == nil {
+				_, err = embedconfig.CanonicalEndpoint(profile.Origin, true)
+			}
+			if err == nil {
+				origin += strings.TrimRight(endpoint.EscapedPath(), "/")
+			}
+		}
+	}
 	if err != nil {
-		return Profile{}, document.EmbeddingDescriptor{}, err
+		return Profile{}, document.EmbeddingDescriptor{}, fmt.Errorf("validating embedding endpoint: %w", err)
 	}
 	profile.Origin = origin
 	if profile.RequestTimeout == 0 {

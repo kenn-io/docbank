@@ -138,6 +138,7 @@ type EmbeddingBindingV1 struct {
 	DisclosureFingerprint    string                  `json:"disclosure_fingerprint"`
 	DocumentFormatter        string                  `json:"document_formatter"`
 	InputKind                EmbeddingInputKind      `json:"input_kind"`
+	MediaFallbackBinding     string                  `json:"media_fallback_binding,omitempty"`
 	MaxBatchItems            int                     `json:"max_batch_items"`
 	MaxInputBytes            int64                   `json:"max_input_bytes"`
 	MaxInputTokens           int                     `json:"max_input_tokens"`

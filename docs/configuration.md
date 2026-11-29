@@ -1213,7 +1213,9 @@ api_key = { env = "DOCBANK_EMBEDDING_PRIMARY_KEY" }
 # when embedder is present.
 ```
 
-`base_url` must end in `/v1` or `/v1/embeddings`. Docbank rejects public-IP
+For other APIs, `base_url` must end in `/v1` or `/v1/embeddings`. A Kit
+`base_url` may add a path prefix, which Docbank keeps before `/embed`; without a
+path it uses `/v1/embed`. Docbank rejects public-IP
 HTTP endpoints, and plaintext private-network endpoints require
 `trust_private_network = true`. The existing CIDR and proxy controls still
 apply. `fingerprint_salt` records the configured model revision and, unless a
@@ -1439,7 +1441,7 @@ and must be supplied separately after you restore a vault.
 | Fields | Meaning |
 | --- | --- |
 | `adapter_contract` | `docbank-openai-compatible-embeddings/v1` for rendition chunks and Kit original-file profiles, `docbank-voyage-embeddings/v1` for rendition chunks and original files, or `docbank-standard-embedding-bridge/v2` for image inputs and text queries. |
-| `endpoint`, `model_revision` | Exact provider endpoint and pinned revision. OpenAI-compatible endpoints are origins without a path; Voyage uses `https://api.voyageai.com/v1`. |
+| `endpoint`, `model_revision` | Exact provider endpoint and pinned revision. OpenAI-compatible endpoints are origins without a path, except Kit endpoints, which can include a path prefix; Voyage uses `https://api.voyageai.com/v1`. |
 | `deployment_epoch`, `provider_revision_header` | OpenAI-compatible runtimes require exactly one. Voyage text runtimes require an epoch and forbid a revision header. The epoch must equal `model_revision`; an OpenAI-compatible revision header must echo the pinned revision in every response. |
 | `capability_manifest` | Voyage original-file runtimes require an absolute path to a capability manifest matching their model, media policy, and descriptor. Voyage text runtimes forbid this field. |
 | `request_timeout`, `max_request_bytes` | Bound each provider request. The profile's `max_batch_items`, `max_input_bytes`, and `max_response_bytes` supply the other request/response limits. |

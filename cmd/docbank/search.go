@@ -357,6 +357,9 @@ func runSimilarSearch(cmd *cobra.Command, c *daemonconn.Connection, selector nod
 		return usageError(errors.New("processing profile is unavailable"))
 	}
 	binding, err := selectDocumentSearchBinding("semantic", options.BindingID, profile.EmbeddingBindings)
+	if options.BindingID == "" && len(profile.EmbeddingBindings) == 2 && len(profile.MediaFallbackBindings) == 1 {
+		binding, err = "", nil
+	}
 	if err != nil {
 		return usageError(err)
 	}
@@ -432,7 +435,7 @@ func runDocumentSearch(cmd *cobra.Command, c *daemonconn.Connection, query strin
 	if !found {
 		return usageError(fmt.Errorf("processing profile %q is not executable on this daemon", options.Profile))
 	}
-	bindingID, err := selectDocumentSearchBinding(options.Mode, options.BindingID, profile.EmbeddingBindings)
+	bindingID, err := selectDocumentSearchBinding(options.Mode, options.BindingID, documentSearchBindings(profile, options))
 	if err != nil {
 		return usageError(err)
 	}
@@ -515,6 +518,13 @@ func findProcessingProfile(profiles []api.ProcessingProfileSummary, name string)
 		}
 	}
 	return api.ProcessingProfileSummary{}, false
+}
+
+func documentSearchBindings(profile api.ProcessingProfileSummary, options documentSearchCLIOptions) []string {
+	if options.BindingID == "" && (options.Mode == "semantic" || options.Mode == "hybrid") && len(profile.QueryEmbeddingBindings) == 1 {
+		return profile.QueryEmbeddingBindings
+	}
+	return profile.EmbeddingBindings
 }
 
 func selectDocumentSearchBinding(mode, requested string, bindings []string) (string, error) {

@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -59,4 +63,154 @@ func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 		require.Len(t, after.Results, 1)
 		require.Equal(t, before.Results[0].Document, after.Results[0].Document)
 	})
+}
+
+func TestLocalTextServerProbesMovedBinding(t *testing.T) {
+	t.Parallel()
+	descriptor := embeddingWorkerDescriptor(t)
+	descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
+	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
+	require.NoError(t, err)
+	retainedDescriptor := descriptor
+	retainedDescriptor.ModelRevision, retainedDescriptor.Fingerprint = "retained", ""
+	retainedDescriptor, err = document.NewEmbeddingDescriptor(retainedDescriptor)
+	require.NoError(t, err)
+	var movedCalls, retainedCalls atomic.Int64
+	moved := localTextEmbeddingProvider{descriptor: descriptor, embed: func(context.Context) error {
+		movedCalls.Add(1)
+		return errors.New("synthetic target unavailable")
+	}}
+	retained := localTextEmbeddingProvider{descriptor: retainedDescriptor, embed: func(context.Context) error {
+		retainedCalls.Add(1)
+		return nil
+	}}
+	fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t), moved)
+	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
+	require.NoError(t, err)
+	node, err := fixture.catalog.NodeByID(t.Context(), version.NodeID)
+	require.NoError(t, err)
+	_, _, err = fixture.catalog.Trash(t.Context(), node.ID, node.Revision)
+	require.NoError(t, err)
+	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+	saved := false
+	var consent []store.ProviderOperationAuthorizationRequest
+	setup := &LocalTextSetup{Service: original.Service, Selected: "pdf"}
+	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []string, error) {
+		profile := original.Service.profiles[name]
+		portable := profile.portable
+		portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
+		portable.Embeddings[0].AuthorizationFingerprint = store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+		media := portable.Embeddings[0]
+		media.Name, media.InputKind = "aaa-media", document.EmbeddingInputOriginalFile
+		media.Descriptor.Fingerprint = retainedDescriptor.Fingerprint
+		media.AuthorizationFingerprint = workerHash("retained-auth")
+		media.Chunk, media.MaxInputTokens = nil, 0
+		portable.Embeddings = append(portable.Embeddings, media)
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": moved, "aaa-media": retained}, Tokenizers: profile.tokenizers}}})
+		if err == nil {
+			consent = service.profileConsentRequests(service.profiles[name])
+		}
+		return service, nil, err
+	}
+	setup.SaveTarget = func([]string, LocalTextTarget) error { saved = true; return nil }
+	plan, err := setup.PlanTarget(t.Context(), target)
+	require.NoError(t, err)
+	require.Contains(t, plan.VectorEffect, "0 documents")
+	_, err = setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
+	require.ErrorIs(t, err, ErrEmbeddingRuntimeUnavailable)
+	require.EqualValues(t, 1, movedCalls.Load())
+	require.Zero(t, retainedCalls.Load())
+	require.False(t, saved)
+	for _, request := range consent {
+		_, err = fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
+		require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+	}
+}
+
+func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		failure   error
+		rendition bool
+		probe     bool
+		expected  string
+	}{
+		{"rendition", nil, true, false, ""},
+		{"malformed", document.ErrEmbeddingInvalidResult, false, false, string(store.EmbeddingFailureInvalidResponse)},
+		{"rejected", errors.New("synthetic document rejection"), false, false, string(store.EmbeddingFailureInputRejected)},
+		{"probe", errors.New("synthetic probe failure"), false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				renderer := newWorkerProvider(t)
+				if tc.rendition {
+					renderer.renderErr = workerProviderError(t, document.RenditionErrorAuthentication)
+				}
+				descriptor := embeddingWorkerDescriptor(t)
+				descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
+				descriptor, err := document.NewEmbeddingDescriptor(descriptor)
+				require.NoError(t, err)
+				var calls atomic.Int64
+				provider := localTextEmbeddingProvider{descriptor: descriptor, embed: func(context.Context) error {
+					if calls.Add(1) > 1 || tc.probe {
+						return tc.failure
+					}
+					return nil
+				}}
+				fixture, original := newLocalTextBackfillFixture(t, renderer, provider)
+				written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
+				require.NoError(t, err)
+				version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
+				require.NoError(t, err)
+				node, err := fixture.catalog.NodeByID(t.Context(), version.NodeID)
+				require.NoError(t, err)
+				_, _, err = fixture.catalog.ReplaceContent(t.Context(), node.ID, node.Revision, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+				require.NoError(t, err)
+				source := original.Service
+				saved := false
+				setup := &LocalTextSetup{Service: source, Selected: "pdf"}
+				var consent []store.ProviderOperationAuthorizationRequest
+				setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []string, error) {
+					profile := source.profiles["pdf"]
+					portable := profile.portable
+					portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
+					portable.Embeddings[0].AuthorizationFingerprint = store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+					service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers, EmbeddingClassifiers: map[string]func(error) (EmbeddingProviderFailure, time.Duration){"chunk": func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderPermanent, 0 }}}}})
+					if err == nil {
+						consent = service.profileConsentRequests(service.profiles[name])
+					}
+					return service, nil, err
+				}
+				setup.SaveTarget = func([]string, LocalTextTarget) error { saved = true; return nil }
+				target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+				plan, err := setup.PlanTarget(t.Context(), target)
+				require.NoError(t, err)
+				if tc.probe {
+					for _, request := range consent {
+						_, err = fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
+						require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+					}
+				}
+				_, err = setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
+				if tc.probe {
+					require.ErrorIs(t, err, ErrEmbeddingRuntimeUnavailable)
+					require.NotErrorIs(t, err, ErrConsentSaved)
+					for _, request := range consent {
+						_, consentErr := fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
+						require.ErrorIs(t, consentErr, store.ErrProcessingConsentRequired)
+					}
+				} else if tc.rendition {
+					require.ErrorIs(t, err, ErrRenditionFailed)
+				} else {
+					require.ErrorContains(t, err, tc.expected)
+					require.Greater(t, calls.Load(), int64(1))
+				}
+				if !tc.probe {
+					require.ErrorIs(t, err, ErrConsentSaved)
+				}
+				require.False(t, saved)
+			})
+		})
+	}
 }

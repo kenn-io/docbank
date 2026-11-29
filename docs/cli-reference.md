@@ -1430,6 +1430,12 @@ the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
 
+Not in the latest release yet.
+
+```text
+docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
+```
+
 `faces` previews local face suggestions, downloads any missing runtime and
 model assets, and enables suggestions without a prompt, including faces in
 Hidden photos. If an older text embeddings server needs a restart, stop the

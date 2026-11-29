@@ -143,6 +143,31 @@ func TestKitMediaIdentity(t *testing.T) {
 	require.NotEqual(t, baseIdentity, identity)
 }
 
+func TestKitPrefixedServer(t *testing.T) {
+	backend := &kitBackend{}
+	path := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path <- r.URL.Path
+		r.URL.Path = "/v1/embed"
+		embedserver.Handler(backend, []string{"synthetic-model"}).ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
+	profile.API, profile.Origin = embedconfig.APIKit, server.URL+"/api/v1/servers/synthetic"
+	profile.Descriptor = descriptorFor(t, profile)
+	for _, suffix := range []string{"?token=synthetic", "#fragment"} {
+		invalid := profile
+		invalid.Origin += suffix
+		_, err := New(invalid, nil, &http.Client{Transport: http.DefaultTransport})
+		require.ErrorContains(t, err, "must not include a query or fragment")
+	}
+	client := newTestClient(t, profile, nil, http.DefaultTransport)
+	_, err := client.Embed(t.Context(), []document.EmbeddingInput{{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "receipt"}}, testAuthorization(profile.Descriptor))
+	require.NoError(t, err)
+	require.Equal(t, "/api/v1/servers/synthetic/embed", <-path)
+	require.Len(t, backend.inputs, 1)
+}
+
 func TestKitVideoRequestOmitsAudioExtraction(t *testing.T) {
 	var raw []byte
 	vertexServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

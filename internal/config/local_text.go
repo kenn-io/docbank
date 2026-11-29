@@ -23,6 +23,20 @@ type LocalTextConfig struct {
 	Version int    `json:"version"`
 	Profile string `json:"profile"`
 	Server  string `json:"server"`
+
+	Targets map[string]LocalTextSelection `json:"targets,omitempty"`
+}
+
+type LocalTextSelection struct {
+	Target   LocalTextServer   `json:"target"`
+	Media    *LocalTextServer  `json:"media,omitempty"`
+	Bindings map[string]string `json:"bindings,omitempty"`
+}
+
+type LocalTextServer struct {
+	Server     string `json:"server"`
+	Model      string `json:"model"`
+	Dimensions int    `json:"dimensions"`
 }
 
 func localTextFingerprint(value string) string {

@@ -53,6 +53,8 @@ type ProcessingProfileSummary struct {
 	EmbeddingBindings      []string `json:"embedding_bindings"`
 	QueryEmbeddingBindings []string `json:"query_embedding_bindings"`
 	RerankingAvailable     bool     `json:"reranking_available,omitzero"`
+
+	MediaFallbackBindings map[string]string `json:"media_fallback_bindings,omitzero"`
 }
 
 type ProcessingPlanRequest struct {

@@ -412,10 +412,16 @@ func validateEmbeddingDescriptorFields(descriptor EmbeddingDescriptor) error {
 	default:
 		return errors.New("embedding descriptor trust boundary is invalid")
 	}
-	for _, field := range []struct{ name, value string }{{"embedding model", descriptor.Model}, {"embedding model revision", descriptor.ModelRevision}} {
-		if err := validateStableToken(field.value, field.name, 128); err != nil {
-			return err
+	if descriptor.Model == "" || len(descriptor.Model) > maxProfileStringBytes {
+		return errors.New("embedding model must contain 1-1024 characters")
+	}
+	for _, c := range descriptor.Model {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("_.-/:@", c) {
+			return errors.New("embedding model contains unsupported characters")
 		}
+	}
+	if err := validateStableToken(descriptor.ModelRevision, "embedding model revision", 128); err != nil {
+		return err
 	}
 	if err := validateCompatibilityID(descriptor.CompatibilityID); err != nil {
 		return fmt.Errorf("embedding %w", err)
