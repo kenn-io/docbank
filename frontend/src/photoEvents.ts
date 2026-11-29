@@ -100,7 +100,7 @@ export function watchPhotoEvents(
     pass = setTimeout(() => void run(), Math.max(0, notBefore - Date.now()));
   };
   const mark = () => {
-    if (since === undefined) since = performance.now();
+    since = performance.now();
     newer = true;
     resumable = false;
     dirty = true;
@@ -123,7 +123,7 @@ export function watchPhotoEvents(
     let delay = passSpacing;
     try {
       if ((await refresh(change)) === false) {
-        since = Math.min(since ?? Infinity, change.since ?? Infinity);
+        since = Math.max(since ?? -Infinity, change.since ?? -Infinity);
         dirty = true;
         resumable = false;
       } else {
@@ -131,7 +131,7 @@ export function watchPhotoEvents(
         resumable = false;
       }
     } catch {
-      since = Math.min(since ?? Infinity, change.since ?? Infinity);
+      since = Math.max(since ?? -Infinity, change.since ?? -Infinity);
       requeue();
       delay = Math.min(30_000, passSpacing * 2 ** failures++);
     } finally {

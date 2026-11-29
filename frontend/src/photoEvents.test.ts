@@ -268,3 +268,23 @@ it("keeps the oldest event time across a deferred pass and records later events"
   expect(refresh.mock.calls[2]![0].since).toBeGreaterThan(first);
   watcher.stop();
 });
+
+it("includes a newer event while a catch-up pass is deferred", async () => {
+  vi.useFakeTimers();
+  const { stream } = serveStream();
+  const refresh = vi
+    .fn<(change: PhotoChange) => Promise<boolean | void>>()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValue(undefined);
+  const watcher = watchPhotoEvents("synthetic", refresh, vi.fn());
+  await vi.advanceTimersByTimeAsync(0);
+  const first = refresh.mock.calls[0]![0].since!;
+  await vi.advanceTimersByTimeAsync(500);
+  const firstRead = performance.now();
+  expect(firstRead).toBeGreaterThan(first);
+  await vi.advanceTimersByTimeAsync(250);
+  stream.write("data: {}\n\n");
+  await vi.advanceTimersByTimeAsync(250);
+  expect(refresh.mock.calls[1]![0].since).toBeGreaterThan(firstRead);
+  watcher.stop();
+});

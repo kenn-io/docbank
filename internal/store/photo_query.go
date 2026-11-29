@@ -148,7 +148,7 @@ func (s *Store) ListPhotoAssets(
 	dimensions, coverage := request.Facets, request.Coverage
 	postgres := s.postgresSchema != ""
 	var page PhotoBrowsePage
-	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) error {
+	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) (retErr error) {
 		if request.Hidden {
 			if _, err := s.hiddenSession(ctx, q); err != nil {
 				return err
@@ -158,6 +158,20 @@ func (s *Store) ListPhotoAssets(
 			ctx, request.Query, queryResolver{q: q, postgres: postgres})
 		if err != nil {
 			return err
+		}
+		if !postgres && boundary == nil && (len(dimensions) > 0 || !reflect.DeepEqual(compiled.Query.Filters, query.Filters{})) {
+			conn := q.(*sql.Conn)
+			var previous int
+			if err := conn.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&previous); err != nil {
+				return err
+			}
+			if _, err := conn.ExecContext(ctx, `PRAGMA cache_size=-65536`); err != nil {
+				return err
+			}
+			defer func() {
+				_, err := conn.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA cache_size=%d`, previous))
+				retErr = errors.Join(retErr, err)
+			}()
 		}
 		for _, operand := range compiled.predicate.lexical {
 			if !operand.negated {
@@ -333,7 +347,7 @@ func (s *Store) ListPhotoAssets(
 					continue
 				}
 				pageFrom, key := from, sortKey
-				useMatched := matchedFirst && boundary == nil
+				useMatched := matchedFirst && boundary == nil && (len(dimensions) == 0 || request.PageSize != 1)
 				if useMatched {
 					pageFrom = `matched_assets matched CROSS JOIN photo_assets a ON a.asset_id=matched.asset_id ` + strings.TrimPrefix(displayFrom, `photo_assets a`)
 					if sortField == "added_time" {

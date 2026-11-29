@@ -2211,3 +2211,17 @@ func checkPhotoBrowseStructuredFilterPages(t *testing.T, open func(*testing.T) *
 		})
 	}
 }
+
+func TestPhotoBrowseRestoresConnectionCache(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	s.db.SetMaxOpenConns(1)
+	_, err := s.db.ExecContext(t.Context(), `PRAGMA cache_size=-4096`)
+	require.NoError(t, err)
+	page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"camera"}}, nil)
+	require.NoError(t, err)
+	require.Len(t, page.Facets, 1)
+	var cacheSize int
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `PRAGMA cache_size`).Scan(&cacheSize))
+	require.Equal(t, -4096, cacheSize)
+}
