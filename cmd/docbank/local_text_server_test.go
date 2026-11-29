@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"image/color"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -139,10 +141,10 @@ func TestLocalTextServerFailedRestoreRemovesOriginalProfile(t *testing.T) {
 func TestLocalTextServerNomicTaggedModelInput(t *testing.T) {
 	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
 	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
-	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "nomic-embed-text:latest", EmbeddingDimensions: 2}
+	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "nomic-embed-text:v1.5", EmbeddingDimensions: 2}
 	candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
 	require.NoError(t, err)
-	require.Equal(t, "nomic-embed-text:latest", candidate.EmbeddingProfiles["semantic"].Embedder.Model)
+	require.Equal(t, "nomic-embed-text:v1.5", candidate.EmbeddingProfiles["semantic"].Embedder.Model)
 	input, err := candidate.EmbeddingModelInput("semantic")
 	require.NoError(t, err)
 	require.Equal(t, "search_document: passage", input.EncodeDocument("passage"))
@@ -484,5 +486,45 @@ func TestLocalTextServerFlags(t *testing.T) {
 		cmd := newProcessingLocalCommand()
 		cmd.SetArgs(tc.args)
 		require.ErrorContains(t, cmd.Execute(), tc.want)
+	}
+}
+
+func TestLocalTextServerModelCompatibility(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	ids := map[string]bool{}
+	for _, model := range []string{"embeddinggemma:latest", "Example@V2", strings.Repeat("m", 200)} {
+		t.Run(model, func(t *testing.T) {
+			var received string
+			handler := embedserver.Handler(serverTestBackend{}, []string{model})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				var request struct {
+					Model string `json:"model"`
+				}
+				require.NoError(t, json.Unmarshal(body, &request))
+				received = request.Model
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				handler.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			target := processing.LocalTextTarget{EmbeddingServer: server.URL, EmbeddingModel: model, EmbeddingDimensions: 2}
+			candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
+			require.NoError(t, err)
+			profile := candidate.EmbeddingProfiles["semantic"]
+			require.Equal(t, model, profile.Embedder.Model)
+			require.False(t, ids[profile.CompatibilityID])
+			ids[profile.CompatibilityID] = true
+			require.Equal(t, "server/"+store.LengthPrefixedSHA256(model)+"/search/v1", profile.CompatibilityID)
+			candidate.EmbeddingProfiles = map[string]config.EmbeddingProfileConfig{"semantic": profile}
+			bundle, err := configureEmbeddingRuntimeBundle(candidate)
+			require.NoError(t, err)
+			provider := bundle.providers["semantic"]
+			descriptor := provider.Descriptor()
+			auth := document.EmbeddingAuthorization{ProviderID: descriptor.ID, DescriptorFingerprint: descriptor.Fingerprint, PolicyFingerprint: descriptor.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: profile.MaxInputBytes, MaxResponseBytes: profile.MaxResponseBytes}
+			_, err = provider.Embed(t.Context(), []document.EmbeddingInput{{Key: "setup", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "setup"}}, auth)
+			require.NoError(t, err)
+			require.Equal(t, model, received)
+		})
 	}
 }

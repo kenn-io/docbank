@@ -114,6 +114,8 @@ func TestEmbeddingDescriptorTaggedModel(t *testing.T) {
 		valid bool
 	}{
 		{"nomic-embed-text:latest", true},
+		{"Example@V2", true},
+		{strings.Repeat("m", 200), true},
 		{"nomic-embed-text:", false},
 		{":latest", false},
 		{"nomic-embed-text:latest:extra", false},

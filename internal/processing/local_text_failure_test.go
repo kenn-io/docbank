@@ -9,7 +9,9 @@ import (
 	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -59,4 +61,37 @@ func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 		require.Len(t, after.Results, 1)
 		require.Equal(t, before.Results[0].Document, after.Results[0].Document)
 	})
+}
+
+func TestLocalTextServerRejectsRenditionFailure(t *testing.T) {
+	renderer := newWorkerProvider(t)
+	renderer.renderErr = workerProviderError(t, document.RenditionErrorAuthentication)
+	descriptor := embeddingWorkerDescriptor(t)
+	descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
+	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
+	require.NoError(t, err)
+	var probes atomic.Int64
+	provider := localTextEmbeddingProvider{descriptor: descriptor, embed: func(context.Context) error { probes.Add(1); return nil }}
+	fixture, original := newLocalTextBackfillFixture(t, renderer, provider)
+	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
+	require.NoError(t, err)
+	_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "pending.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+	require.NoError(t, err)
+	source := original.Service
+	saved := false
+	setup := &LocalTextSetup{Service: source, Selected: "pdf"}
+	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []string, error) {
+		profile := source.profiles["pdf"]
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: profile.portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}}})
+		return service, nil, err
+	}
+	setup.SaveTarget = func([]string, LocalTextTarget) error { saved = true; return nil }
+	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+	plan, err := setup.PlanTarget(t.Context(), target)
+	require.NoError(t, err)
+	_, err = setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
+	require.ErrorIs(t, err, ErrRenditionFailed)
+	require.ErrorIs(t, err, ErrConsentSaved)
+	require.False(t, saved)
+	require.EqualValues(t, 1, probes.Load())
 }

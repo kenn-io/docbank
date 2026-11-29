@@ -553,6 +553,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 	directOnly := false
 	if plan.RenditionIneligibleReason != "" {
 		if profileRenditionInput(profile) != document.RenditionInputOriginalFile {
+			setup.skip(item, "")
 			return nil
 		}
 		version, err := setup.Service.catalog.ContentVersionByID(ctx, item.ContentVersionID)
@@ -573,7 +574,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		setup.skip(item, "tokenizer_limit")
 		return nil
 	}
-	if errors.Is(err, ErrRenditionFailed) {
+	if errors.Is(err, ErrRenditionFailed) && !setup.strict {
 		setup.skip(item, "rendition_failed")
 		return nil
 	}
