@@ -336,7 +336,7 @@ func (w *ExportWorker) Lease(ctx context.Context, owner, id string) (*os.File, b
 		release()
 		return nil, bundle.Receipt{}, nil, err
 	}
-	if job.State != statusCompleted || job.Receipt == nil {
+	if job.State != "completed" || job.Receipt == nil {
 		release()
 		return nil, bundle.Receipt{}, nil, bundle.ErrConflict
 	}

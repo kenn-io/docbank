@@ -1113,7 +1113,7 @@ func (service *Service) RunDerivativePurge(ctx context.Context,
 		if !report.CatalogCommitted {
 			return purgeErr
 		}
-		outcome := statusCompleted
+		outcome := "completed"
 		if errors.Is(purgeErr, packstore.ErrPackRetirementDeferred) {
 			outcome = "deferred"
 		} else if purgeErr != nil {
