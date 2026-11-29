@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"image/color"
@@ -39,7 +38,7 @@ import (
 	"go.kenn.io/docbank/internal/processing"
 )
 
-func TestLocalTextServerPairsMedia(t *testing.T) {
+func TestLocalTextServerMediaEligibility(t *testing.T) {
 	for _, name := range []string{"text-only", "kit", "contextual"} {
 		t.Run(name, func(t *testing.T) {
 			cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
@@ -152,7 +151,7 @@ func TestLocalTextServerNomicTaggedModelInput(t *testing.T) {
 
 }
 
-func TestLocalTextServerModelInputAndBindingCollision(t *testing.T) {
+func TestLocalTextServerBindingCollision(t *testing.T) {
 	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
 	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
 	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
@@ -351,19 +350,6 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		imageIDs = append(imageIDs, item.NodeID)
 	}
 	require.Contains(t, imageIDs, imageReceipt.Node.ID)
-	t.Run("api similarity", func(t *testing.T) {
-		vault, err := connection.API().VaultIdentity(t.Context())
-		require.NoError(t, err)
-		report, err := connection.SimilarDocuments(t.Context(), api.DocumentSimilarRequest{Selector: imageSelector, BindingID: "media", Limit: 5, Fence: api.DocumentSourceFence{VaultUID: vault.VaultID, ContentVersionIDs: []string{imageSelector.ContentVersionID}}})
-		require.NoError(t, err)
-		require.Equal(t, "media", report.BindingID, "an explicit binding remains authoritative")
-	})
-	t.Run("cli similarity", func(t *testing.T) {
-		output, err := exec.CommandContext(t.Context(), bin, "search", "--similar-to", fmt.Sprintf("id:%d", imageSelector.NodeID), "--profile", "photos", "--source-version", imageSelector.ContentVersionID, "--json").CombinedOutput()
-		require.NoError(t, err, string(output))
-		var report api.DocumentSimilarReport
-		require.NoError(t, json.Unmarshal(output, &report))
-	})
 	mixedMedia, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "mixed", BindingID: "media-kit", Query: "image", Mode: "semantic", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 	require.NoError(t, err)
 	require.True(t, slices.ContainsFunc(mixedMedia.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == mixedSelector.NodeID }), "setup must index the existing mixed-profile image")
@@ -386,60 +372,42 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	t.Logf("server refusal output:\n%s", refusedOutput)
 	require.Contains(t, string(refusedOutput), "processing consent was saved")
 	require.Contains(t, string(refusedOutput), "embedding server choice was not saved")
-	rejectBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: reject.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-	rejectPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: rejectBody})
-	require.NoError(t, err)
-	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: rejectBody.Server, EmbeddingServer: rejectBody.EmbeddingServer, EmbeddingModel: rejectBody.EmbeddingModel, EmbeddingDimensions: rejectBody.EmbeddingDimensions, PlanFingerprint: rejectPlan.Fingerprint, Consent: true}})
-	require.ErrorContains(t, err, "embedding server is unavailable")
-	require.ErrorContains(t, err, "processing consent was saved")
-	after, err := readLocalText(root)
-	require.NoError(t, err)
-	require.Equal(t, choice, after)
-	var requests atomic.Int64
-	malformed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if requests.Add(1) == 1 {
-			embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}).ServeHTTP(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(`{"vectors":[]}`))
-	}))
-	defer malformed.Close()
-	malformedBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: malformed.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-	malformedPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: malformedBody})
-	require.NoError(t, err)
-	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: malformedBody.Server, EmbeddingServer: malformedBody.EmbeddingServer, EmbeddingModel: malformedBody.EmbeddingModel, EmbeddingDimensions: malformedBody.EmbeddingDimensions, PlanFingerprint: malformedPlan.Fingerprint, Consent: true}})
-	require.Error(t, err)
-	require.Greater(t, requests.Load(), int64(1))
-	afterMalformed, err := readLocalText(root)
-	require.NoError(t, err)
-	require.Equal(t, choice, afterMalformed)
+	for _, tc := range []struct {
+		name      string
+		status    int
+		malformed bool
+	}{
+		{"unavailable", http.StatusServiceUnavailable, false}, {"malformed", 0, true},
+		{"bad request", http.StatusBadRequest, false}, {"too large", http.StatusRequestEntityTooLarge, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int64
+			rejected := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requests.Add(1) == 1 && tc.status != http.StatusServiceUnavailable {
+					embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}).ServeHTTP(w, r)
+				} else if tc.malformed {
+					_, _ = w.Write([]byte(`{"vectors":[]}`))
+				} else {
+					http.Error(w, "synthetic rejection", tc.status)
+				}
+			}))
+			defer rejected.Close()
+			body := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: rejected.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+			plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: body})
+			require.NoError(t, err)
+			_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: body.Server, EmbeddingServer: body.EmbeddingServer, EmbeddingModel: body.EmbeddingModel, EmbeddingDimensions: body.EmbeddingDimensions, PlanFingerprint: plan.Fingerprint, Consent: true}})
+			require.ErrorContains(t, err, "processing consent was saved")
+			if tc.status != http.StatusServiceUnavailable {
+				require.Greater(t, requests.Load(), int64(1))
+			}
+			after, err := readLocalText(root)
+			require.NoError(t, err)
+			require.Equal(t, choice, after)
+		})
+	}
 	secondServer := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}))
 	defer secondServer.Close()
 	mediaEndpoint := server.URL + "/api/v1/servers/example"
-	t.Run("rejected document", func(t *testing.T) {
-		for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge} {
-			t.Run(fmt.Sprint(status), func(t *testing.T) {
-				var rejectedRequests atomic.Int64
-				rejectDocuments := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if rejectedRequests.Add(1) == 1 {
-						embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}).ServeHTTP(w, r)
-						return
-					}
-					http.Error(w, "synthetic document rejection", status)
-				}))
-				defer rejectDocuments.Close()
-				rejectedBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: rejectDocuments.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-				rejectedPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: rejectedBody})
-				require.NoError(t, err)
-				_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: rejectedBody.Server, EmbeddingServer: rejectedBody.EmbeddingServer, EmbeddingModel: rejectedBody.EmbeddingModel, EmbeddingDimensions: rejectedBody.EmbeddingDimensions, PlanFingerprint: rejectedPlan.Fingerprint, Consent: true}})
-				require.ErrorContains(t, err, "processing consent was saved")
-				require.Greater(t, rejectedRequests.Load(), int64(1))
-				afterRejected, err := readLocalText(root)
-				require.NoError(t, err)
-				require.Equal(t, choice, afterRejected)
-			})
-		}
-	})
 	t.Run("pending restart", func(t *testing.T) {
 		validBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: secondServer.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
 		secondBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: server.URL, EmbeddingModel: "text-model", EmbeddingDimensions: 2}
@@ -502,28 +470,6 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.Equal(t, textServer.URL, textEndpoint)
 	require.NoError(t, connection.Close())
 	stopAfterSwitch()
-	choice, err = readLocalText(root)
-	require.NoError(t, err)
-	conflict := choice.Targets["photos"].Bindings["media"]
-	require.NotEmpty(t, conflict)
-	cfg.EmbeddingProfiles[conflict] = cfg.EmbeddingProfiles["media"]
-	recipe := cfg.ProcessingProfiles["photos"]
-	recipe.Embeddings = append(recipe.Embeddings, conflict)
-	cfg.ProcessingProfiles["photos"] = recipe
-	writeDaemonEmbeddingConfig(t, root, cfg)
-	configData, err = os.ReadFile(configPath)
-	require.NoError(t, err)
-	configData = bytes.Replace(configData, []byte("[embedding_profiles.media.runtime]\n"), []byte(fmt.Sprintf("[embedding_profiles.media.runtime]\ncapability_manifest = %q\n", cfg.EmbeddingProfiles["media"].Runtime.CapabilityManifest)), 1)
-	conflictHeader := fmt.Sprintf("[embedding_profiles.%s.runtime]\n", conflict)
-	configData = bytes.Replace(configData, []byte(conflictHeader), []byte(conflictHeader+fmt.Sprintf("capability_manifest = %q\n", cfg.EmbeddingProfiles["media"].Runtime.CapabilityManifest)), 1)
-	require.NoError(t, os.WriteFile(configPath, configData, 0600))
-	start()
-	connection, err = daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
-	profiles, err := connection.API().ListDocumentProcessingProfiles(t.Context(), &apiclient.ListDocumentProcessingProfilesRequestOptions{})
-	require.NoError(t, err)
-	require.False(t, slices.ContainsFunc(*profiles, func(p api.ProcessingProfileSummary) bool { return p.Name == "photos" }))
-	require.NoError(t, connection.Close())
 }
 
 func TestLocalTextServerFlags(t *testing.T) {

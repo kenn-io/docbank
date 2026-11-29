@@ -54,12 +54,16 @@ func TestSearchSimilarUsesDaemonSelectorAnd4096Fence(t *testing.T) {
 	}
 	calls := 0
 	paired := false
+	unpaired := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/nodes/42":
 			assert.NoError(t, json.MarshalWrite(w, api.Node{ID: 42, Kind: "file", CurrentVersionID: processingTestVersionID}))
 		case "/api/v1/processing/profiles":
 			profile := api.ProcessingProfileSummary{Name: "private", EmbeddingBindings: []string{"semantic"}}
+			if unpaired {
+				profile.EmbeddingBindings = []string{"semantic", "fallback"}
+			}
 			if paired {
 				profile.EmbeddingBindings = []string{"semantic", "fallback"}
 				profile.MediaFallbackBindings = map[string]string{"semantic": "fallback"}
@@ -105,25 +109,10 @@ func TestSearchSimilarUsesDaemonSelectorAnd4096Fence(t *testing.T) {
 	paired = true
 	output.Reset()
 	require.NoError(t, runSimilarSearch(command, daemonconn.New(server.URL, "key"), selector, processingTestVersionID, options))
+	assert.Contains(t, output.String(), `"state":"unavailable"`)
+	paired, unpaired = false, true
+	require.ErrorContains(t, runSimilarSearch(command, daemonconn.New(server.URL, "key"), selector, "", options), "--binding")
+	unpaired = false
 	options.ContentVersionIDs = versions[1:]
 	require.ErrorContains(t, runSimilarSearch(command, daemonconn.New(server.URL, "key"), selector, "", options), "selected version")
-}
-
-func TestSearchSimilarRequiresBindingForUnpairedProfiles(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/nodes/42":
-			assert.NoError(t, json.MarshalWrite(w, api.Node{ID: 42, Kind: "file", CurrentVersionID: processingTestVersionID}))
-		case "/api/v1/processing/profiles":
-			assert.NoError(t, json.MarshalWrite(w, []api.ProcessingProfileSummary{{Name: "private", EmbeddingBindings: []string{"image", "semantic"}, QueryEmbeddingBindings: []string{"semantic"}}}))
-		default:
-			http.Error(w, "unexpected request", http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
-	selector, err := parseNodeSelector("id:42")
-	require.NoError(t, err)
-	cmd, _ := processingTestCommand()
-	err = runSimilarSearch(cmd, daemonconn.New(server.URL, "key"), selector, "", documentSearchCLIOptions{Profile: "private", ContentVersionIDs: []string{processingTestVersionID}, Limit: 20})
-	require.ErrorContains(t, err, "--binding")
 }

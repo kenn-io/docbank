@@ -47,13 +47,14 @@ type ProcessingSelector struct {
 
 // ProcessingProfileSummary is one executable or configured deployment profile.
 type ProcessingProfileSummary struct {
-	Name                   string            `json:"name"`
-	Fingerprint            string            `json:"fingerprint" pattern:"^[0-9a-f]{64}$"`
-	Rendition              bool              `json:"rendition"`
-	EmbeddingBindings      []string          `json:"embedding_bindings"`
-	QueryEmbeddingBindings []string          `json:"query_embedding_bindings"`
-	MediaFallbackBindings  map[string]string `json:"media_fallback_bindings,omitzero"`
-	RerankingAvailable     bool              `json:"reranking_available,omitzero"`
+	Name                   string   `json:"name"`
+	Fingerprint            string   `json:"fingerprint" pattern:"^[0-9a-f]{64}$"`
+	Rendition              bool     `json:"rendition"`
+	EmbeddingBindings      []string `json:"embedding_bindings"`
+	QueryEmbeddingBindings []string `json:"query_embedding_bindings"`
+	RerankingAvailable     bool     `json:"reranking_available,omitzero"`
+
+	MediaFallbackBindings map[string]string `json:"media_fallback_bindings,omitzero"`
 }
 
 type ProcessingPlanRequest struct {

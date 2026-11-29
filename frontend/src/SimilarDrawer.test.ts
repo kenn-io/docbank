@@ -96,14 +96,8 @@ describe("similar documents drawer", () => {
       versionID,
       report.source.content_version_id,
     ]);
-    expect(action).toHaveBeenCalledExactlyOnceWith("short-lived", "semantic", false);
-  });
-
-  it("lets the server select the stored vector for paired media", async () => {
-    const similar = vi.spyOn(processingAPI, "documentSimilar").mockResolvedValue(report);
-    setup([versionID], ["media", "media-kit"]);
-    await vi.waitFor(() => expect(similar).toHaveBeenCalledOnce());
     expect(similar.mock.calls[0]?.[1]).not.toHaveProperty("binding_id");
+    expect(action).toHaveBeenCalledExactlyOnceWith("short-lived", "semantic", false);
   });
 
   it("stays silent when the file has no vectors yet", async () => {

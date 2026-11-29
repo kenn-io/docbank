@@ -495,19 +495,6 @@ func validateProcessingProfile(profile ProcessingProfileV1) error {
 			return fmt.Errorf("embedding binding %d: %w", index, err)
 		}
 	}
-	for _, binding := range profile.Embeddings {
-		if binding.MediaFallbackBinding == "" {
-			continue
-		}
-		if err := validateBindingName(binding.MediaFallbackBinding, "media fallback binding"); err != nil {
-			return err
-		}
-		if binding.InputKind != EmbeddingInputOriginalFile || binding.Name == binding.MediaFallbackBinding || !slices.ContainsFunc(profile.Embeddings, func(other EmbeddingBindingV1) bool {
-			return other.Name == binding.MediaFallbackBinding && other.InputKind == EmbeddingInputOriginalFile && other.MediaFallbackBinding == ""
-		}) {
-			return fmt.Errorf("embedding binding %q has invalid media fallback", binding.Name)
-		}
-	}
 	return nil
 }
 

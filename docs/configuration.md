@@ -1410,9 +1410,7 @@ configuration, or mismatched descriptor.
 To approve Nomic indexing for the vault and future imports, run
 `docbank processing local --server local`. Setup previews the profile and all
 provider disclosures, downloads any missing server and model files, and needs
-no confirmation. If an embedding server is already selected, follow the reset
-steps in [document processing](usage/document-processing.md#set-up-local-text-search)
-first. It starts the shared server, grants consent, saves the
+no confirmation. It starts the shared server, grants consent, saves the
 approved profile and server in version 1 of `local-text.json` beside the
 vault's `config.toml`, and restarts the daemon, leaving your TOML intact.
 

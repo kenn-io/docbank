@@ -224,8 +224,7 @@ func executableProcessingProfiles(cfg config.Config,
 			EmbeddingProviders:        make(map[string]document.EmbeddingProvider),
 			EmbeddingDisclosures:      make(map[string]processing.RuntimeDisclosure),
 			EmbeddingClassifiers:      make(map[string]func(error) (processing.EmbeddingProviderFailure, time.Duration)),
-			Tokenizers:                make(map[string]document.Tokenizer),
-			MediaFallbackBindings:     make(map[string]string)}
+			Tokenizers:                make(map[string]document.Tokenizer)}
 		if runtime, ok := rerankingRuntimes[name]; ok {
 			configured = applyRerankingRuntime(configured, runtime)
 		}
@@ -250,9 +249,6 @@ func executableProcessingProfiles(cfg config.Config,
 				return nil, err
 			}
 			if runtime := bindingConfig.Runtime; runtime != nil {
-				if runtime.MediaFallbackBinding != "" {
-					configured.MediaFallbackBindings[binding.Name] = runtime.MediaFallbackBinding
-				}
 				if runtime.MinQuerySimilarity != nil {
 					configured.EmbeddingSimilarityFloors[binding.Name] = *runtime.MinQuerySimilarity
 				}

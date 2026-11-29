@@ -159,7 +159,7 @@ func TestKitPrefixedServer(t *testing.T) {
 		invalid := profile
 		invalid.Origin += suffix
 		_, err := New(invalid, nil, &http.Client{Transport: http.DefaultTransport})
-		require.Error(t, err)
+		require.ErrorContains(t, err, "must not include a query or fragment")
 	}
 	client := newTestClient(t, profile, nil, http.DefaultTransport)
 	_, err := client.Embed(t.Context(), []document.EmbeddingInput{{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "receipt"}}, testAuthorization(profile.Descriptor))

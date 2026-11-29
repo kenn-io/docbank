@@ -81,7 +81,6 @@ type ProfileConfig struct {
 	EmbeddingSimilarityFloors map[string]float64
 	EmbeddingDisclosures      map[string]RuntimeDisclosure
 	EmbeddingClassifiers      map[string]func(error) (EmbeddingProviderFailure, time.Duration)
-	MediaFallbackBindings     map[string]string
 	Tokenizers                map[string]document.Tokenizer
 }
 
@@ -492,7 +491,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		if err := validateProfileName(name); err != nil {
 			return nil, err
 		}
-		canonical, fingerprints, err := document.CanonicalProfile(profileWithMediaPairs(supplied.Profile, supplied.MediaFallbackBindings))
+		canonical, fingerprints, err := document.CanonicalProfile(supplied.Profile)
 		if err != nil {
 			return nil, fmt.Errorf("processing profile %q: %w", name, err)
 		}
@@ -501,7 +500,6 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			return nil, fmt.Errorf("processing profile %q canonical decode: %w", name, err)
 		}
 		configured := configuredProfile{vectorSpaces: make(map[string]string), portable: profile, provider: supplied.RenditionProvider,
-			mediaFallbackBindings:     maps.Clone(supplied.MediaFallbackBindings),
 			embeddingSimilarityFloors: maps.Clone(supplied.EmbeddingSimilarityFloors),
 			mediaMaxBytes:             service.mediaMaxBytes,
 			rerankingProvider:         supplied.RerankingProvider, rerankingProfile: supplied.RerankingProfile,
@@ -560,6 +558,12 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			}
 		}
 		for _, binding := range profile.Embeddings {
+			if binding.MediaFallbackBinding != "" {
+				if configured.mediaFallbackBindings == nil {
+					configured.mediaFallbackBindings = make(map[string]string)
+				}
+				configured.mediaFallbackBindings[binding.Name] = binding.MediaFallbackBinding
+			}
 			provider := supplied.EmbeddingProviders[binding.Name]
 			if renditionInterfaceNil(provider) {
 				return nil, fmt.Errorf("processing profile %q embedding %q is unavailable", name, binding.Name)
@@ -1473,16 +1477,6 @@ func missingRequiredEmbedding(profile document.ProcessingProfileV1, embeddings [
 		}
 	}
 	return false
-}
-
-func profileWithMediaPairs(profile document.ProcessingProfileV1, pairs map[string]string) document.ProcessingProfileV1 {
-	profile.Embeddings = slices.Clone(profile.Embeddings)
-	for i := range profile.Embeddings {
-		if fallback := pairs[profile.Embeddings[i].Name]; fallback != "" {
-			profile.Embeddings[i].MediaFallbackBinding = fallback
-		}
-	}
-	return profile
 }
 
 func aggregateStatus(jobID string, rendition *store.RenditionJob,

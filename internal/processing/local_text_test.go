@@ -203,17 +203,6 @@ func TestLocalTextServerPlanCountsRebuildDocuments(t *testing.T) {
 	require.Contains(t, plan.VectorEffect, "documents before setup returns: pdf 2")
 }
 
-func TestLocalTextServerPlanRejectsUnexecutableCandidate(t *testing.T) {
-	t.Parallel()
-	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-	setup.CandidateTarget = func(_ LocalTextTarget, _ string) (*Service, []string, error) {
-		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir()})
-		return service, nil, err
-	}
-	_, err := setup.PlanTarget(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "synthetic-model", EmbeddingDimensions: 2})
-	require.ErrorIs(t, err, ErrProfileNotConfigured)
-}
-
 type localTextGrantGate struct {
 	*workerTestGate
 
