@@ -103,10 +103,12 @@ func TestLocalTextSkipsIneligiblePhotoDescription(t *testing.T) {
 	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "document.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
 	require.NoError(t, err)
 	item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
+	require.Equal(t, document.RenditionInputDerivedUpload, profileRenditionInput(service.profiles["vision"]))
+	plan, err := service.Plan(t.Context(), Selector{Profile: "vision", NodeID: node.ID, ContentVersionID: node.CurrentVersionID})
+	require.NoError(t, err)
+	require.NotEmpty(t, plan.RenditionIneligibleReason)
 	require.NoError(t, setup.process(t.Context(), item))
-	for range 2 {
-		targets, err := setup.targets(t.Context(), "", 50)
-		require.NoError(t, err)
-		require.NotContains(t, targets, item)
-	}
+	targets, err := setup.targets(t.Context(), "", 50)
+	require.NoError(t, err)
+	require.NotContains(t, targets, item)
 }

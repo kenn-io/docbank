@@ -415,10 +415,6 @@ func validateEmbeddingDescriptorFields(descriptor EmbeddingDescriptor) error {
 	if descriptor.Model == "" || len(descriptor.Model) > maxProfileStringBytes {
 		return errors.New("embedding model must contain 1-1024 characters")
 	}
-	model, tag, tagged := strings.Cut(descriptor.Model, ":")
-	if model == "" || tagged && (tag == "" || strings.Contains(tag, ":")) {
-		return errors.New("embedding model tag is invalid")
-	}
 	for _, c := range descriptor.Model {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("_.-/:@", c)) {
 			return errors.New("embedding model contains unsupported characters")

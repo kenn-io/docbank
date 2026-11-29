@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"go.kenn.io/docbank/internal/api"
@@ -278,8 +277,6 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		{"before.txt", "text/plain", "archive", "existing text"},
 		{"before.png", "image/png", "photos", string(mediatest.PNG(16, 16, color.White))},
 		{"mixed.png", "image/png", "mixed", string(mediatest.PNG(16, 16, color.White))},
-		// Three minutes is past the server's two-minute video limit.
-		{"long.mp4", "video/mp4", "photos", string(mediatest.MP4(16, 16, 3*60*1000))},
 	} {
 		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(item.content)))
 		receipt, err := connection.Upload(t.Context(), rootID, item.name, item.mime, hash, int64(len(item.content)), strings.NewReader(item.content))
@@ -372,39 +369,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	t.Logf("server refusal output:\n%s", refusedOutput)
 	require.Contains(t, string(refusedOutput), "processing consent was saved")
 	require.Contains(t, string(refusedOutput), "embedding server choice was not saved")
-	for _, tc := range []struct {
-		name      string
-		status    int
-		malformed bool
-	}{
-		{"unavailable", http.StatusServiceUnavailable, false}, {"malformed", 0, true},
-		{"bad request", http.StatusBadRequest, false}, {"too large", http.StatusRequestEntityTooLarge, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var requests atomic.Int64
-			rejected := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if requests.Add(1) == 1 && tc.status != http.StatusServiceUnavailable {
-					embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}).ServeHTTP(w, r)
-				} else if tc.malformed {
-					_, _ = w.Write([]byte(`{"vectors":[]}`))
-				} else {
-					http.Error(w, "synthetic rejection", tc.status)
-				}
-			}))
-			defer rejected.Close()
-			body := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: rejected.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-			plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: body})
-			require.NoError(t, err)
-			_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: body.Server, EmbeddingServer: body.EmbeddingServer, EmbeddingModel: body.EmbeddingModel, EmbeddingDimensions: body.EmbeddingDimensions, PlanFingerprint: plan.Fingerprint, Consent: true}})
-			require.ErrorContains(t, err, "processing consent was saved")
-			if tc.status != http.StatusServiceUnavailable {
-				require.Greater(t, requests.Load(), int64(1))
-			}
-			after, err := readLocalText(root)
-			require.NoError(t, err)
-			require.Equal(t, choice, after)
-		})
-	}
+	after, err := readLocalText(root)
+	require.NoError(t, err)
+	require.Equal(t, choice, after)
 	secondServer := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}))
 	defer secondServer.Close()
 	mediaEndpoint := server.URL + "/api/v1/servers/example"

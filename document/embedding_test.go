@@ -108,33 +108,6 @@ func testEmbeddingDescriptor(t *testing.T) document.EmbeddingDescriptor {
 	return descriptor
 }
 
-func TestEmbeddingDescriptorTaggedModel(t *testing.T) {
-	for _, tc := range []struct {
-		model string
-		valid bool
-	}{
-		{"nomic-embed-text:latest", true},
-		{"Example@V2", true},
-		{strings.Repeat("m", 200), true},
-		{"nomic-embed-text:", false},
-		{":latest", false},
-		{"nomic-embed-text:latest:extra", false},
-	} {
-		t.Run(tc.model, func(t *testing.T) {
-			descriptor := testEmbeddingDescriptor(t)
-			descriptor.Model = tc.model
-			descriptor.Fingerprint = ""
-			got, err := document.NewEmbeddingDescriptor(descriptor)
-			if tc.valid {
-				require.NoError(t, err)
-				require.Equal(t, tc.model, got.Model)
-			} else {
-				require.Error(t, err)
-			}
-		})
-	}
-}
-
 // This test fails if query eligibility is decided from a compatibility label
 // while a distinct identity-bearing vector-space field has changed.
 func TestEmbeddingContractRequiresExactQueryVectorSpace(t *testing.T) {

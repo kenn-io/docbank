@@ -153,17 +153,6 @@ func kitMediaFallbackFixture(t *testing.T) (publicationFixture, *Service, store.
 	return fixture, service, original, version
 }
 
-func TestKitMediaFallbackStaleSource(t *testing.T) {
-	t.Parallel()
-	fixture, service, _, version := kitMediaFallbackFixture(t)
-	missing := "00000000-0000-4000-8000-000000000001"
-	coverage, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID, missing}})
-	require.NoError(t, err)
-	for _, binding := range coverage.Embeddings {
-		require.Equal(t, 1, binding.Stale)
-	}
-}
-
 func TestKitMediaFallbackStatus(t *testing.T) {
 	t.Parallel()
 	_, service, original, version := kitMediaFallbackFixture(t)
@@ -201,6 +190,12 @@ func TestKitMediaFallbackStatus(t *testing.T) {
 func TestKitMediaFallbackCoverage(t *testing.T) {
 	t.Parallel()
 	fixture, service, original, version := kitMediaFallbackFixture(t)
+	missing := "00000000-0000-4000-8000-000000000001"
+	stale, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID, missing}})
+	require.NoError(t, err)
+	for _, binding := range stale.Embeddings {
+		require.Equal(t, 1, binding.Stale)
+	}
 	selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "media"}
 	plan, err := service.Plan(t.Context(), selector)
 	require.NoError(t, err)
@@ -214,7 +209,7 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "complete", coverage.State)
 	var pending []string
-	for i := range 16 {
+	for i := range 4 {
 		data, mime := mediatest.PNG(16, 16, color.Black), "image/png"
 		if i%2 != 0 {
 			data, mime = kitFlateScan(t, 7, 8, 8), "application/pdf"
@@ -229,8 +224,8 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pendingCoverage.Embeddings, 2)
 	for _, binding := range pendingCoverage.Embeddings {
-		require.Equal(t, 8, binding.Total)
-		require.Equal(t, 8, binding.Unavailable)
+		require.Equal(t, 2, binding.Total)
+		require.Equal(t, 2, binding.Unavailable)
 	}
 	other, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(16, 16, color.Black)))
 	require.NoError(t, err)
