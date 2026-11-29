@@ -140,6 +140,10 @@ func TestEffectiveCLIClearTrashedFile(t *testing.T) {
 
 func TestSupersessionCLIRejectsInvalidFlags(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", t.TempDir())
+	for _, name := range []string{"supersede", "effective", "validity"} {
+		_, _, err := rootCmd.Find([]string{name})
+		require.Error(t, err, "%s should only be registered under document", name)
+	}
 	for _, tc := range []struct {
 		args []string
 		want string
