@@ -11,6 +11,8 @@ import (
 	"image/color"
 	"math"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -223,6 +225,31 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 		require.Equal(t, 2, binding.Total)
 		require.Equal(t, 2, binding.Unavailable)
 	}
+	damagedData := mediatest.PNG(24, 24, color.White)
+	damaged, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(damagedData))
+	require.NoError(t, err)
+	damagedNode, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "damaged.png", damaged.Hash, damaged.Size, "image/png", processingBlobPhysical(t, damaged))
+	require.NoError(t, err)
+	damagedData[len(damagedData)-1] ^= 1
+	path := filepath.Join(filepath.Dir(fixture.databasePath), "blobs", damaged.Hash[:2], damaged.Hash)
+	require.NoError(t, os.WriteFile(path, damagedData, 0600))
+	damagedCoverage, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID, damagedNode.CurrentVersionID}})
+	require.NoError(t, err)
+	require.Len(t, damagedCoverage.Embeddings, 2)
+	for _, binding := range damagedCoverage.Embeddings {
+		require.Equal(t, 1, binding.Unavailable)
+		if binding.Name == original.BindingID {
+			require.Equal(t, 2, binding.Total)
+			require.Equal(t, 1, binding.Complete)
+		} else {
+			require.Equal(t, "fallback", binding.Name)
+			require.Equal(t, 1, binding.Total)
+		}
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = service.Coverage(canceled, "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{damagedNode.CurrentVersionID}})
+	require.ErrorIs(t, err, context.Canceled)
 	other, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(16, 16, color.Black)))
 	require.NoError(t, err)
 	otherNode, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "missing.png", other.Hash, other.Size, "image/png", processingBlobPhysical(t, other))

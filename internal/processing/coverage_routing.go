@@ -9,7 +9,6 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
-	"go.kenn.io/kit/packstore"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -121,7 +120,7 @@ func (service *Service) coverageSkippedBindings(ctx context.Context, id string, 
 		return nil, err
 	}
 	skipped, err := service.mediaSkippedBindings(ctx, version, profile)
-	if errors.Is(err, packstore.ErrPhysicalMissing) {
+	if err != nil && ctx.Err() == nil {
 		return map[string]bool{}, nil
 	}
 	return skipped, err
