@@ -483,7 +483,9 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			Principal:     "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
 		return service, err
 	}
-	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText)
+	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []string, error) {
+		return localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
+	})
 	localText.CandidateTarget = func(target processing.LocalTextTarget, name string) (*processing.Service, []string, error) {
 		profiles, _, retained, err := serverCandidateProfiles(target, name)
 		if err != nil {

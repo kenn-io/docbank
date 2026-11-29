@@ -59,13 +59,42 @@ type ProcessingCoverageSnapshot struct {
 // ProcessingCoverage evaluates source visibility, retained heads and replacement
 // jobs in one snapshot, using the same embedding authority as document search.
 func (s *Store) ProcessingCoverage(ctx context.Context, scope ProcessingCoverageScope) (ProcessingCoverageSnapshot, error) {
+	results, err := s.ProcessingCoverageGroups(ctx, []ProcessingCoverageScope{scope})
+	if err != nil {
+		return ProcessingCoverageSnapshot{}, err
+	}
+	return results[0], nil
+}
+
+// ProcessingCoverageGroups reads every group from the same catalog snapshot.
+func (s *Store) ProcessingCoverageGroups(ctx context.Context, scopes []ProcessingCoverageScope) ([]ProcessingCoverageSnapshot, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, fmt.Errorf("starting processing coverage snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	results := make([]ProcessingCoverageSnapshot, 0, len(scopes))
+	for _, scope := range scopes {
+		result, err := s.processingCoverageTx(ctx, tx, scope)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, result)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("closing processing coverage snapshot: %w", err)
+	}
+	return results, nil
+}
+
+func (s *Store) processingCoverageTx(ctx context.Context, tx *sql.Tx, scope ProcessingCoverageScope) (ProcessingCoverageSnapshot, error) {
 	if len(scope.ContentVersionIDs) == 0 || len(scope.Bindings) > 64 {
 		return ProcessingCoverageSnapshot{}, errors.New("processing coverage scope is outside bounded counts")
 	}
 	if err := validateCatalogSHA256(scope.ProcessingProfileFingerprint, "coverage profile fingerprint"); err != nil {
 		return ProcessingCoverageSnapshot{}, err
 	}
-	opts, err := s.NormalizeSearchOptions(ctx, SearchOptions{ContentVersionIDs: scope.ContentVersionIDs})
+	opts, err := s.normalizeSearchOptionsWithQuerier(ctx, tx, SearchOptions{ContentVersionIDs: scope.ContentVersionIDs})
 	if err != nil {
 		return ProcessingCoverageSnapshot{}, err
 	}
@@ -79,11 +108,6 @@ func (s *Store) ProcessingCoverage(ctx context.Context, scope ProcessingCoverage
 		}
 		seen[binding.BindingID] = struct{}{}
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return ProcessingCoverageSnapshot{}, fmt.Errorf("starting processing coverage snapshot: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
 	_, profileErr := loadProcessingProfile(ctx, tx, scope.ProcessingProfileFingerprint)
 	if profileErr != nil && !errors.Is(profileErr, ErrNotFound) {
 		return ProcessingCoverageSnapshot{}, profileErr
@@ -204,9 +228,6 @@ func (s *Store) ProcessingCoverage(ctx context.Context, scope ProcessingCoverage
 		}
 		item.State = processingCoverageClassState(item)
 		result.Embeddings = append(result.Embeddings, item)
-	}
-	if err := tx.Commit(); err != nil {
-		return ProcessingCoverageSnapshot{}, fmt.Errorf("closing processing coverage snapshot: %w", err)
 	}
 	return result, nil
 }

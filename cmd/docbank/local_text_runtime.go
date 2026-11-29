@@ -72,14 +72,17 @@ func localTextSave(root string, restartPending *atomic.Bool, save func(string, c
 	}
 }
 
-func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error) func([]string, processing.LocalTextTarget) error {
+func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, candidate func(processing.LocalTextTarget, string) (config.Config, []string, error)) func([]string, processing.LocalTextTarget) error {
 	return func(names []string, target processing.LocalTextTarget) error {
-		return saveLocalTextTarget(root, restartPending, save, names, target)
+		return saveLocalTextTarget(root, restartPending, save, names, target, candidate)
 	}
 }
 
-func saveLocalTextTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, names []string, target processing.LocalTextTarget) error {
+func saveLocalTextTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, names []string, target processing.LocalTextTarget, candidate func(processing.LocalTextTarget, string) (config.Config, []string, error)) error {
 	choice, err := mergeLocalTextTargets(root, names, target)
+	if err == nil {
+		err = collectMediaBindings(&choice, names, target, candidate)
+	}
 	if err == nil {
 		err = save(root, choice)
 	}
@@ -95,6 +98,7 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 	if err != nil {
 		return choice, err
 	}
+	choice.MediaBindings = maps.Clone(previous.MediaBindings)
 	if !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
 		choice.MediaProfiles = maps.Clone(previous.MediaProfiles)
 		if previous.EmbeddingServer != "" && strings.HasPrefix(previous.EmbeddingModel, "gemini-embedding-2") {
@@ -107,6 +111,29 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 		}
 	}
 	return choice, nil
+}
+
+func collectMediaBindings(choice *config.LocalTextConfig, names []string, target processing.LocalTextTarget, candidate func(processing.LocalTextTarget, string) (config.Config, []string, error)) error {
+	if choice.MediaBindings == nil {
+		choice.MediaBindings = make(map[string]map[string]string)
+	}
+	for _, name := range names {
+		projected, _, err := candidate(target, name)
+		if err != nil {
+			return err
+		}
+		bindings := make(map[string]string)
+		for _, binding := range projected.ProcessingProfiles[name].Embeddings {
+			p := projected.EmbeddingProfiles[binding]
+			if p.Runtime != nil && p.Runtime.MediaFallbackBinding != "" {
+				bindings[p.Runtime.MediaFallbackBinding] = binding
+			}
+		}
+		if len(bindings) > 0 {
+			choice.MediaBindings[name] = bindings
+		}
+	}
+	return nil
 }
 
 func inheritedLocalText(profiles map[string]processing.ProfileConfig) (config.LocalTextConfig, error) {
@@ -185,17 +212,21 @@ func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.
 	if !strings.HasPrefix(target.EmbeddingModel, "gemini-embedding-2") {
 		if previous, ok := choice.MediaProfiles[name]; ok {
 			var err error
-			cfg, _, err = localTextServerCandidate(cfg, processing.LocalTextTarget{EmbeddingServer: previous.Server, EmbeddingModel: previous.Model, EmbeddingDimensions: previous.Dimensions}, name)
+			cfg, _, err = localTextServerCandidateWithBindings(cfg, processing.LocalTextTarget{EmbeddingServer: previous.Server, EmbeddingModel: previous.Model, EmbeddingDimensions: previous.Dimensions}, name, choice.MediaBindings[name])
 			if err != nil {
 				return cfg, nil, err
 			}
 		}
 	}
-	return localTextServerCandidate(cfg, target, name)
+	return localTextServerCandidateWithBindings(cfg, target, name, choice.MediaBindings[name])
 }
 
 // localTextServerCandidate overlays one recipe with the reviewed server target.
 func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarget, name string) (config.Config, []string, error) {
+	return localTextServerCandidateWithBindings(cfg, target, name, nil)
+}
+
+func localTextServerCandidateWithBindings(cfg config.Config, target processing.LocalTextTarget, name string, saved map[string]string) (config.Config, []string, error) {
 	candidate := cfg
 	candidate.EffectiveProfiles = nil
 	candidate.EmbeddingProfiles = maps.Clone(cfg.EmbeddingProfiles)
@@ -206,7 +237,7 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 		if err != nil {
 			return cfg, nil, err
 		}
-		return localTextServerCandidate(local, target, name)
+		return localTextServerCandidateWithBindings(local, target, name, saved)
 	}
 	if !ok {
 		return cfg, nil, processing.ErrProfileNotConfigured
@@ -238,7 +269,7 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 		}
 		outputName, fallback := binding, ""
 		if direct {
-			kitName, err := mediaKitBinding(cfg, &recipe, binding)
+			kitName, err := mediaKitBinding(cfg, &recipe, binding, saved[binding])
 			if err != nil {
 				return cfg, nil, err
 			}
@@ -264,7 +295,14 @@ func localTextServerCandidate(cfg config.Config, target processing.LocalTextTarg
 	return candidate, retained, nil
 }
 
-func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, binding string) (string, error) {
+func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, binding, saved string) (string, error) {
+	if saved != "" {
+		if slices.Contains(recipe.Embeddings, saved) {
+			return "", fmt.Errorf("embedding binding %q is used in the processing profile", saved)
+		}
+		recipe.Embeddings = append(recipe.Embeddings, saved)
+		return saved, nil
+	}
 	for attempt := 0; attempt <= len(cfg.EmbeddingProfiles)+len(recipe.Embeddings); attempt++ {
 		name := binding + "-kit"
 		if attempt > 0 {

@@ -239,6 +239,12 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, choice, preserved)
 	stop()
+	cfg.EmbeddingProfiles["media-kit"] = cfg.EmbeddingProfiles["semantic"]
+	writeDaemonEmbeddingConfig(t, root, cfg)
+	configData, err = os.ReadFile(configPath)
+	require.NoError(t, err)
+	configData = bytes.Replace(configData, []byte("[embedding_profiles.media.runtime]\n"), []byte(fmt.Sprintf("[embedding_profiles.media.runtime]\ncapability_manifest = %q\n", cfg.EmbeddingProfiles["media"].Runtime.CapabilityManifest)), 1)
+	require.NoError(t, os.WriteFile(configPath, configData, 0600))
 	stopInProcess := startServe(t)
 	defer stopInProcess()
 	waitForDaemon(t, root)

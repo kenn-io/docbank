@@ -182,6 +182,13 @@ func TestKitMediaFallbackCoverage(t *testing.T) {
 	coverage, err := service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID}})
 	require.NoError(t, err)
 	require.Equal(t, "complete", coverage.State)
+	other, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(16, 16, color.Black)))
+	require.NoError(t, err)
+	otherNode, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "missing.png", other.Hash, other.Size, "image/png", processingBlobPhysical(t, other))
+	require.NoError(t, err)
+	require.NoError(t, fixture.blobs.Remove(other.Hash))
+	_, err = service.Coverage(t.Context(), "media", SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{version.ID, otherNode.CurrentVersionID}})
+	require.NoError(t, err)
 }
 
 func TestKitMediaIndexAndSearch(t *testing.T) {

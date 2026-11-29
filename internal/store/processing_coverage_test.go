@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -10,6 +11,30 @@ import (
 
 	"go.kenn.io/docbank/document"
 )
+
+func TestProcessingCoverageGroupsKeepOneSnapshot(t *testing.T) {
+	s, version, profile, _ := newEmbeddingCatalogFixture(t)
+	ctx := t.Context()
+	record := embeddingSetFixture(ctx, s, version, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
+	require.NoError(t, s.StageEmbeddingSet(ctx, record))
+	require.NoError(t, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{Key: EmbeddingHeadKey{version, record.BindingID, record.InputKind}, SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime, FencingToken: 1}))
+	scope := ProcessingCoverageScope{ContentVersionIDs: []string{version}, ProcessingProfileFingerprint: profile.Fingerprint, Bindings: []ProcessingCoverageBinding{{BindingID: "optional"}}}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	before, err := s.processingCoverageTx(ctx, tx, scope)
+	require.NoError(t, err)
+	_, err = s.PurgeDerivatives(ctx, PurgeRequest{All: true})
+	require.NoError(t, err)
+	after, err := s.processingCoverageTx(ctx, tx, scope)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	require.Equal(t, 1, after.Embeddings[0].Complete)
+	require.NoError(t, tx.Commit())
+	current, err := s.ProcessingCoverage(ctx, scope)
+	require.NoError(t, err)
+	require.Zero(t, current.Embeddings[0].Complete)
+}
 
 func TestProcessingCoverageLargeFenceKeepsStatesDisjoint(t *testing.T) {
 	t.Parallel()

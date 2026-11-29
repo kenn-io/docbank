@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/packstore"
 )
 
 // mediaSkippedBindings names the binding of each media fallback pair that
@@ -61,7 +62,8 @@ func (service *Service) coverageSnapshot(ctx context.Context, profile configured
 	}
 	var merged store.ProcessingCoverageSnapshot
 	embeddings := map[string]store.ProcessingClassCoverage{}
-	for n, key := range order {
+	scopes := make([]store.ProcessingCoverageScope, 0, len(order))
+	for _, key := range order {
 		var bindings []store.ProcessingCoverageBinding
 		for _, binding := range profile.portable.Embeddings {
 			if !skips[key][binding.Name] {
@@ -69,11 +71,13 @@ func (service *Service) coverageSnapshot(ctx context.Context, profile configured
 					VectorSpaceID: profile.vectorSpaces[binding.Name], Required: binding.Activation == document.EmbeddingRequired})
 			}
 		}
-		snapshot, err := service.catalog.ProcessingCoverage(ctx, store.ProcessingCoverageScope{
-			ContentVersionIDs: groups[key], ProcessingProfileFingerprint: profile.record.Fingerprint, Bindings: bindings})
-		if err != nil {
-			return store.ProcessingCoverageSnapshot{}, err
-		}
+		scopes = append(scopes, store.ProcessingCoverageScope{ContentVersionIDs: groups[key], ProcessingProfileFingerprint: profile.record.Fingerprint, Bindings: bindings})
+	}
+	snapshots, err := service.catalog.ProcessingCoverageGroups(ctx, scopes)
+	if err != nil {
+		return store.ProcessingCoverageSnapshot{}, err
+	}
+	for n, snapshot := range snapshots {
 		if n == 0 {
 			merged.Renditions = snapshot.Renditions
 		} else {
@@ -102,5 +106,9 @@ func (service *Service) coverageSkippedBindings(ctx context.Context, id string, 
 	if err != nil {
 		return nil, err
 	}
-	return service.mediaSkippedBindings(ctx, version, profile)
+	skipped, err := service.mediaSkippedBindings(ctx, version, profile)
+	if errors.Is(err, packstore.ErrPhysicalMissing) {
+		return map[string]bool{}, nil
+	}
+	return skipped, err
 }
