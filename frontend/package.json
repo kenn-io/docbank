@@ -22,26 +22,26 @@
     "@embedpdf/pdfium": "2.15.1",
     "@embedpdf/svelte-pdf-viewer": "2.15.1",
     "@kenn-io/kit-ui": "git+https://github.com/kenn-io/kit-ui.git#e5a51a63a7242865603dea9931d11a3d1c6af790",
-    "@lucide/svelte": "1.64.0",
+    "@lucide/svelte": "1.78.0",
     "@noble/hashes": "^2.2.0",
     "leaflet": "1.9.4",
     "leaflet.markercluster": "1.5.3",
-    "svelte": "5.57.3",
+    "svelte": "5.59.1",
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1",
+    "@playwright/test": "1.65.1",
     "@sveltejs/vite-plugin-svelte": "7.3.1",
     "@testing-library/svelte": "5.4.2",
-    "@tsconfig/svelte": "5.0.8",
+    "@tsconfig/svelte": "5.0.9",
     "@types/leaflet": "1.9.22",
     "@types/leaflet.markercluster": "1.5.6",
     "@types/node": "26.6.6",
-    "fake-indexeddb": "6.2.7",
-    "ignore": "7.0.14",
-    "jsdom": "31.0.0",
-    "orval": "8.45.0",
-    "svelte-check": "4.7.7",
+    "fake-indexeddb": "6.2.8",
+    "ignore": "7.0.16",
+    "jsdom": "31.0.1",
+    "orval": "8.49.0",
+    "svelte-check": "4.7.8",
     "typescript": "6.0.3",
     "vite": "npm:@voidzero-dev/vite-plus-core@1.5.0",
     "vite-plus": "1.5.0"
@@ -52,5 +52,5 @@
   "engines": {
     "node": ">=24.22.1"
   },
-  "packageManager": "npm@12.2.1"
+  "packageManager": "npm@12.2.3"
 }
