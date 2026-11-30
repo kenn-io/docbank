@@ -45,6 +45,8 @@ type Store struct {
 	photoPublicationMu     sync.Mutex
 	photoPublicationLocks  map[string]*photoPublicationLock
 	photoEvents            photoEventFeed
+	tagTrashMemoMu         sync.Mutex
+	tagTrashMemos          map[string]tagTrashMemo
 	vectorSourceMu         sync.Mutex
 	vectorSourceMemos      map[string]vectorSourceMemo
 	photoStackVectorsMu    sync.Mutex

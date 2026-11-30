@@ -1960,7 +1960,7 @@ CREATE TABLE IF NOT EXISTS node_tags (
 );
 
 CREATE INDEX IF NOT EXISTS node_tags_tag_node ON node_tags(tag_id, node_id);
-CREATE INDEX IF NOT EXISTS node_tags_tag ON node_tags(tag_id);
+DROP INDEX IF EXISTS node_tags_tag;
 
 -- Immutable protocol replay authority deliberately has no tag or node foreign
 -- keys: a committed operation identity survives later deletion and purge.

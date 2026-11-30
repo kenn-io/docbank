@@ -264,3 +264,91 @@ func BenchmarkTaggedNodes(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkTaggedNodesDenseMemo measures the count on a dense tag before and
+// after a snapshot can reuse it. Catalog creation is outside the timer.
+func BenchmarkTaggedNodesDenseMemo(b *testing.B) {
+	for _, largeTrash := range []bool{false, true} {
+		b.Run(fmt.Sprintf("large_trash=%t", largeTrash), func(b *testing.B) {
+			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
+			require.NoError(b, err)
+			b.Cleanup(func() { require.NoError(b, s.Close()) })
+			tag, err := s.CreateTag(b.Context(), "dense")
+			require.NoError(b, err)
+			live, omitted := 500000, 0
+			if largeTrash {
+				live, omitted = 200000, 300000
+			}
+			err = s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+				hash := fmt.Sprintf("%064x", 1)
+				if _, err := tx.ExecContext(b.Context(), `INSERT INTO blobs(hash,size,created_at) VALUES($1,128,'2026-01-01T00:00:00Z')`, hash); err != nil {
+					return err
+				}
+				_, err := tx.ExecContext(b.Context(), `WITH RECURSIVE seq(i) AS (
+					SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000000
+				) INSERT INTO nodes(id,parent_id,name,kind,current_version_id,created_at,modified_at,trashed_at,trash_parent,trash_name)
+				SELECT i+1,$1,printf('node-%d',i),'file',printf('%08x-0000-4000-8000-%012x',i,i),'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',
+					CASE WHEN i>995000 OR ($2 AND (i<=300000 OR (i>500000 AND i<=750000))) THEN '2026-02-01T00:00:00Z' END,
+					CASE WHEN i>995000 OR ($2 AND (i<=300000 OR (i>500000 AND i<=750000))) THEN $1 END,
+					CASE WHEN i>995000 OR ($2 AND (i<=300000 OR (i>500000 AND i<=750000))) THEN printf('node-%d',i) END FROM seq`, s.RootID(), largeTrash)
+				if err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(b.Context(), `WITH RECURSIVE seq(i) AS (
+					SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000000
+				) INSERT INTO content_versions(version_id,node_id,blob_hash,size,mime_type,recorded_at,node_revision,introduced_operation_id,transition_kind)
+				SELECT printf('%08x-0000-4000-8000-%012x',i,i),i+1,$1,128,'application/octet-stream',
+					'2026-01-01T00:00:00Z',1,printf('%08x-0000-4000-8000-%012x',i,i),'content_create' FROM seq`, hash); err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(b.Context(), `INSERT INTO node_tags(node_id,tag_id) SELECT id,$1 FROM nodes WHERE id BETWEEN 2 AND 500001`, tag.ID); err != nil {
+					return err
+				}
+				_, err = tx.ExecContext(b.Context(), `UPDATE tags SET assignment_count=500000 WHERE id=$1`, tag.ID)
+				return err
+			})
+			require.NoError(b, err)
+			for _, mode := range []string{"cold", "warm", "after_write", "concurrent_write"} {
+				b.Run(mode, func(b *testing.B) {
+					var writes int
+					for b.Loop() {
+						b.StopTimer()
+						var writerDone chan error
+						switch mode {
+						case "cold":
+							s.tagTrashMemoMu.Lock()
+							clear(s.tagTrashMemos)
+							s.tagTrashMemoMu.Unlock()
+						case "warm":
+							_, _, _, err = s.LiveTaggedNodes(b.Context(), tag.ID, 50, 0)
+							require.NoError(b, err)
+						case "after_write":
+							writes++
+							_, err = s.Mkdir(b.Context(), s.RootID(), fmt.Sprintf("write-%d", writes))
+							require.NoError(b, err)
+						case "concurrent_write":
+							writes++
+							writerDone = make(chan error, 1)
+							name := fmt.Sprintf("concurrent-%d", writes)
+							go func() {
+								_, writeErr := s.Mkdir(b.Context(), s.RootID(), name)
+								writerDone <- writeErr
+							}()
+						}
+						b.StartTimer()
+						nodes, gotLive, gotOmitted, err := s.LiveTaggedNodes(b.Context(), tag.ID, 50, 0)
+						require.NoError(b, err)
+						require.Equal(b, live, gotLive)
+						require.Equal(b, omitted, gotOmitted)
+						require.Len(b, nodes, 50)
+						if writerDone != nil {
+							b.StopTimer()
+							require.NoError(b, <-writerDone)
+							b.StartTimer()
+						}
+					}
+				})
+			}
+		})
+	}
+}

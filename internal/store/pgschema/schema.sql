@@ -386,7 +386,6 @@ CREATE INDEX photo_technical_metadata_location
     ON {{schema}}.photo_technical_metadata(latitude, longitude);
 
 CREATE INDEX node_tags_tag_node ON {{schema}}.node_tags(tag_id, node_id);
-CREATE INDEX node_tags_tag ON {{schema}}.node_tags(tag_id);
 
 CREATE INDEX photo_files_asset ON {{schema}}.photo_files(asset_id, role, file_id);
 

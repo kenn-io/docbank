@@ -497,6 +497,10 @@ func checkPackageImportDiscardRepairsOrRetainsPhotoAssets(t *testing.T, newStore
 				_, err = s.AssignTag(t.Context(), tag.ID, id, UnconditionalRev)
 				require.NoError(t, err)
 			}
+			_, live, omitted, err := s.LiveTaggedNodes(t.Context(), tag.ID, 10, 0)
+			require.NoError(t, err)
+			require.Equal(t, 3, live)
+			require.Zero(t, omitted)
 			_, before, err := s.VaultChanges(t.Context(), "", 500)
 			require.NoError(t, err)
 			asset, err := s.PhotoAssetForNode(t.Context(), image.ID)
@@ -517,6 +521,14 @@ func checkPackageImportDiscardRepairsOrRetainsPhotoAssets(t *testing.T, newStore
 			}
 			require.NoError(t, err)
 			assertTagAssignmentCounts(t, s)
+			_, live, omitted, err = s.LiveTaggedNodes(t.Context(), tag.ID, 10, 0)
+			require.NoError(t, err)
+			if outcome == "checkout-pinned" {
+				require.Equal(t, 2, live)
+			} else {
+				require.Equal(t, 1, live)
+			}
+			require.Zero(t, omitted)
 			changes, _, err := s.VaultChanges(t.Context(), before, 500)
 			require.NoError(t, err)
 			if outcome == "checkout-pinned" {

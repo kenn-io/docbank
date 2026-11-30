@@ -2,6 +2,8 @@ package store
 
 import (
 	"database/sql"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"uuid"
 
@@ -343,6 +345,18 @@ func checkTaggedNodePagesKeepCurrentMetadataAndTrashCounts(t *testing.T, open fu
 	require.Empty(t, nodes)
 	require.Equal(t, 2, total)
 	require.Equal(t, 1, omitted)
+	_, _, err = s.Restore(ctx, trashed.ID, UnconditionalRev)
+	require.NoError(t, err)
+	_, total, omitted, err = s.LiveTaggedNodes(ctx, tag.ID, 1, 0)
+	require.NoError(t, err)
+	require.Equal(t, 3, total)
+	require.Zero(t, omitted)
+	_, _, err = s.Trash(ctx, trashed.ID, UnconditionalRev)
+	require.NoError(t, err)
+	_, total, omitted, err = s.LiveTaggedNodes(ctx, tag.ID, 1, 0)
+	require.NoError(t, err)
+	require.Equal(t, 2, total)
+	require.Equal(t, 1, omitted)
 	nodes, total, err = s.TaggedNodes(ctx, tag.ID, 1, 3)
 	require.NoError(t, err)
 	require.Empty(t, nodes)
@@ -540,10 +554,206 @@ func checkTagAssignmentCountsStayExact(t *testing.T, open func(*testing.T) *Stor
 	assertTagAssignmentCounts(t, s)
 }
 
-func TestTaggedNodesCountUsesTagIndex(t *testing.T) {
+func TestTaggedNodesCountUsesIndexes(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	plan := explainQueryPlan(t, s, taggedTrashedCountSQL, "00000000-0000-4000-8000-000000000001")
-	assert.Contains(t, plan, "node_tags_tag_node")
-	assert.NotContains(t, plan, "nodes_trashed")
+	const id = "00000000-0000-4000-8000-000000000001"
+	assert.Contains(t, explainQueryPlan(t, s, taggedTrashedByTagSQL, id), "node_tags_tag_node")
+	assert.Contains(t, explainQueryPlan(t, s, taggedTrashedByTrashSQL, id), "nodes_trashed")
+}
+
+func TestLiveTaggedNodesMemoSnapshot(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	tag, err := s.CreateTag(ctx, "records")
+	require.NoError(t, err)
+	node, err := s.Mkdir(ctx, s.RootID(), "record")
+	require.NoError(t, err)
+	_, err = s.AssignTag(ctx, tag.ID, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+
+	var counts atomic.Int64
+	readDB := s.db
+	release := make(chan struct{})
+	close(release)
+	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
+		if strings.Contains(query, "SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt") || strings.Contains(query, "SELECT COUNT(*) FROM node_tags nt CROSS JOIN nodes n") {
+			counts.Add(1)
+		}
+	}})
+	t.Cleanup(func() { require.NoError(t, s.db.Close()); require.NoError(t, readDB.Close()) })
+	check := func(wantLive, wantOmitted int) {
+		t.Helper()
+		_, live, omitted, err := s.LiveTaggedNodes(ctx, tag.ID, 10, 0)
+		require.NoError(t, err)
+		require.Equal(t, wantLive, live)
+		require.Equal(t, wantOmitted, omitted)
+	}
+	check(1, 0)
+	check(1, 0)
+	require.EqualValues(t, 1, counts.Load())
+	_, _, err = s.TaggedNodes(ctx, tag.ID, 10, 0)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, counts.Load())
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	current, err := nodeByIDTx(ctx, tx, node.ID)
+	require.NoError(t, err)
+	require.NoError(t, s.trashNodeTx(ctx, tx, current, nowRFC3339()))
+	require.NoError(t, tx.Rollback())
+	check(1, 0)
+	require.EqualValues(t, 1, counts.Load())
+
+	old, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = old.Rollback() })
+	count, err := s.tagTrashedCount(ctx, old, tag.ID)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	_, _, err = s.Trash(ctx, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(0, 1)
+	require.EqualValues(t, 2, counts.Load())
+	count, err = s.tagTrashedCount(ctx, old, tag.ID)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	require.NoError(t, old.Rollback())
+	check(0, 1)
+	require.EqualValues(t, 3, counts.Load(), "old snapshot must not replace the newer memo")
+
+	_, err = s.UnassignTag(ctx, tag.ID, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(0, 0)
+	_, err = s.AssignTag(ctx, tag.ID, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(0, 1)
+	_, _, err = s.Restore(ctx, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(1, 0)
+	_, _, err = s.Trash(ctx, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(0, 1)
+	_, err = s.TrashEmpty(ctx, 0, true)
+	require.NoError(t, err)
+	check(0, 0)
+	require.EqualValues(t, 8, counts.Load())
+}
+
+func checkLiveTaggedNodesMemoInvalidation(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	tag, err := s.CreateTag(ctx, "records")
+	require.NoError(t, err)
+	parent, err := s.Mkdir(ctx, s.RootID(), "parent")
+	require.NoError(t, err)
+	child, err := s.Mkdir(ctx, parent.ID, "child")
+	require.NoError(t, err)
+	for _, id := range []int64{parent.ID, child.ID} {
+		_, err = s.AssignTag(ctx, tag.ID, id, UnconditionalRev)
+		require.NoError(t, err)
+	}
+	check := func(live, trashed int) {
+		t.Helper()
+		for range 2 {
+			_, got, omitted, err := s.LiveTaggedNodes(ctx, tag.ID, 10, 0)
+			require.NoError(t, err)
+			require.Equal(t, live, got)
+			require.Equal(t, trashed, omitted)
+		}
+	}
+	check(2, 0)
+	_, _, err = s.Trash(ctx, child.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(1, 1)
+	_, _, err = s.Trash(ctx, parent.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(0, 2)
+	_, _, err = s.Restore(ctx, parent.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(1, 1)
+	_, err = s.UnassignTag(ctx, tag.ID, child.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(1, 0)
+	_, err = s.AssignTag(ctx, tag.ID, child.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(1, 1)
+	_, _, err = s.Restore(ctx, child.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(2, 0)
+	_, _, err = s.Trash(ctx, parent.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(0, 2)
+	_, err = s.TrashEmpty(ctx, 0, true)
+	require.NoError(t, err)
+	check(0, 0)
+}
+
+func TestLiveTaggedNodesMemoAudited(t *testing.T) {
+	t.Parallel()
+	s := newAuditedMoveStore(t)
+	ctx := t.Context()
+	tag, err := s.CreateTag(ctx, "audited")
+	require.NoError(t, err)
+	parent, err := s.NodeByPath(ctx, "/Projects/Work")
+	require.NoError(t, err)
+	child, err := s.NodeByPath(ctx, "/Projects/Work/child.txt")
+	require.NoError(t, err)
+	for _, id := range []int64{parent.ID, child.ID} {
+		_, err = s.AssignTag(ctx, tag.ID, id, UnconditionalRev)
+		require.NoError(t, err)
+	}
+	check := func(live, omitted int) {
+		t.Helper()
+		_, gotLive, gotOmitted, err := s.LiveTaggedNodes(ctx, tag.ID, 10, 0)
+		require.NoError(t, err)
+		require.Equal(t, live, gotLive)
+		require.Equal(t, omitted, gotOmitted)
+	}
+	check(2, 0)
+	_, _, err = s.Trash(ctx, parent.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(0, 2)
+	_, _, err = s.Restore(ctx, parent.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(2, 0)
+}
+
+func TestLiveTaggedNodesMemoAcrossPostgresStores(t *testing.T) {
+	t.Parallel()
+	_, owner, login := newTemplateDatabase(t)
+	reader := openPostgresStore(t, owner, login)
+	writer := openPostgresStore(t, owner, login)
+	ctx := t.Context()
+	tag, err := writer.CreateTag(ctx, "shared")
+	require.NoError(t, err)
+	node, err := writer.Mkdir(ctx, writer.RootID(), "shared-node")
+	require.NoError(t, err)
+	_, err = writer.AssignTag(ctx, tag.ID, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+	_, live, omitted, err := reader.LiveTaggedNodes(ctx, tag.ID, 10, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, live)
+	require.Zero(t, omitted)
+	old, err := reader.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = old.Rollback() })
+	count, err := reader.tagTrashedCount(ctx, old, tag.ID)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	_, _, err = writer.Trash(ctx, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+	_, live, omitted, err = reader.LiveTaggedNodes(ctx, tag.ID, 10, 0)
+	require.NoError(t, err)
+	require.Zero(t, live)
+	require.Equal(t, 1, omitted)
+	count, err = reader.tagTrashedCount(ctx, old, tag.ID)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	require.NoError(t, old.Rollback())
+	_, live, omitted, err = reader.LiveTaggedNodes(ctx, tag.ID, 10, 0)
+	require.NoError(t, err)
+	require.Zero(t, live)
+	require.Equal(t, 1, omitted)
 }
