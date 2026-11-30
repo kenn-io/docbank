@@ -331,8 +331,8 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 	}
 }
 
-// Released tables, triggers, and views are frozen. Only new non-unique indexes
-// that startup creates in place may be added without a cutover adapter.
+// Released tables, triggers, and views are frozen. Startup may add non-unique
+// indexes and retire v48's redundant node_tags_tag index in place.
 func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 	t.Parallel()
 	for _, version := range releasedStorageSchemaVersions {
