@@ -130,10 +130,11 @@ func (s *Store) ListDocuments(
 	defer func() { _ = tx.Rollback() }()
 
 	var root Node
-	flat, walk := false, false
+	var dirs []catalogDirectory
+	walk := false
 	if boundary == nil && !normalized.SourcePresent && normalized.PathPrefix == "/" &&
 		normalized.Sort == DocumentCatalogSortPath && normalized.Direction == DocumentCatalogDirectionAscending {
-		root, flat, walk, err = flatDocumentCatalogRoot(ctx, tx, s.rootID, s.postgresSchema != "")
+		root, dirs, walk, err = documentCatalogRoot(ctx, tx, s.rootID, s.postgresSchema != "")
 	} else {
 		root, err = s.nodeByPath(ctx, tx, normalized.PathPrefix)
 	}
@@ -141,16 +142,12 @@ func (s *Store) ListDocuments(
 		return DocumentCatalogPage{}, fmt.Errorf("resolving document catalog prefix: %w", err)
 	}
 	var page DocumentCatalogPage
-	if flat {
-		if page, flat, err = s.queryFlatRootPage(ctx, tx, normalized, root.ID); err != nil {
-			return DocumentCatalogPage{}, err
-		}
-	} else if walk {
-		if page, flat, err = s.queryBoundedTreePage(ctx, tx, normalized, root.ID); err != nil {
+	if walk {
+		if page, walk, err = s.queryBoundedTreePage(ctx, tx, normalized, root.ID, dirs); err != nil {
 			return DocumentCatalogPage{}, err
 		}
 	}
-	if !flat {
+	if !walk {
 		args := append(documentCatalogArgs(root.ID, normalized.PathPrefix), normalized.SourcePresent)
 		if page, err = s.queryDocumentCatalogPage(ctx, tx, normalized, boundary, traversal, args); err != nil {
 			return DocumentCatalogPage{}, err
@@ -416,60 +413,52 @@ func documentCatalogFirstPageProjection(postgres bool) string {
  ORDER BY d.path,d.node_id,h.profile_fingerprint,h.attachment_id`
 }
 
-// Bound child queries after the root lookup, before enrichment or fallback.
-const maxDocumentCatalogChildQueries = 10
+// At most four folders are checked before falling back to the subtree query.
+const maxDocumentCatalogDirectories = 4
 
-// Reserve one directory check and one file batch for the root.
-const maxDocumentCatalogDirectories = maxDocumentCatalogChildQueries/2 - 1
-
-// flatDocumentCatalogRootSQL selects the flat path, bounded directory walk,
-// or subtree query. The name check matches the partial index
-// nodes_live_oversized_file_names, which SQLite would otherwise pass over.
-func flatDocumentCatalogRootSQL(postgres bool) string {
+// documentCatalogRootSQL loads root metadata, a bounded directory batch, and
+// the indexed oversized-file check in the same snapshot. Counting makes
+// PostgreSQL use the partial index when it overestimates oversized names.
+func documentCatalogRootSQL(postgres bool) string {
 	index := " INDEXED BY nodes_live_oversized_file_names"
 	if postgres {
 		index = ""
 	}
-	return `SELECT ` + nodeCols + `,
-  CASE WHEN EXISTS(SELECT 1 FROM nodes WHERE parent_id=n.id AND kind='dir' AND trashed_at IS NULL)
-   THEN CASE WHEN EXISTS(SELECT 1 FROM nodes WHERE parent_id=n.id AND kind='dir' AND trashed_at IS NULL LIMIT 1 OFFSET ` +
-		strconv.Itoa(maxDocumentCatalogDirectories) + `) THEN 0 ELSE 2 END
-   WHEN EXISTS(SELECT 1 FROM nodes` + index + ` WHERE parent_id=n.id AND trashed_at IS NULL AND kind='file' AND length(name)>` +
-		strconv.Itoa(MaxDocumentCatalogNameCharacters) + `) THEN 0 ELSE 1 END
- FROM ` + nodeFrom + ` WHERE n.id=$1`
+	return `SELECT ` + nodeCols + `,COALESCE(child.id,0),COALESCE(child.name,''),
+ (SELECT COUNT(*)>0 FROM nodes` + index + ` WHERE parent_id=$1 AND trashed_at IS NULL AND kind='file' AND length(name)>` +
+		strconv.Itoa(MaxDocumentCatalogNameCharacters) + `)
+ FROM ` + nodeFrom + ` LEFT JOIN (SELECT id,name FROM nodes WHERE parent_id=$1 AND trashed_at IS NULL AND kind='dir'
+ ORDER BY name LIMIT ` + strconv.Itoa(maxDocumentCatalogDirectories+1) + `) child ON TRUE WHERE n.id=$1`
 }
 
-// flatDocumentCatalogRoot selects a first-page strategy from the root's live
-// directories and oversized filenames.
-func flatDocumentCatalogRoot(ctx context.Context, tx *sql.Tx, rootID int64, postgres bool) (Node, bool, bool, error) {
-	var mode int
-	root, err := scanNode(tx.QueryRowContext(ctx, flatDocumentCatalogRootSQL(postgres), rootID), &mode)
+func documentCatalogRoot(ctx context.Context, tx *sql.Tx, rootID int64, postgres bool) (Node, []catalogDirectory, bool, error) {
+	rows, err := tx.QueryContext(ctx, documentCatalogRootSQL(postgres), rootID)
 	if err != nil {
-		return Node{}, false, false, fmt.Errorf("node %d: %w", rootID, err)
+		return Node{}, nil, false, fmt.Errorf("node %d: %w", rootID, err)
 	}
-	return root, mode == 1, mode == 2, nil
-}
-
-func flatRootPageSQL(postgres bool) string {
-	return `WITH page AS (
-  SELECT n.id AS node_id,cv.version_id AS content_version_id,'/'||n.name AS path,n.name,
-   COALESCE(cv.mime_type,'') AS media_type,cv.size,n.modified_at
-  FROM nodes n LEFT JOIN content_versions cv ON cv.node_id=n.id AND cv.version_id=n.current_version_id
-  WHERE n.id IN (` + directoryChildrenPageIDsSQL + `)
- )` + documentCatalogFirstPageProjection(postgres)
-}
-
-// queryFlatRootPage reads the first path page of a root holding only files,
-// where kind and name order equals path order. It reports false when a child
-// has no current version, which the subtree query skips.
-func (s *Store) queryFlatRootPage(
-	ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, rootID int64,
-) (DocumentCatalogPage, bool, error) {
-	rows, err := tx.QueryContext(ctx, flatRootPageSQL(s.postgresSchema != ""), rootID, query.PageSize+1, 0)
-	if err != nil {
-		return DocumentCatalogPage{}, false, fmt.Errorf("querying document catalog page: %w", err)
+	defer func() { _ = rows.Close() }()
+	var root Node
+	var children []catalogDirectory
+	var longName bool
+	for rows.Next() {
+		var child catalogDirectory
+		var name string
+		root, err = scanNode(rows, &child.id, &name, &longName)
+		if err != nil {
+			return Node{}, nil, false, err
+		}
+		if child.id != 0 {
+			child.path = "/" + name
+			children = append(children, child)
+		}
 	}
-	return scanFirstDocumentCatalogPage(rows, query)
+	if err := rows.Err(); err != nil {
+		return Node{}, nil, false, fmt.Errorf("reading document catalog root: %w", err)
+	}
+	if root.ID == 0 {
+		return Node{}, nil, false, ErrNotFound
+	}
+	return root, children, !longName && len(children) <= maxDocumentCatalogDirectories, nil
 }
 
 // scanFirstDocumentCatalogPage keeps versionless files on the subtree path,

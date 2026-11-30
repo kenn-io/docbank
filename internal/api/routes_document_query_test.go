@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/sqlite"
 )
 
 func TestSourcePresentHTTPReads(t *testing.T) {
@@ -91,6 +92,57 @@ func TestDocumentCatalogRouteReturnsNormalizedBoundedPages(t *testing.T) {
 	var back api.DocumentPage
 	require.NoError(t, json.Unmarshal([]byte(body), &back))
 	assert.Equal(t, []api.DocumentSummary{first.Items[0], first.Items[1]}, back.Items)
+}
+
+func TestDocumentCatalogRouteKeepsFilteredAndCursorRequestsOnSubtreeQuery(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	run, err := s.BeginIngest(t.Context(), "watch", "notes")
+	require.NoError(t, err)
+	_, err = s.IngestFileExact(t.Context(), run, s.RootID(), "a.txt", testHash("route-a"), 1, "text/plain", "a.txt", "")
+	require.NoError(t, err)
+	for i, name := range []string{"b.txt", "c.txt"} {
+		_, err = s.CreateFile(t.Context(), s.RootID(), name, testHash(name), int64(i+2), "text/plain")
+		require.NoError(t, err)
+	}
+	response, body := get(t, ts, "/api/v1/documents?page_size=1", nil)
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	var first api.DocumentPage
+	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	require.NotEmpty(t, first.NextCursor)
+
+	// Removing the fast path's forced index makes an accidental use observable.
+	db, err := s.SQLiteDriver().Open(s.DBPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	_, err = db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=$1 WHERE parent_id=$2`, "2026-01-01T00:00:00Z", s.RootID())
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), "DROP INDEX nodes_live_oversized_file_names")
+	require.NoError(t, err)
+	response, body = get(t, ts, "/api/v1/documents?page_size=1", nil)
+	require.Equal(t, http.StatusInternalServerError, response.StatusCode, body)
+	for _, tc := range []struct {
+		name  string
+		query string
+		path  string
+	}{
+		{"source present", "page_size=1&source_present=true", "/a.txt"},
+		{"cursor", "page_size=1&cursor=" + url.QueryEscape(first.NextCursor), "/b.txt"},
+		{"descending", "page_size=1&direction=desc", "/c.txt"},
+		{"name", "page_size=1&sort=name", "/a.txt"},
+		{"size", "page_size=1&sort=size", "/a.txt"},
+		{"modified", "page_size=1&sort=modified_at", "/a.txt"},
+		{"media type", "page_size=1&sort=media_type", "/a.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, body := get(t, ts, "/api/v1/documents?"+tc.query, nil)
+			require.Equal(t, http.StatusOK, response.StatusCode, body)
+			var page api.DocumentPage
+			require.NoError(t, json.Unmarshal([]byte(body), &page))
+			require.Len(t, page.Items, 1)
+			require.Equal(t, tc.path, page.Items[0].Path)
+		})
+	}
 }
 
 func TestDocumentCatalogRoutePaginatesMaximumLegalPath(t *testing.T) {
