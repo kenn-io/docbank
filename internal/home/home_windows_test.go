@@ -37,13 +37,28 @@ func TestEnsureDirectoriesLeavesCorrectFoldersAlone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			layout := Layout{Root: t.TempDir()}
 			require.NoError(t, layout.EnsureDirectories())
-			dirs := map[string]string{"root": layout.Root, "blobs": layout.BlobsDir(), "tmp": layout.BlobTmpDir(), "spool": layout.EmailPDFSpoolDir(), "logs": layout.LogsDir()}
+			dirs := layoutDirs(layout)
 			setChangeTime(t, dirs[name])
 			before := changeTime(t, dirs[name])
+			require.NoError(t, safefileio.EnsurePrivateDir(dirs[name]))
+			if changeTime(t, dirs[name]) == before {
+				t.Skip("filesystem does not update directory change time on DACL writes")
+			}
+			setChangeTime(t, dirs[name])
+			before = changeTime(t, dirs[name])
 			require.NoError(t, layout.EnsureDirectories())
 			require.Equal(t, before, changeTime(t, dirs[name]))
 		})
 	}
+}
+
+type fileBasicInfo struct {
+	creationTime, lastAccessTime, lastWriteTime, changeTime int64
+	attributes, padding                                     uint32
+}
+
+func layoutDirs(layout Layout) map[string]string {
+	return map[string]string{"root": layout.Root, "blobs": layout.BlobsDir(), "tmp": layout.BlobTmpDir(), "spool": layout.EmailPDFSpoolDir(), "logs": layout.LogsDir()}
 }
 
 func setChangeTime(t *testing.T, path string) {
@@ -53,10 +68,7 @@ func setChangeTime(t *testing.T, path string) {
 	handle, err := windows.CreateFile(name, windows.FILE_WRITE_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, windows.CloseHandle(handle)) })
-	info := struct {
-		creationTime, lastAccessTime, lastWriteTime, changeTime int64
-		attributes, padding                                     uint32
-	}{changeTime: 132223104000000000}
+	info := fileBasicInfo{changeTime: 132223104000000000}
 	// #nosec G103 -- info matches FILE_BASIC_INFO and remains live during the call.
 	require.NoError(t, windows.SetFileInformationByHandle(handle, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))))
 }
@@ -66,21 +78,44 @@ func TestEnsureDirectoriesRepairsWrongFolder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			layout := Layout{Root: t.TempDir()}
 			require.NoError(t, layout.EnsureDirectories())
-			dirs := map[string]string{"root": layout.Root, "blobs": layout.BlobsDir(), "tmp": layout.BlobTmpDir(), "spool": layout.EmailPDFSpoolDir(), "logs": layout.LogsDir()}
-			everyone, err := windows.CreateWellKnownSid(windows.WinWorldSid)
-			require.NoError(t, err)
-			dacl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
-				AccessPermissions: windows.GENERIC_ALL,
-				AccessMode:        windows.GRANT_ACCESS,
-				Inheritance:       windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-				Trustee:           windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_WELL_KNOWN_GROUP, TrusteeValue: windows.TrusteeValueFromSID(everyone)},
-			}}, nil)
-			require.NoError(t, err)
-			require.NoError(t, windows.SetNamedSecurityInfo(dirs[name], windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil))
+			dirs := layoutDirs(layout)
+			setEveryoneDACL(t, dirs[name])
 			require.NoError(t, layout.EnsureDirectories())
 			require.NoError(t, safefileio.ValidatePrivateDir(dirs[name]))
 		})
 	}
+}
+
+func TestEnsureDirectoriesLeavesMovedChildDACL(t *testing.T) {
+	layout := Layout{Root: t.TempDir()}
+	require.NoError(t, layout.EnsureDirectories())
+	source := t.TempDir()
+	setEveryoneDACL(t, source)
+	file := filepath.Join(source, "child")
+	require.NoError(t, os.WriteFile(file, []byte("data"), 0o600))
+	moved := filepath.Join(layout.BlobsDir(), "child")
+	require.NoError(t, os.Rename(file, moved))
+	before, err := windows.GetNamedSecurityInfo(moved, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	require.Contains(t, before.String(), "WD")
+	require.NoError(t, layout.EnsureDirectories())
+	after, err := windows.GetNamedSecurityInfo(moved, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	require.Equal(t, before.String(), after.String())
+}
+
+func setEveryoneDACL(t *testing.T, path string) {
+	t.Helper()
+	everyone, err := windows.CreateWellKnownSid(windows.WinWorldSid)
+	require.NoError(t, err)
+	dacl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
+		AccessPermissions: windows.GENERIC_ALL,
+		AccessMode:        windows.GRANT_ACCESS,
+		Inheritance:       windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+		Trustee:           windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_WELL_KNOWN_GROUP, TrusteeValue: windows.TrusteeValueFromSID(everyone)},
+	}}, nil)
+	require.NoError(t, err)
+	require.NoError(t, windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil))
 }
 
 func changeTime(t *testing.T, path string) int64 {
@@ -90,10 +125,7 @@ func changeTime(t *testing.T, path string) int64 {
 	handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, windows.CloseHandle(handle)) })
-	var info struct {
-		creationTime, lastAccessTime, lastWriteTime, changeTime int64
-		attributes, padding                                     uint32
-	}
+	var info fileBasicInfo
 	// #nosec G103 -- info matches FILE_BASIC_INFO and remains live during the call.
 	err = windows.GetFileInformationByHandleEx(handle, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
 	require.NoError(t, err)
