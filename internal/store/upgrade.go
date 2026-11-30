@@ -244,6 +244,7 @@ func prepareReleasedSchemaUpgrade(ctx context.Context, path string, driver docsq
 	case kind.fresh, kind.current:
 		return cleanupStaleUpgradeFiles(path)
 	case kind.source != nil:
+		upgradeProgress(ctx, fmt.Sprintf("Upgrading vault from version %d to %d. Large vaults may take several minutes.", kind.source.version, currentStorageSchemaVersion))
 		upgradeProgress(ctx, "Upgrading vault: copying metadata")
 		return cutoverReleasedDatabase(ctx, path, driver, *kind.source)
 	default:

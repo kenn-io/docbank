@@ -590,8 +590,19 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 	var offset int64
 	var pending string
 	upgrading := false
+	var upgradeStarted, lastUpgradeNotice time.Time
 	for {
-		upgrading = readUpgradeProgress(logFile, &offset, &pending, ctx) || upgrading
+		if readUpgradeProgress(logFile, &offset, &pending, ctx) && !upgrading {
+			upgrading = true
+			upgradeStarted = time.Now()
+			lastUpgradeNotice = upgradeStarted
+		}
+		if upgrading && time.Since(lastUpgradeNotice) >= 30*time.Second {
+			if w, ok := ctx.Value(progressWriterKey{}).(io.Writer); ok {
+				_, _ = fmt.Fprintf(w, "Upgrading vault: %s elapsed\n", time.Since(upgradeStarted).Round(time.Second))
+			}
+			lastUpgradeNotice = time.Now()
+		}
 		rec, _, ok, err := discoverWithOptions(ctx, root, opts)
 		if err == nil && ok {
 			return rec, nil
