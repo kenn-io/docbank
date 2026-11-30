@@ -72,9 +72,17 @@ type VaultServiceDeps struct {
 	// CommitUpload, when set, decides whether a received and verified upload
 	// commits. The host calls commit to let it, and may hold a lock around
 	// the call so that withdrawing an uploader's access and a commit have a
-	// definite order. Returning without calling commit refuses the upload:
-	// its bytes are discarded and the client receives 403.
+	// definite order. Returning nil without calling commit refuses the
+	// upload and the client receives 403. Returning an error without calling
+	// commit means the host could not decide, and the client receives 503.
+	// In both cases the upload's bytes are removed.
 	CommitUpload func(ctx context.Context, commit func() error) error
+
+	// RemoveUncommittedUpload deletes the stored bytes of an upload that did
+	// not commit, unless the vault already records them. It runs inside
+	// Mutate, so no other writer can be publishing the same bytes. It is
+	// required with VaultUpload.
+	RemoveUncommittedUpload func(ctx context.Context, hash string) error
 }
 
 // VaultService serves selected vault routes over an already-open vault. It
@@ -102,8 +110,8 @@ func newVaultService(d VaultServiceDeps, extra func(huma.API)) (*VaultService, e
 		}
 	}
 	upload := slices.Contains(d.Capabilities, VaultUpload)
-	if upload && d.Mutate == nil {
-		return nil, errors.New("vault service requires Mutate to serve uploads")
+	if upload && (d.Mutate == nil || d.RemoveUncommittedUpload == nil) {
+		return nil, errors.New("vault service requires Mutate and RemoveUncommittedUpload to serve uploads")
 	}
 	if d.Logger == nil {
 		d.Logger = slog.Default()
@@ -115,7 +123,10 @@ func newVaultService(d VaultServiceDeps, extra func(huma.API)) (*VaultService, e
 	cfg.OpenAPIPath, cfg.DocsPath, cfg.SchemasPath = "", "", ""
 	api := humago.New(mux, cfg)
 	api.UseMiddleware(rejectDeclaredOversizeBodies(api, d.Logger))
-	deps := Deps{Store: d.Store, Blobs: d.Blobs, Logger: d.Logger, CommitUpload: d.CommitUpload}
+	deps := Deps{
+		Store: d.Store, Blobs: d.Blobs, Logger: d.Logger,
+		CommitUpload: d.CommitUpload, RemoveUncommittedUpload: d.RemoveUncommittedUpload,
+	}
 
 	if slices.Contains(d.Capabilities, VaultRead) {
 		registerReadRoutes(api, deps)
@@ -173,7 +184,7 @@ func newVaultService(d VaultServiceDeps, extra func(huma.API)) (*VaultService, e
 		}
 		return 0
 	})
-	service.handler = recoverMiddleware(timeoutMiddleware(mux), d.Logger)
+	service.handler = recoverMiddleware(timeoutMiddleware(inertContentMiddleware(mux)), d.Logger)
 	return service, nil
 }
 
@@ -183,3 +194,19 @@ func (s *VaultService) Handler() http.Handler { return s.handler }
 
 // Routes lists the served routes in path and method order.
 func (s *VaultService) Routes() []VaultRoute { return slices.Clone(s.routes) }
+
+// inertContentMiddleware keeps stored documents from running in a browser. A
+// vault holds whatever was uploaded, including HTML and SVG, and the daemon
+// serves it to API clients only. A host may put this service on an origin its
+// own pages and cookies use, where a document opened in a tab would run
+// script with the host's authority. Every response is therefore a download
+// that the browser may neither sniff nor execute.
+func inertContentMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := w.Header()
+		header.Set("X-Content-Type-Options", "nosniff")
+		header.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		header.Set("Content-Disposition", "attachment")
+		next.ServeHTTP(w, r)
+	})
+}

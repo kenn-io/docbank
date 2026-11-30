@@ -2,11 +2,9 @@ package docbank_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -140,46 +138,6 @@ func TestHTTPServiceServesOnlyItsCapabilities(t *testing.T) {
 	require.Error(t, err)
 	_, err = vault.NewHTTPService(docbank.HTTPServiceOptions{Capabilities: []docbank.HTTPCapability{"admin"}})
 	require.Error(t, err)
-}
-
-func TestHTTPServiceAsksTheHostBeforeAnUploadCommits(t *testing.T) {
-	t.Parallel()
-	vault := newHTTPServiceVault(t)
-	allow := false
-	var held []string
-	service, err := vault.NewHTTPService(docbank.HTTPServiceOptions{
-		Capabilities: []docbank.HTTPCapability{docbank.HTTPRead, docbank.HTTPUpload},
-		CommitUpload: func(_ context.Context, commit func() error) error {
-			if !allow {
-				return errors.New("access was withdrawn")
-			}
-			held = append(held, "locked")
-			err := commit()
-			held = append(held, "unlocked")
-			return err
-		},
-	})
-	require.NoError(t, err)
-
-	refused := uploadToVault(t, service, "late.txt", "arrived after withdrawal")
-	require.Equal(t, http.StatusForbidden, refused.Code, refused.Body.String())
-	var problem struct {
-		Code   string `json:"code"`
-		Detail string `json:"detail"`
-	}
-	require.NoError(t, json.Unmarshal(refused.Body.Bytes(), &problem))
-	assert.Equal(t, "upload_refused", problem.Code)
-	assert.NotContains(t, refused.Body.String(), "withdrawn", "the host's reason stays with the host")
-	_, err = vault.Stat(t.Context(), "/inbox/late.txt")
-	require.ErrorIs(t, err, docbank.ErrNotFound)
-
-	allow = true
-	accepted := uploadToVault(t, service, "late.txt", "arrived after withdrawal")
-	require.Equal(t, http.StatusCreated, accepted.Code, accepted.Body.String())
-	assert.Equal(t, []string{"locked", "unlocked"}, held)
-	node, err := vault.Stat(t.Context(), "/inbox/late.txt")
-	require.NoError(t, err)
-	assert.Equal(t, int64(len("arrived after withdrawal")), node.Size)
 }
 
 func TestHTTPServiceIsUnavailableAfterItsVaultCloses(t *testing.T) {

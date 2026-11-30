@@ -24,7 +24,8 @@ func vaultServiceDeps(t *testing.T, capabilities ...VaultCapability) VaultServic
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	return VaultServiceDeps{
 		Store: metadata, Blobs: blobs, Capabilities: capabilities,
-		Mutate: func(_ context.Context, fn func() error) error { return fn() },
+		Mutate:                  func(_ context.Context, fn func() error) error { return fn() },
+		RemoveUncommittedUpload: func(context.Context, string) error { return nil },
 	}
 }
 

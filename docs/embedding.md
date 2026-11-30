@@ -192,19 +192,34 @@ An upload can stream for a long time, so a check at request start may be stale
 when the bytes are complete. Set `CommitUpload` to recheck access after the
 service receives and verifies the bytes. Call `commit` to accept the upload,
 and hold your own lock around it so withdrawing access and the commit have a
-definite order. Returning without calling `commit` refuses the upload, discards
-the bytes, and answers 403 with code `upload_refused`:
+definite order. Returning `nil` without calling `commit` refuses the upload,
+and the client receives 403 with code `upload_refused`. Returning an error
+without calling `commit` means your application could not decide, such as after
+a failed authorization lookup; the client receives 503 with code
+`upload_undecided` and should retry. In both non-commit cases Docbank removes
+the uploaded bytes:
 
 ```go
 CommitUpload: func(ctx context.Context, commit func() error) error {
     mu.Lock()
     defer mu.Unlock()
-    if !canStillUpload(ctx) {
+    allowed, err := canStillUpload(ctx)
+    if err != nil {
+        return err
+    }
+    if !allowed {
         return nil
     }
     return commit()
 },
 ```
+
+The service marks every response as a download a browser may not sniff or run
+by setting `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`,
+and `Content-Security-Policy: default-src 'none'; sandbox`. A vault can hold
+uploaded HTML and SVG, and your application may serve the service on an origin
+its own pages and cookies use. These headers keep stored content from running
+on that origin. The stored media type and integrity headers are unchanged.
 
 The service stays valid while the vault is open. Each request keeps the vault
 open until it returns, and requests after `Vault.Close` answer 503. Uploads take

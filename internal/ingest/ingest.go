@@ -446,6 +446,9 @@ func (p *PreparedUpload) Discard(ctx context.Context) error {
 	return p.ing.cleanupLoose(ctx, p.result.ComputedHash)
 }
 
+// ComputedHash is the SHA-256 of the bytes this upload stored.
+func (p *PreparedUpload) ComputedHash() string { return p.result.ComputedHash }
+
 // ReplaceContent streams a remote body into durable authority-free storage,
 // verifies its declared identity, then atomically installs a content_replace
 // head under the caller's node-revision precondition.

@@ -190,8 +190,9 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 
 // commitUpload grants a verified upload its authority. A host that embeds the
 // vault service decides in d.CommitUpload whether the commit runs, and holds
-// whatever it needs across it. A host that returns without committing has
-// refused the upload, so the staged bytes are discarded.
+// whatever it needs across it. A host that returns nil without committing has
+// refused the upload. A host that returns an error without committing could
+// not decide. Either way the staged bytes are removed.
 func commitUpload(ctx context.Context, d Deps, prepared *ingest.PreparedUpload, commit func(*ingest.PreparedUpload) error) error {
 	if d.CommitUpload == nil {
 		return commit(prepared)
@@ -206,13 +207,25 @@ func commitUpload(ctx context.Context, d Deps, prepared *ingest.PreparedUpload, 
 		commitErr = commit(prepared)
 		return commitErr
 	})
-	switch {
-	case !ran:
-		refused := NewError(http.StatusForbidden, "upload_refused", "the upload was refused before it committed")
-		return errors.Join(refused, prepared.Discard(ctx))
-	case commitErr != nil:
+	if !ran {
+		// Nothing references the staged bytes, so they must not outlive the
+		// request that brought them.
+		cleanup := prepared.Discard(ctx)
+		if d.RemoveUncommittedUpload != nil {
+			cleanup = d.RemoveUncommittedUpload(ctx, prepared.ComputedHash())
+		}
+		outcome := NewError(http.StatusForbidden, "upload_refused", "the upload was refused before it committed")
+		if hostErr != nil {
+			// The host could not decide. Saying it refused would tell the
+			// client not to retry an upload that may well be allowed.
+			outcome = NewError(http.StatusServiceUnavailable, "upload_undecided", "the upload could not be accepted now; retry it")
+		}
+		return errors.Join(outcome, cleanup)
+	}
+	if commitErr != nil {
 		return commitErr
-	case hostErr != nil:
+	}
+	if hostErr != nil {
 		return errors.New("upload committed, but its host reported a failure afterwards")
 	}
 	return nil

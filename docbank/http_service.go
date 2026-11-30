@@ -37,9 +37,12 @@ type HTTPServiceOptions struct {
 	// request arrived may no longer hold when its bytes are complete. The
 	// service calls CommitUpload at that point. Call commit to let the upload
 	// take effect; hold a lock around the call to give a withdrawal of the
-	// uploader's access and the commit a definite order. Returning without
-	// calling commit refuses the upload: its bytes are discarded and the
-	// client receives 403.
+	// uploader's access and the commit a definite order. Returning nil without
+	// calling commit refuses the upload, and the client receives 403 with
+	// code upload_refused. Returning an error without calling commit means
+	// the decision could not be made, and the client receives 503 with code
+	// upload_undecided so that it retries. In both cases the upload's bytes
+	// are removed.
 	CommitUpload func(ctx context.Context, commit func() error) error
 
 	// Logger receives request failures. Nil uses slog.Default.
@@ -49,7 +52,9 @@ type HTTPServiceOptions struct {
 // HTTPService serves Docbank's HTTP API for this vault to a program that
 // embeds it. It starts no listener and keeps no sessions, cookies, or API
 // key. It authenticates nobody: the host admits each request, then calls
-// ServeHTTP. Requests are served at their /api/v1 paths, so a host that
+// ServeHTTP. Every response is marked as a download that a browser may not
+// sniff or run, so a stored HTML or SVG document cannot act on the host's
+// origin. Requests are served at their /api/v1 paths, so a host that
 // mounts the service under a prefix strips the prefix first.
 //
 // The service lives as long as its vault. After Close it answers 503.
@@ -72,6 +77,7 @@ func (v *Vault) NewHTTPService(opts HTTPServiceOptions) (*HTTPService, error) {
 	inner, err := api.NewVaultService(api.VaultServiceDeps{
 		Store: v.metadata, Blobs: v.blobs, Logger: opts.Logger,
 		Capabilities: capabilities, CommitUpload: opts.CommitUpload,
+		RemoveUncommittedUpload: v.removeUnrecordedLoose,
 		// Uploads wait their turn with every other writer to this vault.
 		Mutate: func(ctx context.Context, fn func() error) error {
 			if err := v.mutation.Lock(ctx); err != nil {

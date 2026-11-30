@@ -92,9 +92,12 @@ type Deps struct {
 	PageRuntime       *pagerender.Runtime // nil reports optional page rendering unavailable
 	// CommitUpload, when set, runs the commit of every upload. See
 	// VaultServiceDeps.CommitUpload.
-	CommitUpload     func(ctx context.Context, commit func() error) error
-	Exports          *processing.ExportWorker
-	TelemetryCapture telemetry.CaptureEndpoint // nil leaves POST /api/daemon/telemetry/events unregistered
+	CommitUpload func(ctx context.Context, commit func() error) error
+	// RemoveUncommittedUpload, when set, deletes the stored bytes of an upload
+	// that did not commit. See VaultServiceDeps.RemoveUncommittedUpload.
+	RemoveUncommittedUpload func(ctx context.Context, hash string) error
+	Exports                 *processing.ExportWorker
+	TelemetryCapture        telemetry.CaptureEndpoint // nil leaves POST /api/daemon/telemetry/events unregistered
 }
 
 // Server is docbank's HTTP API: a huma-described /api/v1 surface plus a
