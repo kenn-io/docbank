@@ -210,7 +210,14 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	sigCtx, sigCancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer sigCancel()
 
-	s, err := store.Open(sigCtx, layout.DBPath())
+	openCtx := store.WithUpgradeProgress(sigCtx, func(phase string) {
+		if background {
+			daemonconn.WriteUpgradeProgress(os.Stderr, phase)
+		} else {
+			_, _ = fmt.Fprintln(os.Stderr, phase)
+		}
+	})
+	s, err := store.Open(openCtx, layout.DBPath())
 	if err != nil {
 		return err
 	}

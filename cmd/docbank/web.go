@@ -49,7 +49,7 @@ browser credentials: do not paste it into logs, issue trackers, or chat.`,
 		if !docweb.Available() {
 			return errors.New("this binary does not contain the web application; rebuild with make build")
 		}
-		c, err := daemonconn.EnsureWeb(cmd.Context())
+		c, err := daemonconn.EnsureWeb(daemonconn.WithUpgradeOutput(cmd.Context(), cmd.ErrOrStderr()))
 		if err != nil {
 			return err
 		}

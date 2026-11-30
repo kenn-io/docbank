@@ -36,7 +36,20 @@ const (
 	daemonStartProblemPrefix        = "DOCBANK_DAEMON_START_PROBLEM="
 	daemonStartProblemVaultLocked   = "vault_locked"
 	daemonStartProblemConfigInvalid = "config_invalid"
+	upgradeProgressPrefix           = "DOCBANK_UPGRADE_PROGRESS="
 )
+
+type progressWriterKey struct{}
+
+// WithUpgradeOutput displays upgrade phases while waiting for daemon startup.
+func WithUpgradeOutput(ctx context.Context, w io.Writer) context.Context {
+	return context.WithValue(ctx, progressWriterKey{}, w)
+}
+
+// WriteUpgradeProgress records an upgrade phase in the bootstrap output.
+func WriteUpgradeProgress(w io.Writer, phase string) {
+	_, _ = fmt.Fprintln(w, upgradeProgressPrefix+phase)
+}
 
 // ErrDaemonConfigInvalid marks a configuration rejected during daemon startup.
 var ErrDaemonConfigInvalid = errors.New("daemon config invalid")
@@ -574,7 +587,11 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 
 	deadline := time.Now().Add(ensureTimeout)
 	opts := discoverOptions(requireVersion)
-	for time.Now().Before(deadline) {
+	var offset int64
+	var pending string
+	upgrading := false
+	for {
+		upgrading = readUpgradeProgress(logFile, &offset, &pending, ctx) || upgrading
 		rec, _, ok, err := discoverWithOptions(ctx, root, opts)
 		if err == nil && ok {
 			return rec, nil
@@ -583,14 +600,33 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 			return kitdaemon.RuntimeRecord{}, daemonStartFailure(
 				logFile, "daemon exited before becoming ready")
 		}
+		if !upgrading && time.Now().After(deadline) {
+			return kitdaemon.RuntimeRecord{}, daemonStartFailure(logFile, fmt.Sprintf("daemon did not become ready within %s", ensureTimeout))
+		}
 		select {
 		case <-ctx.Done():
 			return kitdaemon.RuntimeRecord{}, fmt.Errorf("waiting for daemon: %w", ctx.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return kitdaemon.RuntimeRecord{}, daemonStartFailure(
-		logFile, fmt.Sprintf("daemon did not become ready within %s", ensureTimeout))
+}
+
+func readUpgradeProgress(output *os.File, offset *int64, pending *string, ctx context.Context) bool {
+	buf := make([]byte, 4096)
+	n, _ := output.ReadAt(buf, *offset)
+	*offset += int64(n)
+	lines := strings.Split(*pending+string(buf[:n]), "\n")
+	*pending = lines[len(lines)-1]
+	found := false
+	for _, line := range lines[:len(lines)-1] {
+		if phase, ok := strings.CutPrefix(line, upgradeProgressPrefix); ok {
+			found = true
+			if w, ok := ctx.Value(progressWriterKey{}).(io.Writer); ok {
+				_, _ = fmt.Fprintln(w, phase)
+			}
+		}
+	}
+	return found
 }
 
 func daemonStartFailure(output *os.File, summary string) error {
@@ -622,6 +658,9 @@ func parseDaemonStartOutput(output string) (string, error) {
 	kept := lines[:0]
 	var cause error
 	for _, line := range lines {
+		if strings.HasPrefix(line, upgradeProgressPrefix) {
+			continue
+		}
 		switch strings.TrimSpace(line) {
 		case daemonStartProblemPrefix + daemonStartProblemVaultLocked:
 			cause = home.ErrVaultLocked

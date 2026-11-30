@@ -84,7 +84,9 @@ func TestCompilePhotoPredicatesReuseDocumentVersion(t *testing.T) {
 		for _, photos := range []bool{false, true} {
 			compiled, err := (queryCompiler{photoDisplayMetadata: photos}).compile(t.Context(), compilerQuery(t, text), nil)
 			require.NoError(t, err, text)
-			if photos {
+			if photos && (strings.HasPrefix(text, "camera:") || strings.HasPrefix(text, "lens:")) {
+				require.Contains(t, compiled.predicate.sql, "JOIN photo_file_technical p ON p.file_id=asset.display_file_id", text)
+			} else if photos {
 				require.Contains(t, compiled.predicate.sql, "JOIN content_versions v ON v.version_id=display_node.current_version_id", text)
 			} else {
 				require.NotContains(t, compiled.predicate.sql, "FROM content_versions", text)

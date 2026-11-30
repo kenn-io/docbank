@@ -58,7 +58,7 @@ docbank daemon stop; use daemon restart to keep an automatic daemon running.`,
 		if err != nil {
 			return err
 		}
-		res, err := daemonconn.EnsureDaemon(cmd.Context(), layout.Root, true)
+		res, err := daemonconn.EnsureDaemon(daemonconn.WithUpgradeOutput(cmd.Context(), cmd.ErrOrStderr()), layout.Root, true)
 		if err != nil {
 			return err
 		}

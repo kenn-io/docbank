@@ -2,6 +2,7 @@ package daemonconn
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -116,6 +117,26 @@ func TestDaemonStartFailureConfigDiagnostic(t *testing.T) {
 			require.EqualError(t, err, test.want)
 		})
 	}
+}
+
+func TestReadUpgradeProgress(t *testing.T) {
+	output, err := os.CreateTemp(t.TempDir(), "launch")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = output.Close() })
+	var shown bytes.Buffer
+	ctx := WithUpgradeOutput(t.Context(), &shown)
+	var offset int64
+	var pending string
+	_, err = output.WriteString("other output\nDOCBANK_UPGRADE_PROGRESS=Upgrading vault: copying")
+	require.NoError(t, err)
+	require.False(t, readUpgradeProgress(output, &offset, &pending, ctx))
+	_, err = output.WriteString(" metadata\n")
+	require.NoError(t, err)
+	require.True(t, readUpgradeProgress(output, &offset, &pending, ctx))
+	require.Equal(t, "Upgrading vault: copying metadata\n", shown.String())
+	require.False(t, readUpgradeProgress(output, &offset, &pending, ctx))
+	detail, _ := parseDaemonStartOutput("DOCBANK_UPGRADE_PROGRESS=Upgrading vault: copying metadata\nerror: disk full\n")
+	require.Equal(t, "error: disk full", detail)
 }
 
 func TestStartCancellationStopsUnreadyChild(t *testing.T) {

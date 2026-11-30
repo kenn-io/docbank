@@ -189,6 +189,19 @@ var currentSchemaTables = [...]string{
 	"document_people",
 }
 
+type upgradeProgressKey struct{}
+
+// WithUpgradeProgress reports the phases of a released database upgrade.
+func WithUpgradeProgress(ctx context.Context, report func(string)) context.Context {
+	return context.WithValue(ctx, upgradeProgressKey{}, report)
+}
+
+func upgradeProgress(ctx context.Context, phase string) {
+	if report, ok := ctx.Value(upgradeProgressKey{}).(func(string)); ok {
+		report(phase)
+	}
+}
+
 // prepareReleasedSchemaUpgrade recognizes only storage layouts that shipped in
 // a public release. Older layouts rebuild through the same deterministic JSONL
 // authority used by backup and restore; released schemas are never mutated in
@@ -231,6 +244,7 @@ func prepareReleasedSchemaUpgrade(ctx context.Context, path string, driver docsq
 	case kind.fresh, kind.current:
 		return cleanupStaleUpgradeFiles(path)
 	case kind.source != nil:
+		upgradeProgress(ctx, "Upgrading vault: copying metadata")
 		return cutoverReleasedDatabase(ctx, path, driver, *kind.source)
 	default:
 		return errors.New("opening database: unsupported schema")
@@ -617,6 +631,7 @@ func cutoverReleasedDatabase(
 		_ = closeSource()
 		return err
 	}
+	upgradeProgress(ctx, "Upgrading vault: rebuilding database")
 	var incarnation *metadataProcessingIncarnation
 	if sourceSchema.keepsProcessingIncarnation {
 		incarnation = &metadataProcessingIncarnation{Type: metadataProcessingIncarnationType}
@@ -647,6 +662,7 @@ func cutoverReleasedDatabase(
 		_ = closeSource()
 		return fmt.Errorf("migrating %s legacy plain-text authority: %w", sourceSchema.release, err)
 	}
+	upgradeProgress(ctx, "Upgrading vault: validating database")
 	if err := target.ValidateMetadata(ctx); err != nil {
 		_ = target.Close()
 		_ = closeSource()
@@ -676,6 +692,7 @@ func cutoverReleasedDatabase(
 	if err := syncUpgradeDirectory(path); err != nil {
 		return fmt.Errorf("syncing %s upgrade staging: %w", sourceSchema.release, err)
 	}
+	upgradeProgress(ctx, "Upgrading vault: finishing")
 	if err := publishReleasedUpgrade(path, stagePath, backupPath); err != nil {
 		return err
 	}
