@@ -127,8 +127,15 @@ func TestVaultMailboxTransferAllowsConcurrentWrite(t *testing.T) {
 			close(release)
 			reader := &blockingMailboxReader{reader: bytes.NewReader(raw), entered: entered, release: release}
 			go func() { _, err := v.TransferEML(transferCtx, request, reader); done <- err }()
-			<-entered
 			synctest.Wait()
+			select {
+			case <-entered:
+			default:
+				cancel()
+				v.mutation.Unlock()
+				err := <-done
+				t.Fatalf("transfer waited for the mutation lock before reading input: %v", err)
+			}
 			cancel()
 			err := <-done
 			v.mutation.Unlock()
