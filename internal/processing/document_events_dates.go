@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/emailmime"
+	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -57,6 +59,30 @@ func metadataDateEvent(field document.SourceMetadataFieldV1) (document.DocumentE
 				event.OffsetSeconds = nil
 				event.UTCKey = ""
 				event.AxisKey, err = document.EventAxisKey(event.DateValue, event.Precision, event.TimezoneKind, nil)
+				loc, loadErr := query.LoadZone(event.ZoneText)
+				if loadErr == nil && event.Precision != "date" && event.Precision != "month" && event.Precision != "year" {
+					instant, resolveErr := document.EventLocalInstant(event.DateValue, event.Precision, loc)
+					if resolveErr != nil {
+						return document.DocumentEventV1{}, resolveErr
+					}
+					// A gap has no offset that reproduces its written wall clock.
+					wall, parseErr := time.Parse("2006-01-02T15:04:05.999999999", event.DateValue)
+					if parseErr != nil {
+						wall, parseErr = time.Parse("2006-01-02T15:04", event.DateValue)
+					}
+					if parseErr != nil {
+						wall, parseErr = time.Parse("2006-01-02T15", event.DateValue)
+					}
+					local := instant.In(loc)
+					if parseErr == nil && local.Year() == wall.Year() && local.YearDay() == wall.YearDay() && local.Hour() == wall.Hour() && local.Minute() == wall.Minute() && local.Second() == wall.Second() {
+						_, offset := local.Zone()
+						event.TimezoneKind, event.OffsetSeconds = "offset", &offset
+						event.UTCKey, _, err = document.EventUTCKey(event.DateValue, event.Precision, event.TimezoneKind, event.OffsetSeconds)
+						if err == nil {
+							event.AxisKey, err = document.EventAxisKey(event.DateValue, event.Precision, event.TimezoneKind, event.OffsetSeconds)
+						}
+					}
+				}
 				break
 			}
 		}
@@ -121,6 +147,11 @@ func rawEmailDateEvent(raw string) (document.DocumentEventV1, bool) {
 	if match == nil {
 		return document.DocumentEventV1{}, false
 	}
+	decoded := emailmime.InterpretDate(raw)
+	legacy := len(match[3]) == 2 || match[7] != "" || strings.HasSuffix(strings.TrimSpace(raw), ")")
+	if decoded.State != document.EmailDateParsed && !legacy {
+		return document.DocumentEventV1{}, false
+	}
 	monthTime, err := time.Parse("Jan", canonicalRFCMonth(match[2]))
 	if err != nil {
 		return document.DocumentEventV1{}, false
@@ -146,6 +177,22 @@ func rawEmailDateEvent(raw string) (document.DocumentEventV1, bool) {
 		calendar.Day() != day || calendar.Hour() != hour || calendar.Minute() != minute || calendar.Second() != second {
 		return document.DocumentEventV1{}, false
 	}
+	if decoded.State != document.EmailDateParsed {
+		// Normalize only previously accepted legacy syntax before applying the
+		// decoder's calendar and timezone validation.
+		normalized := calendar.Format("02 Jan 2006 15:04:05")
+		trimmed := strings.TrimSpace(raw)
+		if len(trimmed) >= 4 && trimmed[3] == ',' {
+			normalized = trimmed[:4] + " " + normalized
+		}
+		if match[8] != "" {
+			normalized += " " + match[8]
+		}
+		decoded = emailmime.InterpretDate(normalized)
+		if decoded.State != document.EmailDateParsed {
+			return document.DocumentEventV1{}, false
+		}
+	}
 	base := fmt.Sprintf("%04d-%02d-%02dT%02d:%02d", year, int(monthTime.Month()), day, hour, minute)
 	precision := document.EventPrecision("minute")
 	if match[6] != "" {
@@ -160,7 +207,25 @@ func rawEmailDateEvent(raw string) (document.DocumentEventV1, bool) {
 	zone := document.EventTimezoneKind("omitted")
 	var zoneText string
 	var offset *int
-	if strings.HasPrefix(zoneToken, "+") || strings.HasPrefix(zoneToken, "-") {
+	if decoded.UTC != nil && zoneToken != "-0000" {
+		instant, parseErr := time.Parse(time.RFC3339, *decoded.UTC)
+		if parseErr != nil {
+			return document.DocumentEventV1{}, false
+		}
+		seconds := int(calendar.Sub(instant) / time.Second)
+		zoneText = zoneToken
+		if (strings.HasPrefix(zoneToken, "+") || strings.HasPrefix(zoneToken, "-")) &&
+			(seconds < -18*60*60 || seconds > 18*60*60) {
+			// The timeline contract treats out-of-range numeric offsets as
+			// floating while preserving the source's written zone.
+			zone = "invalid"
+		} else if seconds == 0 && zoneToken == "+0000" {
+			zone = "utc"
+		} else {
+			zone = "offset"
+			offset = &seconds
+		}
+	} else if strings.HasPrefix(zoneToken, "+") || strings.HasPrefix(zoneToken, "-") {
 		if zoneToken == "-0000" {
 			zoneText = zoneToken
 		} else {

@@ -1876,6 +1876,53 @@ it.each([
   },
 );
 
+it.each(["Advanced", "top bar"])(
+  "runs a plain-word Document date sort through the snapshot from %s",
+  async (submission) => {
+    const older = node(3, "older.txt", rerankedVersion);
+    const harness = installHarness({
+      profiles: [
+        {
+          name: "private",
+          fingerprint: "a".repeat(64),
+          rendition: true,
+          embedding_bindings: ["embed"],
+          reranking_available: false,
+        },
+      ],
+      files: [older],
+      baseReport: report("hybrid", [result(older, 1, "ranked excerpt")]),
+    });
+    render(App);
+    await submitSearch("annual report");
+    await screen.findByText("ranked excerpt");
+    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
+    await fireEvent.click(screen.getByRole("option", { name: "Document date" }));
+    await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
+    await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+    if (submission === "Advanced") {
+      await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    } else {
+      await fireEvent.keyDown(window, { key: "Escape" });
+      await fireEvent.submit(
+        screen.getByRole("searchbox", { name: "Search documents" }).closest("form")!,
+      );
+    }
+    await screen.findByRole("region", { name: "Frozen query results" });
+    const calls = harness.fetchMock.mock.calls.filter(
+      ([url]) => String(url) === "/api/v1/workspace/queries",
+    );
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0][1]?.body)).query).toMatchObject({
+      text: "annual report",
+      syntax: "simple",
+      sort: { field: "document_date", direction: "desc" },
+    });
+    expect(harness.postBodies).toHaveLength(1);
+  },
+);
+
 it.each(["top bar", "Advanced"])(
   "retains the sort draft after a failed search from %s",
   async (entry) => {

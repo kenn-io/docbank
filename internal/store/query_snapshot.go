@@ -120,6 +120,9 @@ type SnapshotFacet struct {
 
 // SnapshotProjection is a complete immutable materialization without cache ownership.
 type SnapshotProjection struct {
+	SafeDates           bool               `json:"safe_dates,omitempty"`
+	Timezone            string             `json:"timezone,omitempty"`
+	TimezoneDefaulted   bool               `json:"timezone_defaulted"`
 	PhotoProjection     string             `json:"photo_projection,omitempty"`
 	PhotoRanking        *PhotoRanking      `json:"photo_ranking,omitempty"`
 	Photos              bool               `json:"photos,omitempty"`
@@ -272,6 +275,8 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 			}
 		}
 		projection = SnapshotProjection{
+			SafeDates: compiled.safeDates && compiled.Timezone != "",
+			Timezone:  compiled.Timezone, TimezoneDefaulted: compiled.TimezoneDefaulted,
 			PhotoProjection: request.PhotoProjection, PhotoRanking: request.PhotoRanking, Photos: options.Photos, Query: value, Dependencies: slices.Clone(compiled.Dependencies),
 			Coverage: coverage, PageSize: pageSize,
 			ObservedAt: options.Now().UTC(), Rows: make([]SnapshotRow, 0), Facets: make([]SnapshotFacet, 0, len(facets)),
@@ -445,6 +450,10 @@ func materializeSnapshotRows(
 		coverageColumns = `COALESCE(pc.state,''), COALESCE(pc.build_id,''), COALESCE(pc.attachment_id,'')`
 		args = append(args, coverage.ProfileFingerprint, generationID)
 	}
+	if !options.Photos && compiled.Query.Sort.Field == "document_date" {
+		photoColumns = `'',COALESCE(` + documentDateSortExpression(compiled.safeDates) + `,''),NULL`
+		args = append(args, compiled.eventState.InputEpoch, compiled.eventState.ContractVersion, compiled.eventState.DeriverFingerprint)
+	}
 	collections := "json_group_array(ingest_id ORDER BY ingest_id)"
 	tags := "json_group_array(json_object('id',id,'name',name,'revision',revision))"
 	if compiled.postgres {
@@ -526,7 +535,7 @@ func materializeSnapshotRows(
 			row.DisplayCollectionLabel = new(displayLabel.String)
 		}
 		row.MediaFamily = query.ClassifyMedia(row.MIMEType, row.Name)
-		if !options.Photos {
+		if !options.Photos && compiled.Query.Sort.Field != "document_date" {
 			row.SortKey, err = snapshotSortKey(row, compiled.Query.Sort.Field)
 		}
 		if err != nil {
@@ -636,6 +645,14 @@ func snapshotSortKey(row SnapshotRow, field string) (string, error) {
 func sortSnapshotRows(rows []SnapshotRow, order query.Sort) {
 	slices.SortStableFunc(rows, func(left, right SnapshotRow) int {
 		var result int
+		if order.Field == "document_date" {
+			if left.SortKey == "" && right.SortKey != "" {
+				return 1
+			}
+			if right.SortKey == "" && left.SortKey != "" {
+				return -1
+			}
+		}
 		if order.Field == "size" {
 			result = cmp.Compare(left.Size, right.Size)
 		} else {
@@ -646,6 +663,11 @@ func sortSnapshotRows(rows []SnapshotRow, order query.Sort) {
 		}
 		if result != 0 {
 			return result
+		}
+		if order.Field == "document_date" {
+			if result = strings.Compare(left.Path, right.Path); result != 0 {
+				return result
+			}
 		}
 		if result = cmp.Compare(left.NodeID, right.NodeID); result != 0 {
 			return result
@@ -681,19 +703,24 @@ func snapshotMemberHash(members []SnapshotMember) string {
 }
 
 type snapshotFingerprintPayload struct {
-	PhotoRanking *PhotoRanking      `json:"photo_ranking,omitempty"`
-	Photos       bool               `json:"photos"`
-	Query        query.Query        `json:"query"`
-	Dependencies []query.Dependency `json:"dependencies"`
-	Generation   SnapshotGeneration `json:"generation"`
-	Coverage     CoverageSelection  `json:"coverage"`
-	Rows         []SnapshotRow      `json:"rows"`
-	Facets       []SnapshotFacet    `json:"facets"`
+	SafeDates         bool               `json:"safe_dates,omitempty"`
+	Timezone          string             `json:"timezone,omitempty"`
+	TimezoneDefaulted bool               `json:"timezone_defaulted,omitempty"`
+	PhotoRanking      *PhotoRanking      `json:"photo_ranking,omitempty"`
+	Photos            bool               `json:"photos"`
+	Query             query.Query        `json:"query"`
+	Dependencies      []query.Dependency `json:"dependencies"`
+	Generation        SnapshotGeneration `json:"generation"`
+	Coverage          CoverageSelection  `json:"coverage"`
+	Rows              []SnapshotRow      `json:"rows"`
+	Facets            []SnapshotFacet    `json:"facets"`
 }
 
 func snapshotProjectionFingerprint(projection SnapshotProjection) (string, error) {
 	digest := sha256.New()
 	err := json.MarshalWrite(digest, snapshotFingerprintPayload{
+		SafeDates: projection.SafeDates,
+		Timezone:  projection.Timezone, TimezoneDefaulted: projection.TimezoneDefaulted,
 		PhotoRanking: projection.PhotoRanking, Photos: projection.Photos, Query: projection.Query, Dependencies: projection.Dependencies, Generation: projection.Generation,
 		Coverage: projection.Coverage, Rows: projection.Rows, Facets: projection.Facets,
 	}, json.Deterministic(true))

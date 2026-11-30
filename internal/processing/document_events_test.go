@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	_ "time/tzdata"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -142,15 +143,17 @@ func TestAdaptersRecoverRawEmailMinutePrecisionAndUnknownZone(t *testing.T) {
 func TestAdaptersDeriveRetainedRawDatesFromExtractor(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name, mime, payload, key, raw, value, zoneText string
-		kind                                           document.DateKind
-		precision                                      document.EventPrecision
-		zone                                           document.EventTimezoneKind
+		name, mime, payload, key, raw, value, zoneText, utc string
+		kind                                                document.DateKind
+		precision                                           document.EventPrecision
+		zone                                                document.EventTimezoneKind
 	}{
-		{"email named", "message/rfc822", "From: Ada <ada@example.test>\r\nDate: Tue, 2 Jan 2024 03:04 XYZ\r\n\r\nbody", "email.sent.raw", "Tue, 2 Jan 2024 03:04 XYZ", "2024-01-02T03:04", "XYZ", "sent", "minute", "named"},
-		{"email omitted", "message/rfc822", "From: Ada <ada@example.test>\r\nDate: Tue, 2 Jan 2024 03:04\r\n\r\nbody", "email.sent", "Tue, 2 Jan 2024 03:04", "2024-01-02T03:04", "", "sent", "minute", "omitted"},
-		{"calendar start", "text/calendar", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20240102T030405\r\nEND:VEVENT\r\nEND:VCALENDAR", "calendar.start.raw", "20240102T030405", "2024-01-02T03:04:05", "America/New_York", "started", "second", "named"},
-		{"calendar end date", "text/calendar", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTEND;VALUE=DATE;TZID=Example/Zone:20240103\r\nEND:VEVENT\r\nEND:VCALENDAR", "calendar.end.raw", "20240103", "2024-01-03", "Example/Zone", "ended", "date", "named"},
+		{"email named", "message/rfc822", "From: Ada <ada@example.test>\r\nDate: Tue, 2 Jan 2024 03:04 XYZ\r\n\r\nbody", "email.sent.raw", "Tue, 2 Jan 2024 03:04 XYZ", "2024-01-02T03:04", "XYZ", "", "sent", "minute", "named"},
+		{"email omitted", "message/rfc822", "From: Ada <ada@example.test>\r\nDate: Tue, 2 Jan 2024 03:04\r\n\r\nbody", "email.sent", "Tue, 2 Jan 2024 03:04", "2024-01-02T03:04", "", "", "sent", "minute", "omitted"},
+		{"calendar start", "text/calendar", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20240102T030405\r\nEND:VEVENT\r\nEND:VCALENDAR", "calendar.event.e000001.start.raw", "20240102T030405", "2024-01-02T03:04:05", "America/New_York", "2024-01-02T08:04:05.000000000Z", "started", "second", "offset"},
+		{"calendar Toronto fold", "text/calendar", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=America/Toronto:20261101T013000\r\nEND:VEVENT\r\nEND:VCALENDAR", "calendar.event.e000001.start.raw", "20261101T013000", "2026-11-01T01:30:00", "America/Toronto", "2026-11-01T05:30:00.000000000Z", "started", "second", "offset"},
+		{"calendar Toronto gap", "text/calendar", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=America/Toronto:20260308T023000\r\nEND:VEVENT\r\nEND:VCALENDAR", "calendar.event.e000001.start.raw", "20260308T023000", "2026-03-08T02:30:00", "America/Toronto", "", "started", "second", "named"},
+		{"calendar end date", "text/calendar", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTEND;VALUE=DATE;TZID=Example/Zone:20240103\r\nEND:VEVENT\r\nEND:VCALENDAR", "calendar.event.e000001.end.raw", "20240103", "2024-01-03", "Example/Zone", "", "ended", "date", "named"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(test.payload))
@@ -165,7 +168,7 @@ func TestAdaptersDeriveRetainedRawDatesFromExtractor(t *testing.T) {
 			require.Equal(t, test.precision, event.Precision)
 			require.Equal(t, test.zone, event.TimezoneKind)
 			require.Equal(t, test.zoneText, event.ZoneText)
-			require.Empty(t, event.UTCKey)
+			require.Equal(t, test.utc, event.UTCKey)
 			require.Equal(t, "field/"+test.key, event.EvidenceLocator)
 		})
 	}
@@ -242,7 +245,7 @@ func TestAdaptersRecoverCanonicalLegacyRawEmailClaims(t *testing.T) {
 			name: "two digit year minute named zone",
 			raw:  "Tue, 2 Jan 24 03:04 PST", dateValue: "2024-01-02T03:04",
 			normalized: "2024-01-02T11:04:00Z",
-			precision:  "minute", zone: "named", zoneText: "PST",
+			precision:  "minute", zone: "offset", zoneText: "PST",
 		},
 		{
 			name: "four digit year seconds named zone",
@@ -264,6 +267,38 @@ func TestAdaptersRecoverCanonicalLegacyRawEmailClaims(t *testing.T) {
 			require.Equal(t, test.precision, sent.Precision)
 			require.Equal(t, test.zone, sent.TimezoneKind)
 			require.Equal(t, test.zoneText, sent.ZoneText)
+		})
+	}
+}
+
+func TestRawEmailDateUsesDecoderValidation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw, utc, zone, zoneText string
+		offset                   *int
+		valid                    bool
+	}{
+		{"Tue, 10 Mar 2026 01:00:00 -0000", "", "omitted", "-0000", nil, true},
+		{"Mon, 10 Mar 2026 01:00:00 +0000", "", "", "", nil, false},
+		{"Tue, 10 Mar 2026 01:00:00 +0000", "2026-03-10T01:00:00.000000000Z", "utc", "+0000", nil, true},
+		{"Tue, 10 Mar 2026 01:00:00 +1800", "2026-03-09T07:00:00.000000000Z", "offset", "+1800", new(18 * 60 * 60), true},
+		{"Tue, 10 Mar 2026 01:00:00 -1800", "2026-03-10T19:00:00.000000000Z", "offset", "-1800", new(-18 * 60 * 60), true},
+		{"Tue, 10 Mar 2026 01:00:00 +1801", "", "invalid", "+1801", nil, true},
+		{"Tue, 10 Mar 2026 01:00:00 -1801", "", "invalid", "-1801", nil, true},
+		{"Tue, 10 Mar 2026 01:00:00 +1900", "", "invalid", "+1900", nil, true},
+		{"Tue, 10 Mar 2026 01:00:00 -2359", "", "invalid", "-2359", nil, true},
+		{"Tue, 10 Mar 2026 01:00:00 EST", "2026-03-10T06:00:00.000000000Z", "offset", "EST", new(-5 * 60 * 60), true},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			event, ok := rawEmailDateEvent(tc.raw)
+			require.Equal(t, tc.valid, ok)
+			if ok {
+				require.Equal(t, "2026-03-10T01:00:00", event.DateValue)
+				require.Equal(t, document.EventTimezoneKind(tc.zone), event.TimezoneKind)
+				require.Equal(t, tc.zoneText, event.ZoneText)
+				require.Equal(t, tc.offset, event.OffsetSeconds)
+				require.Equal(t, tc.utc, event.UTCKey)
+			}
 		})
 	}
 }
@@ -554,4 +589,19 @@ func requirePrimary(t *testing.T, primaries []document.DocumentEventPrimaryV1, d
 func testDigest(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
 	return hex.EncodeToString(sum[:])
+}
+
+func TestLegacyEmailDateCommentComma(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"2 Jan 24 03:04 +0000 (synthetic, comment)", true},
+		{"Mon, 2 Jan 24 03:04 +0000 (synthetic, comment)", false},
+		{"Tue, 2 Jan 24 03:04 +0000 (synthetic, comment)", true},
+	} {
+		_, ok := rawEmailDateEvent(tc.raw)
+		require.Equal(t, tc.want, ok, tc.raw)
+	}
 }

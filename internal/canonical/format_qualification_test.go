@@ -7,14 +7,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testExtractorFingerprint = "764170f0fbd26cdfb6c2d6672a4561c82f44755115e8e0b25b4f5cfbe4de09ab"
-
 func TestLookupRequiresTheExactQualifiedTuple(t *testing.T) {
 	query := FormatQualificationQuery{
 		CatalogID:        "pdf",
 		Capability:       FormatCapabilityMetadata,
 		Evidence:         "TestExtractSourceMetadataUsesAuthoritativePDFInfo",
-		ImplementationID: testExtractorFingerprint,
+		ImplementationID: sourceMetadataExtractorID,
 		InputKind:        FormatInputOriginalFile,
 	}
 	qualification, found := LookupFormatQualification(query)

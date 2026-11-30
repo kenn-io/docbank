@@ -59,11 +59,21 @@ source also names a timezone.
 
 Docbank records each event's timezone state as UTC, a numeric offset, a named
 zone, omitted, or invalid. It computes a UTC key only for values at hour
-precision or finer that carry UTC or a valid numeric offset. A named zone stays
-on the event as a floating value because a name alone may be ambiguous, and
-omitted or invalid zones also stay floating. Unsupported leap seconds remain
-diagnostics, and Docbank never uses the machine's local timezone to complete a
-partial claim.
+precision or finer whose zone fixes an instant. UTC and valid numeric offsets
+do. So does an email `Date` zone name the email decoder accepts, and a calendar
+`TZID` of `UTC` or a loadable IANA zone with a slash, such as
+`America/New_York`. Those events keep their original zone text. An unsupported
+`TZID`, a wall time that falls in a daylight-saving gap, and
+the email `-0000` zone keep the written date as a floating value, as do other
+named, omitted, or invalid zones. Email dates with numeric offsets beyond
+±18:00 also stay floating on their written date. Zones load from the host's
+zoneinfo database, with a copy built into Docbank as the fallback. Unsupported
+leap seconds remain diagnostics, and Docbank never uses the machine's local
+timezone to complete a partial claim.
+
+An all-day calendar event matches each day from its start up to, but not
+including, its `DTEND`, when both dates come from the same `VEVENT`. Older flat
+calendar facts do not pair, so each written date matches only its own day.
 
 Every valid civil value gets a fixed-width calendar key. That key lets you sort
 coarse and floating claims without pretending they are instants.

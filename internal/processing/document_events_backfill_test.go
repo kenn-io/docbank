@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -655,4 +656,64 @@ func publishDocumentEventTestMetadata(
 		t.Context(), sourceSHA256, testDigest(extractorSeed), canonical,
 	)
 	require.NoError(t, err)
+}
+
+func TestCalendarExtractorPublishedQueryPairing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, payload string
+		want          bool
+	}{
+		{"same event", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20260309\r\nDTEND;VALUE=DATE:20260311\r\nEND:VEVENT\r\nEND:VCALENDAR", true},
+		{"unrelated events", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20260309\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTEND;VALUE=DATE:20260311\r\nEND:VEVENT\r\nEND:VCALENDAR", false},
+		{"unclosed event", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20260309\r\nDTEND;VALUE=DATE:20260311\r\nEND:VCALENDAR", false},
+		{"nested events", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20260309\r\nBEGIN:VEVENT\r\nDTEND;VALUE=DATE:20260311\r\nEND:VEVENT\r\nEND:VEVENT\r\nEND:VCALENDAR", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			catalog := openDocumentEventTestStore(t)
+			ctx := t.Context()
+			node, err := catalog.CreateFile(ctx, catalog.RootID(), "synthetic.ics", testDigest(tc.name), 10, "text/calendar")
+			require.NoError(t, err)
+			metadata, err := ExtractSourceMetadata(ctx, sourceMetadataTestSpool(t), []byte(tc.payload))
+			require.NoError(t, err)
+			raw, _, err := document.MarshalSourceMetadataV1(metadata)
+			require.NoError(t, err)
+			_, err = catalog.PublishSourceMetadata(ctx, node.BlobHash, SourceMetadataExtractorFingerprint, raw)
+			require.NoError(t, err)
+			require.NoError(t, RebuildDocumentEvents(ctx, catalog))
+			value, err := query.Parse([]byte(`{"syntax":"advanced","text":"date:2026-03-10 date_kind:started"}`))
+			require.NoError(t, err)
+			page, err := catalog.MaterializeQuerySnapshot(ctx, store.SnapshotRequest{Query: value, PageSize: 50})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, len(page.Rows) == 1)
+		})
+	}
+}
+
+func TestWideEmailOffsetSearchUsesWrittenDate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	catalog := openDocumentEventTestStore(t)
+	raw := "Tue, 10 Mar 2026 01:00:00 +1900"
+	payload := "From: Ada <ada@example.test>\r\nDate: " + raw + "\r\n\r\nsynthetic"
+	metadata, err := ExtractSourceMetadata(ctx, sourceMetadataTestSpool(t), []byte(payload))
+	require.NoError(t, err)
+	node, err := catalog.CreateFile(ctx, catalog.RootID(), "synthetic.eml", testDigest("wide-offset-search"), 1, "message/rfc822")
+	require.NoError(t, err)
+	encoded, _, err := document.MarshalSourceMetadataV1(metadata)
+	require.NoError(t, err)
+	_, err = catalog.PublishSourceMetadata(ctx, node.BlobHash, SourceMetadataExtractorFingerprint, encoded)
+	require.NoError(t, err)
+	require.NoError(t, RebuildDocumentEvents(ctx, catalog))
+	for _, date := range []string{"2026-03-09", "2026-03-10"} {
+		value, err := query.Parse([]byte(`{"syntax":"advanced","text":"date_kind:sent date:` + date + `"}`))
+		require.NoError(t, err)
+		page, err := catalog.MaterializeQuerySnapshot(ctx, store.SnapshotRequest{Query: value, PageSize: 50})
+		require.NoError(t, err)
+		if date == "2026-03-10" {
+			require.Len(t, page.Rows, 1, date)
+		} else {
+			require.Empty(t, page.Rows, date)
+		}
+	}
 }

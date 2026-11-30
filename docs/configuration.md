@@ -144,6 +144,7 @@ public_origin = ""             # empty = loopback web origin; set = 32+ char api
 allowed_hosts = []             # extra exact host[:port] authorities; needs public_origin
 trust_private_network = false  # explicit trust for non-loopback HTTP
 session_lifetime = "24h"       # key-login lifetime, 1m..2160h; 0 = 24h
+timeline_timezone = ""         # default zone for document date searches; empty = UTC
 
 [mcp.http]
 # enabled = true        # unset = hosted for a loopback API once the bearer resolves
@@ -221,6 +222,10 @@ exclude_patterns = ["*.swp"]
   slash. The daemon rejects dot segments and reserved API prefixes such as
   `/api`, `/health`, and `/docs`. The CLI keeps using its root API endpoints.
   See [proxy subpaths](usage/web.md#serve-docbank-under-a-path).
+- **`[web] timeline_timezone`.** The zone document date searches use when a
+  query names none, such as `America/Toronto`. An empty value means `UTC`. A
+  saved search keeps the zone it was saved with. See
+  [Find documents by their own date](usage/searching.md#find-documents-by-their-own-date).
 - **`[mcp.http] enabled`.** Hosts read-only MCP HTTP in the daemon. When unset,
   the daemon hosts MCP HTTP if the API binds loopback, `port` is unset, and the
   MCP bearer resolves in the daemon's environment; otherwise it logs the reason

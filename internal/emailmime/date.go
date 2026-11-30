@@ -16,6 +16,12 @@ var emailAlphaZonePattern = regexp.MustCompile(`^[A-Za-z]+$`)
 var namedEmailZones = map[string]int{"UT": 0, "GMT": 0, "EST": -5 * 60, "EDT": -4 * 60, "CST": -6 * 60, "CDT": -5 * 60, "MST": -7 * 60, "MDT": -6 * 60, "PST": -8 * 60, "PDT": -7 * 60}
 var emailMonths = map[string]time.Month{"jan": time.January, "feb": time.February, "mar": time.March, "apr": time.April, "may": time.May, "jun": time.June, "jul": time.July, "aug": time.August, "sep": time.September, "oct": time.October, "nov": time.November, "dec": time.December}
 
+// InterpretDate applies the same date validation as the email decoder.
+func InterpretDate(raw string) document.EmailDateV1 {
+	d := decoder{limits: Recipe().Limits}
+	return d.interpretDate("1", []parsedHeader{{value: raw}})
+}
+
 func (d *decoder) interpretDate(path string, fields []parsedHeader) document.EmailDateV1 {
 	if len(fields) == 0 {
 		return document.EmailDateV1{State: document.EmailDateMissing, Fields: []int{}, TimezoneState: document.EmailTimezoneMissing, Diagnostics: d.diagnostic(document.EmailDiagnosticDateMissing, document.EmailOperationDate, path, nil, "Date header is missing")}

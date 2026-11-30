@@ -722,6 +722,30 @@ That explicit form requires a mode, a profile, and an authorized source set.
 For modes, coverage, and the consumer contract, see
 [Automatic and processing search](search.md).
 
+## Find documents by their own date
+
+Use advanced search to find a document by the date it states, such as when an
+email was sent, rather than by when the file changed. For example,
+`date:2026-03-01..2026-03-31` matches the inclusive range. Add
+`date_kind:authored` to match authored dates instead of each document's
+primary date, or `date_precision:day` to match date-only values. The precision
+values are `exact`, `day`, and `coarse`; coarse covers month and year values.
+A multi-day all-day calendar event matches each of its days.
+Date, kind, and precision terms joined by AND must match the same date, and
+several kinds in that group are alternatives. Each OR branch and NOT term is
+matched separately. `NOT date:` does not match a document whose dates are not
+known yet.
+
+To list results by that date, choose **Document date** under **Sort by** in the
+Advanced panel, in either direction. Documents without a known date are listed
+last. A date error in the query text offers **Focus query error**, which
+selects the term at fault.
+
+Dates are compared in the query's time zone. When a query omits one, Docbank
+uses `[web] timeline_timezone`, which defaults to `UTC`. A saved search keeps
+the zone it was saved with. The browser skips dates that are marked sensitive
+or involve a person marked sensitive.
+
 Next, organize documents beyond paths with
 [Organizing and tagging](organizing.md), or see every search flag in the
 [CLI reference](../cli-reference.md).

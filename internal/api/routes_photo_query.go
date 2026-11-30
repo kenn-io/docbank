@@ -73,9 +73,9 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 		if in.Body.Projection != "map" && in.Body.PageSize > store.MaxDocumentCatalogPageSize {
 			return nil, NewError(http.StatusUnprocessableEntity, "invalid_photo_query", fmt.Sprintf("page_size must be at most %d without projection map", store.MaxDocumentCatalogPageSize))
 		}
-		value, err := query.Parse(in.Body.Query)
+		value, err := parseWorkspaceQuery(in.Body.Query)
 		if err != nil {
-			return nil, NewError(http.StatusUnprocessableEntity, "invalid_query", err.Error())
+			return nil, err
 		}
 		metadataSort := value.Sort
 		value = photoRankingQuery(value)

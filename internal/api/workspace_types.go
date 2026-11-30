@@ -14,11 +14,12 @@ const maxWorkspaceQueryRequestBytes = query.MaxInputBytes + (32 << 10)
 
 // WorkspaceQueryCreateRequest opens one exact, daemon-lifetime query snapshot.
 type WorkspaceQueryCreateRequest struct {
-	Photos   bool         `json:"photos,omitempty"`
-	Query    QueryPayload `json:"query"`
-	Profile  string       `json:"profile,omitempty" maxLength:"128"`
-	PageSize int          `json:"page_size,omitempty" enum:"50,100,250" default:"100"`
-	Facets   []string     `json:"facets,omitempty" maxItems:"9" uniqueItems:"true" enum:"collections,tags,media_family,extension,modified,size,text_coverage,duplicates,person_role"`
+	Disclosure string       `json:"disclosure,omitempty" enum:"safe,full"`
+	Photos     bool         `json:"photos,omitempty"`
+	Query      QueryPayload `json:"query"`
+	Profile    string       `json:"profile,omitempty" maxLength:"128"`
+	PageSize   int          `json:"page_size,omitempty" enum:"50,100,250" default:"100"`
+	Facets     []string     `json:"facets,omitempty" maxItems:"9" uniqueItems:"true" enum:"collections,tags,media_family,extension,modified,size,text_coverage,duplicates,person_role"`
 }
 
 // WorkspaceQueryPageRequest reads one page using only the opaque cursor minted
@@ -125,6 +126,9 @@ func (WorkspaceFacet) Schema(r huma.Registry) *huma.Schema {
 type WorkspaceQueryResponse struct {
 	PhotoSearchStatus
 
+	Timezone          string `json:"timezone,omitempty"`
+	TimezoneDefaulted *bool  `json:"timezone_defaulted,omitempty"`
+
 	Query               QueryPayload               `json:"query"`
 	Dependencies        []WorkspaceQueryDependency `json:"dependencies"`
 	QueryFingerprint    string                     `json:"query_fingerprint" pattern:"^sha256:[0-9a-f]{64}$"`
@@ -192,6 +196,10 @@ func fromStoreWorkspacePage(page store.SnapshotPage) (WorkspaceQueryResponse, er
 		TotalBytes: page.TotalBytes, Rows: []WorkspaceQueryRow{}, Facets: []WorkspaceFacet{},
 		Snapshot: page.Snapshot, SnapshotID: page.SnapshotID, CreatedAt: page.CreatedAt,
 		ExpiresAt: page.ExpiresAt, PreviousCursor: page.PrevCursor, NextCursor: page.NextCursor,
+	}
+	if page.Timezone != "" {
+		out.Timezone = page.Timezone
+		out.TimezoneDefaulted = new(page.TimezoneDefaulted)
 	}
 	for _, dependency := range page.Dependencies {
 		out.Dependencies = append(out.Dependencies, WorkspaceQueryDependency{

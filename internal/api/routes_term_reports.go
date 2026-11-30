@@ -14,6 +14,9 @@ import (
 )
 
 func termReportError(err error) *Error {
+	if problem := dateQueryError(err); problem != nil {
+		return problem
+	}
 	if problem, ok := errors.AsType[*Error](err); ok {
 		return problem
 	}
@@ -125,6 +128,8 @@ func registerTermReportRoutes(api huma.API, d Deps, gate *OperationGate, cache *
 			}
 			return nil, NewError(http.StatusUnprocessableEntity, "invalid_report_request", err.Error())
 		}
+		ctx = store.WithSafeDocumentDateSearch(ctx)
+		ctx = store.WithQueryDefaultTimezone(ctx, request.Timezone)
 		summary, err := cache.Create(ctx, owner, serviceFor(request.Profile), request)
 		if err != nil {
 			return nil, termReportError(err)
