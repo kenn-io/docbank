@@ -161,6 +161,7 @@ func (l Layout) Ensure() error {
 }
 
 // EnsureDirectories creates the owner-private vault and working directories.
+// On Windows, files moved into a directory with the expected DACL keep their existing permissions.
 func (l Layout) EnsureDirectories() error {
 	for _, dir := range []string{l.Root, l.BlobsDir(), l.BlobTmpDir(), l.EmailPDFSpoolDir(), l.LogsDir()} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
