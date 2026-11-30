@@ -592,7 +592,7 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 	upgrading := false
 	var upgradeStarted, lastUpgradeNotice time.Time
 	for {
-		if readUpgradeProgress(logFile, &offset, &pending, ctx) && !upgrading {
+		if readUpgradeProgress(ctx, logFile, &offset, &pending) && !upgrading {
 			upgrading = true
 			upgradeStarted = time.Now()
 			lastUpgradeNotice = upgradeStarted
@@ -622,7 +622,7 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 	}
 }
 
-func readUpgradeProgress(output *os.File, offset *int64, pending *string, ctx context.Context) bool {
+func readUpgradeProgress(ctx context.Context, output *os.File, offset *int64, pending *string) bool {
 	buf := make([]byte, 4096)
 	n, _ := output.ReadAt(buf, *offset)
 	*offset += int64(n)

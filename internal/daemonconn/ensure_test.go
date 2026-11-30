@@ -129,12 +129,12 @@ func TestReadUpgradeProgress(t *testing.T) {
 	var pending string
 	_, err = output.WriteString("other output\nDOCBANK_UPGRADE_PROGRESS=Upgrading vault: copying")
 	require.NoError(t, err)
-	require.False(t, readUpgradeProgress(output, &offset, &pending, ctx))
+	require.False(t, readUpgradeProgress(ctx, output, &offset, &pending))
 	_, err = output.WriteString(" metadata\n")
 	require.NoError(t, err)
-	require.True(t, readUpgradeProgress(output, &offset, &pending, ctx))
+	require.True(t, readUpgradeProgress(ctx, output, &offset, &pending))
 	require.Equal(t, "Upgrading vault: copying metadata\n", shown.String())
-	require.False(t, readUpgradeProgress(output, &offset, &pending, ctx))
+	require.False(t, readUpgradeProgress(ctx, output, &offset, &pending))
 	detail, _ := parseDaemonStartOutput("DOCBANK_UPGRADE_PROGRESS=Upgrading vault: copying metadata\nerror: disk full\n")
 	require.Equal(t, "error: disk full", detail)
 }
