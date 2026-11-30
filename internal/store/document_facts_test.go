@@ -3,6 +3,7 @@ package store
 import (
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 )
@@ -201,6 +202,94 @@ func checkDocumentPeopleFactsRejectedCandidateKeepsName(t *testing.T, newStore f
 		require.Equal(t, "metadata/d6", facts.Unresolved[0].EvidenceID)
 		require.Empty(t, facts.Unresolved[0].CandidateIDs)
 	}
+}
+
+func checkDocumentPeopleFactsLinkedCandidateAfterMergeAndSplit(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	s := newStore(t)
+	ctx := t.Context()
+	const role = "author"
+	const label = "Synthetic Author"
+	version := seedDocumentPeopleEvent(t, s, "linked-candidate.txt", "d7", []document.DocumentEventActorV1{{
+		Role: role, ActorKey: "name_alias:synthetic author", DisplayName: label, Claim: label,
+	}}, DocumentEventsDeriverFingerprint)
+	original, err := s.CreatePerson(ctx, "Original Author", "operator")
+	require.NoError(t, err)
+	survivor, err := s.CreatePerson(ctx, "Surviving Author", "operator")
+	require.NoError(t, err)
+	_, err = s.PrepareDocumentPeopleInputs(ctx, version.ID)
+	require.NoError(t, err)
+	open, _, err := s.PersonCandidates(ctx, "open", 10, 0)
+	require.NoError(t, err)
+	require.Len(t, open, 1)
+	_, err = s.DecidePersonCandidate(ctx, nil, CandidateDecision{
+		CandidateID: open[0].CandidateID, ExpectedRevision: open[0].Revision, Action: "link", PersonID: original.PersonID,
+	})
+	require.NoError(t, err)
+	assertions, err := s.DocumentPersonAssertions(ctx, version.ID)
+	require.NoError(t, err)
+	require.Len(t, assertions, 1)
+	originalAssertion := assertions[0]
+
+	publishAndCheck := func(assertionID, personID string, wantUnresolved bool) {
+		t.Helper()
+		input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
+		require.NoError(t, err)
+		edges := make([]document.DocumentPersonEdgeV1, 0, len(input.Assertions))
+		for _, assertion := range input.Assertions {
+			edges = append(edges, document.DocumentPersonEdgeV1{
+				PersonID: assertion.PersonID, Role: assertion.Role, EvidenceKind: "operator_assertion",
+				EvidenceID: assertion.AssertionID, Basis: "operator_assigned", Confidence: "operator_asserted", ClaimCount: 1,
+			})
+		}
+		_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
+			People: document.DocumentPeopleV1{
+				ContractVersion: document.PersonContractV1, ContentVersionID: version.ID,
+				EventGenerationID: input.EventGenerationID, Edges: edges,
+			},
+			InputsSHA256: fakeSHA256([]byte(assertionID + personID)), ResolverFingerprint: document.PersonResolverFingerprint(),
+			NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		})
+		require.NoError(t, err)
+		for _, safe := range []bool{true, false} {
+			facts, err := s.DocumentPeopleFacts(ctx, version.ID, safe)
+			require.NoError(t, err)
+			require.Equal(t, "published", facts.State)
+			require.Len(t, facts.Edges, 1)
+			require.Equal(t, personID, facts.Edges[0].PersonID)
+			require.Equal(t, assertionID, facts.Edges[0].EvidenceID)
+			if wantUnresolved {
+				require.Len(t, facts.Unresolved, 1)
+				require.Equal(t, label, facts.Unresolved[0].Label)
+				require.Equal(t, "metadata/d7", facts.Unresolved[0].EvidenceID)
+				require.Empty(t, facts.Unresolved[0].CandidateIDs)
+			} else {
+				require.Empty(t, facts.Unresolved)
+			}
+		}
+	}
+	publishAndCheck(originalAssertion.AssertionID, original.PersonID, false)
+
+	retained, err := s.AssertDocumentPerson(ctx, PersonDocumentAssertion{
+		ContentVersionID: version.ID, PersonID: survivor.PersonID, Role: role, Action: "assert", Revision: 1,
+	})
+	require.NoError(t, err)
+	original, _, err = s.PersonByID(ctx, original.PersonID)
+	require.NoError(t, err)
+	survivor, _, err = s.PersonByID(ctx, survivor.PersonID)
+	require.NoError(t, err)
+	merge, err := s.MergePersons(ctx, survivor.PersonID, original.PersonID, uuid.NewString(), survivor.Revision, original.Revision)
+	require.NoError(t, err)
+	publishAndCheck(retained.AssertionID, survivor.PersonID, false)
+
+	split, err := s.SplitPerson(ctx, PersonSplitRequest{
+		PersonID: survivor.PersonID, OperationID: uuid.NewString(), DisplayName: "Split Author",
+		Revision: merge.SurvivorRevisionAfter, AssertionIDs: []string{retained.AssertionID},
+	})
+	require.NoError(t, err)
+	// A moved assertion remains visible, but its new owner does not establish
+	// which name-only occurrence the old candidate decision referred to.
+	publishAndCheck(retained.AssertionID, split.NewPersonID, true)
 }
 
 func checkDocumentPeopleFactsAssertionsAndRetiredPerson(t *testing.T, newStore func(*testing.T) *Store) {

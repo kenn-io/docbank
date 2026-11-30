@@ -261,6 +261,8 @@ func (s *Store) unresolvedPeopleFactsTx(ctx context.Context, tx *sql.Tx, version
 			case personCandidateStateOpen:
 				info.candidateIDs = append(info.candidateIDs, candidate.CandidateID)
 			case "linked":
+				// Old decisions identify an owner and role, but carry no assertion ID.
+				// A split can move the assertion without proving how the label was linked.
 				info.linked = info.linked || effective[personRole{candidate.DecidedPersonID, occurrence.Role}]
 			}
 			evidence[key] = info

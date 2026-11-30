@@ -28,6 +28,10 @@ Each unresolved source occurrence includes its evidence kind and ID and any
 available candidate IDs. The table groups repeated labels with the same role.
 Use `--json` for the individual occurrences and candidate IDs.
 
+After a person split moves an assertion, a name-only occurrence from an older
+link decision can appear as unresolved alongside the assertion's new owner. The
+saved decision identifies the previous owner and role.
+
 ## People in Photos
 
 To browse the people in your visible photos, open **Photos → People**. The grid
