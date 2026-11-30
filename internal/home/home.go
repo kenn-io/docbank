@@ -140,9 +140,9 @@ func containsFileIdentity(rootInfo os.FileInfo, dir string, allowMissing bool) (
 	}
 }
 
-// Ensure creates the directory layout if missing and restricts the layout
-// directories and database to the owner. Unix uses 0700 directories and a
-// 0600 database; Windows applies owner-restricted DACLs.
+// Ensure creates the directory layout if missing and enforces owner-private
+// storage: Unix uses 0700 directories and a 0600 database; Windows applies an
+// owner-restricted DACL. MkdirAll alone would trust a pre-existing public root.
 // Pre-creating the private database also makes SQLite's WAL and SHM siblings
 // inherit the vault's protection.
 func (l Layout) Ensure() error {
@@ -161,10 +161,8 @@ func (l Layout) Ensure() error {
 }
 
 // EnsureDirectories creates the owner-private vault and working directories.
-// On Windows, a directory with the expected DACL is left unchanged. Other
-// descendants are not checked; repairing a directory may propagate its DACL.
 func (l Layout) EnsureDirectories() error {
-	for _, dir := range l.directories() {
+	for _, dir := range []string{l.Root, l.BlobsDir(), l.BlobTmpDir(), l.EmailPDFSpoolDir(), l.LogsDir()} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("creating %s: %w", dir, err)
 		}
@@ -173,8 +171,4 @@ func (l Layout) EnsureDirectories() error {
 		}
 	}
 	return nil
-}
-
-func (l Layout) directories() []string {
-	return []string{l.Root, l.BlobsDir(), l.BlobTmpDir(), l.EmailPDFSpoolDir(), l.LogsDir()}
 }
