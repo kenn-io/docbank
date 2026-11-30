@@ -11,13 +11,35 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/stretchr/testify/require"
 
-	_ "go.kenn.io/docbank/docbank" // Exercise the effect of importing the embedded API.
+	docbank "go.kenn.io/docbank/docbank"
 )
 
 // A program that embeds the library and serves its own Huma API keeps Huma's
 // defaults: its error responses, error schema, and array schemas.
 func TestEmbeddedImportPreservesHostHumaDefaults(t *testing.T) {
 	t.Parallel()
+	assertHostHumaDefaultsPreserved(t)
+}
+
+// A program that embeds a vault and constructs Vault.NewHTTPService alongside
+// its own Huma API still keeps Huma's defaults for the host's own API.
+func TestHTTPServicePreservesHostHumaDefaults(t *testing.T) {
+	t.Parallel()
+	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+
+	service, err := vault.NewHTTPService(docbank.HTTPServiceOptions{
+		Capabilities: []docbank.HTTPCapability{docbank.HTTPRead, docbank.HTTPUpload},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, service.Routes())
+
+	assertHostHumaDefaultsPreserved(t)
+}
+
+func assertHostHumaDefaultsPreserved(t *testing.T) {
+	t.Helper()
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("Example host", "1"))
 	type listOutput struct {
