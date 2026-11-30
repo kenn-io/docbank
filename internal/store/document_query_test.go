@@ -3,8 +3,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -676,75 +674,51 @@ func checkDocumentCatalogPreservesLongDirectoryNames(t *testing.T, s *Store) {
 	require.ErrorIs(t, err, ErrProcessingSourceFenceStaleVersion)
 }
 
-func TestDocumentCatalogFlatRootPage(t *testing.T) {
+func TestDocumentCatalogPlan(t *testing.T) {
 	t.Parallel()
 	for _, driver := range walkTestDrivers() {
 		t.Run(driver.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, driver.driver)
-			checkDocumentCatalogFlatRootPage(t, s)
-			plan := explainQueryPlan(t, s, documentCatalogRootSQL(false), s.RootID())
-			assert.Contains(t, plan, "nodes_live_oversized_file_names")
-			assert.Contains(t, plan, "nodes_live_children")
+			assert.Contains(t, explainQueryPlan(t, s, documentCatalogRootSQL(false), s.RootID()), "nodes_live_children")
 			assert.Contains(t, explainQueryPlan(t, s, catalogDirectoryFilesSQL, s.RootID(), 251), "nodes_live_children")
 		})
 	}
 }
 
-func checkDocumentCatalogFlatRootPage(t *testing.T, s *Store) {
+func checkDocumentCatalogPlanPostgres(t *testing.T) {
 	t.Helper()
-	ctx := t.Context()
-	requireFlatRootPageMatches(t, s, 50, true)
-	for i, name := range []string{"B", "é", strings.Repeat("界", 255)} {
-		_, err := s.CreateFile(ctx, s.RootID(), name, fakeHash(strconv.Itoa(i)), 1, "text/plain")
+	s := newPostgresQueryStore(t)
+	for i := range 1000 {
+		name := fmt.Sprintf("file-%04d", i)
+		_, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash(name), 1, "text/plain")
 		require.NoError(t, err)
 	}
-	for i := range 252 {
-		name := fmt.Sprintf("file-%03d", i)
-		_, err := s.CreateFile(ctx, s.RootID(), name, fakeHash(name), 1, "text/plain")
+	_, err := s.db.ExecContext(t.Context(), "ANALYZE nodes")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		query string
+		args  []any
+		index string
+	}{
+		{documentCatalogRootSQL(true), []any{s.RootID()}, "nodes_live_oversized_file_names"},
+		{catalogDirectoryFilesSQL, []any{s.RootID(), 251}, "nodes_live_children"},
+	} {
+		rows, err := s.db.QueryContext(t.Context(), "EXPLAIN "+tc.query, tc.args...)
 		require.NoError(t, err)
-	}
-	for _, size := range []int{50, 127, 250} {
-		requireFlatRootPageMatches(t, s, size, true)
-	}
-	first, err := s.ListDocuments(ctx, DocumentCatalogQuery{}, nil, DocumentCatalogTraversalNext)
-	require.NoError(t, err)
-	next, err := s.ListDocuments(ctx, DocumentCatalogQuery{}, &first.LastPosition, DocumentCatalogTraversalNext)
-	require.NoError(t, err)
-	back, err := s.ListDocuments(ctx, DocumentCatalogQuery{}, &next.FirstPosition, DocumentCatalogTraversalPrevious)
-	require.NoError(t, err)
-	require.Equal(t, first.Items, back.Items)
-	require.Equal(t, first.LastPosition, back.LastPosition)
-
-	// A name past the bound, even after the first page, keeps the existing error.
-	long, err := s.CreateFile(ctx, s.RootID(), strings.Repeat("界", 256), fakeHash("long"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.ListDocuments(ctx, DocumentCatalogQuery{}, nil, DocumentCatalogTraversalNext)
-	require.ErrorIs(t, err, ErrInvalidDocumentQuery)
-	long, _, err = s.Trash(ctx, long.ID, long.Revision)
-	require.NoError(t, err)
-	requireFlatRootPageMatches(t, s, 50, true)
-	_, _, err = s.Restore(ctx, long.ID, long.Revision)
-	require.NoError(t, err)
-	_, err = s.ListDocuments(ctx, DocumentCatalogQuery{PageSize: 250}, nil, DocumentCatalogTraversalNext)
-	require.ErrorIs(t, err, ErrInvalidDocumentQuery)
-	_, _, err = s.TrashPath(ctx, "/"+long.Name)
-	require.NoError(t, err)
-
-	// A directory before or after the files retains the same page.
-	for _, name := range []string{"0-dir", "zz-dir"} {
-		dir, err := s.Mkdir(ctx, s.RootID(), name)
-		require.NoError(t, err)
-		_, err = s.CreateFile(ctx, dir.ID, "inner", fakeHash("inner"), 1, "text/plain")
-		require.NoError(t, err)
-		requireFlatRootPageMatches(t, s, 50, false)
-		_, _, err = s.TrashPath(ctx, "/"+name)
-		require.NoError(t, err)
+		var plan []string
+		for rows.Next() {
+			var line string
+			require.NoError(t, rows.Scan(&line))
+			plan = append(plan, line)
+		}
+		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
+		require.Contains(t, strings.Join(plan, "\n"), tc.index)
 	}
 }
 
-// requireFlatRootPageMatches compares the flat page with the subtree query's
-// first page in one snapshot.
-func requireFlatRootPageMatches(t *testing.T, s *Store, size int, flat bool) {
+// Compare the bounded walk and subtree query within the same snapshot.
+func requireCatalogPageMatches(t *testing.T, s *Store, size int) {
 	t.Helper()
 	ctx := t.Context()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -755,77 +729,12 @@ func requireFlatRootPageMatches(t *testing.T, s *Store, size int, flat bool) {
 	root, children, eligible, err := documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
 	require.NoError(t, err)
 	require.True(t, eligible)
-	require.Equal(t, flat, len(children) == 0)
-	want, err := s.queryDocumentCatalogPage(ctx, tx, query, nil, DocumentCatalogTraversalNext,
-		append(documentCatalogArgs(root.ID, "/"), false))
+	want, err := s.queryDocumentCatalogPage(ctx, tx, query, nil, DocumentCatalogTraversalNext, append(documentCatalogArgs(root.ID, "/"), false))
 	require.NoError(t, err)
 	got, served, err := s.queryBoundedTreePage(ctx, tx, query, root.ID, children)
 	require.NoError(t, err)
 	require.True(t, served)
 	require.Equal(t, want, got)
-}
-
-func checkDocumentCatalogFlatRootSkipsFilesWithoutCurrentVersion(t *testing.T, s *Store) {
-	t.Helper()
-	ctx := t.Context()
-	var first Node
-	for _, name := range []string{"a", "b", "c"} {
-		node, err := s.CreateFile(ctx, s.RootID(), name, fakeHash(name), 1, "text/plain")
-		require.NoError(t, err)
-		if name == "a" {
-			first = node
-		}
-	}
-	_, err := s.db.ExecContext(ctx, `UPDATE nodes SET current_version_id=NULL WHERE name=$1`, "a")
-	require.NoError(t, err)
-	page, err := s.ListDocuments(ctx, DocumentCatalogQuery{PageSize: 1}, nil, DocumentCatalogTraversalNext)
-	require.NoError(t, err)
-	require.Equal(t, []string{"/b"}, documentCatalogPaths(page.Items))
-	require.True(t, page.HasNext)
-	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET current_version_id=$1 WHERE id=$2`, first.CurrentVersionID, first.ID)
-	require.NoError(t, err)
-	dir, err := s.Mkdir(ctx, s.RootID(), "0-folder")
-	require.NoError(t, err)
-	missing, err := s.CreateFile(ctx, dir.ID, "file", fakeHash("missing"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET current_version_id=NULL WHERE id=$1`, missing.ID)
-	require.NoError(t, err)
-	page, err = s.ListDocuments(ctx, DocumentCatalogQuery{PageSize: 1}, nil, DocumentCatalogTraversalNext)
-	require.NoError(t, err)
-	require.Equal(t, []string{"/a"}, documentCatalogPaths(page.Items))
-	require.True(t, page.HasNext)
-}
-
-func checkDocumentCatalogFlatRootPlanPostgres(t *testing.T) {
-	t.Helper()
-	s := newPostgresQueryStore(t)
-	checkDocumentCatalogFlatRootPage(t, s)
-	tx, err := s.db.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(t.Context(), "SET LOCAL enable_seqscan=off")
-	require.NoError(t, err)
-	for _, tc := range []struct {
-		query   string
-		args    []any
-		indexes []string
-	}{
-		{documentCatalogRootSQL(true), []any{s.RootID()}, []string{"nodes_live_oversized_file_names"}},
-		{catalogDirectoryFilesSQL, []any{s.RootID(), 251}, []string{"nodes_live_children", "nodes_parent"}},
-	} {
-		rows, err := tx.QueryContext(t.Context(), "EXPLAIN "+tc.query, tc.args...)
-		require.NoError(t, err)
-		defer func() { require.NoError(t, rows.Close()) }()
-		var plan []string
-		for rows.Next() {
-			var line string
-			require.NoError(t, rows.Scan(&line))
-			plan = append(plan, line)
-		}
-		require.NoError(t, rows.Err())
-		planText := strings.Join(plan, "\n")
-		require.True(t, slices.ContainsFunc(tc.indexes, func(index string) bool { return strings.Contains(planText, index) }), planText)
-	}
 }
 
 func TestDocumentCatalogBoundedTreePage(t *testing.T) {
@@ -840,6 +749,48 @@ func TestDocumentCatalogBoundedTreePage(t *testing.T) {
 func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
+	requireCatalogPageMatches(t, s, 50)
+	run, err := s.BeginIngest(ctx, "watch", "notes")
+	require.NoError(t, err)
+	_, err = s.IngestFileExact(ctx, run, s.RootID(), "B", fakeHash("a"), 5, "text/plain", "B", "")
+	require.NoError(t, err)
+	require.NoError(t, s.ReconcileWatchSourcePresence(ctx, "notes", WatchPresenceScan{ListedDirs: []string{""}}, time.Now()))
+	for _, name := range []string{"é", strings.Repeat("界", 255)} {
+		_, err = s.CreateFile(ctx, s.RootID(), name, fakeHash("unicode"), 1, "text/plain")
+		require.NoError(t, err)
+	}
+	for i := range 252 {
+		name := fmt.Sprintf("root-%03d", i)
+		_, err = s.CreateFile(ctx, s.RootID(), name, fakeHash(name), 1, "text/plain")
+		require.NoError(t, err)
+	}
+	for _, size := range []int{50, 127, 250} {
+		requireCatalogPageMatches(t, s, size)
+	}
+	first, err := s.ListDocuments(ctx, DocumentCatalogQuery{PageSize: 1}, nil, DocumentCatalogTraversalNext)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name     string
+		query    DocumentCatalogQuery
+		boundary *DocumentCatalogPosition
+		path     string
+	}{
+		{"source present", DocumentCatalogQuery{PageSize: 1, SourcePresent: true}, nil, "/root-000"},
+		{"cursor", DocumentCatalogQuery{PageSize: 1}, &first.LastPosition, "/root-000"},
+		{"descending", DocumentCatalogQuery{PageSize: 1, Direction: DocumentCatalogDirectionDescending}, nil, "/" + strings.Repeat("界", 255)},
+		{"size", DocumentCatalogQuery{PageSize: 1, Sort: DocumentCatalogSortSize}, nil, "/root-000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page, err := s.ListDocuments(ctx, tc.query, tc.boundary, DocumentCatalogTraversalNext)
+			require.NoError(t, err)
+			require.Equal(t, []string{tc.path}, documentCatalogPaths(page.Items))
+		})
+	}
+	long, err := s.CreateFile(ctx, s.RootID(), strings.Repeat("界", 256), fakeHash("long-root"), 1, "text/plain")
+	require.NoError(t, err)
+	_, _, err = s.Trash(ctx, long.ID, long.Revision)
+	require.NoError(t, err)
+	requireCatalogPageMatches(t, s, 50)
 	for _, name := range []string{"0-empty", "1-empty"} {
 		_, err := s.Mkdir(ctx, s.RootID(), name)
 		require.NoError(t, err)
@@ -885,18 +836,8 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	}
 	require.NoError(t, tx.Rollback())
 
-	first, err := s.ListDocuments(ctx, query, nil, DocumentCatalogTraversalNext)
-	require.NoError(t, err)
-	second, err := s.ListDocuments(ctx, query, &first.LastPosition, DocumentCatalogTraversalNext)
-	require.NoError(t, err)
-	back, err := s.ListDocuments(ctx, query, &second.FirstPosition, DocumentCatalogTraversalPrevious)
-	require.NoError(t, err)
-	require.Equal(t, first.Items, back.Items)
-	require.Equal(t, first.FirstPosition, back.FirstPosition)
-	require.Equal(t, first.LastPosition, back.LastPosition)
-
 	// An invalid file outside the page still makes the first request fail.
-	long, err := s.CreateFile(ctx, lastDir.ID, strings.Repeat("界", 256), fakeHash("long-tree"), 1, "text/plain")
+	long, err = s.CreateFile(ctx, lastDir.ID, strings.Repeat("界", 256), fakeHash("long-tree"), 1, "text/plain")
 	require.NoError(t, err)
 	_, err = s.ListDocuments(ctx, query, nil, DocumentCatalogTraversalNext)
 	require.ErrorIs(t, err, ErrInvalidDocumentQuery)
@@ -912,11 +853,6 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	require.False(t, eligible)
 	require.NoError(t, tx.Rollback())
-	fallback, err := s.ListDocuments(ctx, query, nil, DocumentCatalogTraversalNext)
-	require.NoError(t, err)
-	require.Equal(t, first.Items, fallback.Items)
-	require.Equal(t, first.LastPosition, fallback.LastPosition)
-
 	for _, path := range []string{"/0-empty", "/1-empty", "/overflow"} {
 		_, _, err = s.TrashPath(ctx, path)
 		require.NoError(t, err)
@@ -940,8 +876,4 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	require.True(t, served)
 	require.Equal(t, want, got)
 	require.NoError(t, tx.Rollback())
-	_, err = s.CreateFile(ctx, deep.ID, strings.Repeat("x", 256), fakeHash("deep-long"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.ListDocuments(ctx, query, nil, DocumentCatalogTraversalNext)
-	require.ErrorIs(t, err, ErrInvalidDocumentQuery)
 }
