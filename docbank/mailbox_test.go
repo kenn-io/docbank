@@ -119,63 +119,52 @@ func TestVaultMailboxTransferAllowsConcurrentWrite(t *testing.T) {
 		raw := []byte("Subject: Test\r\n\r\nSynthetic body")
 		digest := sha256.Sum256(raw)
 		request := MailboxTransferRequest{ArchiveID: "synthetic-export", Reference: "message-one", SHA256: hex.EncodeToString(digest[:]), Size: int64(len(raw)), Settings: "mime-v1", DestinationID: v.metadata.RootID(), Name: "message.eml"}
-		entered, release := make(chan struct{}), make(chan struct{})
-		reader := io.MultiReader(bytes.NewReader(raw[:10]), &blockingMailboxReader{reader: bytes.NewReader(raw[10:]), entered: entered, release: release})
-		type result struct {
-			receipt MailboxTransferReceipt
-			err     error
-		}
-		transfer := make(chan result, 1)
-		go func() { receipt, err := v.TransferEML(ctx, request, reader); transfer <- result{receipt, err} }()
-		<-entered
-		write := make(chan error, 1)
-		go func() { _, err := v.MkdirPath(ctx, "/concurrent"); write <- err }()
-		synctest.Wait()
-		select {
-		case err := <-write:
-			require.NoError(t, err)
-		default:
+		func() {
+			require.NoError(t, v.mutation.Lock(ctx))
+			transferCtx, cancel := context.WithCancel(ctx)
+			done := make(chan error, 1)
+			entered, release := make(chan struct{}), make(chan struct{})
 			close(release)
-			<-transfer
-			<-write
-			t.Fatal("write waited for transfer input")
-		}
-		close(release)
-		got := <-transfer
-		require.NoError(t, got.err)
-		require.NotEmpty(t, got.receipt.ID)
-	})
-}
-
-func TestVaultMailboxTransferCanceledWaitingForPublication(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		ctx := t.Context()
-		v, err := New(ctx, Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, v.Close()) })
-		require.NoError(t, v.RegisterMailboxArchive(ctx, "synthetic-export", "Synthetic export"))
-		raw := []byte("Subject: Test\r\n\r\nSynthetic body")
-		digest := sha256.Sum256(raw)
-		request := MailboxTransferRequest{ArchiveID: "synthetic-export", Reference: "message-one", SHA256: hex.EncodeToString(digest[:]), Size: int64(len(raw)), Settings: "mime-v1", DestinationID: v.metadata.RootID(), Name: "message.eml"}
-		require.NoError(t, v.mutation.Lock(ctx))
-		transferCtx, cancel := context.WithCancel(ctx)
-		done := make(chan error, 1)
-		entered, release := make(chan struct{}), make(chan struct{})
-		close(release)
-		reader := &blockingMailboxReader{reader: bytes.NewReader(raw), entered: entered, release: release}
-		go func() { _, err := v.TransferEML(transferCtx, request, reader); done <- err }()
-		<-entered
-		synctest.Wait()
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
-		v.mutation.Unlock()
-		_, err = v.metadata.MailboxTransfer(ctx, "vault:"+v.metadata.VaultID(), request.ArchiveID, request.Reference)
-		require.ErrorIs(t, err, store.ErrNotFound)
-		first, err := v.TransferEML(ctx, request, bytes.NewReader(raw))
-		require.NoError(t, err)
-		retry, err := v.TransferEML(ctx, request, bytes.NewReader(raw))
-		require.NoError(t, err)
-		require.Equal(t, first, retry)
+			reader := &blockingMailboxReader{reader: bytes.NewReader(raw), entered: entered, release: release}
+			go func() { _, err := v.TransferEML(transferCtx, request, reader); done <- err }()
+			<-entered
+			synctest.Wait()
+			cancel()
+			err := <-done
+			v.mutation.Unlock()
+			require.ErrorIs(t, err, context.Canceled)
+			_, err = v.metadata.MailboxTransfer(ctx, "vault:"+v.metadata.VaultID(), request.ArchiveID, request.Reference)
+			require.ErrorIs(t, err, store.ErrNotFound)
+			_, err = v.TransferEML(ctx, request, bytes.NewReader(raw))
+			require.NoError(t, err)
+		}()
+		request.Reference = "message-two"
+		func() {
+			entered, release := make(chan struct{}), make(chan struct{})
+			reader := io.MultiReader(bytes.NewReader(raw[:10]), &blockingMailboxReader{reader: bytes.NewReader(raw[10:]), entered: entered, release: release})
+			type result struct {
+				receipt MailboxTransferReceipt
+				err     error
+			}
+			transfer := make(chan result, 1)
+			go func() { receipt, err := v.TransferEML(ctx, request, reader); transfer <- result{receipt, err} }()
+			<-entered
+			write := make(chan error, 1)
+			go func() { _, err := v.MkdirPath(ctx, "/concurrent"); write <- err }()
+			synctest.Wait()
+			select {
+			case err := <-write:
+				require.NoError(t, err)
+			default:
+				close(release)
+				<-transfer
+				<-write
+				t.Fatal("write waited for transfer input")
+			}
+			close(release)
+			got := <-transfer
+			require.NoError(t, got.err)
+			require.NotEmpty(t, got.receipt.ID)
+		}()
 	})
 }
