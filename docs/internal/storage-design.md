@@ -115,7 +115,7 @@ is inserted. A partial index on `content_versions(source_version_id)` finds
 referring reverts without scanning version history. It omits versions with no
 revert source.
 
-Collection membership uses an index on provenance by import and node. Tag pages use an index by tag and node, and trash pages use a partial index of trash roots.
+Collection membership uses an index on provenance by import and node. Tag pages use an index by tag and node.
 
 Virtual-path lookup normalizes names in Go, walks the live sibling-name index
 with one query, and loads metadata only for the final node. Nested paths use

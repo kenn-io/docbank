@@ -60,7 +60,6 @@ CREATE INDEX nodes_live_children ON {{schema}}.nodes(parent_id, kind, name, tras
     WHERE trashed_at IS NULL;
 CREATE INDEX nodes_live_modified ON {{schema}}.nodes(modified_at DESC, name, id)
     WHERE trashed_at IS NULL;
-CREATE INDEX nodes_trash_roots ON {{schema}}.nodes(trashed_at, id) WHERE trash_name IS NOT NULL;
 CREATE INDEX nodes_trashed ON {{schema}}.nodes(trashed_at) WHERE trashed_at IS NOT NULL;
 
 CREATE TABLE {{schema}}.blobs (

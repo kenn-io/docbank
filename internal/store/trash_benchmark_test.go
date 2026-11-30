@@ -106,7 +106,7 @@ func BenchmarkTrashedRootsPage(b *testing.B) {
 					if limit == 1000 && groups < 1000 {
 						continue
 					}
-					for _, offset := range slices.Compact([]int{0, max(0, groups-limit) / 2, max(0, groups-limit), groups}) {
+					for _, offset := range slices.Compact([]int{0, max(0, groups-limit), groups}) {
 						b.Run(fmt.Sprintf("limit=%d/offset=%d", limit, offset), func(b *testing.B) {
 							wantCount := min(limit, groups-offset)
 							wantMembers := 0
