@@ -804,6 +804,7 @@ func checkDocumentCatalogFlatRootPlanPostgres(t *testing.T) {
 	} {
 		rows, err := tx.QueryContext(t.Context(), "EXPLAIN "+tc.query, tc.args...)
 		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
 		var plan []string
 		for rows.Next() {
 			var line string
@@ -811,7 +812,6 @@ func checkDocumentCatalogFlatRootPlanPostgres(t *testing.T) {
 			plan = append(plan, line)
 		}
 		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
 		planText := strings.Join(plan, "\n")
 		require.True(t, slices.ContainsFunc(tc.indexes, func(index string) bool { return strings.Contains(planText, index) }), planText)
 	}

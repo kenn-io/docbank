@@ -415,8 +415,8 @@ func flatDocumentCatalogRootSQL(postgres bool) string {
 		index = ""
 	}
 	return `SELECT ` + nodeCols + `,
-  EXISTS(SELECT 1 FROM nodes WHERE parent_id=n.id AND kind='dir' AND trashed_at IS NULL),
-  EXISTS(SELECT 1 FROM nodes` + index + ` WHERE parent_id=n.id AND trashed_at IS NULL AND kind='file' AND length(name)>` +
+  NOT EXISTS(SELECT 1 FROM nodes WHERE parent_id=n.id AND kind='dir' AND trashed_at IS NULL
+   UNION ALL SELECT 1 FROM nodes` + index + ` WHERE parent_id=n.id AND trashed_at IS NULL AND kind='file' AND length(name)>` +
 		strconv.Itoa(MaxDocumentCatalogNameCharacters) + `)
  FROM ` + nodeFrom + ` WHERE n.id=$1`
 }
@@ -425,12 +425,12 @@ func flatDocumentCatalogRootSQL(postgres bool) string {
 // inside the catalog bound. Its paths then have depth one and at most 1,021
 // bytes, so its first page needs no subtree walk.
 func flatDocumentCatalogRoot(ctx context.Context, tx *sql.Tx, rootID int64, postgres bool) (Node, bool, error) {
-	var hasDir, hasLongName bool
-	root, err := scanNode(tx.QueryRowContext(ctx, flatDocumentCatalogRootSQL(postgres), rootID), &hasDir, &hasLongName)
+	var flat bool
+	root, err := scanNode(tx.QueryRowContext(ctx, flatDocumentCatalogRootSQL(postgres), rootID), &flat)
 	if err != nil {
 		return Node{}, false, fmt.Errorf("node %d: %w", rootID, err)
 	}
-	return root, !hasDir && !hasLongName, nil
+	return root, flat, nil
 }
 
 func flatRootPageSQL(postgres bool) string {
