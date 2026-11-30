@@ -705,6 +705,7 @@ func checkDocumentCatalogPlanPostgres(t *testing.T) {
 	} {
 		rows, err := s.db.QueryContext(t.Context(), "EXPLAIN "+tc.query, tc.args...)
 		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
 		var plan []string
 		for rows.Next() {
 			var line string
@@ -712,7 +713,6 @@ func checkDocumentCatalogPlanPostgres(t *testing.T) {
 			plan = append(plan, line)
 		}
 		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
 		require.Contains(t, strings.Join(plan, "\n"), tc.index)
 	}
 }
