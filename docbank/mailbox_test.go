@@ -105,7 +105,7 @@ func (r *blockingMailboxReader) Read(p []byte) (int, error) {
 		close(entered)
 		<-r.release
 	}
-	return r.reader.Read(p)
+	return r.reader.Read(p) //nolint:wrapcheck // Preserve the reader's EOF and error identity.
 }
 
 func TestVaultMailboxTransferAllowsConcurrentWrite(t *testing.T) {
@@ -158,8 +158,8 @@ func TestVaultMailboxTransferAllowsConcurrentWrite(t *testing.T) {
 			default:
 				close(release)
 				<-transfer
-				<-write
-				t.Fatal("write waited for transfer input")
+				writeErr := <-write
+				t.Fatalf("write waited for transfer input: %v", writeErr)
 			}
 			close(release)
 			got := <-transfer
