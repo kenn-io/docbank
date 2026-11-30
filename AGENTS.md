@@ -309,16 +309,24 @@ release, from a breaking change to `feat` to `fix`.
   surface is status, pack, and repack. Do not expose Kit's unpack primitive as
   a general API or CLI command; reserve it for tests, migrations, or a
   purpose-built emergency recovery workflow with a demonstrated need.
-- Follow shared database migration policy (`CONSTITUTION.md` in
-  `kenn-io/constitution` and `db-migration-discipline`) for forward migrations,
-  shipped-migration immutability, one migration per PR, live-database isolation,
-  and structural-only SQL constraints. Share Go value validation across writes,
+- Keep application rules in Go. Use database grants to bound credential access.
+  Use keys, foreign keys, uniqueness, and nullability for structural integrity.
+  Keep user authorization, business rules, lifecycle decisions, enums, and other
+  closed value lists out of grants, `CHECK` constraints, triggers, and row-level
+  policies in either SQL schema. Share Go value validation across writes,
   imports, restores, and audits. Existing released SQLite `CHECK` constraints
   stay until a forward schema change removes them. The existing
   genesis-uniqueness index is a narrow
   [structural exception](docs/internal/development.md#postgresql-schema-lifecycle).
   Apply JSON and text size limits at input boundaries in Go before parsing or
   allocation; do not bake evolving contract limits into SQLite.
+- Author forward database migrations directly in a pull request; review and CI
+  gate the change. Treat migrations on `origin/main`, a tag, a release branch,
+  or any retained database as immutable. Never edit, rename, renumber, squash,
+  or delete a shipped migration. Add at most one new migration per database per
+  pull request, amended in place until merge, with no compatibility shims for
+  unshipped schema. Never run branch builds or migrations against live or
+  production databases; test upgrades on isolated scratch copies or backups.
 - Before extending PostgreSQL support, review AgentsView's shared query and
   backend-parity patterns, then msgvault and Kata. The development guide's
   [reference implementations](docs/internal/development.md#postgresql-reference-implementations)
