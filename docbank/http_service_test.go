@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -96,8 +95,11 @@ func checkHTTPServiceUploadDecision(t *testing.T, vault *Vault) {
 	requireNothingStored := func(name, hash string) {
 		_, err := vault.Stat(t.Context(), "/inbox/"+name)
 		require.ErrorIs(t, err, ErrNotFound)
-		_, _, err = vault.blobs.OpenStreamContext(t.Context(), hash)
-		require.ErrorIs(t, err, fs.ErrNotExist, "bytes of an upload that did not commit must be removed")
+		// Reads go through the catalog, which never recorded these bytes, so
+		// only the files on disk show whether they were removed.
+		loose, err := vault.blobs.ListDetailed()
+		require.NoError(t, err)
+		require.NotContains(t, loose, hash, "bytes of an upload that did not commit must be removed")
 	}
 	problemCode := func(response *httptest.ResponseRecorder) string {
 		var problem struct {
@@ -126,6 +128,9 @@ func checkHTTPServiceUploadDecision(t *testing.T, vault *Vault) {
 	assert.Equal(t, []string{"locked", "unlocked"}, held)
 	node, err := vault.Stat(t.Context(), "/inbox/accepted.html")
 	require.NoError(t, err)
+	loose, err := vault.blobs.ListDetailed()
+	require.NoError(t, err)
+	require.Contains(t, loose, acceptedHash, "the listing must be able to see an upload's bytes")
 
 	// A browser must download the stored page, never render or sniff it.
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
