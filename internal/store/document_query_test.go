@@ -687,7 +687,7 @@ func TestDocumentCatalogFlatRootPage(t *testing.T) {
 			plan := explainQueryPlan(t, s, documentCatalogRootSQL(false), s.RootID())
 			assert.Contains(t, plan, "nodes_live_oversized_file_names")
 			assert.Contains(t, plan, "nodes_live_children")
-			assert.Contains(t, explainQueryPlan(t, s, catalogDirectoryFileIDsSQL, s.RootID(), 251, 0), "nodes_live_children")
+			assert.Contains(t, explainQueryPlan(t, s, catalogDirectoryFilesSQL, s.RootID(), 251), "nodes_live_children")
 		})
 	}
 }
@@ -834,7 +834,7 @@ func checkDocumentCatalogFlatRootPlanPostgres(t *testing.T) {
 		indexes []string
 	}{
 		{documentCatalogRootSQL(true), []any{s.RootID()}, []string{"nodes_live_oversized_file_names"}},
-		{catalogDirectoryFileIDsSQL, []any{s.RootID(), 251, 0}, []string{"nodes_live_children", "nodes_parent"}},
+		{catalogDirectoryFilesSQL, []any{s.RootID(), 251}, []string{"nodes_live_children", "nodes_parent"}},
 	} {
 		rows, err := tx.QueryContext(t.Context(), "EXPLAIN "+tc.query, tc.args...)
 		require.NoError(t, err)

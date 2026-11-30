@@ -5,39 +5,28 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 )
 
-type catalogDirectory struct {
-	id   int64
-	path string
-}
-
-type catalogCandidate struct {
+type catalogEntry struct {
 	id   int64
 	path string
 }
 
 // catalogDirectoryChildren checks all live file names through the partial
 // index and returns a bounded batch of child directories in the same snapshot.
-func catalogDirectoryChildren(ctx context.Context, tx *sql.Tx, parent int64, limit int, postgres bool) ([]catalogDirectory, bool, error) {
-	index := " INDEXED BY nodes_live_oversized_file_names"
-	if postgres {
-		index = ""
-	}
+func catalogDirectoryChildren(ctx context.Context, tx *sql.Tx, parent int64, limit int, postgres bool) ([]catalogEntry, bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(d.id,0),COALESCE(d.name,''),
- (SELECT COUNT(*)>0 FROM nodes`+index+` WHERE parent_id=$1 AND trashed_at IS NULL AND kind='file' AND length(name)>`+
-		strconv.Itoa(MaxDocumentCatalogNameCharacters)+`)
+ `+documentCatalogOversizedNamesSQL(postgres)+`
  FROM (SELECT 1) seed LEFT JOIN (SELECT id,name FROM nodes WHERE parent_id=$1 AND trashed_at IS NULL AND kind='dir' ORDER BY name LIMIT $2) d ON TRUE`, parent, limit)
 	if err != nil {
 		return nil, false, fmt.Errorf("checking document catalog directories: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var dirs []catalogDirectory
+	var dirs []catalogEntry
 	var longName bool
 	for rows.Next() {
-		var dir catalogDirectory
+		var dir catalogEntry
 		var name string
 		if err := rows.Scan(&dir.id, &name, &longName); err != nil {
 			return nil, false, fmt.Errorf("reading document catalog directories: %w", err)
@@ -55,8 +44,8 @@ func catalogDirectoryChildren(ctx context.Context, tx *sql.Tx, parent int64, lim
 
 // catalogTreeDirectories visits every live directory up to the fixed budget.
 // An unfinished walk falls back before returning a page or cursor.
-func catalogTreeDirectories(ctx context.Context, tx *sql.Tx, root int64, rootChildren []catalogDirectory, postgres bool) ([]catalogDirectory, bool, error) {
-	dirs := []catalogDirectory{{id: root, path: "/"}}
+func catalogTreeDirectories(ctx context.Context, tx *sql.Tx, root int64, rootChildren []catalogEntry, postgres bool) ([]catalogEntry, bool, error) {
+	dirs := []catalogEntry{{id: root, path: "/"}}
 	for i := 0; i < len(dirs); i++ {
 		parent := dirs[i]
 		remaining := maxDocumentCatalogDirectories - (len(dirs) - 1)
@@ -87,18 +76,18 @@ func catalogTreeDirectories(ctx context.Context, tx *sql.Tx, root int64, rootChi
 	return dirs, true, nil
 }
 
-const catalogDirectoryFileIDsSQL = `SELECT id FROM nodes WHERE parent_id=$1 AND trashed_at IS NULL AND kind='file'
- ORDER BY kind,name LIMIT $2 OFFSET $3`
+const catalogDirectoryFilesSQL = `SELECT id,name FROM nodes WHERE parent_id=$1 AND trashed_at IS NULL AND kind='file'
+ ORDER BY kind,name LIMIT $2`
 
-func catalogDirectoryFiles(ctx context.Context, tx *sql.Tx, dir catalogDirectory, limit int) ([]catalogCandidate, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT n.id,n.name FROM nodes n WHERE n.id IN (`+catalogDirectoryFileIDsSQL+`) ORDER BY n.name`, dir.id, limit, 0)
+func catalogDirectoryFiles(ctx context.Context, tx *sql.Tx, dir catalogEntry, limit int) ([]catalogEntry, error) {
+	rows, err := tx.QueryContext(ctx, catalogDirectoryFilesSQL, dir.id, limit)
 	if err != nil {
 		return nil, fmt.Errorf("querying document catalog children: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var candidates []catalogCandidate
+	var candidates []catalogEntry
 	for rows.Next() {
-		var candidate catalogCandidate
+		var candidate catalogEntry
 		var name string
 		if err := rows.Scan(&candidate.id, &name); err != nil {
 			return nil, fmt.Errorf("reading document catalog children: %w", err)
@@ -114,9 +103,9 @@ func catalogDirectoryFiles(ctx context.Context, tx *sql.Tx, dir catalogDirectory
 
 // catalogTreeCandidates reads at most one bounded file batch per directory.
 // Once the next directory's path sorts after the page, its files are skipped.
-func catalogTreeCandidates(ctx context.Context, tx *sql.Tx, dirs []catalogDirectory, limit int) ([]catalogCandidate, error) {
-	slices.SortFunc(dirs[1:], func(a, b catalogDirectory) int { return strings.Compare(a.path+"/", b.path+"/") })
-	var candidates []catalogCandidate
+func catalogTreeCandidates(ctx context.Context, tx *sql.Tx, dirs []catalogEntry, limit int) ([]catalogEntry, error) {
+	slices.SortFunc(dirs[1:], func(a, b catalogEntry) int { return strings.Compare(a.path+"/", b.path+"/") })
+	var candidates []catalogEntry
 	for _, dir := range dirs {
 		if dir.path != "/" && len(candidates) == limit && dir.path+"/" > candidates[len(candidates)-1].path {
 			break
@@ -126,7 +115,7 @@ func catalogTreeCandidates(ctx context.Context, tx *sql.Tx, dirs []catalogDirect
 			return nil, err
 		}
 		candidates = append(candidates, batch...)
-		slices.SortFunc(candidates, func(a, b catalogCandidate) int { return strings.Compare(a.path, b.path) })
+		slices.SortFunc(candidates, func(a, b catalogEntry) int { return strings.Compare(a.path, b.path) })
 		if len(candidates) > limit {
 			candidates = candidates[:limit]
 		}
@@ -134,7 +123,7 @@ func catalogTreeCandidates(ctx context.Context, tx *sql.Tx, dirs []catalogDirect
 	return candidates, nil
 }
 
-func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, root int64, rootChildren []catalogDirectory) (DocumentCatalogPage, bool, error) {
+func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, root int64, rootChildren []catalogEntry) (DocumentCatalogPage, bool, error) {
 	postgres := s.postgresSchema != ""
 	dirs, safe, err := catalogTreeDirectories(ctx, tx, root, rootChildren, postgres)
 	if err != nil || !safe {

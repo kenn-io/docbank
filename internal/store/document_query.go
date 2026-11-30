@@ -130,7 +130,7 @@ func (s *Store) ListDocuments(
 	defer func() { _ = tx.Rollback() }()
 
 	var root Node
-	var dirs []catalogDirectory
+	var dirs []catalogEntry
 	walk := false
 	if boundary == nil && !normalized.SourcePresent && normalized.PathPrefix == "/" &&
 		normalized.Sort == DocumentCatalogSortPath && normalized.Direction == DocumentCatalogDirectionAscending {
@@ -416,32 +416,36 @@ func documentCatalogFirstPageProjection(postgres bool) string {
 // At most four folders are checked before falling back to the subtree query.
 const maxDocumentCatalogDirectories = 4
 
-// documentCatalogRootSQL loads root metadata, a bounded directory batch, and
-// the indexed oversized-file check in the same snapshot. Counting makes
-// PostgreSQL use the partial index when it overestimates oversized names.
-func documentCatalogRootSQL(postgres bool) string {
+// Counting makes PostgreSQL use the partial index when it overestimates oversized names.
+func documentCatalogOversizedNamesSQL(postgres bool) string {
 	index := " INDEXED BY nodes_live_oversized_file_names"
 	if postgres {
 		index = ""
 	}
+	return `(SELECT COUNT(*)>0 FROM nodes` + index + ` WHERE parent_id=$1 AND trashed_at IS NULL AND kind='file' AND length(name)>` +
+		strconv.Itoa(MaxDocumentCatalogNameCharacters) + `)`
+}
+
+// documentCatalogRootSQL loads root metadata, a bounded directory batch, and
+// the indexed oversized-file check in the same snapshot.
+func documentCatalogRootSQL(postgres bool) string {
 	return `SELECT ` + nodeCols + `,COALESCE(child.id,0),COALESCE(child.name,''),
- (SELECT COUNT(*)>0 FROM nodes` + index + ` WHERE parent_id=$1 AND trashed_at IS NULL AND kind='file' AND length(name)>` +
-		strconv.Itoa(MaxDocumentCatalogNameCharacters) + `)
+ ` + documentCatalogOversizedNamesSQL(postgres) + `
  FROM ` + nodeFrom + ` LEFT JOIN (SELECT id,name FROM nodes WHERE parent_id=$1 AND trashed_at IS NULL AND kind='dir'
  ORDER BY name LIMIT ` + strconv.Itoa(maxDocumentCatalogDirectories+1) + `) child ON TRUE WHERE n.id=$1`
 }
 
-func documentCatalogRoot(ctx context.Context, tx *sql.Tx, rootID int64, postgres bool) (Node, []catalogDirectory, bool, error) {
+func documentCatalogRoot(ctx context.Context, tx *sql.Tx, rootID int64, postgres bool) (Node, []catalogEntry, bool, error) {
 	rows, err := tx.QueryContext(ctx, documentCatalogRootSQL(postgres), rootID)
 	if err != nil {
 		return Node{}, nil, false, fmt.Errorf("node %d: %w", rootID, err)
 	}
 	defer func() { _ = rows.Close() }()
 	var root Node
-	var children []catalogDirectory
+	var children []catalogEntry
 	var longName bool
 	for rows.Next() {
-		var child catalogDirectory
+		var child catalogEntry
 		var name string
 		root, err = scanNode(rows, &child.id, &name, &longName)
 		if err != nil {
