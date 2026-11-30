@@ -583,10 +583,12 @@ type tagTrashMemo struct {
 
 func (s *Store) tagTrashedCount(ctx context.Context, tx *sql.Tx, tagID string) (int, error) {
 	var key tagTrashMemo
+	var oldest int64
 	err := tx.QueryRowContext(ctx, `SELECT t.revision,t.assignment_count,h.epoch,
-		COALESCE((SELECT MAX(seq) FROM vault_changes),0)
+		COALESCE((SELECT MAX(seq) FROM vault_changes),0),
+		COALESCE((SELECT MIN(seq)-1 FROM vault_changes),0)
 		FROM tags t CROSS JOIN vault_change_head h WHERE t.id=$1 AND h.singleton=1`, tagID).
-		Scan(&key.revision, &key.assignments, &key.epoch, &key.sequence)
+		Scan(&key.revision, &key.assignments, &key.epoch, &key.sequence, &oldest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("tag %q: %w", tagID, ErrNotFound)
 	}
@@ -596,20 +598,30 @@ func (s *Store) tagTrashedCount(ctx context.Context, tx *sql.Tx, tagID string) (
 	s.tagTrashMemoMu.Lock()
 	memo, ok := s.tagTrashMemos[tagID]
 	s.tagTrashMemoMu.Unlock()
-	if ok && memo.revision == key.revision && memo.assignments == key.assignments && memo.epoch == key.epoch && memo.sequence == key.sequence {
-		return memo.count, nil
+	reuse := ok && memo.revision == key.revision && memo.assignments == key.assignments && memo.epoch == key.epoch && oldest <= memo.sequence && memo.sequence <= key.sequence
+	if reuse && memo.sequence < key.sequence {
+		var changed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM vault_changes
+			WHERE seq > $1 AND seq <= $2 AND kind IN ('trashed','restored'))`, memo.sequence, key.sequence).Scan(&changed); err != nil {
+			return 0, fmt.Errorf("checking tag count changes: %w", err)
+		}
+		reuse = !changed
 	}
-	var trashCount int64
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM
+	if reuse {
+		key.count = memo.count
+	} else {
+		var trashCount int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM
 		(SELECT id FROM nodes WHERE trashed_at IS NOT NULL LIMIT $1) AS trash`, key.assignments+1).Scan(&trashCount); err != nil {
-		return 0, fmt.Errorf("probing trashed nodes: %w", err)
-	}
-	query := taggedTrashedByTagSQL
-	if trashCount <= key.assignments {
-		query = taggedTrashedByTrashSQL
-	}
-	if err := tx.QueryRowContext(ctx, query, tagID).Scan(&key.count); err != nil {
-		return 0, fmt.Errorf("counting trashed tag assignments: %w", err)
+			return 0, fmt.Errorf("probing trashed nodes: %w", err)
+		}
+		query := taggedTrashedByTagSQL
+		if trashCount <= key.assignments {
+			query = taggedTrashedByTrashSQL
+		}
+		if err := tx.QueryRowContext(ctx, query, tagID).Scan(&key.count); err != nil {
+			return 0, fmt.Errorf("counting trashed tag assignments: %w", err)
+		}
 	}
 	s.tagTrashMemoMu.Lock()
 	if s.tagTrashMemos == nil {

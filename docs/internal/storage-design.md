@@ -116,7 +116,7 @@ referring reverts without scanning version history. It omits versions with no
 revert source.
 
 Collection membership uses an index on provenance by import and node. Tag pages use an index by tag and node.
-Live tag pages cache trash counts per tag using the tag revision, assignment count, and the change feed epoch and sequence from the read snapshot. A cache miss counts through the smaller of the tag assignments and trashed nodes. Bootstrap replaces the older tag-only index with the tag-and-node index.
+Live tag pages cache trash counts per tag using the tag revision, assignment count, and change feed epoch. The cached sequence records how far the count has been checked. A page reuses the count when the retained feed covers the interval through its snapshot and contains no `trashed` or `restored` events; a retention gap forces a recount. Removing an assigned node changes the tag revision and assignment count. A cache miss counts through the smaller of the tag assignments and trashed nodes. Bootstrap replaces the older tag-only index with the tag-and-node index.
 
 Virtual-path lookup normalizes names in Go, walks the live sibling-name index
 with one query, and loads metadata only for the final node. Nested paths use

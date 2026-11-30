@@ -306,7 +306,7 @@ func BenchmarkTaggedNodesDenseMemo(b *testing.B) {
 				return err
 			})
 			require.NoError(b, err)
-			for _, mode := range []string{"cold", "warm", "after_write", "concurrent_write"} {
+			for _, mode := range []string{"cold", "warm", "after_processing", "after_write", "concurrent_write"} {
 				b.Run(mode, func(b *testing.B) {
 					var writes int
 					for b.Loop() {
@@ -319,6 +319,13 @@ func BenchmarkTaggedNodesDenseMemo(b *testing.B) {
 							s.tagTrashMemoMu.Unlock()
 						case "warm":
 							_, _, _, err = s.LiveTaggedNodes(b.Context(), tag.ID, 50, 0)
+							require.NoError(b, err)
+						case "after_processing":
+							_, _, _, err = s.LiveTaggedNodes(b.Context(), tag.ID, 50, 0)
+							require.NoError(b, err)
+							err = s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+								return recordProcessedTx(b.Context(), tx, fmt.Sprintf("%08x-0000-4000-8000-%012x", 400000, 400000), "")
+							})
 							require.NoError(b, err)
 						case "after_write":
 							writes++

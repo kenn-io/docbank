@@ -604,3 +604,67 @@ func TestLiveTaggedNodesMemoSnapshot(t *testing.T) {
 	check(0, 0)
 	require.EqualValues(t, 8, counts.Load())
 }
+
+func TestLiveTaggedNodesMemoFeed(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	tag, err := s.CreateTag(ctx, "records")
+	require.NoError(t, err)
+	node, err := s.Mkdir(ctx, s.RootID(), "record")
+	require.NoError(t, err)
+	file, err := s.CreateFile(ctx, s.RootID(), "processed.txt", fakeHash("c4"), 4, "text/plain")
+	require.NoError(t, err)
+	_, err = s.AssignTag(ctx, tag.ID, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+
+	var counts atomic.Int64
+	readDB := s.db
+	release := make(chan struct{})
+	close(release)
+	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(query string) {
+		if strings.Contains(query, "SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt") || strings.Contains(query, "SELECT COUNT(*) FROM node_tags nt CROSS JOIN nodes n") {
+			counts.Add(1)
+		}
+	}})
+	t.Cleanup(func() { require.NoError(t, s.db.Close()); require.NoError(t, readDB.Close()) })
+	check := func(live, omitted, cold int) {
+		t.Helper()
+		_, gotLive, gotOmitted, err := s.LiveTaggedNodes(ctx, tag.ID, 10, 0)
+		require.NoError(t, err)
+		require.Equal(t, live, gotLive)
+		require.Equal(t, omitted, gotOmitted)
+		require.EqualValues(t, cold, counts.Load())
+	}
+	processed := func() {
+		t.Helper()
+		require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			return recordProcessedTx(ctx, tx, file.CurrentVersionID, "")
+		}))
+	}
+	check(1, 0, 1)
+	processed()
+	check(1, 0, 1)
+	processed()
+	check(1, 0, 1)
+	_, _, err = s.Trash(ctx, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(0, 1, 2)
+	processed()
+	check(0, 1, 2)
+	_, _, err = s.Restore(ctx, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(1, 0, 3)
+
+	// Removing through the memo position leaves the next interval resumable.
+	processed()
+	_, err = s.db.ExecContext(ctx, `DELETE FROM vault_changes WHERE seq < (SELECT MAX(seq) FROM vault_changes)`)
+	require.NoError(t, err)
+	check(1, 0, 3)
+	// Removing one more event leaves a gap and forces a recount.
+	processed()
+	processed()
+	_, err = s.db.ExecContext(ctx, `DELETE FROM vault_changes WHERE seq < (SELECT MAX(seq) FROM vault_changes)`)
+	require.NoError(t, err)
+	check(1, 0, 4)
+}
