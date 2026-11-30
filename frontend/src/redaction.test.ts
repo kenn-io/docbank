@@ -298,14 +298,14 @@ it("accepts multi-page text expansions for imported cross-page text masks", () =
     selector: contiguous.expanded,
   });
 
-  // Multi-span expansion whose union covers the cross-page original span.
+  // Multi-span expansion with genuinely disjoint spans (matching unionSpansBounded output).
   const unionExpanded = {
     code: "selection_expansion_required",
     decision_ids: [id],
     expanded_map_sha256: multiPage.map.sha256,
     expanded_spans: [
-      { start: 0, end: 7 },
-      { start: 7, end: 12 },
+      { start: 0, end: 10 },
+      { start: 11, end: 12 },
     ],
     expanded_boxes: [box1, box2],
     expanded: null,
