@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -793,15 +794,25 @@ func checkDocumentCatalogFlatRootPlanPostgres(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 	_, err = tx.ExecContext(t.Context(), "SET LOCAL enable_seqscan=off")
 	require.NoError(t, err)
-	var plan []string
-	rows, err := tx.QueryContext(t.Context(), "EXPLAIN "+flatDocumentCatalogRootSQL(true), s.RootID())
-	require.NoError(t, err)
-	defer func() { require.NoError(t, rows.Close()) }()
-	for rows.Next() {
-		var line string
-		require.NoError(t, rows.Scan(&line))
-		plan = append(plan, line)
+	for _, tc := range []struct {
+		query   string
+		args    []any
+		indexes []string
+	}{
+		{flatDocumentCatalogRootSQL(true), []any{s.RootID()}, []string{"nodes_live_oversized_file_names"}},
+		{flatRootPageSQL(true), []any{s.RootID(), 251, 0}, []string{"nodes_live_children", "nodes_parent"}},
+	} {
+		rows, err := tx.QueryContext(t.Context(), "EXPLAIN "+tc.query, tc.args...)
+		require.NoError(t, err)
+		var plan []string
+		for rows.Next() {
+			var line string
+			require.NoError(t, rows.Scan(&line))
+			plan = append(plan, line)
+		}
+		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
+		planText := strings.Join(plan, "\n")
+		require.True(t, slices.ContainsFunc(tc.indexes, func(index string) bool { return strings.Contains(planText, index) }), planText)
 	}
-	require.NoError(t, rows.Err())
-	require.Contains(t, strings.Join(plan, "\n"), "nodes_live_oversized_file_names")
 }
