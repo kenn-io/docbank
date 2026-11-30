@@ -30,8 +30,6 @@ import (
 	"go.kenn.io/docbank/internal/version"
 )
 
-const ensureTimeout = 30 * time.Second
-
 const (
 	daemonStartProblemPrefix        = "DOCBANK_DAEMON_START_PROBLEM="
 	daemonStartProblemVaultLocked   = "vault_locked"
@@ -572,16 +570,21 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 		}
 	}()
 
-	deadline := time.Now().Add(ensureTimeout)
 	opts := discoverOptions(requireVersion)
-	for time.Now().Before(deadline) {
+	return waitForDaemon(ctx, func() (kitdaemon.RuntimeRecord, bool, error) {
 		rec, _, ok, err := discoverWithOptions(ctx, root, opts)
+		return rec, ok, err
+	}, func() bool { return kitdaemon.ProcessAlive(child.Pid) }, logFile)
+}
+
+func waitForDaemon(ctx context.Context, discover func() (kitdaemon.RuntimeRecord, bool, error), alive func() bool, output *os.File) (kitdaemon.RuntimeRecord, error) {
+	for {
+		rec, ok, err := discover()
 		if err == nil && ok {
 			return rec, nil
 		}
-		if !kitdaemon.ProcessAlive(child.Pid) {
-			return kitdaemon.RuntimeRecord{}, daemonStartFailure(
-				logFile, "daemon exited before becoming ready")
+		if !alive() {
+			return kitdaemon.RuntimeRecord{}, daemonStartFailure(output, "daemon exited before becoming ready")
 		}
 		select {
 		case <-ctx.Done():
@@ -589,8 +592,6 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return kitdaemon.RuntimeRecord{}, daemonStartFailure(
-		logFile, fmt.Sprintf("daemon did not become ready within %s", ensureTimeout))
 }
 
 func daemonStartFailure(output *os.File, summary string) error {

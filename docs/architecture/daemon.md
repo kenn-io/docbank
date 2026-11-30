@@ -41,7 +41,8 @@ no longer applies to standalone operation.
 The other lifecycle commands control that process:
 
 - `docbank daemon start` spawns the same binary as a detached background
-  process running `daemon run`.
+  process running `daemon run`. It waits for readiness while the daemon runs,
+  including during a vault upgrade.
 - `docbank daemon stop` asks the running daemon to shut down.
 - `docbank daemon restart` stops the daemon, tolerating it not already running,
   and starts it again.
