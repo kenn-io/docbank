@@ -409,8 +409,18 @@ func documentCatalogProjection(postgres bool) string {
   h.profile_fingerprint,h.attachment_id,a.build_id`
 }
 
-// At most five directory checks and five file batches precede enrichment.
-const maxDocumentCatalogDirectories = 4
+func documentCatalogFirstPageProjection(postgres bool) string {
+	return ` SELECT ` + documentCatalogProjection(postgres) + `,FALSE,FALSE,FALSE
+ FROM page d LEFT JOIN rendition_heads h ON h.content_version_id=d.content_version_id
+ LEFT JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
+ ORDER BY d.path,d.node_id,h.profile_fingerprint,h.attachment_id`
+}
+
+// Bound child queries after the root lookup, before enrichment or fallback.
+const maxDocumentCatalogChildQueries = 10
+
+// Reserve one directory check and one file batch for the root.
+const maxDocumentCatalogDirectories = maxDocumentCatalogChildQueries/2 - 1
 
 // flatDocumentCatalogRootSQL selects the flat path, bounded directory walk,
 // or subtree query. The name check matches the partial index
@@ -446,10 +456,7 @@ func flatRootPageSQL(postgres bool) string {
    COALESCE(cv.mime_type,'') AS media_type,cv.size,n.modified_at
   FROM nodes n LEFT JOIN content_versions cv ON cv.node_id=n.id AND cv.version_id=n.current_version_id
   WHERE n.id IN (` + directoryChildrenPageIDsSQL + `)
- ) SELECT ` + documentCatalogProjection(postgres) + `,FALSE,FALSE,FALSE
- FROM page d LEFT JOIN rendition_heads h ON h.content_version_id=d.content_version_id
- LEFT JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
- ORDER BY d.name,h.profile_fingerprint,h.attachment_id`
+ )` + documentCatalogFirstPageProjection(postgres)
 }
 
 // queryFlatRootPage reads the first path page of a root holding only files,
@@ -462,6 +469,12 @@ func (s *Store) queryFlatRootPage(
 	if err != nil {
 		return DocumentCatalogPage{}, false, fmt.Errorf("querying document catalog page: %w", err)
 	}
+	return scanFirstDocumentCatalogPage(rows, query)
+}
+
+// scanFirstDocumentCatalogPage keeps versionless files on the subtree path,
+// which skips them, and uses one extra document to set the next-page flag.
+func scanFirstDocumentCatalogPage(rows *sql.Rows, query DocumentCatalogQuery) (DocumentCatalogPage, bool, error) {
 	page, err := scanDocumentCatalogPage(rows, query, DocumentCatalogTraversalNext)
 	if err != nil {
 		return DocumentCatalogPage{}, false, err
