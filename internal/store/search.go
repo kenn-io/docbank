@@ -2135,6 +2135,7 @@ func (s *Store) acquireLexicalGeneration(
 
 type lexicalRead struct {
 	*sql.Conn
+
 	changeSeq uint64
 }
 

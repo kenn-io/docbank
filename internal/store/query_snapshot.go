@@ -235,8 +235,12 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 
 	var projection SnapshotProjection
 	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) (retErr error) {
+		read, ok := q.(lexicalRead)
+		if !ok {
+			return errors.New("query snapshot requires a lexical read connection")
+		}
 		if !postgres && request.FacetsOnly && slices.Contains(facets, "capture_day") {
-			restore, err := expandPhotoReadCache(ctx, q.(lexicalRead).Conn)
+			restore, err := expandPhotoReadCache(ctx, read.Conn)
 			if err != nil {
 				return err
 			}
@@ -273,7 +277,7 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 		if err != nil {
 			return err
 		}
-		photoSort := slices.Contains([]string{"capture_time", "import_time", "added_time"}, compiled.Query.Sort.Field)
+		photoSort := slices.Contains([]string{"capture_time", "import_time", photoSortAddedTime}, compiled.Query.Sort.Field)
 		if !request.FacetsOnly && !options.Photos && photoSort {
 			return compileExpressionError(0, len(compiled.Query.Text), fmt.Sprintf("sort %q is only supported in Photos", compiled.Query.Sort.Field))
 		}
@@ -285,7 +289,7 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 		projection = SnapshotProjection{
 			SafeDates: compiled.safeDates && compiled.Timezone != "",
 			Timezone:  compiled.Timezone, TimezoneDefaulted: compiled.TimezoneDefaulted,
-			ChangeSeq:       q.(lexicalRead).changeSeq,
+			ChangeSeq:       read.changeSeq,
 			PhotoProjection: request.PhotoProjection, PhotoRanking: request.PhotoRanking, Photos: options.Photos, Query: value, Dependencies: slices.Clone(compiled.Dependencies),
 			Coverage: coverage, PageSize: pageSize,
 			ObservedAt: options.Now().UTC(), Rows: make([]SnapshotRow, 0), Facets: make([]SnapshotFacet, 0, len(facets)),
@@ -301,7 +305,7 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 			}
 			execution := compiled
 			if options.PhotoRanking != nil {
-				execution.Query.Sort = query.Sort{Field: "relevance", Direction: "desc"}
+				execution.Query.Sort = query.Sort{Field: photoSortRelevance, Direction: "desc"}
 			}
 			if options.Photos && execution.Query.Sort.Field == "path" {
 				execution.Query.Sort.Field = "name"

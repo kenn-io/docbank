@@ -13,14 +13,14 @@ func photoSnapshotPopulation(compiled CompiledQuery, generation string, coverage
 	if err := validatePhotoQuerySort(compiled.Query); err != nil {
 		return compiledQueryFragment{}, err
 	}
-	if compiled.Query.Sort.Field == "relevance" {
+	if compiled.Query.Sort.Field == photoSortRelevance {
 		statement, args, err := rankedPhotoStatement(compiled, generation, coverage, int(limit+1), true, suggestions)
 		return compiledQueryFragment{sql: statement, args: args}, err
 	}
 	key := photoBrowseMissingKeyForBackend(compiled.Query.Sort.Field, compiled.postgres)
 	from := photoJoins(photoBrowseDisplayFrom, compiled.postgres)
-	if compiled.Query.Sort.Field == "added_time" {
-		from, key, _ = photoBrowseOrderForBackend("added_time", compiled.postgres)
+	if compiled.Query.Sort.Field == photoSortAddedTime {
+		from, key, _ = photoBrowseOrderForBackend(photoSortAddedTime, compiled.postgres)
 	}
 	if key == "" {
 		return compiledQueryFragment{}, ErrInvalidPhotoQuery
@@ -29,7 +29,7 @@ func photoSnapshotPopulation(compiled CompiledQuery, generation string, coverage
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	if compiled.Query.Sort.Field == "added_time" {
+	if compiled.Query.Sort.Field == photoSortAddedTime {
 		match = joinCompiledFragments([]compiledQueryFragment{match, {sql: `sm.set_id=?`, args: []any{compiled.Query.Filters.SetIDs[0]}}}, ` AND `)
 	}
 	direction := "ASC"

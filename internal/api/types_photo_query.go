@@ -128,9 +128,9 @@ func fromStorePhotoSearchStatus(ranking *store.PhotoRanking) PhotoSearchStatus {
 }
 
 type PhotoBrowsePage struct {
-	ChangeSeq uint64 `json:"change_seq"`
 	PhotoSearchStatus
 
+	ChangeSeq          uint64           `json:"change_seq"`
 	MemberHash         string           `json:"member_hash,omitempty"`
 	SnapshotID         string           `json:"snapshot_id,omitempty"`
 	GroupingIncomplete bool             `json:"grouping_incomplete,omitempty" doc:"Photos with stale source metadata group as photos with no serial until it updates, so their stacks can change."`

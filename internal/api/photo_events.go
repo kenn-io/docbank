@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strconv"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -38,7 +39,7 @@ func registerPhotoEvents(shutdown context.Context, mux *http.ServeMux, api huma.
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Accel-Buffering", "no")
-		w.Header().Set("X-Docbank-Photo-Sequence", fmt.Sprint(d.Store.PhotoChangeSequence()))
+		w.Header().Set("X-Docbank-Photo-Sequence", strconv.FormatUint(d.Store.PhotoChangeSequence(), 10))
 		controller := http.NewResponseController(w)
 		write := func(frame string) error {
 			_ = controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
