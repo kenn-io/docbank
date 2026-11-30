@@ -540,9 +540,10 @@ func checkTagAssignmentCountsStayExact(t *testing.T, open func(*testing.T) *Stor
 	assertTagAssignmentCounts(t, s)
 }
 
-func TestTaggedNodesCountUsesTrashIndex(t *testing.T) {
+func TestTaggedNodesCountUsesTagIndex(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	plan := explainQueryPlan(t, s, `SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt WHERE n.trashed_at IS NOT NULL AND nt.node_id=n.id AND nt.tag_id=$1`, "00000000-0000-4000-8000-000000000001")
-	assert.Contains(t, plan, "nodes_trashed")
+	plan := explainQueryPlan(t, s, taggedTrashedCountSQL, "00000000-0000-4000-8000-000000000001")
+	assert.Contains(t, plan, "node_tags_tag_node")
+	assert.NotContains(t, plan, "nodes_trashed")
 }

@@ -569,6 +569,9 @@ func (s *Store) LiveTaggedNodes(
 	return s.taggedNodes(ctx, tagID, limit, offset, true)
 }
 
+const taggedTrashedCountSQL = `SELECT COUNT(*) FROM node_tags nt CROSS JOIN nodes n
+	WHERE nt.tag_id=$2 AND n.id=nt.node_id AND n.trashed_at IS NOT NULL`
+
 func (s *Store) taggedNodes(
 	ctx context.Context, tagID string, limit, offset int, liveOnly bool,
 ) ([]TaggedNode, int, int, error) {
@@ -579,12 +582,13 @@ func (s *Store) taggedNodes(
 		return nil, 0, 0, fmt.Errorf("tag %q: %w", tagID, ErrNotFound)
 	}
 	pageFilter := ""
+	liveCount := "assignment_count"
 	if liveOnly {
 		pageFilter = " AND n.trashed_at IS NULL"
+		liveCount += ` - (` + taggedTrashedCountSQL + `)`
 	}
 	// Counts need only membership and trash state. Load content metadata after
-	// selecting the page so versions and checksums scale with page size. The
-	// cross join makes SQLite walk trashed nodes before looking up assignments.
+	// selecting the page so versions and checksums scale with page size.
 	rows, err := s.db.QueryContext(ctx, `
 		WITH RECURSIVE target AS (SELECT id, assignment_count FROM tags WHERE id = $1),
 		page AS (
@@ -601,10 +605,7 @@ func (s *Store) taggedNodes(
 		    WHERE nt.tag_id=$2`+pageFilter+` ORDER BY nt.node_id LIMIT $3 OFFSET $4
 		  )
 		), totals AS (
-		  SELECT assignment_count AS total, assignment_count - (
-		    SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt
-		    WHERE n.trashed_at IS NOT NULL AND nt.node_id=n.id AND nt.tag_id=$2
-		  ) AS live_total FROM target
+		  SELECT assignment_count AS total, `+liveCount+` AS live_total FROM target
 		),
 		ancestry(node_id, id, parent_id, path) AS (
 		  SELECT id, id, parent_id, CASE WHEN name = '' THEN '/' ELSE name END
