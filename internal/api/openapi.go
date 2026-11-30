@@ -2,7 +2,7 @@ package api
 
 import (
 	"encoding"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"go/token"
 	"net/http"
@@ -144,7 +144,7 @@ func (r *apiSchemaRegistry) Map() map[string]*huma.Schema {
 }
 
 func (r *apiSchemaRegistry) MarshalJSON() ([]byte, error) {
-	return json.Marshal(r.schemas)
+	return json.Marshal(r.schemas, json.Deterministic(true))
 }
 
 func (r *apiSchemaRegistry) MarshalYAML() (any, error) {
