@@ -116,7 +116,6 @@ func newVaultService(d VaultServiceDeps, extra func(huma.API)) (*VaultService, e
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
-	useNonNullableArrays()
 	mux := http.NewServeMux()
 	cfg := newHumaConfig()
 	// The host owns its own documentation; serve no OpenAPI or schema routes.

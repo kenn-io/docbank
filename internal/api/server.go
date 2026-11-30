@@ -122,7 +122,7 @@ type Server struct {
 // names, error body, and JSON codec.
 func newHumaConfig() huma.Config {
 	cfg := huma.DefaultConfig("docbank", version.Version)
-	cfg.Components.Schemas = huma.NewMapRegistry("#/components/schemas/", apiSchemaName)
+	cfg.Components.Schemas = newAPISchemaRegistry()
 	cfg.Components.Schemas.RegisterTypeAlias(reflect.TypeFor[huma.ErrorModel](), reflect.TypeFor[Error]())
 	cfg.Transformers = append(cfg.Transformers, transformHumaError)
 	jsonFormat := huma.Format{
@@ -160,7 +160,6 @@ func NewServer(d Deps) *Server {
 	if d.StartedAt.IsZero() {
 		d.StartedAt = time.Now()
 	}
-	useNonNullableArrays()
 	mux := http.NewServeMux()
 	cfg := newHumaConfig()
 	// Every /api/v1 operation sits behind authMiddleware; the document-level

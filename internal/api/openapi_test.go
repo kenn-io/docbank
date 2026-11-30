@@ -1,11 +1,14 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json/v2"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -853,4 +856,39 @@ func TestOpenAPIPhotoPreparedTargetOmitsContentVersion(t *testing.T) {
 	require.NotNil(t, edit)
 	require.Equal(t, "uuid", edit.Properties["content_version_id"].Format)
 	require.NotContains(t, edit.Required, "content_version_id")
+}
+
+func TestOpenAPIKeepsDocbankArraysNonNullableWithoutMutatingHumaDefaults(t *testing.T) {
+	t.Parallel()
+	schemas := api.NewOfflineServer().API().OpenAPI().Components.Schemas.Map()
+
+	filters := schemas["SavedQueryFiltersSchema"]
+	require.NotNil(t, filters)
+	assert.False(t, filters.Properties["paths"].Nullable)
+
+	workspaceResponse := schemas["WorkspaceQueryResponse"]
+	require.NotNil(t, workspaceResponse)
+	assert.False(t, workspaceResponse.Properties["rows"].Nullable)
+
+	qualitySummary := schemas["CollectionQualitySummary"]
+	require.NotNil(t, qualitySummary)
+	coverage := qualitySummary.Properties["coverage"]
+	require.NotNil(t, coverage)
+	assert.False(t, coverage.Properties["profiles"].Nullable)
+
+	hostAPI := humago.New(http.NewServeMux(), huma.DefaultConfig("Host", "1"))
+	type hostOutput struct {
+		Body struct {
+			Names []string `json:"names"`
+		}
+	}
+	huma.Register(hostAPI, huma.Operation{
+		OperationID: "list-names", Method: http.MethodGet, Path: "/host/names",
+	}, func(context.Context, *struct{}) (*hostOutput, error) {
+		return &hostOutput{}, nil
+	})
+	bodyRef := hostAPI.OpenAPI().Paths["/host/names"].Get.Responses["200"].Content["application/json"].Schema.Ref
+	output := hostAPI.OpenAPI().Components.Schemas.SchemaFromRef(bodyRef)
+	require.NotNil(t, output)
+	assert.True(t, output.Properties["names"].Nullable)
 }
