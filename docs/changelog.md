@@ -105,6 +105,9 @@ later are within the
 - Read verified originals from an existing vault in Go applications with
   `OpenContentReader`, without initializing, upgrading, or writing to it. See
   [Read an existing vault without owning it](embedding.md#read-an-existing-vault-without-owning-it).
+- Serve Docbank's read and upload HTTP routes from an existing Go HTTP server
+  with `Vault.NewHTTPService`, without starting a daemon or listener. See
+  [Serve the HTTP API from your own server](embedding.md#serve-the-http-api-from-your-own-server).
 
 ### Improvements
 

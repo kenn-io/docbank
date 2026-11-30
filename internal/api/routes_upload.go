@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -177,7 +178,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 			if err := requireUploadEnvelopeEnd(multipartReader); err != nil {
 				return errors.Join(err, prepared.Discard(r.Context()))
 			}
-			return payload.commit(prepared)
+			return commitUpload(r.Context(), d, prepared, payload.commit)
 		})
 	})
 	if opErr != nil {
@@ -185,6 +186,36 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 		return false
 	}
 	return true
+}
+
+// commitUpload grants a verified upload its authority. A host that embeds the
+// vault service decides in d.CommitUpload whether the commit runs, and holds
+// whatever it needs across it. A host that returns without committing has
+// refused the upload, so the staged bytes are discarded.
+func commitUpload(ctx context.Context, d Deps, prepared *ingest.PreparedUpload, commit func(*ingest.PreparedUpload) error) error {
+	if d.CommitUpload == nil {
+		return commit(prepared)
+	}
+	ran := false
+	var commitErr error
+	hostErr := d.CommitUpload(ctx, func() error {
+		if ran {
+			return errors.New("upload commit already ran")
+		}
+		ran = true
+		commitErr = commit(prepared)
+		return commitErr
+	})
+	switch {
+	case !ran:
+		refused := NewError(http.StatusForbidden, "upload_refused", "the upload was refused before it committed")
+		return errors.Join(refused, prepared.Discard(ctx))
+	case commitErr != nil:
+		return commitErr
+	case hostErr != nil:
+		return errors.New("upload committed, but its host reported a failure afterwards")
+	}
+	return nil
 }
 
 func requireUploadEnvelopeEnd(multipartReader *multipart.Reader) error {
