@@ -639,18 +639,19 @@ func (s *Store) taggedNodes(
 	if liveOnly {
 		pageFilter = " AND n.trashed_at IS NULL"
 	}
-	var nodes []TaggedNode
-	var assignmentTotal, liveTotal int
-	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
-		trashed := 0
-		if liveOnly {
-			var err error
-			trashed, err = s.tagTrashedCount(ctx, tx, tagID)
-			if err != nil {
-				return err
-			}
+	// Read the count key and the page from one snapshot.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("listing nodes for tag %s: %w", tagID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	trashed := 0
+	if liveOnly {
+		if trashed, err = s.tagTrashedCount(ctx, tx, tagID); err != nil {
+			return nil, 0, 0, err
 		}
-		rows, err := tx.QueryContext(ctx, `
+	}
+	rows, err := tx.QueryContext(ctx, `
 		WITH RECURSIVE target AS (SELECT id, assignment_count FROM tags WHERE id = $1),
 		page AS (
 		  SELECT n.id AS id, n.parent_id AS parent_id, n.name AS name, n.kind AS kind,
@@ -686,37 +687,33 @@ func (s *Store) taggedNodes(
 		       COALESCE(paths.path, '')
 		FROM target CROSS JOIN totals LEFT JOIN page ON true
 		LEFT JOIN paths ON paths.node_id = page.id ORDER BY page.id`,
-			tagID, tagID, limit, offset, trashed)
-
-		if err != nil {
-			return fmt.Errorf("listing nodes for tag %s: %w", tagID, err)
-		}
-		defer func() { _ = rows.Close() }()
-		found := false
-		for rows.Next() {
-			found = true
-			var tagged TaggedNode
-			if err := rows.Scan(&assignmentTotal, &liveTotal, &tagged.Node.ID, &tagged.Node.ParentID,
-				&tagged.Node.Name, &tagged.Node.Kind, &tagged.Node.CurrentVersionID,
-				&tagged.Node.BlobHash, &tagged.Node.MD5, &tagged.Node.Size, &tagged.Node.MimeType,
-				&tagged.Node.Revision, &tagged.Node.CreatedAt, &tagged.Node.ModifiedAt,
-				&tagged.Node.TrashedAt, &tagged.Path); err != nil {
-				return fmt.Errorf("listing nodes for tag %s: scanning page: %w", tagID, err)
-			}
-			if tagged.Node.ID != 0 {
-				nodes = append(nodes, tagged)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("listing nodes for tag %s: %w", tagID, err)
-		}
-		if !found {
-			return fmt.Errorf("tag %q: %w", tagID, ErrNotFound)
-		}
-		return nil
-	})
+		tagID, tagID, limit, offset, trashed)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, 0, fmt.Errorf("listing nodes for tag %s: %w", tagID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var nodes []TaggedNode
+	var assignmentTotal, liveTotal int
+	found := false
+	for rows.Next() {
+		found = true
+		var tagged TaggedNode
+		if err := rows.Scan(&assignmentTotal, &liveTotal, &tagged.Node.ID, &tagged.Node.ParentID,
+			&tagged.Node.Name, &tagged.Node.Kind, &tagged.Node.CurrentVersionID,
+			&tagged.Node.BlobHash, &tagged.Node.MD5, &tagged.Node.Size, &tagged.Node.MimeType,
+			&tagged.Node.Revision, &tagged.Node.CreatedAt, &tagged.Node.ModifiedAt,
+			&tagged.Node.TrashedAt, &tagged.Path); err != nil {
+			return nil, 0, 0, fmt.Errorf("listing nodes for tag %s: scanning page: %w", tagID, err)
+		}
+		if tagged.Node.ID != 0 {
+			nodes = append(nodes, tagged)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, 0, fmt.Errorf("listing nodes for tag %s: %w", tagID, err)
+	}
+	if !found {
+		return nil, 0, 0, fmt.Errorf("tag %q: %w", tagID, ErrNotFound)
 	}
 	if liveOnly {
 		return nodes, liveTotal, assignmentTotal - liveTotal, nil

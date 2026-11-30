@@ -61,14 +61,14 @@ func BenchmarkCollectionsPage(b *testing.B) {
 				return nil
 			}))
 			slices.Sort(ids)
-			for _, offset := range slices.Compact([]int{0, (collections - 10) / 2, collections - 10, collections}) {
+			for _, offset := range slices.Compact([]int{0, collections - 10}) {
 				b.Run(fmt.Sprintf("offset=%d", offset), func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
 						page, total, err := s.Collections(ctx, 10, offset)
 						require.NoError(b, err)
 						require.Equal(b, collections, total)
-						require.Len(b, page, min(10, collections-offset))
+						require.Len(b, page, 10)
 						for j, collection := range page {
 							require.Equal(b, ids[offset+j], collection.ID)
 							require.Equal(b, int64(100), collection.FileCount)

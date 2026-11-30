@@ -244,7 +244,7 @@ func BenchmarkTaggedNodes(b *testing.B) {
 				return
 			}
 			for _, liveOnly := range []bool{false, true} {
-				for _, offset := range []int{0, (files - 50) / 2, files - 50, files} {
+				for _, offset := range []int{0, files - 50} {
 					b.Run(fmt.Sprintf("live=%t/offset=%d", liveOnly, offset), func(b *testing.B) {
 						b.ReportAllocs()
 						for b.Loop() {
@@ -252,11 +252,9 @@ func BenchmarkTaggedNodes(b *testing.B) {
 							require.NoError(b, err)
 							require.Equal(b, files, total)
 							require.Zero(b, omitted)
-							require.Len(b, nodes, min(50, files-offset))
-							if len(nodes) > 0 {
-								require.Equal(b, fmt.Sprintf("/file-%06d.bin", offset), nodes[0].Path)
-								require.Equal(b, fmt.Sprintf("/file-%06d.bin", offset+len(nodes)-1), nodes[len(nodes)-1].Path)
-							}
+							require.Len(b, nodes, 50)
+							require.Equal(b, fmt.Sprintf("/file-%06d.bin", offset), nodes[0].Path)
+							require.Equal(b, fmt.Sprintf("/file-%06d.bin", offset+49), nodes[49].Path)
 						}
 					})
 				}

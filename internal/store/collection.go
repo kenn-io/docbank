@@ -16,11 +16,7 @@ const CollectionMembershipCTE = `collection_members AS (` + collectionMembership
 const notEmbeddedCollectionKind = "NOT (LOWER(i.source_kind) LIKE 'embedded:%')"
 
 func collectionMembershipSQL(postgres bool) string {
-	return filteredCollectionMembershipSQL(postgres, "")
-}
-
-func filteredCollectionMembershipSQL(postgres bool, filter string) string {
-	return `collection_members AS (` + collectionMembershipSelectSQL(postgres) + filter + `)`
+	return `collection_members AS (` + collectionMembershipSelectSQL(postgres) + `)`
 }
 
 func collectionMembershipSelectSQL(postgres bool) string {
@@ -96,17 +92,17 @@ func collectionSummaryByID(
 	// Bind the membership filter directly so SQLite can apply it before
 	// materializing the DISTINCT CTE. Joining through i.id first computes
 	// every collection's membership, including unrelated imports.
-	collection, err := scanCollection(q.QueryRowContext(ctx, `WITH `+filteredCollectionMembershipSQL(postgres, ` AND p.ingest_id=$1`)+`
+	collection, err := scanCollection(q.QueryRowContext(ctx, `WITH `+collectionMembershipSQL(postgres)+`
 		SELECT `+collectionColumns+`
 		FROM ingests i
-		LEFT JOIN collection_members cm ON cm.ingest_id=i.id
+		LEFT JOIN collection_members cm ON cm.ingest_id=$1
 		LEFT JOIN nodes n ON n.id=cm.node_id
 		LEFT JOIN content_versions cv ON cv.version_id=n.current_version_id
 		LEFT JOIN collection_labels l ON l.ingest_id=i.id
-		WHERE i.id=$1 AND NOT (`+(provenanceSQLDialect{postgres: postgres}).embedded("i.source_kind")+`)
+		WHERE i.id=$2 AND NOT (`+(provenanceSQLDialect{postgres: postgres}).embedded("i.source_kind")+`)
 		GROUP BY i.id, i.source_kind, i.source_desc, i.started_at,
 			l.ingest_id, l.label, l.revision, l.updated_at
-		HAVING COUNT(cm.node_id)>0 OR l.ingest_id IS NOT NULL`, id))
+		HAVING COUNT(cm.node_id)>0 OR l.ingest_id IS NOT NULL`, id, id))
 	if err != nil {
 		return Collection{}, fmt.Errorf("collection %q: %w", id, err)
 	}
@@ -134,7 +130,7 @@ func (s *Store) Collections(
 		),
 		totals AS (SELECT COUNT(*) AS total FROM eligible),
 		selected AS (SELECT * FROM eligible ORDER BY started_at DESC, id LIMIT $1 OFFSET $2),
-		`+filteredCollectionMembershipSQL(postgres, ` AND p.ingest_id IN (SELECT id FROM selected)`)+`
+		collection_members AS (`+collectionMembershipSelectSQL(postgres)+` AND p.ingest_id IN (SELECT id FROM selected))
 		SELECT totals.total, COALESCE(i.id, ''), COALESCE(i.source_kind, ''),
 			COALESCE(i.source_desc, ''), COALESCE(i.started_at, ''),
 			COUNT(cm.node_id), COALESCE(SUM(cv.size), 0), l.label,
@@ -205,7 +201,7 @@ func (s *Store) CollectionMembers(
 	if err != nil {
 		return CollectionMemberPage{}, err
 	}
-	rows, err := tx.QueryContext(ctx, `WITH `+filteredCollectionMembershipSQL(s.postgresSchema != "", ` AND p.ingest_id=$1`)+`
+	rows, err := tx.QueryContext(ctx, `WITH `+collectionMembershipSQL(s.postgresSchema != "")+`
 		SELECT `+nodeCols+`
 		FROM `+nodeFrom+`
 		JOIN collection_members cm ON cm.node_id=n.id
