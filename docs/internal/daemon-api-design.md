@@ -240,7 +240,14 @@ owns the separate lifetimes of live handles, saved history, and evidence ZIPs.
 
 Document listing reads the selected live subtree once per page. Page selection,
 previous/next availability, and traversal bounds share one SQL statement in the
-request's read snapshot. Processing state and active rendition identities are
+request's read snapshot. The first page of an unfiltered path-ascending listing
+at `/` skips that walk when the root is flat: it holds no live folder and no
+live file whose name exceeds 255 characters. Two indexed checks establish both
+facts, so every path has depth one and fits the path bound. The page then reads
+at most one more child than it returns, in name order, to set the next-page
+flag. A folder, an overlong name anywhere in the root, or a child without a
+current version sends the request to the subtree query, which keeps its bounds
+error. Processing state and active rendition identities are
 loaded for the returned documents. Continuation flags compare against those
 documents' first and last sort keys, so deleting or moving a cursor's original
 row does not restart traversal. Subsequent requests read current state rather

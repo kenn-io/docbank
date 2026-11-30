@@ -60,6 +60,9 @@ CREATE INDEX nodes_live_children ON {{schema}}.nodes(parent_id, kind, name, tras
     WHERE trashed_at IS NULL;
 CREATE INDEX nodes_live_modified ON {{schema}}.nodes(modified_at DESC, name, id)
     WHERE trashed_at IS NULL;
+-- Lets a flat root's first catalog page prove the name bound without a scan.
+CREATE INDEX nodes_live_oversized_file_names ON {{schema}}.nodes(parent_id)
+    WHERE trashed_at IS NULL AND kind='file' AND length(name)>255;
 CREATE INDEX nodes_trashed ON {{schema}}.nodes(trashed_at) WHERE trashed_at IS NOT NULL;
 
 CREATE TABLE {{schema}}.blobs (

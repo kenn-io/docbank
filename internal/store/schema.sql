@@ -450,6 +450,9 @@ CREATE INDEX IF NOT EXISTS nodes_photo_import ON nodes(created_at)
     WHERE trashed_at IS NULL AND kind='file';
 CREATE INDEX IF NOT EXISTS nodes_photo_name ON nodes(substr(name,1,1024))
     WHERE trashed_at IS NULL AND kind='file';
+-- Lets a flat root's first catalog page prove the name bound without a scan.
+CREATE INDEX IF NOT EXISTS nodes_live_oversized_file_names ON nodes(parent_id)
+    WHERE trashed_at IS NULL AND kind='file' AND length(name)>255;
 CREATE INDEX IF NOT EXISTS nodes_trashed ON nodes(trashed_at) WHERE trashed_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS blobs (
