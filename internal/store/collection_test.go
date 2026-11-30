@@ -227,9 +227,9 @@ func TestCollectionMembershipFollowsSupersessionAndTrash(t *testing.T) {
 func TestCollectionMembershipUsesIngestIndex(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	plan := explainQueryPlan(t, s, `WITH `+collectionMembershipSQL(false)+`
-		SELECT node_id FROM collection_members WHERE ingest_id=$1`, "00000000-0000-4000-8000-000000000001")
-	assert.Contains(t, plan, "provenance_ingest")
+	plan := explainQueryPlan(t, s, collectionsPageSQL(false), 50, 0)
+	assert.Contains(t, plan, "SCAN selected")
+	assert.Contains(t, plan, "SEARCH p USING INDEX provenance_ingest (ingest_id=?)")
 }
 
 func TestCollectionReadBounds(t *testing.T) {
