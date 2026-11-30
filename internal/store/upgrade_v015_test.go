@@ -295,7 +295,7 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 				ctx := WithUpgradeProgress(t.Context(), func(phase string) { phases = append(phases, phase) })
 				s, err := Open(ctx, path, driver.driver)
 				require.NoError(t, err)
-				require.Equal(t, []string{fmt.Sprintf("Upgrading vault from version %d to %d. Large vaults may take several minutes.", version, currentStorageSchemaVersion), "Upgrading vault: copying metadata", "Upgrading vault: rebuilding database", "Upgrading vault: validating database", "Upgrading vault: finishing"}, phases)
+				require.Equal(t, []string{fmt.Sprintf("Upgrading vault from version %d to %d. Large vaults can take many minutes. Keep Docbank running.", version, currentStorageSchemaVersion), "Upgrading vault: copying metadata", "Upgrading vault: rebuilding database", "Upgrading vault: validating database", "Upgrading vault: finishing"}, phases)
 				defer func() { require.NoError(t, s.Close()) }()
 				if incarnationTables == 1 {
 					current, err := s.CurrentProcessingIncarnation(t.Context())
