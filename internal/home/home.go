@@ -161,8 +161,8 @@ func (l Layout) Ensure() error {
 }
 
 // EnsureDirectories creates the owner-private vault and working directories.
-// On Windows, a directory with the expected DACL is left unchanged; its
-// existing children are not checked or repaired.
+// On Windows, a directory with the expected DACL is left unchanged. Other
+// descendants are not checked; repairing a directory may propagate its DACL.
 func (l Layout) EnsureDirectories() error {
 	for _, dir := range []string{l.Root, l.BlobsDir(), l.BlobTmpDir(), l.EmailPDFSpoolDir(), l.LogsDir()} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
