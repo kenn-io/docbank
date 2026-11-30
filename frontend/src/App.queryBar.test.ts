@@ -22,7 +22,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function start(withQuery = true) {
+function start(withQuery = true, withSimilar = false) {
   history.replaceState(
     null,
     "",
@@ -42,6 +42,16 @@ function start(withQuery = true) {
   });
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
+    if (url === "/api/v1/processing/profiles" && withSimilar)
+      return Response.json([
+        {
+          name: "private",
+          fingerprint: "a".repeat(64),
+          rendition: true,
+          embedding_bindings: ["e"],
+          query_embedding_bindings: [],
+        },
+      ]);
     if (url === "/api/v1/workspace/queries") {
       const request = JSON.parse(String(init?.body));
       return new Response(
@@ -265,4 +275,103 @@ it("uses submitted top-bar text after repairing retained invalid filters", async
     text: "new text",
     filters: { size_min: 10 },
   });
+});
+
+it("mounts a large result list in steps while every action sees all rows", async () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.set(++nextFrame, callback);
+    return nextFrame;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  const fillIn = () =>
+    waitFor(() => {
+      for (const [id, callback] of frames) {
+        frames.delete(id);
+        callback(0);
+      }
+      expect(document.querySelectorAll("tr[data-live-node]")).toHaveLength(300);
+    });
+  const fetch = start(false, true);
+  const previous = fetch.getMockImplementation()!;
+  const hits = Array.from({ length: 300 }, (_, index) => {
+    const name = `result-${String(index).padStart(3, "0")}.txt`;
+    const node = {
+      id: index + 2,
+      parent_id: 1,
+      name,
+      kind: "file",
+      current_version_id: `${String(index).padStart(8, "0")}-3333-4333-8333-333333333333`,
+      blob_hash: "c".repeat(64),
+      size: 1,
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      modified_at: "2026-01-01T00:00:00Z",
+      path: `/${name}`,
+    };
+    return { node, path: node.path, match: "name" };
+  });
+  fetch.mockImplementation((input, init) => {
+    const url = String(input);
+    if (url.startsWith("/api/v1/search?"))
+      return Promise.resolve(Response.json({ hits, limit: 1000, truncated: false }));
+    if (url === "/api/v1/processing/plans")
+      return Promise.resolve(
+        Response.json({
+          vault_uid: "33333333-3333-4333-8333-333333333333",
+          selector: JSON.parse(String(init?.body)).selector,
+        }),
+      );
+    if (url === "/api/v1/search/similar") return Promise.resolve(Response.json({}));
+    return previous(input, init);
+  });
+  const search = await screen.findByRole("searchbox", { name: "Search documents" });
+  const submit = async (text: string) => {
+    await fireEvent.input(search, { target: { value: text } });
+    await fireEvent.submit(search.closest("form")!);
+    await screen.findByRole("cell", { name: "/result-000.txt" });
+  };
+  await submit("result");
+  expect(document.querySelectorAll("tr[data-live-node]")).toHaveLength(50);
+
+  await fireEvent.click(screen.getByRole("cell", { name: "/result-049.txt" }));
+  await fireEvent.keyDown(document.body, { key: "j" });
+  await waitFor(() => expect(document.activeElement?.getAttribute("data-live-node")).toBe("52"));
+  await fillIn();
+
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Select visible documents" }));
+  expect(screen.getByText("300 selected on this page")).toBeTruthy();
+  const downloads: Blob[] = [];
+  vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+    downloads.push(blob as Blob);
+    return "blob:results";
+  });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  await fireEvent.click(screen.getByRole("button", { name: "Export page CSV" }));
+  expect((await downloads[0]!.text()).split("\r\n").filter(Boolean)).toHaveLength(301);
+
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+  await waitFor(() =>
+    expect(
+      fetch.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/search?")),
+    ).toHaveLength(2),
+  );
+  await waitFor(() => expect(document.querySelectorAll("tr[data-live-node]")).toHaveLength(300));
+
+  await fireEvent.click(
+    screen.getByRole("button", { name: "Find documents similar to result-000.txt" }),
+  );
+  await waitFor(() =>
+    expect(fetch.mock.calls.some(([url]) => String(url) === "/api/v1/search/similar")).toBe(true),
+  );
+  const similar = fetch.mock.calls.find(([url]) => String(url) === "/api/v1/search/similar")!;
+  expect(JSON.parse(String(similar[1]?.body)).fence.content_version_ids).toEqual(
+    hits.map((hit) => hit.node.current_version_id),
+  );
+  await fireEvent.click(screen.getByRole("button", { name: "Close similar documents" }));
+
+  await submit("results");
+  expect(document.querySelectorAll("tr[data-live-node]")).toHaveLength(50);
 });

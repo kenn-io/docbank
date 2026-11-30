@@ -1416,6 +1416,17 @@
     naturalProfiles.some((profile) => profile.embedding_bindings.length > 0),
   );
   const sortedRows = $derived(orderRows(rows, sortField, sortDirection));
+  // Large result lists mount in steps so the first rows show sooner; the selected row is always mounted.
+  const ROW_STEP = 50;
+  let mountLimit = $state(ROW_STEP);
+  const mountedCount = $derived(
+    Math.max(mountLimit, sortedRows.findIndex((row) => row.node.id === selectedID) + 1),
+  );
+  $effect(() => {
+    if (mountedCount >= sortedRows.length) return;
+    const frame = requestAnimationFrame(() => (mountLimit = mountedCount + ROW_STEP));
+    return () => cancelAnimationFrame(frame);
+  });
   const visibleDocumentCount = $derived(
     sortedRows.filter((row) => row.node.kind === "file").length,
   );
@@ -1923,6 +1934,7 @@
 
   function replaceRows(nextRows: Row[], reconcile: boolean): void {
     rows = nextRows;
+    if (!reconcile) mountLimit = ROW_STEP;
     bulkSelection = reconcile ? reconcileSelection(bulkSelection, nextRows) : clearSelection();
     pendingSelectionRange = false;
   }
@@ -5044,7 +5056,7 @@
                       >{/if}
                   {/snippet}
                   {#snippet children()}
-                    {#each sortedRows as row (row.node.id)}
+                    {#each sortedRows.slice(0, mountedCount) as row (row.node.id)}
                       <tr
                         class:selected={row.node.id === selectedID}
                         data-live-node={row.node.id}
