@@ -186,8 +186,8 @@ applications, accounts, or host paths.
 The returned receipt binds the ordinary message, decoded attachment documents,
 and exact retained versions. Equal retries return that same receipt. Changing
 the source requires `ExpectedRevision`, while a changed target conflicts and a
-trashed target returns a tombstone. These calls follow the vault's existing
-lifecycle and mutation ownership. See
+trashed target returns a tombstone. Other writes can proceed while a transfer
+reads and decodes its input; publishing takes the vault's write lock. See
 [Explicit EML transfers](usage/importing.md#explicit-eml-transfers) for full
 rules.
 
