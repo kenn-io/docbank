@@ -979,3 +979,245 @@ it("builds a verified recipient ZIP from saved review files in Productions and r
   );
   expect(within(rows[1]!).queryByText("Recipient ZIP")).toBeNull();
 });
+
+it("preserves hydrated Recipient ZIP controls and selected files while later history pages load, and recovers drawer-level cleanup failure after clearing search", async () => {
+  const prep = JSON.parse(
+    readFileSync("../cmd/docbank/testdata/redaction-preparation.json", "utf8"),
+  ) as RedactionPreparation;
+  const masks: RedactionMask[] = [
+    {
+      id: "33333333-3333-4333-8333-333333333333",
+      selector: { kind: "page", map_sha256: prep.map.sha256, pages: [1] },
+    },
+  ];
+  const selection = { node_id: prep.selection.node_id, source: prep.selection.source };
+  const preparationSHA = pageDigest({ ...prep, selection });
+  const decisionsSHA = pageDigest(
+    masks.map((m) => ({
+      id: m.id,
+      member_id: selection.source.version_id,
+      action: "redact",
+      reason: "",
+      label: "",
+      uncertain: false,
+      selector: m.selector,
+    })),
+  );
+  const rendererRecipe = {
+    contract: "raster-redaction/v1",
+    dpi: 300,
+    font_sha256: "1".repeat(64),
+    max_axis: 4000,
+    max_pixels: 12_000_000,
+    max_staging_bytes: 512 << 20,
+    padding_pixels: 2,
+    page_timeout_seconds: 60,
+    qualified_peak_rss_bytes: 1 << 30,
+    renderer_sha256: "2".repeat(64),
+    wasm_memory_bytes: 512 << 20,
+    writer_version: "v3",
+  };
+  const resolvedBase = {
+    contract: "redaction-plan/v1",
+    map_sha256: prep.map.sha256,
+    recipe_sha256: pageDigest(rendererRecipe),
+    page_count: 1,
+    pages: prep.map.pages,
+    gaps: prep.map.gaps,
+    redact_boxes: [],
+    removed: [],
+    runs: [{ page: 1, text: "[REDACTED]" }],
+    uncertain_decision_ids: [],
+    regions: [],
+  };
+  const resolved = { ...resolvedBase, sha256: pageDigest(resolvedBase) };
+  const reviewIdentity = {
+    contract: "native-pdf-redaction-review/v1",
+    selection,
+    preparation_sha256: preparationSHA,
+    decisions_sha256: decisionsSHA,
+    recipe: rendererRecipe,
+    resolved,
+  };
+  const review = {
+    ...reviewIdentity,
+    observed_node_revision: prep.selection.revision,
+    sha256: pageDigest(reviewIdentity),
+  };
+
+  const firstAlloc = "99999999-9999-4999-8999-999999999999";
+  const secondAlloc = "55555555-5555-4555-8555-555555555555";
+  const firstArtifact = {
+    artifact_id: "88888888-8888-4888-8888-888888888888",
+    allocation_id: firstAlloc,
+    state: "verified",
+    media_type: "application/pdf",
+    size: 512,
+    page_count: 1,
+    blob_sha256: "d".repeat(64),
+    recipe_sha256: "c".repeat(64),
+    manifest_sha256: "b".repeat(64),
+    created_at: "2026-09-21T00:02:00Z",
+    pages: [
+      {
+        ordinal: 1,
+        occurrence_id: "occ-1",
+        source_blob_sha256: "a".repeat(64),
+        source_page: 1,
+        output_page: 1,
+        label: "ACME000010",
+      },
+    ],
+    allocation: {
+      allocation_id: firstAlloc,
+      namespace_id: namespace.namespace_id,
+      snapshot_id: snapshotID,
+      recipe_sha256: "c".repeat(64),
+      state: "committed",
+      start_sequence: 10,
+      end_sequence: 10,
+      labels: [
+        {
+          ordinal: 1,
+          occurrence_id: "occ-1",
+          source_page: 1,
+          output_page: 1,
+          label: "ACME000010",
+        },
+      ],
+      created_at: "2026-09-21T00:02:00Z",
+    },
+    namespace,
+    recipe: {
+      contract: "native-pdf-numbered/v1",
+      preparation_sha256: preparationSHA,
+      decisions_sha256: decisionsSHA,
+      review_sha256: review.sha256,
+      resolved_sha256: resolved.sha256,
+      page_count: 1,
+    },
+  };
+  const secondSummary = {
+    ...firstArtifact,
+    artifact_id: "44444444-4444-4444-8444-444444444444",
+    allocation_id: secondAlloc,
+    pages: [{ ...firstArtifact.pages[0]!, label: "ACME000030" }],
+    recipe: undefined,
+    allocation: undefined,
+    namespace: undefined,
+  };
+
+  let finishSecondPage!: (res: Response) => void;
+  let finishDelete!: (res: Response) => void;
+  let deletes = 0;
+
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init = {}) => {
+    const url = String(input);
+    if (url.startsWith("/api/v1/packages?")) return json({ items: [], limit: 250 });
+    if (url === "/api/v1/bates/exports?limit=50")
+      return json({
+        items: [
+          { ...firstArtifact, recipe: undefined, allocation: undefined, namespace: undefined },
+        ],
+        next_after: firstArtifact.artifact_id,
+        total: 2,
+      });
+    if (url === `/api/v1/bates/exports?limit=50&after=${firstArtifact.artifact_id}`)
+      return new Promise<Response>((resolve) => {
+        finishSecondPage = resolve;
+      });
+    if (url.startsWith("/api/v1/bates/allocations/")) return json({ snapshot_id: snapshotID });
+    if (url === `/api/v1/bates/exports/${firstAlloc}`) return json(firstArtifact);
+    if (url.startsWith("/api/v1/bates/exports/candidates?"))
+      return json({
+        items: [
+          {
+            artifact_id: firstArtifact.artifact_id,
+            allocation_id: firstArtifact.allocation_id,
+            snapshot_id: snapshotID,
+            blob_sha256: firstArtifact.blob_sha256,
+            manifest_sha256: firstArtifact.manifest_sha256,
+            state: "verified",
+            media_type: "application/pdf",
+            size: firstArtifact.size,
+            page_count: firstArtifact.page_count,
+            created_at: firstArtifact.created_at,
+            evidence_truncated: false,
+            evidence: [
+              { kind: "label", label: "ACME000010", output_page: 1, occurrence_id: "occ-1" },
+            ],
+          },
+        ],
+      });
+    if (url === "/api/v1/redaction/recipient-packages" && init.method === "POST")
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init.signal as AbortSignal | undefined;
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    if (url === "/api/v1/redaction/recipient-packages" && init.method === "DELETE") {
+      deletes++;
+      if (deletes === 1)
+        return new Promise<Response>((resolve) => {
+          finishDelete = resolve;
+        });
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected request ${url}`);
+  });
+
+  render(BatesExportDrawer, {
+    mode: "productions",
+    session: "session",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+
+  await waitFor(() => expect(finishSecondPage).toBeTypeOf("function"));
+  const list = await screen.findByRole("list", { name: "Productions" });
+  const firstRow = within(list).getAllByRole("listitem")[0]!;
+  await fireEvent.click(within(firstRow).getByText("ACME000010–ACME000010"));
+  await within(firstRow).findByText("Recipient ZIP");
+  await fireEvent.click(within(firstRow).getByText("Recipient ZIP"));
+  const jsonFile = (value: unknown, name: string) =>
+    new File([JSON.stringify(value)], name, { type: "application/json" });
+  await fireEvent.change(within(firstRow).getByLabelText("Choose preparation"), {
+    target: { files: [jsonFile(prep, "saved-prep.json")] },
+  });
+  expect(within(firstRow).getByText("saved-prep.json")).toBeTruthy();
+
+  // Resolving the next history page must preserve hydrated details and selected files.
+  finishSecondPage(json({ items: [secondSummary], total: 2 }));
+  await within(list).findByText("ACME000030–ACME000030");
+  expect(within(firstRow).getByText("Recipient ZIP")).toBeTruthy();
+  expect(within(firstRow).getByText("saved-prep.json")).toBeTruthy();
+
+  // Canceling a build in search and clearing before DELETE finishes must expose drawer recovery on failure.
+  const batesInput = screen.getByRole("textbox", { name: "Bates number" });
+  await fireEvent.input(batesInput, { target: { value: "ACME000010" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Find" }));
+  const matches = await screen.findByRole("list", { name: "Matching productions" });
+  await fireEvent.click(await within(matches).findByText("Recipient ZIP"));
+  await fireEvent.change(within(matches).getByLabelText("Choose preparation"), {
+    target: { files: [jsonFile(prep, "prep.json")] },
+  });
+  await fireEvent.change(within(matches).getByLabelText("Choose masks"), {
+    target: { files: [jsonFile(masks, "masks.json")] },
+  });
+  await fireEvent.change(within(matches).getByLabelText("Choose review"), {
+    target: { files: [jsonFile(review, "review.json")] },
+  });
+  await fireEvent.click(within(matches).getByRole("button", { name: "Download recipient ZIP" }));
+  const cancelBtn = await within(matches).findByRole("button", { name: "Cancel recipient ZIP" });
+  await fireEvent.click(cancelBtn);
+  await waitFor(() => expect(finishDelete).toBeTypeOf("function"));
+  await fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  expect(deletes).toBe(1);
+
+  finishDelete(json({ detail: "Busy disk" }, 500));
+  const releaseBtn = await screen.findByRole("button", { name: "Release recipient ZIP" });
+  await fireEvent.click(releaseBtn);
+  await waitFor(() => expect(deletes).toBe(2));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Release recipient ZIP" })).toBeNull(),
+  );
+});

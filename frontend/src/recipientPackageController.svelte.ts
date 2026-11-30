@@ -135,7 +135,9 @@ export class RecipientPackageController {
   }
 
   detach(allocation: string) {
-    if (this.allocation === allocation && this.phase === "cleanup-failed") this.allocation = "";
+    if (this.allocation !== allocation) return;
+    this.allocation = "";
+    if (this.phase === "building") void this.cancel();
   }
 
   // Closing a review removes the delivery that showed this package, so any

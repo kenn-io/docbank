@@ -624,7 +624,7 @@ package and any transfer in progress. If cleanup fails, choose
 **Release recipient ZIP** before retrying. The completed PDF stays in
 Productions. To build a recipient ZIP after closing the review tab, or for a
 numbered redaction published through the CLI or MCP, open **Productions**,
-locate the delivery by exact Bates number or in the Productions list, expand
+locate the delivery by exact Bates number or in the Productions list, choose
 **Recipient ZIP**, choose your saved private preparation, masks, and review
 files, and choose **Download recipient ZIP**. Ordinary stamped Bates exports do
 not offer recipient ZIP packaging.

@@ -58,19 +58,23 @@
   let { session, mode = "create", onclose, onauthfailure, oncomplete }: Props = $props();
   let packages = $state<PackageSummary[]>([]);
   let history = $state<BatesExport[]>([]);
+  let exportDetails = $state<Record<string, BatesExport>>({});
   let exportSnapshots = $state<Record<string, string>>({});
   let labelListFrame = $state<HTMLDivElement>();
   let labelHeadEl = $state<HTMLDivElement>();
   const productions = $derived([
-    ...history.map((receipt) => ({
-      id: receipt.allocation_id,
-      receipt,
-      package: packages.find(
-        (item) => item.snapshot_id && item.snapshot_id === exportSnapshots[receipt.allocation_id],
-      ),
-      range: `${receipt.pages[0]?.label}–${receipt.pages.at(-1)?.label}`,
-      pages: receipt.page_count,
-    })),
+    ...history.map((summary) => {
+      const receipt = exportDetails[summary.allocation_id] ?? summary;
+      return {
+        id: receipt.allocation_id,
+        receipt,
+        package: packages.find(
+          (item) => item.snapshot_id && item.snapshot_id === exportSnapshots[receipt.allocation_id],
+        ),
+        range: `${receipt.pages[0]?.label}–${receipt.pages.at(-1)?.label}`,
+        pages: receipt.page_count,
+      };
+    }),
     ...packages
       .filter(
         (item) =>
@@ -155,6 +159,8 @@
     const current = session;
     controller.abort();
     controller = new AbortController();
+    exportDetails = {};
+    detailLoading.clear();
     void load(current, controller.signal);
     return () => {
       controller.abort();
@@ -417,6 +423,7 @@
       const next = await readBatesExport(session, value.allocation_id, controller.signal);
       if (activeExport?.allocation_id === next.allocation_id) activeExport = next;
       if (viewedExport?.allocation_id === next.allocation_id) viewedExport = next;
+      exportDetails[next.allocation_id] = next;
       history = [next, ...history.filter((item) => item.allocation_id !== next.allocation_id)];
       historyError = "";
     });
@@ -427,7 +434,7 @@
   }
 
   async function loadExportDetail(item: BatesExport): Promise<void> {
-    if (item.recipe && item.namespace) return;
+    if (exportDetails[item.allocation_id] || (item.recipe && item.namespace)) return;
     if (detailLoading.has(item.allocation_id)) return;
     const current = session,
       signal = controller.signal;
@@ -435,7 +442,7 @@
     try {
       const next = await readBatesExport(current, item.allocation_id, signal);
       if (signal.aborted || current !== session) return;
-      history = history.map((entry) => (entry.allocation_id === next.allocation_id ? next : entry));
+      exportDetails[next.allocation_id] = next;
     } catch (cause) {
       if (!signal.aborted && current === session && !aborted(cause)) unauthorized(cause);
     } finally {

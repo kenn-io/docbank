@@ -461,3 +461,59 @@ it("validates saved private review files against a retained numbered redaction a
     ),
   ).toThrow("Review file does not match the preparation and masks files");
 });
+
+it("keeps failed cleanup recoverable when the owning controls unmount during building or releasing", async () => {
+  let finishDelete!: (res: Response) => void;
+  let deletes = 0;
+  const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation((_url, init) => {
+    if (init?.method === "DELETE") {
+      deletes++;
+      if (deletes === 1)
+        return new Promise<Response>((resolve) => {
+          finishDelete = resolve;
+        });
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal as AbortSignal | undefined;
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+
+  const controller = new RecipientPackageController(() => "tab", vi.fn());
+  const build = controller.start(inputs, artifact);
+  expect(controller.phase).toBe("building");
+  const releasePromise = controller.cancel();
+  expect(controller.phase).toBe("releasing");
+  // Unmounting during releasing clears allocation without issuing a second DELETE.
+  controller.detach(allocation);
+  expect(controller.allocation).toBe("");
+  expect(deletes).toBe(1);
+  finishDelete(new Response(JSON.stringify({ detail: "Busy disk" }), { status: 500 }));
+  await Promise.all([build, releasePromise]);
+  expect([controller.phase, controller.allocation]).toEqual(["cleanup-failed", ""]);
+  await controller.release();
+  expect(controller.phase).toBe("idle");
+  expect(deletes).toBe(2);
+
+  // Detaching directly during building cancels once and surfaces cleanup failure at drawer level.
+  deletes = 0;
+  fetcher.mockImplementation((_url, init) => {
+    if (init?.method === "DELETE") {
+      deletes++;
+      return Promise.resolve(
+        new Response(JSON.stringify({ detail: "Busy disk" }), { status: 500 }),
+      );
+    }
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal as AbortSignal | undefined;
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  const secondBuild = controller.start(inputs, artifact);
+  controller.detach(allocation);
+  await secondBuild;
+  await vi.waitFor(() => expect(controller.phase).toBe("cleanup-failed"));
+  expect(controller.allocation).toBe("");
+  expect(deletes).toBe(1);
+});
