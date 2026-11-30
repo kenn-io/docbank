@@ -338,7 +338,7 @@ it("mounts a large result list in steps while every action sees all rows", async
   await fireEvent.click(screen.getByRole("cell", { name: "/result-049.txt" }));
   await fireEvent.keyDown(document.body, { key: "j" });
   await waitFor(() => expect(document.activeElement?.getAttribute("data-live-node")).toBe("52"));
-  await fillIn();
+  expect(document.querySelectorAll("tr[data-live-node]")).toHaveLength(51);
 
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select visible documents" }));
   expect(screen.getByText("300 selected on this page")).toBeTruthy();
@@ -352,14 +352,6 @@ it("mounts a large result list in steps while every action sees all rows", async
   await fireEvent.click(screen.getByRole("button", { name: "Export page CSV" }));
   expect((await downloads[0]!.text()).split("\r\n").filter(Boolean)).toHaveLength(301);
 
-  await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
-  await waitFor(() =>
-    expect(
-      fetch.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/search?")),
-    ).toHaveLength(2),
-  );
-  await waitFor(() => expect(document.querySelectorAll("tr[data-live-node]")).toHaveLength(300));
-
   await fireEvent.click(
     screen.getByRole("button", { name: "Find documents similar to result-000.txt" }),
   );
@@ -371,6 +363,15 @@ it("mounts a large result list in steps while every action sees all rows", async
     hits.map((hit) => hit.node.current_version_id),
   );
   await fireEvent.click(screen.getByRole("button", { name: "Close similar documents" }));
+
+  await fillIn();
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+  await waitFor(() =>
+    expect(
+      fetch.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/search?")),
+    ).toHaveLength(2),
+  );
+  await waitFor(() => expect(document.querySelectorAll("tr[data-live-node]")).toHaveLength(300));
 
   await submit("results");
   expect(document.querySelectorAll("tr[data-live-node]")).toHaveLength(50);
