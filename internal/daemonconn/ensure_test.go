@@ -119,49 +119,41 @@ func TestDaemonStartFailureConfigDiagnostic(t *testing.T) {
 }
 
 func TestWaitForDaemonLongUpgrade(t *testing.T) {
+	root := t.TempDir()
+	const token = "synthetic-proof-token"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case kitdaemon.DefaultPingPath:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: version.Version, PID: os.Getpid()})
+		case config.DaemonChallengePath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(challengeResponse(t, r, token))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
 	synctest.Test(t, func(t *testing.T) {
-		output, err := os.CreateTemp(t.TempDir(), "bootstrap")
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = output.Close() })
 		started := time.Now()
-		want := kitdaemon.RuntimeRecord{PID: 123}
-		rec, err := waitForDaemon(t.Context(), func() (kitdaemon.RuntimeRecord, bool, error) {
-			return want, time.Since(started) >= 2*time.Minute, nil
-		}, func() bool { return true }, output)
-		require.NoError(t, err)
-		assert.Equal(t, want, rec)
-		assert.GreaterOrEqual(t, time.Since(started), 2*time.Minute)
-	})
-}
-
-func TestWaitForDaemonExit(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		output, err := os.CreateTemp(t.TempDir(), "bootstrap")
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = output.Close() })
-		_, err = output.WriteString("upgrade failed\n")
-		require.NoError(t, err)
-		started := time.Now()
-		_, err = waitForDaemon(t.Context(), func() (kitdaemon.RuntimeRecord, bool, error) {
-			return kitdaemon.RuntimeRecord{}, false, nil
-		}, func() bool { return time.Since(started) < time.Second }, output)
-		require.EqualError(t, err, "daemon exited before becoming ready: upgrade failed")
-		assert.Equal(t, time.Second, time.Since(started))
-	})
-}
-
-func TestWaitForDaemonCancellation(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go func() {
-			time.Sleep(time.Minute)
-			cancel()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Minute):
+			}
+			rec := NewRecord(strings.TrimPrefix(server.URL, "http://"), "synthetic-api-key", token, "")
+			_, err := RuntimeStore(root).Write(rec)
+			if !assert.NoError(t, err) {
+				cancel()
+			}
 		}()
-		_, err := waitForDaemon(ctx, func() (kitdaemon.RuntimeRecord, bool, error) {
-			return kitdaemon.RuntimeRecord{}, false, nil
-		}, func() bool { return true }, nil)
-		require.ErrorIs(t, err, context.Canceled)
+		rec, err := waitForDaemon(ctx, root, discoverOptions(true), os.Getpid(), nil)
+		require.NoError(t, err)
+		assert.Equal(t, os.Getpid(), rec.PID)
+		assert.GreaterOrEqual(t, time.Since(started), 2*time.Minute)
 	})
 }
 

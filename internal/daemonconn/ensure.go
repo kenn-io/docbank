@@ -570,20 +570,16 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 		}
 	}()
 
-	opts := discoverOptions(requireVersion)
-	return waitForDaemon(ctx, func() (kitdaemon.RuntimeRecord, bool, error) {
-		rec, _, ok, err := discoverWithOptions(ctx, root, opts)
-		return rec, ok, err
-	}, func() bool { return kitdaemon.ProcessAlive(child.Pid) }, logFile)
+	return waitForDaemon(ctx, root, discoverOptions(requireVersion), child.Pid, logFile)
 }
 
-func waitForDaemon(ctx context.Context, discover func() (kitdaemon.RuntimeRecord, bool, error), alive func() bool, output *os.File) (kitdaemon.RuntimeRecord, error) {
+func waitForDaemon(ctx context.Context, root string, opts kitdaemon.DiscoverOptions, pid int, output *os.File) (kitdaemon.RuntimeRecord, error) {
 	for {
-		rec, ok, err := discover()
+		rec, _, ok, err := discoverWithOptions(ctx, root, opts)
 		if err == nil && ok {
 			return rec, nil
 		}
-		if !alive() {
+		if !kitdaemon.ProcessAlive(pid) {
 			return kitdaemon.RuntimeRecord{}, daemonStartFailure(output, "daemon exited before becoming ready")
 		}
 		select {
