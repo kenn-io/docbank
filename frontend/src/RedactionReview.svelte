@@ -35,6 +35,9 @@
     resolveRedaction,
     decodeExpansion,
     discardRedaction,
+    maxRedactionMaskBytes,
+    parseRedactionMasksFile,
+    textMaskPages,
   } from "./redaction.js";
   import {
     createRedactionPreview,
@@ -90,12 +93,15 @@
   let drawing = $state(false),
     dragging = $state(false),
     downloading = $state(false);
-  let dialog = $state<"discard" | "download">();
+  let dialog = $state<"discard" | "download" | "replace-masks">();
+  let pendingMasks = $state<RedactionMask[]>();
+  let maskFileInput = $state<HTMLInputElement>();
   let title = $state(untrack(() => source.name));
   let readerStatus = $state<ReaderReviewStatus>({ page: 1, ready: false, error: "" });
   let bridge = $state<PDFReviewBridge>();
   let closeWorkspace = false;
   let generation = 0,
+    loadGeneration = 0,
     reviewing = false;
   let outputURL = $state(""),
     outputText = $state(""),
@@ -229,6 +235,7 @@
     if (!numberingLocked) numberingReviews = numberingReviews.filter((item) => item.published);
     review = undefined;
     expansion = undefined;
+    pendingMasks = undefined;
     error = "";
     notice = "";
   }
@@ -415,10 +422,7 @@
       downloading = false;
     }
   }
-  function savePrivate(kind: "preparation" | "masks" | "review") {
-    const saved = review && preparation ? { preparation, masks, review } : latestNumbering?.inputs;
-    if (!saved) return;
-    const value = saved[kind];
+  function downloadJSON(kind: "preparation" | "masks" | "review", value: unknown) {
     const url = URL.createObjectURL(
       new Blob([JSON.stringify(value)], { type: "application/json" }),
     );
@@ -427,11 +431,68 @@
     offerPreparedDownload({ url, name: `${stem}-PRIVATE-${kind}.json` });
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
+  function savePrivate(kind: "preparation" | "masks" | "review") {
+    const saved = review && preparation ? { preparation, masks, review } : latestNumbering?.inputs;
+    if (!saved) return;
+    downloadJSON(kind, saved[kind]);
+  }
+  function saveMasksFile() {
+    if (!masks.length) return;
+    downloadJSON("masks", $state.snapshot(masks));
+  }
+  function applyLoadedMasks(loaded: RedactionMask[]) {
+    changed();
+    drawing = false;
+    masks = loaded;
+    textGroups = [];
+    pendingMasks = undefined;
+    dialog = undefined;
+    selectionAnnouncement = `Loaded ${loaded.length} ${loaded.length === 1 ? "mask" : "masks"}.`;
+  }
+  async function loadMasksFile(file: File) {
+    if (!preparation || busy || numberingLocked || preview || dragging) return;
+    const prep = preparation,
+      current = generation,
+      load = ++loadGeneration;
+    error = "";
+    notice = "";
+    try {
+      if (file.size > maxRedactionMaskBytes) throw new Error("Mask file exceeds the 1 MiB limit.");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (
+        disposed ||
+        current !== generation ||
+        load !== loadGeneration ||
+        preparation !== prep ||
+        busy ||
+        numberingLocked ||
+        preview ||
+        dragging
+      )
+        return;
+      const loaded = parseRedactionMasksFile(bytes, prep);
+      if (masks.length > 0) {
+        pendingMasks = loaded;
+        dialog = "replace-masks";
+      } else {
+        applyLoadedMasks(loaded);
+      }
+    } catch (cause) {
+      if (!disposed && current === generation && load === loadGeneration) fail(cause);
+    }
+  }
+  function onMaskFileSelected(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (file) void loadMasksFile(file);
+  }
   function endReview() {
     if (!reviewing) return;
     reviewing = false;
     void packageController.stop();
     generation++;
+    loadGeneration++;
     controller.abort();
     clearImage();
     clearTimeout(expiry);
@@ -447,6 +508,7 @@
     review = undefined;
     preview = undefined;
     expansion = undefined;
+    pendingMasks = undefined;
     drawing = false;
     dragging = false;
     tab = "original";
@@ -487,6 +549,7 @@
         e.preventDefault();
         e.stopPropagation();
         dialog = undefined;
+        pendingMasks = undefined;
       }
     };
     const hide = () => {
@@ -621,12 +684,37 @@
               </p>{/if}
           </section>
           <aside aria-label="Masks and coverage">
-            <h3>Masks <span>{maskItems.length}</span></h3>
+            <div class="masks-header">
+              <h3>Masks <span>{maskItems.length}</span></h3>
+              {#if !preview}<div class="actions">
+                  <input
+                    bind:this={maskFileInput}
+                    type="file"
+                    hidden
+                    accept=".json,application/json"
+                    aria-label="Load mask JSON"
+                    disabled={busy || numberingLocked || dragging}
+                    onchange={onMaskFileSelected}
+                  />
+                  <Button
+                    size="sm"
+                    disabled={busy || numberingLocked || dragging}
+                    onclick={() => maskFileInput?.click()}>Load JSON</Button
+                  >
+                  <Button size="sm" disabled={busy || masks.length === 0} onclick={saveMasksFile}
+                    >Save JSON</Button
+                  >
+                </div>{/if}
+            </div>
             {#if masks.length === 0}<p class="notice">No masks</p>{/if}
             <ol>
               {#each maskItems as { mask, group }, index (mask.id)}<li>
                   <span
                     >{#if group}Selected text · Page {group.page}
+                    {:else if mask.selector.kind === "text" && mask.selector.span}Text · Page {textMaskPages(
+                        preparation,
+                        mask.selector.span,
+                      ).join(", ")}
                     {:else if mask.selector.kind === "page"}Whole page {mask.selector.pages?.join(
                         ", ",
                       )}
@@ -809,6 +897,29 @@
         surface="solid"
         onclick={() => void download()}>Download ZIP</Button
       >{/snippet}</Modal
+  >
+{:else if dialog === "replace-masks" && pendingMasks}<Modal
+    title="Replace current masks?"
+    onclose={() => {
+      dialog = undefined;
+      pendingMasks = undefined;
+    }}
+    ><p>
+      Replaces {maskItems.length} current {maskItems.length === 1 ? "mask" : "masks"} with {pendingMasks.length}
+      from the file.
+    </p>
+    {#snippet footer()}<Button
+        onclick={() => {
+          dialog = undefined;
+          pendingMasks = undefined;
+        }}>Keep current</Button
+      ><Button
+        tone="info"
+        surface="solid"
+        onclick={() => {
+          if (pendingMasks) applyLoadedMasks(pendingMasks);
+        }}>Replace masks</Button
+      >{/snippet}</Modal
   >{/if}
 
 <style>
@@ -860,13 +971,15 @@
   nav,
   .tabs,
   .actions,
-  .gap-pages {
+  .gap-pages,
+  .masks-header {
     display: flex;
     align-items: center;
     gap: var(--space-2);
     flex-wrap: wrap;
   }
-  .toolbar {
+  .toolbar,
+  .masks-header {
     justify-content: space-between;
   }
   .mask-details {

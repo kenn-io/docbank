@@ -13,6 +13,11 @@ import type {
 
 export const redactionRoot = "/api/v1/redaction";
 export const maxRedactionJSON = 16 << 20;
+export const maxRedactionMaskBytes = 1 << 20;
+const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const sha256Hex = /^[0-9a-f]{64}$/;
+const maskEncoder = new TextEncoder();
+const maskDecoder = new TextDecoder("utf-8", { fatal: true });
 export function requireRedaction(condition: unknown): asserts condition {
   if (!condition) throw new Error("The redaction response disagrees with this document or review.");
 }
@@ -272,16 +277,16 @@ export function decodeExpansion(
   const original = masks.find((m) => m.id === ids[0])!;
   let textBytes: Uint8Array | undefined;
   const textSpan = (value: unknown) => {
-    const bytes = (textBytes ??= new TextEncoder().encode(prep.map.text));
+    const bytes = (textBytes ??= maskEncoder.encode(prep.map.text));
     span(value, bytes.length);
     const s = value as { start: number; end: number };
-    const p = prep.map.pages.find((p) => s.start >= p.span.start && s.end <= p.span.end);
-    requireRedaction(s.start < s.end && p);
-    new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(s.start, s.end));
-    if (original.selector.kind === "text") {
-      const source = original.selector.span!;
-      requireRedaction(source.start >= p.span.start && source.end <= p.span.end);
-    }
+    requireRedaction(
+      s.start < s.end &&
+        isUTF8Boundary(bytes, s.start) &&
+        isUTF8Boundary(bytes, s.end) &&
+        textMaskPages(prep, s).length > 0,
+    );
+    maskDecoder.decode(bytes.subarray(s.start, s.end));
     return s;
   };
   let expanded = o.expanded;
@@ -289,7 +294,7 @@ export function decodeExpansion(
     requireRedaction(original.selector.kind === "text");
     const spans = array(o.expanded_spans, 1024).map(textSpan);
     const source = original.selector.span!;
-    requireRedaction(spans.some((s) => s.start <= source.start && s.end >= source.end));
+    requireRedaction(spansCover(spans, source));
     expanded = { kind: "rectangle", map_sha256: prep.map.sha256, boxes: o.expanded_boxes };
   }
   const selector = redactionObject(
@@ -327,6 +332,182 @@ export function decodeExpansion(
   const result = { id: ids[0] as string, selector: selector as unknown as PDFRedactionSelector };
   checkMaskBudget(masks.map((m) => (m.id === result.id ? result : m)));
   return result;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasExactKeys(object: Record<string, unknown>, keys: string[]): boolean {
+  const actual = Object.keys(object);
+  return actual.length === keys.length && keys.every((key) => Object.hasOwn(object, key));
+}
+
+function isSafeIntInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+function isUTF8Boundary(bytes: Uint8Array, offset: number): boolean {
+  return (
+    offset === bytes.length ||
+    (offset >= 0 && offset < bytes.length && (bytes[offset]! & 0xc0) !== 0x80)
+  );
+}
+
+function spansCover(
+  spans: { start: number; end: number }[],
+  target: { start: number; end: number },
+): boolean {
+  const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
+  let covered = target.start;
+  for (const s of sorted) {
+    if (s.end <= covered) continue;
+    if (s.start > covered) return false;
+    covered = Math.max(covered, s.end);
+    if (covered >= target.end) return true;
+  }
+  return false;
+}
+
+export function textMaskPages(
+  prep: RedactionPreparation,
+  span: { start: number; end: number },
+): number[] {
+  return prep.map.pages
+    .filter((p) => p.span.start < span.end && p.span.end > span.start)
+    .map((p) => p.number);
+}
+
+export function decodeRedactionMasks(value: unknown, prep: RedactionPreparation): RedactionMask[] {
+  if (!Array.isArray(value)) throw new Error("Mask file must be a JSON array of masks.");
+  if (value.length === 0) throw new Error("Mask file must contain at least one mask.");
+  if (value.length > 256) throw new Error("Mask file exceeds the 256-mask limit.");
+  const seen = new Set<string>();
+  const textBytes = maskEncoder.encode(prep.map.text);
+  const masks: RedactionMask[] = [];
+  for (const item of value) {
+    if (!isPlainObject(item) || !hasExactKeys(item, ["id", "selector"]))
+      throw new Error("Mask file contains an invalid mask entry.");
+    if (typeof item.id !== "string" || !uuidV4.test(item.id))
+      throw new Error("Each mask ID must be a lowercase UUIDv4.");
+    if (seen.has(item.id)) throw new Error("Mask file contains duplicate mask IDs.");
+    seen.add(item.id);
+    if (!isPlainObject(item.selector))
+      throw new Error("Mask file contains an invalid selector for this PDF.");
+    const selector = item.selector;
+    if (typeof selector.map_sha256 !== "string" || !sha256Hex.test(selector.map_sha256))
+      throw new Error("Mask file contains an invalid selector for this PDF.");
+    if (selector.map_sha256 !== prep.map.sha256)
+      throw new Error("These masks are for a different PDF or version.");
+    if (selector.kind === "text") {
+      if (!hasExactKeys(selector, ["kind", "map_sha256", "span"]) || !isPlainObject(selector.span))
+        throw new Error("Mask file contains an invalid text selector.");
+      const s = selector.span;
+      if (
+        !hasExactKeys(s, ["start", "end"]) ||
+        !isSafeIntInRange(s.start, 0, textBytes.length) ||
+        !isSafeIntInRange(s.end, s.start + 1, textBytes.length) ||
+        !isUTF8Boundary(textBytes, s.start) ||
+        !isUTF8Boundary(textBytes, s.end)
+      )
+        throw new Error("Mask file contains an invalid text span for this PDF.");
+      masks.push({
+        id: item.id,
+        selector: {
+          kind: "text",
+          map_sha256: selector.map_sha256,
+          span: { start: s.start, end: s.end },
+        },
+      });
+    } else if (selector.kind === "rectangle") {
+      if (
+        !hasExactKeys(selector, ["kind", "map_sha256", "boxes"]) ||
+        !Array.isArray(selector.boxes) ||
+        selector.boxes.length === 0 ||
+        selector.boxes.length > 1024
+      )
+        throw new Error("Mask file contains an invalid rectangle selector.");
+      const boxes: PDFRedactionBox[] = [];
+      for (const box of selector.boxes) {
+        if (
+          !isPlainObject(box) ||
+          !hasExactKeys(box, ["page", "frame_sha256", "x0", "y0", "x1", "y1"])
+        )
+          throw new Error("Mask file contains an invalid rectangle box.");
+        if (!isSafeIntInRange(box.page, 1, prep.map.pages.length))
+          throw new Error("Mask file references a page outside this PDF.");
+        if (typeof box.frame_sha256 !== "string" || !sha256Hex.test(box.frame_sha256))
+          throw new Error("Mask file contains an invalid rectangle box.");
+        const p = prep.map.pages[box.page - 1]!;
+        if (box.frame_sha256 !== p.frame_sha256)
+          throw new Error("These masks are for a different PDF or version.");
+        if (
+          !isSafeIntInRange(box.x0, 0, p.width) ||
+          !isSafeIntInRange(box.y0, 0, p.height) ||
+          !isSafeIntInRange(box.x1, box.x0 + 1, p.width) ||
+          !isSafeIntInRange(box.y1, box.y0 + 1, p.height)
+        )
+          throw new Error("Mask file contains a rectangle outside its page bounds.");
+        boxes.push({
+          page: box.page,
+          frame_sha256: p.frame_sha256,
+          x0: box.x0,
+          y0: box.y0,
+          x1: box.x1,
+          y1: box.y1,
+        });
+      }
+      masks.push({
+        id: item.id,
+        selector: { kind: "rectangle", map_sha256: selector.map_sha256, boxes },
+      });
+    } else if (selector.kind === "page") {
+      if (
+        !hasExactKeys(selector, ["kind", "map_sha256", "pages"]) ||
+        !Array.isArray(selector.pages) ||
+        selector.pages.length === 0 ||
+        selector.pages.length > prep.map.pages.length
+      )
+        throw new Error("Mask file contains an invalid page selector.");
+      const pages: number[] = [];
+      let previous = 0;
+      for (const pageNumber of selector.pages) {
+        if (!isSafeIntInRange(pageNumber, 1, prep.map.pages.length) || pageNumber <= previous)
+          throw new Error("Mask file contains an invalid page selector for this PDF.");
+        previous = pageNumber;
+        pages.push(pageNumber);
+      }
+      masks.push({
+        id: item.id,
+        selector: { kind: "page", map_sha256: selector.map_sha256, pages },
+      });
+    } else {
+      throw new Error("Mask file contains an unsupported selector kind.");
+    }
+  }
+  checkMaskBudget(masks);
+  return masks;
+}
+
+export function parseRedactionMasksFile(
+  bytes: Uint8Array,
+  prep: RedactionPreparation,
+): RedactionMask[] {
+  if (bytes.byteLength > maxRedactionMaskBytes)
+    throw new Error("Mask file exceeds the 1 MiB limit.");
+  let text: string;
+  try {
+    text = maskDecoder.decode(bytes);
+  } catch {
+    throw new Error("Mask file is not valid UTF-8 JSON.");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("Mask file is not valid JSON.");
+  }
+  return decodeRedactionMasks(parsed, prep);
 }
 
 export async function prepareRedaction(
