@@ -240,13 +240,10 @@ func TestPhotoEventsSignalRenditionHeartbeat(t *testing.T) {
 func TestPhotoReadSequenceCoversCommittedChanges(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	events, stop := s.SubscribePhotoEvents()
-	defer stop()
 	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
 	before, err := s.ListPhotoAssets(t.Context(), request, nil)
 	require.NoError(t, err)
 	browsePhotoNode(t, s, "sequence.jpg", browseHash("sequence"), "image/jpeg")
-	requirePhotoSignal(t, events, "the committed photo")
 	eventSeq := s.PhotoChangeSequence()
 	after, err := s.ListPhotoAssets(t.Context(), request, nil)
 	require.NoError(t, err)

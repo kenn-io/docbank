@@ -236,18 +236,11 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 	var projection SnapshotProjection
 	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) (retErr error) {
 		if !postgres && request.FacetsOnly && slices.Contains(facets, "capture_day") {
-			conn := q.(lexicalRead).Conn
-			var previous int
-			if err := conn.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&previous); err != nil {
+			restore, err := expandPhotoReadCache(ctx, q.(lexicalRead).Conn)
+			if err != nil {
 				return err
 			}
-			if _, err := conn.ExecContext(ctx, `PRAGMA cache_size=-65536`); err != nil {
-				return err
-			}
-			defer func() {
-				_, err := conn.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA cache_size=%d`, previous))
-				retErr = errors.Join(retErr, err)
-			}()
+			defer func() { retErr = errors.Join(retErr, restore()) }()
 		}
 		if postgres && request.PhotoRanking != nil {
 			return fmt.Errorf("%w: ranked photo snapshots require SQLite", ErrInvalidPhotoQuery)

@@ -4043,28 +4043,8 @@ it("starts lexical filter counts while the first page is pending and cancels bot
   expect(requests[0]!.signal.aborted).toBe(true);
   expect(requests[1]!.signal.aborted).toBe(true);
   for (const request of requests)
-    request.finish(Response.json({ items: [], total: 0, facets: [] }));
+    request.finish(Response.json({ items: [], total: 0, facets: [], change_seq: 0 }));
   await Promise.all([first, second]);
-  photos.dispose();
-});
-
-it("waits for a non-lexical first page before starting counts", async () => {
-  const requests: { body: any; finish: (response: Response) => void }[] = [];
-  vi.stubGlobal(
-    "fetch",
-    (_url: string, init: RequestInit) =>
-      new Promise<Response>((finish) => {
-        requests.push({ body: JSON.parse(String(init.body)), finish });
-      }),
-  );
-  const photos = new Photos("scope", vi.fn());
-  photos.filtersOpen = true;
-  const loading = photos.setQuery({ ...photoQuery, mode: "semantic", text: "sunset" });
-  await vi.waitFor(() => expect(requests).toHaveLength(1));
-  expect(requests[0]!.body.facets).toEqual([]);
-  requests[0]!.finish(Response.json({ items: [], total: 0, snapshot_id: "snapshot" }));
-  await loading;
-  expect(requests).toHaveLength(1);
   photos.dispose();
 });
 

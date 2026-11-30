@@ -251,17 +251,33 @@ it("retries a failed pass with backoff and a pass that asks to wait without a fa
   watcher.stop();
 });
 
-it("retains the latest sequence when an event arrives during a deferred pass", async () => {
-  vi.useFakeTimers();
-  const { stream } = serveStream();
-  const refresh = vi
-    .fn<(change: PhotoChange) => Promise<boolean | void>>()
-    .mockResolvedValueOnce(false)
-    .mockResolvedValue(undefined);
-  const watcher = watchPhotoEvents("synthetic", refresh, vi.fn());
-  await vi.advanceTimersByTimeAsync(500);
-  stream.write('data: {"seq":7}\n\n');
-  await vi.advanceTimersByTimeAsync(500);
-  expect(refresh.mock.calls[1]![0].seq).toBe(7);
-  watcher.stop();
-});
+it.each(["deferred", "failed"])(
+  "retains the latest sequence when an event arrives during a %s pass",
+  async (outcome) => {
+    vi.useFakeTimers();
+    const { stream } = serveStream();
+    let finish!: (value: boolean) => void;
+    let fail!: (cause: Error) => void;
+    const pending = new Promise<boolean>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+    const refresh = vi
+      .fn<(change: PhotoChange) => Promise<boolean | void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(undefined);
+    const watcher = watchPhotoEvents("synthetic", refresh, vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    stream.write('data: {"seq":7}\n\n');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refresh.mock.calls[1]![0].seq).toBe(7);
+    stream.write('data: {"seq":5}\n\n');
+    await vi.advanceTimersByTimeAsync(0);
+    if (outcome === "deferred") finish(false);
+    else fail(new Error("synthetic failure"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refresh.mock.calls[2]![0].seq).toBe(7);
+    watcher.stop();
+  },
+);

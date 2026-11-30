@@ -137,6 +137,20 @@ const (
 )
 
 // ListPhotoAssets projects complete matching members into one row per included asset.
+func expandPhotoReadCache(ctx context.Context, conn *sql.Conn) (func() error, error) {
+	var previous int
+	if err := conn.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&previous); err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, `PRAGMA cache_size=-65536`); err != nil {
+		return nil, err
+	}
+	return func() error {
+		_, err := conn.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA cache_size=%d`, previous))
+		return err
+	}, nil
+}
+
 // The first page counts matching assets; continuations retain that total while
 // reading current rows in live order.
 func (s *Store) ListPhotoAssets(
@@ -162,18 +176,11 @@ func (s *Store) ListPhotoAssets(
 		}
 		page.ChangeSeq = q.(lexicalRead).changeSeq
 		if !postgres && boundary == nil {
-			conn := q.(lexicalRead).Conn
-			var previous int
-			if err := conn.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&previous); err != nil {
+			restore, err := expandPhotoReadCache(ctx, q.(lexicalRead).Conn)
+			if err != nil {
 				return err
 			}
-			if _, err := conn.ExecContext(ctx, `PRAGMA cache_size=-65536`); err != nil {
-				return err
-			}
-			defer func() {
-				_, err := conn.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA cache_size=%d`, previous))
-				retErr = errors.Join(retErr, err)
-			}()
+			defer func() { retErr = errors.Join(retErr, restore()) }()
 		}
 		for _, operand := range compiled.predicate.lexical {
 			if !operand.negated {

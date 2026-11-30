@@ -2280,8 +2280,6 @@ CREATE TABLE IF NOT EXISTS photo_files (
 
 CREATE INDEX IF NOT EXISTS photo_files_asset ON photo_files(asset_id, role, file_id);
 CREATE INDEX IF NOT EXISTS photo_assets_representative ON photo_assets(representative_rank) WHERE representative_rank IS NOT NULL;
-CREATE INDEX IF NOT EXISTS photo_assets_display_file ON photo_assets(display_file_id);
-CREATE INDEX IF NOT EXISTS photo_assets_display_override_file ON photo_assets(display_override_file_id);
 CREATE INDEX IF NOT EXISTS photo_files_sidecar ON photo_files(sidecar_of_file_id);
 CREATE INDEX IF NOT EXISTS photo_files_sidecar_nodes ON photo_files(node_id) WHERE role='sidecar';
 
