@@ -136,7 +136,6 @@ const (
 	MaxPhotoSortKeyBytes = 4 * MaxPhotoSortKeyCharacters
 )
 
-// ListPhotoAssets projects complete matching members into one row per included asset.
 func expandPhotoReadCache(ctx context.Context, conn *sql.Conn) (func() error, error) {
 	var previous int
 	if err := conn.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&previous); err != nil {
@@ -151,6 +150,7 @@ func expandPhotoReadCache(ctx context.Context, conn *sql.Conn) (func() error, er
 	}, nil
 }
 
+// ListPhotoAssets projects complete matching members into one row per included asset.
 // The first page counts matching assets; continuations retain that total while
 // reading current rows in live order.
 func (s *Store) ListPhotoAssets(
