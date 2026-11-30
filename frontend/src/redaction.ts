@@ -277,16 +277,16 @@ export function decodeExpansion(
   const original = masks.find((m) => m.id === ids[0])!;
   let textBytes: Uint8Array | undefined;
   const textSpan = (value: unknown) => {
-    const bytes = (textBytes ??= new TextEncoder().encode(prep.map.text));
+    const bytes = (textBytes ??= maskEncoder.encode(prep.map.text));
     span(value, bytes.length);
     const s = value as { start: number; end: number };
-    const p = prep.map.pages.find((p) => s.start >= p.span.start && s.end <= p.span.end);
-    requireRedaction(s.start < s.end && p);
-    new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(s.start, s.end));
-    if (original.selector.kind === "text") {
-      const source = original.selector.span!;
-      requireRedaction(source.start >= p.span.start && source.end <= p.span.end);
-    }
+    requireRedaction(
+      s.start < s.end &&
+        isUTF8Boundary(bytes, s.start) &&
+        isUTF8Boundary(bytes, s.end) &&
+        textMaskPages(prep, s).length > 0,
+    );
+    maskDecoder.decode(bytes.subarray(s.start, s.end));
     return s;
   };
   let expanded = o.expanded;
@@ -294,7 +294,7 @@ export function decodeExpansion(
     requireRedaction(original.selector.kind === "text");
     const spans = array(o.expanded_spans, 1024).map(textSpan);
     const source = original.selector.span!;
-    requireRedaction(spans.some((s) => s.start <= source.start && s.end >= source.end));
+    requireRedaction(spansCover(spans, source));
     expanded = { kind: "rectangle", map_sha256: prep.map.sha256, boxes: o.expanded_boxes };
   }
   const selector = redactionObject(
@@ -352,6 +352,21 @@ function isUTF8Boundary(bytes: Uint8Array, offset: number): boolean {
     offset === bytes.length ||
     (offset >= 0 && offset < bytes.length && (bytes[offset]! & 0xc0) !== 0x80)
   );
+}
+
+function spansCover(
+  spans: { start: number; end: number }[],
+  target: { start: number; end: number },
+): boolean {
+  const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
+  let covered = target.start;
+  for (const s of sorted) {
+    if (s.end <= covered) continue;
+    if (s.start > covered) return false;
+    covered = Math.max(covered, s.end);
+    if (covered >= target.end) return true;
+  }
+  return false;
 }
 
 export function textMaskPages(

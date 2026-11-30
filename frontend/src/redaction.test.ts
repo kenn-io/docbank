@@ -258,3 +258,103 @@ it("rejects mask files bound to another PDF, malformed selectors, or over-budget
     ),
   ).toHaveLength(1);
 });
+
+it("accepts multi-page text expansions for imported cross-page text masks", () => {
+  const page1 = fixture.map.pages[0]!;
+  const frame2 = "b".repeat(64);
+  const box1 = fixture.map.atoms[0]!.boxes[0]!;
+  const box2 = { ...box1, page: 2, frame_sha256: frame2 };
+  const multiPage = structuredClone(fixture);
+  multiPage.map.text = "PAGE1éPAGE2";
+  multiPage.map.pages = [
+    { ...page1, number: 1, span: { start: 0, end: 7 } },
+    { ...page1, number: 2, frame_sha256: frame2, span: { start: 7, end: 12 } },
+  ];
+  multiPage.frames = [multiPage.frames[0]!, { ...multiPage.frames[0]!, page: 2 }];
+
+  const id = "11111111-1111-4111-8111-111111111111";
+  const imported = decodeRedactionMasks(
+    [
+      {
+        id,
+        selector: { kind: "text", map_sha256: multiPage.map.sha256, span: { start: 4, end: 10 } },
+      },
+    ],
+    multiPage,
+  );
+  expect(textMaskPages(multiPage, imported[0]!.selector.span!)).toEqual([1, 2]);
+
+  // Single contiguous expansion across pages.
+  const contiguous = {
+    code: "selection_expansion_required",
+    decision_ids: [id],
+    expanded_map_sha256: multiPage.map.sha256,
+    expanded_spans: [{ start: 0, end: 12 }],
+    expanded_boxes: [box1, box2],
+    expanded: { kind: "text", map_sha256: multiPage.map.sha256, span: { start: 0, end: 12 } },
+  };
+  expect(decodeExpansion(contiguous, multiPage, imported)).toEqual({
+    id,
+    selector: contiguous.expanded,
+  });
+
+  // Multi-span expansion whose union covers the cross-page original span.
+  const unionExpanded = {
+    code: "selection_expansion_required",
+    decision_ids: [id],
+    expanded_map_sha256: multiPage.map.sha256,
+    expanded_spans: [
+      { start: 0, end: 7 },
+      { start: 7, end: 12 },
+    ],
+    expanded_boxes: [box1, box2],
+    expanded: null,
+  };
+  expect(decodeExpansion(unionExpanded, multiPage, imported)).toEqual({
+    id,
+    selector: {
+      kind: "rectangle",
+      map_sha256: multiPage.map.sha256,
+      boxes: [box1, box2],
+    },
+  });
+
+  // Reject a split UTF-8 byte boundary ("é" occupies bytes 5..7).
+  expect(() =>
+    decodeExpansion(
+      {
+        ...contiguous,
+        expanded: { kind: "text", map_sha256: multiPage.map.sha256, span: { start: 0, end: 6 } },
+      },
+      multiPage,
+      imported,
+    ),
+  ).toThrow();
+
+  // Reject multi-span expansions that leave a gap inside the original span.
+  expect(() =>
+    decodeExpansion(
+      {
+        ...unionExpanded,
+        expanded_spans: [
+          { start: 0, end: 5 },
+          { start: 7, end: 12 },
+        ],
+      },
+      multiPage,
+      imported,
+    ),
+  ).toThrow();
+
+  // Preserve frame binding checks across pages.
+  expect(() =>
+    decodeExpansion(
+      {
+        ...unionExpanded,
+        expanded_boxes: [box1, { ...box2, frame_sha256: "0".repeat(64) }],
+      },
+      multiPage,
+      imported,
+    ),
+  ).toThrow();
+});
