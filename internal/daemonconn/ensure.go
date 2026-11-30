@@ -579,7 +579,8 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 			return rec, nil
 		}
 		if !kitdaemon.ProcessAlive(child.Pid) {
-			return kitdaemon.RuntimeRecord{}, daemonStartFailure(logFile, "daemon exited before becoming ready")
+			return kitdaemon.RuntimeRecord{}, daemonStartFailure(
+				logFile, "daemon exited before becoming ready")
 		}
 		select {
 		case <-ctx.Done():
