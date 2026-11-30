@@ -30,8 +30,6 @@ import (
 	"go.kenn.io/docbank/internal/version"
 )
 
-const ensureTimeout = 30 * time.Second
-
 const (
 	daemonStartProblemPrefix        = "DOCBANK_DAEMON_START_PROBLEM="
 	daemonStartProblemVaultLocked   = "vault_locked"
@@ -514,6 +512,8 @@ func StartAnyVersion(ctx context.Context, root string, persistent bool) (kitdaem
 	return start(ctx, root, false, persistent)
 }
 
+var startDetached = kitdaemon.StartDetached
+
 func start(ctx context.Context, root string, requireVersion, persistent bool) (_ kitdaemon.RuntimeRecord, retErr error) {
 	root, err := home.CanonicalRoot(root)
 	if err != nil {
@@ -535,7 +535,7 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 	// restart path, tests) can never spawn a daemon on a different vault
 	// than the one being discovered.
 	var child *os.Process
-	err = kitdaemon.StartDetached(ctx, kitdaemon.StartDetachedOptions{
+	err = startDetached(ctx, kitdaemon.StartDetachedOptions{
 		Executable: exe,
 		Args:       []string{"daemon", "run"},
 		Env:        append(os.Environ(), EnvBackgroundDaemon+"=1", EnvPersistentDaemon+"="+strconv.FormatBool(persistent), "DOCBANK_HOME="+root),
@@ -572,9 +572,8 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 		}
 	}()
 
-	deadline := time.Now().Add(ensureTimeout)
 	opts := discoverOptions(requireVersion)
-	for time.Now().Before(deadline) {
+	for {
 		rec, _, ok, err := discoverWithOptions(ctx, root, opts)
 		if err == nil && ok {
 			return rec, nil
@@ -589,8 +588,6 @@ func start(ctx context.Context, root string, requireVersion, persistent bool) (_
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return kitdaemon.RuntimeRecord{}, daemonStartFailure(
-		logFile, fmt.Sprintf("daemon did not become ready within %s", ensureTimeout))
 }
 
 func daemonStartFailure(output *os.File, summary string) error {

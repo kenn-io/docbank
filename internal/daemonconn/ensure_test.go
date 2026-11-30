@@ -118,6 +118,70 @@ func TestDaemonStartFailureConfigDiagnostic(t *testing.T) {
 	}
 }
 
+func TestStartWaitsPastTheOldDeadline(t *testing.T) {
+	root, rec := startUnresponsiveRuntime(t)
+	path, err := RuntimeStore(root).Path(rec.PID)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	child, err := os.FindProcess(rec.PID)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = child.Release() })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case kitdaemon.DefaultPingPath:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: version.Version, PID: rec.PID})
+		case config.DaemonChallengePath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(challengeResponse(t, r, rec.Metadata[metaShutdownToken]))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	rec.Address = strings.TrimPrefix(server.URL, "http://")
+	previous := startDetached
+	startDetached = func(_ context.Context, opts kitdaemon.StartDetachedOptions) error {
+		opts.AfterStart(&exec.Cmd{Process: child})
+		return nil
+	}
+	t.Cleanup(func() { startDetached = previous })
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		type result struct {
+			rec kitdaemon.RuntimeRecord
+			err error
+		}
+		done := make(chan result, 1)
+		go func() {
+			record, err := Start(ctx, root, false)
+			done <- result{record, err}
+		}()
+		defer func() {
+			cancel()
+			if done != nil {
+				<-done
+			}
+		}()
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		select {
+		case result := <-done:
+			done = nil
+			t.Fatalf("start returned before the daemon was ready: %v", result.err)
+		default:
+		}
+		require.True(t, kitdaemon.ProcessAlive(rec.PID))
+		_, err := RuntimeStore(root).Write(rec)
+		require.NoError(t, err)
+		got := <-done
+		done = nil
+		require.NoError(t, got.err)
+		assert.Equal(t, rec.PID, got.rec.PID)
+	})
+}
+
 func TestStartCancellationStopsUnreadyChild(t *testing.T) {
 	root := t.TempDir()
 	waits := recordProcessExitWaits(t)
