@@ -70,12 +70,14 @@ func changeTime(t *testing.T, path string) int64 {
 	t.Helper()
 	file, err := os.Open(path)
 	require.NoError(t, err)
-	defer file.Close()
+	t.Cleanup(func() { require.NoError(t, file.Close()) })
 	var info struct {
 		creationTime, lastAccessTime, lastWriteTime, changeTime int64
 		attributes, padding                                     uint32
 	}
-	require.NoError(t, windows.GetFileInformationByHandleEx(windows.Handle(file.Fd()), windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))))
+	// #nosec G103 -- info matches FILE_BASIC_INFO and remains live during the call.
+	err = windows.GetFileInformationByHandleEx(windows.Handle(file.Fd()), windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+	require.NoError(t, err)
 	return info.changeTime
 }
 
