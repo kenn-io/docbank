@@ -39,6 +39,7 @@ export class RecipientPackageController {
   constructor(
     private session: () => string,
     private authFailure: (cause: unknown) => void,
+    private readyMessage = "Download started. Keep this review open until it finishes.",
   ) {}
 
   async start(inputs: NumberingInputs, artifact: BatesExport) {
@@ -61,7 +62,7 @@ export class RecipientPackageController {
       );
       if (generation !== this.generation) return;
       offerPreparedDownload(result);
-      this.message = "Download started. Keep this review open until it finishes.";
+      this.message = this.readyMessage;
       this.phase = "idle";
     } catch (cause) {
       if (generation !== this.generation) return;
@@ -131,6 +132,10 @@ export class RecipientPackageController {
     this.message = message;
     this.error = "";
     return true;
+  }
+
+  detach(allocation: string) {
+    if (this.allocation === allocation && this.phase === "cleanup-failed") this.allocation = "";
   }
 
   // Closing a review removes the delivery that showed this package, so any

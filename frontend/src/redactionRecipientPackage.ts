@@ -4,15 +4,164 @@ import { buildRecipientPackage, discardRecipientPackages } from "./generated/doc
 import type { BatesExport, RecipientPackageDownload } from "./generated/docbank.js";
 import type { NumberingInputs } from "./redactionNumbering.js";
 import {
+  decodePreparation,
+  decodeReview,
+  maxRedactionJSON,
+  parseRedactionMasksFile,
   requireRedaction as check,
   redactionObject as object,
   redactionInteger as integer,
   redactionHash as hash,
 } from "./redaction.js";
-import { pageDigest } from "./pages.js";
+import { pageDigest, type PageBinding } from "./pages.js";
 
 const root = "/api/daemon/web-download/file";
 const metadataLimit = 256 << 10;
+const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const sha256Hex = /^[0-9a-f]{64}$/;
+const textDecoder = new TextDecoder("utf-8", { fatal: true });
+const textEncoder = new TextEncoder();
+
+interface NumberedRecipeBindings {
+  preparation_sha256: string;
+  decisions_sha256: string;
+  review_sha256: string;
+  resolved_sha256: string;
+  page_count: number;
+}
+
+function numberedRecipeBindings(artifact: BatesExport): NumberedRecipeBindings | null {
+  if (!artifact.namespace || !artifact.recipe || typeof artifact.recipe !== "object") return null;
+  if (Array.isArray(artifact.recipe)) return null;
+  const r = artifact.recipe as Record<string, unknown>;
+  if (r.contract !== "native-pdf-numbered/v1") return null;
+  if (
+    typeof r.preparation_sha256 !== "string" ||
+    !sha256Hex.test(r.preparation_sha256) ||
+    typeof r.decisions_sha256 !== "string" ||
+    !sha256Hex.test(r.decisions_sha256) ||
+    typeof r.review_sha256 !== "string" ||
+    !sha256Hex.test(r.review_sha256) ||
+    typeof r.resolved_sha256 !== "string" ||
+    !sha256Hex.test(r.resolved_sha256) ||
+    typeof r.page_count !== "number" ||
+    !Number.isSafeInteger(r.page_count) ||
+    r.page_count !== artifact.page_count
+  )
+    return null;
+  return {
+    preparation_sha256: r.preparation_sha256,
+    decisions_sha256: r.decisions_sha256,
+    review_sha256: r.review_sha256,
+    resolved_sha256: r.resolved_sha256,
+    page_count: r.page_count,
+  };
+}
+
+export function isNumberedRedactionExport(artifact: BatesExport): boolean {
+  return artifact.state === "verified" && numberedRecipeBindings(artifact) !== null;
+}
+
+function parseJSONFile(bytes: Uint8Array, label: string, maxBytes: number): unknown {
+  if (bytes.byteLength > maxBytes) throw new Error(`${label} file exceeds the 16 MiB limit.`);
+  let text: string;
+  try {
+    text = textDecoder.decode(bytes);
+  } catch {
+    throw new Error(`${label} file is not valid UTF-8 JSON.`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${label} file is not valid JSON.`);
+  }
+}
+
+function readPreparationSelection(raw: unknown): PageBinding {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new Error("Preparation file is not a valid Docbank preparation.");
+  const sel = (raw as Record<string, unknown>).selection;
+  if (!sel || typeof sel !== "object" || Array.isArray(sel))
+    throw new Error("Preparation file is not a valid Docbank preparation.");
+  const o = sel as Record<string, unknown>;
+  const src = o.source;
+  if (!src || typeof src !== "object" || Array.isArray(src))
+    throw new Error("Preparation file is not a valid Docbank preparation.");
+  const s = src as Record<string, unknown>;
+  if (
+    typeof o.node_id !== "number" ||
+    !Number.isSafeInteger(o.node_id) ||
+    o.node_id < 1 ||
+    typeof o.revision !== "number" ||
+    !Number.isSafeInteger(o.revision) ||
+    o.revision < 1 ||
+    typeof s.version_id !== "string" ||
+    !uuidV4.test(s.version_id) ||
+    typeof s.sha256 !== "string" ||
+    !sha256Hex.test(s.sha256) ||
+    typeof s.size !== "number" ||
+    !Number.isSafeInteger(s.size) ||
+    s.size < 1
+  )
+    throw new Error("Preparation file is not a valid Docbank preparation.");
+  return {
+    node_id: o.node_id,
+    revision: o.revision,
+    source: { version_id: s.version_id, sha256: s.sha256, size: s.size },
+  };
+}
+
+export function parseSavedRecipientReviewFiles(
+  files: { preparation: Uint8Array; masks: Uint8Array; review: Uint8Array },
+  artifact: BatesExport,
+): NumberingInputs {
+  const bindings = numberedRecipeBindings(artifact);
+  if (!bindings)
+    throw new Error("Recipient ZIPs are available only for completed numbered redactions.");
+  const rawPrep = parseJSONFile(files.preparation, "Preparation", maxRedactionJSON);
+  let preparation;
+  try {
+    preparation = decodePreparation(rawPrep, readPreparationSelection(rawPrep));
+  } catch (cause) {
+    if (cause instanceof Error && cause.message.startsWith("Preparation file")) throw cause;
+    throw new Error("Preparation file is not a valid Docbank preparation.");
+  }
+  const prepDigest = pageDigest({
+    ...preparation,
+    selection: { node_id: preparation.selection.node_id, source: preparation.selection.source },
+  });
+  if (prepDigest !== bindings.preparation_sha256)
+    throw new Error("Preparation file does not match this kept PDF.");
+  const masks = parseRedactionMasksFile(files.masks, preparation);
+  const rawReview = parseJSONFile(files.review, "Review", maxRedactionJSON);
+  let review;
+  try {
+    review = decodeReview(rawReview, preparation, masks);
+  } catch {
+    throw new Error("Review file does not match the preparation and masks files.");
+  }
+  if (
+    review.preparation_sha256 !== bindings.preparation_sha256 ||
+    review.decisions_sha256 !== bindings.decisions_sha256 ||
+    review.resolved.sha256 !== bindings.resolved_sha256 ||
+    review.sha256 !== bindings.review_sha256 ||
+    review.resolved.page_count !== bindings.page_count
+  )
+    throw new Error("Review files do not match this kept PDF.");
+  const inputs: NumberingInputs = { preparation, masks, review };
+  recipientText(inputs);
+  const requestSize = textEncoder.encode(
+    JSON.stringify({
+      allocation_id: artifact.allocation_id,
+      preparation,
+      masks,
+      review_sha256: review.sha256,
+    }),
+  ).length;
+  if (requestSize > maxRedactionJSON)
+    throw new Error("Review files exceed the 16 MiB upload limit.");
+  return inputs;
+}
 
 export function recipientText(inputs: NumberingInputs): { size: number; sha256: string } {
   const plan = inputs.review.resolved;

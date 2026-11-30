@@ -1,9 +1,12 @@
 <script lang="ts">
   import { listPackages, readBatesAllocation, type PackageSummary } from "./generated/docbank.js";
   import BatesRecovery from "./BatesRecovery.svelte";
+  import ProductionRecipientPackage from "./ProductionRecipientPackage.svelte";
   import InspectorDetails from "./InspectorDetails.svelte";
   import DrawerShell from "./DrawerShell.svelte";
-  import { onDestroy } from "svelte";
+  import { onDestroy, onMount } from "svelte";
+  import { RecipientPackageController } from "./recipientPackageController.svelte.js";
+  import { isNumberedRedactionExport } from "./redactionRecipientPackage.js";
 
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import {
@@ -107,6 +110,14 @@
   let historyError = $state("");
   let recoveryActive = $state(false);
   let controller = new AbortController();
+  const detailLoading = new Set<string>();
+  const packageController = new RecipientPackageController(
+    () => session,
+    (cause) => {
+      unauthorized(cause);
+    },
+    "Download started. Keep Productions open until it finishes.",
+  );
 
   const busy = $derived(task !== "");
   const locked = $derived(busy || pending !== null);
@@ -145,9 +156,22 @@
     controller.abort();
     controller = new AbortController();
     void load(current, controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      void packageController.stop();
+    };
   });
-  onDestroy(() => controller.abort());
+  onMount(() => {
+    const hide = () => {
+      void packageController.stop();
+    };
+    window.addEventListener("pagehide", hide);
+    return () => window.removeEventListener("pagehide", hide);
+  });
+  onDestroy(() => {
+    controller.abort();
+    void packageController.stop();
+  });
 
   function message(cause: unknown): string {
     return cause instanceof Error ? cause.message : String(cause);
@@ -402,6 +426,23 @@
     return run("Preparing download…", () => downloadBatesExport(session, value, controller.signal));
   }
 
+  async function loadExportDetail(item: BatesExport): Promise<void> {
+    if (item.recipe && item.namespace) return;
+    if (detailLoading.has(item.allocation_id)) return;
+    const current = session,
+      signal = controller.signal;
+    detailLoading.add(item.allocation_id);
+    try {
+      const next = await readBatesExport(current, item.allocation_id, signal);
+      if (signal.aborted || current !== session) return;
+      history = history.map((entry) => (entry.allocation_id === next.allocation_id ? next : entry));
+    } catch (cause) {
+      if (!signal.aborted && current === session && !aborted(cause)) unauthorized(cause);
+    } finally {
+      detailLoading.delete(item.allocation_id);
+    }
+  }
+
   function view(item: BatesExport): void {
     if (busy) return;
     viewedExport = item.allocation_id === activeExport?.allocation_id ? null : item;
@@ -449,6 +490,9 @@
       >
     </div>
     <p class="tool-muted">File integrity is checked against the retained record.</p>
+    {#if mode === "productions" && isNumberedRedactionExport(item)}
+      <ProductionRecipientPackage controller={packageController} artifact={item} />
+    {/if}
   </section>
 {/snippet}
 
@@ -465,11 +509,22 @@
     {#if error}<p class="tool-error" role="alert">{error}</p>{/if}
 
     {#if mode === "productions"}
+      {#if !packageController.allocation && packageController.phase === "cleanup-failed"}
+        <div class="tool-actions">
+          <p class="tool-error" role="alert">{packageController.error}</p>
+          <Button size="sm" onclick={() => void packageController.release()}
+            >Release recipient ZIP</Button
+          >
+        </div>
+      {/if}
       <BatesRecovery {session} bind:active={recoveryActive} {unauthorized}>
         {#snippet children(receipt)}
           <Button tone="info" surface="solid" disabled={busy} onclick={() => void download(receipt)}
             >Download PDF</Button
           >
+        {/snippet}
+        {#snippet recipientPackage(receipt)}
+          <ProductionRecipientPackage controller={packageController} artifact={receipt} />
         {/snippet}
       </BatesRecovery>
       {#if !recoveryActive}
@@ -480,7 +535,13 @@
           <ul class="tool-list" aria-label="Productions">
             {#each productions as item (item.id)}
               <li class="production-item">
-                <Disclosure variant="plain" class="tool-disclosure">
+                <Disclosure
+                  variant="plain"
+                  class="tool-disclosure"
+                  ontoggle={(open) => {
+                    if (open && item.receipt) void loadExportDetail(item.receipt);
+                  }}
+                >
                   {#snippet summary()}
                     <span class="production-name"
                       >{item.package?.package_name ?? "Bates export"}<span class="production-range"

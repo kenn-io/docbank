@@ -564,23 +564,60 @@ with zipfile.ZipFile(sys.argv[2]) as z:
     );
     expect(beforePackage.status()).toBe(200);
     const retained = await beforePackage.json();
-    const restoredBuild = await page.request.post(
-      `${apiOrigin}/api/v1/redaction/recipient-packages`,
-      {
-        headers,
-        data: {
-          allocation_id: reserved!.allocation_id,
-          preparation: JSON.parse(await readFile(privateFiles[0]!, "utf8")),
-          masks: JSON.parse(await readFile(privateFiles[1]!, "utf8")),
-          review_sha256: JSON.parse(await readFile(privateFiles[2]!, "utf8")).sha256,
-        },
-      },
-    );
-    expect(restoredBuild.status()).toBe(201);
-    const restoredPackage = await restoredBuild.json();
-    const restoredZIP = await page.request.get(apiOrigin + restoredPackage.url);
-    expect(restoredZIP.status()).toBe(200);
-    expect(await restoredZIP.body()).toEqual(await readFile(firstZIP));
+
+    // Build a verified Recipient ZIP directly from Productions after restart and GC,
+    // refusing mismatched review files before uploading.
+    await results.getByText("Recipient ZIP", { exact: true }).click();
+    const productionsPackageBtn = results.getByRole("button", {
+      name: "Download recipient ZIP",
+      exact: true,
+    });
+    await expect(productionsPackageBtn).toBeDisabled();
+    await results.getByLabel("Choose preparation", { exact: true }).setInputFiles(secondFiles[0]!);
+    await results.getByLabel("Choose masks", { exact: true }).setInputFiles(secondFiles[1]!);
+    await results.getByLabel("Choose review", { exact: true }).setInputFiles(secondFiles[2]!);
+    await expect(productionsPackageBtn).toBeEnabled();
+    await productionsPackageBtn.click();
+    await expect(results.getByRole("alert")).toHaveText("Review files do not match this kept PDF.");
+
+    await results.getByLabel("Choose preparation", { exact: true }).setInputFiles(privateFiles[0]!);
+    await results.getByLabel("Choose masks", { exact: true }).setInputFiles(privateFiles[1]!);
+    await results.getByLabel("Choose review", { exact: true }).setInputFiles(privateFiles[2]!);
+    await page.screenshot({
+      path: path.join(captures!, "productions-recipient-zip.png"),
+      animations: "disabled",
+    });
+    const prodRecoveryDownload = page.waitForEvent("download");
+    await productionsPackageBtn.click();
+    const prodRecoveryZIP = path.join(scratch, "productions-recovery-recipient.zip");
+    await (await prodRecoveryDownload).saveAs(prodRecoveryZIP);
+    expect(await readFile(prodRecoveryZIP)).toEqual(await readFile(firstZIP));
+    await expect(
+      results.getByText("Download started. Keep Productions open until it finishes.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+
+    // Also build a Recipient ZIP from the Productions list after clearing search.
+    await productions.getByRole("button", { name: "Clear", exact: true }).click();
+    const productionsList = productions.getByRole("list", { name: "Productions", exact: true });
+    const secondRow = productionsList
+      .getByRole("listitem")
+      .filter({ hasText: "QUAL000007–QUAL000008" });
+    await secondRow.getByText("QUAL000007–QUAL000008").click();
+    await expect(secondRow.getByText("Recipient ZIP", { exact: true })).toBeVisible();
+    await secondRow.getByText("Recipient ZIP", { exact: true }).click();
+    await secondRow
+      .getByLabel("Choose preparation", { exact: true })
+      .setInputFiles(secondFiles[0]!);
+    await secondRow.getByLabel("Choose masks", { exact: true }).setInputFiles(secondFiles[1]!);
+    await secondRow.getByLabel("Choose review", { exact: true }).setInputFiles(secondFiles[2]!);
+    const prodListDownload = page.waitForEvent("download");
+    await secondRow.getByRole("button", { name: "Download recipient ZIP", exact: true }).click();
+    const prodListZIP = path.join(scratch, "productions-list-recipient.zip");
+    await (await prodListDownload).saveAs(prodListZIP);
+    expect(await readFile(prodListZIP)).toEqual(await readFile(secondZIP));
+
     const afterPackage = await page.request.get(
       `${apiOrigin}/api/v1/bates/exports/${reserved!.allocation_id}`,
       { headers },

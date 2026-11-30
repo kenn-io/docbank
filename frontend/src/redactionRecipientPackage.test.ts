@@ -1,7 +1,14 @@
+import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import type { BatesExport } from "./generated/docbank.js";
+import type { BatesExport, RedactionMask, RedactionPreparation } from "./generated/docbank.js";
 import type { NumberingInputs } from "./redactionNumbering.js";
-import { decodeRecipientPackage, recipientText } from "./redactionRecipientPackage.js";
+import { pageDigest } from "./pages.js";
+import {
+  decodeRecipientPackage,
+  isNumberedRedactionExport,
+  parseSavedRecipientReviewFiles,
+  recipientText,
+} from "./redactionRecipientPackage.js";
 import { RecipientPackageController } from "./recipientPackageController.svelte.js";
 import { mutationsInFlight } from "./api-transport.js";
 
@@ -295,4 +302,162 @@ it("keeps a failed release recoverable after the review that owned it closes", a
   await controller.release();
   expect(controller.phase).toBe("idle");
   expect(fetch.mock.calls.at(-1)![1]!.method).toBe("DELETE");
+});
+
+function buildSavedReviewFixture() {
+  const prep = JSON.parse(
+    readFileSync("../cmd/docbank/testdata/redaction-preparation.json", "utf8"),
+  ) as RedactionPreparation;
+  const masks: RedactionMask[] = [
+    {
+      id: "33333333-3333-4333-8333-333333333333",
+      selector: { kind: "page", map_sha256: prep.map.sha256, pages: [1] },
+    },
+  ];
+  const selection = { node_id: prep.selection.node_id, source: prep.selection.source };
+  const preparationSHA = pageDigest({ ...prep, selection });
+  const decisionsSHA = pageDigest(
+    masks.map((m) => ({
+      id: m.id,
+      member_id: selection.source.version_id,
+      action: "redact",
+      reason: "",
+      label: "",
+      uncertain: false,
+      selector: m.selector,
+    })),
+  );
+  const recipe = {
+    contract: "raster-redaction/v1",
+    dpi: 300,
+    font_sha256: "1".repeat(64),
+    max_axis: 4000,
+    max_pixels: 12_000_000,
+    max_staging_bytes: 512 << 20,
+    padding_pixels: 2,
+    page_timeout_seconds: 60,
+    qualified_peak_rss_bytes: 1 << 30,
+    renderer_sha256: "2".repeat(64),
+    wasm_memory_bytes: 512 << 20,
+    writer_version: "v3",
+  };
+  const resolvedBase = {
+    contract: "redaction-plan/v1",
+    map_sha256: prep.map.sha256,
+    recipe_sha256: pageDigest(recipe),
+    page_count: 1,
+    pages: prep.map.pages,
+    gaps: prep.map.gaps,
+    redact_boxes: [],
+    removed: [],
+    runs: [{ page: 1, text: "[REDACTED]" }],
+    uncertain_decision_ids: [],
+    regions: [],
+  };
+  const resolved = { ...resolvedBase, sha256: pageDigest(resolvedBase) };
+  const reviewIdentity = {
+    contract: "native-pdf-redaction-review/v1",
+    selection,
+    preparation_sha256: preparationSHA,
+    decisions_sha256: decisionsSHA,
+    recipe,
+    resolved,
+  };
+  const review = {
+    ...reviewIdentity,
+    observed_node_revision: prep.selection.revision,
+    sha256: pageDigest(reviewIdentity),
+  };
+  const numberedArtifact = {
+    ...artifact,
+    state: "verified",
+    page_count: 1,
+    pages: [{ label: "CASE000001" }],
+    recipe: {
+      contract: "native-pdf-numbered/v1",
+      preparation_sha256: preparationSHA,
+      decisions_sha256: decisionsSHA,
+      review_sha256: review.sha256,
+      resolved_sha256: resolved.sha256,
+      page_count: 1,
+    },
+  } as BatesExport;
+  const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  return {
+    prep,
+    masks,
+    review,
+    numberedArtifact,
+    files: {
+      preparation: encode(prep),
+      masks: encode(masks),
+      review: encode(review),
+    },
+  };
+}
+
+it("validates saved private review files against a retained numbered redaction and refuses mismatches", () => {
+  const { prep, masks, review, numberedArtifact, files } = buildSavedReviewFixture();
+  expect(isNumberedRedactionExport(numberedArtifact)).toBe(true);
+  expect(
+    isNumberedRedactionExport({
+      ...numberedArtifact,
+      recipe: { contract: "bates-stamp/v1" },
+    }),
+  ).toBe(false);
+  expect(isNumberedRedactionExport({ ...numberedArtifact, namespace: undefined })).toBe(false);
+
+  const parsed = parseSavedRecipientReviewFiles(files, numberedArtifact);
+  expect(parsed.preparation).toEqual(prep);
+  expect(parsed.masks).toEqual(masks);
+  expect(parsed.review).toEqual(review);
+
+  expect(() =>
+    parseSavedRecipientReviewFiles(files, {
+      ...numberedArtifact,
+      recipe: { contract: "bates-stamp/v1" },
+    }),
+  ).toThrow("completed numbered redactions");
+
+  expect(() =>
+    parseSavedRecipientReviewFiles(files, {
+      ...numberedArtifact,
+      recipe: {
+        ...(numberedArtifact.recipe as Record<string, unknown>),
+        preparation_sha256: "0".repeat(64),
+      },
+    }),
+  ).toThrow("Preparation file does not match this kept PDF");
+
+  expect(() =>
+    parseSavedRecipientReviewFiles(
+      { preparation: files.review, masks: files.masks, review: files.review },
+      numberedArtifact,
+    ),
+  ).toThrow("Preparation file is not a valid Docbank preparation");
+
+  expect(() =>
+    parseSavedRecipientReviewFiles(files, {
+      ...numberedArtifact,
+      recipe: {
+        ...(numberedArtifact.recipe as Record<string, unknown>),
+        review_sha256: "0".repeat(64),
+      },
+    }),
+  ).toThrow("Review files do not match this kept PDF");
+
+  const otherMasks = new TextEncoder().encode(
+    JSON.stringify([
+      {
+        id: "44444444-4444-4444-8444-444444444444",
+        selector: { kind: "page", map_sha256: prep.map.sha256, pages: [1] },
+      },
+    ]),
+  );
+  expect(() =>
+    parseSavedRecipientReviewFiles(
+      { preparation: files.preparation, masks: otherMasks, review: files.review },
+      numberedArtifact,
+    ),
+  ).toThrow("Review file does not match the preparation and masks files");
 });

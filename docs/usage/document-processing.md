@@ -622,7 +622,12 @@ wait or transfer at a time, and an unused download link expires after two
 minutes. Keep the review open until the transfer finishes; closing it cancels the
 package and any transfer in progress. If cleanup fails, choose
 **Release recipient ZIP** before retrying. The completed PDF stays in
-Productions, while preparing a new recipient ZIP needs its open private review.
+Productions. To build a recipient ZIP after closing the review tab, or for a
+numbered redaction published through the CLI or MCP, open **Productions**,
+locate the delivery by exact Bates number or in the Productions list, expand
+**Recipient ZIP**, choose your saved private preparation, masks, and review
+files, and choose **Download recipient ZIP**. Ordinary stamped Bates exports do
+not offer recipient ZIP packaging.
 
 From the CLI, `redaction package` bundles completed numbered redactions into one
 ZIP for recipient import. It preserves each retained PDF and its numbers,
