@@ -251,6 +251,21 @@ func TestTagQueriesAreBoundedAndIncludeTrashedNodes(t *testing.T) {
 	assert.Equal(t, liveMD5, liveNodes[0].Node.MD5)
 	assert.Equal(t, "/live.txt", liveNodes[0].Path)
 
+	// Paging follows node IDs and the stored count tracks trash and restore.
+	page, total, err := s.TaggedNodes(ctx, first.ID, 1, 1)
+	require.NoError(t, err)
+	require.Equal(t, 2, total)
+	require.Len(t, page, 1)
+	assert.Equal(t, live.ID, page[0].Node.ID)
+	_, _, err = s.Restore(ctx, node.ID, node.Revision)
+	require.NoError(t, err)
+	liveNodes, liveTotal, omittedTrashed, err = s.LiveTaggedNodes(ctx, first.ID, 1, 1)
+	require.NoError(t, err)
+	assert.Equal(t, 2, liveTotal)
+	assert.Zero(t, omittedTrashed)
+	require.Len(t, liveNodes, 1)
+	assert.Equal(t, live.ID, liveNodes[0].Node.ID)
+
 	_, _, err = s.NodeTags(ctx, 99999, 10, 0)
 	require.ErrorIs(t, err, ErrNotFound)
 	_, _, err = s.TaggedNodes(ctx, "00000000-0000-4000-8000-000000000000", 10, 0)
@@ -523,4 +538,11 @@ func checkTagAssignmentCountsStayExact(t *testing.T, open func(*testing.T) *Stor
 	require.NoError(t, err)
 	require.Equal(t, 1, deleted.AssignmentCount)
 	assertTagAssignmentCounts(t, s)
+}
+
+func TestTaggedNodesCountUsesTrashIndex(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	plan := explainQueryPlan(t, s, `SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt WHERE n.trashed_at IS NOT NULL AND nt.node_id=n.id AND nt.tag_id=$1`, "00000000-0000-4000-8000-000000000001")
+	assert.Contains(t, plan, "nodes_trashed")
 }

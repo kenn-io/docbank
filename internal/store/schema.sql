@@ -450,6 +450,7 @@ CREATE INDEX IF NOT EXISTS nodes_photo_import ON nodes(created_at)
     WHERE trashed_at IS NULL AND kind='file';
 CREATE INDEX IF NOT EXISTS nodes_photo_name ON nodes(substr(name,1,1024))
     WHERE trashed_at IS NULL AND kind='file';
+CREATE INDEX IF NOT EXISTS nodes_trash_roots ON nodes(trashed_at, id) WHERE trash_name IS NOT NULL;
 CREATE INDEX IF NOT EXISTS nodes_trashed ON nodes(trashed_at) WHERE trashed_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS blobs (
@@ -1150,6 +1151,7 @@ CREATE TABLE IF NOT EXISTS provenance (
         DEFERRABLE INITIALLY DEFERRED
 );
 
+CREATE INDEX IF NOT EXISTS provenance_ingest ON provenance(ingest_id, node_id);
 CREATE INDEX IF NOT EXISTS provenance_node ON provenance(node_id);
 CREATE INDEX IF NOT EXISTS provenance_source_path ON provenance(original_path);
 CREATE UNIQUE INDEX IF NOT EXISTS provenance_direct_successor
@@ -1958,6 +1960,7 @@ CREATE TABLE IF NOT EXISTS node_tags (
     PRIMARY KEY (node_id, tag_id)
 );
 
+CREATE INDEX IF NOT EXISTS node_tags_tag_node ON node_tags(tag_id, node_id);
 CREATE INDEX IF NOT EXISTS node_tags_tag ON node_tags(tag_id);
 
 -- Immutable protocol replay authority deliberately has no tag or node foreign

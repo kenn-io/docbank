@@ -60,6 +60,7 @@ CREATE INDEX nodes_live_children ON {{schema}}.nodes(parent_id, kind, name, tras
     WHERE trashed_at IS NULL;
 CREATE INDEX nodes_live_modified ON {{schema}}.nodes(modified_at DESC, name, id)
     WHERE trashed_at IS NULL;
+CREATE INDEX nodes_trash_roots ON {{schema}}.nodes(trashed_at, id) WHERE trash_name IS NOT NULL;
 CREATE INDEX nodes_trashed ON {{schema}}.nodes(trashed_at) WHERE trashed_at IS NOT NULL;
 
 CREATE TABLE {{schema}}.blobs (
@@ -365,6 +366,7 @@ CREATE TABLE {{schema}}.photo_library_settings (
 
 CREATE TABLE {{schema}}.photo_xmp_unsettled (asset_id TEXT COLLATE "C" PRIMARY KEY);
 
+CREATE INDEX provenance_ingest ON {{schema}}.provenance(ingest_id, node_id);
 CREATE INDEX provenance_node ON {{schema}}.provenance(node_id);
 
 CREATE INDEX provenance_source_path ON {{schema}}.provenance(original_path);
@@ -384,6 +386,7 @@ CREATE INDEX photo_technical_metadata_iso
 CREATE INDEX photo_technical_metadata_location
     ON {{schema}}.photo_technical_metadata(latitude, longitude);
 
+CREATE INDEX node_tags_tag_node ON {{schema}}.node_tags(tag_id, node_id);
 CREATE INDEX node_tags_tag ON {{schema}}.node_tags(tag_id);
 
 CREATE INDEX photo_files_asset ON {{schema}}.photo_files(asset_id, role, file_id);

@@ -580,17 +580,13 @@ func (s *Store) taggedNodes(
 	}
 	pageFilter := ""
 	if liveOnly {
-		pageFilter = " WHERE trashed_at IS NULL"
+		pageFilter = " AND n.trashed_at IS NULL"
 	}
 	// Counts need only membership and trash state. Load content metadata after
-	// selecting the page so versions and checksums scale with page size.
+	// selecting the page so versions and checksums scale with page size. The
+	// cross join makes SQLite walk trashed nodes before looking up assignments.
 	rows, err := s.db.QueryContext(ctx, `
-		WITH RECURSIVE target AS (SELECT id FROM tags WHERE id = $1),
-		matching AS (
-		  SELECT n.id, n.trashed_at
-		  FROM nodes n JOIN node_tags nt ON nt.node_id = n.id
-		  WHERE nt.tag_id = $2
-		),
+		WITH RECURSIVE target AS (SELECT id, assignment_count FROM tags WHERE id = $1),
 		page AS (
 		  SELECT n.id AS id, n.parent_id AS parent_id, n.name AS name, n.kind AS kind,
 		         COALESCE(n.current_version_id, '') AS current_version_id,
@@ -601,12 +597,14 @@ func (s *Store) taggedNodes(
 		         n.modified_at AS modified_at, n.trashed_at AS trashed_at
 		  FROM `+nodeFrom+`
 		  WHERE n.id IN (
-		    SELECT id FROM matching`+pageFilter+` ORDER BY id LIMIT $3 OFFSET $4
+		    SELECT nt.node_id FROM node_tags nt JOIN nodes n ON n.id=nt.node_id
+		    WHERE nt.tag_id=$2`+pageFilter+` ORDER BY nt.node_id LIMIT $3 OFFSET $4
 		  )
 		), totals AS (
-		  SELECT COUNT(*) AS total,
-		         COALESCE(SUM(CASE WHEN trashed_at IS NULL THEN 1 ELSE 0 END), 0) AS live_total
-		  FROM matching
+		  SELECT assignment_count AS total, assignment_count - (
+		    SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt
+		    WHERE n.trashed_at IS NOT NULL AND nt.node_id=n.id AND nt.tag_id=$2
+		  ) AS live_total FROM target
 		),
 		ancestry(node_id, id, parent_id, path) AS (
 		  SELECT id, id, parent_id, CASE WHEN name = '' THEN '/' ELSE name END

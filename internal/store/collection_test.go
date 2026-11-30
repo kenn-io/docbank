@@ -224,6 +224,14 @@ func TestCollectionMembershipFollowsSupersessionAndTrash(t *testing.T) {
 	assert.Zero(t, total)
 }
 
+func TestCollectionMembershipUsesIngestIndex(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	plan := explainQueryPlan(t, s, `WITH `+filteredCollectionMembershipSQL(false, ` AND p.ingest_id=$1`)+`
+		SELECT node_id FROM collection_members`, "00000000-0000-4000-8000-000000000001")
+	assert.Contains(t, plan, "provenance_ingest")
+}
+
 func TestCollectionReadBounds(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

@@ -300,6 +300,17 @@ func TestTrashedRootsPageIsBounded(t *testing.T) {
 	require.ErrorContains(t, err, "trash offset")
 }
 
+func TestTrashRootsUseIndex(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	for _, query := range []string{
+		`SELECT COUNT(DISTINCT COALESCE(file.asset_id, CAST(n.id AS TEXT))) FROM nodes n LEFT JOIN photo_files file ON file.node_id=n.id WHERE n.trash_name IS NOT NULL`,
+		`SELECT n.id FROM nodes n LEFT JOIN photo_files file ON file.node_id=n.id LEFT JOIN photo_assets asset ON asset.asset_id=file.asset_id WHERE n.trash_name IS NOT NULL ORDER BY n.trashed_at, n.id LIMIT 10`,
+	} {
+		assert.Contains(t, explainQueryPlan(t, s, query), "nodes_trash_roots")
+	}
+}
+
 func TestTrashEmpty(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
