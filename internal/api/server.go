@@ -90,8 +90,14 @@ type Deps struct {
 	DocumentCursorKey []byte
 	DocumentCursorNow func() time.Time
 	PageRuntime       *pagerender.Runtime // nil reports optional page rendering unavailable
-	Exports           *processing.ExportWorker
-	TelemetryCapture  telemetry.CaptureEndpoint // nil leaves POST /api/daemon/telemetry/events unregistered
+	// CommitUpload, when set, runs the commit of every upload. See
+	// VaultServiceDeps.CommitUpload.
+	CommitUpload func(ctx context.Context, commit func() error) error
+	// RemoveUncommittedUpload, when set, deletes the stored bytes of an upload
+	// that did not commit. See VaultServiceDeps.RemoveUncommittedUpload.
+	RemoveUncommittedUpload func(ctx context.Context, hash string) error
+	Exports                 *processing.ExportWorker
+	TelemetryCapture        telemetry.CaptureEndpoint // nil leaves POST /api/daemon/telemetry/events unregistered
 }
 
 // Server is docbank's HTTP API: a huma-described /api/v1 surface plus a
@@ -110,6 +116,28 @@ type Server struct {
 	masterOwner   string
 
 	stopPhotoEvents context.CancelFunc
+}
+
+// newHumaConfig returns the Huma settings every Docbank API shares: its schema
+// names, error body, and JSON codec.
+func newHumaConfig() huma.Config {
+	cfg := huma.DefaultConfig("docbank", version.Version)
+	cfg.Components.Schemas = huma.NewMapRegistry("#/components/schemas/", apiSchemaName)
+	cfg.Components.Schemas.RegisterTypeAlias(reflect.TypeFor[huma.ErrorModel](), reflect.TypeFor[Error]())
+	cfg.Transformers = append(cfg.Transformers, transformHumaError)
+	jsonFormat := huma.Format{
+		Marshal: func(w io.Writer, value any) error {
+			return json.MarshalWrite(w, value)
+		},
+		Unmarshal: func(data []byte, value any) error {
+			return json.Unmarshal(data, value)
+		},
+	}
+	cfg.Formats = map[string]huma.Format{
+		"application/json": jsonFormat,
+		"json":             jsonFormat,
+	}
+	return cfg
 }
 
 // NewServer wires all routes and middleware onto a fresh mux. The handler
@@ -134,22 +162,7 @@ func NewServer(d Deps) *Server {
 	}
 	useNonNullableArrays()
 	mux := http.NewServeMux()
-	cfg := huma.DefaultConfig("docbank", version.Version)
-	cfg.Components.Schemas = huma.NewMapRegistry("#/components/schemas/", apiSchemaName)
-	cfg.Components.Schemas.RegisterTypeAlias(reflect.TypeFor[huma.ErrorModel](), reflect.TypeFor[Error]())
-	cfg.Transformers = append(cfg.Transformers, transformHumaError)
-	jsonFormat := huma.Format{
-		Marshal: func(w io.Writer, value any) error {
-			return json.MarshalWrite(w, value)
-		},
-		Unmarshal: func(data []byte, value any) error {
-			return json.Unmarshal(data, value)
-		},
-	}
-	cfg.Formats = map[string]huma.Format{
-		"application/json": jsonFormat,
-		"json":             jsonFormat,
-	}
+	cfg := newHumaConfig()
 	// Every /api/v1 operation sits behind authMiddleware; the document-level
 	// security requirement tells generated clients that credentials are
 	// mandatory (either header form works, see the middleware).

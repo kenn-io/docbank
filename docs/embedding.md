@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-20
+last_edited: 2026-11-29
 title: Embed in Go
 description: Run Docbank vaults inside a Go application with SQLite or PostgreSQL metadata.
 ---
@@ -145,6 +145,85 @@ error. Looking up a definition opens no vault and registers no tools.
 Definitions outside the three supported operations need their own execution
 handler; a read-only annotation does not grant authority or enforce resource
 scope.
+
+## Serve the HTTP API from your own server
+
+`Vault.NewHTTPService` returns an `http.Handler` that serves a selected part of
+Docbank's HTTP API for a vault your application already has open. It starts no
+listener and has no API key, sessions, or cookies.
+
+Build the service with the capabilities you want, strip any mount prefix so
+Docbank sees its `/api/v1` paths, and admit each request before calling the
+service:
+
+```go
+service, err := vault.NewHTTPService(docbank.HTTPServiceOptions{
+    Capabilities: []docbank.HTTPCapability{
+        docbank.HTTPRead,
+        docbank.HTTPUpload,
+    },
+})
+if err != nil {
+    return err
+}
+
+mounted := http.StripPrefix("/vault", service)
+mux.HandleFunc("/vault/", func(w http.ResponseWriter, r *http.Request) {
+    if !admitVaultRequest(r) {
+        http.Error(w, "forbidden", http.StatusForbidden)
+        return
+    }
+    mounted.ServeHTTP(w, r)
+})
+```
+
+`HTTPRead` serves browsing, search, and document and version reads. `HTTPUpload`
+serves `POST /api/v1/uploads`. Routes of a capability you leave out do not exist
+on the handler and answer 404. Call `service.Routes()` to list the exact routes
+the handler serves. Daemon routes such as backup, storage, shutdown, and web
+sign-in are never served. Docbank classifies every served route and fails
+`NewHTTPService` if any route has no classification.
+
+Your application owns authentication and authorization. The service trusts every
+request it receives, so admit each request before calling it. Access is to the
+**whole vault**.
+
+An upload can stream for a long time, so a check at request start may be stale
+when the bytes are complete. Set `CommitUpload` to recheck access after the
+service receives and verifies the bytes. Call `commit` to accept the upload,
+and hold your own lock around it so withdrawing access and the commit have a
+definite order. Returning `nil` without calling `commit` refuses the upload,
+and the client receives 403 with code `upload_refused`. Returning an error
+without calling `commit` means your application could not decide, such as after
+a failed authorization lookup; the client receives 503 with code
+`upload_undecided` and should retry. In both non-commit cases Docbank removes
+the uploaded bytes:
+
+```go
+CommitUpload: func(ctx context.Context, commit func() error) error {
+    mu.Lock()
+    defer mu.Unlock()
+    allowed, err := canStillUpload(ctx)
+    if err != nil {
+        return err
+    }
+    if !allowed {
+        return nil
+    }
+    return commit()
+},
+```
+
+The service marks every response as a download a browser may not sniff or run
+by setting `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`,
+and `Content-Security-Policy: default-src 'none'; sandbox`. A vault can hold
+uploaded HTML and SVG, and your application may serve the service on an origin
+its own pages and cookies use. These headers keep stored content from running
+on that origin. The stored media type and integrity headers are unchanged.
+
+The service stays valid while the vault is open. Each request keeps the vault
+open until it returns, and requests after `Vault.Close` answer 503. Uploads take
+their turn with the vault's other writers.
 
 ## Inspect format coverage
 
