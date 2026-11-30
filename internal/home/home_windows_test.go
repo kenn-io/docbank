@@ -50,11 +50,17 @@ func TestEnsureDirectoriesLeavesMovedChildDACLUnchanged(t *testing.T) {
 }
 
 func TestEnsureDirectoriesRepairsWrongFolder(t *testing.T) {
-	layout := Layout{Root: t.TempDir()}
-	require.NoError(t, layout.EnsureDirectories())
-	setEveryoneDACL(t, layout.BlobTmpDir())
-	require.NoError(t, layout.EnsureDirectories())
-	require.NoError(t, safefileio.ValidatePrivateDir(layout.BlobTmpDir()))
+	for _, name := range []string{".", "blobs", filepath.Join("blobs", "tmp"), "email-pdf-spool", "logs"} {
+		t.Run(name, func(t *testing.T) {
+			layout := Layout{Root: t.TempDir()}
+			require.NoError(t, layout.EnsureDirectories())
+			dir := filepath.Join(layout.Root, name)
+			setEveryoneDACL(t, dir)
+			require.Error(t, safefileio.ValidatePrivateDir(dir))
+			require.NoError(t, layout.EnsureDirectories())
+			require.NoError(t, safefileio.ValidatePrivateDir(dir))
+		})
+	}
 }
 
 func setEveryoneDACL(t *testing.T, path string) {
