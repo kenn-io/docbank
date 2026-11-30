@@ -575,6 +575,9 @@ const taggedTrashedByTagSQL = `SELECT COUNT(*) FROM node_tags nt CROSS JOIN node
 const taggedTrashedByTrashSQL = `SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt
 	WHERE n.trashed_at IS NOT NULL AND nt.node_id=n.id AND nt.tag_id=$1`
 
+const tagTrashChangedSQL = `SELECT EXISTS(SELECT 1 FROM vault_changes
+	WHERE seq > $1 AND seq <= $2 AND kind IN ('trashed','restored'))`
+
 type tagTrashMemo struct {
 	revision, assignments, sequence int64
 	epoch                           string
@@ -601,8 +604,7 @@ func (s *Store) tagTrashedCount(ctx context.Context, tx *sql.Tx, tagID string) (
 	reuse := ok && memo.revision == key.revision && memo.assignments == key.assignments && memo.epoch == key.epoch && oldest <= memo.sequence && memo.sequence <= key.sequence
 	if reuse && memo.sequence < key.sequence {
 		var changed bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM vault_changes
-			WHERE seq > $1 AND seq <= $2 AND kind IN ('trashed','restored'))`, memo.sequence, key.sequence).Scan(&changed); err != nil {
+		if err := tx.QueryRowContext(ctx, tagTrashChangedSQL, memo.sequence, key.sequence).Scan(&changed); err != nil {
 			return 0, fmt.Errorf("checking tag count changes: %w", err)
 		}
 		reuse = !changed

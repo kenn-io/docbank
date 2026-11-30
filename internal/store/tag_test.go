@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -533,6 +534,7 @@ func TestTaggedNodesCountUsesIndexes(t *testing.T) {
 	const id = "00000000-0000-4000-8000-000000000001"
 	assert.Contains(t, explainQueryPlan(t, s, taggedTrashedByTagSQL, id), "node_tags_tag_node")
 	assert.Contains(t, explainQueryPlan(t, s, taggedTrashedByTrashSQL, id), "nodes_trashed")
+	assert.Contains(t, explainQueryPlan(t, s, tagTrashChangedSQL, 1, 2), "INTEGER PRIMARY KEY")
 }
 
 func TestLiveTaggedNodesMemoSnapshot(t *testing.T) {
@@ -607,7 +609,12 @@ func TestLiveTaggedNodesMemoSnapshot(t *testing.T) {
 
 func TestLiveTaggedNodesMemoFeed(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	checkLiveTaggedNodesMemoFeed(t, newTestStore)
+}
+
+func checkLiveTaggedNodesMemoFeed(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	s := newStore(t)
 	ctx := t.Context()
 	tag, err := s.CreateTag(ctx, "records")
 	require.NoError(t, err)
@@ -638,9 +645,13 @@ func TestLiveTaggedNodesMemoFeed(t *testing.T) {
 	}
 	processed := func() {
 		t.Helper()
+		var before, after int64
+		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM vault_changes`).Scan(&before))
 		require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 			return recordProcessedTx(ctx, tx, file.CurrentVersionID, "")
 		}))
+		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM vault_changes`).Scan(&after))
+		require.Greater(t, after, before)
 	}
 	check(1, 0, 1)
 	processed()
@@ -661,10 +672,166 @@ func TestLiveTaggedNodesMemoFeed(t *testing.T) {
 	_, err = s.db.ExecContext(ctx, `DELETE FROM vault_changes WHERE seq < (SELECT MAX(seq) FROM vault_changes)`)
 	require.NoError(t, err)
 	check(1, 0, 3)
-	// Removing one more event leaves a gap and forces a recount.
+	// Pruning a trash event leaves a gap and forces a recount.
+	_, _, err = s.Trash(ctx, node.ID, UnconditionalRev)
+	require.NoError(t, err)
 	processed()
 	processed()
 	_, err = s.db.ExecContext(ctx, `DELETE FROM vault_changes WHERE seq < (SELECT MAX(seq) FROM vault_changes)`)
 	require.NoError(t, err)
-	check(1, 0, 4)
+	check(0, 1, 4)
+	_, _, err = s.Restore(ctx, node.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(1, 0, 5)
+
+	rolledBack := errors.New("roll back trash")
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		current, err := nodeByIDTx(ctx, tx, node.ID)
+		if err != nil {
+			return err
+		}
+		if err := s.trashNodeTx(ctx, tx, current, nowRFC3339()); err != nil {
+			return err
+		}
+		return rolledBack
+	})
+	require.ErrorIs(t, err, rolledBack)
+	check(1, 0, 5)
+
+	_, err = s.db.ExecContext(ctx, `DELETE FROM vault_changes`)
+	require.NoError(t, err)
+	check(1, 0, 6)
+	_, err = s.db.ExecContext(ctx, `UPDATE vault_change_head SET epoch=$1 WHERE singleton=1`, uuid.New().String())
+	require.NoError(t, err)
+	check(1, 0, 7)
+	check(1, 0, 7)
+	if s.postgresSchema != "" {
+		tx, err := s.db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(ctx, `SET LOCAL enable_seqscan=off`)
+		require.NoError(t, err)
+		rows, err := tx.QueryContext(ctx, `EXPLAIN (COSTS OFF) `+tagTrashChangedSQL, 1, 2)
+		require.NoError(t, err)
+		var plan strings.Builder
+		for rows.Next() {
+			var line string
+			require.NoError(t, rows.Scan(&line))
+			plan.WriteString(line)
+		}
+		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
+		require.Contains(t, plan.String(), "vault_changes_pkey")
+	}
+}
+
+func TestLiveTaggedNodesMemoConcurrentChanges(t *testing.T) {
+	checkLiveTaggedNodesMemoConcurrentChanges(t, newTestStore)
+}
+
+func TestLiveTaggedNodesMemoSubtree(t *testing.T) {
+	t.Parallel()
+	checkLiveTaggedNodesMemoSubtree(t, newTestStore)
+}
+
+func checkLiveTaggedNodesMemoSubtree(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	s := newStore(t)
+	ctx := t.Context()
+	tag, err := s.CreateTag(ctx, "records")
+	require.NoError(t, err)
+	parent, err := s.Mkdir(ctx, s.RootID(), "parent")
+	require.NoError(t, err)
+	child, err := s.Mkdir(ctx, parent.ID, "child")
+	require.NoError(t, err)
+	for _, id := range []int64{parent.ID, child.ID} {
+		_, err = s.AssignTag(ctx, tag.ID, id, UnconditionalRev)
+		require.NoError(t, err)
+	}
+	check := func(live, omitted int) {
+		t.Helper()
+		nodes, gotLive, gotOmitted, err := s.LiveTaggedNodes(ctx, tag.ID, 10, 0)
+		require.NoError(t, err)
+		require.Len(t, nodes, live)
+		require.Equal(t, live, gotLive)
+		require.Equal(t, omitted, gotOmitted)
+	}
+	check(2, 0)
+	_, _, err = s.Trash(ctx, child.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(1, 1)
+	_, _, err = s.Trash(ctx, parent.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(0, 2)
+	_, _, err = s.Restore(ctx, parent.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(1, 1)
+	_, _, err = s.Restore(ctx, child.ID, UnconditionalRev)
+	require.NoError(t, err)
+	check(2, 0)
+}
+
+func checkLiveTaggedNodesMemoConcurrentChanges(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	for _, kind := range []string{"processed", "trashed"} {
+		t.Run(kind, func(t *testing.T) {
+			s := newStore(t)
+			ctx := t.Context()
+			tag, err := s.CreateTag(ctx, "records")
+			require.NoError(t, err)
+			file, err := s.CreateFile(ctx, s.RootID(), "record.txt", fakeHash("c4"), 4, "text/plain")
+			require.NoError(t, err)
+			_, err = s.AssignTag(ctx, tag.ID, file.ID, UnconditionalRev)
+			require.NoError(t, err)
+			_, _, _, err = s.LiveTaggedNodes(ctx, tag.ID, 10, 0)
+			require.NoError(t, err)
+
+			readDB := s.db
+			beginRelease := make(chan struct{})
+			close(beginRelease)
+			started, release := make(chan struct{}), make(chan struct{})
+			var blocked atomic.Bool
+			s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: beginRelease, query: func(query string) {
+				if strings.Contains(query, "WITH RECURSIVE target AS") && blocked.CompareAndSwap(false, true) {
+					close(started)
+					<-release
+				}
+			}})
+			t.Cleanup(func() { require.NoError(t, s.db.Close()); require.NoError(t, readDB.Close()) })
+			type result struct {
+				nodes         []TaggedNode
+				live, omitted int
+				err           error
+			}
+			done := make(chan result, 1)
+			go func() {
+				nodes, live, omitted, err := s.LiveTaggedNodes(ctx, tag.ID, 10, 0)
+				done <- result{nodes, live, omitted, err}
+			}()
+			<-started
+			if kind == "processed" {
+				err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+					return recordProcessedTx(ctx, tx, file.CurrentVersionID, "")
+				})
+			} else {
+				_, _, err = s.Trash(ctx, file.ID, UnconditionalRev)
+			}
+			close(release)
+			require.NoError(t, err)
+			got := <-done
+			require.NoError(t, got.err)
+			require.Len(t, got.nodes, 1)
+			require.Equal(t, 1, got.live)
+			require.Zero(t, got.omitted)
+			_, live, omitted, err := s.LiveTaggedNodes(ctx, tag.ID, 10, 0)
+			require.NoError(t, err)
+			if kind == "trashed" {
+				require.Zero(t, live)
+				require.Equal(t, 1, omitted)
+			} else {
+				require.Equal(t, 1, live)
+				require.Zero(t, omitted)
+			}
+		})
+	}
 }

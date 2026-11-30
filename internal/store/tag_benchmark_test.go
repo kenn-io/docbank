@@ -306,7 +306,7 @@ func BenchmarkTaggedNodesDenseMemo(b *testing.B) {
 				return err
 			})
 			require.NoError(b, err)
-			for _, mode := range []string{"cold", "warm", "after_processing", "after_write", "concurrent_write"} {
+			for _, mode := range []string{"cold", "warm", "after_processing", "after_processing_middle", "after_processing_last", "after_write", "concurrent_write"} {
 				b.Run(mode, func(b *testing.B) {
 					var writes int
 					for b.Loop() {
@@ -320,7 +320,7 @@ func BenchmarkTaggedNodesDenseMemo(b *testing.B) {
 						case "warm":
 							_, _, _, err = s.LiveTaggedNodes(b.Context(), tag.ID, 50, 0)
 							require.NoError(b, err)
-						case "after_processing":
+						case "after_processing", "after_processing_middle", "after_processing_last":
 							_, _, _, err = s.LiveTaggedNodes(b.Context(), tag.ID, 50, 0)
 							require.NoError(b, err)
 							err = s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
@@ -341,7 +341,13 @@ func BenchmarkTaggedNodesDenseMemo(b *testing.B) {
 							}()
 						}
 						b.StartTimer()
-						nodes, gotLive, gotOmitted, err := s.LiveTaggedNodes(b.Context(), tag.ID, 50, 0)
+						offset := 0
+						if mode == "after_processing_middle" {
+							offset = live / 2
+						} else if mode == "after_processing_last" {
+							offset = live - 50
+						}
+						nodes, gotLive, gotOmitted, err := s.LiveTaggedNodes(b.Context(), tag.ID, 50, offset)
 						require.NoError(b, err)
 						require.Equal(b, live, gotLive)
 						require.Equal(b, omitted, gotOmitted)

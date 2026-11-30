@@ -2960,6 +2960,18 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkTaggedNodePagesKeepCurrentMetadataAndTrashCounts(t, newPostgresQueryStore)
 		}},
+		{"LiveTaggedNodesMemoFeed", nil, func(t *testing.T) {
+			t.Helper()
+			checkLiveTaggedNodesMemoFeed(t, newPostgresQueryStore)
+		}},
+		{"LiveTaggedNodesMemoConcurrentChanges", nil, func(t *testing.T) {
+			t.Helper()
+			checkLiveTaggedNodesMemoConcurrentChanges(t, newPostgresQueryStore)
+		}},
+		{"LiveTaggedNodesMemoSubtree", nil, func(t *testing.T) {
+			t.Helper()
+			checkLiveTaggedNodesMemoSubtree(t, newPostgresQueryStore)
+		}},
 		{"TagAssignmentPathUsesCurrentTopology", func(t *testing.T) {
 			t.Helper()
 			checkTagAssignmentPathUsesCurrentTopology(t, newTestStore)
