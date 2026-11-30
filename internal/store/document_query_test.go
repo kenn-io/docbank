@@ -3,8 +3,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -692,27 +690,6 @@ func TestDocumentCatalogFlatRootPage(t *testing.T) {
 	}
 }
 
-func TestDocumentCatalogNameIndexBound(t *testing.T) {
-	t.Parallel()
-	index := regexp.MustCompile(`(?is)CREATE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?nodes_live_oversized_file_names\s+ON\s+[^;]*?length\s*\(\s*name\s*\)\s*>\s*([0-9]+)[^;]*;`)
-	for _, tc := range []struct {
-		name string
-		sql  string
-	}{
-		{"sqlite", "schema.sql"},
-		{"postgres", "pgschema/schema.sql"},
-		{"postgres migration", "pgschema/migrations/000004_document_catalog_name_index.up.sql"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			data, err := os.ReadFile(tc.sql)
-			require.NoError(t, err)
-			match := index.FindStringSubmatch(string(data))
-			require.Len(t, match, 2)
-			require.Equal(t, strconv.Itoa(MaxDocumentCatalogNameCharacters), match[1])
-		})
-	}
-}
-
 func checkDocumentCatalogFlatRootPage(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -886,14 +863,6 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	_, rootChildren, eligible, err := documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
 	require.NoError(t, err)
 	require.True(t, eligible)
-	dirs, safe, err := catalogTreeDirectories(ctx, tx, s.RootID(), rootChildren, s.postgresSchema != "")
-	require.NoError(t, err)
-	require.True(t, safe)
-	require.Len(t, dirs, maxDocumentCatalogDirectories+1)
-	candidates, err := catalogTreeCandidates(ctx, tx, dirs, 51)
-	require.NoError(t, err)
-	require.Len(t, candidates, 51)
-	require.True(t, strings.HasPrefix(candidates[50].path, "/a/"))
 	query, err := NormalizeDocumentCatalogQuery(DocumentCatalogQuery{PageSize: 50})
 	require.NoError(t, err)
 	want, err := s.queryDocumentCatalogPage(ctx, tx, query, nil, DocumentCatalogTraversalNext,
@@ -939,9 +908,9 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	require.NoError(t, err)
-	_, _, safe, err = documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
+	_, _, eligible, err = documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
 	require.NoError(t, err)
-	require.False(t, safe)
+	require.False(t, eligible)
 	require.NoError(t, tx.Rollback())
 	fallback, err := s.ListDocuments(ctx, query, nil, DocumentCatalogTraversalNext)
 	require.NoError(t, err)

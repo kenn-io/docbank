@@ -101,26 +101,18 @@ func catalogDirectoryFiles(ctx context.Context, tx *sql.Tx, dir catalogEntry, li
 	return candidates, nil
 }
 
-// catalogTreeCandidates reads at most one bounded file batch per directory.
-// Once the next directory's path sorts after the page, its files are skipped.
+// catalogTreeCandidates reads one bounded file batch per directory.
 func catalogTreeCandidates(ctx context.Context, tx *sql.Tx, dirs []catalogEntry, limit int) ([]catalogEntry, error) {
-	slices.SortFunc(dirs[1:], func(a, b catalogEntry) int { return strings.Compare(a.path+"/", b.path+"/") })
 	var candidates []catalogEntry
 	for _, dir := range dirs {
-		if dir.path != "/" && len(candidates) == limit && dir.path+"/" > candidates[len(candidates)-1].path {
-			break
-		}
 		batch, err := catalogDirectoryFiles(ctx, tx, dir, limit)
 		if err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, batch...)
-		slices.SortFunc(candidates, func(a, b catalogEntry) int { return strings.Compare(a.path, b.path) })
-		if len(candidates) > limit {
-			candidates = candidates[:limit]
-		}
 	}
-	return candidates, nil
+	slices.SortFunc(candidates, func(a, b catalogEntry) int { return strings.Compare(a.path, b.path) })
+	return candidates[:min(len(candidates), limit)], nil
 }
 
 func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, root int64, rootChildren []catalogEntry) (DocumentCatalogPage, bool, error) {
