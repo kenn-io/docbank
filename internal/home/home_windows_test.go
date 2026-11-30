@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/testutil"
 	"go.kenn.io/docbank/internal/winsecurity"
 	"go.kenn.io/kit/safefileio"
 	"golang.org/x/sys/windows"
@@ -18,7 +19,9 @@ func TestEnsureCreatesPrivateWindowsLayout(t *testing.T) {
 	configPath := filepath.Join(layout.Root, "config.toml")
 	require.NoError(t, os.WriteFile(configPath, []byte("[server]\napi_key = \"private\"\n"), 0o600))
 	require.NoError(t, layout.Ensure())
-	for _, dir := range layout.directories() {
+	dirs := []string{layout.Root, filepath.Join(layout.Root, "blobs"), filepath.Join(layout.Root, "blobs", "tmp"), filepath.Join(layout.Root, "email-pdf-spool"), filepath.Join(layout.Root, "logs")}
+	require.Equal(t, dirs, layout.directories())
+	for _, dir := range dirs {
 		require.NoError(t, safefileio.ValidatePrivateDir(dir))
 	}
 	database, err := safefileio.OpenCurrentUserFile(layout.DBPath())
@@ -35,7 +38,7 @@ func TestEnsureDirectoriesLeavesMovedChildDACLUnchanged(t *testing.T) {
 			layout := Layout{Root: t.TempDir()}
 			require.NoError(t, layout.EnsureDirectories())
 			source := t.TempDir()
-			setEveryoneDACL(t, source)
+			testutil.SetEveryoneDACL(t, source)
 			file := filepath.Join(source, "child")
 			require.NoError(t, os.WriteFile(file, []byte("data"), 0o600))
 			moved := filepath.Join(layout.directories()[i], "child")
@@ -58,25 +61,11 @@ func TestEnsureDirectoriesRepairsWrongFolder(t *testing.T) {
 			layout := Layout{Root: t.TempDir()}
 			require.NoError(t, layout.EnsureDirectories())
 			dir := layout.directories()[i]
-			setEveryoneDACL(t, dir)
+			testutil.SetEveryoneDACL(t, dir)
 			require.NoError(t, layout.EnsureDirectories())
 			require.NoError(t, safefileio.ValidatePrivateDir(dir))
 		})
 	}
-}
-
-func setEveryoneDACL(t *testing.T, path string) {
-	t.Helper()
-	everyone, err := windows.CreateWellKnownSid(windows.WinWorldSid)
-	require.NoError(t, err)
-	dacl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
-		AccessPermissions: windows.GENERIC_ALL,
-		AccessMode:        windows.GRANT_ACCESS,
-		Inheritance:       windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-		Trustee:           windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_WELL_KNOWN_GROUP, TrusteeValue: windows.TrusteeValueFromSID(everyone)},
-	}}, nil)
-	require.NoError(t, err)
-	require.NoError(t, windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil))
 }
 
 func TestOpenAndLockExclusiveCreatesWindowsDirectoriesPrivateAtomically(t *testing.T) {
