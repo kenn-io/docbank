@@ -660,7 +660,8 @@ The catalog contracts run with the canonical PostgreSQL schema and runtime role.
 They cover both cursor directions, traversal bounds, a folder move between
 queries, stale identities, source presence and rendition summaries. Catalog
 pages enumerate the requested subtree to calculate both continuation flags,
-except the first unfiltered path-ascending page of a flat root. That page
+except the first unfiltered path-ascending page of a root with at most four
+live folders. That page checks folder bounds within a fixed query budget and
 relies on the partial index `nodes_live_oversized_file_names`, added by
 PostgreSQL migration 4, whose predicate must match the lookup's literal
 255-character bound. These operations use the existing table grants.

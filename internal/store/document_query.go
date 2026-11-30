@@ -130,10 +130,10 @@ func (s *Store) ListDocuments(
 	defer func() { _ = tx.Rollback() }()
 
 	var root Node
-	flat := false
+	flat, walk := false, false
 	if boundary == nil && !normalized.SourcePresent && normalized.PathPrefix == "/" &&
 		normalized.Sort == DocumentCatalogSortPath && normalized.Direction == DocumentCatalogDirectionAscending {
-		root, flat, err = flatDocumentCatalogRoot(ctx, tx, s.rootID, s.postgresSchema != "")
+		root, flat, walk, err = flatDocumentCatalogRoot(ctx, tx, s.rootID, s.postgresSchema != "")
 	} else {
 		root, err = s.nodeByPath(ctx, tx, normalized.PathPrefix)
 	}
@@ -143,6 +143,10 @@ func (s *Store) ListDocuments(
 	var page DocumentCatalogPage
 	if flat {
 		if page, flat, err = s.queryFlatRootPage(ctx, tx, normalized, root.ID); err != nil {
+			return DocumentCatalogPage{}, err
+		}
+	} else if walk {
+		if page, flat, err = s.queryBoundedTreePage(ctx, tx, normalized, root.ID); err != nil {
 			return DocumentCatalogPage{}, err
 		}
 	}
@@ -405,32 +409,35 @@ func documentCatalogProjection(postgres bool) string {
   h.profile_fingerprint,h.attachment_id,a.build_id`
 }
 
-// flatDocumentCatalogRootSQL loads the root and whether any live child is a
-// directory or a file whose name exceeds the catalog bound. The name check
-// matches the partial index nodes_live_oversized_file_names, which SQLite
-// would otherwise pass over for a scan of every root file.
+// At most five directory checks and five file batches precede enrichment.
+const maxDocumentCatalogDirectories = 4
+
+// flatDocumentCatalogRootSQL selects the flat path, bounded directory walk,
+// or subtree query. The name check matches the partial index
+// nodes_live_oversized_file_names, which SQLite would otherwise pass over.
 func flatDocumentCatalogRootSQL(postgres bool) string {
 	index := " INDEXED BY nodes_live_oversized_file_names"
 	if postgres {
 		index = ""
 	}
 	return `SELECT ` + nodeCols + `,
-  NOT EXISTS(SELECT 1 FROM nodes WHERE parent_id=n.id AND kind='dir' AND trashed_at IS NULL
-   UNION ALL SELECT 1 FROM nodes` + index + ` WHERE parent_id=n.id AND trashed_at IS NULL AND kind='file' AND length(name)>` +
-		strconv.Itoa(MaxDocumentCatalogNameCharacters) + `)
+  CASE WHEN EXISTS(SELECT 1 FROM nodes WHERE parent_id=n.id AND kind='dir' AND trashed_at IS NULL)
+   THEN CASE WHEN EXISTS(SELECT 1 FROM nodes WHERE parent_id=n.id AND kind='dir' AND trashed_at IS NULL LIMIT 1 OFFSET ` +
+		strconv.Itoa(maxDocumentCatalogDirectories) + `) THEN 0 ELSE 2 END
+   WHEN EXISTS(SELECT 1 FROM nodes` + index + ` WHERE parent_id=n.id AND trashed_at IS NULL AND kind='file' AND length(name)>` +
+		strconv.Itoa(MaxDocumentCatalogNameCharacters) + `) THEN 0 ELSE 1 END
  FROM ` + nodeFrom + ` WHERE n.id=$1`
 }
 
-// flatDocumentCatalogRoot reports whether the root holds only files with names
-// inside the catalog bound. Its paths then have depth one and at most 1,021
-// bytes, so its first page needs no subtree walk.
-func flatDocumentCatalogRoot(ctx context.Context, tx *sql.Tx, rootID int64, postgres bool) (Node, bool, error) {
-	var flat bool
-	root, err := scanNode(tx.QueryRowContext(ctx, flatDocumentCatalogRootSQL(postgres), rootID), &flat)
+// flatDocumentCatalogRoot selects a first-page strategy from the root's live
+// directories and oversized filenames.
+func flatDocumentCatalogRoot(ctx context.Context, tx *sql.Tx, rootID int64, postgres bool) (Node, bool, bool, error) {
+	var mode int
+	root, err := scanNode(tx.QueryRowContext(ctx, flatDocumentCatalogRootSQL(postgres), rootID), &mode)
 	if err != nil {
-		return Node{}, false, fmt.Errorf("node %d: %w", rootID, err)
+		return Node{}, false, false, fmt.Errorf("node %d: %w", rootID, err)
 	}
-	return root, flat, nil
+	return root, mode == 1, mode == 2, nil
 }
 
 func flatRootPageSQL(postgres bool) string {
