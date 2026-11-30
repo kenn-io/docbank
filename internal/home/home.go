@@ -164,7 +164,7 @@ func (l Layout) Ensure() error {
 // On Windows, a directory with the expected DACL is left unchanged. Other
 // descendants are not checked; repairing a directory may propagate its DACL.
 func (l Layout) EnsureDirectories() error {
-	for _, dir := range []string{l.Root, l.BlobsDir(), l.BlobTmpDir(), l.EmailPDFSpoolDir(), l.LogsDir()} {
+	for _, dir := range l.directories() {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("creating %s: %w", dir, err)
 		}
@@ -173,4 +173,8 @@ func (l Layout) EnsureDirectories() error {
 		}
 	}
 	return nil
+}
+
+func (l Layout) directories() []string {
+	return []string{l.Root, l.BlobsDir(), l.BlobTmpDir(), l.EmailPDFSpoolDir(), l.LogsDir()}
 }

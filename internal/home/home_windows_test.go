@@ -18,9 +18,7 @@ func TestEnsureCreatesPrivateWindowsLayout(t *testing.T) {
 	configPath := filepath.Join(layout.Root, "config.toml")
 	require.NoError(t, os.WriteFile(configPath, []byte("[server]\napi_key = \"private\"\n"), 0o600))
 	require.NoError(t, layout.Ensure())
-	for _, dir := range []string{
-		layout.Root, layout.BlobsDir(), layout.BlobTmpDir(), layout.EmailPDFSpoolDir(), layout.LogsDir(),
-	} {
+	for _, dir := range layout.directories() {
 		require.NoError(t, safefileio.ValidatePrivateDir(dir))
 	}
 	database, err := safefileio.OpenCurrentUserFile(layout.DBPath())
@@ -31,8 +29,8 @@ func TestEnsureCreatesPrivateWindowsLayout(t *testing.T) {
 	require.NoError(t, configFile.Close())
 }
 
-func TestEnsureDirectoriesLeavesCorrectFoldersAlone(t *testing.T) {
-	for _, name := range []string{"root", "blobs", "tmp", "spool", "logs"} {
+func TestEnsureDirectoriesLeavesMovedChildDACLUnchanged(t *testing.T) {
+	for i, name := range (Layout{Root: "vault"}).directories() {
 		t.Run(name, func(t *testing.T) {
 			layout := Layout{Root: t.TempDir()}
 			require.NoError(t, layout.EnsureDirectories())
@@ -40,7 +38,7 @@ func TestEnsureDirectoriesLeavesCorrectFoldersAlone(t *testing.T) {
 			setEveryoneDACL(t, source)
 			file := filepath.Join(source, "child")
 			require.NoError(t, os.WriteFile(file, []byte("data"), 0o600))
-			moved := filepath.Join(layoutDirs(layout)[name], "child")
+			moved := filepath.Join(layout.directories()[i], "child")
 			require.NoError(t, os.Rename(file, moved))
 			before, err := windows.GetNamedSecurityInfo(moved, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 			require.NoError(t, err)
@@ -48,24 +46,21 @@ func TestEnsureDirectoriesLeavesCorrectFoldersAlone(t *testing.T) {
 			require.NoError(t, layout.EnsureDirectories())
 			after, err := windows.GetNamedSecurityInfo(moved, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 			require.NoError(t, err)
+			require.Contains(t, after.String(), "WD")
 			require.Equal(t, before.String(), after.String())
 		})
 	}
 }
 
-func layoutDirs(layout Layout) map[string]string {
-	return map[string]string{"root": layout.Root, "blobs": layout.BlobsDir(), "tmp": layout.BlobTmpDir(), "spool": layout.EmailPDFSpoolDir(), "logs": layout.LogsDir()}
-}
-
 func TestEnsureDirectoriesRepairsWrongFolder(t *testing.T) {
-	for _, name := range []string{"root", "blobs", "tmp", "spool", "logs"} {
+	for i, name := range (Layout{Root: "vault"}).directories() {
 		t.Run(name, func(t *testing.T) {
 			layout := Layout{Root: t.TempDir()}
 			require.NoError(t, layout.EnsureDirectories())
-			dirs := layoutDirs(layout)
-			setEveryoneDACL(t, dirs[name])
+			dir := layout.directories()[i]
+			setEveryoneDACL(t, dir)
 			require.NoError(t, layout.EnsureDirectories())
-			require.NoError(t, safefileio.ValidatePrivateDir(dirs[name]))
+			require.NoError(t, safefileio.ValidatePrivateDir(dir))
 		})
 	}
 }
