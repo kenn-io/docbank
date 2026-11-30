@@ -569,6 +569,77 @@ func (s *Store) LiveTaggedNodes(
 	return s.taggedNodes(ctx, tagID, limit, offset, true)
 }
 
+const taggedTrashedByTagSQL = `SELECT COUNT(*) FROM node_tags nt CROSS JOIN nodes n
+	WHERE nt.tag_id=$1 AND n.id=nt.node_id AND n.trashed_at IS NOT NULL`
+
+const taggedTrashedByTrashSQL = `SELECT COUNT(*) FROM nodes n CROSS JOIN node_tags nt
+	WHERE n.trashed_at IS NOT NULL AND nt.node_id=n.id AND nt.tag_id=$1`
+
+const tagTrashChangedSQL = `SELECT EXISTS(SELECT 1 FROM vault_changes
+	WHERE seq > $1 AND seq <= $2 AND kind IN ('trashed','restored'))`
+
+type tagTrashMemo struct {
+	revision, assignments, sequence int64
+	epoch                           string
+	count                           int
+}
+
+func (s *Store) tagTrashedCount(ctx context.Context, tx *sql.Tx, tagID string) (int, error) {
+	var key tagTrashMemo
+	var oldest int64
+	err := tx.QueryRowContext(ctx, `SELECT t.revision,t.assignment_count,h.epoch,
+		COALESCE((SELECT MAX(seq) FROM vault_changes),0),
+		COALESCE((SELECT MIN(seq)-1 FROM vault_changes),0)
+		FROM tags t CROSS JOIN vault_change_head h WHERE t.id=$1 AND h.singleton=1`, tagID).
+		Scan(&key.revision, &key.assignments, &key.epoch, &key.sequence, &oldest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("tag %q: %w", tagID, ErrNotFound)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("reading tag count snapshot: %w", err)
+	}
+	s.tagTrashMemoMu.Lock()
+	memo, ok := s.tagTrashMemos[tagID]
+	s.tagTrashMemoMu.Unlock()
+	reuse := ok && memo.revision == key.revision && memo.assignments == key.assignments && memo.epoch == key.epoch && oldest <= memo.sequence && memo.sequence <= key.sequence
+	if reuse && memo.sequence < key.sequence {
+		var changed bool
+		if err := tx.QueryRowContext(ctx, tagTrashChangedSQL, memo.sequence, key.sequence).Scan(&changed); err != nil {
+			return 0, fmt.Errorf("checking tag count changes: %w", err)
+		}
+		reuse = !changed
+	}
+	if reuse {
+		key.count = memo.count
+	} else {
+		var trashCount int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM
+		(SELECT id FROM nodes WHERE trashed_at IS NOT NULL LIMIT $1) AS trash`, key.assignments+1).Scan(&trashCount); err != nil {
+			return 0, fmt.Errorf("probing trashed nodes: %w", err)
+		}
+		query := taggedTrashedByTagSQL
+		if trashCount <= key.assignments {
+			query = taggedTrashedByTrashSQL
+		}
+		if err := tx.QueryRowContext(ctx, query, tagID).Scan(&key.count); err != nil {
+			return 0, fmt.Errorf("counting trashed tag assignments: %w", err)
+		}
+	}
+	s.tagTrashMemoMu.Lock()
+	if s.tagTrashMemos == nil {
+		s.tagTrashMemos = make(map[string]tagTrashMemo)
+	}
+	prior, exists := s.tagTrashMemos[tagID]
+	if !exists || prior.epoch != key.epoch || prior.sequence <= key.sequence {
+		if !exists && len(s.tagTrashMemos) >= 64 {
+			clear(s.tagTrashMemos)
+		}
+		s.tagTrashMemos[tagID] = key
+	}
+	s.tagTrashMemoMu.Unlock()
+	return key.count, nil
+}
+
 func (s *Store) taggedNodes(
 	ctx context.Context, tagID string, limit, offset int, liveOnly bool,
 ) ([]TaggedNode, int, int, error) {
@@ -580,17 +651,22 @@ func (s *Store) taggedNodes(
 	}
 	pageFilter := ""
 	if liveOnly {
-		pageFilter = " WHERE trashed_at IS NULL"
+		pageFilter = " AND n.trashed_at IS NULL"
 	}
-	// Counts need only membership and trash state. Load content metadata after
-	// selecting the page so versions and checksums scale with page size.
-	rows, err := s.db.QueryContext(ctx, `
-		WITH RECURSIVE target AS (SELECT id FROM tags WHERE id = $1),
-		matching AS (
-		  SELECT n.id, n.trashed_at
-		  FROM nodes n JOIN node_tags nt ON nt.node_id = n.id
-		  WHERE nt.tag_id = $2
-		),
+	// Read the count key and the page from one snapshot.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("listing nodes for tag %s: %w", tagID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	trashed := 0
+	if liveOnly {
+		if trashed, err = s.tagTrashedCount(ctx, tx, tagID); err != nil {
+			return nil, 0, 0, err
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `
+		WITH RECURSIVE target AS (SELECT id, assignment_count FROM tags WHERE id = $1),
 		page AS (
 		  SELECT n.id AS id, n.parent_id AS parent_id, n.name AS name, n.kind AS kind,
 		         COALESCE(n.current_version_id, '') AS current_version_id,
@@ -601,12 +677,11 @@ func (s *Store) taggedNodes(
 		         n.modified_at AS modified_at, n.trashed_at AS trashed_at
 		  FROM `+nodeFrom+`
 		  WHERE n.id IN (
-		    SELECT id FROM matching`+pageFilter+` ORDER BY id LIMIT $3 OFFSET $4
+		    SELECT nt.node_id FROM node_tags nt JOIN nodes n ON n.id=nt.node_id
+		    WHERE nt.tag_id=$2`+pageFilter+` ORDER BY nt.node_id LIMIT $3 OFFSET $4
 		  )
 		), totals AS (
-		  SELECT COUNT(*) AS total,
-		         COALESCE(SUM(CASE WHEN trashed_at IS NULL THEN 1 ELSE 0 END), 0) AS live_total
-		  FROM matching
+		  SELECT assignment_count AS total, assignment_count - $5 AS live_total FROM target
 		),
 		ancestry(node_id, id, parent_id, path) AS (
 		  SELECT id, id, parent_id, CASE WHEN name = '' THEN '/' ELSE name END
@@ -626,7 +701,7 @@ func (s *Store) taggedNodes(
 		       COALESCE(paths.path, '')
 		FROM target CROSS JOIN totals LEFT JOIN page ON true
 		LEFT JOIN paths ON paths.node_id = page.id ORDER BY page.id`,
-		tagID, tagID, limit, offset)
+		tagID, tagID, limit, offset, trashed)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("listing nodes for tag %s: %w", tagID, err)
 	}

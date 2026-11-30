@@ -1150,6 +1150,7 @@ CREATE TABLE IF NOT EXISTS provenance (
         DEFERRABLE INITIALLY DEFERRED
 );
 
+CREATE INDEX IF NOT EXISTS provenance_ingest ON provenance(ingest_id, node_id);
 CREATE INDEX IF NOT EXISTS provenance_node ON provenance(node_id);
 CREATE INDEX IF NOT EXISTS provenance_source_path ON provenance(original_path);
 CREATE UNIQUE INDEX IF NOT EXISTS provenance_direct_successor
@@ -1958,7 +1959,8 @@ CREATE TABLE IF NOT EXISTS node_tags (
     PRIMARY KEY (node_id, tag_id)
 );
 
-CREATE INDEX IF NOT EXISTS node_tags_tag ON node_tags(tag_id);
+CREATE INDEX IF NOT EXISTS node_tags_tag_node ON node_tags(tag_id, node_id);
+DROP INDEX IF EXISTS node_tags_tag;
 
 -- Immutable protocol replay authority deliberately has no tag or node foreign
 -- keys: a committed operation identity survives later deletion and purge.

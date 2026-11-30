@@ -109,23 +109,18 @@ func collectionSummaryByID(
 	return collection, nil
 }
 
-// Collections lists current nonempty operational collections and the total
-// number of such runs. The limit must be between 1 and 1000.
-func (s *Store) Collections(
-	ctx context.Context, limit, offset int,
-) ([]Collection, int, error) {
-	if err := validatePage(limit, offset); err != nil {
-		return nil, 0, err
-	}
-	// Share membership discovery between the total and page. Only selected
-	// collections need file and byte totals; an empty page still returns a total.
-	rows, err := s.db.QueryContext(ctx, `WITH `+collectionMembershipSQL(s.postgresSchema != "")+`,
-		eligible AS (SELECT DISTINCT ingest_id FROM collection_members),
+func collectionsPageSQL(postgres bool) string {
+	return `WITH
+		eligible AS (
+			SELECT i.* FROM ingests i
+			WHERE NOT (` + (provenanceSQLDialect{postgres: postgres}).embedded("i.source_kind") + `)
+			AND EXISTS (SELECT 1 FROM provenance p JOIN nodes n ON n.id=p.node_id
+				WHERE p.ingest_id=i.id AND n.kind='file' AND n.trashed_at IS NULL
+				AND NOT EXISTS (SELECT 1 FROM provenance later WHERE later.supersedes=p.identity))
+		),
 		totals AS (SELECT COUNT(*) AS total FROM eligible),
-		selected AS (
-			SELECT i.* FROM ingests i JOIN eligible e ON e.ingest_id=i.id
-			ORDER BY i.started_at DESC, i.id LIMIT $1 OFFSET $2
-		)
+		selected AS (SELECT * FROM eligible ORDER BY started_at DESC, id LIMIT $1 OFFSET $2),
+		collection_members AS (` + collectionMembershipSelectSQL(postgres) + ` AND p.ingest_id IN (SELECT id FROM selected))
 		SELECT totals.total, COALESCE(i.id, ''), COALESCE(i.source_kind, ''),
 			COALESCE(i.source_desc, ''), COALESCE(i.started_at, ''),
 			COUNT(cm.node_id), COALESCE(SUM(cv.size), 0), l.label,
@@ -137,7 +132,20 @@ func (s *Store) Collections(
 		LEFT JOIN collection_labels l ON l.ingest_id=i.id
 		GROUP BY totals.total, i.id, i.source_kind, i.source_desc, i.started_at,
 			l.label, l.revision, l.updated_at
-		ORDER BY i.started_at DESC, i.id`, limit, offset)
+		ORDER BY i.started_at DESC, i.id`
+}
+
+// Collections lists current nonempty operational collections and the total
+// number of such runs. The limit must be between 1 and 1000.
+func (s *Store) Collections(
+	ctx context.Context, limit, offset int,
+) ([]Collection, int, error) {
+	if err := validatePage(limit, offset); err != nil {
+		return nil, 0, err
+	}
+	// Find eligible imports through their indexed provenance, then aggregate only
+	// the selected imports. An empty page still returns the total.
+	rows, err := s.db.QueryContext(ctx, collectionsPageSQL(s.postgresSchema != ""), limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing collections: %w", err)
 	}
