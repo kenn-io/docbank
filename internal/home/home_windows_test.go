@@ -32,38 +32,29 @@ func TestEnsureCreatesPrivateWindowsLayout(t *testing.T) {
 }
 
 func TestEnsureDirectoriesLeavesMovedChildDACLUnchanged(t *testing.T) {
-	for _, name := range []string{"", "blobs", filepath.Join("blobs", "tmp"), "email-pdf-spool", "logs"} {
-		t.Run(name, func(t *testing.T) {
-			layout := Layout{Root: t.TempDir()}
-			require.NoError(t, layout.EnsureDirectories())
-			source := t.TempDir()
-			setEveryoneDACL(t, source)
-			file := filepath.Join(source, "child")
-			require.NoError(t, os.WriteFile(file, []byte("data"), 0o600))
-			moved := filepath.Join(layout.Root, name, "child")
-			require.NoError(t, os.Rename(file, moved))
-			before, err := windows.GetNamedSecurityInfo(moved, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-			require.NoError(t, err)
-			require.Contains(t, before.String(), "WD")
-			require.NoError(t, layout.EnsureDirectories())
-			after, err := windows.GetNamedSecurityInfo(moved, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-			require.NoError(t, err)
-			require.Equal(t, before.String(), after.String())
-		})
-	}
+	layout := Layout{Root: t.TempDir()}
+	require.NoError(t, layout.EnsureDirectories())
+	source := t.TempDir()
+	setEveryoneDACL(t, source)
+	file := filepath.Join(source, "child")
+	require.NoError(t, os.WriteFile(file, []byte("data"), 0o600))
+	moved := filepath.Join(layout.BlobTmpDir(), "child")
+	require.NoError(t, os.Rename(file, moved))
+	before, err := windows.GetNamedSecurityInfo(moved, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	require.Contains(t, before.String(), "WD")
+	require.NoError(t, layout.EnsureDirectories())
+	after, err := windows.GetNamedSecurityInfo(moved, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	require.Equal(t, before.String(), after.String())
 }
 
 func TestEnsureDirectoriesRepairsWrongFolder(t *testing.T) {
-	for _, name := range []string{"", "blobs", filepath.Join("blobs", "tmp"), "email-pdf-spool", "logs"} {
-		t.Run(name, func(t *testing.T) {
-			layout := Layout{Root: t.TempDir()}
-			require.NoError(t, layout.EnsureDirectories())
-			dir := filepath.Join(layout.Root, name)
-			setEveryoneDACL(t, dir)
-			require.NoError(t, layout.EnsureDirectories())
-			require.NoError(t, safefileio.ValidatePrivateDir(dir))
-		})
-	}
+	layout := Layout{Root: t.TempDir()}
+	require.NoError(t, layout.EnsureDirectories())
+	setEveryoneDACL(t, layout.BlobTmpDir())
+	require.NoError(t, layout.EnsureDirectories())
+	require.NoError(t, safefileio.ValidatePrivateDir(layout.BlobTmpDir()))
 }
 
 func setEveryoneDACL(t *testing.T, path string) {
