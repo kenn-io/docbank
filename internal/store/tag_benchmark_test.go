@@ -342,9 +342,10 @@ func BenchmarkTaggedNodesDenseMemo(b *testing.B) {
 						}
 						b.StartTimer()
 						offset := 0
-						if mode == "after_processing_middle" {
+						switch mode {
+						case "after_processing_middle":
 							offset = live / 2
-						} else if mode == "after_processing_last" {
+						case "after_processing_last":
 							offset = live - 50
 						}
 						nodes, gotLive, gotOmitted, err := s.LiveTaggedNodes(b.Context(), tag.ID, 50, offset)

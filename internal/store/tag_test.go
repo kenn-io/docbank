@@ -713,6 +713,7 @@ func checkLiveTaggedNodesMemoFeed(t *testing.T, newStore func(*testing.T) *Store
 		require.NoError(t, err)
 		rows, err := tx.QueryContext(ctx, `EXPLAIN (COSTS OFF) `+tagTrashChangedSQL, 1, 2)
 		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
 		var plan strings.Builder
 		for rows.Next() {
 			var line string
@@ -720,12 +721,12 @@ func checkLiveTaggedNodesMemoFeed(t *testing.T, newStore func(*testing.T) *Store
 			plan.WriteString(line)
 		}
 		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
 		require.Contains(t, plan.String(), "vault_changes_pkey")
 	}
 }
 
 func TestLiveTaggedNodesMemoConcurrentChanges(t *testing.T) {
+	t.Parallel()
 	checkLiveTaggedNodesMemoConcurrentChanges(t, newTestStore)
 }
 
