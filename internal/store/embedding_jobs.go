@@ -182,6 +182,10 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 		if satisfied {
 			initialState = "completed"
 		}
+		queuedAt, err := embeddingQueueTime(ctx, tx, time.Now().UTC())
+		if err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO embedding_jobs(
 			job_id,vault_uid,content_version_id,profile_fingerprint,binding_id,input_kind,
 			generation_id,vector_space_id,principal,scope,authorization_grant_id,
@@ -191,7 +195,7 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 			jobID, s.vaultID, request.ContentVersionID, profile.Fingerprint, binding.Name,
 			binding.InputKind, request.InputGeneration.ID, space.ID, storedString(s.postgresSchema != "", authority.principal),
 			storedString(s.postgresSchema != "", authority.scope), authorization.GrantID, authorization.ProcessingIncarnationID,
-			authorization.RevocationFence, initialState, now, now, now)
+			authorization.RevocationFence, initialState, queuedAt, now, queuedAt)
 		if err != nil {
 			return err
 		}
@@ -202,11 +206,11 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 		if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs SET state='queued',
 			claim_owner=NULL,lease_expires_at=NULL,available_at=$1,failure_code=NULL,updated_at=$2
 			WHERE job_id=$3 AND state='failed' AND failure_code='authorization'`,
-			now, now, jobID); err != nil {
+			queuedAt, queuedAt, jobID); err != nil {
 			return err
 		}
 		if request.RetryUnavailable {
-			if err := s.requeueUnavailableEmbeddingJob(ctx, tx, jobID, now); err != nil {
+			if err := s.requeueUnavailableEmbeddingJob(ctx, tx, jobID, queuedAt); err != nil {
 				return err
 			}
 		}
@@ -219,7 +223,7 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 			failure_code=NULL,available_at=$1,updated_at=$1 WHERE job_id=$2 AND state='abandoned'
 			AND EXISTS(SELECT 1 FROM content_versions v JOIN nodes n ON n.id=v.node_id
 			  AND n.current_version_id=v.version_id AND n.trashed_at IS NULL WHERE v.version_id=$3)`,
-			now, jobID, request.ContentVersionID); err != nil {
+			queuedAt, jobID, request.ContentVersionID); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE embedding_jobs SET claim_epoch=`+metadataJSONDialect{s.postgresSchema != ""}.maximum()+`(claim_epoch,
@@ -374,20 +378,49 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
+	eligible := `NOT EXISTS(SELECT 1 FROM embedding_heads h
+		JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
+		WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
+		  AND h.binding_id=j.binding_id AND h.input_kind=j.input_kind AND s.profile_fingerprint=j.profile_fingerprint
+		  AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id)
+		AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=` + storedStringSQL(s.postgresSchema != "", "j.job_id") + `
+		  AND r.active=1 AND r.expires_at>$3)
+		AND EXISTS(SELECT 1 FROM processing_profiles p, ` + bindings + `
+		  WHERE p.profile_fingerprint=j.profile_fingerprint AND ` + d.text("b.value", "name") + `=j.binding_id
+		    AND ` + d.text("b.value", "input_kind") + `=j.input_kind
+		    AND ` + d.text("b.value", "descriptor.fingerprint") + ` IN (SELECT value FROM ` + d.arrayValues("$4") + `))`
+	started := time.Now()
+	var candidate int
+	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM embedding_vector_spaces v CROSS JOIN embedding_jobs j
+		WHERE ($1='' OR j.job_id=$2) AND `+eligible+`
+		AND j.vector_space_id=v.vector_space_id AND v.descriptor_fingerprint IN (SELECT value FROM `+d.arrayValues("$4")+`)
+		AND (j.state='queued' OR (j.state='retry_wait' AND (j.available_at<=$3 OR j.available_at>$5))
+		  OR (j.state='running' AND j.available_at<=$3 AND j.lease_expires_at<=$3)) LIMIT 1`,
+		jobID, jobID, at.UTC().Format(timestampLayout), string(executable), at.Add(time.Since(started)+embeddingJobRetryDelay).UTC().Format(timestampLayout)).Scan(&candidate)
+	if errors.Is(err, sql.ErrNoRows) {
+		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, nil
+	}
+	if err != nil {
+		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
+	}
 	var claim EmbeddingJobClaim
 	var work EmbeddingJobWork
 	found := false
-	started := time.Now()
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		cutoff := at.Add(time.Since(started) + embeddingJobRetryDelay).UTC().Format(timestampLayout)
-		if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs SET available_at=$1 WHERE state='queued' AND available_at>$1`, at.UTC().Format(timestampLayout)); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs SET available_at=$1 WHERE state='retry_wait' AND available_at>$1`, cutoff); err != nil {
-			return err
+		for _, correction := range []struct{ state, cutoff string }{{"queued", at.UTC().Format(timestampLayout)}, {"retry_wait", cutoff}} {
+			query := `UPDATE embedding_jobs AS j SET available_at=$1 WHERE j.state=$2 AND j.available_at>$1 AND ` + eligible
+			args := []any{correction.cutoff, correction.state, at.UTC().Format(timestampLayout), string(executable)}
+			if jobID != "" {
+				query += ` AND job_id=$5`
+				args = append(args, jobID)
+			}
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return err
+			}
 		}
 		var claimedID string
-		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(executable)}
+		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), string(executable)}
 		for {
 			var state string
 			var count int
@@ -395,19 +428,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			err := tx.QueryRowContext(ctx, `SELECT j.job_id,j.state,j.claim_count,j.claim_epoch FROM embedding_jobs j
 			WHERE ($1='' OR j.job_id=$2)
 			AND j.state IN ('queued','retry_wait','running') AND j.available_at<=$3
-			AND (j.state<>'running' OR j.lease_expires_at<=$4)
-			  AND NOT EXISTS(SELECT 1 FROM embedding_heads h
-			    JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
-			    WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
-			      AND h.binding_id=j.binding_id
-			      AND h.input_kind=j.input_kind AND s.profile_fingerprint=j.profile_fingerprint
-			      AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id)
-			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=`+storedStringSQL(s.postgresSchema != "", "j.job_id")+`
-			    AND r.active=1 AND r.expires_at>$5)
-			AND EXISTS(SELECT 1 FROM processing_profiles p, `+bindings+`
-			  WHERE p.profile_fingerprint=j.profile_fingerprint
-			    AND `+d.text("b.value", "name")+`=j.binding_id AND `+d.text("b.value", "input_kind")+`=j.input_kind
-			    AND `+d.text("b.value", "descriptor.fingerprint")+` IN (SELECT value FROM `+d.arrayValues("$6")+`))
+			AND (j.state<>'running' OR j.lease_expires_at<=$3) AND `+eligible+`
 			ORDER BY j.available_at,j.updated_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
@@ -584,14 +605,35 @@ func (s *Store) BeginEmbeddingProviderEgress(ctx context.Context, claim Embeddin
 	return auth, fence, nil
 }
 
+// Keep new arrivals behind future-dated queued jobs until a claim repairs them.
+func embeddingQueueTime(ctx context.Context, tx *sql.Tx, at time.Time) (string, error) {
+	now := at.UTC().Format(timestampLayout)
+	var latest sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(available_at) FROM embedding_jobs WHERE state='queued' AND available_at>$1`, now).Scan(&latest); err != nil {
+		return "", err
+	}
+	if !latest.Valid {
+		return now, nil
+	}
+	queuedAt, err := time.Parse(timestampLayout, latest.String)
+	if err != nil {
+		return "", err
+	}
+	return queuedAt.Add(time.Nanosecond).Format(timestampLayout), nil
+}
+
 // ReleaseEmbeddingWork makes a stopped attempt immediately claimable again.
 // Completed jobs and claims owned by a successor are left unchanged.
 func (s *Store) ReleaseEmbeddingWork(ctx context.Context, claim EmbeddingJobClaim, at time.Time) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		queuedAt, err := embeddingQueueTime(ctx, tx, at)
+		if err != nil {
+			return err
+		}
 		result, err := tx.ExecContext(ctx, `UPDATE embedding_jobs
 			SET state='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,updated_at=$2
 			WHERE job_id=$3 AND state='running' AND claim_owner=$4 AND claim_epoch=$5 AND lease_expires_at>$6`,
-			at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout),
+			queuedAt, queuedAt,
 			claim.AttemptID, storedString(s.postgresSchema != "", claim.Owner), claim.Epoch, at.UTC().Format(timestampLayout))
 		if err != nil {
 			return err

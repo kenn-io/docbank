@@ -314,12 +314,126 @@ func checkEmbeddingJobClockStepQueueOrder(t *testing.T, open func(*testing.T) *S
 		_, err := s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET available_at=$1,updated_at=$1 WHERE job_id=$2`, queuedAt, id)
 		require.NoError(t, err)
 	}
+	request := embeddingJobTestRequest(t, s, versionID, profile, "clock-queue-new")
+	newer, err := s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	jobs = append(jobs, newer.ID)
 	for _, id := range jobs {
 		claim, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, 5*time.Minute, []string{fingerprint})
 		require.NoError(t, err)
 		require.True(t, found)
 		require.Equal(t, id, claim.AttemptID)
 	}
+}
+
+func checkEmbeddingJobClockStepNewArrival(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
+	oldRequest := embeddingJobTestRequest(t, s, versionID, profile, "clock-before")
+	newRequest := embeddingJobTestRequest(t, s, versionID, profile, "clock-after")
+	old, err := s.EnqueueEmbeddingJob(t.Context(), oldRequest)
+	require.NoError(t, err)
+	future := time.Now().UTC().Add(time.Hour).Format(timestampLayout)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET available_at=$1,updated_at=$1 WHERE job_id=$2`, future, old.ID)
+	require.NoError(t, err)
+	newer, err := s.EnqueueEmbeddingJob(t.Context(), newRequest)
+	require.NoError(t, err)
+	var available string
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT available_at FROM embedding_jobs WHERE job_id=$1`, old.ID).Scan(&available))
+	require.Equal(t, future, available)
+	for _, id := range []string{old.ID, newer.ID} {
+		claim, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", time.Now().UTC(), time.Minute, []string{oldRequest.Descriptor.Fingerprint})
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, id, claim.AttemptID)
+	}
+}
+
+func checkEmbeddingJobClockStepRelease(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
+	oldRequest := embeddingJobTestRequest(t, s, versionID, profile, "clock-release-old")
+	newRequest := embeddingJobTestRequest(t, s, versionID, profile, "clock-release-new")
+	_, err := s.EnqueueEmbeddingJob(t.Context(), newRequest)
+	require.NoError(t, err)
+	at := time.Now().UTC()
+	first, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{newRequest.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found)
+	old, err := s.EnqueueEmbeddingJob(t.Context(), oldRequest)
+	require.NoError(t, err)
+	future := at.Add(time.Hour).Format(timestampLayout)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET available_at=$1,updated_at=$1 WHERE job_id=$2`, future, old.ID)
+	require.NoError(t, err)
+	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), first, at))
+	var available string
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT available_at FROM embedding_jobs WHERE job_id=$1`, old.ID).Scan(&available))
+	require.Equal(t, future, available)
+	claim, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{oldRequest.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, old.ID, claim.AttemptID)
+}
+
+func checkEmbeddingJobClockStepUnmatchedRuntime(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
+	request := embeddingJobTestRequest(t, s, versionID, profile, "clock-unmatched")
+	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	at := time.Now().UTC()
+	future := at.Add(time.Hour).Format(timestampLayout)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET available_at=$1 WHERE job_id=$2`, future, job.ID)
+	require.NoError(t, err)
+	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{"another-runtime"})
+	require.NoError(t, err)
+	require.False(t, found)
+	var available string
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT available_at FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&available))
+	require.Equal(t, future, available)
+}
+
+func TestEmbeddingJobClockStepUnmatchedRuntimeDoesNotWaitForWriter(t *testing.T) {
+	t.Parallel()
+	s, versionID, profile, _ := seedEmbeddingCatalog(t, newTestStore(t))
+	request := embeddingJobTestRequest(t, s, versionID, profile, "clock-unmatched-writer")
+	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	s.writeDB.SetMaxOpenConns(1)
+	synctest.Test(t, func(t *testing.T) {
+		locked, release := make(chan struct{}), make(chan struct{})
+		writerDone, claimDone := make(chan error, 1), make(chan error, 1)
+		go func() {
+			writerDone <- s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+				close(locked)
+				<-release
+				return nil
+			})
+		}()
+		<-locked
+		go func() {
+			_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", time.Now().UTC(), time.Minute, []string{"another-runtime"})
+			if found && err == nil {
+				err = fmt.Errorf("claimed work for an unavailable runtime")
+			}
+			claimDone <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-claimDone:
+			close(release)
+			require.NoError(t, <-writerDone)
+			require.NoError(t, err)
+		default:
+			close(release)
+			<-writerDone
+			<-claimDone
+			t.Fatal("unmatched work waited for the writer")
+		}
+	})
 }
 
 func TestEmbeddingJobClockStepConcurrentFailure(t *testing.T) {
@@ -388,6 +502,9 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 	require.NoError(t, err)
 	second, err := s.EnqueueEmbeddingJob(t.Context(), secondRequest)
 	require.NoError(t, err)
+	future := time.Now().UTC().Add(time.Hour).Format(timestampLayout)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET available_at=$1 WHERE job_id=$2`, future, first.ID)
+	require.NoError(t, err)
 
 	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
 		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint})
@@ -398,6 +515,9 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 	firstStatus, err := s.EmbeddingJobByID(t.Context(), first.ID)
 	require.NoError(t, err)
 	require.Equal(t, "queued", firstStatus.State)
+	var available string
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT available_at FROM embedding_jobs WHERE job_id=$1`, first.ID).Scan(&available))
+	require.Equal(t, future, available)
 }
 
 func TestEmbeddingJobsRebuildFromPortableAuthorityAfterMetadataRestore(t *testing.T) {
