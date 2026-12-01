@@ -22,11 +22,19 @@ func checkIngestObservationAfterClockMovesBackward(t *testing.T, open func(*test
 	first.record.StartedAt = time.Now().Add(time.Hour).UTC().Format(timestampLayout)
 	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-01T00:00:00Z")
 	require.NoError(t, err)
+	var firstObserved string
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT b.observed_at FROM provenance_version_bindings b
+		JOIN provenance p ON p.identity=b.provenance_identity WHERE p.ingest_id=$1`, first.ID()).Scan(&firstObserved))
+	require.Equal(t, first.record.StartedAt, firstObserved)
 	second, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 	require.NoError(t, err)
 	changed, _, err := s.IngestFileWithMembership(ctx, second, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
 	require.NoError(t, err)
 	require.Equal(t, node.Revision+1, changed.Revision)
+	var secondObserved string
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT b.observed_at FROM provenance_version_bindings b
+		JOIN provenance p ON p.identity=b.provenance_identity WHERE p.ingest_id=$1`, second.ID()).Scan(&secondObserved))
+	require.Greater(t, secondObserved, firstObserved)
 	third, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 	require.NoError(t, err)
 	unchanged, _, err := s.IngestFileWithMembership(ctx, third, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
@@ -34,6 +42,9 @@ func checkIngestObservationAfterClockMovesBackward(t *testing.T, open func(*test
 	assert.Equal(t, changed.Revision, unchanged.Revision)
 	_, err = s.CollectionByID(ctx, third.ID())
 	assert.ErrorIs(t, err, ErrNotFound)
+	var observations int
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM provenance WHERE node_id=$1`, node.ID).Scan(&observations))
+	assert.Equal(t, 2, observations)
 }
 
 func checkOverlappingIngestUsesLastRecordedSource(t *testing.T, open func(*testing.T) *Store) {
