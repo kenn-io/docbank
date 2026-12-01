@@ -2015,11 +2015,12 @@ credential settings and the
 [MCP guide](usage/mcp.md#connect-over-a-trusted-network) for Host settings and
 client access.
 
-Start and automatic startup leave a newer daemon running and ask you to update
-the binary. Otherwise, start, restart, and automatic startup replace an
-incompatible daemon. If its version or API protocol differs from the invoking
-binary, the CLI stops it, starts the matching one, and prints
-`replaced daemon <old> (pid N) with <new>: ...`. See
+Start and automatic startup replace an incompatible daemon. If its version or
+API protocol differs from the invoking binary, the CLI stops it, starts the
+matching one, and prints `replaced daemon <old> (pid N) with <new>: ...`. If
+the running daemon is newer than the binary, they leave it running and exit
+with an error naming both versions; update the binary. `restart` replaces the
+running daemon whatever its version. See
 [Daemon](architecture/daemon.md).
 
 ## docbank jobs
