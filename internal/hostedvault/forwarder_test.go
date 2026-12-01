@@ -3,12 +3,14 @@ package hostedvault_test
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -54,6 +56,14 @@ type hostingService struct {
 	redirect bool
 	// refuseHandshakes answers that many handshakes with 401.
 	refuseHandshakes int
+	// unavailable answers that many opens, renewals, and releases with
+	// "unavailable".
+	unavailable int
+	// loseOpen grants the next open but loses the answer on its way back.
+	loseOpen bool
+	// duringDocument runs while the vault holds a document request, before
+	// it answers.
+	duringDocument func()
 }
 
 type grant struct {
@@ -131,6 +141,16 @@ func (s *hostingService) exchange(_ context.Context, helper []string, request pr
 			}
 			break
 		}
+		if s.unavailable > 0 {
+			s.unavailable--
+			response.Status = provider.StatusUnavailable
+			break
+		}
+		if s.loseOpen {
+			s.loseOpen = false
+			issue(request.RequestID, 1)
+			return provider.Response{}, errors.New("the helper's answer was lost")
+		}
 		if !s.approved {
 			response.Status = provider.StatusApprovalRequired
 			response.ApprovalURL = "https://app.example.test/approve/" + request.RequestID.String()
@@ -138,8 +158,18 @@ func (s *hostingService) exchange(_ context.Context, helper []string, request pr
 		}
 		response.Status, response.Access = provider.StatusReady, issue(request.RequestID, 1)
 	case provider.OperationRenew:
+		if s.unavailable > 0 {
+			s.unavailable--
+			response.Status = provider.StatusUnavailable
+			break
+		}
 		response.Status, response.Access = provider.StatusReady, issue(request.OpenRequestID, request.Generation+1)
 	case provider.OperationRelease:
+		if s.unavailable > 0 {
+			s.unavailable--
+			response.Status = provider.StatusUnavailable
+			break
+		}
 		delete(s.opens, request.OpenRequestID)
 		response.Status = provider.StatusReleased
 	}
@@ -151,6 +181,9 @@ func (s *hostingService) exchange(_ context.Context, helper []string, request pr
 func (s *hostingService) serveMount(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	assert.NoError(s.t, err)
+	if during := s.duringDocument; during != nil && !strings.HasSuffix(r.URL.Path, "/vault") {
+		during()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	problem := func(status int, code string) {
@@ -467,4 +500,91 @@ func TestForwarderRefusesAddressesThatNameNoHostedVault(t *testing.T) {
 		requireRefused(t, serve(t, forwarder, http.MethodGet, target, ""), http.StatusNotFound, "not_found")
 	}
 	require.Empty(t, service.received)
+}
+
+// A request sent with an open's credential can be answered after that open
+// was replaced. Its answer ends only the open it was sent with.
+func TestForwarderKeepsANewerOpenWhenAnOlderOneEnds(t *testing.T) {
+	t.Parallel()
+	service := newHostingService(t)
+	service.approved = true
+	forwarder := service.forwarder(t)
+	get := func() *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	}
+	require.Equal(t, http.StatusOK, get().Code)
+
+	var ran atomic.Bool
+	service.duringDocument = func() {
+		if ran.Swap(true) {
+			return
+		}
+		// While the first request waits at the vault, the person's approval
+		// runs out and another request opens the vault again.
+		service.advance(91 * 24 * time.Hour)
+		assert.Equal(t, http.StatusOK, get().Code)
+		service.mu.Lock()
+		service.ended = true
+		service.mu.Unlock()
+	}
+	requireRefused(t, get(), http.StatusForbidden, "access_ended")
+	service.mu.Lock()
+	service.ended = false
+	service.mu.Unlock()
+
+	require.Equal(t, http.StatusOK, get().Code)
+	require.Equal(t, []provider.Operation{"discover", "open", "discover", "open"}, service.operations(),
+		"the newer open still serves the vault")
+	newer := service.asked[3].RequestID
+	require.NoError(t, forwarder.Close())
+	require.NotContains(t, service.opens, newer, "stopping ends the newer open")
+}
+
+// The service may still honor an open whose answer Docbank did not get or
+// whose release it did not confirm. Docbank keeps each one and ends it when
+// it stops.
+func TestForwarderEndsOpensItCouldNotConfirmWhenItStops(t *testing.T) {
+	t.Parallel()
+	get := func(forwarder *hostedvault.Forwarder, service *hostingService) *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	}
+
+	t.Run("lost open", func(t *testing.T) {
+		t.Parallel()
+		service := newHostingService(t)
+		service.approved, service.loseOpen, service.unavailable = true, true, 1
+		forwarder := service.forwarder(t)
+		requireRefused(t, get(forwarder, service), http.StatusServiceUnavailable, "provider_unavailable")
+		requireRefused(t, get(forwarder, service), http.StatusServiceUnavailable, "provider_unavailable")
+		require.Equal(t, service.asked[1].RequestID, service.asked[2].RequestID, "the open is asked about again")
+		require.NoError(t, forwarder.Close())
+		require.Empty(t, service.opens)
+	})
+
+	t.Run("unconfirmed release", func(t *testing.T) {
+		t.Parallel()
+		service := newHostingService(t)
+		service.approved, service.conflict, service.unavailable = true, true, 1
+		forwarder := service.forwarder(t)
+		requireRefused(t, get(forwarder, service), http.StatusServiceUnavailable, "open_replaced")
+		require.Len(t, service.opens, 1)
+		require.NoError(t, forwarder.Close())
+		require.Empty(t, service.opens)
+	})
+
+	t.Run("expired credential", func(t *testing.T) {
+		t.Parallel()
+		service := newHostingService(t)
+		service.approved = true
+		forwarder := service.forwarder(t)
+		require.Equal(t, http.StatusOK, get(forwarder, service).Code)
+		service.advance(credentialLife)
+		service.unavailable = 1
+		requireRefused(t, get(forwarder, service), http.StatusServiceUnavailable, "provider_unavailable")
+		require.Len(t, service.received, 1, "an expired credential is not sent")
+		require.Equal(t, http.StatusOK, get(forwarder, service).Code)
+		require.Equal(t, []provider.Operation{"discover", "open", "renew", "renew"}, service.operations())
+		require.NoError(t, forwarder.Close())
+		require.Empty(t, service.opens)
+	})
 }
