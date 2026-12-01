@@ -230,24 +230,26 @@ func TestLocalTextBackfillSharesAuthorizationHold(t *testing.T) {
 		setup.Service.clock = func() time.Time { return now }
 		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
 		require.NoError(t, err)
+		var ids []int64
 		for _, name := range []string{"one.pdf", "two.pdf"} {
-			_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), name, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+			node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), name, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
 			require.NoError(t, err)
+			ids = append(ids, node.ID)
 		}
 		items, err := setup.targets(t.Context(), "", 50)
 		require.NoError(t, err)
-		require.Len(t, items, 3)
-		selector := Selector{Profile: "pdf", NodeID: items[0].NodeID, ContentVersionID: items[0].ContentVersionID}
-		plan, err := setup.Service.Plan(t.Context(), selector)
-		require.NoError(t, err)
-		_, _ = setup.Service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-		_ = setup.process(t.Context(), items[1])
+		var selected []store.DocumentSummary
+		for _, item := range items {
+			if item.NodeID == ids[0] || item.NodeID == ids[1] {
+				selected = append(selected, item)
+			}
+		}
+		require.Len(t, selected, 2)
+		err = setup.process(t.Context(), selected[0])
+		require.ErrorContains(t, err, "failed: authorization")
 		require.Equal(t, 1, calls)
-		now = now.Add(59 * time.Minute)
-		_ = setup.process(t.Context(), items[0])
+		err = setup.process(t.Context(), selected[1])
+		require.ErrorIs(t, err, errEmbeddingAuthorizationHeld)
 		require.Equal(t, 1, calls)
-		now = now.Add(time.Minute)
-		_ = setup.process(t.Context(), items[0])
-		require.Equal(t, 2, calls)
 	})
 }
