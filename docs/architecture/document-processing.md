@@ -248,13 +248,14 @@ read, while reader leases keep a selected generation available during a query.
 
 An embedding job has three claims, a minute apart. Each claim can call the
 provider up to three times. If the provider is still unavailable, the job is
-`failed` with `provider_unavailable`, so `docbank processing build` returns. The background embedding worker keeps
-retrying that job 1, 2, 4, and 8 minutes later, then every 10 minutes, while
-other ready jobs run between retries. While any retry is pending or running,
-the embedding worker's row in `docbank jobs` and the Jobs panel shows "Waiting on the
-embedding provider; retrying automatically." A vault-wide search by meaning
-backfill retries the job at once. After three interrupted claims, the worker
-also marks the job `provider_unavailable` and retries it on the same schedule.
+`failed` with `provider_unavailable`, so `docbank processing build` returns.
+The background embedding worker retries that job after 1, 2, 4, and 8 minutes,
+then every 10 minutes. Other ready jobs can run meanwhile.
+While any retry is pending or running, the embedding worker's row in
+`docbank jobs` and the Jobs panel shows "Waiting on the embedding provider;
+retrying automatically." A vault-wide search by meaning backfill retries the
+job at once. After three interrupted claims, the job remains failed because
+an expired claim does not establish a provider outage.
 
 Coverage reads source visibility, serving heads, and replacement jobs in a
 single catalog snapshot. A replacement counts as `rebuilding`, and the separate

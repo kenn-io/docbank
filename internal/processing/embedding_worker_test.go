@@ -46,6 +46,7 @@ func TestEmbeddingWorkerPublishesBindingsAndInputKindsIndependently(t *testing.T
 	assert.Len(t, fixture.catalog.heads, 3)
 	assert.NotEqual(t, fixture.catalog.heads[headKey(chunk)].SetID, fixture.catalog.heads[headKey(second)].SetID)
 	assert.Equal(t, 3, fixture.runtime.calls())
+	assert.Equal(t, 1, fixture.catalog.pendingQueries, "a scan checks provider status once")
 }
 
 func TestEmbeddingWorkerFailureDoesNotDisturbSiblingPublication(t *testing.T) {
@@ -698,6 +699,7 @@ type embeddingWorkerFakeCatalog struct {
 	failPublish, failStage          error
 	failFinish                      error
 	failFailure                     error
+	pendingQueries                  int
 	events                          []string
 }
 
@@ -751,6 +753,9 @@ func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.C
 	return EmbeddingWorkClaim{}, EmbeddingWork{}, false, nil
 }
 func (c *embeddingWorkerFakeCatalog) EmbeddingProviderRetryPending(context.Context, []string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pendingQueries++
 	return false, nil
 }
 func (c *embeddingWorkerFakeCatalog) catalogEvents() []string {

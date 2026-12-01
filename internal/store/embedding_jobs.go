@@ -459,13 +459,11 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			if state != "running" || count < embeddingJobMaxClaims {
 				break
 			}
-			// No live attempt remains to report a result. Retire the disposable
-			// job as unavailable so interrupted work remains retryable, without
-			// publishing failure authority or fabricating a receipt.
+			// An expired lease doesn't establish why the attempt stopped.
 			if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs
-				SET state='failed',failure_code='provider_unavailable',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,updated_at=$2
-				WHERE job_id=$3 AND state='running' AND claim_epoch=$4`,
-				providerRetryAt(at, count).Format(timestampLayout), at.UTC().Format(timestampLayout), claimedID, expiredEpoch); err != nil {
+				SET state='failed',failure_code=NULL,claim_owner=NULL,lease_expires_at=NULL,updated_at=$1
+				WHERE job_id=$2 AND state='running' AND claim_epoch=$3`,
+				at.UTC().Format(timestampLayout), claimedID, expiredEpoch); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE current_rendition_roots SET active=0,released_at=$1
@@ -541,6 +539,8 @@ func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints 
 	var pending bool
 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM embedding_jobs j
 		WHERE j.failure_code='provider_unavailable' AND j.state IN ('failed','retry_wait','running')
+		AND EXISTS(SELECT 1 FROM content_versions v JOIN nodes n ON n.id=v.node_id
+			AND n.current_version_id=v.version_id AND n.trashed_at IS NULL WHERE v.version_id=j.content_version_id)
 		AND `+s.embeddingJobEligibleSQL("$1")+`)`, string(executable)).Scan(&pending)
 	return pending, err
 }
