@@ -220,46 +220,6 @@ func TestFolderMinimumAgeAndSourceChanges(t *testing.T) {
 	assert.Equal(t, 2, count)
 }
 
-func TestFolderFutureMtimeInterruptedScanKeepsAge(t *testing.T) {
-	for _, observationErr := range []error{ErrSourceChanged, os.ErrNotExist} {
-		t.Run(observationErr.Error(), func(t *testing.T) {
-			dir := t.TempDir()
-			file := filepath.Join(dir, "notes.txt")
-			require.NoError(t, os.WriteFile(file, []byte("notes"), 0600))
-			now := time.Now().Truncate(time.Second)
-			future := now.Add(2 * time.Hour)
-			require.NoError(t, os.Chtimes(file, future, future))
-			pastFile := filepath.Join(dir, "past.txt")
-			require.NoError(t, os.WriteFile(pastFile, []byte("past"), 0600))
-			past := now.Add(-2 * time.Hour)
-			require.NoError(t, os.Chtimes(pastFile, past, past))
-			var uploaded []string
-			scanner, err := NewFolderScanner(config.WatchConfig{Name: "laptop", Source: dir, Destination: "/archive", SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute)}, func(_ context.Context, file FolderFile) error { uploaded = append(uploaded, file.Ref); return nil }, failOnReject(t))
-			require.NoError(t, err)
-			scanner.watcher.now = func() time.Time { return now }
-			root, err := scanner.openRoot()
-			require.NoError(t, err)
-			defer func() { require.NoError(t, root.Close()) }()
-			require.NoError(t, scanner.watcher.scan(t.Context(), root))
-			now = now.Add(30 * time.Minute)
-			scanner.watcher.observeFile = func(source watchSource, withChange bool) (watchFileState, error) {
-				if source.ref == "notes.txt" {
-					return watchFileState{}, observationErr
-				}
-				return source.observe(withChange)
-			}
-			require.NoError(t, scanner.watcher.scan(t.Context(), root))
-			assert.Equal(t, []string{"past.txt"}, uploaded)
-			scanner.watcher.observeFile = nil
-			now = now.Add(time.Minute)
-			require.NoError(t, scanner.watcher.scan(t.Context(), root))
-			now = now.Add(29 * time.Minute)
-			require.NoError(t, scanner.watcher.scan(t.Context(), root))
-			assert.Equal(t, []string{"past.txt", "notes.txt"}, uploaded)
-		})
-	}
-}
-
 func TestFolderWatchRestartsSettleAfterProcessorFindsChangedSource(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

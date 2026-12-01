@@ -476,8 +476,27 @@ func TestWatcherDoesNotCountTraversalTimeTowardSettle(t *testing.T) {
 }
 
 func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
-	for _, name := range []string{"unchanged", "interrupted scan keeps age", "retry later keeps age"} {
-		t.Run(name, func(t *testing.T) {
+	interrupt := func(observationErr error) func(*testing.T, *Watcher, *watchRoot, time.Time) {
+		return func(t *testing.T, watcher *Watcher, root *watchRoot, t0 time.Time) {
+			watcher.observeFile = func(watchSource, bool) (watchFileState, error) {
+				return watchFileState{}, observationErr
+			}
+			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(30*time.Minute)))
+			watcher.observeFile = nil
+			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(31*time.Minute)))
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, *Watcher, *watchRoot, time.Time)
+		retry bool
+	}{
+		{name: "unchanged"},
+		{name: "interrupted scan keeps age/source changed", setup: interrupt(ErrSourceChanged)},
+		{name: "interrupted scan keeps age/not found", setup: interrupt(os.ErrNotExist)},
+		{name: "retry later keeps age", retry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ing := newTestIngester(t)
 			source := writeTree(t, map[string]string{"report.txt": "report"})
 			file := filepath.Join(source, "report.txt")
@@ -490,7 +509,7 @@ func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
 				SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
 			}, func(ctx context.Context, fn func() error) error {
 				attempts++
-				if name == "retry later keeps age" && attempts == 1 {
+				if tc.retry && attempts == 1 {
 					return ErrRetryLater
 				}
 				return runTestMutation(ctx, fn)
@@ -499,20 +518,14 @@ func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
 			root := openWatcherRoot(t, watcher)
 			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
 			start := t0
-			switch name {
-			case "interrupted scan keeps age":
-				watcher.observeFile = func(watchSource, bool) (watchFileState, error) {
-					return watchFileState{}, ErrSourceChanged
-				}
-				require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(30*time.Minute)))
-				watcher.observeFile = nil
-				require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(31*time.Minute)))
+			if tc.setup != nil {
+				tc.setup(t, watcher, root, t0)
 			}
 			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, start.Add(59*time.Minute)))
 			_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
 			require.ErrorIs(t, err, store.ErrNotFound)
 			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, start.Add(time.Hour)))
-			if name == "retry later keeps age" {
+			if tc.retry {
 				_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
 				require.ErrorIs(t, err, store.ErrNotFound)
 				require.Equal(t, 1, attempts)
@@ -1330,16 +1343,14 @@ func TestWatcherRenameAndEditFutureMtimeWaitsMinimumAge(t *testing.T) {
 	future = changedAt.Add(2 * time.Hour)
 	require.NoError(t, os.Chtimes(newPath, future, future))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, changedAt))
-	for _, elapsed := range []time.Duration{59 * time.Minute, time.Hour} {
-		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, changedAt.Add(elapsed)))
-		_, total, err := ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-		require.NoError(t, err)
-		if elapsed < time.Hour {
-			assert.Equal(t, 1, total)
-		} else {
-			assert.Equal(t, 2, total)
-		}
-	}
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, changedAt.Add(59*time.Minute)))
+	_, total, err := ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, total)
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, changedAt.Add(time.Hour)))
+	_, total, err = ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 2, total)
 }
 
 func TestWatcherRenameAndEditBeforeFirstScanKeepsNode(t *testing.T) {
