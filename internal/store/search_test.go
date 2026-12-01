@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -941,6 +942,19 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 		IndexManifestChecksum: generation.Metadata().Manifest.Checksum, Bytes: generation.Bytes(),
 		RowCount: generation.Metadata().RowCount, BuiltAt: embeddingCatalogTime}
 	require.NoError(t, putVectorIndexGenerationForTest(t, s, stored))
+	var byteLoads atomic.Int64
+	ready := make(chan struct{})
+	close(ready)
+	readDB := s.db
+	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: ready, query: func(query string) {
+		if strings.Contains(query, "generation_bytes,byte_size") {
+			byteLoads.Add(1)
+		}
+	}})
+	t.Cleanup(func() {
+		require.NoError(t, s.db.Close())
+		require.NoError(t, readDB.Close())
+	})
 
 	now := time.Now().UTC()
 	authority, err := s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint,
@@ -952,11 +966,17 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	assert.Equal(t, record.VectorSet.ID, authority.ANNRows[0].SetID)
 	assert.Equal(t, versionID, authority.ANNRows[0].InputKey)
 	assert.Equal(t, stored.ID, authority.Lease.Generation.ID)
+	opened, leaseID := authority.Opened, authority.Lease.ID
+	require.NotNil(t, opened)
+	require.Empty(t, authority.Lease.Generation.Bytes)
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID,
 		authority.Lease.FencingToken, now))
 	authority, err = s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint,
 		record.BindingID, "whole-space-reader", now, time.Minute, SearchOptions{})
 	require.NoError(t, err)
+	require.Same(t, opened, authority.Opened)
+	require.EqualValues(t, 1, byteLoads.Load())
+	require.NotEqual(t, leaseID, authority.Lease.ID)
 	assert.True(t, authority.WholeSpace)
 	assert.Nil(t, authority.ANNRows)
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID,
@@ -971,6 +991,15 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	assert.Empty(t, authority.ANNRows, "excluded versions must not enter vector scoring")
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID,
 		authority.Lease.FencingToken, now))
+
+	s.photoStackVectorsMu.Lock()
+	s.photoStackVectors = nil
+	s.photoStackVectorsMu.Unlock()
+	stored.ID = hashVectorIndexTest("corrupt-semantic-search-generation")
+	stored.Bytes = []byte("corrupt")
+	require.NoError(t, putVectorIndexGenerationForTest(t, s, stored))
+	_, err = s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint, record.BindingID, "corrupt-reader", now, time.Minute, SearchOptions{})
+	require.ErrorIs(t, err, errUnusableVectorIndexGeneration)
 }
 
 func checkSearchExplainedLexicalCandidatesCitesActiveRenditionSegment(t *testing.T, open func(*testing.T) *Store) {

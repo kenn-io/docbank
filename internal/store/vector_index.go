@@ -243,7 +243,7 @@ func (s *Store) ListVectorIndexSpaces(ctx context.Context) (_ []string, retErr e
 // RetireEmptyVectorIndexHead rechecks eligibility in the deletion transaction
 // so a concurrent publication cannot lose a head for live membership.
 func (s *Store) RetireEmptyVectorIndexHead(ctx context.Context, vectorSpaceID string, at time.Time) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		_, err := s.captureVectorIndexSourceTx(ctx, tx, vectorSpaceID)
 		if err == nil {
 			return ErrVectorIndexSourceStale
@@ -257,6 +257,10 @@ func (s *Store) RetireEmptyVectorIndexHead(ctx context.Context, vectorSpaceID st
 		_, err = tx.ExecContext(ctx, `UPDATE vector_index_build_jobs SET lease_expires_at=$1 WHERE vector_space_id=$2`, at.UTC().Format(timestampLayout), vectorSpaceID)
 		return err
 	})
+	if err == nil {
+		s.invalidateVectorCache(vectorSpaceID, "")
+	}
+	return err
 }
 
 func (s *Store) ClaimVectorIndexBuild(ctx context.Context, vectorSpaceID, sourceChecksum,
@@ -413,7 +417,7 @@ func (s *Store) StageVectorIndexGeneration(ctx context.Context, claim VectorInde
 func (s *Store) PublishVectorIndexGeneration(ctx context.Context, claim VectorIndexBuildClaim,
 	generationID string, at time.Time,
 ) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := requireVectorIndexBuildClaimTx(ctx, tx, claim, at); err != nil {
 			return err
 		}
@@ -449,6 +453,10 @@ func (s *Store) PublishVectorIndexGeneration(ctx context.Context, claim VectorIn
 			WHERE vector_space_id=$2 AND fencing_token=$3`, at.UTC().Format(timestampLayout), claim.VectorSpaceID, claim.FencingToken)
 		return err
 	})
+	if err == nil {
+		s.invalidateVectorCache(claim.VectorSpaceID, generationID)
+	}
+	return err
 }
 
 var errUnusableVectorIndexGeneration = errors.New("unusable vector index generation")
@@ -546,6 +554,12 @@ func (s *Store) ReadVectorIndexVectorSet(ctx context.Context, reader RenditionBl
 func (s *Store) AcquireVectorIndexGeneration(ctx context.Context, vectorSpaceID, owner string,
 	at time.Time, duration time.Duration,
 ) (VectorIndexReaderLease, error) {
+	return s.acquireVectorIndexGeneration(ctx, vectorSpaceID, owner, at, duration, loadVectorIndexGenerationTx)
+}
+
+func (s *Store) acquireVectorIndexGeneration(ctx context.Context, vectorSpaceID, owner string,
+	at time.Time, duration time.Duration, load func(context.Context, metadataQuerier, string) (VectorIndexGenerationRecord, error),
+) (VectorIndexReaderLease, error) {
 	if err := validateEmbeddingCatalogText(owner, "vector index reader owner"); err != nil {
 		return VectorIndexReaderLease{}, err
 	}
@@ -566,7 +580,7 @@ func (s *Store) AcquireVectorIndexGeneration(ctx context.Context, vectorSpaceID,
 			return err
 		}
 		var err error
-		lease.Generation, err = loadVectorIndexGenerationTx(ctx, tx, generationID)
+		lease.Generation, err = load(ctx, tx, generationID)
 		if err != nil {
 			return err
 		}

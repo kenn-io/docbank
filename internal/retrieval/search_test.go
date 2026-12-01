@@ -75,7 +75,7 @@ func TestSearcherSemanticUsesExactDescriptorAndExhaustsLeasedGeneration(t *testi
 	t.Parallel()
 	descriptor, generation := retrievalVectorFixture(t)
 	backend := &retrievalBackendStub{vaultID: "vault", authority: store.SemanticSearchAuthority{
-		VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: descriptor},
+		Opened: generation, VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: descriptor},
 		Lease: store.VectorIndexReaderLease{ID: "lease", FencingToken: 4,
 			Generation: store.VectorIndexGenerationRecord{ID: strings.Repeat("1", 64),
 				VectorSpaceID: generation.Metadata().VectorSpaceID, Bytes: generation.Bytes(),
@@ -135,7 +135,7 @@ func TestSearcherRejectsChangedQueryModelInputBeforeProviderOrIndex(t *testing.T
 	changed, err = document.NewEmbeddingDescriptor(changed)
 	require.NoError(t, err)
 	backend := &retrievalBackendStub{vaultID: "vault", authority: store.SemanticSearchAuthority{
-		VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: persisted},
+		Opened: generation, VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: persisted},
 		Lease: store.VectorIndexReaderLease{ID: "lease", FencingToken: 1,
 			Generation: store.VectorIndexGenerationRecord{ID: strings.Repeat("4", 64),
 				VectorSpaceID: generation.Metadata().VectorSpaceID, Bytes: generation.Bytes(),
@@ -254,10 +254,10 @@ func TestSearcherExplicitSemanticModesReportProviderFailureAndCoverage(t *testin
 	})
 }
 
-func TestSearcherSemanticPropagatesCorruptLeasedIndex(t *testing.T) {
+func TestSearcherSemanticPropagatesIndexAcquisitionFailure(t *testing.T) {
 	t.Parallel()
 	searcher, backend, _, descriptor := retrievalSearcherFixture(t, true, 1)
-	backend.authority.Lease.Generation.Bytes = []byte("corrupt-index")
+	backend.acquireErr = errors.New("corrupt-index")
 	backend.lexical = []store.ExplainedLexicalCandidate{{Node: store.Node{ID: 5,
 		CurrentVersionID: "version-lexical", Name: "lexical.pdf"}, Path: "/lexical.pdf",
 		Match: store.SearchMatchName, EvidenceKind: "node_name", Excerpt: "lexical.pdf"}}
@@ -336,7 +336,7 @@ func retrievalSearcherFixture(t *testing.T, required bool, scoped int) (
 	t.Helper()
 	descriptor, generation := retrievalVectorFixture(t)
 	backend := &retrievalBackendStub{vaultID: "vault", authority: store.SemanticSearchAuthority{
-		VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: descriptor},
+		Opened: generation, VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: descriptor},
 		Lease: store.VectorIndexReaderLease{ID: "lease", FencingToken: 1,
 			Generation: store.VectorIndexGenerationRecord{ID: strings.Repeat("5", 64),
 				VectorSpaceID: generation.Metadata().VectorSpaceID, Bytes: generation.Bytes(),

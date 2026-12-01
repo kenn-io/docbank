@@ -789,6 +789,7 @@ type SemanticSearchResolution struct {
 // entire generation; otherwise ANNRows limits scoring to the source-fenced scope.
 type SemanticSearchAuthority struct {
 	VectorSpace     EmbeddingVectorSpaceRecord
+	Opened          *vectorindex.Generation
 	Lease           VectorIndexReaderLease
 	InputKind       document.EmbeddingInputKind
 	BindingRequired bool
@@ -845,7 +846,12 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 		space.QueryFormatter != binding.QueryFormatter || space.ModelInputFingerprint != binding.ModelInput.Fingerprint {
 		return SemanticSearchAuthority{}, errors.New("semantic search vector space does not match profile binding authority")
 	}
-	lease, err := s.AcquireVectorIndexGeneration(ctx, vectorSpaceID, owner, at, duration)
+	var opened photoStackOpenedGeneration
+	lease, err := s.acquireVectorIndexGeneration(ctx, vectorSpaceID, owner, at, duration, func(ctx context.Context, q metadataQuerier, id string) (VectorIndexGenerationRecord, error) {
+		var err error
+		opened, err = s.openVectorGeneration(ctx, q, vectorSpaceID, id)
+		return opened.record, err
+	})
 	if errors.Is(err, ErrNotFound) {
 		return SemanticSearchAuthority{}, ErrVectorIndexUnavailable
 	}
@@ -872,7 +878,7 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 		}
 		space.Descriptor = descriptor
 	}
-	return SemanticSearchAuthority{VectorSpace: space, Lease: lease, InputKind: binding.InputKind,
+	return SemanticSearchAuthority{VectorSpace: space, Opened: opened.index, Lease: lease, InputKind: binding.InputKind,
 		BindingRequired: binding.Activation == document.EmbeddingRequired,
 		ANNRows:         annRows, WholeSpace: wholeSpace}, nil
 }

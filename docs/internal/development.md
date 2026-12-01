@@ -934,6 +934,13 @@ callers that require current membership at use time still recheck it. Reader
 owners retain accepted NUL and backslash characters. Lease bookkeeping does not
 advance the Store write revision or wake embedding discovery.
 
+The Store shares opened, validated generations between semantic and photo
+readers. A cold read loads and opens the bytes; later reads reuse the opened
+index while acquiring their own leases and checking current membership. A
+committed publication or retirement releases the replaced cache entry, while
+in-flight readers can finish with their existing reference. Store shutdown
+clears the cache.
+
 The source checksum cache reads a per-space membership revision in the same
 repeatable-read snapshot as its members. PostgreSQL advances affected revisions
 in Go, in the transaction that changes an embedding or rendition head, a node's

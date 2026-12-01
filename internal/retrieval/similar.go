@@ -1,7 +1,6 @@
 package retrieval
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"time"
@@ -82,9 +81,9 @@ func (searcher *Searcher) Similar(ctx context.Context, query SimilarQuery) (_ Si
 		return SimilarReport{}, errors.New("similar authority lacks source-fenced ANN rows")
 	}
 	stored := authority.Lease.Generation
-	generation, err := vectorindex.OpenGeneration(bytes.NewReader(stored.Bytes), int64(len(stored.Bytes)))
-	if err != nil {
-		return SimilarReport{}, err
+	generation := authority.Opened
+	if generation == nil {
+		return SimilarReport{}, errors.New("similar authority lacks opened generation")
 	}
 	metadata, descriptor := generation.Metadata(), authority.VectorSpace.Descriptor
 	if metadata.VectorSpaceID != authority.VectorSpace.ID || metadata.Dimension != descriptor.Dimension ||

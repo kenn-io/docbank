@@ -229,3 +229,43 @@ func (p *pausedQueryEncoder) Embed(ctx context.Context, inputs []document.Embedd
 func (p *embeddingWorkerProvider) ResolveQueryEncoder(context.Context, document.EmbeddingDescriptor) (document.EmbeddingProvider, error) {
 	return p, nil
 }
+
+func TestServiceSearchUsesReplacementVectorIndex(t *testing.T) {
+	t.Parallel()
+	f := newEmbeddingRecoveryFixture(t)
+	service := f.service(t, f.provider.Descriptor(), f.provider)
+	f.grant(t, service, true)
+	require.NoError(t, service.rebuildVectorSpaces(t.Context(), []string{f.legacySpace}))
+	first, err := f.catalog.ContentVersionByID(t.Context(), f.versions[0])
+	require.NoError(t, err)
+	second, err := f.catalog.ContentVersionByID(t.Context(), f.versions[1])
+	require.NoError(t, err)
+	fence := SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: f.versions}
+	query := func(mode string) retrieval.Report {
+		t.Helper()
+		report, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: fence, Query: "synthetic", Mode: mode, Limit: 10})
+		require.NoError(t, err)
+		return report
+	}
+	for _, mode := range []string{"semantic", "hybrid"} {
+		require.Len(t, query(mode).Results, 2)
+		require.Len(t, query(mode).Results, 2)
+	}
+	similar := SimilarRequest{Selector: Selector{Profile: "current", NodeID: second.NodeID, ContentVersionID: second.ID}, Fence: fence}
+	before, err := service.FindSimilar(t.Context(), similar)
+	require.NoError(t, err)
+	require.Len(t, before.Results, 1)
+	node, err := f.catalog.NodeByID(t.Context(), first.NodeID)
+	require.NoError(t, err)
+	_, _, err = f.catalog.Trash(t.Context(), node.ID, store.UnconditionalRev)
+	require.NoError(t, err)
+	require.NoError(t, service.rebuildVectorSpaces(t.Context(), []string{f.legacySpace}))
+	for _, mode := range []string{"semantic", "hybrid"} {
+		results := query(mode).Results
+		require.Len(t, results, 1)
+		require.Equal(t, second.ID, results[0].Document.ContentVersionID)
+	}
+	after, err := service.FindSimilar(t.Context(), similar)
+	require.NoError(t, err)
+	require.Empty(t, after.Results)
+}

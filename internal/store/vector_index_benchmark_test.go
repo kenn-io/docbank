@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -122,6 +123,49 @@ func BenchmarkVectorIndexSourceSearch(b *testing.B) {
 						require.NoError(b, err)
 					}
 				})
+			}
+		})
+	}
+}
+
+func BenchmarkOpenedVectorGeneration(b *testing.B) {
+	s, first, source := newPublishedVectorIndexFixture(b)
+	var sets []document.VectorSetV1
+	var ids []string
+	values := make([]float32, 768)
+	values[0] = 1
+	for batch := range 20 {
+		set := document.VectorSetV1{VectorSpaceFingerprint: source.VectorSpaceID, Metric: document.VectorMetricDotProduct,
+			Normalization: document.VectorNormalizationNone, Dimension: 768}
+		for row := range 1000 {
+			i := batch*1000 + row
+			set.InputKeys = append(set.InputKeys, fmt.Sprintf("row-%05d", i))
+			set.InputChecksums = append(set.InputChecksums, fmt.Sprintf("%064x", i+1))
+			set.Vectors = append(set.Vectors, values)
+		}
+		_, id, err := document.EncodeVectorSetV1(set)
+		require.NoError(b, err)
+		sets, ids = append(sets, set), append(ids, id)
+	}
+	manifest, err := vectorindex.NewManifest(ids)
+	require.NoError(b, err)
+	built, err := vectorindex.BuildGeneration(manifest, sets, vectorindex.Options{})
+	require.NoError(b, err)
+	record := VectorIndexGenerationRecord{ID: hashVectorIndexTest("opened-benchmark"), VectorSpaceID: first.VectorSpace.ID,
+		SourceManifestChecksum: source.ManifestChecksum, IndexManifestChecksum: manifest.Checksum,
+		Bytes: built.Bytes(), RowCount: built.Metadata().RowCount, BuiltAt: embeddingCatalogTime}
+	require.NoError(b, putVectorIndexGenerationForTest(b, s, record))
+	for _, cold := range []bool{true, false} {
+		b.Run(fmt.Sprintf("cold=%t", cold), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if cold {
+					s.photoStackVectorsMu.Lock()
+					clear(s.photoStackVectors)
+					s.photoStackVectorsMu.Unlock()
+				}
+				_, err := s.openVectorGeneration(b.Context(), s.db, source.VectorSpaceID, record.ID)
+				require.NoError(b, err)
 			}
 		})
 	}
