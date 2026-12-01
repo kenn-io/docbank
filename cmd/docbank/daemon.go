@@ -766,16 +766,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		return fmt.Errorf("starting package import worker: %w", err)
 	}
 	if cfg.Storage.PackInterval.Std() > 0 {
-		packRun := func(ctx context.Context) (processing.PackReport, error) {
-			var report processing.PackReport
-			err := operationGate.MaintainContext(ctx, func() error {
-				var err error
-				report, err = processing.Pack(
-					ctx, s, blobs, cfg.Storage.PackMaxBytes)
-				return err
-			})
-			return report, err
-		}
+		packRun := api.ScheduledPackRunner(operationGate, s, blobs, cfg.Storage.PackMaxBytes)
 		if err := jobSupervisor.StartWorker("storage:pack", func(ctx context.Context) error {
 			return processing.RunPackSchedule(
 				ctx, cfg.Storage.PackInterval.Std(), packRun, logger)

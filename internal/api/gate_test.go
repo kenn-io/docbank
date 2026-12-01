@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -244,7 +245,186 @@ func TestCanceledQueuedMaintenanceStopsRejectingRouteMutation(t *testing.T) {
 	})
 }
 
-func TestScheduledPackDeadlineClearsAdmissionAfterBackupCapture(t *testing.T) {
+func TestTryMaintainDefersWithoutBlockingWrites(t *testing.T) {
+	t.Parallel()
+	holdMutation := func(t *testing.T, g *OperationGate) func() {
+		t.Helper()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- g.MutateContext(t.Context(), func() error { close(entered); <-release; return nil })
+		}()
+		<-entered
+		return func() { close(release); require.NoError(t, <-done) }
+	}
+	tests := []struct {
+		name string
+		// hold occupies the gate and returns its release.
+		hold func(t *testing.T, g *OperationGate) func()
+		// queuedMaintenance is the explicit maintenance the hold leaves
+		// queued; route mutations are rejected only because of it.
+		queuedMaintenance bool
+	}{
+		{name: "held daemon mutation", hold: holdMutation},
+		{
+			name: "held backup capture",
+			hold: func(t *testing.T, g *OperationGate) func() {
+				t.Helper()
+				entered := make(chan struct{})
+				release := make(chan struct{})
+				done := make(chan error, 1)
+				go func() {
+					done <- g.CaptureContext(t.Context(), func() error { close(entered); <-release; return nil })
+				}()
+				<-entered
+				return func() { close(release); require.NoError(t, <-done) }
+			},
+		},
+		{
+			name:              "explicit maintenance queued behind a mutation",
+			queuedMaintenance: true,
+			hold: func(t *testing.T, g *OperationGate) func() {
+				t.Helper()
+				releaseMutation := holdMutation(t, g)
+				done := make(chan error, 1)
+				go func() { done <- g.MaintainContext(t.Context(), func() error { return nil }) }()
+				synctest.Wait()
+				return func() { releaseMutation(); require.NoError(t, <-done) }
+			},
+		},
+		{
+			// A route mutation parked behind a backup freeze holds admission's
+			// read side. Waiting for admission would wait for that freeze.
+			name: "route mutation waiting for its slot",
+			hold: func(t *testing.T, g *OperationGate) func() {
+				t.Helper()
+				freezer := &gateFreezer{gate: g}
+				require.NoError(t, freezer.Begin(t.Context()))
+				done := make(chan error, 1)
+				go func() { done <- g.mutate(t.Context(), func() error { return nil }) }()
+				synctest.Wait()
+				return func() {
+					// The miss released preservation before the freeze ended.
+					require.True(t, g.preservation.TryAcquire(operationGateExclusiveWeight))
+					g.preservation.Release(operationGateExclusiveWeight)
+					require.NoError(t, freezer.End(t.Context()))
+					require.NoError(t, <-done)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				g := NewOperationGate()
+				release := tt.hold(t, g)
+
+				admitted, err := g.TryMaintainContext(t.Context(), func() error {
+					t.Error("deferred maintenance ran")
+					return nil
+				})
+				require.NoError(t, err)
+				assert.False(t, admitted)
+				g.admission.RLock()
+				queued := g.maintenance
+				g.admission.RUnlock()
+				if tt.queuedMaintenance {
+					assert.Equal(t, 1, queued, "only the explicit maintenance may block writes")
+				} else {
+					assert.Zero(t, queued, "a deferred pass must not block writes")
+					mutated := make(chan error, 1)
+					go func() { mutated <- g.mutate(t.Context(), func() error { return nil }) }()
+					release()
+					require.NoError(t, <-mutated)
+				}
+				if tt.queuedMaintenance {
+					release()
+				}
+
+				// The miss left nothing behind, so an idle gate admits the next try.
+				ran := false
+				admitted, err = g.TryMaintainContext(t.Context(), func() error { ran = true; return nil })
+				require.NoError(t, err)
+				assert.True(t, admitted)
+				assert.True(t, ran)
+			})
+		})
+	}
+}
+
+func TestTryMaintainRunsWhenIdleAndRejectsRoutesWhileRunning(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		g := NewOperationGate()
+		packFailed := errors.New("pack failed")
+		var routeErr error
+		daemonMutated := make(chan error, 1)
+		admitted, err := g.TryMaintainContext(t.Context(), func() error {
+			routeErr = g.mutate(t.Context(), func() error {
+				t.Error("route mutation ran during admitted maintenance")
+				return nil
+			})
+			go func() { daemonMutated <- g.MutateContext(t.Context(), func() error { return nil }) }()
+			synctest.Wait()
+			select {
+			case err := <-daemonMutated:
+				t.Errorf("daemon mutation ran during admitted maintenance: %v", err)
+			default:
+			}
+			return packFailed
+		})
+		assert.True(t, admitted)
+		require.ErrorIs(t, err, packFailed)
+		var apiErr *Error
+		require.ErrorAs(t, routeErr, &apiErr)
+		assert.Equal(t, "maintenance_busy", apiErr.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, apiErr.Status)
+
+		require.NoError(t, <-daemonMutated)
+		require.NoError(t, g.mutate(t.Context(), func() error { return nil }))
+	})
+}
+
+// cancelAfterFirstCheck reports cancellation from its second Err call on, so
+// a caller sees it only after passing its entry check.
+type cancelAfterFirstCheck struct {
+	context.Context
+
+	checks int
+}
+
+func (c *cancelAfterFirstCheck) Err() error {
+	c.checks++
+	if c.checks > 1 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestTryMaintainCanceledAfterAdmissionDoesNotRun(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		g := NewOperationGate()
+		ctx := &cancelAfterFirstCheck{Context: t.Context()}
+		admitted, err := g.TryMaintainContext(ctx, func() error {
+			t.Error("canceled maintenance ran")
+			return nil
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		assert.False(t, admitted)
+		assert.Equal(t, 2, ctx.checks)
+
+		require.NoError(t, g.mutate(t.Context(), func() error { return nil }))
+		require.True(t, g.preservation.TryAcquire(operationGateExclusiveWeight))
+		g.preservation.Release(operationGateExclusiveWeight)
+		require.True(t, g.mu.TryAcquire(operationGateExclusiveWeight))
+		g.mu.Release(operationGateExclusiveWeight)
+	})
+}
+
+func TestScheduledPackDefersDuringBackupCaptureAndPacksAfter(t *testing.T) {
 	t.Parallel()
 	warmPackEncoders()
 	now := time.Now()
@@ -302,62 +482,30 @@ func TestScheduledPackDeadlineClearsAdmissionAfterBackupCapture(t *testing.T) {
 			require.FailNow(t, "backup capture finished before the preservation boundary")
 		}
 
+		type passResult struct {
+			report processing.PackReport
+			err    error
+			at     time.Time
+		}
+		runPass := ScheduledPackRunner(g, metadata, blobs, 1<<20)
+		passes := make(chan passResult, 4)
 		schedulerCtx, cancelScheduler := context.WithCancel(t.Context())
 		defer cancelScheduler()
-		packStarted := make(chan struct{})
-		packReturned := make(chan struct{})
-		var runCount int
-		var returnOnce sync.Once
 		schedulerDone := make(chan error, 1)
+		started := time.Now()
 		go func() {
-			schedulerDone <- processing.RunPackSchedule(
-				schedulerCtx, time.Minute,
+			schedulerDone <- processing.RunPackSchedule(schedulerCtx, time.Hour,
 				func(runCtx context.Context) (processing.PackReport, error) {
-					runCount++
-					if runCount > 1 {
-						<-runCtx.Done()
-						return processing.PackReport{}, runCtx.Err()
-					}
-					close(packStarted)
-					var report processing.PackReport
-					err := g.MaintainContext(runCtx, func() error {
-						var err error
-						report, err = processing.Pack(
-							runCtx, metadata, blobs, 1<<20)
-						return err
-					})
-					returnOnce.Do(func() { close(packReturned) })
+					report, err := runPass(runCtx)
+					passes <- passResult{report: report, err: err, at: time.Now()}
 					return report, err
-				},
-				slog.New(slog.DiscardHandler),
-			)
+				}, slog.New(slog.DiscardHandler))
 		}()
-		<-packStarted
-		// The pack waits for admission behind the held capture until its
-		// interval deadline cancels it.
-		synctest.Wait()
-		select {
-		case <-packReturned:
-			t.Fatal("scheduled pack ran during backup capture before its interval ended")
-		default:
-		}
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		select {
-		case <-packReturned:
-		default:
-			t.Fatal("scheduled pack admission did not release at its interval")
-		}
-		select {
-		case err := <-captureDone:
-			t.Fatalf("backup capture ended before the HTTP mutation: %v", err)
-		default:
-		}
-		select {
-		case err := <-schedulerDone:
-			t.Fatalf("scheduled pack scheduler stopped before the HTTP mutation: %v", err)
-		default:
-		}
+
+		deferred := <-passes
+		require.ErrorIs(t, deferred.err, processing.ErrPackDeferred)
+		assert.True(t, deferred.report.More, "the deferred pass reports the waiting loose blob")
+		assert.Zero(t, deferred.at.Sub(started), "a busy gate must defer the pass without waiting")
 
 		body := strings.NewReader(fmt.Sprintf(
 			`{"parent_id":%d,"name":"during-capture","kind":"dir"}`,
@@ -371,11 +519,22 @@ func TestScheduledPackDeadlineClearsAdmissionAfterBackupCapture(t *testing.T) {
 		server.Handler().ServeHTTP(resp, req)
 		assert.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
 
+		releaseOnce.Do(func() { close(releaseCapture) })
+		require.NoError(t, <-captureDone)
+		synctest.Wait()
+		select {
+		case pass := <-passes:
+			t.Fatalf("deferred pass retried before its delay: %+v", pass)
+		default:
+		}
+
+		packed := <-passes
+		require.NoError(t, packed.err)
+		assert.Equal(t, time.Minute, packed.at.Sub(started))
+		assert.Equal(t, 1, packed.report.Stats.BlobsPacked)
+
 		cancelScheduler()
 		require.ErrorIs(t, <-schedulerDone, context.Canceled)
-		releaseOnce.Do(func() { close(releaseCapture) })
-		// Admission was checked while capture was held.
-		require.NoError(t, <-captureDone)
 	})
 }
 

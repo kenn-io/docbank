@@ -13,9 +13,18 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 )
 
+// ErrPackDeferred reports that a scheduled pack pass did not start because the
+// vault was busy. RunPackSchedule retries it after a short delay. The report
+// returned with it sets More when loose content is waiting.
+var ErrPackDeferred = errors.New("automatic packing deferred: vault busy")
+
+// packDeferralRetry bounds how long a deferred pass waits before trying again.
+const packDeferralRetry = time.Minute
+
 // RunPackSchedule performs one bounded pack immediately and then once per
 // interval until shutdown. Each run is canceled at the interval and only a
-// cancellation caused by that deadline is retried.
+// cancellation caused by that deadline is retried. A run that returns
+// ErrPackDeferred is retried after min(interval, packDeferralRetry).
 func RunPackSchedule(
 	ctx context.Context,
 	interval time.Duration,
@@ -35,19 +44,37 @@ func RunPackSchedule(
 		return err
 	}
 
+	deferring := false
 	for {
 		// found records whether this run packed anything or left more to pack.
 		var found bool
 		runCtx, cancelRun := context.WithTimeout(ctx, interval)
 		jobs.ReportBusy(ctx, true)
+		started := time.Now()
 		report, err := run(runCtx)
+		elapsed := time.Since(started)
 		jobs.ReportBusy(ctx, false)
 		deadlineExceeded := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 		cancelRun()
+		if errors.Is(err, ErrPackDeferred) {
+			retry := min(interval, packDeferralRetry)
+			if !deferring {
+				deferring = true
+				logger.Info("automatic packing deferred; vault busy", "retry", retry)
+			}
+			// Settle polls again only while loose content waits, so a pass
+			// deferred behind another worker's brief poll still runs.
+			if err := jobs.Idle(ctx, retry, report.More); err != nil {
+				return err
+			}
+			continue
+		}
+		deferring = false
 		if err != nil && ctx.Err() == nil && deadlineExceeded && isCancellationOnly(err) {
 			found = true
 			logger.Warn("automatic packing canceled at interval; retrying",
 				"interval", interval,
+				"elapsed", elapsed,
 				"blobs", report.Stats.BlobsPacked,
 				"raw_bytes", report.Stats.BytesPacked,
 				"packs", report.Stats.PacksSealed,
@@ -60,6 +87,7 @@ func RunPackSchedule(
 			found = stats.BlobsPacked > 0 || stats.PacksSealed > 0 || report.More
 			if found {
 				logger.Info("automatic packing completed",
+					"elapsed", elapsed,
 					"blobs", stats.BlobsPacked,
 					"raw_bytes", stats.BytesPacked,
 					"packs", stats.PacksSealed,

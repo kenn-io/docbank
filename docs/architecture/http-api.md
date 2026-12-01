@@ -3069,8 +3069,11 @@ in-flight mutations to finish, any new HTTP mutation fails immediately with
 tell apart from other delays. Maintenance that is still waiting for an active
 backup capture does not refuse mutations, because it holds nothing they need. Daemon-owned background jobs keep blocking gate
 semantics so a transient maintenance run never permanently fails a watcher or
-extraction worker. Maintenance routes are exempt from the per-request timeout
-because `gc` and `verify` can run long on a large vault.
+extraction worker. Scheduled packing never waits at the gate. A pass starts only
+when the gate is idle and is otherwise deferred, so it refuses mutations only
+while it runs. See [Ownership and concurrency](locking.md#the-maintenance-gate).
+Maintenance routes are exempt from the per-request timeout because `gc` and
+`verify` can run long on a large vault.
 
 Backup creation takes the mutation-exclusive side only during Kit's freeze
 window. Once Docbank's deferred read transaction is pinned, ordinary mutations

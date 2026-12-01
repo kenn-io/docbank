@@ -110,6 +110,47 @@ func (g *OperationGate) maintainContext(ctx context.Context, fn func() error) er
 	return fn()
 }
 
+// TryMaintainContext runs optional daemon maintenance only if the gate admits
+// it without waiting. When a mutation, capture, physical commit, freeze, or
+// other maintenance holds or awaits the gate, it returns admitted=false
+// without calling fn and without rejecting any route mutation. Only admission
+// is nonblocking: once admitted, fn holds both exclusive sides until it
+// returns, and route mutations get maintenance_busy meanwhile.
+func (g *OperationGate) TryMaintainContext(ctx context.Context, fn func() error) (admitted bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	// TryAcquire also fails while another caller is queued, so optional
+	// maintenance never overtakes a waiting writer, capture, or maintenance.
+	if !g.preservation.TryAcquire(operationGateExclusiveWeight) {
+		return false, nil
+	}
+	defer g.preservation.Release(operationGateExclusiveWeight)
+	// A route mutation holds admission's read side while it waits for mu, so
+	// a blocking Lock here would wait for that mutation's slot.
+	if !g.admission.TryLock() {
+		return false, nil
+	}
+	if !g.mu.TryAcquire(operationGateExclusiveWeight) {
+		g.admission.Unlock()
+		return false, nil
+	}
+	g.maintenance++
+	g.admission.Unlock()
+	// Unwind in maintainContext's order: free the mutation side, stop
+	// rejecting route mutations, then release preservation.
+	defer func() {
+		g.admission.Lock()
+		g.maintenance--
+		g.admission.Unlock()
+	}()
+	defer g.mu.Release(operationGateExclusiveWeight)
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return true, fn()
+}
+
 // CaptureContext pins physical authority while a report resolves its metadata
 // snapshot and reads the exact retained text bytes named by that snapshot.
 func (g *OperationGate) CaptureContext(ctx context.Context, fn func() error) error {
