@@ -1439,7 +1439,7 @@ the version 1 request format, date choices, counts, and retention limits.
 
 ```
 docbank processing vision-fingerprints [--task <descriptor-id>] --model <model> --trust-boundary <boundary> --endpoint <origin> --deployment-fingerprint <sha256>
-docbank processing local [--server auto|local]
+docbank processing local [--server auto|local] [--dry-run --json]
 docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
 docbank processing faces
 docbank processing profiles [--json]
@@ -1474,6 +1474,10 @@ previews a rebuild when another model requires a new built-in index. It saves
 the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
+
+Use `--dry-run --json` together to report each current embedding lane's profile, binding, input kind, provider, model, endpoint, dimensions, move decision, and reason. Endpoints omit credentials. If no running daemon is usable, the result is `{"available":false,"reason":"daemon_unavailable"}`. The report starts no daemon and makes no changes.
+
+Not in the latest release yet.
 
 To switch consented processing profiles to an embedding server instead, pass
 its URL, model, and vector width without `--server`:

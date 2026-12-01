@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +36,22 @@ type LocalTextTarget struct {
 	EmbeddingServer     string `json:"embedding_server"`
 	EmbeddingModel      string `json:"embedding_model"`
 	EmbeddingDimensions int    `json:"embedding_dimensions"`
+}
+
+type LocalTextMove struct {
+	Moves  bool   `json:"moves"`
+	Reason string `json:"reason"`
+}
+
+type LocalTextLane struct {
+	Profile    string                      `json:"profile"`
+	Binding    string                      `json:"binding"`
+	InputKind  document.EmbeddingInputKind `json:"input_kind"`
+	Provider   string                      `json:"provider"`
+	Model      string                      `json:"model"`
+	Endpoint   string                      `json:"endpoint"`
+	Dimensions int                         `json:"dimensions"`
+	LocalTextMove
 }
 
 type LocalTextProfilePlan struct {
@@ -80,6 +97,7 @@ type LocalTextSetup struct {
 	strict           bool
 	retryUnavailable bool
 
+	Lanes           func(LocalTextTarget, string) (map[string]LocalTextMove, error)
 	CandidateTarget func(LocalTextTarget, string) (*Service, []string, error)
 	SaveTarget      func([]string, LocalTextTarget) error
 	RestartPending  func() bool
@@ -247,6 +265,80 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 	}
 	plan.Fingerprint = fmt.Sprintf("%x", sha256.Sum256(encoded))
 	return plan, services, nil
+}
+
+// ReportLanes reports the current bindings and the decisions a setup would make.
+func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTarget) ([]LocalTextLane, error) {
+	serverTarget := target != (LocalTextTarget{Server: target.Server})
+	refusal, selected := "", ""
+	if serverTarget {
+		if setup.RestartPending != nil && setup.RestartPending() {
+			refusal = ErrRestartPending.Error()
+		}
+		if refusal == "" && (target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.Lanes == nil) {
+			return nil, ErrProfileNotConfigured
+		}
+	} else {
+		plan, service, err := setup.review(ctx, target.Server)
+		if errors.Is(err, ErrRemoteEmbeddingSelected) {
+			refusal = err.Error()
+		} else if err != nil {
+			return nil, err
+		} else {
+			selected = plan.Profile
+			service.Stop()
+		}
+	}
+	rows := make([]LocalTextLane, 0)
+	for _, name := range slices.Sorted(maps.Keys(setup.Service.profiles)) {
+		profile := setup.Service.profiles[name]
+		var moves map[string]LocalTextMove
+		inactive := false
+		if serverTarget && refusal == "" {
+			active, err := setup.Service.ProfileConsentActive(ctx, name)
+			if err != nil {
+				return nil, err
+			}
+			inactive = !active
+			if active {
+				moves, err = setup.Lanes(target, name)
+				if err != nil && !errors.Is(err, ErrProfileNotConfigured) {
+					return nil, err
+				}
+			}
+		}
+		bindings := slices.Clone(profile.portable.Embeddings)
+		slices.SortFunc(bindings, func(a, b document.EmbeddingBindingV1) int { return strings.Compare(a.Name, b.Name) })
+		for _, binding := range bindings {
+			endpoint := profile.embedDisclosures[binding.Name].Endpoint
+			if u, err := url.Parse(endpoint); err == nil {
+				u.User = nil
+				endpoint = u.String()
+			}
+			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: endpoint, Dimensions: binding.Dimensions}
+			switch {
+			case refusal != "":
+				row.Reason = refusal
+			case serverTarget && inactive:
+				row.Reason = "profile consent is not active"
+			case serverTarget:
+				row.LocalTextMove = moves[binding.Name]
+				if !row.Moves && row.Reason == "" {
+					row.Reason = "this server does not serve this input kind"
+				}
+			case selected == config.LocalTextProfile:
+				row.Reason = "setup adds a separate local-text index"
+			case name != selected:
+				row.Reason = "another profile was chosen"
+			case binding.InputKind != document.EmbeddingInputRenditionChunk:
+				row.Reason = "the local server embeds text only"
+			default:
+				row.Moves = true
+			}
+			rows = append(rows, row)
+		}
+	}
+	return rows, nil
 }
 
 // PlanTarget previews an embedding server switch, or local text without one.

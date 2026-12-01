@@ -3952,6 +3952,24 @@ export interface JobRequest {
   plan_id: string;
 }
 
+export interface LocalTextLane {
+  binding: string;
+  dimensions: number;
+  endpoint: string;
+  input_kind: string;
+  model: string;
+  moves: boolean;
+  profile: string;
+  provider: string;
+  reason: string;
+}
+
+export interface LanesOutputBody {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  lanes: LocalTextLane[];
+}
+
 export type LocalTextApplyRequestServer = typeof LocalTextApplyRequestServer[keyof typeof LocalTextApplyRequestServer];
 
 
@@ -20204,6 +20222,44 @@ export const getDocumentProcessingJob = async (id: string, options?: Parameters<
     method: 'GET'
 
 
+  }
+);}
+
+
+
+export const getReportLocalTextLanesUrl = () => {
+
+
+
+
+  return `/api/v1/processing/local/lanes`
+}
+
+/**
+ * @summary Report embedding lane moves
+ */
+export const reportLocalTextLanes = async (localTextPlanRequest: NonReadonly<LocalTextPlanRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<LanesOutputBody> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<LanesOutputBody>(getReportLocalTextLanesUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(localTextPlanRequest)
   }
 );}
 
