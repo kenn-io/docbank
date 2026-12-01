@@ -28,10 +28,6 @@ func NewPhotoImportRunner(d Deps) ingest.PhotoImportRunner {
 	if d.Gate != nil {
 		runner.Options.Mutate = d.Gate.MutateContext
 	}
-	if d.Tracker != nil {
-		runner.Options.ActivityBegin = d.Tracker.Begin
-		runner.Options.ActivityEnd = d.Tracker.End
-	}
 	return runner
 }
 

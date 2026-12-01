@@ -474,7 +474,10 @@ func (r PhotoImportRunner) Start(supervisor *jobs.Supervisor, operationID string
 	}
 	// A worker job lets Supervisor.Settle wait until the import finishes.
 	return supervisor.StartWorker("storage:"+operationID, func(ctx context.Context) error {
-		return jobs.RetryStorageOperation(ctx, time.Second, func() error { return r.Run(ctx, operationID) })
+		runner := r
+		runner.Options.ActivityBegin = func() { jobs.ReportBusy(ctx, true) }
+		runner.Options.ActivityEnd = func() { jobs.ReportBusy(ctx, false) }
+		return jobs.RetryStorageOperation(ctx, time.Second, func() error { return runner.Run(ctx, operationID) })
 	})
 }
 

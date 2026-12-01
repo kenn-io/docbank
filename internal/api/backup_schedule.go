@@ -56,6 +56,7 @@ func RunBackupSchedule(ctx context.Context, d Deps) error {
 }
 
 func runBackupSchedule(ctx context.Context, d Deps, schedule *backupSchedule) error {
+	jobs.ReportBusy(ctx, false)
 	// The worker starts only when scheduling is enabled or the start-time read
 	// failed, so hold the daemon before the first read can block past idle_timeout.
 	holding := false

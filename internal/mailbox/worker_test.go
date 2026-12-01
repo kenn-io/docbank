@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,6 +23,11 @@ type contentionDriver struct {
 
 	dbs []*sql.DB
 }
+
+type workerActivity struct{ active atomic.Int64 }
+
+func (a *workerActivity) Begin() { a.active.Add(1) }
+func (a *workerActivity) End()   { a.active.Add(-1) }
 
 func TestMailboxWorkerReportsBusyDuringImport(t *testing.T) {
 	now := time.Now()
@@ -43,16 +49,19 @@ func TestMailboxWorkerReportsBusyDuringImport(t *testing.T) {
 			}
 			return fn()
 		}
-		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		tracker := &workerActivity{}
+		supervisor := jobs.NewWithActivity(t.Context(), slog.New(slog.DiscardHandler), tracker)
 		defer supervisor.Stop()
 		require.NoError(t, supervisor.StartWorker("mailbox", f.RunWorker))
 		<-ready
 		require.True(t, supervisor.Snapshot()[0].Busy)
+		require.Equal(t, int64(1), tracker.active.Load())
 		require.Equal(t, jobs.StatusRunning, supervisor.Snapshot()[0].Status)
 		close(release)
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		require.False(t, supervisor.Snapshot()[0].Busy)
+		require.Zero(t, tracker.active.Load())
 		j, err := f.Store.MailboxJob(t.Context(), "one", r.ID)
 		require.NoError(t, err)
 		require.Equal(t, "complete", j.State)

@@ -606,7 +606,7 @@ func TestBackupScheduleInvalidEffectiveConfig(t *testing.T) {
 		require.NoError(t, err)
 		repo, err := backup.Init(d.Cfg.Backup.Repo)
 		require.NoError(t, err)
-		d.Jobs = jobs.New(t.Context(), d.Logger)
+		d.Jobs = jobs.NewWithActivity(t.Context(), d.Logger, d.Tracker)
 		defer func() { require.NoError(t, d.Jobs.Shutdown(t.Context())) }()
 		require.NoError(t, StartBackupSchedule(t.Context(), d))
 		synctest.Wait()
@@ -628,6 +628,20 @@ func TestBackupScheduleInvalidEffectiveConfig(t *testing.T) {
 		require.NoError(t, d.Jobs.Shutdown(t.Context()))
 		time.Sleep(time.Second)
 		require.Positive(t, d.Tracker.IdleFor(), "shutdown must release the schedule hold")
+	})
+}
+
+func TestBackupScheduleDisabledReleasesInitialActivity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := scheduledDeps(t)
+		d.Cfg.Backup.Interval = 0
+		d.Tracker = NewActivityTracker()
+		d.Jobs = jobs.NewWithActivity(t.Context(), d.Logger, d.Tracker)
+		defer func() { require.NoError(t, d.Jobs.Shutdown(t.Context())) }()
+		require.NoError(t, startBackupSchedule(d))
+		synctest.Wait()
+		time.Sleep(time.Second)
+		require.Positive(t, d.Tracker.IdleFor())
 	})
 }
 

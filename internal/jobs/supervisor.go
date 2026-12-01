@@ -248,7 +248,9 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.setBusyLocked(job, busy)
+		if job.Status == StatusRunning {
+			s.setBusyLocked(job, busy)
+		}
 	})
 	if job.worker {
 		ctx = context.WithValue(ctx, idleKey{}, func(found bool) (<-chan struct{}, func()) {

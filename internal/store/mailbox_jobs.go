@@ -326,6 +326,14 @@ func (s *Store) BeginMailboxJob(ctx context.Context, owner string, r MailboxJobR
 	})
 	return j, err
 }
+
+// PendingMailboxJobs reports queued and claimed mailbox work.
+func (s *Store) PendingMailboxJobs(ctx context.Context) (bool, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM mailbox_jobs WHERE state IN ('queued','running')`).Scan(&count)
+	return count > 0, err
+}
+
 func (s *Store) ClaimMailboxJob(ctx context.Context) (MailboxJob, error) {
 	var j MailboxJob
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {

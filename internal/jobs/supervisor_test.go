@@ -46,6 +46,23 @@ func TestSupervisorTracksBusyActivity(t *testing.T) {
 	})
 }
 
+func TestSupervisorIgnoresBusyAfterCompletion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		activity := &busyActivityCounter{}
+		s := NewWithActivity(t.Context(), discardLogger(), activity)
+		var jobCtx context.Context
+		require.NoError(t, s.Start("finished", func(ctx context.Context) error {
+			jobCtx = ctx
+			return nil
+		}))
+		synctest.Wait()
+		ReportBusy(jobCtx, true)
+		assert.Zero(t, activity.active)
+		assert.False(t, s.Snapshot()[0].Busy)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
 func TestSupervisorTracksDeterministicTerminalStates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t.Context(), discardLogger())

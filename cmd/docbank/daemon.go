@@ -857,6 +857,10 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	if idleTimeout > 0 {
 		if err := jobSupervisor.Start("daemon.idle-timeout", func(ctx context.Context) error {
 			idleWatch(ctx, tracker, idleTimeout, logger, func(ctx context.Context) (bool, error) {
+				pending, err := s.PendingMailboxJobs(ctx)
+				if pending || err != nil {
+					return pending, err
+				}
 				for _, lane := range lanes {
 					pending, err := lane.Pending(ctx)
 					if pending || err != nil {
@@ -1238,19 +1242,24 @@ func startRetentionMaintenance(
 	supervisor *jobs.Supervisor, s *store.Store, gate *api.OperationGate, logger *slog.Logger,
 ) error {
 	pruneRetention := func(ctx context.Context) error {
+		jobs.ReportBusy(ctx, false)
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
 		for {
-			jobs.ReportBusy(ctx, true)
+			var removed int64
 			if err := gate.MutateContext(ctx, func() error {
-				_, preflightErr := s.ExpirePackagePreflights(ctx, "")
-				_, storageErr := s.PruneExpiredStorageOperations(ctx, time.Now())
+				preflights, preflightErr := s.ExpirePackagePreflights(ctx, "")
+				storage, storageErr := s.PruneExpiredStorageOperations(ctx, time.Now())
+				removed = preflights + storage
 				return errors.Join(preflightErr, storageErr)
 			}); err != nil && !errors.Is(err, context.Canceled) {
 				logger.Warn("retention maintenance failed", "error", err)
 			}
-			jobs.ReportBusy(ctx, false)
-			// The pass reported busy, so it parks without a found flag.
+			if removed > 0 {
+				jobs.ReportBusy(ctx, true)
+				jobs.ReportBusy(ctx, false)
+			}
+			// This periodic pass does not participate in settling queued work.
 			settle, resume := jobs.Park(ctx, false)
 			select {
 			case <-ctx.Done():
