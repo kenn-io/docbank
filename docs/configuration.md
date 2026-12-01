@@ -419,14 +419,17 @@ The daemon checks each file in this order:
    time, and native change timestamp when available for the complete
    `settle_time`; fall back to size and modification time when that timestamp is
    absent. Prompt mode skips only this delay.
-2. Require the source modification time to satisfy `minimum_age`, if enabled.
+2. Require the source modification time to satisfy `minimum_age`, if enabled. If
+   that time is in the future, count from when the watcher first saw the file
+   unchanged; a change restarts the wait.
 3. Read the file, then check that the source path still names the same object.
    If it changed, the daemon does not accept that read as a Docbank node.
 
 For example, `minimum_age = "168h"` requires a file to be at least seven days
 old and, in settled mode, unchanged for the complete settle window. The default
-`"0s"` disables this age check. The source timestamp still applies after a
-daemon restart, though only settled mode starts a new in-memory settle window.
+`"0s"` disables this age check. After a daemon restart, the source timestamp
+still applies, but a future timestamp starts a new minimum-age wait. Only
+settled mode starts a new in-memory settle window.
 This helps with sessions or recordings that pause before they finish.
 
 `scan_interval` controls how often the daemon runs periodic scans. Zero settle

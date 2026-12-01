@@ -1629,8 +1629,12 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 		if observation.processed {
 			return nil
 		}
+		modifiedAt := time.Unix(0, fingerprint.modTime)
+		if observation.stableSince.Before(modifiedAt) {
+			modifiedAt = observation.stableSince
+		}
 		if (!w.immediate && !w.config.CaptureOnChange && observedAt.Sub(observation.stableSince) < w.config.SettleTime.Std()) ||
-			(minimumAge > 0 && observedAt.Sub(time.Unix(0, fingerprint.modTime)) < minimumAge) {
+			(minimumAge > 0 && observedAt.Sub(modifiedAt) < minimumAge) {
 			return nil
 		}
 		w.reportWork(ctx)
