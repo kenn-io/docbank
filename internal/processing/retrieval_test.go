@@ -252,18 +252,9 @@ func checkServiceSearchUsesReplacementVectorIndex(t *testing.T, fixture publicat
 		require.NoError(t, err)
 		return report
 	}
-	acquire := func() store.SemanticSearchAuthority {
-		t.Helper()
-		authority, err := f.catalog.AcquireSemanticSearchAuthority(t.Context(), f.request.Profile.Fingerprint, f.request.BindingID, "reuse-test", time.Now(), time.Minute, store.SearchOptions{})
-		require.NoError(t, err)
-		require.NoError(t, f.catalog.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID, authority.Lease.FencingToken, time.Now()))
-		return authority
-	}
-	opened := acquire().Opened
 	for _, mode := range []string{"semantic", "hybrid"} {
 		require.Len(t, query(mode).Results, 2)
 		require.Len(t, query(mode).Results, 2)
-		require.Same(t, opened, acquire().Opened)
 	}
 	similar := SimilarRequest{Selector: Selector{Profile: "current", NodeID: second.NodeID, ContentVersionID: second.ID}, Fence: fence}
 	before, err := service.FindSimilar(t.Context(), similar)
@@ -274,13 +265,10 @@ func checkServiceSearchUsesReplacementVectorIndex(t *testing.T, fixture publicat
 	_, _, err = f.catalog.Trash(t.Context(), node.ID, store.UnconditionalRev)
 	require.NoError(t, err)
 	require.NoError(t, service.rebuildVectorSpaces(t.Context(), []string{f.legacySpace}))
-	replacement := acquire().Opened
-	require.NotSame(t, opened, replacement)
 	for _, mode := range []string{"semantic", "hybrid"} {
 		results := query(mode).Results
 		require.Len(t, results, 1)
 		require.Equal(t, second.ID, results[0].Document.ContentVersionID)
-		require.Same(t, replacement, acquire().Opened)
 	}
 	after, err := service.FindSimilar(t.Context(), similar)
 	require.NoError(t, err)

@@ -78,7 +78,7 @@ func TestSearcherSemanticUsesExactDescriptorAndExhaustsLeasedGeneration(t *testi
 		Opened: generation, VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: descriptor},
 		Lease: store.VectorIndexReaderLease{ID: "lease", FencingToken: 4,
 			Generation: store.VectorIndexGenerationRecord{ID: strings.Repeat("1", 64),
-				VectorSpaceID: generation.Metadata().VectorSpaceID, Bytes: generation.Bytes(),
+				VectorSpaceID:          generation.Metadata().VectorSpaceID,
 				SourceManifestChecksum: strings.Repeat("c", 64),
 				IndexManifestChecksum:  generation.Metadata().Manifest.Checksum,
 				RowCount:               generation.Metadata().RowCount}},
@@ -138,7 +138,7 @@ func TestSearcherRejectsChangedQueryModelInputBeforeProviderOrIndex(t *testing.T
 		Opened: generation, VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: persisted},
 		Lease: store.VectorIndexReaderLease{ID: "lease", FencingToken: 1,
 			Generation: store.VectorIndexGenerationRecord{ID: strings.Repeat("4", 64),
-				VectorSpaceID: generation.Metadata().VectorSpaceID, Bytes: generation.Bytes(),
+				VectorSpaceID:          generation.Metadata().VectorSpaceID,
 				SourceManifestChecksum: strings.Repeat("c", 64),
 				IndexManifestChecksum:  generation.Metadata().Manifest.Checksum,
 				RowCount:               generation.Metadata().RowCount}},
@@ -254,22 +254,6 @@ func TestSearcherExplicitSemanticModesReportProviderFailureAndCoverage(t *testin
 	})
 }
 
-func TestSearcherSemanticPropagatesIndexAcquisitionFailure(t *testing.T) {
-	t.Parallel()
-	searcher, backend, _, descriptor := retrievalSearcherFixture(t, true, 1)
-	backend.acquireErr = errors.New("corrupt-index")
-	backend.lexical = []store.ExplainedLexicalCandidate{{Node: store.Node{ID: 5,
-		CurrentVersionID: "version-lexical", Name: "lexical.pdf"}, Path: "/lexical.pdf",
-		Match: store.SearchMatchName, EvidenceKind: "node_name", Excerpt: "lexical.pdf"}}
-
-	_, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 3,
-		ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
-		Authorization: retrievalAuthorization(descriptor)})
-
-	require.Error(t, err)
-	assert.Zero(t, backend.lexicalCalls, "local index corruption must not be hidden by lexical degradation")
-}
-
 func TestSearcherSemanticPropagatesLeaseReleaseFailure(t *testing.T) {
 	t.Parallel()
 	searcher, backend, provider, descriptor := retrievalSearcherFixture(t, true, 1)
@@ -316,18 +300,20 @@ func TestSearcherRejectsWrongStoredIndexManifestBeforeSearch(t *testing.T) {
 
 func TestSearcherSemanticReportsAbsentAuthority(t *testing.T) {
 	t.Parallel()
-	searcher, backend, _, descriptor := retrievalSearcherFixture(t, true, 1)
-	backend.acquireErr = store.ErrNotFound
-	backend.lexical = []store.ExplainedLexicalCandidate{{Node: store.Node{ID: 5,
-		CurrentVersionID: "version-lexical", Name: "lexical.pdf"}, Path: "/lexical.pdf",
-		Match: store.SearchMatchName, EvidenceKind: "node_name", Excerpt: "lexical.pdf"}}
-
-	_, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 3,
-		ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
-		Authorization: retrievalAuthorization(descriptor)})
-
-	require.ErrorIs(t, err, store.ErrNotFound)
-	assert.Zero(t, backend.lexicalCalls)
+	for _, acquireErr := range []error{store.ErrNotFound, errors.New("index acquisition failed")} {
+		t.Run(acquireErr.Error(), func(t *testing.T) {
+			searcher, backend, _, descriptor := retrievalSearcherFixture(t, true, 1)
+			backend.acquireErr = acquireErr
+			backend.lexical = []store.ExplainedLexicalCandidate{{Node: store.Node{ID: 5,
+				CurrentVersionID: "version-lexical", Name: "lexical.pdf"}, Path: "/lexical.pdf",
+				Match: store.SearchMatchName, EvidenceKind: "node_name", Excerpt: "lexical.pdf"}}
+			_, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 3,
+				ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
+				Authorization: retrievalAuthorization(descriptor)})
+			require.ErrorIs(t, err, acquireErr)
+			assert.Zero(t, backend.lexicalCalls)
+		})
+	}
 }
 
 func retrievalSearcherFixture(t *testing.T, required bool, scoped int) (
@@ -339,7 +325,7 @@ func retrievalSearcherFixture(t *testing.T, required bool, scoped int) (
 		Opened: generation, VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: descriptor},
 		Lease: store.VectorIndexReaderLease{ID: "lease", FencingToken: 1,
 			Generation: store.VectorIndexGenerationRecord{ID: strings.Repeat("5", 64),
-				VectorSpaceID: generation.Metadata().VectorSpaceID, Bytes: generation.Bytes(),
+				VectorSpaceID:          generation.Metadata().VectorSpaceID,
 				SourceManifestChecksum: strings.Repeat("c", 64),
 				IndexManifestChecksum:  generation.Metadata().Manifest.Checksum,
 				RowCount:               generation.Metadata().RowCount}},

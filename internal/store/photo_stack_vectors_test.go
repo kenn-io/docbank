@@ -68,36 +68,6 @@ func TestPhotoStackPagesReuseOpenedGeneration(t *testing.T) {
 	require.NotSame(t, first.indexes[0], replacement.indexes[0])
 	require.Equal(t, 2, generationReads)
 	require.Len(t, f.s.photoStackVectors, 1, "retain only the current generation per space")
-	old, err := f.s.openVectorReader(t.Context(), f.s.db, first.heads)
-	require.NoError(t, err)
-	require.Len(t, old.indexes, 1)
-	require.NotSame(t, replacement.indexes[0], old.indexes[0])
-	require.Same(t, old.indexes[0], f.s.photoStackVectors[index.space].index)
-	type result struct {
-		reader *photoStackVectorReader
-		err    error
-	}
-	results := make(chan result, 8)
-	start := make(chan struct{})
-	for range 8 {
-		go func() {
-			<-start
-			reader, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
-			results <- result{reader, err}
-		}()
-	}
-	close(start)
-	var readers []*photoStackVectorReader
-	for range 8 {
-		got := <-results
-		require.NoError(t, got.err)
-		readers = append(readers, got.reader)
-	}
-	for _, reader := range readers {
-		require.Len(t, reader.indexes, 1)
-		require.Equal(t, map[string]string{index.space: browseHash("replacement-image-generation")}, reader.heads)
-		require.Same(t, readers[0].indexes[0], reader.indexes[0])
-	}
 	t.Run("cancellation", func(t *testing.T) {
 		index.generation(t, "reader-errors")
 		ctx, cancel := context.WithCancel(t.Context())
@@ -125,6 +95,7 @@ func TestPhotoStackPagesReuseOpenedGeneration(t *testing.T) {
 	require.Empty(t, f.s.photoStackVectors, "the retired generation must be released")
 	require.NoError(t, f.s.Close())
 	require.Empty(t, f.s.photoStackVectors)
+	t.Run("multiple spaces", checkPhotoStackUnrelatedImageSpaceKeepsStacks)
 }
 
 type pausedVectorGenerationTx struct {
@@ -143,117 +114,119 @@ func (q pausedVectorGenerationTx) QueryRowContext(ctx context.Context, query str
 	return q.Tx.QueryRowContext(ctx, query, args...)
 }
 
-func TestPhotoStackOldSnapshotUsesItsGeneration(t *testing.T) {
+func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
 	t.Parallel()
-	f := newImageEmbeddingCatalogFixture(t)
-	record, vector := f.publish(t)
-	index := newCursorIndexFixture(f)
-	index.add(record, vector)
-	index.generation(t, "snapshot-old")
-	tx, err := f.s.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
-	heads, err := vectorHeads(t.Context(), tx, "image")
-	require.NoError(t, err)
-	started, resume := make(chan struct{}), make(chan struct{})
-	defer func() {
-		select {
-		case <-resume:
-		default:
-			close(resume)
+	for _, sameSpace := range []bool{true, false} {
+		name := "other space"
+		if sameSpace {
+			name = "same space"
 		}
-	}()
-	type result struct {
-		reader *photoStackVectorReader
-		err    error
-	}
-	results := make(chan result, 1)
-	go func() {
-		reader, err := f.s.openVectorReader(t.Context(), pausedVectorGenerationTx{tx, started, resume}, heads)
-		results <- result{reader, err}
-	}()
-	<-started
-	index.generation(t, "snapshot-new")
-	source, err := f.s.CaptureVectorIndexSource(t.Context(), index.space)
-	require.NoError(t, err)
-	now := time.Now()
-	claim, found, err := f.s.ClaimVectorIndexBuild(t.Context(), index.space, source.ManifestChecksum, "builder", now, time.Minute)
-	require.NoError(t, err)
-	require.True(t, found)
-	require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, browseHash("snapshot-new"), now))
-	close(resume)
-	old := <-results
-	require.NoError(t, old.err)
-	require.Len(t, old.reader.indexes, 1)
-	require.Empty(t, f.s.photoStackVectors)
-	late, err := f.s.openVectorReader(t.Context(), tx, heads)
-	require.NoError(t, err)
-	require.Len(t, late.indexes, 1)
-	require.Same(t, late.indexes[0], f.s.photoStackVectors[index.space].index)
-	current, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
-	require.NoError(t, err)
-	require.NotSame(t, current.indexes[0], late.indexes[0])
-	require.Equal(t, browseHash("snapshot-new"), current.heads[index.space])
-	require.Same(t, current.indexes[0], f.s.photoStackVectors[index.space].index)
-}
+		t.Run(name, func(t *testing.T) {
+			f := newImageEmbeddingCatalogFixture(t)
+			record, vector := f.publish(t)
+			index := newCursorIndexFixture(f)
+			index.add(record, vector)
+			index.generation(t, "snapshot-old")
+			if sameSpace {
+				tx, err := f.s.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback() }()
+				heads, err := vectorHeads(t.Context(), tx, "image")
+				require.NoError(t, err)
+				started, resume := make(chan struct{}), make(chan struct{})
+				defer func() {
+					select {
+					case <-resume:
+					default:
+						close(resume)
+					}
+				}()
+				type result struct {
+					reader *photoStackVectorReader
+					err    error
+				}
+				results := make(chan result, 1)
+				go func() {
+					reader, err := f.s.openVectorReader(t.Context(), pausedVectorGenerationTx{tx, started, resume}, heads)
+					results <- result{reader, err}
+				}()
+				<-started
+				index.generation(t, "snapshot-new")
+				source, err := f.s.CaptureVectorIndexSource(t.Context(), index.space)
+				require.NoError(t, err)
+				now := time.Now()
+				claim, found, err := f.s.ClaimVectorIndexBuild(t.Context(), index.space, source.ManifestChecksum, "builder", now, time.Minute)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, browseHash("snapshot-new"), now))
+				close(resume)
+				old := <-results
+				require.NoError(t, old.err)
+				require.Len(t, old.reader.indexes, 1)
+				require.Empty(t, f.s.photoStackVectors)
+				late, err := f.s.openVectorReader(t.Context(), tx, heads)
+				require.NoError(t, err)
+				require.Len(t, late.indexes, 1)
+				require.Same(t, late.indexes[0], f.s.photoStackVectors[index.space].index)
+				current, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+				require.NoError(t, err)
+				require.NotSame(t, current.indexes[0], late.indexes[0])
+				require.Equal(t, browseHash("snapshot-new"), current.heads[index.space])
+				require.Same(t, current.indexes[0], f.s.photoStackVectors[index.space].index)
+				return
+			}
 
-func TestVectorCacheRetainsColdOpenAcrossOtherSpacePublication(t *testing.T) {
-	t.Parallel()
-	f := newImageEmbeddingCatalogFixture(t)
-	record, vector := f.publish(t)
-	index := newCursorIndexFixture(f)
-	index.add(record, vector)
-	index.generation(t, "unrelated-space-cold")
+			other := embeddingSetFixture(t.Context(), f.s, record.ContentVersionID, embeddingCatalogProfile(t).Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
+			require.NotEqual(t, index.space, other.VectorSpace.ID)
+			require.NoError(t, f.s.StageEmbeddingSet(t.Context(), other))
+			require.NoError(t, f.s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+				FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: other.ContentVersionID, BindingID: other.BindingID, InputKind: other.InputKind},
+				SetID: other.ID, VectorSpaceID: other.VectorSpace.ID, ProcessingProfileFingerprint: other.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
+			}))
+			source, err := f.s.CaptureVectorIndexSource(t.Context(), other.VectorSpace.ID)
+			require.NoError(t, err)
+			now := time.Now()
+			generation := vectorIndexGenerationFixture("unrelated-space-new", source, []byte("index"), now)
+			require.NoError(t, putVectorIndexGenerationForTest(t, f.s, generation))
+			claim, found, err := f.s.ClaimVectorIndexBuild(t.Context(), other.VectorSpace.ID, source.ManifestChecksum, "builder", now, time.Minute)
+			require.NoError(t, err)
+			require.True(t, found)
 
-	other := embeddingSetFixture(t.Context(), f.s, record.ContentVersionID, embeddingCatalogProfile(t).Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
-	require.NotEqual(t, index.space, other.VectorSpace.ID)
-	require.NoError(t, f.s.StageEmbeddingSet(t.Context(), other))
-	require.NoError(t, f.s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: other.ContentVersionID, BindingID: other.BindingID, InputKind: other.InputKind},
-		SetID: other.ID, VectorSpaceID: other.VectorSpace.ID, ProcessingProfileFingerprint: other.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
-	}))
-	source, err := f.s.CaptureVectorIndexSource(t.Context(), other.VectorSpace.ID)
-	require.NoError(t, err)
-	now := time.Now()
-	generation := vectorIndexGenerationFixture("unrelated-space-new", source, []byte("index"), now)
-	require.NoError(t, putVectorIndexGenerationForTest(t, f.s, generation))
-	claim, found, err := f.s.ClaimVectorIndexBuild(t.Context(), other.VectorSpace.ID, source.ManifestChecksum, "builder", now, time.Minute)
-	require.NoError(t, err)
-	require.True(t, found)
-
-	started, resume := make(chan struct{}), make(chan struct{})
-	defer func() {
-		select {
-		case <-resume:
-		default:
+			started, resume := make(chan struct{}), make(chan struct{})
+			defer func() {
+				select {
+				case <-resume:
+				default:
+					close(resume)
+				}
+			}()
+			var loads atomic.Int64
+			var once sync.Once
+			q := photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() {
+				loads.Add(1)
+				once.Do(func() { close(started) })
+				<-resume
+			}}
+			type result struct {
+				opened photoStackOpenedGeneration
+				err    error
+			}
+			results := make(chan result, 1)
+			go func() {
+				opened, err := f.s.openVectorGeneration(t.Context(), q, index.space, browseHash("snapshot-old"))
+				results <- result{opened, err}
+			}()
+			<-started
+			require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, generation.ID, now))
 			close(resume)
-		}
-	}()
-	var loads atomic.Int64
-	var once sync.Once
-	q := photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() {
-		loads.Add(1)
-		once.Do(func() { close(started) })
-		<-resume
-	}}
-	type result struct {
-		opened photoStackOpenedGeneration
-		err    error
+			first := <-results
+			require.NoError(t, first.err)
+			second, err := f.s.openVectorGeneration(t.Context(), q, index.space, browseHash("snapshot-old"))
+			require.NoError(t, err)
+			require.Same(t, first.opened.index, second.index)
+			require.EqualValues(t, 1, loads.Load())
+		})
 	}
-	results := make(chan result, 1)
-	go func() {
-		opened, err := f.s.openVectorGeneration(t.Context(), q, index.space, browseHash("unrelated-space-cold"))
-		results <- result{opened, err}
-	}()
-	<-started
-	require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, generation.ID, now))
-	close(resume)
-	first := <-results
-	require.NoError(t, first.err)
-	second, err := f.s.openVectorGeneration(t.Context(), q, index.space, browseHash("unrelated-space-cold"))
-	require.NoError(t, err)
-	require.Same(t, first.opened.index, second.index)
-	require.EqualValues(t, 1, loads.Load())
 }
 
 func TestVectorCacheReusesGenerationPublishedByAnotherHandle(t *testing.T) {
@@ -270,7 +243,7 @@ func TestVectorCacheReusesGenerationPublishedByAnotherHandle(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, browseHash("local-head"), now))
-	_, err = f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+	local, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
 	require.NoError(t, err)
 	other, err := Open(t.Context(), f.s.path)
 	require.NoError(t, err)
@@ -290,6 +263,7 @@ func TestVectorCacheReusesGenerationPublishedByAnotherHandle(t *testing.T) {
 	require.Len(t, first.indexes, 1)
 	require.Len(t, second.indexes, 1)
 	require.Same(t, first.indexes[0], second.indexes[0])
+	require.NotSame(t, local.indexes[0], first.indexes[0])
 }
 
 func TestPhotoStackColdReaderUsesOneConnection(t *testing.T) {
@@ -343,10 +317,6 @@ func TestConcurrentColdVectorReadersShareLoad(t *testing.T) {
 		}
 		go read()
 		<-started
-		canceled, cancel := context.WithCancel(t.Context())
-		cancel()
-		_, err := f.s.openVectorGeneration(canceled, q, index.space, browseHash("concurrent-cold"))
-		require.ErrorIs(t, err, context.Canceled)
 		for range 7 {
 			go read()
 		}

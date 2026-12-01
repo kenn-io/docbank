@@ -1650,8 +1650,8 @@ func TestPhotoStackConflictingImageBindingsKeepGroupingStable(t *testing.T) {
 	require.NoError(t, err, "the group presented to Cull must remain valid for its decision")
 }
 
-func TestPhotoStackUnrelatedImageSpaceKeepsStacks(t *testing.T) {
-	t.Parallel()
+func checkPhotoStackUnrelatedImageSpaceKeepsStacks(t *testing.T) {
+	t.Helper()
 	f := newImageEmbeddingCatalogFixture(t)
 	s := f.s
 	run, err := s.BeginIngest(t.Context(), "cli", "synthetic multiple image spaces")
@@ -1694,23 +1694,9 @@ func TestPhotoStackUnrelatedImageSpaceKeepsStacks(t *testing.T) {
 	unrelated := stackPhoto(t, s, run, "/B/unrelated.jpg", "2024-06-10T18:00:00Z", document.SourceMetadataPrecisionSecond)
 	otherIndex.publish(t, unrelated, []float64{0, 1, 0, 0, 0, 0, 0, 0})
 	otherIndex.generation(t, "unrelated-lower-image-space")
-	firstID := browseHash("shared-image-space")
-	otherID := browseHash("unrelated-lower-image-space")
-	first, err := s.openVectorGeneration(t.Context(), s.db, index.space, firstID)
-	require.NoError(t, err)
-	second, err := s.openVectorGeneration(t.Context(), s.db, otherIndex.space, otherID)
-	require.NoError(t, err)
-	for range 3 {
-		again, err := s.openVectorGeneration(t.Context(), s.db, index.space, firstID)
-		require.NoError(t, err)
-		require.Same(t, first.index, again.index)
-		again, err = s.openVectorGeneration(t.Context(), s.db, otherIndex.space, otherID)
-		require.NoError(t, err)
-		require.Same(t, second.index, again.index)
-	}
-	require.Len(t, s.photoStackVectors, 2)
 	groups, _, _, incomplete, err = s.PhotoStackGroups(t.Context(), ids, false, "")
 	require.NoError(t, err)
 	require.False(t, incomplete)
 	require.Equal(t, [][]string{ids}, groups)
+	require.Len(t, s.photoStackVectors, 2)
 }

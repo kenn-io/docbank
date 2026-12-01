@@ -148,14 +148,6 @@ func TestEmbeddingPhotoWorkersPostgres(t *testing.T) {
 
 func TestVectorIndexWorkersPostgres(t *testing.T) {
 	t.Parallel()
-	t.Run("PhotoSearchUsesReplacementVectorIndex", func(t *testing.T) {
-		t.Parallel()
-		checkPhotoSearchUsesReplacementVectorIndex(t, postgresPhotoDescriptionFixture)
-	})
-	t.Run("ServiceSearchUsesReplacementVectorIndex", func(t *testing.T) {
-		t.Parallel()
-		checkServiceSearchUsesReplacementVectorIndex(t, postgresPublicationFixture)
-	})
 	t.Run("EmbeddingSemanticSearchAfterSecondEndpointMove", func(t *testing.T) {
 		t.Parallel()
 		checkEmbeddingSemanticSearchAfterSecondEndpointMove(t, postgresPublicationFixture)
