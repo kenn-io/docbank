@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync/atomic"
 
 	"go.kenn.io/docbank/internal/query"
 )
@@ -27,7 +28,15 @@ type IngestRun struct {
 	record           metadataIngest
 	operationalWatch bool
 	initialLabel     *string
+	state            *ingestRunState
 }
+
+type ingestRunState struct {
+	stored atomic.Bool
+}
+
+// Stored reports whether a committed write has published the run.
+func (r IngestRun) Stored() bool { return r.state != nil && r.state.stored.Load() }
 
 // ID returns the stable ingest identity.
 func (r IngestRun) ID() string { return r.record.ID }
@@ -96,7 +105,7 @@ func (s *Store) beginIngest(
 	if err := validateIngestRecord(record); err != nil {
 		return IngestRun{}, fmt.Errorf("validating ingest start: %w", err)
 	}
-	return IngestRun{record: record, operationalWatch: operationalWatch}, nil
+	return IngestRun{record: record, operationalWatch: operationalWatch, state: new(ingestRunState)}, nil
 }
 
 func validateProvenanceSourceFields(
@@ -445,14 +454,21 @@ func (s *Store) ingestFile(
 	var receipt ContentWriteReceipt
 	var added bool
 	var resolution IngestDirectoryResolution
+	stored := false
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		receipt, added, resolution, err = s.ingestFileTx(ctx, tx, run, parentID,
 			name, blobHash, size, mimeType, originalPath, originalMtime, options, physical...)
-		return err
+		if err != nil || run.state == nil || run.Stored() {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ingests WHERE id=$1)`, run.ID()).Scan(&stored)
 	})
 	if err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
+	}
+	if stored {
+		run.state.stored.Store(true)
 	}
 	return receipt, added, resolution, nil
 }
@@ -491,7 +507,7 @@ func (s *Store) ingestFileTx(
 		resolution IngestDirectoryResolution
 	)
 	ingestAdded := false
-	if run.initialLabel != nil || options.observeMembership {
+	if run.initialLabel != nil {
 		ingestAdded, err = s.ensureIngestRunForMutationTx(ctx, tx, run)
 		if err != nil {
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
@@ -538,6 +554,21 @@ func (s *Store) ingestFileTx(
 				return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("reading idempotent ingest node %d: %w", existingID, err)
 			}
 			if options.observeMembership {
+				if run.initialLabel == nil {
+					match, err := s.latestIngestObservationMatchesTx(ctx, tx, receipt.Node.ID, run, originalPath, originalMtime, receipt.Node.CurrentVersionID)
+					if err != nil {
+						return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
+					}
+					if match {
+						return receipt, false, resolution, nil
+					}
+				}
+				if run.initialLabel == nil {
+					ingestAdded, err = s.ensureIngestRunForMutationTx(ctx, tx, run)
+					if err != nil {
+						return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
+					}
+				}
 				provenance.NodeID = receipt.Node.ID
 				provenance.Identity, err = provenanceIdentity(provenance)
 				if err != nil {
@@ -567,6 +598,12 @@ func (s *Store) ingestFileTx(
 			return receipt, added, resolution, nil
 		}
 	}
+	if run.initialLabel == nil {
+		ingestAdded, err = s.ensureIngestRunForMutationTx(ctx, tx, run)
+		if err != nil {
+			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
+		}
+	}
 	active, err := auditAuthorityActiveTx(ctx, tx)
 	if err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
@@ -582,12 +619,6 @@ func (s *Store) ingestFileTx(
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 		}
 		authority, scopes, _, err = s.loadAuditedNodeAuthority(ctx, tx, parentID)
-		if err != nil {
-			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
-		}
-	}
-	if run.initialLabel == nil && !options.observeMembership {
-		ingestAdded, err = s.ensureIngestRunForMutationTx(ctx, tx, run)
 		if err != nil {
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 		}

@@ -364,13 +364,15 @@ func (s *Store) ReplaceContentForIngest(
 	var (
 		receipt ContentWriteReceipt
 		changed bool
+		stored  bool
 	)
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		prior, err := nodeByIDTx(ctx, tx, nodeID)
 		if err != nil {
 			return err
 		}
-		if prior.BlobHash == blobHash && prior.Size == size {
+		sameContent := prior.BlobHash == blobHash && prior.Size == size
+		if sameContent {
 			receipt, err = s.confirmContentWithReceiptTx(
 				ctx, tx, prior, ifRev, blobHash, size, prior.MimeType, physical...,
 			)
@@ -383,10 +385,20 @@ func (s *Store) ReplaceContentForIngest(
 		if err != nil {
 			return err
 		}
+		if sameContent && run.initialLabel == nil {
+			match, err := s.latestIngestObservationMatchesTx(ctx, tx, nodeID, run, originalPath, originalMtime, receipt.Node.CurrentVersionID)
+			if err != nil {
+				return err
+			}
+			if match {
+				return nil
+			}
+		}
 		ingestAdded, err := s.ensureIngestRunForMutationTx(ctx, tx, run)
 		if err != nil {
 			return err
 		}
+		stored = true
 		receipt.Node, err = s.observeOperationalIngestTx(
 			ctx, tx, run, receipt.Node, fact, ingestAdded, receipt.Node.CurrentVersionID,
 		)
@@ -398,6 +410,9 @@ func (s *Store) ReplaceContentForIngest(
 	})
 	if err != nil {
 		return ContentWriteReceipt{}, false, err
+	}
+	if stored && run.state != nil {
+		run.state.stored.Store(true)
 	}
 	return receipt, changed, nil
 }

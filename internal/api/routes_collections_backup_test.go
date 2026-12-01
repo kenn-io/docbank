@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -93,6 +94,11 @@ func TestCollectionAuthoritySurvivesPhysicalBackupRestore(t *testing.T) { //noli
 			require.NoError(t, err)
 			_, err = c.EnableAudit(t.Context(), preview.PreviewToken, true)
 			require.NoError(t, err)
+
+			info, err := os.Stat(source)
+			require.NoError(t, err)
+			modified := info.ModTime().Add(time.Hour)
+			require.NoError(t, os.Chtimes(source, modified, modified))
 
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/ingest", nil, map[string]any{
 				"paths": []string{source}, "dest": "/inbox",

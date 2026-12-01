@@ -319,6 +319,8 @@ list current nonempty runs. Collection membership follows documents as they
 move within the vault and reports current paths, sizes, and versions, while
 trashed files and superseded provenance disappear from live membership.
 Caller-supplied `embedded:` provenance never creates a collection.
+An unlabeled import that finds only unchanged files creates no collection; a
+labeled import still records them.
 
 Collection labels have a separate ETag and edit route. To update or clear a
 label, read `GET /api/v1/collections/{id}/label`, then send a `PUT` request to
@@ -379,13 +381,12 @@ Repeating the same source import does not create extra copies of its entries.
 Two differently named source files with identical bytes still import as two
 file entries that share stored content and have distinct version UUIDs.
 
-Each explicit filesystem rerun is still a new logical ingest run. When bytes
-already match a destination node, Docbank adds that existing node to the new
-run without creating a content version. Recording this new membership advances
-the node revision, even without a collection label or any flags, and the same
-applies to `--replace` when the bytes are identical. API clients holding the
-old ETag must refresh it before their next write, or `If-Match` returns
-`412 stale_revision`. Repeating the same observation within one run is a no-op.
+An unlabeled rerun with unchanged content and source details creates no
+collection and leaves node revisions unchanged, including with `--replace`.
+When an unlabeled rerun mixes unchanged and new files, its collection contains
+only the new files, and the unchanged files stay in their earlier collections.
+Recording new membership advances the affected node's revision. Repeating an
+observation within one run is a no-op.
 
 Digest-checked `POST /uploads` retries behave differently. An equal retry
 returns the existing node with an unchanged revision and does not return an

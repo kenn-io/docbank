@@ -32,7 +32,7 @@ func TestAuditedOperationalObservationsReplayOneOrTwoAttachments(t *testing.T) {
 	require.NoError(t, err)
 	observedFirst, added, err := s.IngestFileWithMembership(
 		t.Context(), run, scope.ID, "report.txt", metadataHashCurrent, 12,
-		"text/plain", "/synthetic/report.txt", "",
+		"text/plain", "/synthetic/report.txt", "2025-01-01T00:00:00Z",
 	)
 	require.NoError(t, err)
 	assert.False(t, added)
@@ -43,7 +43,7 @@ func TestAuditedOperationalObservationsReplayOneOrTwoAttachments(t *testing.T) {
 
 	second, added, err := s.IngestFileWithMembership(
 		t.Context(), run, scope.ID, "second.txt", fakeHash("c3"), 9,
-		"text/plain", "/synthetic/second.txt", "",
+		"text/plain", "/synthetic/second.txt", "2025-01-01T00:00:00Z",
 	)
 	require.NoError(t, err)
 	assert.False(t, added)
@@ -59,7 +59,7 @@ func TestAuditedOperationalObservationsReplayOneOrTwoAttachments(t *testing.T) {
 		WHERE content_version_id=?`, second.CurrentVersionID).Scan(&dirtyRevision))
 	replayed, added, err := s.IngestFileWithMembership(
 		t.Context(), run, scope.ID, "second.txt", fakeHash("c3"), 9,
-		"text/plain", "/synthetic/second.txt", "",
+		"text/plain", "/synthetic/second.txt", "2025-01-01T00:00:00Z",
 	)
 	require.NoError(t, err)
 	assert.False(t, added)

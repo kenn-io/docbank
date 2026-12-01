@@ -88,14 +88,6 @@ func reportPath(path string) string {
 	return strconv.QuoteToASCII(path)
 }
 
-func describeSources(sources []string) string {
-	quoted := make([]string, len(sources))
-	for i, source := range sources {
-		quoted[i] = strconv.QuoteToASCII(source)
-	}
-	return "[" + strings.Join(quoted, ", ") + "]"
-}
-
 // Report summarizes an ingest run.
 type Report struct {
 	IngestID string
@@ -537,13 +529,13 @@ func (ing *Ingester) AddPathsWithSelection(
 			return rep, fmt.Errorf("resolving destination %q: %w", destPath, err)
 		}
 		dest.id = directory.ID
-		files.run, err = ing.Store.BeginIngest(ctx, "cli", describeSources(sources))
+		files.run, err = ing.Store.BeginIngest(ctx, "cli", store.DescribeSourceSet(sources))
 		if err != nil {
 			return rep, err
 		}
 	} else {
 		files.run, err = ing.Store.BeginIngestWithLabel(
-			ctx, "cli", describeSources(sources), opts.CollectionLabel,
+			ctx, "cli", store.DescribeSourceSet(sources), opts.CollectionLabel,
 		)
 		if err != nil {
 			return rep, err
@@ -936,7 +928,9 @@ func (files *filesystemIngest) recordOutcome(
 		rep.Failed = append(rep.Failed, FileError{Path: reportPath(sourcePath), Err: err})
 	} else {
 		files.applyResolution(resolution)
-		rep.IngestID = files.run.ID()
+		if files.run.Stored() {
+			rep.IngestID = files.run.ID()
+		}
 		if added {
 			rep.Added++
 		} else {
