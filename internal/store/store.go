@@ -50,9 +50,9 @@ type Store struct {
 	vectorSourceMu         sync.Mutex
 	vectorSourceMemos      map[string]vectorSourceMemo
 	photoStackVectorsMu    sync.Mutex
-	vectorCacheVersion     uint64
+	vectorCacheVersion     map[string]uint64
+	vectorCacheClosed      bool
 	vectorCacheHeads       map[string]string
-	vectorOpenCalls        map[vectorOpenKey]*vectorOpenCall
 	vectorPublicationMu    WaitRWMutex
 	photoStackVectors      map[string]photoStackOpenedGeneration
 	photoHiddenNow         func() time.Time
@@ -364,7 +364,7 @@ func (s *Store) Close() error {
 	s.photoStackVectorsMu.Lock()
 	s.photoStackVectors = nil
 	s.vectorCacheHeads = nil
-	s.vectorCacheVersion++
+	s.vectorCacheClosed = true
 	s.photoStackVectorsMu.Unlock()
 	return err
 }
