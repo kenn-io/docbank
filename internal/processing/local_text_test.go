@@ -829,6 +829,7 @@ func TestLocalTextInheritedGrantDoesNotUndoConcurrentRevocation(t *testing.T) {
 }
 
 func TestLocalTextReportPlanStorageFailure(t *testing.T) {
+	t.Parallel()
 	for _, report := range []bool{false, true} {
 		for _, serverSwitch := range []bool{false, true} {
 			t.Run(fmt.Sprintf("report=%t/switch=%t", report, serverSwitch), func(t *testing.T) {
@@ -863,6 +864,7 @@ func TestLocalTextReportPlanStorageFailure(t *testing.T) {
 }
 
 func TestLocalTextReportNewProfile(t *testing.T) {
+	t.Parallel()
 	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
 	setup.Selected = ""
 	var saved string
@@ -881,6 +883,7 @@ func TestLocalTextReportNewProfile(t *testing.T) {
 }
 
 func TestLocalTextReportMovingFallbackNote(t *testing.T) {
+	t.Parallel()
 	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
 	var saved string
 	move := newLocalTextMoveSetup(t, setup.Service, &saved)
