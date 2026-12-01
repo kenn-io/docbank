@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -292,59 +293,60 @@ func checkEmbeddingJobClockStepOrdering(t *testing.T, open func(*testing.T) *Sto
 	require.Greater(t, reclaimed.Epoch, int64(1))
 }
 
-func checkEmbeddingJobClockStepConcurrentFailure(t *testing.T, open func(*testing.T) *Store) {
-	t.Helper()
+func TestEmbeddingJobClockStepConcurrentFailure(t *testing.T) {
 	t.Parallel()
-	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
+	s, versionID, profile, _ := seedEmbeddingCatalog(t, newTestStore(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "clock-concurrent")
 	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
 	require.NoError(t, err)
-	locked := make(chan struct{})
-	release := make(chan struct{})
-	writerDone := make(chan error, 1)
-	at := time.Now().UTC()
-	failureAt := at.Add(time.Nanosecond)
-	go func() {
-		writerDone <- s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-			close(locked)
-			<-release
-			_, err := tx.ExecContext(t.Context(), `UPDATE embedding_jobs SET state='retry_wait',available_at=$1 WHERE job_id=$2`, failureAt.Add(embeddingJobRetryDelay).Format(timestampLayout), job.ID)
-			return err
-		})
-	}()
-	<-locked
-	claimDone := make(chan error, 1)
-	claimStarted := make(chan struct{})
-	go func() {
-		close(claimStarted)
-		_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, 5*time.Minute, []string{request.Descriptor.Fingerprint})
-		if err == nil && found {
-			err = fmt.Errorf("claimed before retry deadline")
+	s.writeDB.SetMaxOpenConns(1)
+	synctest.Test(t, func(t *testing.T) {
+		locked := make(chan struct{})
+		release := make(chan struct{})
+		writerDone := make(chan error, 1)
+		at := time.Now().UTC()
+		failureAt := at.Add(100 * time.Millisecond)
+		go func() {
+			writerDone <- s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+				close(locked)
+				<-release
+				_, err := tx.ExecContext(t.Context(), `UPDATE embedding_jobs SET state='retry_wait',available_at=$1 WHERE job_id=$2`, failureAt.Add(embeddingJobRetryDelay).Format(timestampLayout), job.ID)
+				return err
+			})
+		}()
+		<-locked
+		claimDone := make(chan error, 1)
+		go func() {
+			_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, 5*time.Minute, []string{request.Descriptor.Fingerprint})
+			if err == nil && found {
+				err = fmt.Errorf("claimed before retry deadline")
+			}
+			claimDone <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-claimDone:
+			close(release)
+			<-writerDone
+			t.Fatalf("claim returned while writer held: %v", err)
+		default:
 		}
-		claimDone <- err
-	}()
-	<-claimStarted
-	select {
-	case err := <-claimDone:
+		time.Sleep(300 * time.Millisecond)
 		close(release)
-		<-writerDone
-		t.Fatalf("claim returned while writer held: %v", err)
-	default:
-	}
-	close(release)
-	require.NoError(t, <-writerDone)
-	require.NoError(t, <-claimDone)
-	var raw string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT available_at FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&raw))
-	require.Equal(t, failureAt.Add(embeddingJobRetryDelay).Format(timestampLayout), raw)
-	for _, when := range []time.Time{at.Add(embeddingJobRetryDelay), failureAt.Add(embeddingJobRetryDelay - time.Nanosecond)} {
-		_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", when, 5*time.Minute, []string{request.Descriptor.Fingerprint})
+		require.NoError(t, <-writerDone)
+		require.NoError(t, <-claimDone)
+		var raw string
+		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT available_at FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&raw))
+		require.Equal(t, failureAt.Add(embeddingJobRetryDelay).Format(timestampLayout), raw)
+		for _, when := range []time.Time{at.Add(embeddingJobRetryDelay), failureAt.Add(embeddingJobRetryDelay - time.Nanosecond)} {
+			_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", when, 5*time.Minute, []string{request.Descriptor.Fingerprint})
+			require.NoError(t, err)
+			require.False(t, found)
+		}
+		_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", failureAt.Add(embeddingJobRetryDelay), 5*time.Minute, []string{request.Descriptor.Fingerprint})
 		require.NoError(t, err)
-		require.False(t, found)
-	}
-	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", failureAt.Add(embeddingJobRetryDelay), 5*time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
+		require.True(t, found)
+	})
 }
 
 func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*testing.T) *Store) {
