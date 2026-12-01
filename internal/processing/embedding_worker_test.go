@@ -1244,6 +1244,7 @@ func embeddingWorkerWithFixture(tb testing.TB, makeFixture publicationFixtureFac
 }
 
 func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publicationFixtureFactory, kind document.EmbeddingInputKind, descriptor *document.EmbeddingDescriptor, additionalBindings ...string) (publicationFixture, *embeddingWorkerFixture, *EmbeddingWorker, store.EmbeddingJobRequest, EmbeddingWorkerConfig) {
+	tb.Helper()
 	return embeddingWorkerWithCredentialFixture(tb, makeFixture, kind, descriptor, "", additionalBindings...)
 }
 
@@ -2996,12 +2997,13 @@ func TestEmbeddingWorkerReservesCredentialDuringProviderCall(t *testing.T) {
 			return result
 		}
 		fixture.catalog.enqueue(first)
+		firstWorker, secondWorker := fixture.worker(t), fixture.worker(t)
 		firstDone := make(chan error, 1)
-		go func() { _, err := fixture.worker(t).ScanOnce(t.Context()); firstDone <- err }()
+		go func() { _, err := firstWorker.ScanOnce(t.Context()); firstDone <- err }()
 		<-started
 		fixture.catalog.enqueue(second)
 		secondDone := make(chan error, 1)
-		go func() { _, err := fixture.worker(t).ScanOnce(t.Context()); secondDone <- err }()
+		go func() { _, err := secondWorker.ScanOnce(t.Context()); secondDone <- err }()
 		synctest.Wait()
 		calls := fixture.runtime.callCount("second")
 		close(finish)

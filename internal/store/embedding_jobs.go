@@ -404,17 +404,16 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			if err != nil {
 				return err
 			}
+			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var fingerprint string
 				var raw []byte
 				if err := rows.Scan(&fingerprint, &raw); err != nil {
-					rows.Close()
-					return err
+					return errors.Join(err, rows.Close())
 				}
 				var profile document.ProcessingProfileV1
 				if err := json.Unmarshal(raw, &profile); err != nil {
-					rows.Close()
-					return err
+					return errors.Join(err, rows.Close())
 				}
 				for _, binding := range profile.Embeddings {
 					if slices.Contains(excluded, EmbeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}) {
