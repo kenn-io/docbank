@@ -1332,6 +1332,7 @@ func checkEmbeddingJobReleasePreservesSuccessorClaim(t *testing.T, open func(*te
 	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), wrongOwner, at))
 	require.NoError(t, s.ValidateEmbeddingWork(t.Context(), first, work, at))
 	require.Equal(t, 1, claimCount())
+	at = at.Add(2 * time.Minute)
 	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), first, at))
 	require.Equal(t, 0, claimCount())
 	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), first, at))

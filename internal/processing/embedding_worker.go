@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
@@ -298,6 +299,7 @@ type EmbeddingWorker struct {
 	reconcileAt                                    time.Time
 	reconcile                                      embeddingReconcileState
 	imageRejections                                map[store.ImagePreparationRejectionKey]struct{}
+	pendingReleases                                []EmbeddingWorkClaim
 
 	// injectedWait makes wait replace the idle wait between scans too.
 	injectedWait bool
@@ -372,9 +374,9 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 	if worker == nil {
 		return errors.New("embedding worker is nil")
 	}
-	baseDelay := min(max(worker.retryBaseDelay, worker.idleDelay), worker.maxRetryDelay)
-	delay := baseDelay
-	failing := false
+	delay := backoff.NewExponentialBackOff()
+	delay.InitialInterval = min(max(worker.retryBaseDelay, worker.idleDelay), worker.maxRetryDelay)
+	delay.MaxInterval, delay.Multiplier, delay.RandomizationFactor = worker.maxRetryDelay, 2, 0
 	// found records whether any scan since the last idle wait processed work.
 	found := false
 	for {
@@ -387,18 +389,13 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 				return err
 			}
 			jobs.ReportErrorSummary(ctx, err, "Embedding storage unavailable; retrying.")
-			failing = true
-			if err := worker.wait(ctx, delay); err != nil {
+			if err := worker.wait(ctx, delay.NextBackOff()); err != nil {
 				return err
 			}
-			delay = min(delay, worker.maxRetryDelay-delay) + delay
 			continue
 		}
-		delay = baseDelay
-		if failing {
-			jobs.ReportError(ctx, nil)
-			failing = false
-		}
+		delay.Reset()
+		jobs.ReportError(ctx, nil)
 		if processed > 0 {
 			found = true
 			continue
@@ -429,6 +426,9 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 	reconciled := false
 	for {
 		if err := ctx.Err(); err != nil {
+			return processed, err
+		}
+		if err := worker.retryReleases(ctx); err != nil {
 			return processed, err
 		}
 		var claim EmbeddingWorkClaim
@@ -516,13 +516,16 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			return processed, err
 		}
 		if !found {
+			if len(worker.pendingReleases) > 0 {
+				return processed, ErrEmbeddingPersistence
+			}
 			return processed, nil
 		}
 		processed++
 		jobs.ReportBusy(ctx, true)
 		err := worker.processClaim(ctx, claim, work)
 		jobs.ReportBusy(ctx, false)
-		if err == nil {
+		if err == nil && len(worker.pendingReleases) == 0 {
 			jobs.ReportError(ctx, nil)
 		}
 		if err != nil {
@@ -530,9 +533,8 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 				return processed, err
 			}
 			if errors.Is(err, ErrEmbeddingPersistence) {
-				_ = worker.gate.MutateContext(ctx, func() error {
-					return worker.catalog.ReleaseEmbeddingWork(ctx, claim, worker.clock().UTC())
-				})
+				worker.pendingReleases = append(worker.pendingReleases, claim)
+				_ = worker.retryReleases(ctx)
 				return processed, err
 			}
 			if !isEmbeddingWorkFence(err) {
@@ -545,6 +547,27 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			}
 		}
 	}
+}
+
+// retryReleases keeps failed publications out of the provider retry budget.
+// Other work may proceed while a pending claim is still leased.
+func (worker *EmbeddingWorker) retryReleases(ctx context.Context) error {
+	pending := worker.pendingReleases[:0]
+	expired := false
+	for _, claim := range worker.pendingReleases {
+		err := worker.gate.MutateContext(ctx, func() error {
+			return worker.catalog.ReleaseEmbeddingWork(ctx, claim, worker.clock().UTC())
+		})
+		if err != nil {
+			pending = append(pending, claim)
+			expired = expired || !worker.clock().Before(claim.LeaseExpiresAt)
+		}
+	}
+	worker.pendingReleases = pending
+	if expired {
+		return ErrEmbeddingPersistence
+	}
+	return nil
 }
 
 // RunJob processes one exact ready embedding job without consuming unrelated

@@ -576,14 +576,15 @@ func (s *Store) BeginEmbeddingProviderEgress(ctx context.Context, claim Embeddin
 }
 
 // ReleaseEmbeddingWork makes a stopped attempt immediately claimable again.
-// Completed jobs and claims owned by a successor are left unchanged.
+// Completed jobs and claims owned by a successor are left unchanged, even if
+// the stopped attempt's lease has expired.
 func (s *Store) ReleaseEmbeddingWork(ctx context.Context, claim EmbeddingJobClaim, at time.Time) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE embedding_jobs
 			SET state='queued',claim_owner=NULL,lease_expires_at=NULL,claim_count=claim_count-1,available_at=$1,updated_at=$2
-			WHERE job_id=$3 AND state='running' AND claim_owner=$4 AND claim_epoch=$5 AND lease_expires_at>$6`,
+			WHERE job_id=$3 AND state='running' AND claim_owner=$4 AND claim_epoch=$5`,
 			at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout),
-			claim.AttemptID, storedString(s.postgresSchema != "", claim.Owner), claim.Epoch, at.UTC().Format(timestampLayout))
+			claim.AttemptID, storedString(s.postgresSchema != "", claim.Owner), claim.Epoch)
 		if err != nil {
 			return err
 		}

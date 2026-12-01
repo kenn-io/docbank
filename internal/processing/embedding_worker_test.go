@@ -2019,6 +2019,93 @@ func TestEmbeddingWorkerRecoversPublicationOutage(t *testing.T) {
 	})
 }
 
+func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+		job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+		require.NoError(t, err)
+		firstVersion := request.ContentVersionID
+		data := mediatest.PNG(2, 2, color.White)
+		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "second.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		request.ContentVersionID = node.CurrentVersionID
+		request.InputGeneration.ID = workerHash("second-generation")
+		request.InputGeneration.SourceVersionID = node.CurrentVersionID
+		request.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+		second, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+		require.NoError(t, err)
+		catalog := &unavailableEmbeddingStore{Store: fixture.catalog, publishFailures: 1, releaseErr: errors.New("synthetic storage outage")}
+		worker.catalog, worker.authority = catalog, catalog
+		now := time.Now()
+		worker.clock = func() time.Time { return now }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+		worker.injectedWait = true
+		waits := 0
+		worker.wait = func(ctx context.Context, _ time.Duration) error {
+			waits++
+			if waits <= 5 {
+				assert.Equal(t, "Embedding storage unavailable; retrying.", supervisor.Snapshot()[0].ErrorSummary)
+				if waits == 2 {
+					firstStatus, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
+					require.NoError(t, err)
+					secondStatus, err := fixture.catalog.EmbeddingJobByID(t.Context(), second.ID)
+					require.NoError(t, err)
+					assert.Contains(t, []string{firstStatus.State, secondStatus.State}, "completed")
+				}
+				if waits > 1 {
+					now = now.Add(worker.leaseDuration + time.Second)
+				}
+				if waits == 5 {
+					catalog.releaseErr = nil
+					catalog.publishFailures = 0
+				}
+				return nil
+			}
+			cancel()
+			return ctx.Err()
+		}
+		require.NoError(t, supervisor.Start("process:embeddings", worker.Run))
+		synctest.Wait()
+		require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
+		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "completed", status.State)
+		assert.Empty(t, status.FailureCode)
+		status, err = fixture.catalog.EmbeddingJobByID(t.Context(), second.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "completed", status.State)
+		spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
+		require.NoError(t, err)
+		require.Len(t, spaces, 1)
+		index, err := NewIndexWorker(IndexWorkerConfig{
+			Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext,
+			Owner: "recovery-test", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
+			ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+				return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
+			},
+		})
+		require.NoError(t, err)
+		_, err = index.Rebuild(t.Context(), spaces[0])
+		require.NoError(t, err)
+		provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: "query", descriptor: fake.descriptor}
+		searcher, err := retrieval.NewSearcher(retrieval.SearcherConfig{Backend: fixture.catalog, Encoders: provider, Owner: "recovery-test", LeaseDuration: time.Minute})
+		require.NoError(t, err)
+		report, err := searcher.Search(t.Context(), retrieval.Query{
+			Text: "synthetic", Mode: retrieval.ModeSemantic, Limit: 10,
+			Scope: store.SearchOptions{MIMEType: "image/png"}, ProcessingProfileFingerprint: request.Profile.Fingerprint, BindingID: request.BindingID,
+			Authorization: document.EmbeddingAuthorization{ProviderID: fake.descriptor.ID, DescriptorFingerprint: fake.descriptor.Fingerprint, PolicyFingerprint: fake.descriptor.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: 1 << 20, MaxResponseBytes: 1 << 20},
+		})
+		require.NoError(t, err)
+		require.Len(t, report.Results, 2)
+		assert.ElementsMatch(t, []string{firstVersion, node.CurrentVersionID}, []string{report.Results[0].Document.ContentVersionID, report.Results[1].Document.ContentVersionID})
+	})
+}
+
 func TestEmbeddingWorkerRecoversProviderAuthorization(t *testing.T) {
 	t.Parallel()
 	checkEmbeddingWorkerRecoversProviderAuthorization(t, newPublicationFixture)
