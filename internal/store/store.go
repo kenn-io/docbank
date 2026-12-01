@@ -53,6 +53,7 @@ type Store struct {
 	vectorCacheVersion     map[string]uint64
 	vectorCacheClosed      bool
 	vectorCacheHeads       map[string]string
+	vectorOpenCalls        map[vectorOpenKey]*vectorOpenCall
 	vectorPublicationMu    WaitRWMutex
 	photoStackVectors      map[string]photoStackOpenedGeneration
 	photoHiddenNow         func() time.Time
