@@ -220,6 +220,9 @@ func (c *Connection) PushUpload(
 	if source.ModifiedAt != "" {
 		query.ModifiedAt = &source.ModifiedAt
 	}
+	if content.PreviousCursor != "" {
+		query.PreviousCursor = &content.PreviousCursor
+	}
 	resp, err := streamUpload(ctx, content.Name, mimeType, body, func(
 		ctx context.Context, response **http.Response, editor clientruntime.RequestEditorFn,
 	) error {

@@ -249,6 +249,10 @@ func checkWatchAndPushPostgres(t *testing.T) {
 		cursors = append(cursors, page...)
 		after = page[0].Ref
 	}
+	for i := range cursors {
+		require.NotEmpty(t, cursors[i].Token)
+		cursors[i].Token = ""
+	}
 	require.Equal(t, []PushCursor{
 		{Ref: "B.txt", NodeID: first.ID, Hash: content.Hash, Size: 16},
 		{Ref: "_x.txt", NodeID: second.ID, Hash: content.Hash, Size: 16},

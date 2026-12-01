@@ -226,11 +226,15 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 		return "", err
 	}
 	defer release()
+	previousCursor := store.PushSourceAbsent
+	if known {
+		previousCursor = cursor.Token
+	}
 	receipt, err := p.connection.PushUpload(ctx, store.PushSource{
 		Name: p.opts.Folder.Name, Ref: file.Ref,
 		ModifiedAt: file.Info.ModTime().UTC().Format(time.RFC3339Nano),
 	}, store.PushContent{
-		RunID:      runID,
+		RunID: runID, PreviousCursor: previousCursor,
 		ParentPath: path.Join(p.opts.Folder.Destination, path.Dir(file.Ref)),
 		Name:       path.Base(file.Ref), Hash: digest, Size: file.Info.Size(), MIMEType: mimeType,
 	}, contextReader{ctx: ctx, reader: file.File})

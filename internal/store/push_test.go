@@ -9,6 +9,75 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPushPreviousCursor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, previous, upload, outcome string
+		stale                           bool
+	}{
+		{"absent", PushSourceAbsent, fakeHash("c3"), "", true},
+		{"current", "current", fakeHash("a1"), "updated", false},
+		{"same bytes", PushSourceAbsent, fakeHash("b2"), "skipped", false},
+		{"old client", "", fakeHash("a1"), "updated", false},
+		{"purged", "initial", fakeHash("c3"), "", true},
+		{"bytes returned", "initial", fakeHash("c3"), "", true},
+		{"watch token", "initial", fakeHash("c3"), "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			source := PushSource{Name: "laptop", Ref: "file.txt"}
+			content := PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("b2"), Size: 3, MIMEType: "text/plain"}
+			var original Node
+			var err error
+			if tc.name == "watch token" {
+				run, err := s.BeginIngest(t.Context(), "watch", source.Name)
+				require.NoError(t, err)
+				original, err = s.IngestFileExact(t.Context(), run, s.RootID(), content.Name, content.Hash, content.Size, content.MIMEType, source.Ref, "")
+				require.NoError(t, err)
+			} else {
+				original, _, err = s.AcceptPush(t.Context(), source, content)
+			}
+			require.NoError(t, err)
+			initial := requirePushCursor(t, s, source)
+			if tc.previous == "initial" || tc.previous == "current" {
+				tc.previous = initial.Token
+			}
+			switch tc.name {
+			case "purged":
+				_, _, err = s.Trash(t.Context(), original.ID, original.Revision)
+				require.NoError(t, err)
+				_, err = s.TrashEmpty(t.Context(), 0, true)
+				require.NoError(t, err)
+			case "bytes returned", "watch token":
+				for _, hash := range []string{fakeHash("a1"), fakeHash("b2")} {
+					content.RunID, content.Hash, content.PreviousCursor = testRunID(t), hash, requirePushCursor(t, s, source).Token
+					original, _, err = s.AcceptPush(t.Context(), source, content)
+					require.NoError(t, err)
+				}
+			}
+			content.RunID, content.Hash, content.PreviousCursor = testRunID(t), tc.upload, tc.previous
+			node, outcome, err := s.AcceptPush(t.Context(), source, content)
+			if tc.stale {
+				require.Error(t, err)
+				require.ErrorIs(t, err, ErrStaleRevision)
+				if tc.name == "purged" {
+					_, err = s.NodeByID(t.Context(), original.ID)
+					require.ErrorIs(t, err, ErrNotFound)
+					_, found := findPushCursor(t, s, source)
+					assert.False(t, found)
+				} else {
+					assert.Equal(t, original.CurrentVersionID, requireNodeByID(t, s, original.ID).CurrentVersionID)
+					assert.Equal(t, fakeHash("b2"), requirePushCursor(t, s, source).Hash)
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.outcome, outcome)
+			assert.Equal(t, tc.upload, node.BlobHash)
+		})
+	}
+}
+
 func TestPushPreservesIndependentEditAndPortableCursor(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

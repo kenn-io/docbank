@@ -82,6 +82,16 @@ identity under that push name, one page at a time. This step also checks your
 key and push name before reading any files, so mistakes there fail right away
 even with `--watch`.
 
+If another computer pushes the same name and path after this client fetched
+those hashes, an upload with different bytes is listed as `failed` and the
+other computer's version stays current. An upload with the same bytes is skipped.
+Push again from this computer to make its copy the newest version. If the source
+is purged after the client fetched its cursor, the upload is also refused. Push
+again to deliberately recreate the source. A rerun also uploads other local files that differ,
+including files changed only on the other computer. The check needs a client and
+a daemon from a release that includes it; if either is older, the last upload to
+arrive becomes current.
+
 A one-shot run hashes every local file. In watch mode, periodic scans compare
 file identity, size, modification time, and native change time. They reread
 changed files, or every file if the filesystem reports no change time, while

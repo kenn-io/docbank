@@ -29349,6 +29349,9 @@ type UploadPushFileQuery struct {
 	// ModifiedAt Original source modification time in canonical UTC RFC3339Nano
 	ModifiedAt *string `json:"modified_at,omitempty"`
 
+	// PreviousCursor Last observed source cursor token, or none if the source was absent
+	PreviousCursor *string `json:"previous_cursor,omitempty"`
+
 	// RunID UUIDv4 naming the client's scan; every file one run accepts joins one ingest run
 	RunID uuid.UUID `json:"run_id"`
 }

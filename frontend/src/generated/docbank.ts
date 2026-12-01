@@ -7805,6 +7805,7 @@ export interface PushSourceCursor {
   /** @minimum 0 */
   size: number;
   source_ref: string;
+  token: string;
   trashed: boolean;
 }
 
@@ -10447,6 +10448,11 @@ source_ref: string;
  * @maxLength 64
  */
 modified_at?: string;
+/**
+ * Last observed source cursor token, or none if the source was absent
+ * @maxLength 64
+ */
+previous_cursor?: string;
 /**
  * UUIDv4 naming the client's scan; every file one run accepts joins one ingest run
  */

@@ -17661,6 +17661,8 @@ components:
           type: integer
         source_ref:
           type: string
+        token:
+          type: string
         trashed:
           type: boolean
       required:
@@ -17669,6 +17671,7 @@ components:
         - hash
         - size
         - trashed
+        - token
       type: object
       x-go-type: api.PushSourceCursor
       x-go-type-import:
@@ -31489,6 +31492,12 @@ paths:
         - description: Original source modification time in canonical UTC RFC3339Nano
           in: query
           name: modified_at
+          schema:
+            maxLength: 64
+            type: string
+        - description: Last observed source cursor token, or none if the source was absent
+          in: query
+          name: previous_cursor
           schema:
             maxLength: 64
             type: string

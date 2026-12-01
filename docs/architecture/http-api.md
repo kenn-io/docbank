@@ -2865,8 +2865,8 @@ than a one-minute deadline.
 `GET /push/sources?push_name=<name>&after=<source_ref>&limit=<1-1000>` pages
 through one push name's cursors in `source_ref` byte order, with `limit`
 defaulting to 1000. Each item returns `source_ref`, `node_id`, `hash`, `size`,
-and `trashed`, where `hash` and `size` record the last accepted source
-observation (which can differ from the node's current head after an independent
+`trashed`, and an opaque `token`. The `hash` and `size` record the last accepted
+source observation (which can differ from the node's current head after an independent
 edit). `next` gives the `after` value for the next page and is absent on the
 last page. The read grants no authority. The client reads every page at
 startup, checking its key and push name before reading any file, and reads them
@@ -2896,6 +2896,14 @@ admission limits, maintenance gate, and timeout exemption of
 - `run_id`: a UUIDv4 the client chooses for one scan. Every file accepted with
   the same `run_id` joins one operational ingest run (one import collection).
   A `run_id` that names another source's run returns `409`.
+
+Optional `previous_cursor` carries the source's last observed `token`, or
+`none` if the source was absent from the listing. It has a maximum length of
+64 characters. If the source changed after the listing, an upload with different
+bytes returns `412 stale_revision`. An upload matching the current source bytes
+returns `200 skipped`. If the source was purged after the listing, the upload
+returns `412 stale_revision`. Omit `previous_cursor` to accept
+the last upload to arrive.
 
 Optional `modified_at` carries the original source modification time in
 canonical UTC RFC3339Nano. `parent_path` and `name` place only a new node, and

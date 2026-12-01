@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -50,6 +51,9 @@ func ValidatePushRunID(runID string) error {
 	}
 	return nil
 }
+
+// PushSourceAbsent is the cursor a client sends when it saw no source.
+const PushSourceAbsent = "none"
 
 // ValidatePushRef checks a canonical source-relative slash path.
 func ValidatePushRef(ref string) error {
@@ -133,6 +137,7 @@ type PushCursor struct {
 	Hash    string
 	Size    int64
 	Trashed bool
+	Token   string
 }
 
 // MaxPushCursorPage bounds one page of PushCursors.
@@ -162,11 +167,11 @@ func (s *Store) PushCursors(ctx context.Context, name, after string, limit int) 
 			THEN convert_from(w.source_ref,'UTF8') END`
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+pushRef+`, p.node_id, p.blob_hash, p.size, n.trashed_at IS NOT NULL
+		SELECT `+pushRef+`, p.node_id, p.blob_hash, p.size, n.trashed_at IS NOT NULL, p.accepted_at
 		FROM push_sources p JOIN nodes n ON n.id=p.node_id
 		WHERE p.push_name=$1 AND p.source_ref>$2
 		UNION ALL
-		SELECT w.source_ref, w.node_id, w.blob_hash, w.size, n.trashed_at IS NOT NULL
+		SELECT w.source_ref, w.node_id, w.blob_hash, w.size, n.trashed_at IS NOT NULL, ''
 		FROM watch_sources w JOIN nodes n ON n.id=w.node_id
 		WHERE w.watch_name=$3 AND w.source_ref>$4 AND NOT EXISTS (
 			SELECT 1 FROM push_sources p WHERE `+watchDuplicate+`)
@@ -178,9 +183,11 @@ func (s *Store) PushCursors(ctx context.Context, name, after string, limit int) 
 	cursors := make([]PushCursor, 0, limit)
 	for rows.Next() {
 		var cursor PushCursor
-		if err := rows.Scan(&cursor.Ref, &cursor.NodeID, &cursor.Hash, &cursor.Size, &cursor.Trashed); err != nil {
+		var acceptedAt string
+		if err := rows.Scan(&cursor.Ref, &cursor.NodeID, &cursor.Hash, &cursor.Size, &cursor.Trashed, &acceptedAt); err != nil {
 			return nil, fmt.Errorf("reading push cursor: %w", err)
 		}
+		cursor.Token = cmp.Or(acceptedAt, cursor.Hash)
 		cursors = append(cursors, cursor)
 	}
 	if err := rows.Err(); err != nil {
@@ -194,12 +201,13 @@ func (s *Store) PushCursors(ctx context.Context, name, after string, limit int) 
 // collection. ParentPath and Name place a newly created node; an existing
 // source keeps its node wherever it is.
 type PushContent struct {
-	RunID      string
-	ParentPath string
-	Name       string
-	Hash       string
-	Size       int64
-	MIMEType   string
+	RunID          string
+	ParentPath     string
+	Name           string
+	Hash           string
+	Size           int64
+	MIMEType       string
+	PreviousCursor string
 }
 
 // AcceptPush records verified bytes and their source atomically. A new source
@@ -228,6 +236,9 @@ func (s *Store) AcceptPush(
 		state, stateErr := pushStateTx(ctx, tx, source.Name, source.Ref, s.postgresSchema != "")
 		switch {
 		case errors.Is(stateErr, ErrNotFound):
+			if content.PreviousCursor != "" && content.PreviousCursor != PushSourceAbsent {
+				return fmt.Errorf("%w: the source was removed after this push read it; push again to upload this copy", ErrStaleRevision)
+			}
 			plan := IngestDirectoryPlan{anchorID: s.rootID, segments: segments}
 			receipt, _, _, createErr := s.ingestFileTx(ctx, tx, run, 0, content.Name,
 				content.Hash, content.Size, content.MIMEType, source.Ref, source.ModifiedAt,
@@ -239,6 +250,9 @@ func (s *Store) AcceptPush(
 		case state.Hash == content.Hash && state.Size == content.Size:
 			node, outcome = state.Node, "skipped"
 			return nil
+		}
+		if content.PreviousCursor != "" && content.PreviousCursor != cmp.Or(state.AcceptedAt, state.Hash) {
+			return fmt.Errorf("%w: another upload of this file arrived after this push read it (daemon now holds %.12s); push again to make this copy the newest version", ErrStaleRevision, state.Hash)
 		}
 		run, err = pushObservationRun(run, state.AcceptedAt)
 		if err != nil {
