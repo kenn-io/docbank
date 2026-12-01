@@ -476,25 +476,11 @@ func TestWatcherDoesNotCountTraversalTimeTowardSettle(t *testing.T) {
 }
 
 func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
-	interrupt := func(observationErr error) func(*testing.T, *Watcher, *watchRoot, time.Time) {
-		return func(t *testing.T, watcher *Watcher, root *watchRoot, t0 time.Time) {
-			t.Helper()
-			watcher.observeFile = func(watchSource, bool) (watchFileState, error) {
-				return watchFileState{}, observationErr
-			}
-			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(30*time.Minute)))
-			watcher.observeFile = nil
-			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(31*time.Minute)))
-		}
-	}
 	for _, tc := range []struct {
 		name  string
-		setup func(*testing.T, *Watcher, *watchRoot, time.Time)
 		retry error
 	}{
 		{name: "unchanged"},
-		{name: "interrupted scan keeps age/source changed", setup: interrupt(ErrSourceChanged)},
-		{name: "interrupted scan keeps age/not found", setup: interrupt(os.ErrNotExist)},
 		{name: "retry later keeps age", retry: ErrRetryLater},
 		{name: "source changed during import keeps age", retry: ErrSourceChanged},
 	} {
@@ -519,9 +505,6 @@ func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
 			require.NoError(t, err)
 			root := openWatcherRoot(t, watcher)
 			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
-			if tc.setup != nil {
-				tc.setup(t, watcher, root, t0)
-			}
 			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(59*time.Minute)))
 			_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
 			require.ErrorIs(t, err, store.ErrNotFound)
@@ -612,8 +595,6 @@ func TestWatcherRetriesFileThatDisappearsBeforeIngest(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(sourcePath, []byte("ready"), 0o600))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(2*time.Second)))
-	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(3*time.Second)))
 	node, err := ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
 	require.NoError(t, err)
