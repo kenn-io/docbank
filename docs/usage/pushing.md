@@ -85,9 +85,10 @@ even with `--watch`.
 If another computer pushes the same name and path after this client fetched
 those hashes, this client's upload of that file is listed as `failed` and the
 other computer's version stays current. Push again from this computer to make
-its copy the newest version. The check needs a client and a daemon from a
-release that includes it; if either is older, the last upload to arrive becomes
-current.
+its copy the newest version. A rerun also uploads other local files that differ,
+including files changed only on the other computer. The check needs a client and
+a daemon from a release that includes it; if either is older, the last upload to
+arrive becomes current.
 
 A one-shot run hashes every local file. In watch mode, periodic scans compare
 file identity, size, modification time, and native change time. They reread

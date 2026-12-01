@@ -214,6 +214,10 @@ func checkWatchAndPushPostgres(t *testing.T) {
 	require.Equal(t, "local.txt", observed.Name)
 	content := PushContent{RunID: "00000000-0000-4000-8000-000000000001", ParentPath: "/Unused", Name: "note.txt", Hash: fakeHash("c3"), Size: 12, MIMEType: "text/plain"}
 	source := PushSource{Name: "archive", Ref: "renamed.txt"}
+	watchCursors, err := s.PushCursors(ctx, "archive", "", 10)
+	require.NoError(t, err)
+	require.Len(t, watchCursors, 1)
+	require.Equal(t, fakeHash("c3"), watchCursors[0].Token)
 	skipped, outcome, err := s.AcceptPush(ctx, source, content)
 	require.NoError(t, err)
 	require.Equal(t, "skipped", outcome)
@@ -249,11 +253,20 @@ func checkWatchAndPushPostgres(t *testing.T) {
 		cursors = append(cursors, page...)
 		after = page[0].Ref
 	}
-	require.Equal(t, []PushCursor{
+	require.Len(t, cursors, 3)
+	for i, expected := range []PushCursor{
 		{Ref: "B.txt", NodeID: first.ID, Hash: content.Hash, Size: 16},
 		{Ref: "_x.txt", NodeID: second.ID, Hash: content.Hash, Size: 16},
 		{Ref: "renamed.txt", NodeID: node.ID, Hash: content.Hash, Size: 16},
-	}, cursors)
+	} {
+		require.NotEmpty(t, cursors[i].Token)
+		expected.Token = cursors[i].Token
+		require.Equal(t, expected, cursors[i])
+	}
+	content.PreviousCursor = watchCursors[0].Token
+	content.Hash = fakeHash("c5")
+	_, _, err = s.AcceptPush(ctx, source, content)
+	require.ErrorIs(t, err, ErrStaleRevision)
 	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		high, err := s.auditNodeSequence(ctx, tx)
 		if err != nil {

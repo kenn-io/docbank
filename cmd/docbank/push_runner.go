@@ -80,8 +80,8 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 	return report, err
 }
 
-// pusher holds a copy of the daemon's cursors and updates it from its own
-// receipts. A one-shot run is a single scan, so its startup copy is current.
+// pusher holds a copy of the daemon's cursors and drops entries after its own
+// uploads. A one-shot run is a single scan, so its startup copy is current.
 // Watch mode rereads the cursors at the start of each scan that has files to
 // push: an upload whose response was lost, a trashed or purged document, or
 // another producer can change the daemon's cursors between scans.
@@ -256,9 +256,7 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 		return "", err
 	}
 	p.mu.Lock()
-	p.cursors[file.Ref] = api.PushSourceCursor{
-		SourceRef: file.Ref, NodeID: receipt.Node.ID, Hash: digest, Size: file.Info.Size(),
-	}
+	delete(p.cursors, file.Ref)
 	p.mu.Unlock()
 	return receipt.Status, nil
 }
