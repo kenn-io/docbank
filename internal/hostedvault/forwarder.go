@@ -62,12 +62,15 @@ type Forwarder struct {
 type openKey struct {
 	provider string
 	vault    uuid.UUID
-	upload   bool
 }
 
-// vaultOpen holds the open of one vault for one set of actions. It stays in
-// the Forwarder until the daemon stops, so every open it makes is ended then.
-// Its mutex orders the helper exchanges for the open, which the service counts.
+// vaultOpen holds the open of one vault. It starts with read access and is
+// replaced by one with read and upload access on the first upload, so the
+// person approves this computer once for both. A provider can keep one
+// approval per vault and computer, so separate read and upload opens would
+// replace each other's approval. The vaultOpen stays in the Forwarder until
+// the daemon stops, so every open it makes is ended then. Its mutex orders
+// the helper exchanges for the open, which the service counts.
 type vaultOpen struct {
 	mu sync.Mutex
 	// request is the open the service has not refused. Asking again with
@@ -131,7 +134,7 @@ func APIPath(requestPath string) (rest string, ok bool) {
 }
 
 // NeedsUpload reports whether a vault request adds documents, so it needs
-// upload access. Every other vault request only reads. method and rest are
+// read and upload access. Every other vault request only reads. method and rest are
 // the request's method and its path from /api/v1 on.
 func NeedsUpload(method, rest string) bool {
 	return method == http.MethodPost && rest == "/api/v1/uploads"
@@ -176,8 +179,7 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, refuse(http.StatusNotFound, "not_found", "There is no hosted vault route at this address"))
 		return
 	}
-	key := openKey{name, vault, NeedsUpload(r.Method, rest)}
-	open, request, access, err := f.access(r.Context(), key)
+	open, request, access, err := f.access(r.Context(), openKey{name, vault}, NeedsUpload(r.Method, rest))
 	if err != nil {
 		var refused *refusal
 		if !errors.As(err, &refused) {
@@ -283,9 +285,9 @@ func writeRefusal(w http.ResponseWriter, refused *refusal) {
 	_, _ = w.Write(body)
 }
 
-// access returns a current credential for the vault and actions key names,
-// and the open it belongs to.
-func (f *Forwarder) access(ctx context.Context, key openKey) (*vaultOpen, *provider.Request, provider.Access, error) {
+// access returns a current credential for the vault key names, with upload
+// access when upload is set, and the open it belongs to.
+func (f *Forwarder) access(ctx context.Context, key openKey, upload bool) (*vaultOpen, *provider.Request, provider.Access, error) {
 	stopping := refuse(http.StatusServiceUnavailable, "stopping", "Docbank is stopping")
 	f.mu.Lock()
 	if f.closed {
@@ -309,7 +311,7 @@ func (f *Forwarder) access(ctx context.Context, key openKey) (*vaultOpen, *provi
 	if closed {
 		return nil, nil, provider.Access{}, stopping
 	}
-	access, err := f.current(ctx, open, key)
+	access, err := f.current(ctx, open, key, upload)
 	if err != nil {
 		return nil, nil, provider.Access{}, err
 	}
@@ -338,7 +340,7 @@ func (open *vaultOpen) ended(request *provider.Request) {
 
 // current opens the vault, or replaces the open's credential when it is due.
 // The caller holds open.mu.
-func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey) (provider.Access, error) {
+func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey, upload bool) (provider.Access, error) {
 	file, err := f.options.Providers()
 	if err != nil {
 		return provider.Access{}, err
@@ -358,12 +360,17 @@ func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey) (
 		// The person's approval ran out. They decide again.
 		open.end()
 	}
+	if upload && open.request != nil && !slices.Contains(open.request.Actions, provider.ActionUpload) {
+		// The first upload replaces the read-only open with one that also
+		// reads, so one approval covers both.
+		f.abandon(ctx, open)
+	}
 	if open.request == nil {
 		open.name, open.entry = key.provider, entry
 	}
 	asker := asker{forwarder: f, name: open.name, entry: open.entry}
 	if open.access == nil {
-		if err := asker.open(ctx, open, connection, key); err != nil {
+		if err := asker.open(ctx, open, connection, key.vault, upload); err != nil {
 			return provider.Access{}, err
 		}
 	} else if open.stale || !now.Before(open.renewAt) {
@@ -442,8 +449,7 @@ func (a asker) refused(response provider.Response) *refusal {
 	}
 }
 
-func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Connection, key openKey) error {
-	vault := key.vault
+func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Connection, vault uuid.UUID, upload bool) error {
 	if open.request == nil {
 		discover, err := provider.NewDiscoverRequest(connection)
 		if err != nil {
@@ -461,8 +467,8 @@ func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Co
 			return refuse(http.StatusNotFound, "vault_unknown", "Provider %s lists no vault with this ID", a.name)
 		}
 		actions := []provider.Action{provider.ActionRead}
-		if key.upload {
-			actions = []provider.Action{provider.ActionUpload}
+		if upload {
+			actions = append(actions, provider.ActionUpload)
 		}
 		request, err := provider.NewOpenRequest(connection, provider.VaultAccess{
 			VaultID: vault, VaultUUID: listed.Discovery.Vaults[index].VaultUUID, Actions: actions,

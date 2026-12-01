@@ -367,26 +367,38 @@ func TestForwarderAsksForUploadOnlyWhenAddingDocuments(t *testing.T) {
 	service := newHostingService(t)
 	service.approved = true
 	forwarder := service.forwarder(t)
+	read := func() *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	}
 
-	require.Equal(t, http.StatusOK, serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "").Code)
+	require.Equal(t, http.StatusOK, read().Code)
 	// Verifying stored bytes is a POST that writes nothing, so it reads.
 	require.Equal(t, http.StatusOK, serve(t, forwarder, http.MethodPost, service.path("/api/v1/nodes/7/verify"), "").Code)
 	require.Equal(t, []provider.Operation{"discover", "open"}, service.operations())
 	require.Equal(t, []provider.Action{provider.ActionRead}, service.asked[1].Actions)
 
+	// The first upload replaces the read-only open with one for reading and
+	// adding, which the person approves once.
 	added := serve(t, forwarder, http.MethodPost, service.path("/api/v1/uploads?parent_path=/inbox&name=a.txt"), "hello")
 	require.Equal(t, http.StatusOK, added.Code, added.Body.String())
 	require.Equal(t, "hello", service.bodies[2])
-	require.Equal(t, []provider.Action{provider.ActionUpload}, service.asked[3].Actions)
-	require.NotEqual(t, service.received[0].Header.Get("Authorization"), service.received[2].Header.Get("Authorization"))
-	// Reading keeps its own open after an upload.
-	require.Equal(t, http.StatusOK, serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "").Code)
-	require.Equal(t, service.received[0].Header.Get("Authorization"), service.received[3].Header.Get("Authorization"))
+	require.Equal(t, []provider.Operation{"discover", "open", "release", "discover", "open"}, service.operations())
+	require.Equal(t, service.asked[1].RequestID, service.asked[2].OpenRequestID)
+	require.Equal(t, []provider.Action{provider.ActionRead, provider.ActionUpload}, service.asked[4].Actions)
+	require.Len(t, service.opens, 1)
+
+	// Reading and adding then share that open without asking again.
+	require.Equal(t, http.StatusOK, read().Code)
+	again := serve(t, forwarder, http.MethodPost, service.path("/api/v1/uploads?parent_path=/inbox&name=b.txt"), "again")
+	require.Equal(t, http.StatusOK, again.Code, again.Body.String())
+	require.Len(t, service.operations(), 5)
+	upload := service.received[2].Header.Get("Authorization")
+	require.Equal(t, upload, service.received[3].Header.Get("Authorization"))
+	require.Equal(t, upload, service.received[4].Header.Get("Authorization"))
 
 	require.NoError(t, forwarder.Close(t.Context()))
 	require.Empty(t, service.opens, "stopping ends every open")
-	requireRefused(t, serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), ""),
-		http.StatusServiceUnavailable, "stopping")
+	requireRefused(t, read(), http.StatusServiceUnavailable, "stopping")
 }
 
 func TestForwarderStartsAgainAfterTheServiceEndsAccess(t *testing.T) {
@@ -620,11 +632,16 @@ func TestForwarderEndsOpensItCouldNotConfirmWhenItStops(t *testing.T) {
 func TestForwarderEndsOtherOpensWhileOneReleaseStalls(t *testing.T) {
 	t.Parallel()
 	service := newHostingService(t)
-	service.approved = true
+	// The first open's answer is lost and its release is not confirmed, so
+	// Docbank holds it and the open that replaced it.
+	service.approved, service.conflict, service.refusals = true, true, 1
 	forwarder := service.forwarder(t)
-	require.Equal(t, http.StatusOK, serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "").Code)
-	require.Equal(t, http.StatusOK,
-		serve(t, forwarder, http.MethodPost, service.path("/api/v1/uploads?parent_path=/&name=a.txt"), "hello").Code)
+	get := func() *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	}
+	requireRefused(t, get(), http.StatusServiceUnavailable, "open_replaced")
+	require.Equal(t, http.StatusOK, get().Code)
+	require.Len(t, service.opens, 2)
 	service.stallRelease = true
 
 	synctest.Test(t, func(t *testing.T) {

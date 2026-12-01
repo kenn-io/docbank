@@ -90,8 +90,10 @@ never sees or sends the hosted vault's credential. A browser session of the web
 application cannot use these addresses.
 
 On the first request for a vault, the daemon asks the provider's helper to open
-it. The upload `POST .../api/v1/uploads` asks for `upload`. Every other request
-asks for `read`. The provider can ask you to approve each one.
+it for `read`. The first upload, `POST .../api/v1/uploads`, replaces that open
+with one for `read` and `upload`, which then serves reads and uploads alike.
+The provider can ask you to approve each open, so you approve reading once and,
+if you upload, reading and adding once more.
 
 The daemon keeps the credential in memory only and replaces it through the
 helper before it expires. When the daemon stops, it ends every open so those
