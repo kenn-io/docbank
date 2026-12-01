@@ -3,6 +3,7 @@
 package ingest
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -70,9 +71,49 @@ func TestWatcherDoesNotFollowSwappedDirectoryAncestor(t *testing.T) {
 	}
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Second)))
 	assert.True(t, swapped)
-	assert.Empty(t, watcher.observations)
 	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/outside.txt")
 	require.ErrorIs(t, err, store.ErrNotFound)
+	require.NoError(t, os.Remove(filepath.Join(source, "sub")))
+	require.NoError(t, os.Rename(filepath.Join(source, "detached"), filepath.Join(source, "sub")))
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(2*time.Second)))
+	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/sub/inside.txt")
+	require.ErrorIs(t, err, store.ErrNotFound)
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(3*time.Second)))
+	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/sub/inside.txt")
+	require.NoError(t, err)
+}
+
+func TestFolderFutureMtimeDirectoryInterruptionKeepsAge(t *testing.T) {
+	source := writeTree(t, map[string]string{"sub/notes.txt": "notes"})
+	file := filepath.Join(source, "sub", "notes.txt")
+	now := time.Now().Truncate(time.Second)
+	future := now.Add(2 * time.Hour)
+	require.NoError(t, os.Chtimes(file, future, future))
+	var uploaded []string
+	scanner, err := NewFolderScanner(config.WatchConfig{Name: "folder", Source: source, Destination: "/archive", SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute)}, func(_ context.Context, file FolderFile) error { uploaded = append(uploaded, file.Ref); return nil }, failOnReject(t))
+	require.NoError(t, err)
+	scanner.watcher.now = func() time.Time { return now }
+	root, err := scanner.openRoot()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	require.NoError(t, scanner.watcher.scan(t.Context(), root))
+	detached := filepath.Join(t.TempDir(), "sub")
+	scanner.watcher.beforeDescend = func(rel string) {
+		if rel == "sub" {
+			require.NoError(t, os.Rename(filepath.Join(source, "sub"), detached))
+			require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(source, "sub")))
+		}
+	}
+	now = now.Add(30 * time.Minute)
+	require.NoError(t, scanner.watcher.scan(t.Context(), root))
+	require.NoError(t, os.Remove(filepath.Join(source, "sub")))
+	require.NoError(t, os.Rename(detached, filepath.Join(source, "sub")))
+	scanner.watcher.beforeDescend = nil
+	now = now.Add(time.Minute)
+	require.NoError(t, scanner.watcher.scan(t.Context(), root))
+	now = now.Add(29 * time.Minute)
+	require.NoError(t, scanner.watcher.scan(t.Context(), root))
+	assert.Equal(t, []string{"sub/notes.txt"}, uploaded)
 }
 
 func TestWatcherAliasCheckPrunesUnreadableExcludedDirectory(t *testing.T) {

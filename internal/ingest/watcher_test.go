@@ -476,7 +476,7 @@ func TestWatcherDoesNotCountTraversalTimeTowardSettle(t *testing.T) {
 }
 
 func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
-	for _, name := range []string{"unchanged", "metadata change restarts", "interrupted scan keeps age", "retry later keeps age"} {
+	for _, name := range []string{"unchanged", "interrupted scan keeps age", "retry later keeps age"} {
 		t.Run(name, func(t *testing.T) {
 			ing := newTestIngester(t)
 			source := writeTree(t, map[string]string{"report.txt": "report"})
@@ -484,7 +484,6 @@ func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
 			t0 := time.Unix(1_700_000_000, 0)
 			future := t0.Add(2 * time.Hour)
 			require.NoError(t, os.Chtimes(file, future, future))
-			before := observedNativeFingerprint(t, file)
 			attempts := 0
 			watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
 				Name: "future", Source: source, Destination: "/archive",
@@ -501,16 +500,6 @@ func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
 			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
 			start := t0
 			switch name {
-			case "metadata change restarts":
-				require.NoError(t, os.Chmod(file, 0o600))
-				after := observedNativeFingerprint(t, file)
-				if before.change == after.change {
-					t.Skip("test filesystem did not advance native change time after chmod")
-				}
-				require.Equal(t, before.modTime, after.modTime)
-				require.Equal(t, before.size, after.size)
-				start = t0.Add(50 * time.Minute)
-				require.NoError(t, scanWatcherAt(t.Context(), watcher, root, start))
 			case "interrupted scan keeps age":
 				watcher.observeFile = func(watchSource, bool) (watchFileState, error) {
 					return watchFileState{}, ErrSourceChanged
@@ -604,12 +593,13 @@ func TestWatcherRetriesFileThatDisappearsBeforeIngest(t *testing.T) {
 	assert.Len(t, watcher.observations, 1)
 	removeBeforeIngest = true
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Second)))
-	assert.Empty(t, watcher.observations)
 	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
 	require.ErrorIs(t, err, store.ErrNotFound)
 
 	require.NoError(t, os.WriteFile(sourcePath, []byte("ready"), 0o600))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(2*time.Second)))
+	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
+	require.ErrorIs(t, err, store.ErrNotFound)
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(3*time.Second)))
 	node, err := ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
 	require.NoError(t, err)

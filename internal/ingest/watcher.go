@@ -1410,6 +1410,14 @@ func (w *Watcher) scanDirectory(
 				}
 				if errors.Is(err, ErrSourceChanged) ||
 					(transientWatchObservationError(err) && !w.reportsHeldEntry(err)) {
+					if !errors.Is(err, fs.ErrNotExist) {
+						w.interruptSettlingTree(rel)
+						for ref := range w.observations {
+							if strings.HasPrefix(ref, rel+"/") {
+								seen[ref] = struct{}{}
+							}
+						}
+					}
 					continue
 				}
 				if w.reject != nil {
@@ -1543,8 +1551,8 @@ func (w *Watcher) scanDirectory(
 				}
 				return fmt.Errorf("observing entry %q: %w", rel, err)
 			}
-			if errors.Is(err, ErrSourceChanged) || (transientWatchObservationError(err) && !w.reportsHeldEntry(err)) {
-				if errors.Is(err, ErrSourceChanged) && w.immediate && w.sourceChanged != nil {
+			if errors.Is(err, ErrSourceChanged) {
+				if w.immediate && w.sourceChanged != nil {
 					if changeErr := w.sourceChanged(ctx, rel, err); changeErr != nil {
 						return changeErr
 					}
@@ -1552,9 +1560,14 @@ func (w *Watcher) scanDirectory(
 					continue
 				}
 				w.interruptSettling(rel)
-				if w.immediate && errors.Is(err, ErrSourceChanged) {
+				if w.immediate {
 					return err
 				}
+				seen[rel] = struct{}{}
+				continue
+			}
+			if transientWatchObservationError(err) && !w.reportsHeldEntry(err) {
+				w.interruptSettling(rel)
 				seen[rel] = struct{}{}
 				continue
 			}
