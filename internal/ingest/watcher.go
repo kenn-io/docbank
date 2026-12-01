@@ -139,6 +139,7 @@ type watchFingerprint = localFileFingerprint
 type watchObservation struct {
 	fingerprint         watchFingerprint
 	stableSince         time.Time
+	unchangedSince      time.Time
 	processed           bool
 	digest              string
 	accepted            *watchAcceptedSource
@@ -1604,8 +1605,12 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 	observation, exists := w.observations[rel]
 	fingerprintChanged := !exists || !observation.fingerprint.matches(fingerprint)
 	if fingerprintChanged || observation.settlingInterrupted {
+		unchangedSince := observation.unchangedSince
+		if fingerprintChanged {
+			unchangedSince = observedAt
+		}
 		observation = watchObservation{
-			fingerprint: fingerprint, stableSince: observedAt, digest: observation.digest, accepted: observation.accepted,
+			fingerprint: fingerprint, stableSince: observedAt, unchangedSince: unchangedSince, digest: observation.digest, accepted: observation.accepted,
 		}
 		w.observations[rel] = observation
 	}
@@ -1618,7 +1623,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 		digest, err = source.digest(ctx, fingerprint)
 		if err == nil && digest != observation.digest {
 			observation = watchObservation{
-				fingerprint: fingerprint, stableSince: observedAt, digest: digest, accepted: observation.accepted,
+				fingerprint: fingerprint, stableSince: observedAt, unchangedSince: observedAt, digest: digest, accepted: observation.accepted,
 			}
 			w.observations[rel] = observation
 		}
@@ -1630,8 +1635,8 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 			return nil
 		}
 		modifiedAt := time.Unix(0, fingerprint.modTime)
-		if observation.stableSince.Before(modifiedAt) {
-			modifiedAt = observation.stableSince
+		if observation.unchangedSince.Before(modifiedAt) {
+			modifiedAt = observation.unchangedSince
 		}
 		if (!w.immediate && !w.config.CaptureOnChange && observedAt.Sub(observation.stableSince) < w.config.SettleTime.Std()) ||
 			(minimumAge > 0 && observedAt.Sub(modifiedAt) < minimumAge) {
@@ -1672,7 +1677,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 		if w.immediate {
 			return err
 		}
-		if observation.digest == "" && observation.accepted == nil {
+		if errors.Is(err, ErrSourceChanged) && observation.digest == "" && observation.accepted == nil {
 			delete(w.observations, rel)
 		} else {
 			observation.processed = false
@@ -1711,10 +1716,6 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 func (w *Watcher) interruptSettling(rel string) {
 	observation, exists := w.observations[rel]
 	if !exists {
-		return
-	}
-	if observation.digest == "" && observation.accepted == nil {
-		delete(w.observations, rel)
 		return
 	}
 	observation.processed = false

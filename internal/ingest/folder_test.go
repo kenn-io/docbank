@@ -225,6 +225,37 @@ func TestFolderFutureMtimeMinimumAgeAndSourceChanges(t *testing.T) {
 	assert.Equal(t, 2, count)
 }
 
+func TestFolderFutureMtimeRetryKeepsMinimumAge(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "notes.txt")
+	require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+	now := time.Unix(1_700_000_000, 0)
+	future := now.Add(2 * time.Hour)
+	require.NoError(t, os.Chtimes(file, future, future))
+	cfg := config.WatchConfig{Name: "future", Source: dir, Destination: "/archive", SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute)}
+	attempts := 0
+	scanner, err := NewFolderScanner(cfg, func(_ context.Context, _ FolderFile) error {
+		attempts++
+		if attempts == 1 {
+			return ErrRetryLater
+		}
+		return nil
+	}, failOnReject(t))
+	require.NoError(t, err)
+	scanner.watcher.now = func() time.Time { return now }
+	root, err := scanner.openRoot()
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	require.NoError(t, scanner.watcher.scan(t.Context(), root))
+	now = now.Add(time.Hour)
+	require.NoError(t, scanner.watcher.scan(t.Context(), root))
+	assert.Equal(t, 1, attempts)
+	now = now.Add(10 * time.Minute)
+	require.NoError(t, scanner.watcher.scan(t.Context(), root))
+	assert.Equal(t, 2, attempts)
+}
+
 func TestFolderMinimumAgeAndSourceChanges(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
