@@ -452,9 +452,6 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []string, error) {
 		return localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
 	})
-	localText.Lanes = func(target processing.LocalTextTarget, name string) (map[string]processing.LocalTextMove, error) {
-		return localTextServerLanes(baseConfig, choice, target, name)
-	}
 	localText.RestartPending = restartPending.Load
 	localText.CandidateTarget = func(target processing.LocalTextTarget, name string) (*processing.Service, []string, error) {
 		profiles, _, retained, err := serverCandidateProfiles(target, name)

@@ -831,15 +831,35 @@ func TestLocalTextInheritedGrantDoesNotUndoConcurrentRevocation(t *testing.T) {
 func TestLocalTextReportLanes(t *testing.T) {
 	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
 	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
-	setup.Lanes = func(_ LocalTextTarget, _ string) (map[string]LocalTextMove, error) {
-		return map[string]LocalTextMove{"chunk": {Moves: true}}, nil
+	var saved string
+	move := newLocalTextMoveSetup(t, setup.Service, &saved)
+	setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []string, error) {
+		if strings.HasPrefix(target.EmbeddingServer, "ftp:") {
+			return nil, nil, errors.New("embed endpoint must use http or https")
+		}
+		service, err := move.Candidate(target.Server, name)
+		return service, nil, err
 	}
+	invalid := target
+	invalid.EmbeddingServer = "ftp://example.com"
+	_, planErr := setup.PlanTarget(t.Context(), invalid)
+	_, reportErr := setup.ReportLanes(t.Context(), invalid)
+	require.EqualError(t, reportErr, planErr.Error())
 	rows, err := setup.ReportLanes(t.Context(), target)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "pdf", rows[0].Profile)
 	require.Equal(t, "chunk", rows[0].Binding)
 	require.True(t, rows[0].Moves)
+	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []string, error) {
+		return nil, []string{name + ": contextual text stays with its provider"}, ErrProfileNotConfigured
+	}
+	_, err = setup.PlanTarget(t.Context(), target)
+	require.Error(t, err)
+	rows, err = setup.ReportLanes(t.Context(), target)
+	require.NoError(t, err)
+	require.False(t, rows[0].Moves)
+	require.Equal(t, "contextual text stays with its provider", rows[0].Reason)
 	_, err = setup.Service.RevokeConsent(t.Context())
 	require.NoError(t, err)
 	rows, err = setup.ReportLanes(t.Context(), target)
@@ -861,6 +881,8 @@ func TestLocalTextReportLocalChoice(t *testing.T) {
 	_, original := newLocalTextBackfillFixture(t, newWorkerProvider(t))
 	var saved string
 	setup := newLocalTextMoveSetup(t, original.Service, &saved)
+	_, err := original.Service.RevokeConsent(t.Context())
+	require.NoError(t, err)
 	rows, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "local"})
 	require.NoError(t, err)
 	require.Len(t, rows, 1)

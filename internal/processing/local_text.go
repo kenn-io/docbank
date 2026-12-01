@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,7 +95,6 @@ type LocalTextSetup struct {
 	strict           bool
 	retryUnavailable bool
 
-	Lanes           func(LocalTextTarget, string) (map[string]LocalTextMove, error)
 	CandidateTarget func(LocalTextTarget, string) (*Service, []string, error)
 	SaveTarget      func([]string, LocalTextTarget) error
 	RestartPending  func() bool
@@ -195,35 +193,66 @@ func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool
 	return false, nil
 }
 
-// reviewTarget prepares each affected recipe before approving or saving the choice.
-// Callers stop the returned services on every path.
-func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextTarget) (LocalTextPlan, map[string]*Service, error) {
-	services := make(map[string]*Service)
+type targetCandidate struct {
+	name     string
+	service  *Service
+	retained []string
+	inactive bool
+}
+
+// targetCandidates makes the same candidates for setup and its lane report.
+// The caller stops every returned service, including on error.
+func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalTextTarget) ([]targetCandidate, error) {
+	var candidates []targetCandidate
 	if setup.RestartPending != nil && setup.RestartPending() {
-		return LocalTextPlan{}, services, ErrRestartPending
+		return candidates, ErrRestartPending
 	}
-	plan := LocalTextPlan{VaultUID: setup.Service.catalog.VaultID(), Server: target.Server, Target: &target,
-		Scope: "this vault and new imports", VectorEffect: "rebuild affected indexes"}
 	if target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.CandidateTarget == nil {
-		return plan, services, ErrProfileNotConfigured
+		return candidates, ErrProfileNotConfigured
 	}
 	for _, name := range slices.Sorted(maps.Keys(setup.Service.profiles)) {
-		eligible, err := setup.Service.ProfileConsentActive(ctx, name)
+		active, err := setup.Service.ProfileConsentActive(ctx, name)
 		if err != nil {
-			return plan, services, err
+			return candidates, err
 		}
-		if !eligible {
+		if !active {
+			candidates = append(candidates, targetCandidate{name: name, inactive: true})
 			continue
 		}
 		service, retained, err := setup.CandidateTarget(target, name)
-		plan.Retained = append(plan.Retained, retained...)
+		candidates = append(candidates, targetCandidate{name: name, service: service, retained: retained})
 		if errors.Is(err, ErrProfileNotConfigured) {
 			continue
 		}
 		if err != nil {
-			return plan, services, err
+			return candidates, err
 		}
-		services[name] = service
+	}
+	return candidates, nil
+}
+
+// reviewTarget prepares each affected recipe before approving or saving the choice.
+// Callers stop the returned services on every path.
+func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextTarget) (LocalTextPlan, map[string]*Service, error) {
+	services := make(map[string]*Service)
+	plan := LocalTextPlan{VaultUID: setup.Service.catalog.VaultID(), Server: target.Server, Target: &target,
+		Scope: "this vault and new imports", VectorEffect: "rebuild affected indexes"}
+	candidates, err := setup.targetCandidates(ctx, target)
+	for _, candidate := range candidates {
+		if candidate.service != nil {
+			services[candidate.name] = candidate.service
+		}
+	}
+	if err != nil {
+		return plan, services, err
+	}
+	for _, candidate := range candidates {
+		name, service := candidate.name, candidate.service
+		plan.Retained = append(plan.Retained, candidate.retained...)
+		if service == nil {
+			continue
+		}
+
 		profile, ok := service.profiles[name]
 		if !ok {
 			return plan, services, ErrProfileNotConfigured
@@ -268,14 +297,20 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 
 // ReportLanes reports the current bindings and the decisions a setup would make.
 func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTarget) ([]LocalTextLane, error) {
-	serverTarget := target != (LocalTextTarget{Server: target.Server})
-	refusal, selected := "", ""
-	if serverTarget {
-		if setup.RestartPending != nil && setup.RestartPending() {
-			refusal = ErrRestartPending.Error()
+	candidates := make(map[string]targetCandidate)
+	refusal := ""
+	if target != (LocalTextTarget{Server: target.Server}) {
+		list, err := setup.targetCandidates(ctx, target)
+		for _, candidate := range list {
+			candidates[candidate.name] = candidate
+			if candidate.service != nil {
+				defer candidate.service.Stop()
+			}
 		}
-		if refusal == "" && (target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.Lanes == nil) {
-			return nil, ErrProfileNotConfigured
+		if errors.Is(err, ErrRestartPending) {
+			refusal = err.Error()
+		} else if err != nil {
+			return nil, err
 		}
 	} else {
 		plan, service, err := setup.review(ctx, target.Server)
@@ -284,55 +319,43 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 		} else if err != nil {
 			return nil, err
 		} else {
-			selected = plan.Profile
-			service.Stop()
+			defer service.Stop()
+			candidates[plan.Profile] = targetCandidate{name: plan.Profile, service: service}
 		}
 	}
 	rows := make([]LocalTextLane, 0)
 	for _, name := range slices.Sorted(maps.Keys(setup.Service.profiles)) {
 		profile := setup.Service.profiles[name]
-		var moves map[string]LocalTextMove
-		inactive := false
-		if serverTarget && refusal == "" {
-			active, err := setup.Service.ProfileConsentActive(ctx, name)
-			if err != nil {
-				return nil, err
-			}
-			inactive = !active
-			if active {
-				moves, err = setup.Lanes(target, name)
-				if err != nil && !errors.Is(err, ErrProfileNotConfigured) {
-					return nil, err
-				}
-			}
-		}
+		candidate := candidates[name]
 		bindings := slices.Clone(profile.portable.Embeddings)
 		slices.SortFunc(bindings, func(a, b document.EmbeddingBindingV1) int { return strings.Compare(a.Name, b.Name) })
 		for _, binding := range bindings {
-			endpoint := profile.embedDisclosures[binding.Name].Endpoint
-			if u, err := url.Parse(endpoint); err == nil {
-				u.User = nil
-				endpoint = u.String()
+			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: profile.embedDisclosures[binding.Name].Endpoint, Dimensions: binding.Dimensions}
+			var fallback bool
+			if candidate.service != nil {
+				for _, next := range candidate.service.profiles[name].portable.Embeddings {
+					if next.Name == binding.Name && (next.Descriptor.Fingerprint != binding.Descriptor.Fingerprint || next.AuthorizationFingerprint != binding.AuthorizationFingerprint) {
+						row.Moves = true
+					}
+					if next.MediaFallbackBinding == binding.Name {
+						fallback = true
+						row.Moves = true
+					}
+				}
 			}
-			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: endpoint, Dimensions: binding.Dimensions}
+			notes := make([]string, 0, len(candidate.retained))
+			for _, note := range candidate.retained {
+				notes = append(notes, strings.TrimPrefix(note, name+": "))
+			}
 			switch {
 			case refusal != "":
 				row.Reason = refusal
-			case serverTarget && inactive:
+			case candidate.inactive:
 				row.Reason = "profile consent is not active"
-			case serverTarget:
-				row.LocalTextMove = moves[binding.Name]
-				if !row.Moves && row.Reason == "" {
-					row.Reason = "this server does not serve this input kind"
-				}
-			case selected == config.LocalTextProfile:
-				row.Reason = "setup adds a separate local-text index"
-			case name != selected:
-				row.Reason = "another profile was chosen"
-			case binding.InputKind != document.EmbeddingInputRenditionChunk:
-				row.Reason = "the local server embeds text only"
-			default:
-				row.Moves = true
+			case len(notes) > 0 && (!row.Moves || fallback):
+				row.Reason = strings.Join(notes, "; ")
+			case !row.Moves:
+				row.Reason = "setup leaves this lane as it is"
 			}
 			rows = append(rows, row)
 		}
