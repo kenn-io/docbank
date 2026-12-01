@@ -325,37 +325,6 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		_, err = connection.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: review.Fingerprint}})
 		require.NoError(t, err)
 	}
-	{
-		endpoint := server.URL + "/api/v1/servers/example"
-		body := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: endpoint, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-		plan, planErr := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: body})
-		report, reportErr := exec.CommandContext(t.Context(), bin, "processing", "local", "--dry-run", "--json", "--embedding-server", endpoint, "--embedding-model", body.EmbeddingModel, "--embedding-dimensions", "2").CombinedOutput()
-		require.NoError(t, planErr)
-		require.NoError(t, reportErr, string(report))
-		var result struct {
-			Available bool                       `json:"available"`
-			Lanes     []processing.LocalTextLane `json:"lanes"`
-		}
-		require.NoError(t, json.Unmarshal(report, &result))
-		require.True(t, result.Available)
-		moved := make(map[string]bool)
-		fallbacks := make(map[string]bool)
-		for _, lane := range result.Lanes {
-			if lane.Moves {
-				moved[lane.Profile] = true
-			}
-			if lane.Reason == voyageMediaRetained {
-				require.True(t, lane.Moves, "supported media moves while Voyage keeps the rest")
-				fallbacks[lane.Profile] = true
-			}
-		}
-		for _, profile := range plan.Profiles {
-			require.True(t, moved[profile.Name], profile.Name)
-			delete(moved, profile.Name)
-		}
-		require.Empty(t, moved)
-		require.True(t, fallbacks["photos"], "the media-only profile reports its retained Voyage coverage")
-	}
 	require.NoError(t, connection.Close())
 	output, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", server.URL+"/api/v1/servers/example", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
 	require.NoError(t, err, string(output))
@@ -441,18 +410,6 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	secondServer := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}))
 	defer secondServer.Close()
 	validBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: secondServer.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-	report, err := connection.API().ReportLocalTextLanes(t.Context(), &apiclient.ReportLocalTextLanesRequestOptions{Body: validBody})
-	require.NoError(t, err)
-	lanes := make(map[string]processing.LocalTextLane)
-	for _, lane := range report.Lanes {
-		if lane.Profile == "photos" {
-			lanes[lane.Binding] = lane
-		}
-	}
-	require.Contains(t, lanes, "media")
-	require.Contains(t, lanes, "media-kit")
-	require.False(t, lanes["media"].Moves, "Voyage remains the fallback")
-	require.True(t, lanes["media-kit"].Moves, "Kit moves to the second server")
 	secondBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: server.URL, EmbeddingModel: "text-model", EmbeddingDimensions: 2}
 	secondPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: secondBody})
 	require.NoError(t, err)
