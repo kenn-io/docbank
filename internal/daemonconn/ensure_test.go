@@ -400,7 +400,7 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 				return kitdaemon.RuntimeRecord{}, nil
 			})
 			if tc.leaveRunning {
-				require.EqualError(t, err, fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary, or run docbank daemon restart to use it anyway", tc.daemon, rec.PID, tc.binary))
+				require.EqualError(t, err, fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", tc.daemon, rec.PID, tc.binary))
 				assert.False(t, started)
 				assert.True(t, kitdaemon.ProcessAlive(rec.PID))
 				if tc.pingless {

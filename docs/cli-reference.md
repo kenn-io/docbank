@@ -2020,8 +2020,7 @@ its version or API protocol differs from the invoking binary, the CLI stops it,
 starts the matching one, and prints
 `replaced daemon <old> (pid N) with <new>: ...`. If both are releases and the
 running daemon is newer, start and automatic startup leave it running and exit
-with an error naming both versions; update the binary, or run
-`docbank daemon restart` to replace it anyway. See
+with an error naming both versions; update the binary. See
 [Daemon](architecture/daemon.md).
 
 ## docbank jobs

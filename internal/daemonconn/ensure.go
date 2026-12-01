@@ -404,7 +404,7 @@ type VersionOrderError struct {
 }
 
 func (e *VersionOrderError) Error() string {
-	return fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary, or run docbank daemon restart to use it anyway", e.DaemonVersion, e.PID, e.BinaryVersion)
+	return fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", e.DaemonVersion, e.PID, e.BinaryVersion)
 }
 
 // replacementError protects newer releases while retaining replacement for source builds.
