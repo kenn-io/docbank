@@ -837,6 +837,7 @@ func TestLocalTextInheritedGrantDoesNotUndoConcurrentRevocation(t *testing.T) {
 }
 
 func TestLocalTextReportLanes(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"read-only report", "invalid endpoint", "incomplete target", "retained candidates", "consent revoked", "restart pending", "remote embedding selected", "local retained", "local choice with consent revoked"} {
 		t.Run(name, func(t *testing.T) {
 			var embeds atomic.Int32
