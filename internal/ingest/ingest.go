@@ -1124,6 +1124,37 @@ func (fingerprint localFileFingerprint) matches(other localFileFingerprint) bool
 		os.SameFile(fingerprint.info, other.info)
 }
 
+func inspectLocalContent(reader io.Reader, check func() error) (string, int64, error) {
+	digest := sha256.New()
+	buffer := make([]byte, 64*1024)
+	var size int64
+	for {
+		if err := check(); err != nil {
+			return "", size, err
+		}
+		n, err := reader.Read(buffer)
+		_, _ = digest.Write(buffer[:n])
+		size += int64(n)
+		if err == io.EOF {
+			return hex.EncodeToString(digest.Sum(nil)), size, nil
+		}
+		if err != nil {
+			return "", size, err
+		}
+	}
+}
+
+func verifyLocalFileRead(f *os.File, initial localFileFingerprint, size int64, withChange bool) error {
+	after, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if size != initial.size || !fingerprintOpenFile(f, after, withChange).matches(initial) {
+		return ErrSourceChanged
+	}
+	return nil
+}
+
 func (ing *Ingester) readLocalFile(
 	ctx context.Context, openPath, sourcePath string, progress *progressTracker,
 	expected *localFileFingerprint,
@@ -1199,15 +1230,13 @@ func (ing *Ingester) prepareLocalFileWith(
 		content = progressReader{Reader: f, ctx: ctx, tracker: progress}
 	}
 	if len(inspect) > 0 && inspect[0] {
-		hash := sha256.New()
-		result.size, err = io.Copy(hash, io.LimitReader(blob.ReaderWithContext(ctx, content), blob.MaxIngestBytes+1))
+		result.hash, result.size, err = inspectLocalContent(io.LimitReader(content, blob.MaxIngestBytes+1), ctx.Err)
 		if err != nil {
 			return result, fmt.Errorf("reading %s: %w", sourcePath, err)
 		}
 		if result.size > blob.MaxIngestBytes {
 			return result, fmt.Errorf("%s: file exceeds ingest size limit", sourcePath)
 		}
-		result.hash = hex.EncodeToString(hash.Sum(nil))
 	} else {
 		written, err := ing.Blobs.WriteDetailedContext(ctx, content)
 		if err != nil {
@@ -1219,12 +1248,11 @@ func (ing *Ingester) prepareLocalFileWith(
 			return result, fmt.Errorf("recording physical content of %s: %w", sourcePath, err)
 		}
 	}
-	after, err := f.Stat()
-	if err != nil {
+	if err := verifyLocalFileRead(f, initialFingerprint, result.size, withChange); err != nil {
+		if errors.Is(err, ErrSourceChanged) {
+			return result, fmt.Errorf("%s: %w", sourcePath, err)
+		}
 		return result, fmt.Errorf("rechecking %s: %w", sourcePath, err)
-	}
-	if result.size != info.Size() || !fingerprintOpenFile(f, after, withChange).matches(initialFingerprint) {
-		return result, fmt.Errorf("%s: %w", sourcePath, ErrSourceChanged)
 	}
 	if expected != nil {
 		currentFingerprint, pathErr := observeLocalFileFingerprintWith(open, withChange)
