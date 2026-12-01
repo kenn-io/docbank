@@ -30,34 +30,56 @@ func TestFocusedMakeTest(t *testing.T) {
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make is not installed")
 	}
+	for _, path := range []string{"../Makefile", "with-test-tmpdir.sh"} {
+		if _, err := os.ReadFile(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, target := range []string{"test", "test-v"} {
-		t.Run(target, func(t *testing.T) {
-			tmp := t.TempDir()
-			marker := filepath.Join(tmp, "selected")
-			cmd := exec.CommandContext(t.Context(), "make", target, "TEST_PACKAGES=./scripts", "TEST_RUN=^TestFocusedMakeTest$/^O'Brien$")
-			cmd.Dir = ".."
-			cmd.Env = append(os.Environ(), "TMPDIR="+tmp, "DOCBANK_FOCUSED_TEST_MARKER="+marker)
-			output, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("make %s: %v\n%s", target, err, output)
-			}
-			if strings.Contains(string(output), "go.kenn.io/docbank/internal/") {
-				t.Fatalf("make %s ran an unselected package:\n%s", target, output)
-			}
-			got, err := os.ReadFile(marker)
-			if err != nil {
-				t.Fatalf("selected subtest did not run: %v", err)
-			}
-			if string(got) != "selected" {
-				t.Fatalf("marker contains %q, want selected", got)
-			}
-		})
+		for _, tc := range []struct {
+			name, pattern, want string
+		}{
+			{"goflags", "", "unexpected subtest"},
+			{"explicit", "^TestFocusedMakeTest$/^O'Brien$", "selected"},
+		} {
+			t.Run(target+"/"+tc.name, func(t *testing.T) {
+				tmp := t.TempDir()
+				marker := filepath.Join(tmp, "selected")
+				args := []string{target, "TEST_PACKAGES=./scripts"}
+				if tc.pattern != "" {
+					args = append(args, "TEST_RUN="+tc.pattern)
+				}
+				cmd := exec.CommandContext(t.Context(), "make", args...)
+				cmd.Dir = ".."
+				env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+					return strings.HasPrefix(entry, "TEST_RUN=") || strings.HasPrefix(entry, "GOFLAGS=")
+				})
+				cmd.Env = append(env, "TMPDIR="+tmp, "DOCBANK_FOCUSED_TEST_MARKER="+marker, "GOFLAGS=-run=^TestFocusedMakeTest$/^Other$")
+				output, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("make %s: %v\n%s", target, err, output)
+				}
+				if strings.Contains(string(output), "go.kenn.io/docbank/internal/") {
+					t.Fatalf("make %s ran an unselected package:\n%s", target, output)
+				}
+				got, err := os.ReadFile(marker)
+				if err != nil {
+					t.Fatalf("selected subtest did not run: %v", err)
+				}
+				if string(got) != tc.want {
+					t.Fatalf("marker contains %q, want %q", got, tc.want)
+				}
+			})
+		}
 	}
 }
 
 func TestTestTmpdirPreservesCallerValue(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test wrapper uses a shell script")
+	}
+	if _, err := os.ReadFile("with-test-tmpdir.sh"); err != nil {
+		t.Fatal(err)
 	}
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "TMPDIR=") })
 	probe := exec.CommandContext(t.Context(), "bash", "with-test-tmpdir.sh", "bash", "-c", `printf '%s' "${TMPDIR-}"`)
