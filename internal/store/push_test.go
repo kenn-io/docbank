@@ -42,12 +42,13 @@ func TestPushPreviousCursor(t *testing.T) {
 			if tc.previous == "initial" || tc.previous == "current" {
 				tc.previous = initial.Token
 			}
-			if tc.name == "purged" {
+			switch tc.name {
+			case "purged":
 				_, _, err = s.Trash(t.Context(), original.ID, original.Revision)
 				require.NoError(t, err)
 				_, err = s.TrashEmpty(t.Context(), 0, true)
 				require.NoError(t, err)
-			} else if tc.name == "bytes returned" || tc.name == "watch token" {
+			case "bytes returned", "watch token":
 				for _, hash := range []string{fakeHash("a1"), fakeHash("b2")} {
 					content.RunID, content.Hash, content.PreviousCursor = testRunID(t), hash, requirePushCursor(t, s, source).Token
 					original, _, err = s.AcceptPush(t.Context(), source, content)
@@ -61,7 +62,7 @@ func TestPushPreviousCursor(t *testing.T) {
 				require.ErrorIs(t, err, ErrStaleRevision)
 				if tc.name == "purged" {
 					_, err = s.NodeByID(t.Context(), original.ID)
-					assert.ErrorIs(t, err, ErrNotFound)
+					require.ErrorIs(t, err, ErrNotFound)
 					_, found := findPushCursor(t, s, source)
 					assert.False(t, found)
 				} else {
