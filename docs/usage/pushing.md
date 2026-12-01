@@ -82,10 +82,12 @@ identity under that push name, one page at a time. This step also checks your
 key and push name before reading any files, so mistakes there fail right away
 even with `--watch`.
 
-When two computers push the same name and path, an upload based on an outdated
-cursor is listed as `failed`, and the newer version stays current. Push again
-from that computer to make its copy the newest version. This protection requires
-both a current client and a daemon that supports it.
+If another computer pushes the same name and path after this client fetched
+those hashes, this client's upload of that file is listed as `failed` and the
+other computer's version stays current. Push again from this computer to make
+its copy the newest version. The check needs a client and a daemon from a
+release that includes it; if either is older, the last upload to arrive becomes
+current.
 
 A one-shot run hashes every local file. In watch mode, periodic scans compare
 file identity, size, modification time, and native change time. They reread

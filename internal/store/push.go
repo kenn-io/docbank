@@ -274,7 +274,7 @@ func (s *Store) AcceptPush(
 			return nil
 		}
 		if content.PreviousCursor != "" && content.PreviousCursor != pushCursorToken(state.Hash, state.AcceptedAt) {
-			return fmt.Errorf("%w: another upload of this file arrived after this client read it; the daemon now holds %.12s; push again to make this copy the newest version", ErrStaleRevision, state.Hash)
+			return fmt.Errorf("%w: another upload of this file arrived after this push read it (daemon now holds %.12s); push again to make this copy the newest version", ErrStaleRevision, state.Hash)
 		}
 		run, err = pushObservationRun(run, state.AcceptedAt)
 		if err != nil {
