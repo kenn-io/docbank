@@ -19,6 +19,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/hostedvault"
 )
 
 const requestTimeout = 60 * time.Second
@@ -168,6 +169,9 @@ func mailboxTimeoutExempt(method, path string) bool {
 }
 
 func timeoutExemptRequest(r *http.Request) bool {
+	if hostedvault.TransferRequest(r) {
+		return true
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/mailbox/") {
 		return mailboxTimeoutExempt(r.Method, r.URL.EscapedPath())
 	}
