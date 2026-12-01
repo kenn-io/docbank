@@ -191,7 +191,7 @@ func TestDaemonStartDoesNotInitializeRestoreOwnedMissingTarget(t *testing.T) {
 }
 
 func TestDaemonStartReplacesIncompatibleDaemon(t *testing.T) {
-	oldBin := buildDocbank(t) // reports version "dev"
+	oldBin := buildDocbankVersion(t, "v0.18.0")
 	newBin := buildDocbankVersion(t, "v9.9.9-test")
 	dir := t.TempDir()
 	t.Cleanup(func() {
@@ -531,7 +531,7 @@ func TestDaemonStartReplacesIncompatibleDaemon(t *testing.T) {
 	// A mismatched-version start stops the stale daemon and starts its own.
 	out, err = run(newBin, "daemon", "start")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "replaced daemon dev (pid "+protocolPID+") with v9.9.9-test")
+	assert.Contains(t, out, "replaced daemon v0.18.0 (pid "+protocolPID+") with v9.9.9-test")
 	pids := pidRe.FindAllStringSubmatch(out, -1) // old pid, then the new daemon's
 	require.Len(t, pids, 2, out)
 	newPID := pids[1][1]
@@ -540,6 +540,32 @@ func TestDaemonStartReplacesIncompatibleDaemon(t *testing.T) {
 	out, err = run(newBin, "daemon", "status")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "v9.9.9-test")
+}
+
+func TestDataCommandLeavesNewerDaemonRunning(t *testing.T) {
+	oldBin := buildDocbankVersion(t, "v0.18.0")
+	newBin := buildDocbankVersion(t, "v0.19.0")
+	dir := t.TempDir()
+	env := append(os.Environ(), "DOCBANK_HOME="+dir)
+	run := func(bin string, args ...string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), bin, args...)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	out, err := run(newBin, "daemon", "start")
+	require.NoError(t, err, out)
+	t.Cleanup(func() { _, _ = daemonconn.Stop(context.WithoutCancel(t.Context()), dir) })
+	pid := parsePID(t, out)
+
+	out, err = run(oldBin, "ls", "/")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "running daemon v0.19.0 (pid "+pid+") is newer than this docbank v0.18.0; update this docbank binary")
+	rec, _, found, err := daemonconn.Find(t.Context(), dir)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, pid, strconv.Itoa(rec.PID))
 }
 
 func TestRestartWhenNotRunningStartsFresh(t *testing.T) {
