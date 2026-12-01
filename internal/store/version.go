@@ -377,7 +377,9 @@ func (s *Store) ReplaceContentForIngest(
 				ctx, tx, prior, ifRev, blobHash, size, prior.MimeType, physical...,
 			)
 		} else {
-			receipt.Node, receipt.Version, err = s.replaceContentTx(ctx, tx, prior, ifRev, blobHash, size, mimeType, physical...)
+			receipt.Node, receipt.Version, err = s.replaceContentTx(
+				ctx, tx, prior, ifRev, blobHash, size, mimeType, physical...,
+			)
 			changed = err == nil
 		}
 		if err != nil {

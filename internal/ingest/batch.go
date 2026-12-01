@@ -77,7 +77,9 @@ func (files *filesystemIngest) flush(
 				file.content.physical = physical
 			}
 			if file.replacement != nil {
-				added, resolution, err = files.recordReplacement(ctx, file.parent, file.sourcePath, file.content, file.replacement)
+				added, resolution, err = files.recordReplacement(
+					ctx, file.parent, file.sourcePath, file.content, file.replacement,
+				)
 			} else {
 				added, resolution, err = files.recordPreparedFile(ctx, file.parent, file.sourcePath, file.content)
 			}

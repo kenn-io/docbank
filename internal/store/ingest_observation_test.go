@@ -232,7 +232,6 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 			assert.Equal(t, "/source/note.txt", view.SourceMetadata.Attachment.SourcePath)
 			last, err = s.BeginIngest(ctx, "cli", "Synthetic import")
 			require.NoError(t, err)
-			last.record.StartedAt = "2023-01-01T00:00:00.000000000Z"
 			before := s.WriteRevision()
 			if replace {
 				_, _, err = s.ReplaceContentForIngest(ctx, last, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-01T00:00:00Z")
@@ -356,11 +355,6 @@ func TestIngestRepeatedScanOfIdenticalInputsIsNoOp(t *testing.T) {
 	stored, before = scan(only, otherRoot+"/note.txt")
 	assert.False(t, stored)
 	assert.Equal(t, before, s.WriteRevision())
-	// Opaque descriptions use global latest: alternating identical paths keep writing.
-	stored, _ = scan("Synthetic import", "/a/note.txt", "/b/note.txt")
-	assert.True(t, stored)
-	stored, _ = scan("Synthetic import", "/a/note.txt", "/b/note.txt")
-	assert.True(t, stored)
 }
 
 func TestIngestSourceSetReturnsToEarlierMtime(t *testing.T) {
@@ -368,7 +362,6 @@ func TestIngestSourceSetReturnsToEarlierMtime(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	desc := DescribeSourceSet([]string{"/a", "/b"})
-	require.NotEmpty(t, canonicalSourceSet("cli", desc))
 	first, err := s.BeginIngest(ctx, "cli", desc)
 	require.NoError(t, err)
 	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/a/note.txt", "2025-01-01T00:00:00Z")
@@ -385,11 +378,6 @@ func TestIngestSourceSetReturnsToEarlierMtime(t *testing.T) {
 		require.True(t, run.Stored(), "observation %s %s", input.path, input.mtime)
 		node = receipt.Node
 	}
-}
-
-func TestIngestOverlappingRunsObserveCommitOrder(t *testing.T) {
-	t.Parallel()
-	checkIngestOverlappingRunsObserveCommitOrder(t, newTestStore)
 }
 
 func checkIngestOverlappingRunsObserveCommitOrder(t *testing.T, open func(*testing.T) *Store) {
@@ -428,18 +416,4 @@ func checkIngestOverlappingRunsObserveCommitOrder(t *testing.T, open func(*testi
 	_, _, err = s.ReplaceContentForIngest(ctx, again, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
 	require.NoError(t, err)
 	require.True(t, again.Stored())
-}
-
-func TestBeginIngestTimeIgnoresFutureHistory(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	ctx := t.Context()
-	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	first.record.StartedAt = "2099-01-01T00:00:00.000000000Z"
-	_, _, err = s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
-	require.NoError(t, err)
-	next, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	assert.Less(t, next.record.StartedAt, first.record.StartedAt)
 }

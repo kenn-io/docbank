@@ -319,12 +319,8 @@ list current nonempty runs. Collection membership follows documents as they
 move within the vault and reports current paths, sizes, and versions, while
 trashed files and superseded provenance disappear from live membership.
 Caller-supplied `embedded:` provenance never creates a collection.
-An unlabeled import that finds only unchanged files creates no collection. A
-collection holds only the files its import records. An unlabeled import does
-not record unchanged files; a labeled import still records them. If an unlabeled
-scan finds 20 unchanged files and one new file, the new collection contains only
-the new file. The 20 unchanged files stay in their earlier collections. Changing
-the order of source roots does not count as a change.
+An unlabeled import that finds only unchanged files creates no collection; a
+labeled import still records them.
 
 Collection labels have a separate ETag and edit route. To update or clear a
 label, read `GET /api/v1/collections/{id}/label`, then send a `PUT` request to
