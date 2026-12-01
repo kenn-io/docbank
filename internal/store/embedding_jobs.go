@@ -460,12 +460,10 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 				break
 			}
 			// No live attempt remains to report a result. Retire the disposable
-			// job with the failure code it already has: an expired lease cannot
-			// publish catalog failure authority or fabricate a receipt for an
-			// interrupted provider call. A job that already saw the provider
-			// down stays paced for another outage retry.
+			// job as unavailable so interrupted work remains retryable, without
+			// publishing failure authority or fabricating a receipt.
 			if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs
-				SET state='failed',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,updated_at=$2
+				SET state='failed',failure_code='provider_unavailable',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,updated_at=$2
 				WHERE job_id=$3 AND state='running' AND claim_epoch=$4`,
 				providerRetryAt(at, count).Format(timestampLayout), at.UTC().Format(timestampLayout), claimedID, expiredEpoch); err != nil {
 				return err

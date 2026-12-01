@@ -2151,14 +2151,11 @@ func checkEmbeddingJobExpiredClaimsExhaustBudget(t *testing.T, open func(*testin
 	var count int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT state,failure_code,claim_count FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&state, &code, &count))
 	require.Equal(t, "failed", state)
-	require.False(t, code.Valid, "an interrupted attempt must not fabricate a provider failure")
+	require.Equal(t, string(EmbeddingFailureProviderUnavailable), code.String)
 	require.Equal(t, 3, count)
 	pending, err := s.EmbeddingProviderRetryPending(t.Context(), []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
-	require.False(t, pending)
-	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "later-worker", at.Add(time.Hour), time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.False(t, found, "an interrupted job is not an outage retry")
+	require.True(t, pending)
 	var active bool
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT active FROM current_rendition_roots WHERE root_id=$1 AND fencing_token=$2`, job.ID, last.Epoch).Scan(&active))
 	require.False(t, active)
@@ -2169,6 +2166,9 @@ func checkEmbeddingJobExpiredClaimsExhaustBudget(t *testing.T, open func(*testin
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "reconciled-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.False(t, found, "enqueue must not reopen exhausted work")
+	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "later-worker", at.Add(time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found, "exhausted interrupted work must remain retryable")
 }
 
 func TestEmbeddingJobUnavailableReopensOnlyOnRequest(t *testing.T) {

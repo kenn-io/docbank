@@ -376,18 +376,6 @@ func (holds *embeddingAuthorizationHolds) held(key embeddingCredential, now time
 	return held
 }
 
-func (holds *embeddingAuthorizationHolds) activeCredentials(now time.Time) []store.EmbeddingCredential {
-	holds.mu.Lock()
-	defer holds.mu.Unlock()
-	var active []store.EmbeddingCredential
-	for key, deadline := range holds.items {
-		if now.Before(deadline) {
-			active = append(active, store.EmbeddingCredential{Provider: key.Provider, Binding: key.Binding, Descriptor: key.Descriptor})
-		}
-	}
-	return active
-}
-
 func (holds *embeddingAuthorizationHolds) hold(key embeddingCredential, until time.Time) {
 	holds.mu.Lock()
 	holds.items[key] = until
@@ -454,9 +442,10 @@ func (holds *embeddingAuthorizationHolds) nextRetry(now, next time.Time) time.Ti
 }
 
 // report shows rejected credentials until a retry resolves them.
-func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) {
+func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) []store.EmbeddingCredential {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
+	var active []store.EmbeddingCredential
 	var details []string
 	var summaries []string
 	if holds.storageErr != nil {
@@ -472,6 +461,7 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 			}
 			continue
 		}
+		active = append(active, store.EmbeddingCredential{Provider: key.Provider, Binding: key.Binding, Descriptor: key.Descriptor})
 		hasHolds = true
 		details = append(details, fmt.Sprintf("embedding provider %s (%s) refused access or lacks a key; next try after %s", key.Provider, key.Binding, next.Format(time.RFC3339)))
 	}
@@ -481,9 +471,10 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 	slices.Sort(details)
 	if len(details) == 0 {
 		jobs.ReportError(ctx, nil)
-		return
+		return active
 	}
 	jobs.ReportErrorSummary(ctx, errors.New(strings.Join(details, "; ")), strings.Join(summaries, " "))
+	return active
 }
 
 const embeddingAuthorizationSummary = "An embedding provider refused access or lacks a key. Docbank tries again hourly, or at once after a daemon restart."
@@ -756,10 +747,22 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			}
 			reconciled = true
 		}
+		pending, err := worker.catalog.EmbeddingProviderRetryPending(ctx, worker.descriptorFingerprints)
+		if err != nil {
+			if ctx.Err() != nil {
+				return processed, ctx.Err()
+			}
+			return processed, ErrEmbeddingPersistence
+		}
+		jobs.ReportRetryPending(ctx, pending)
+		held := worker.holds.report(ctx, now)
+		if pending && len(held) == 0 {
+			jobs.ReportErrorSummary(ctx, errEmbeddingProviderWaiting, "Waiting on the embedding provider; retrying automatically.")
+		}
 		if err := worker.gate.MutateContext(ctx, func() error {
 			var err error
 			claim, work, found, err = worker.catalog.ClaimNextEmbeddingWorkExcluding(
-				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, worker.descriptorFingerprints, worker.releaseIDs(), worker.holds.activeCredentials(worker.clock().UTC())...)
+				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, worker.descriptorFingerprints, worker.releaseIDs(), held...)
 			if err != nil {
 				return ErrEmbeddingPersistence
 			}
@@ -774,24 +777,11 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			if len(worker.pendingReleases) > 0 {
 				return processed, ErrEmbeddingPersistence
 			}
-			pending, err := worker.catalog.EmbeddingProviderRetryPending(ctx, worker.descriptorFingerprints)
-			if err != nil {
-				if ctx.Err() != nil {
-					return processed, ctx.Err()
-				}
-				return processed, ErrEmbeddingPersistence
-			}
-			jobs.ReportRetryPending(ctx, pending)
-			if pending {
-				jobs.ReportErrorSummary(ctx, errEmbeddingProviderWaiting, "Waiting on the embedding provider; retrying automatically.")
-			} else {
-				jobs.ReportError(ctx, nil)
-			}
 			return processed, nil
 		}
 		processed++
 		jobs.ReportBusy(ctx, true)
-		err := worker.processClaim(ctx, claim, work)
+		err = worker.processClaim(ctx, claim, work)
 		jobs.ReportBusy(ctx, false)
 		if err == nil && len(worker.pendingReleases) == 0 {
 			worker.holds.mu.Lock()
