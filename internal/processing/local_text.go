@@ -402,7 +402,9 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 }
 
 func laneEndpoint(ctx context.Context, profile configuredProfile, binding string) string {
-	if provider, ok := profile.embedders[binding].(interface{ EmbeddingEndpoint(context.Context) string }); ok {
+	if provider, ok := profile.embedders[binding].(interface {
+		EmbeddingEndpoint(ctx context.Context) string
+	}); ok {
 		if endpoint := provider.EmbeddingEndpoint(ctx); endpoint != "" {
 			return endpoint
 		}
