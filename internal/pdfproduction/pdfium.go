@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -39,6 +40,24 @@ type pdfiumEngine struct {
 	scavenge func()
 	closed   bool
 	rssRead  func(context.Context) (uint64, error)
+}
+
+// newWazeroRuntimeConfig returns the base wazero runtime configuration for
+// PDFium instances. Tests swap it to exercise interpreter mode on non-darwin
+// hosts.
+var newWazeroRuntimeConfig = func() wazero.RuntimeConfig {
+	return wazeroRuntimeConfig(runtime.GOOS)
+}
+
+// wazeroRuntimeConfig selects wazero's execution engine for goos. Developer ID
+// signed macOS binaries with the hardened runtime and no JIT entitlements
+// cannot execute compiler-generated unsigned code pages, so darwin uses the
+// interpreter while other platforms keep wazero's default compiler mode.
+func wazeroRuntimeConfig(goos string) wazero.RuntimeConfig {
+	if goos == "darwin" {
+		return wazero.NewRuntimeConfigInterpreter()
+	}
+	return wazero.NewRuntimeConfig()
 }
 
 // The worker contract allows one WASM session at a time. Keep exactly one
@@ -620,7 +639,7 @@ func (e *pdfiumEngine) withInstanceContext(ctx context.Context, fn func(context.
 		}
 		return lease
 	}))
-	runtimeConfig := wazero.NewRuntimeConfig().WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling).
+	runtimeConfig := newWazeroRuntimeConfig().WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling).
 		WithMemoryLimitPages(uint32(e.recipe.WASMMemoryBytes / 65536)).WithCloseOnContextDone(true).WithCompilationCache(e.cache) //nolint:gosec // Recipe validation bounds the page count to 8192.
 	release, err := lockSharedCode()
 	if err != nil {
