@@ -11,37 +11,16 @@ import (
 
 func (s *Store) latestIngestObservationMatchesTx(ctx context.Context, tx *sql.Tx, nodeID int64, run IngestRun, path, mtime, versionID string) (bool, error) {
 	var matches bool
-	err := tx.QueryRowContext(ctx, `WITH active AS (
-  SELECT p.identity, p.original_path, COALESCE(p.original_mtime,'') AS mtime, i.source_kind, i.started_at
-  FROM provenance p JOIN ingests i ON i.id=p.ingest_id
-  WHERE p.node_id=$1 AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)),
-latest AS (SELECT identity, started_at FROM active ORDER BY started_at DESC, identity DESC LIMIT 1)
-SELECT EXISTS (SELECT 1 FROM active a, latest l
-  WHERE a.source_kind=$2 AND a.original_path=$3 AND a.mtime=$4
-    AND EXISTS (SELECT 1 FROM provenance_version_bindings b WHERE b.provenance_identity=a.identity AND b.content_version_id=$5)
-    AND (a.identity=l.identity OR $6 <= l.started_at))`, nodeID,
-		storedString(s.postgresSchema != "", run.record.SourceKind), storedString(s.postgresSchema != "", path), mtime, versionID, run.record.StartedAt).Scan(&matches)
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM provenance p
+ JOIN ingests i ON i.id=p.ingest_id
+ WHERE p.identity=(SELECT p2.identity FROM provenance p2 JOIN ingests i2 ON i2.id=p2.ingest_id
+   WHERE p2.node_id=$1 AND i2.source_kind=$2 AND p2.original_path=$3
+     AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=p2.identity)
+   ORDER BY i2.started_at DESC, p2.identity DESC LIMIT 1)
+ AND COALESCE(p.original_mtime,'')=$4
+ AND EXISTS (SELECT 1 FROM provenance_version_bindings b WHERE b.provenance_identity=p.identity AND b.content_version_id=$5))`, nodeID,
+		storedString(s.postgresSchema != "", run.record.SourceKind), storedString(s.postgresSchema != "", path), mtime, versionID).Scan(&matches)
 	return matches, err
-}
-
-// RejectedIngestObservationError identifies a buffered observation that cannot be recorded.
-type RejectedIngestObservationError struct {
-	Path        string
-	Err         error
-	observation skippedIngestObservation
-}
-
-func (e *RejectedIngestObservationError) Error() string { return e.Err.Error() }
-func (e *RejectedIngestObservationError) Unwrap() error { return e.Err }
-
-func ingestObservationFact(run IngestRun, nodeID int64, path, mtime string) (metadataProvenance, error) {
-	fact := metadataProvenance{Type: metadataProvenanceType, NodeID: nodeID, IngestID: run.ID(), OriginalPath: path}
-	if mtime != "" {
-		fact.OriginalMTime = &mtime
-	}
-	identity, err := provenanceIdentity(fact)
-	fact.Identity = identity
-	return fact, err
 }
 
 // IngestFileWithMembership performs one logical operational import. When the

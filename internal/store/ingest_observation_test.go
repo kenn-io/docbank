@@ -1,7 +1,6 @@
 package store
 
 import (
-	"database/sql"
 	"fmt"
 	"testing"
 
@@ -294,175 +293,38 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 			}
 		})
 	}
-	for _, replace := range []bool{false, true} {
-		t.Run(fmt.Sprintf("clock rollback/replace=%t", replace), func(t *testing.T) {
-			s := open(t)
-			ctx := t.Context()
-			first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-			require.NoError(t, err)
-			first.record.StartedAt = "9999-01-01T00:00:00.000000000Z"
-			node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-01T00:00:00Z")
-			require.NoError(t, err)
-			var firstObserved string
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT b.observed_at FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity WHERE p.ingest_id=$1`, first.ID()).Scan(&firstObserved))
-			require.Equal(t, first.record.StartedAt, firstObserved)
-			second, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-			require.NoError(t, err)
-			if replace {
-				var receipt ContentWriteReceipt
-				receipt, _, err = s.ReplaceContentForIngest(ctx, second, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
-				node = receipt.Node
-			} else {
-				node, _, err = s.IngestFileWithMembership(ctx, second, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
-			}
-			require.NoError(t, err)
-			var secondObserved string
-			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT b.observed_at FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity WHERE p.ingest_id=$1`, second.ID()).Scan(&secondObserved))
-			require.Less(t, secondObserved, firstObserved)
-			collection, err := s.CollectionByID(ctx, second.ID())
-			require.NoError(t, err)
-			assert.Equal(t, int64(1), collection.FileCount)
-			third, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-			require.NoError(t, err)
-			before := s.WriteRevision()
-			var unchanged Node
-			if replace {
-				var receipt ContentWriteReceipt
-				receipt, _, err = s.ReplaceContentForIngest(ctx, third, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
-				unchanged = receipt.Node
-			} else {
-				unchanged, _, err = s.IngestFileWithMembership(ctx, third, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
-			}
-			require.NoError(t, err)
-			assert.Equal(t, node.Revision, unchanged.Revision)
-			assert.Equal(t, before, s.WriteRevision())
-			_, err = s.CollectionByID(ctx, third.ID())
-			assert.ErrorIs(t, err, ErrNotFound)
-		})
-	}
 }
 
-func checkIngestObservationBackfillsMixedRun(t *testing.T, open func(*testing.T) *Store) {
-	t.Helper()
-	s := open(t)
+func TestIngestObservationSourceHistoryAndClockRollback(t *testing.T) {
+	s := newTestStore(t)
 	ctx := t.Context()
-	first, err := s.BeginIngest(ctx, "cli", "First source list")
-	require.NoError(t, err)
-	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
-	require.NoError(t, err)
-	run, err := s.BeginIngest(ctx, "cli", "Different source list")
-	require.NoError(t, err)
-	for range 2 {
-		unchanged, added, err := s.IngestFileWithMembership(ctx, run, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
-		require.NoError(t, err)
-		assert.False(t, added)
-		assert.Equal(t, node.Revision, unchanged.Revision)
-	}
-	_, err = s.CollectionByID(ctx, run.ID())
-	require.ErrorIs(t, err, ErrNotFound)
-	_, err = s.IngestFileExact(ctx, run, s.RootID(), "a.txt", fakeHash("b2"), 4, "text/plain", "/source/conflict.txt", "")
-	require.ErrorIs(t, err, ErrExists)
-	_, err = s.CollectionByID(ctx, run.ID())
-	require.ErrorIs(t, err, ErrNotFound)
-	_, added, err := s.IngestFileWithMembership(ctx, run, s.RootID(), "b.txt", fakeHash("b2"), 4, "text/plain", "/source/b.txt", "")
-	require.NoError(t, err)
-	require.True(t, added)
-	collection, err := s.CollectionByID(ctx, run.ID())
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), collection.FileCount)
-	var count int
-	var version string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*), MIN(b.content_version_id) FROM provenance p JOIN provenance_version_bindings b ON b.provenance_identity=p.identity WHERE p.ingest_id=$1 AND p.node_id=$2`, run.ID(), node.ID).Scan(&count, &version))
-	assert.Equal(t, 1, count)
-	assert.Equal(t, node.CurrentVersionID, version)
-	direct, err := s.BeginIngest(ctx, "cli", "Direct transaction")
-	require.NoError(t, err)
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		_, _, _, err := s.ingestFileTx(ctx, tx, direct, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "", ingestFileOptions{observeMembership: true})
-		return err
-	}))
-	collection, err = s.CollectionByID(ctx, direct.ID())
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), collection.FileCount)
-	other, err := s.BeginIngest(ctx, "filesystem", "Different source kind")
-	require.NoError(t, err)
-	current, err := s.NodeByID(ctx, node.ID)
-	require.NoError(t, err)
-	_, changed, err := s.ReplaceContentForIngest(ctx, other, node.ID, current.Revision, fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
-	require.NoError(t, err)
-	assert.False(t, changed)
-	collection, err = s.CollectionByID(ctx, other.ID())
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), collection.FileCount)
-}
-
-func checkAuditedIngestObservationBackfillsMixedRun(t *testing.T, open func(*testing.T) *Store) {
-	t.Helper()
-	s := open(t)
-	ctx := t.Context()
-	seedInitialAuditAuthority(t, s, s.RootID())
 	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 	require.NoError(t, err)
-	_, _, err = s.IngestFileWithMembership(ctx, first, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
+	first.record.StartedAt = "2099-01-01T00:00:00.000000000Z"
+	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/a/note.txt", "2025-01-01T00:00:00Z")
 	require.NoError(t, err)
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	_, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
-	require.NoError(t, err)
-	_, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), "b.txt", fakeHash("b2"), 4, "text/plain", "/source/b.txt", "")
-	require.NoError(t, err)
-	collection, err := s.CollectionByID(ctx, run.ID())
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), collection.FileCount)
-	require.NoError(t, s.ValidateMetadata(ctx))
-	t.Run("buffer order", func(t *testing.T) {
-		s := open(t)
-		ctx := t.Context()
-		seedInitialAuditAuthority(t, s, s.RootID())
-		first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-		require.NoError(t, err)
-		a, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
-		require.NoError(t, err)
-		b, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "b.txt", fakeHash("b2"), 4, "text/plain", "/source/b.txt", "")
-		require.NoError(t, err)
+	for _, input := range []struct{ path, mtime string }{
+		{"/a/note.txt", "2025-01-02T00:00:00Z"},
+		{"/b/note.txt", "2025-01-01T00:00:00Z"},
+		{"/a/note.txt", "2025-01-01T00:00:00Z"},
+	} {
 		run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 		require.NoError(t, err)
-		for _, input := range []Node{b, a, b} {
-			_, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), input.Name, input.BlobHash, input.Size, input.MimeType, "/source/"+input.Name, "")
-			require.NoError(t, err)
-		}
-		_, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), "c.txt", fakeHash("c3"), 4, "text/plain", "/source/c.txt", "")
+		require.Greater(t, run.record.StartedAt, first.record.StartedAt)
+		var receipt ContentWriteReceipt
+		receipt, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", input.path, input.mtime)
 		require.NoError(t, err)
-		aHistory, err := s.AuditHistory(ctx, a.ID, 10, "")
-		require.NoError(t, err)
-		bHistory, err := s.AuditHistory(ctx, b.ID, 10, "")
-		require.NoError(t, err)
-		require.NotEmpty(t, aHistory.Items)
-		require.NotEmpty(t, bHistory.Items)
-		assert.Equal(t, "ingest_observe", aHistory.Items[0].Kind)
-		assert.Equal(t, "ingest_observe", bHistory.Items[0].Kind)
-		assert.Less(t, bHistory.Items[0].OperationSequence, aHistory.Items[0].OperationSequence)
-	})
-	t.Run("repeated target", func(t *testing.T) {
-		s := open(t)
-		ctx := t.Context()
-		seedInitialAuditAuthority(t, s, s.RootID())
-		first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-		require.NoError(t, err)
-		node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
-		require.NoError(t, err)
+		node = receipt.Node
+		require.True(t, run.Stored())
+		first = run
+	}
+	for _, path := range []string{"/a/note.txt", "/b/note.txt"} {
 		run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 		require.NoError(t, err)
-		_, changed, err := s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
+		before := s.WriteRevision()
+		_, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", path, "2025-01-01T00:00:00Z")
 		require.NoError(t, err)
-		require.False(t, changed)
-		receipt, changed, err := s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("b2"), 4, "text/plain", "/other/a.txt", "")
-		require.NoError(t, err)
-		require.True(t, changed)
-		assert.Equal(t, fakeHash("b2"), receipt.Node.BlobHash)
-		collection, err := s.CollectionByID(ctx, run.ID())
-		require.NoError(t, err)
-		assert.Equal(t, int64(1), collection.FileCount)
-		require.NoError(t, s.ValidateMetadata(ctx))
-	})
+		assert.Equal(t, before, s.WriteRevision())
+		assert.False(t, run.Stored())
+	}
 }

@@ -319,7 +319,7 @@ list current nonempty runs. Collection membership follows documents as they
 move within the vault and reports current paths, sizes, and versions, while
 trashed files and superseded provenance disappear from live membership.
 Caller-supplied `embedded:` provenance never creates a collection.
-An unlabeled import that finds only unchanged files creates no collection. When an import records a file, its collection includes every successful file, including unchanged files. Changing the order of source roots does not count as a change.
+An unlabeled import that finds only unchanged files creates no collection. A collection includes the files its import records. Changing the order of source roots does not count as a change.
 
 Collection labels have a separate ETag and edit route. To update or clear a
 label, read `GET /api/v1/collections/{id}/label`, then send a `PUT` request to
@@ -381,7 +381,7 @@ Two differently named source files with identical bytes still import as two
 file entries that share stored content and have distinct version UUIDs.
 
 An unlabeled rerun with unchanged content and source details creates no collection
-and leaves node revisions unchanged, including with `--replace`. When a rerun records a file, its collection includes every successful file, including unchanged files. Recording new membership advances the affected node's revision. Repeating an observation within one run is a no-op.
+and leaves node revisions unchanged, including with `--replace`. A collection includes the files its rerun records. Recording new membership advances the affected node's revision. Repeating an observation within one run is a no-op.
 
 Digest-checked `POST /uploads` retries behave differently. An equal retry
 returns the existing node with an unchanged revision and does not return an

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync/atomic"
+	"time"
 
 	"go.kenn.io/docbank/internal/query"
 )
@@ -32,56 +33,7 @@ type IngestRun struct {
 }
 
 type ingestRunState struct {
-	stored       atomic.Bool
-	skipped      []skippedIngestObservation
-	skippedIndex map[skippedIngestObservation]int
-}
-
-type skippedIngestObservation struct {
-	nodeID                 int64
-	versionID, path, mtime string
-	occurrences            int
-}
-
-func (observation skippedIngestObservation) key() skippedIngestObservation {
-	observation.occurrences = 0
-	return observation
-}
-
-func (r IngestRun) remember(observation skippedIngestObservation) {
-	if r.state == nil {
-		return
-	}
-	if r.state.skippedIndex == nil {
-		r.state.skippedIndex = make(map[skippedIngestObservation]int)
-	}
-	key := observation.key()
-	if index, ok := r.state.skippedIndex[key]; ok {
-		r.state.skipped[index].occurrences++
-		return
-	}
-	r.state.skippedIndex[key] = len(r.state.skipped)
-	observation.occurrences = 1
-	r.state.skipped = append(r.state.skipped, observation)
-}
-
-// DiscardRejectedObservation removes a failed buffered observation after rollback.
-func (r IngestRun) DiscardRejectedObservation(rejected *RejectedIngestObservationError) int {
-	if r.state == nil {
-		return 0
-	}
-	key := rejected.observation.key()
-	index, ok := r.state.skippedIndex[key]
-	if !ok {
-		return 0
-	}
-	count := r.state.skipped[index].occurrences
-	delete(r.state.skippedIndex, key)
-	r.state.skipped = append(r.state.skipped[:index], r.state.skipped[index+1:]...)
-	for i := index; i < len(r.state.skipped); i++ {
-		r.state.skippedIndex[r.state.skipped[i].key()] = i
-	}
-	return count
+	stored atomic.Bool
 }
 
 // Stored reports whether a committed write has published the run.
@@ -147,8 +99,20 @@ func (s *Store) beginIngest(
 	if err != nil {
 		return IngestRun{}, fmt.Errorf("allocating ingest id: %w", err)
 	}
+	startedAt := nowRFC3339()
+	var latest sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(started_at) FROM ingests`).Scan(&latest); err != nil {
+		return IngestRun{}, fmt.Errorf("reading latest ingest time: %w", err)
+	}
+	if latest.Valid && latest.String >= startedAt {
+		t, err := time.Parse(time.RFC3339Nano, latest.String)
+		if err != nil {
+			return IngestRun{}, fmt.Errorf("parsing latest ingest time: %w", err)
+		}
+		startedAt = t.Add(time.Nanosecond).UTC().Format(timestampLayout)
+	}
 	record := metadataIngest{
-		Type: metadataIngestType, ID: id, StartedAt: nowRFC3339(),
+		Type: metadataIngestType, ID: id, StartedAt: startedAt,
 		SourceKind: sourceKind, SourceDesc: sourceDesc,
 	}
 	if err := validateIngestRecord(record); err != nil {
@@ -493,7 +457,6 @@ type ingestFileOptions struct {
 	// nodes before it creates one shared asset.
 	deferPhotoEnrollment bool
 	directoryPlan        *IngestDirectoryPlan
-	skipped              *skippedIngestObservation
 }
 
 func (s *Store) ingestFile(
@@ -505,8 +468,6 @@ func (s *Store) ingestFile(
 	var added bool
 	var resolution IngestDirectoryResolution
 	stored := false
-	var skipped skippedIngestObservation
-	options.skipped = &skipped
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		receipt, added, resolution, err = s.ingestFileTx(ctx, tx, run, parentID,
@@ -521,10 +482,6 @@ func (s *Store) ingestFile(
 	}
 	if stored {
 		run.state.stored.Store(true)
-		run.state.skipped = nil
-		run.state.skippedIndex = nil
-	} else if skipped.nodeID != 0 {
-		run.remember(skipped)
 	}
 	return receipt, added, resolution, nil
 }
@@ -610,13 +567,12 @@ func (s *Store) ingestFileTx(
 				return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("reading idempotent ingest node %d: %w", existingID, err)
 			}
 			if options.observeMembership {
-				if options.skipped != nil && run.initialLabel == nil && !run.Stored() {
+				if run.initialLabel == nil {
 					match, err := s.latestIngestObservationMatchesTx(ctx, tx, receipt.Node.ID, run, originalPath, originalMtime, receipt.Node.CurrentVersionID)
 					if err != nil {
 						return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 					}
 					if match {
-						*options.skipped = skippedIngestObservation{nodeID: receipt.Node.ID, versionID: receipt.Node.CurrentVersionID, path: originalPath, mtime: originalMtime}
 						return receipt, false, resolution, nil
 					}
 				}

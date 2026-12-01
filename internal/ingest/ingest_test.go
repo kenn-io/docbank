@@ -1238,11 +1238,11 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 				for path, revision := range revisions {
 					node, err := ing.Store.NodeByPath(ctx, "/archive/"+filepath.Base(src)+"/"+path)
 					require.NoError(t, err)
-					assert.Equal(t, revision+1, node.Revision)
+					assert.Equal(t, revision, node.Revision)
 				}
 				collection, err := ing.Store.CollectionByID(ctx, report.IngestID)
 				require.NoError(t, err)
-				assert.Equal(t, int64(21), collection.FileCount)
+				assert.Equal(t, int64(1), collection.FileCount)
 			})
 		}
 	}
@@ -1284,7 +1284,7 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 		assert.Equal(t, 1, report.Skipped)
 		collection, err := ing.Store.CollectionByID(ctx, report.IngestID)
 		require.NoError(t, err)
-		assert.Equal(t, int64(2), collection.FileCount)
+		assert.Equal(t, int64(1), collection.FileCount)
 	})
 	for _, publish := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cancel after publish=%t", publish), func(t *testing.T) {
@@ -1317,7 +1317,7 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 			}
 			collection, err := ing.Store.CollectionByID(t.Context(), report.IngestID)
 			require.NoError(t, err)
-			assert.Equal(t, int64(report.Added+report.Skipped), collection.FileCount)
+			assert.Equal(t, int64(report.Added), collection.FileCount)
 		})
 	}
 }

@@ -2537,11 +2537,6 @@ var backendSuites = []backendSuite{
 		{"FindUploadedFile", func(t *testing.T) { t.Helper(); checkFindUploadedFile(t, newTestStore(t)) }, func(t *testing.T) { t.Helper(); checkFindUploadedFile(t, newPostgresQueryStore(t)) }},
 		{"IngestOperations", nil, checkIngestOperationsPostgres},
 		{"IngestObservationCurrentVersionAndLabel", func(t *testing.T) { t.Helper(); checkIngestObservationCurrentVersionAndLabel(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkIngestObservationCurrentVersionAndLabel(t, newPostgresQueryStore) }},
-		{"IngestObservationBackfillsMixedRun", func(t *testing.T) { t.Helper(); checkIngestObservationBackfillsMixedRun(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkIngestObservationBackfillsMixedRun(t, newPostgresQueryStore) }},
-		{"AuditedIngestObservationBackfillsMixedRun", func(t *testing.T) { t.Helper(); checkAuditedIngestObservationBackfillsMixedRun(t, newTestStore) }, func(t *testing.T) {
-			t.Helper()
-			checkAuditedIngestObservationBackfillsMixedRun(t, newPostgresQueryStore)
-		}},
 		{"PlannedIngest", nil, checkPlannedIngestPostgres},
 		{"WatchAndPush", nil, checkWatchAndPushPostgres},
 	}},

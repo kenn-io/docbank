@@ -347,60 +347,6 @@ func TestAddKeepsFileAndDirectoryOrder(t *testing.T) {
 	}
 }
 
-func TestRejectedBufferedObservationDoesNotStopImport(t *testing.T) {
-	ing := newTestIngester(t)
-	ctx := t.Context()
-	dir := t.TempDir()
-	oldFile, otherFile, newFile := filepath.Join(dir, "old.txt"), filepath.Join(dir, "other.txt"), filepath.Join(dir, "new.txt")
-	require.NoError(t, os.WriteFile(oldFile, []byte("old"), 0o600))
-	require.NoError(t, os.WriteFile(otherFile, []byte("other"), 0o600))
-	require.NoError(t, os.WriteFile(newFile, []byte("new"), 0o600))
-	_, err := ing.AddPaths(ctx, []string{oldFile, otherFile}, "/")
-	require.NoError(t, err)
-	old, err := ing.Store.ChildByName(ctx, ing.Store.RootID(), "old.txt")
-	require.NoError(t, err)
-	audited, err := ing.Store.Mkdir(ctx, ing.Store.RootID(), "audited")
-	require.NoError(t, err)
-	plan, err := ing.Store.PreviewInitialAudit(ctx, audited.ID, "api", nil)
-	require.NoError(t, err)
-	_, err = ing.Store.EnableInitialAudit(ctx, plan)
-	require.NoError(t, err)
-	run, err := ing.Store.BeginIngest(ctx, "cli", "synthetic sources")
-	require.NoError(t, err)
-	info, err := os.Stat(oldFile)
-	require.NoError(t, err)
-	for range 2 {
-		_, added, err := ing.Store.IngestFileWithMembership(ctx, run, ing.Store.RootID(), old.Name, old.BlobHash, old.Size, old.MimeType, oldFile, info.ModTime().UTC().Format(time.RFC3339Nano))
-		require.NoError(t, err)
-		require.False(t, added)
-	}
-	other, err := ing.Store.ChildByName(ctx, ing.Store.RootID(), "other.txt")
-	require.NoError(t, err)
-	info, err = os.Stat(otherFile)
-	require.NoError(t, err)
-	_, added, err := ing.Store.IngestFileWithMembership(ctx, run, ing.Store.RootID(), other.Name, other.BlobHash, other.Size, other.MimeType, otherFile, info.ModTime().UTC().Format(time.RFC3339Nano))
-	require.NoError(t, err)
-	require.False(t, added)
-	parent := &ingestDirectory{id: audited.ID}
-	files := &filesystemIngest{ing: ing, run: run, destination: parent, pending: []pendingLocalFile{{parent: parent, openPath: newFile, sourcePath: newFile}}}
-	report := Report{Skipped: 3}
-	require.NoError(t, files.flush(ctx, &report, newProgressTracker(nil)))
-	assert.Zero(t, report.Skipped)
-	assert.Equal(t, 1, report.Added)
-	require.Len(t, report.Failed, 3)
-	for i, failure := range report.Failed {
-		path := oldFile
-		if i == 2 {
-			path = otherFile
-		}
-		assert.Equal(t, reportPath(path), failure.Path)
-		require.ErrorIs(t, failure.Err, store.ErrAuditMutationUnsupported)
-	}
-	collection, err := ing.Store.CollectionByID(ctx, report.IngestID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), collection.FileCount)
-}
-
 func TestAddReplaceKeepsNormalizedTargetOrder(t *testing.T) {
 	for _, labeled := range []bool{false, true} {
 		for _, seeded := range []bool{false, true} {

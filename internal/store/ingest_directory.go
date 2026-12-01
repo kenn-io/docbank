@@ -208,28 +208,6 @@ func (s *Store) ensureIngestRunForMutationTx(
 	ctx context.Context, tx *sql.Tx, run IngestRun,
 ) (bool, error) {
 	inserted, err := s.ensureIngestRunTx(ctx, tx, run)
-	if err == nil && inserted && run.state != nil {
-		for _, observation := range run.state.skipped {
-			node, readErr := nodeByIDTx(ctx, tx, observation.nodeID)
-			if errors.Is(readErr, ErrNotFound) || readErr == nil && node.TrashedAt != nil {
-				continue
-			}
-			if readErr != nil {
-				return false, readErr
-			}
-			fact, factErr := ingestObservationFact(run, node.ID, observation.path, observation.mtime)
-			if factErr != nil {
-				return false, factErr
-			}
-			if _, observeErr := s.observeOperationalIngestTx(ctx, tx, run, node, fact, inserted, observation.versionID); observeErr != nil {
-				if errors.Is(observeErr, ErrAuditMutationUnsupported) {
-					return false, &RejectedIngestObservationError{Path: observation.path, Err: observeErr, observation: observation}
-				}
-				return false, observeErr
-			}
-			inserted = false
-		}
-	}
 	if err == nil || run.initialLabel == nil {
 		return inserted, err
 	}
