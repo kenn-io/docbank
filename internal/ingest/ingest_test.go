@@ -2011,7 +2011,8 @@ func checkRerunDoesNotStageCollisionOrRenamedFile(t *testing.T, open ingesterFix
 	require.Equal(t, 1, third.Skipped)
 	restore()
 
-	parent := mustNode(t, ing, "/inbox/"+filepath.Base(src))
+	parent, err := ing.Store.NodeByPath(t.Context(), "/inbox/"+filepath.Base(src))
+	require.NoError(t, err)
 	node, err := ing.Store.ChildByName(t.Context(), parent.ID, "report (2).txt")
 	require.NoError(t, err)
 	_, _, err = ing.Store.Move(t.Context(), node.ID, parent.ID, "renamed.txt", node.Revision)
@@ -2049,7 +2050,8 @@ func checkRerunImportsSameSizeEditWithRestoredModTime(t *testing.T, open ingeste
 			require.Empty(t, second.Failed)
 			assert.Equal(t, 1, second.Added)
 
-			parent := mustNode(t, ing, "/inbox/"+filepath.Base(src))
+			parent, err := ing.Store.NodeByPath(t.Context(), "/inbox/"+filepath.Base(src))
+			require.NoError(t, err)
 			children, err := ing.Store.Children(t.Context(), parent.ID)
 			require.NoError(t, err)
 			var found bool
@@ -2072,7 +2074,8 @@ func TestRerunRestoresMissingMD5(t *testing.T) {
 	first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
 	require.NoError(t, err)
 	require.Equal(t, 1, first.Added)
-	node := mustNode(t, ing, "/inbox/"+filepath.Base(src)+"/report.txt")
+	node, err := ing.Store.NodeByPath(t.Context(), "/inbox/"+filepath.Base(src)+"/report.txt")
+	require.NoError(t, err)
 	dir, ok := fixtureStagingDirs.Load(ing)
 	require.True(t, ok)
 	db, err := (modernc.Driver{}).Open(filepath.Join(filepath.Dir(filepath.Dir(dir.(string))), "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting})
