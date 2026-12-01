@@ -93,6 +93,21 @@ func (s *Store) RenditionJobErrorRetryable(err error) bool {
 	return pgconn.SafeToRetry(err) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn)
 }
 
+// RenditionJobCommitUnknown reports a commit whose outcome is unknown.
+func RenditionJobCommitUnknown(err error) bool {
+	if !errors.Is(err, errCommitTx) {
+		return false
+	}
+	var state interface{ SQLState() string }
+	if errors.As(err, &state) {
+		switch state.SQLState() {
+		case "40001", "40P01", "55P03":
+			return false
+		}
+	}
+	return true
+}
+
 // RenditionJobRequest joins one authorized version/profile waiter to the
 // immutable shared build identity.
 type RenditionJobRequest struct {

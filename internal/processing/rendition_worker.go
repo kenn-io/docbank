@@ -225,7 +225,6 @@ type renditionWorkerCatalog interface {
 		store.RenditionJobPublication, error)
 	PublishPhotoDescription(ctx context.Context, claim store.RenditionJobClaim,
 		result *document.RenditionResult, at time.Time) (store.RenditionJobPublication, error)
-	RenditionJobErrorRetryable(err error) bool
 }
 
 type targetedRenditionWorkerCatalog interface {
@@ -342,16 +341,10 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 			if errors.Is(err, store.ErrRenditionJobFenced) {
 				continue
 			}
-			if isRenditionWorkerRetryable(err) {
-				if err := jobs.Wait(ctx, min(worker.idleDelay, 250*time.Millisecond)); err != nil {
-					return err
-				}
-				continue
-			}
 			if isRenditionWorkerFatal(err) {
-				return err
+				return jobs.PermanentWorkerError(err)
 			}
-			return renditionWorkerFatal(err)
+			return err
 		}
 		if processed {
 			found = true
@@ -707,8 +700,28 @@ func (worker *RenditionWorker) mutate(ctx context.Context, operation func() erro
 	return worker.gate.MutateContext(ctx, operation)
 }
 
+func renditionCatalogTerminal(err error) bool {
+	for _, cause := range []error{
+		store.ErrInvalidRenditionJobRequest, store.ErrRenditionJobLeaseHeld,
+		store.ErrRenditionJobFenced, store.ErrRenditionJobOperatorRequired,
+		store.ErrRenditionJobTerminal, store.ErrRenditionJobStaleAuthority,
+		store.ErrRenditionJobWaiterReselected, store.ErrAuditMutationUnsupported,
+		store.ErrNotFound, store.ErrProcessingConsentRequired,
+		store.ErrProcessingConsentExpired, store.ErrProcessingConsentRevoked,
+	} {
+		if errors.Is(err, cause) {
+			return true
+		}
+	}
+	return store.RenditionJobCommitUnknown(err)
+}
+
 func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func() error) error {
-	delay := min(worker.idleDelay, 250*time.Millisecond)
+	delay := backoff.NewExponentialBackOff()
+	delay.InitialInterval = time.Second
+	delay.MaxInterval = 2 * time.Minute
+	delay.Multiplier = 2
+	delay.RandomizationFactor = 0
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		err := operation()
 		if err == nil {
@@ -717,11 +730,11 @@ func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func(
 		if ctx.Err() != nil {
 			return struct{}{}, backoff.Permanent(ctx.Err())
 		}
-		if !worker.catalog.RenditionJobErrorRetryable(err) {
+		if renditionCatalogTerminal(err) {
 			return struct{}{}, backoff.Permanent(renditionWorkerFatal(err))
 		}
 		return struct{}{}, err
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(delay)), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
+	}, backoff.WithBackOff(delay), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
 	if err != nil {
 		retryErr := backoff.AsRetryError(err)
 		if !errors.Is(retryErr.Cause, backoff.ErrPermanent) && ctx.Err() != nil {
@@ -740,10 +753,10 @@ func (worker *RenditionWorker) catalogOnce(ctx context.Context, operation func()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if worker.catalog.RenditionJobErrorRetryable(err) {
-		return &renditionWorkerRetryableError{cause: err}
+	if renditionCatalogTerminal(err) {
+		return renditionWorkerFatal(err)
 	}
-	return renditionWorkerFatal(err)
+	return &renditionWorkerRetryableError{cause: err}
 }
 
 func (worker *RenditionWorker) stageArtifactsAndBuild(

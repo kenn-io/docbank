@@ -186,6 +186,13 @@ func (s *Supervisor) StartWorker(name string, run func(context.Context) error) e
 	return s.start(name, run, false, true)
 }
 
+type permanentWorkerError struct{ error }
+
+func (err permanentWorkerError) Unwrap() error { return err.error }
+
+// PermanentWorkerError marks an error that must stop a retrying worker.
+func PermanentWorkerError(err error) error { return permanentWorkerError{err} }
+
 // StartRetryingWorker restarts a polling worker after an error.
 func (s *Supervisor) StartRetryingWorker(name string, run func(context.Context) error) error {
 	if err := validate(name, run); err != nil {
@@ -197,7 +204,8 @@ func (s *Supervisor) StartRetryingWorker(name string, run func(context.Context) 
 		for {
 			started := time.Now()
 			err := run(ctx)
-			if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			var permanent permanentWorkerError
+			if err == nil || ctx.Err() != nil || errors.As(err, &permanent) {
 				return err
 			}
 			if time.Since(started) >= maxDelay {

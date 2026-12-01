@@ -179,3 +179,22 @@ func TestRetryingWorkerBackoffAndSettle(t *testing.T) {
 		assert.Equal(t, StatusCancelled, s.Snapshot()[0].Status)
 	})
 }
+
+func TestRetryingWorkerRecoversOperationDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		calls := 0
+		require.NoError(t, s.StartRetryingWorker("retry", func(ctx context.Context) error {
+			calls++
+			if calls == 1 {
+				return context.DeadlineExceeded
+			}
+			return Idle(ctx, time.Hour, false)
+		}))
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Equal(t, 2, calls)
+		assert.Equal(t, StatusRunning, s.Snapshot()[0].Status)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
