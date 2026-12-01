@@ -668,9 +668,14 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 	}
 	processed := 0
 	reconciled := false
-	if err := worker.reportProviderRetry(ctx); err != nil {
-		return 0, err
+	pending, err := worker.catalog.EmbeddingProviderRetryPending(ctx, worker.descriptorFingerprints)
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, ErrEmbeddingPersistence
 	}
+	worker.reportProviderRetry(ctx, pending)
 	for {
 		if err := ctx.Err(); err != nil {
 			return processed, err
@@ -830,20 +835,12 @@ func (worker *EmbeddingWorker) releaseIDs() []string {
 	return ids
 }
 
-func (worker *EmbeddingWorker) reportProviderRetry(ctx context.Context) error {
-	pending, err := worker.catalog.EmbeddingProviderRetryPending(ctx, worker.descriptorFingerprints)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return ErrEmbeddingPersistence
-	}
+func (worker *EmbeddingWorker) reportProviderRetry(ctx context.Context, pending bool) {
 	jobs.ReportRetryPending(ctx, pending)
 	worker.holds.mu.Lock()
 	worker.holds.providerRetry = pending
 	worker.holds.mu.Unlock()
 	worker.holds.report(ctx, worker.clock())
-	return nil
 }
 
 // RunJob processes one exact ready embedding job without consuming unrelated
@@ -1294,13 +1291,8 @@ func (worker *EmbeddingWorker) failClaim(ctx context.Context, claim EmbeddingWor
 		}
 		return ErrEmbeddingPersistence
 	}
-	return reportEmbeddingFailure(ctx, code)
-}
-
-func reportEmbeddingFailure(ctx context.Context, code store.EmbeddingFailureCode) error {
 	if code == store.EmbeddingFailureProviderUnavailable {
-		jobs.ReportRetryPending(ctx, true)
-		jobs.ReportErrorSummary(ctx, errEmbeddingProviderWaiting, "Waiting on the embedding provider; retrying automatically.")
+		worker.reportProviderRetry(ctx, true)
 	}
 	return nil
 }
