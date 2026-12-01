@@ -452,7 +452,7 @@ func ensureDaemonWithOptions(
 			return nil
 		}
 
-		// A live incompatible daemon blocks the vault lock.
+		// Any live incompatible daemon blocks the vault lock: replace it.
 		old, _, found, findErr := Find(ctx, root)
 		if findErr != nil && !errors.Is(findErr, kitdaemon.ErrDaemonUnreachable) {
 			return findErr

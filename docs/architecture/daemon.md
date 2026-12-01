@@ -123,11 +123,10 @@ safe against stale state:
   daemon discovery requires an exact version match with the CLI. `docbank
   daemon status` and `docbank daemon stop` only discover and never start a
   daemon, so they report any live daemon regardless of version. Automatic
-  startup and `daemon start` require the exact match. If the running daemon
-  is newer than the binary, they leave it running and exit with an error
-  naming both versions. This protection applies when both are releases. In
-  other cases, including source builds and unknown versions, they stop the daemon and start
-  a matching one under the launch lock. `daemon restart` replaces the running
+  startup and `daemon start` require the exact match. If both are releases
+  and the running daemon is newer, they leave it running and exit with an
+  error naming both versions. Otherwise they stop the daemon and start a
+  matching one under the launch lock. `daemon restart` replaces the running
   daemon whatever its version. The exclusive vault lock guarantees at most one
   daemon per vault, and a successful start runs the invoking binary's version.
 

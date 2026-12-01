@@ -191,7 +191,7 @@ func TestDaemonStartDoesNotInitializeRestoreOwnedMissingTarget(t *testing.T) {
 }
 
 func TestDaemonStartReplacesIncompatibleDaemon(t *testing.T) {
-	oldBin := buildDocbankVersion(t, "v0.18.0")
+	oldBin := buildDocbank(t) // reports version "dev"
 	newBin := buildDocbankVersion(t, "v9.9.9-test")
 	dir := t.TempDir()
 	t.Cleanup(func() {
@@ -531,7 +531,7 @@ func TestDaemonStartReplacesIncompatibleDaemon(t *testing.T) {
 	// A mismatched-version start stops the stale daemon and starts its own.
 	out, err = run(newBin, "daemon", "start")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "replaced daemon v0.18.0 (pid "+protocolPID+") with v9.9.9-test")
+	assert.Contains(t, out, "replaced daemon dev (pid "+protocolPID+") with v9.9.9-test")
 	pids := pidRe.FindAllStringSubmatch(out, -1) // old pid, then the new daemon's
 	require.Len(t, pids, 2, out)
 	newPID := pids[1][1]
