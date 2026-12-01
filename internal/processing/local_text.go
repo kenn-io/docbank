@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/embedconfig"
 )
 
 const localTextSkipLimit = 262_144
@@ -27,6 +28,8 @@ type localTextSkipKey struct{ version, name string }
 type localTextSkip struct{ seen bool }
 
 type LocalTextRetainedError struct{ Reasons []string }
+
+var ErrInvalidEmbeddingServer = errors.New("embedding server URL is invalid; use an http or https URL without credentials")
 
 func (e *LocalTextRetainedError) Error() string { return strings.Join(e.Reasons, "; ") }
 
@@ -215,6 +218,9 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 	if target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.CandidateTarget == nil {
 		return candidates, ErrProfileNotConfigured
 	}
+	if _, err := embedconfig.CanonicalEndpoint(target.EmbeddingServer, true); err != nil {
+		return candidates, ErrInvalidEmbeddingServer
+	}
 	for _, name := range slices.Sorted(maps.Keys(setup.Service.profiles)) {
 		active, err := setup.Service.ProfileConsentActive(ctx, name)
 		if err != nil {
@@ -338,6 +344,9 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 		slices.SortFunc(bindings, func(a, b document.EmbeddingBindingV1) int { return strings.Compare(a.Name, b.Name) })
 		for _, binding := range bindings {
 			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: profile.embedDisclosures[binding.Name].Endpoint, Dimensions: binding.Dimensions}
+			if endpoint := profile.embedEndpoints[binding.Name]; endpoint != "" {
+				row.Endpoint = endpoint
+			}
 			var fallback bool
 			if candidate.service != nil {
 				for _, next := range candidate.service.profiles[name].portable.Embeddings {
