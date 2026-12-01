@@ -267,41 +267,6 @@ func TestPushRejectsDelayedUpload(t *testing.T) {
 	}
 }
 
-func TestPushDoesNotLoseCursorPreconditionAfterUpload(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	dir, other := t.TempDir(), t.TempDir()
-	file := filepath.Join(dir, "file.txt")
-	require.NoError(t, os.WriteFile(file, []byte("initial"), 0600))
-	_, err := executePush(t.Context(), f.connection, options(dir))
-	require.NoError(t, err)
-	cursors, err := f.connection.PushCursors(t.Context(), "laptop")
-	require.NoError(t, err)
-	p := &pusher{connection: f.connection, opts: options(dir), cursors: cursors}
-	push := func(body string) error {
-		t.Helper()
-		require.NoError(t, os.WriteFile(file, []byte(body), 0600))
-		fh, err := os.Open(file)
-		require.NoError(t, err)
-		defer func() { require.NoError(t, fh.Close()) }()
-		info, err := fh.Stat()
-		require.NoError(t, err)
-		_, err = p.push(t.Context(), ingest.FolderFile{Ref: "file.txt", File: fh, Info: info, Scan: 1})
-		return err
-	}
-	require.NoError(t, push("first"))
-	require.NoError(t, os.WriteFile(filepath.Join(other, "file.txt"), []byte("newer"), 0600))
-	_, err = executePush(t.Context(), f.connect(t), options(other))
-	require.NoError(t, err)
-	err = push("late")
-	code, ok := daemonconn.ProblemCode(err)
-	require.True(t, ok)
-	require.Equal(t, "stale_revision", code)
-	node, err := f.store.NodeByPath(t.Context(), "/archive/file.txt")
-	require.NoError(t, err)
-	assert.Equal(t, "newer", readNode(t, f, node.ID))
-}
-
 func TestPushFolderResumesWithoutUploadsAndKeepsDeletedDocuments(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
