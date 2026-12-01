@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -1939,9 +1940,10 @@ func TestEmbeddingWorkerRecoversStorageRetries(t *testing.T) {
 func TestEmbeddingWorkerRecoversPublicationOutage(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		fixture, _, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+		fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
 		first, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
 		require.NoError(t, err)
+		firstVersion := request.ContentVersionID
 		data := mediatest.PNG(2, 2, color.White)
 		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
 		require.NoError(t, err)
@@ -1988,6 +1990,32 @@ func TestEmbeddingWorkerRecoversPublicationOutage(t *testing.T) {
 		var metadata bytes.Buffer
 		require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
 		assert.Equal(t, 2, strings.Count(metadata.String(), `"type":"embedding_head"`))
+		spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
+		require.NoError(t, err)
+		require.Len(t, spaces, 1)
+		index, err := NewIndexWorker(IndexWorkerConfig{
+			Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext,
+			Owner: "recovery-test", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
+			ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+				return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
+			},
+		})
+		require.NoError(t, err)
+		_, err = index.Rebuild(t.Context(), spaces[0])
+		require.NoError(t, err)
+		provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: "query", descriptor: fake.descriptor}
+		searcher, err := retrieval.NewSearcher(retrieval.SearcherConfig{Backend: fixture.catalog, Encoders: provider, Owner: "recovery-test", LeaseDuration: time.Minute})
+		require.NoError(t, err)
+		report, err := searcher.Search(t.Context(), retrieval.Query{
+			Text: "synthetic", Mode: retrieval.ModeSemantic, Limit: 10,
+			Scope: store.SearchOptions{MIMEType: "image/png"}, ProcessingProfileFingerprint: request.Profile.Fingerprint, BindingID: request.BindingID,
+			Authorization: document.EmbeddingAuthorization{ProviderID: fake.descriptor.ID, DescriptorFingerprint: fake.descriptor.Fingerprint, PolicyFingerprint: fake.descriptor.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: 1 << 20, MaxResponseBytes: 1 << 20},
+		})
+		require.NoError(t, err)
+		require.Len(t, report.Results, 2)
+		assert.ElementsMatch(t, []string{firstVersion, node.CurrentVersionID}, []string{report.Results[0].Document.ContentVersionID, report.Results[1].Document.ContentVersionID})
+		assert.NotZero(t, report.Results[0].SemanticRank)
+		assert.NotZero(t, report.Results[1].SemanticRank)
 	})
 }
 
