@@ -232,7 +232,11 @@ The daemon's content jobs include:
   On an existing vault, the first daemon start after this upgrade therefore
   reads every stored blob once.
 
-The plain-text extraction, vector index, and rendition workers retry catalog errors at a growing interval of up to two minutes. A corrupt or fenced vector store, an unknown rendition commit outcome, or a fatal rendition fault stops its worker.
+After an error, `extract:plain-text`, `process:vector-indexes`, and
+`process:renditions` keep running and try again after 1 second, doubling the
+wait up to two minutes. A corrupt or fenced vector store, or a rendition error
+that retrying cannot fix, such as revoked processing consent or a commit with
+an unknown outcome, stops the worker as `failed` until the daemon restarts.
 
 `process:renditions` runs only when a rendition provider is bound to the daemon.
 Its presence in `docbank jobs` means the daemon can process renditions.
