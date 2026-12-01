@@ -53,3 +53,18 @@ func TestFocusedMakeTest(t *testing.T) {
 		})
 	}
 }
+
+func TestTestTmpdirPreservesExplicitEmpty(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test wrapper uses a shell script")
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", "with-test-tmpdir.sh", "bash", "-c", `printf '%s:%s' "${TMPDIR+x}" "$TMPDIR"`)
+	cmd.Env = append(os.Environ(), "TMPDIR=")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("test wrapper: %v\n%s", err, output)
+	}
+	if string(output) != "x:" {
+		t.Fatalf("test wrapper passed TMPDIR %q, want it set and empty", output)
+	}
+}

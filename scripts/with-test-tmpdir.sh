@@ -18,7 +18,7 @@
 set -euo pipefail
 
 free_kib=0
-if [ -z "${TMPDIR:-}" ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
+if [ -z "${TMPDIR+x}" ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
 	free_kib=$(df -Pk /dev/shm | awk 'NR == 2 { print $4 }')
 fi
 if [ "${free_kib:-0}" -ge $((8 * 1024 * 1024)) ]; then
