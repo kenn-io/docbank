@@ -255,6 +255,85 @@ func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
 	}
 }
 
+func TestBackfillNewTargetAfterBackedOffPages(t *testing.T) {
+	for offset := time.Duration(0); offset < backfillMaxRetryDelay; offset += 15 * time.Second {
+		t.Run(offset.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				catalog := newFakeBackfillCatalog()
+				for i := range 40 {
+					key := fmt.Sprintf("m%02d", i)
+					catalog.keys = append(catalog.keys, key)
+					catalog.failing[key] = 1000
+				}
+				backfill := newTestBackfill(catalog, 10, false)
+				backfill.IdleDelay = time.Second
+				var revision atomic.Uint64
+				backfill.WriteRevision = revision.Load
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() { done <- backfill.Run(ctx) }()
+				defer func() {
+					cancel()
+					assert.ErrorIs(t, <-done, context.Canceled)
+				}()
+				for seconds := 0; seconds < 1000; seconds++ {
+					time.Sleep(time.Second)
+					synctest.Wait()
+					catalog.mu.Lock()
+					attempts := catalog.attempts["m39"]
+					catalog.mu.Unlock()
+					if attempts >= 8 {
+						break
+					}
+				}
+				catalog.mu.Lock()
+				attempts := catalog.attempts["m39"]
+				catalog.mu.Unlock()
+				require.GreaterOrEqual(t, attempts, 8)
+				time.Sleep(offset)
+				synctest.Wait()
+				catalog.mu.Lock()
+				catalog.keys = append(catalog.keys, "z")
+				catalog.mu.Unlock()
+				revision.Add(1)
+				time.Sleep(30 * time.Second)
+				synctest.Wait()
+				catalog.mu.Lock()
+				processed := catalog.done["z"]
+				catalog.mu.Unlock()
+				assert.True(t, processed, "new target should be processed within 30 seconds")
+			})
+		})
+	}
+}
+
+func TestBackfillBackedOffTargetUsesIdleCadence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		catalog := newFakeBackfillCatalog("m")
+		catalog.failing["m"] = 1000
+		backfill := newTestBackfill(catalog, 1, false)
+		backfill.IdleDelay = time.Second
+		var scans atomic.Int64
+		backfill.List = func(ctx context.Context, after string, limit int) ([]string, error) {
+			if after == "" {
+				scans.Add(1)
+			}
+			return catalog.list(ctx, after, limit)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- backfill.Run(ctx) }()
+		time.Sleep(12 * time.Minute)
+		synctest.Wait()
+		before := scans.Load()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		assert.LessOrEqual(t, scans.Load()-before, int64(7), "backed-off targets should not cause rapid rescans")
+	})
+}
+
 func TestBackfillBusyKeepsListingUntilReleased(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

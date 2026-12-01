@@ -136,8 +136,10 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 			idleDelay = min(idleDelay*2, maxIdleDelay)
 			continue
 		}
-		idleDelay = b.IdleDelay
 		attempted, err := b.processPage(ctx, targets, retries)
+		if attempted > 0 {
+			idleDelay = b.IdleDelay
+		}
 		passFound = passFound || attempted > 0
 		// A failed control read can stop mid-page; relist it instead of skipping the rest.
 		if !errors.Is(err, errBackfillControl) {
@@ -160,9 +162,6 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 			continue
 		}
 		delay := backfillBatchPause
-		if attempted == 0 {
-			delay = retries.waitDelay(b.now(), backfillMaxIdleDelay)
-		}
 		// Later pages are still unread, so a pause inside a scan reports found
 		// work: Settle wakes the backfill to read on instead of waiting it out.
 		found := true
