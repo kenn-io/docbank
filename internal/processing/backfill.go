@@ -43,7 +43,7 @@ type Backfill[T any] struct {
 	// the last error so synchronous callers do not wait indefinitely.
 	DrainOnce bool
 	// WriteRevision changes after committed catalog writes. When set, a scan
-	// that attempts nothing settles until the revision changes or a retry is due.
+	// that succeeds at nothing settles until the revision changes or a retry is due.
 	// DrainOnce ignores it.
 	WriteRevision func() uint64
 	// Busy reports work whose completion does not change WriteRevision.
@@ -82,9 +82,8 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 		maxIdleDelay = backfillMaxIdleDelay
 	}
 	listFailures := 0
-	// passFound records whether the scan since the cursor last reset attempted
-	// any target.
-	passFound := false
+	// Track attempts for Settle and successes for catalog scan settling.
+	passFound, passSucceeded := false, false
 	var settled bool
 	var revision, settledRevision uint64
 	for {
@@ -124,7 +123,7 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 			if b.DrainOnce && len(retries) == 0 {
 				return nil
 			}
-			if !b.DrainOnce && b.WriteRevision != nil && !passFound && (b.Busy == nil || !b.Busy()) {
+			if !b.DrainOnce && b.WriteRevision != nil && !passSucceeded && (b.Busy == nil || !b.Busy()) {
 				settled, settledRevision = true, revision
 			}
 			// Only a completed scan reports no work to Settle. Targets in retry
@@ -133,15 +132,15 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 			if err := jobs.Idle(ctx, retries.waitDelay(b.now(), idleDelay), passFound); err != nil {
 				return err
 			}
-			passFound = false
+			passFound, passSucceeded = false, false
 			idleDelay = min(idleDelay*2, maxIdleDelay)
 			continue
 		}
-		attempted, err := b.processPage(ctx, targets, retries)
+		attempted, succeeded, err := b.processPage(ctx, targets, retries)
 		if attempted > 0 {
 			idleDelay = b.IdleDelay
 		}
-		passFound = passFound || attempted > 0
+		passFound, passSucceeded = passFound || attempted > 0, passSucceeded || succeeded > 0
 		// A failed control read can stop mid-page; relist it instead of skipping the rest.
 		if !errors.Is(err, errBackfillControl) {
 			cursor = b.Key(targets[len(targets)-1])
@@ -184,7 +183,7 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 // dispatch and every poll interval while it waits.
 func (b *Backfill[T]) processPage(
 	ctx context.Context, targets []T, retries backfillRetrySet,
-) (attempted int, pageErr error) {
+) (attempted, succeeded int, pageErr error) {
 	type result struct {
 		key       string
 		started   time.Time
@@ -206,6 +205,7 @@ func (b *Backfill[T]) processPage(
 			pageErr = errors.Join(pageErr, done.err)
 		} else {
 			retries.succeeded(done.key)
+			succeeded++
 		}
 	}
 	defer func() {
@@ -222,16 +222,16 @@ func (b *Backfill[T]) processPage(
 			next++
 		}
 		if next == len(targets) && active == 0 {
-			return attempted, pageErr
+			return attempted, succeeded, pageErr
 		}
 		if err := ctx.Err(); err != nil {
-			return attempted, err
+			return attempted, succeeded, err
 		}
 		var poll <-chan time.Time
 		if next < len(targets) {
 			control, err := b.control(ctx)
 			if err != nil {
-				return attempted, errors.Join(pageErr, err)
+				return attempted, succeeded, errors.Join(pageErr, err)
 			}
 			if !control.Paused && active < control.Concurrency {
 				target := targets[next]
@@ -254,7 +254,7 @@ func (b *Backfill[T]) processPage(
 		case done := <-results:
 			record(done)
 		case <-ctx.Done():
-			return attempted, ctx.Err()
+			return attempted, succeeded, ctx.Err()
 		case <-poll:
 		}
 	}

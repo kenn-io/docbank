@@ -204,10 +204,12 @@ func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
 		for _, key := range []string{"a", "z"} {
 			t.Run(fmt.Sprintf("%s/%s", key, offset), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					catalog := newFakeBackfillCatalog("m")
-					catalog.failing["m"] = 1000
+					catalog := newFakeBackfillCatalog("m", "m1", "m2", "m3", "m4")
+					for _, key := range catalog.keys {
+						catalog.failing[key] = 1000
+					}
 					var revision atomic.Uint64
-					backfill := newTestBackfill(catalog, 1, false)
+					backfill := newTestBackfill(catalog, 10, false)
 					backfill.IdleDelay = time.Second
 					backfill.WriteRevision = revision.Load
 					var attempts []time.Time
@@ -243,9 +245,9 @@ func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
 					synctest.Wait()
 					catalog.mu.Lock()
 					if key == "a" {
-						catalog.keys = []string{key, "m"}
+						catalog.keys = append([]string{key}, catalog.keys...)
 					} else {
-						catalog.keys = []string{"m", key}
+						catalog.keys = append(catalog.keys, key)
 					}
 					catalog.mu.Unlock()
 					revision.Add(1)
@@ -598,4 +600,31 @@ func retryKeys(retries backfillRetrySet) []string {
 		keys = append(keys, key)
 	}
 	return keys
+}
+
+func TestBackfillFailedRetryDoesNotRescan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		catalog := newFakeBackfillCatalog("a")
+		catalog.failing["a"] = 100
+		backfill := newTestBackfill(catalog, 10, false)
+		backfill.IdleDelay = time.Second
+		backfill.WriteRevision = func() uint64 { return 0 }
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- backfill.Run(ctx) }()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		catalog.mu.Lock()
+		before := catalog.listed
+		catalog.mu.Unlock()
+		time.Sleep(backfillFirstRetryDelay)
+		synctest.Wait()
+		catalog.mu.Lock()
+		listed, attempts := catalog.listed-before, catalog.attempts["a"]
+		catalog.mu.Unlock()
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		require.Equal(t, 2, attempts)
+		assert.Equal(t, 2, listed, "a failed retry needs only one scan")
+	})
 }
