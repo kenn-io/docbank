@@ -185,7 +185,7 @@ then does the key or any document byte cross that connection. The target must
 support the push routes, or an older daemon returns an error before any upload.
 
 An automatically started daemon exits once `[server] idle_timeout` (default 30
-minutes) passes with no requests and no background work, such as a mailbox
+minutes) passes with no requests and no background job at work, such as a mailbox
 import, so spawned daemons do not accumulate across sessions. Set
 `idle_timeout = "0"` to disable idle shutdown. A foreground `docbank daemon run`
 and any daemon hosting MCP HTTP never idle out; they run

@@ -268,9 +268,14 @@ func (s *Store) MailboxJobs(ctx context.Context, owner, after string, limit int)
 	})
 	return out, nil
 }
+func activeMailboxJobs(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, owner string, postgres bool) (all, owned int, err error) {
+	err = q.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(CASE WHEN owner=$1 THEN 1 ELSE 0 END),0) FROM mailbox_jobs WHERE state IN ('queued','running')`, storedString(postgres, owner)).Scan(&all, &owned)
+	return
+}
 func mailboxJobQuota(ctx context.Context, tx *sql.Tx, owner string, postgres bool) error {
-	var all, owned int
-	err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(CASE WHEN owner=$1 THEN 1 ELSE 0 END),0) FROM mailbox_jobs WHERE state IN ('queued','running')`, storedString(postgres, owner)).Scan(&all, &owned)
+	all, owned, err := activeMailboxJobs(ctx, tx, owner, postgres)
 	if err != nil {
 		return err
 	}
@@ -329,9 +334,8 @@ func (s *Store) BeginMailboxJob(ctx context.Context, owner string, r MailboxJobR
 
 // PendingMailboxJobs reports queued and claimed mailbox work.
 func (s *Store) PendingMailboxJobs(ctx context.Context) (bool, error) {
-	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM mailbox_jobs WHERE state IN ('queued','running')`).Scan(&count)
-	return count > 0, err
+	all, _, err := activeMailboxJobs(ctx, s.db, "", s.postgresSchema != "")
+	return all > 0, err
 }
 
 func (s *Store) ClaimMailboxJob(ctx context.Context) (MailboxJob, error) {

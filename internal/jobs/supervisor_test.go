@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -12,56 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type busyActivityCounter struct{ active int }
-
-func (a *busyActivityCounter) Begin() { a.active++ }
-func (a *busyActivityCounter) End()   { a.active-- }
-
-func TestSupervisorTracksBusyActivity(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		activity := &busyActivityCounter{}
-		s := NewWithActivity(t.Context(), discardLogger(), activity)
-		step := make(chan struct{})
-		require.NoError(t, s.StartWorker("worker", func(ctx context.Context) error {
-			ReportBusy(ctx, true)
-			<-step
-			ReportBusy(ctx, false)
-			ReportBusy(ctx, false)
-			<-step
-			ReportBusy(ctx, true)
-			<-ctx.Done()
-			return ctx.Err()
-		}))
-		synctest.Wait()
-		assert.Equal(t, 1, activity.active)
-		step <- struct{}{}
-		synctest.Wait()
-		assert.Zero(t, activity.active)
-		step <- struct{}{}
-		synctest.Wait()
-		assert.Equal(t, 1, activity.active)
-		require.NoError(t, s.Shutdown(t.Context()))
-		assert.Zero(t, activity.active)
-	})
-}
-
-func TestSupervisorIgnoresBusyAfterCompletion(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		activity := &busyActivityCounter{}
-		s := NewWithActivity(t.Context(), discardLogger(), activity)
-		var jobCtx context.Context
-		require.NoError(t, s.Start("finished", func(ctx context.Context) error {
-			jobCtx = ctx
-			return nil
-		}))
-		synctest.Wait()
-		ReportBusy(jobCtx, true)
-		assert.Zero(t, activity.active)
-		assert.False(t, s.Snapshot()[0].Busy)
-		require.NoError(t, s.Shutdown(t.Context()))
-	})
-}
 
 func TestSupervisorTracksDeterministicTerminalStates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -201,4 +152,62 @@ func TestSupervisorReportsErrorSummary(t *testing.T) {
 		close(step)
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
+}
+func TestSupervisorWorkingFollowsReports(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		reports := make(chan bool)
+		var reportCtx context.Context
+		require.NoError(t, s.Start("worker", func(ctx context.Context) error {
+			reportCtx = ctx
+			for busy := range reports {
+				ReportBusy(ctx, busy)
+			}
+			return nil
+		}))
+		synctest.Wait()
+		require.True(t, s.Snapshot()[0].Busy)
+		require.False(t, s.Working())
+		reports <- true
+		synctest.Wait()
+		require.True(t, s.Working())
+		reports <- false
+		synctest.Wait()
+		require.False(t, s.Working())
+		reports <- true
+		synctest.Wait()
+		close(reports)
+		synctest.Wait()
+		require.False(t, s.Working())
+		ReportBusy(reportCtx, true)
+		require.False(t, s.Working())
+		require.False(t, s.Snapshot()[0].Busy)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+func TestSupervisorWorkingClearsOnFailure(t *testing.T) {
+	for _, panicJob := range []bool{false, true} {
+		t.Run(fmt.Sprintf("panic=%t", panicJob), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := New(t.Context(), discardLogger())
+				release := make(chan struct{})
+				require.NoError(t, s.Start("worker", func(ctx context.Context) error {
+					ReportBusy(ctx, true)
+					<-release
+					if panicJob {
+						panic("broken")
+					}
+					return errors.New("broken")
+				}))
+				synctest.Wait()
+				require.True(t, s.Working())
+				close(release)
+				synctest.Wait()
+				require.False(t, s.Working())
+				require.Equal(t, StatusFailed, s.Snapshot()[0].Status)
+				require.NoError(t, s.Shutdown(t.Context()))
+			})
+		})
+	}
 }

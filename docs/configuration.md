@@ -202,7 +202,7 @@ exclude_patterns = ["*.swp"]
   clients in the runtime record. Set a fixed key when a client cannot read that
   record, such as a client connecting over an SSH tunnel from another machine.
 - **`idle_timeout`.** How long an automatically started daemon waits with no
-  requests and no background work, such as a mailbox import, before exiting on
+  requests and no background job at work, such as a mailbox import, before exiting on
   its own. Setting `"0"` disables idle shutdown. A fresh `daemon start`, `daemon
   restart`, or foreground `daemon run` ignores this setting and never idles out.
   Because `daemon start` reuses a compatible automatic daemon with its existing

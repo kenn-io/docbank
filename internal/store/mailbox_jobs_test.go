@@ -11,8 +11,11 @@ func TestMailboxJobClaimCheckpointCancellationAndContinuation(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
+	hasPending, err := s.PendingMailboxJobs(ctx)
+	require.NoError(t, err)
+	require.False(t, hasPending)
 	req := MailboxContainerRequest{ID: "source", Owner: "one", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
-	_, err := s.BeginMailboxContainer(ctx, req)
+	_, err = s.BeginMailboxContainer(ctx, req)
 	require.NoError(t, err)
 	require.NoError(t, s.RecordRenditionBlob(ctx, req.SHA256, 3, BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
 	require.NoError(t, s.PutMailboxChunk(ctx, "one", "source", MailboxChunk{Index: 0, SHA256: req.SHA256, Size: 3}))
@@ -21,9 +24,15 @@ func TestMailboxJobClaimCheckpointCancellationAndContinuation(t *testing.T) {
 	request := MailboxJobRequest{ID: "job", ContainerID: "source", ContainerSHA256: req.SHA256, Settings: MailboxSettings{Dialect: "mboxrd", DestinationID: s.RootID()}}
 	job, err := s.BeginMailboxJob(ctx, "one", request)
 	require.NoError(t, err)
+	hasPending, err = s.PendingMailboxJobs(ctx)
+	require.NoError(t, err)
+	require.True(t, hasPending)
 	claimed, err := s.ClaimMailboxJob(ctx)
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
+	hasPending, err = s.PendingMailboxJobs(ctx)
+	require.NoError(t, err)
+	require.True(t, hasPending)
 	occurrence := MailboxOccurrence{JobID: job.ID, Ordinal: 1, Outcome: "rejected", Reason: "synthetic malformed message", Location: MailboxLocation{ContainerID: "source", Entry: "source.mbox", EntrySHA256: req.SHA256, Sequence: 1, Start: 0, End: 3, Separator: "From synthetic", RawSHA256: req.SHA256, Labels: []string{}}}
 	require.NoError(t, s.CommitMailboxOccurrence(ctx, claimed.ID, claimed.Claim, occurrence, nil))
 	pending := occurrence
@@ -36,6 +45,9 @@ func TestMailboxJobClaimCheckpointCancellationAndContinuation(t *testing.T) {
 	require.Equal(t, int64(1), got.Checkpoint)
 	require.Equal(t, int64(1), got.Rejected)
 	require.NoError(t, s.CancelMailboxJob(ctx, "one", job.ID))
+	hasPending, err = s.PendingMailboxJobs(ctx)
+	require.NoError(t, err)
+	require.False(t, hasPending)
 	canceled, err := s.MailboxJob(ctx, "one", job.ID)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), canceled.Canceled)
