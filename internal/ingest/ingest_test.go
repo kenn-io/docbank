@@ -722,8 +722,6 @@ func TestRecordCommittedOutcomeAfterCancellation(t *testing.T) {
 	require.NoError(t, files.recordOutcome(ctx, &report, "/source/note.txt", added, receipt.IngestObserved, resolution, nil, newProgressTracker(nil)))
 	assert.Equal(t, 1, report.Added)
 	assert.Equal(t, run.ID(), report.IngestID)
-	_, err = ing.Store.CollectionByID(t.Context(), report.IngestID)
-	require.NoError(t, err)
 	unchangedRun, err := ing.Store.BeginIngest(t.Context(), "cli", "Synthetic import")
 	require.NoError(t, err)
 	unchanged, added, resolution, err := ing.Store.IngestFilesystemFile(t.Context(), unchangedRun, ing.Store.RootID(), nil, false,

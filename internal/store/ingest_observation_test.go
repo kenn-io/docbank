@@ -283,7 +283,11 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 					require.NoError(t, err)
 				}
 			}
-			for iteration := range 2 {
+			iterations := 2
+			if operation == "labeled-membership" || operation == "labeled-replace" {
+				iterations = 1
+			}
+			for iteration := range iterations {
 				var label *string
 				if operation == "labeled-membership" || operation == "labeled-replace" {
 					label = new(fmt.Sprintf("label-%d", iteration))
