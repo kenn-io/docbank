@@ -1965,13 +1965,9 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	}
 	for index, jobID := range jobIDs {
 		binding := bindings[index]
-		runtime := EmbeddingRuntime(profile.embeddingRuntimes[binding.Name])
-		if options.retryUnavailable {
-			runtime = service.embeddings
-		}
 		worker, err := NewEmbeddingWorker(EmbeddingWorkerConfig{
 			Catalog: service.catalog, Authority: service.catalog, Blobs: service.blobs,
-			GenerationBlobs: service.blobs, Runtime: runtime, Gate: service.gate,
+			GenerationBlobs: service.blobs, Runtime: profile.embeddingRuntimes[binding.Name], Gate: service.gate,
 			Owner: "embedded-embedding-worker", LeaseDuration: 5 * time.Minute, IdleDelay: time.Millisecond,
 			RetryLimit: 3, RetryBaseDelay: time.Millisecond, MaxRetryDelay: time.Second,
 			AttemptLifetime: 10 * time.Minute, MaxRows: 100_000, MaxDimensions: 1_048_576,
@@ -1981,6 +1977,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		if err != nil {
 			return jobIDs, err
 		}
+		worker.holds = service.embeddings.holds
 		for {
 			_, runErr := worker.RunJob(ctx, jobID)
 			if runErr != nil {

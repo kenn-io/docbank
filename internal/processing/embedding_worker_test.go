@@ -2067,7 +2067,22 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		require.Contains(t, snapshot.Error, fake.descriptor.ID)
 		require.Contains(t, snapshot.Error, fake.descriptor.Model)
 		require.NotContains(t, snapshot.Error, "secret provider response")
-		require.Equal(t, "Embedding provider authorization failed. Docbank tries again hourly, or at once after a daemon restart.", snapshot.ErrorSummary)
+		require.Equal(t, "The embedding provider refused or lacks its API key. Docbank tries again hourly, or at once after a daemon restart.", snapshot.ErrorSummary)
+		second := fake.descriptor
+		second.Fingerprint, second.ID, second.Model = "second", "provider-two", "model-two"
+		worker.holds.hold(second, now.Add(2*time.Hour))
+		wake <- struct{}{}
+		synctest.Wait()
+		snapshot = supervisor.Snapshot()[0]
+		require.Contains(t, snapshot.Error, "provider-two")
+		worker.descriptorFingerprints = nil
+		worker.reconcileAt = now.Add(3 * time.Hour)
+		now = now.Add(time.Hour)
+		wake <- struct{}{}
+		synctest.Wait()
+		snapshot = supervisor.Snapshot()[0]
+		require.NotContains(t, snapshot.Error, fake.descriptor.ID)
+		require.Contains(t, snapshot.Error, "provider-two")
 		now = now.Add(time.Hour)
 		wake <- struct{}{}
 		synctest.Wait()
@@ -2836,7 +2851,7 @@ func TestEmbeddingWorkerReportsRemainingAuthorizationHold(t *testing.T) {
 		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		require.NoError(t, supervisor.StartWorker("process:embeddings", func(ctx context.Context) error {
 			for {
-				holds.report(ctx)
+				holds.report(ctx, time.Now())
 				select {
 				case <-ctx.Done():
 					return ctx.Err()

@@ -237,9 +237,12 @@ func TestLocalTextBackfillSharesAuthorizationHold(t *testing.T) {
 		items, err := setup.targets(t.Context(), "", 50)
 		require.NoError(t, err)
 		require.Len(t, items, 3)
-		for _, item := range items[:2] {
-			_ = setup.process(t.Context(), item)
-		}
+		selector := Selector{Profile: "pdf", NodeID: items[0].NodeID, ContentVersionID: items[0].ContentVersionID}
+		plan, err := setup.Service.Plan(t.Context(), selector)
+		require.NoError(t, err)
+		_, _ = setup.Service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		_ = setup.process(t.Context(), items[1])
+		require.Equal(t, 1, calls)
 		now = now.Add(59 * time.Minute)
 		_ = setup.process(t.Context(), items[0])
 		require.Equal(t, 1, calls)

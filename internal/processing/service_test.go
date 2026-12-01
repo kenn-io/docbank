@@ -223,7 +223,7 @@ func TestProcessingServiceWaitsForEmbeddingRetryAndHonorsCancellation(t *testing
 		var clockOffset atomic.Int64
 		clockOffset.Store(int64(time.Second))
 		service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: fake.gate,
-			clock: func() time.Time { return time.Now().UTC().Add(time.Duration(clockOffset.Load())) }}
+			clock: func() time.Time { return time.Now().UTC().Add(time.Duration(clockOffset.Load())) }, embeddings: NewEmbeddingRuntimeRegistry()}
 		version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
 		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
