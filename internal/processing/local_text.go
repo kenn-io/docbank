@@ -243,6 +243,22 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 	return candidates, nil
 }
 
+func candidateRefusal(candidates []targetCandidate) error {
+	var reasons []string
+	for _, candidate := range candidates {
+		if candidate.service != nil {
+			return nil
+		}
+		for _, note := range candidate.retained {
+			reasons = append(reasons, candidate.name+": "+note.Reason)
+		}
+	}
+	if len(reasons) > 0 {
+		return &LocalTextRetainedError{Reasons: reasons}
+	}
+	return ErrProfileNotConfigured
+}
+
 // reviewTarget prepares each affected recipe before approving or saving the choice.
 // Callers stop the returned services on every path.
 func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextTarget) (LocalTextPlan, map[string]*Service, error) {
@@ -251,6 +267,9 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		Scope: "this vault and new imports", VectorEffect: "rebuild affected indexes"}
 	candidates, err := setup.targetCandidates(ctx, target)
 	for _, candidate := range candidates {
+		for _, note := range candidate.retained {
+			plan.Retained = append(plan.Retained, candidate.name+": "+note.Reason)
+		}
 		if candidate.service != nil {
 			services[candidate.name] = candidate.service
 		}
@@ -258,11 +277,11 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 	if err != nil {
 		return plan, services, err
 	}
+	if err := candidateRefusal(candidates); err != nil {
+		return plan, services, err
+	}
 	for _, candidate := range candidates {
 		name, service := candidate.name, candidate.service
-		for _, note := range candidate.retained {
-			plan.Retained = append(plan.Retained, candidate.name+": "+note.Reason)
-		}
 		if service == nil {
 			continue
 		}
@@ -293,12 +312,6 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		plan.RetainedClasses = append(plan.RetainedClasses, operation.RetainedClasses...)
 		plan.Profiles = append(plan.Profiles, reviewed)
 	}
-	if len(services) == 0 {
-		if len(plan.Retained) > 0 {
-			return plan, services, &LocalTextRetainedError{Reasons: plan.Retained}
-		}
-		return plan, services, ErrProfileNotConfigured
-	}
 	plan.VectorEffect += " before setup finishes"
 	plan.RetainedClasses = slices.Compact(slices.Sorted(slices.Values(plan.RetainedClasses)))
 	encoded, err := json.Marshal(plan, json.Deterministic(true))
@@ -321,14 +334,19 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 				defer candidate.service.Stop()
 			}
 		}
-		if errors.Is(err, ErrRestartPending) {
+		if err == nil {
+			err = candidateRefusal(list)
+		} else if errors.Is(err, ErrProfileNotConfigured) {
+			return nil, err
+		}
+		if _, retained := errors.AsType[*LocalTextRetainedError](err); errors.Is(err, ErrRestartPending) || errors.Is(err, ErrProfileNotConfigured) || retained {
 			refusal = err.Error()
 		} else if err != nil {
 			return nil, err
 		}
 	} else {
 		plan, service, err := setup.review(ctx, target.Server)
-		if errors.Is(err, ErrRemoteEmbeddingSelected) {
+		if _, retained := errors.AsType[*LocalTextRetainedError](err); errors.Is(err, ErrRemoteEmbeddingSelected) || retained {
 			refusal = err.Error()
 		} else if err != nil {
 			return nil, err
@@ -356,10 +374,8 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 					if next.Name == binding.Name && (next.Descriptor.Fingerprint != binding.Descriptor.Fingerprint || next.AuthorizationFingerprint != binding.AuthorizationFingerprint) {
 						row.Moves = true
 					}
-					if next.MediaFallbackBinding == binding.Name {
-						fallback = !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool {
-							return current.Name == next.Name && current.Descriptor.Fingerprint == next.Descriptor.Fingerprint && current.AuthorizationFingerprint == next.AuthorizationFingerprint
-						})
+					if next.MediaFallbackBinding == binding.Name && !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool { return current.Name == next.Name }) {
+						fallback = true
 						row.Moves = row.Moves || fallback
 					}
 				}

@@ -875,13 +875,13 @@ func TestLocalTextReportLanes(t *testing.T) {
 	rows, err = setup.ReportLanes(t.Context(), target)
 	require.NoError(t, err)
 	require.False(t, rows[0].Moves)
-	require.Equal(t, "contextual text stays with its provider", rows[0].Reason)
+	require.Equal(t, "pdf: contextual text stays with its provider; pdf: media stays with its provider", rows[0].Reason)
 	_, err = setup.Service.RevokeConsent(t.Context())
 	require.NoError(t, err)
 	rows, err = setup.ReportLanes(t.Context(), target)
 	require.NoError(t, err)
 	require.False(t, rows[0].Moves)
-	require.Equal(t, "profile consent is not active", rows[0].Reason)
+	require.Equal(t, ErrProfileNotConfigured.Error(), rows[0].Reason)
 	setup.RestartPending = func() bool { return true }
 	rows, err = setup.ReportLanes(t.Context(), target)
 	require.NoError(t, err)
@@ -904,4 +904,46 @@ func TestLocalTextReportLocalChoice(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.True(t, rows[0].Moves)
 	require.Empty(t, saved)
+}
+
+func TestLocalTextReportPlanRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		retained []LocalTextRetained
+		local    bool
+	}{
+		{name: "no candidates"},
+		{name: "retained candidates", retained: []LocalTextRetained{{Binding: "chunk", Reason: "text stays with its provider"}}},
+		{name: "local retained", retained: []LocalTextRetained{{Binding: "chunk", Reason: "text stays with its provider"}}, local: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+			target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+			setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+				return nil, tc.retained, ErrProfileNotConfigured
+			}
+			if tc.local {
+				target = LocalTextTarget{Server: "local"}
+				setup.CheckLocal = func() error { return &LocalTextRetainedError{Reasons: []string{"text stays with its provider"}} }
+			}
+			_, planErr := setup.PlanTarget(t.Context(), target)
+			require.Error(t, planErr)
+			rows, err := setup.ReportLanes(t.Context(), target)
+			require.NoError(t, err)
+			require.NotEmpty(t, rows)
+			for _, row := range rows {
+				require.False(t, row.Moves)
+				require.Equal(t, planErr.Error(), row.Reason)
+			}
+		})
+	}
+}
+
+func TestLocalTextReportIncompleteTarget(t *testing.T) {
+	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1"}
+	_, planErr := setup.PlanTarget(t.Context(), target)
+	_, reportErr := setup.ReportLanes(t.Context(), target)
+	require.ErrorIs(t, planErr, ErrProfileNotConfigured)
+	require.ErrorIs(t, reportErr, ErrProfileNotConfigured)
 }
