@@ -294,7 +294,7 @@ func watchMountForRoot(root *os.Root) (watchMount, error) {
 // so a restart begins a new settle window. Prompt mode skips that delay.
 type Watcher struct {
 	// AfterImport runs outside the mutation gate after a committed add or update.
-	// Its failure is logged independently of scanner status.
+	// Failed admissions are retried on subsequent reconciliation scans.
 	AfterImport      func(context.Context, store.Node) error
 	process          func(context.Context, string, *watchObservation, localFileOpener) error
 	reject           func(context.Context, string, error) error
@@ -317,12 +317,41 @@ type Watcher struct {
 	beforeRebind     func(string)
 	sourceMount      watchMount
 	observations     map[string]watchObservation
+	admissions       map[int64]pendingAdmission
 	newNotifications func(string, exclusions) (watchNotificationSource, error)
 	notifications    watchNotificationSource
 	notificationErr  error
+	// scanFailure is the fatal scan cause held while admissions remain pending.
+	scanFailure error
 	// worked records that a scan changed the vault since the worker last
 	// parked between scans.
 	worked bool
+}
+
+type pendingAdmission struct {
+	node  store.Node
+	err   error
+	next  time.Time
+	delay time.Duration
+}
+
+const admissionSummary = "Processing couldn't be queued; retrying automatically."
+
+func (w *Watcher) reportAdmission(ctx context.Context, scanErr error) {
+	jobs.ReportRetryPending(ctx, len(w.admissions) > 0)
+	if len(w.admissions) > 0 {
+		summary := admissionSummary
+		if scanErr != nil {
+			summary = "Watch scan has errors; processing couldn't be queued and will retry automatically."
+		}
+		errs := []error{scanErr}
+		for _, id := range slices.Sorted(maps.Keys(w.admissions)) {
+			errs = append(errs, w.admissions[id].err)
+		}
+		jobs.ReportErrorSummary(ctx, errors.Join(errs...), summary)
+		return
+	}
+	jobs.ReportError(ctx, scanErr)
 }
 
 // reportWork marks the job busy and records that this scan did work.
@@ -375,13 +404,16 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 	var source watchNotificationSource
 	degraded := false
 	blocked := false
+	var notificationFailure, inventoryFailure error
+	report := func() { w.reportAdmission(ctx, errors.Join(notificationFailure, inventoryFailure, w.scanFailure)) }
 	retryEnrollment := w.config.CaptureOnChange
 	reportFailure := func(err error) {
 		if !degraded {
-			jobs.ReportError(ctx, err)
 			w.logger.Warn("watch notifications unavailable; polling continues", "watch", w.config.Name, "error", err)
 		}
 		degraded = true
+		notificationFailure = err
+		report()
 	}
 	disable := func(err error) {
 		if source != nil {
@@ -414,39 +446,38 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 			beforeScan()
 		}
 		complete, err := w.scanWithHints(ctx, root, hints)
-		if w.notificationErr != nil {
-			failure := w.notificationErr
-			w.notificationErr = nil
+		failure := w.notificationErr
+		w.notificationErr = nil
+		if failure != nil {
 			disable(failure)
 		}
+		w.scanFailure = nil
 		if errors.Is(err, errWatchBlocked) || (err == nil && !complete) {
 			if err == nil {
 				err = fmt.Errorf("watch %q source inventory incomplete; reconciliation deferred", w.config.Name)
 			}
 			if !blocked {
-				if !degraded {
-					jobs.ReportError(ctx, err)
-				}
 				w.logger.Warn("watch source blocks reconciliation; polling continues", "watch", w.config.Name, "error", err)
 			}
 			blocked = true
+			inventoryFailure = err
+			report()
 			return nil
 		}
 		if err != nil {
-			return err
+			return w.holdScanFailure(ctx, err, report)
 		}
 		if complete && blocked {
-			if !degraded {
-				jobs.ReportError(ctx, nil)
-			}
 			w.logger.Info("watch source reconciliation restored", "watch", w.config.Name)
 			blocked = false
+			inventoryFailure = nil
 		}
 		if complete && source != nil && degraded {
-			jobs.ReportError(ctx, nil)
 			w.logger.Info("watch notifications restored", "watch", w.config.Name)
 			degraded = false
+			notificationFailure = nil
 		}
+		report()
 		return nil
 	}
 	enroll()
@@ -483,6 +514,10 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 		}
 		// Settle can ask for a reconciliation scan before the next tick.
 		settle, resume := jobs.Park(ctx, w.worked)
+		var retry <-chan time.Time
+		if due, ok := w.nextAdmissionRetry(); ok {
+			retry = time.After(max(0, due.Sub(w.now())))
+		}
 		select {
 		case <-ctx.Done():
 			resume()
@@ -509,8 +544,26 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 		case err := <-failures:
 			// Not a scan, so the next park keeps the work already recorded.
 			disable(err)
+		case <-retry:
+			resume()
+			if err := w.retryAdmissions(ctx, false); err != nil {
+				return err
+			}
+			report()
 		}
 	}
+}
+
+// holdScanFailure keeps the watcher alive while admissions remain pending so
+// their retry timer can fire; it reports the scan cause beside the admission
+// errors. With nothing pending, or once ctx is done, the scan error is fatal.
+func (w *Watcher) holdScanFailure(ctx context.Context, err error, report func()) error {
+	if len(w.admissions) == 0 || ctx.Err() != nil {
+		return err
+	}
+	w.scanFailure = err
+	report()
+	return nil
 }
 
 var errWatchCheckoutOverlap = errors.New("watch source overlaps checkout destination")
@@ -994,8 +1047,62 @@ func (w *Watcher) scan(ctx context.Context, root *watchRoot) error {
 	return err
 }
 
+func (w *Watcher) retryAdmissions(ctx context.Context, scan bool) error {
+	if len(w.admissions) == 0 {
+		return nil
+	}
+	now := w.now()
+	busy := false
+	for id, pending := range w.admissions {
+		if now.Before(pending.next) && (!scan || pending.delay != 0) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			if busy {
+				jobs.ReportBusy(ctx, false)
+			}
+			return err
+		}
+		if !busy {
+			jobs.ReportBusy(ctx, true)
+			busy = true
+		}
+		err := w.AfterImport(ctx, pending.node)
+		if err != nil {
+			pending.err = err
+			if pending.delay == 0 {
+				pending.delay = 5 * time.Second
+			} else {
+				pending.delay = min(pending.delay*2, 10*time.Minute)
+			}
+			pending.next = w.now().Add(pending.delay)
+			w.admissions[id] = pending
+		} else {
+			delete(w.admissions, id)
+			w.worked = true
+		}
+	}
+	if busy {
+		jobs.ReportBusy(ctx, false)
+	}
+	return nil
+}
+
+func (w *Watcher) nextAdmissionRetry() (time.Time, bool) {
+	var next time.Time
+	for _, pending := range w.admissions {
+		if !pending.next.IsZero() && (next.IsZero() || pending.next.Before(next)) {
+			next = pending.next
+		}
+	}
+	return next, !next.IsZero()
+}
+
 func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watchScanHints) (bool, error) {
 	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := w.retryAdmissions(ctx, true); err != nil {
 		return false, err
 	}
 	if w.notifications != nil {
@@ -1575,7 +1682,13 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 	}
 	if w.process == nil && result.Outcome != WatchSkipped && w.AfterImport != nil {
 		if err := w.AfterImport(ctx, result.Node); err != nil {
-			w.logger.Warn("watched inbox processing admission failed; use docbank processing build to process the imported document", "watch", w.config.Name, "node_id", result.Node.ID, "error", err)
+			if w.admissions == nil {
+				w.admissions = make(map[int64]pendingAdmission)
+			}
+			w.admissions[result.Node.ID] = pendingAdmission{node: result.Node, err: err, next: w.now().Add(5 * time.Second)}
+			w.logger.Warn("watched inbox processing admission failed", "watch", w.config.Name, "node_id", result.Node.ID, "error", err)
+		} else {
+			delete(w.admissions, result.Node.ID)
 		}
 	}
 	delete(w.rejected, rel)

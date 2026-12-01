@@ -145,6 +145,8 @@ later are within the
   PDFs.
 - Let `docbank daemon stop`, `daemon restart`, and upgrades finish in
   containers that run without an init process.
+- Retry watched imports whose processing could not be queued. Their error shows
+  in `docbank watch list` and the Jobs panel until processing is queued.
 
 ## [v0.17.0](https://github.com/kenn-io/docbank/releases/tag/v0.17.0) — 2026-11-05
 

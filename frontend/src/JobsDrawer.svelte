@@ -502,8 +502,15 @@
   thead th {
     color: var(--text-muted);
   }
+  thead th:first-child {
+    width: 45%;
+  }
   tbody tr {
     height: 2.25rem;
+  }
+  tbody th,
+  tbody td:not(:last-child) {
+    vertical-align: top;
   }
   td:last-child {
     text-align: right;

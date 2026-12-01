@@ -104,16 +104,15 @@ func TestWatcherReportsBusyOnlyWhenIngesting(t *testing.T) {
 		supervisor = jobs.New(ctx, slog.New(slog.DiscardHandler))
 		t.Cleanup(func() { require.NoError(t, supervisor.Shutdown(context.Background())) })
 		observedAfterIngest := false
-		watcher.now = func() time.Time {
+		watcher.beforeObserve = func(string) {
 			assert.False(t, supervisor.Snapshot()[0].Busy, "observing files is idle")
 			if processed > 0 {
 				_, err := ing.Store.NodeByPath(ctx, "/archive/report.txt")
 				require.NoError(t, err)
 				observedAfterIngest = true
 			}
-			return time.Now()
 		}
-		require.NoError(t, supervisor.Start("watch:activity", watcher.Run))
+		require.NoError(t, supervisor.StartWorker("watch:activity", watcher.Run))
 		synctest.Wait()
 		require.NoError(t, os.WriteFile(filepath.Join(source, "z-unsettled.txt"), []byte("still writing"), 0o600))
 		time.Sleep(time.Second)
@@ -128,8 +127,69 @@ func TestWatcherReportsBusyOnlyWhenIngesting(t *testing.T) {
 		assert.Equal(t, 1, processed)
 		assert.True(t, observedAfterIngest, "scan inspected an unsettled file after the import committed")
 		assert.False(t, supervisor.Snapshot()[0].Busy, "the scan finished")
-		_, err = ing.Store.NodeByPath(ctx, "/archive/z-unsettled.txt")
-		require.ErrorIs(t, err, store.ErrNotFound)
+		assert.Equal(t, []bool{true, true}, admissionBusy)
+		require.NoError(t, supervisor.Settle(ctx))
+	})
+}
+
+func TestWatcherAdmissionRetryCapAndHeldScanFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := writeTree(t, map[string]string{"report.txt": "report"})
+		watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+			Name: "inbox", Source: source, Destination: "/archive",
+			ScanInterval: config.Duration(30 * time.Minute),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		attempts := 0
+		fail, failScan := true, false
+		watcher.observeFile = func(file watchSource, withChange bool) (watchFileState, error) {
+			if failScan {
+				return watchFileState{}, errors.Join(errors.New("synthetic scan failure"), fs.ErrPermission)
+			}
+			return file.observe(withChange)
+		}
+		watcher.AfterImport = func(context.Context, store.Node) error {
+			attempts++
+			if fail {
+				return errors.New("queue unavailable")
+			}
+			return nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+		t.Cleanup(func() { require.NoError(t, supervisor.Shutdown(context.Background())) })
+		require.NoError(t, supervisor.StartWorker("watch:inbox", watcher.Run))
+		synctest.Wait()
+		require.Equal(t, 1, attempts)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 2, attempts)
+		time.Sleep(10*time.Minute + 35*time.Second)
+		synctest.Wait()
+		require.Equal(t, 9, attempts)
+		require.Equal(t, []string{"watch:inbox"}, supervisor.PendingRetries())
+		atCap := attempts
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		require.Equal(t, atCap+1, attempts)
+		require.NotEmpty(t, supervisor.Snapshot()[0].Error)
+		require.NotEmpty(t, supervisor.Snapshot()[0].ErrorSummary)
+		failScan = true
+		time.Sleep(9*time.Minute + 25*time.Second)
+		synctest.Wait()
+		snapshot := supervisor.Snapshot()[0]
+		require.Equal(t, jobs.StatusRunning, snapshot.Status)
+		require.Contains(t, snapshot.Error, "synthetic scan failure")
+		require.Contains(t, snapshot.Error, "queue unavailable")
+		fail, failScan = false, false
+		time.Sleep(35 * time.Second)
+		synctest.Wait()
+		require.Equal(t, atCap+2, attempts)
+		require.Equal(t, "scanning watch \"inbox\": observing entry \"report.txt\": synthetic scan failure\npermission denied", supervisor.Snapshot()[0].Error)
+		require.Empty(t, supervisor.Snapshot()[0].ErrorSummary)
+		require.Empty(t, supervisor.PendingRetries())
 	})
 }
 
@@ -1242,18 +1302,68 @@ func TestWatcherAfterImportKeepsCommittedVersionAndScannerStatus(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, node.ID, version.NodeID)
 		imported = append(imported, node)
-		return errors.New("synthetic queue unavailable")
+		if len(imported) == 1 {
+			return errors.New("synthetic queue unavailable")
+		}
+		return nil
 	}
 	root := openWatcherRoot(t, watcher)
 	require.NoError(t, watcher.scan(t.Context(), root))
 	require.Len(t, imported, 1)
 	require.NoError(t, watcher.scan(t.Context(), root))
-	require.Len(t, imported, 1)
+	require.Len(t, imported, 2)
+	require.Equal(t, imported[0].CurrentVersionID, imported[1].CurrentVersionID)
 	require.NoError(t, os.WriteFile(filepath.Join(source, "report.txt"), []byte("second version"), 0600))
 	require.NoError(t, watcher.scan(t.Context(), root))
-	require.Len(t, imported, 2)
-	require.Equal(t, imported[0].ID, imported[1].ID)
-	require.NotEqual(t, imported[0].CurrentVersionID, imported[1].CurrentVersionID)
+	require.Len(t, imported, 3)
+	require.Equal(t, imported[0].ID, imported[2].ID)
+	require.NotEqual(t, imported[0].CurrentVersionID, imported[2].CurrentVersionID)
+}
+
+func TestWatcherAdmissionRetriesArePacedAndSuperseded(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"a.txt": "first a", "b.txt": "first b"})
+	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+		Name: "inbox", Source: source, Destination: "/inbox", CaptureOnChange: true,
+	}, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	now := time.Now()
+	watcher.now = func() time.Time { return now }
+	var calls []store.Node
+	finished := make(map[int64]time.Time)
+	watcher.AfterImport = func(_ context.Context, node store.Node) error {
+		calls = append(calls, node)
+		if len(calls) == 3 || len(calls) == 4 {
+			now = now.Add(time.Second)
+		}
+		finished[node.ID] = now
+		return errors.New("queue unavailable")
+	}
+	root := openWatcherRoot(t, watcher)
+	require.NoError(t, watcher.scan(t.Context(), root))
+	require.Len(t, calls, 2)
+	hints := watchScanHints{Dirty: map[string]struct{}{"unrelated.txt": {}}}
+	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, hints)))
+	require.Len(t, calls, 4)
+	for id, pending := range watcher.admissions {
+		require.Equal(t, finished[id].Add(5*time.Second), pending.next)
+	}
+	for range 4 {
+		requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, hints)))
+	}
+	require.Len(t, calls, 4)
+	first := calls[0]
+	require.NoError(t, os.WriteFile(filepath.Join(source, "a.txt"), []byte("second a"), 0o600))
+	require.NoError(t, watcher.scan(t.Context(), root))
+	require.Len(t, calls, 5)
+	require.Equal(t, first.ID, calls[4].ID)
+	require.NotEqual(t, first.CurrentVersionID, calls[4].CurrentVersionID)
+	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, hints)))
+	require.Len(t, calls, 6)
+	require.Equal(t, calls[4].CurrentVersionID, calls[5].CurrentVersionID)
+	now = now.Add(5 * time.Second)
+	require.NoError(t, watcher.scan(t.Context(), root))
+	require.Len(t, calls, 8)
 }
 
 func TestWatcherTagsImportedFiles(t *testing.T) {

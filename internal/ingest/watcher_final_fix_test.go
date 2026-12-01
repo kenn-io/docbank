@@ -419,10 +419,14 @@ func TestWatchIncompleteRunnerRecoveryPreservesNotificationError(t *testing.T) {
 				require.Contains(t, notificationError, "notifications")
 				held = true
 				for range 2 {
-					require.Equal(t, notificationError, step().Error)
+					errorText := step().Error
+					require.Contains(t, errorText, "synthetic notification backend failure")
+					require.Contains(t, errorText, "inventory incomplete")
 				}
 				held = false
-				require.Equal(t, notificationError, step().Error)
+				recovered := step().Error
+				require.Contains(t, recovered, "synthetic notification backend failure")
+				require.NotContains(t, recovered, "inventory incomplete")
 				requireSiblingVersions(t, ing, siblingID, 2)
 				require.Equal(t, 1, strings.Count(logs.String(), "watch source blocks reconciliation"))
 				require.Equal(t, 1, strings.Count(logs.String(), "watch source reconciliation restored"))
@@ -431,6 +435,31 @@ func TestWatchIncompleteRunnerRecoveryPreservesNotificationError(t *testing.T) {
 			})
 		})
 	}
+	t.Run("admission failure", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			watcher, root, _, source, _ := watcherFinalPair(t)
+			require.NoError(t, os.WriteFile(filepath.Join(source, "a.md"), []byte("changed first"), 0o600))
+			fail := true
+			watcher.AfterImport = func(context.Context, store.Node) error {
+				if fail {
+					return errors.New("admission failure")
+				}
+				return nil
+			}
+			step, _ := stepWatcherFinalRunner(t, watcher, root)
+			require.Equal(t, admissionSummary, step().ErrorSummary)
+			watcher.notificationErr = errors.New("synthetic notification failure")
+			snapshot := step()
+			require.Contains(t, snapshot.Error, "admission failure")
+			require.Contains(t, snapshot.Error, "synthetic notification failure")
+			require.Contains(t, snapshot.ErrorSummary, "Watch scan has errors")
+			fail = false
+			time.Sleep(5 * time.Second)
+			snapshot = step()
+			require.Contains(t, snapshot.Error, "synthetic notification failure")
+			require.Empty(t, snapshot.ErrorSummary)
+		})
+	})
 }
 
 // Consecutive incomplete inventories form one reported incident. A complete
