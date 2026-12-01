@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/blobtest"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
@@ -20,20 +21,9 @@ func secondaryIngester(t *testing.T) (*Ingester, store.BlobStore) {
 	home := t.TempDir()
 	s, err := store.Open(t.Context(), filepath.Join(home, "docbank.db"))
 	require.NoError(t, err)
-	secondary, err := s.PrepareSecondaryBlobStore("archive", "filesystem", "archive")
-	require.NoError(t, err)
-	path := filepath.Join(home, "archive")
-	require.NoError(t, blob.EnsureFilesystemNamespace(path))
-	backend, err := blob.NewFilesystemBackend(path, nil)
-	require.NoError(t, err)
-	require.NoError(t, backend.ReplaceOwnership(t.Context(), packstore.Ownership{
-		Format: packstore.OwnershipFormatV1, Vault: s.VaultID(), Store: packstore.StoreID(secondary.ID), Epoch: secondary.OwnershipEpoch,
-	}, nil))
-	require.NoError(t, backend.Close())
-	require.NoError(t, s.RegisterBlobStore(t.Context(), secondary))
-	registry := blob.NewRegistry(t.Context(), s.VaultID(), map[string]config.StoreBindingConfig{
-		"archive": {Kind: "filesystem", Path: path, Priority: 20},
-	}, []blob.StoreSpec{{ID: secondary.ID, Kind: secondary.Kind, Role: secondary.Role, Lifecycle: secondary.Lifecycle, Binding: secondary.Binding, OwnershipEpoch: secondary.OwnershipEpoch}})
+	secondaries, bindings := blobtest.Secondaries(t, s, home, blob.EnsureFilesystemNamespace, blob.NewFilesystemBackend, "archive")
+	secondary := secondaries[0]
+	registry := blob.NewRegistry(t.Context(), s.VaultID(), bindings, []blob.StoreSpec{{ID: secondary.ID, Kind: secondary.Kind, Role: secondary.Role, Lifecycle: secondary.Lifecycle, Binding: secondary.Binding, OwnershipEpoch: secondary.OwnershipEpoch}})
 	return ingesterFixtureWithStore(t, s, home, blob.Options{Registry: registry}), secondary
 }
 
