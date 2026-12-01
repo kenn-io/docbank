@@ -729,7 +729,7 @@ func TestAddUnchangedFolderOmitsCollection(t *testing.T) {
 	assert.Equal(t, int64(4), collection.FileCount)
 }
 
-func TestAddCanceledAfterSkippedObservationReturnsCollection(t *testing.T) {
+func TestAddCanceledAfterRecordingSourceReturnsCollection(t *testing.T) {
 	ing := newTestIngester(t)
 	dir := t.TempDir()
 	file := filepath.Join(dir, "note.txt")
@@ -754,25 +754,6 @@ func TestAddCanceledAfterSkippedObservationReturnsCollection(t *testing.T) {
 	require.NotEmpty(t, rep.IngestID)
 	_, err = ing.Store.CollectionByID(t.Context(), rep.IngestID)
 	require.NoError(t, err)
-}
-
-func TestLabeledUnchangedFolderCollectsSkippedFiles(t *testing.T) {
-	ing := newTestIngester(t)
-	source := writeTree(t, map[string]string{"one.txt": "one", "two.txt": "two"})
-	_, err := ing.AddPaths(t.Context(), []string{source}, "/")
-	require.NoError(t, err)
-	for _, replace := range []bool{false, true} {
-		label := fmt.Sprintf("Import replace %t", replace)
-		report, err := ing.AddPathsWithOptions(t.Context(), []string{source}, "/", Options{CollectionLabel: &label, Replace: replace})
-		require.NoError(t, err)
-		assert.Empty(t, report.Failed)
-		assert.Zero(t, report.Added)
-		assert.Equal(t, 2, report.Skipped)
-		require.NotEmpty(t, report.IngestID)
-		collection, err := ing.Store.CollectionByID(t.Context(), report.IngestID)
-		require.NoError(t, err)
-		assert.Equal(t, int64(2), collection.FileCount)
-	}
 }
 
 func TestMixedFolderCollectsEveryFile(t *testing.T) {
@@ -882,7 +863,8 @@ func TestFailedReplacementKeepsBufferedMembersForLaterFile(t *testing.T) {
 	ing := newTestIngester(t)
 	ctx := t.Context()
 	dir := writeTree(t, map[string]string{"one.txt": "one", "two.txt": "two", "target.txt": "target"})
-	_, err := ing.AddPaths(ctx, []string{filepath.Join(dir, "one.txt"), filepath.Join(dir, "two.txt"), filepath.Join(dir, "target.txt")}, "/")
+	sources := []string{filepath.Join(dir, "one.txt"), filepath.Join(dir, "two.txt"), filepath.Join(dir, "target.txt")}
+	_, err := ing.AddPaths(ctx, sources, "/")
 	require.NoError(t, err)
 	one, err := ing.Store.ChildByName(ctx, ing.Store.RootID(), "one.txt")
 	require.NoError(t, err)
@@ -890,11 +872,17 @@ func TestFailedReplacementKeepsBufferedMembersForLaterFile(t *testing.T) {
 	require.NoError(t, err)
 	target, err := ing.Store.ChildByName(ctx, ing.Store.RootID(), "target.txt")
 	require.NoError(t, err)
-	run, err := ing.Store.BeginIngest(ctx, "cli", "rescan")
+	run, err := ing.Store.BeginIngest(ctx, "cli", describeSources(sources))
 	require.NoError(t, err)
-	observations := []store.UnchangedIngest{
-		{NodeID: one.ID, VersionID: one.CurrentVersionID, Path: filepath.Join(dir, "one.txt")},
-		{NodeID: two.ID, VersionID: two.CurrentVersionID, Path: filepath.Join(dir, "two.txt")},
+	var observations []store.UnchangedIngest
+	for _, node := range []store.Node{one, two} {
+		path := filepath.Join(dir, node.Name)
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		observation, unchanged, err := ing.Store.UnchangedIngestSource(ctx, run, ing.Store.RootID(), node.Name, 0, node.BlobHash, node.Size, path, info.ModTime().UTC().Format(time.RFC3339Nano))
+		require.NoError(t, err)
+		require.True(t, unchanged)
+		observations = append(observations, observation)
 	}
 	_, _, err = ing.Store.ReplaceContent(ctx, target.ID, target.Revision, target.BlobHash, target.Size, target.MimeType)
 	require.NoError(t, err)

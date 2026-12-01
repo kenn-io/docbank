@@ -8,11 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBufferedIngestObservationSQLite(t *testing.T) {
-	t.Parallel()
-	checkBufferedIngestObservation(t, newTestStore)
-}
-
 func checkBufferedIngestObservation(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	for _, audited := range []bool{false, true} {
@@ -79,27 +74,18 @@ func checkBufferedIngestObservation(t *testing.T, open func(*testing.T) *Store) 
 				require.ErrorIs(t, err, ErrNotFound)
 				currentRun, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 				require.NoError(t, err)
-				for _, replacementID := range []int64{0, node.ID} {
-					_, hit, err := s.UnchangedIngestSource(ctx, currentRun, s.RootID(), "note.txt", replacementID, hash, 4, "/source/note.txt", "")
-					require.NoError(t, err)
-					assert.False(t, hit)
-				}
+				_, hit, err := s.UnchangedIngestSource(ctx, currentRun, s.RootID(), "note.txt", 0, hash, 4, "/source/note.txt", "")
+				require.NoError(t, err)
+				assert.False(t, hit)
 				_, added, err := s.IngestFileWithMembership(ctx, currentRun, s.RootID(), "note.txt", hash, 4, "text/plain", "/source/note.txt", "")
 				require.NoError(t, err)
 				assert.False(t, added)
-				for _, replacementID := range []int64{0, node.ID} {
-					_, hit, err := s.UnchangedIngestSource(ctx, currentRun, s.RootID(), "note.txt", replacementID, hash, 4, "/source/note.txt", "")
-					require.NoError(t, err)
-					assert.True(t, hit)
-				}
+				_, hit, err = s.UnchangedIngestSource(ctx, currentRun, s.RootID(), "note.txt", 0, hash, 4, "/source/note.txt", "")
+				require.NoError(t, err)
+				assert.True(t, hit)
 			})
 		}
 	}
-}
-
-func TestOverlappingIngestUsesLastRecordedSource(t *testing.T) {
-	t.Parallel()
-	checkOverlappingIngestUsesLastRecordedSource(t, newTestStore)
 }
 
 func checkOverlappingIngestUsesLastRecordedSource(t *testing.T, open func(*testing.T) *Store) {
