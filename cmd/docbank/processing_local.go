@@ -93,7 +93,7 @@ func newProcessingLocalCommand() *cobra.Command {
 	return cmd
 }
 
-func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) error {
+func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) (retErr error) {
 	c, ok, err := daemonconn.Running(cmd.Context())
 	if err != nil {
 		return err
@@ -116,7 +116,7 @@ func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) 
 			Reason    string `json:"reason"`
 		}{false, reason})
 	}
-	defer c.Close()
+	defer func() { retErr = errors.Join(retErr, c.Close()) }()
 	result, err := c.API().ReportLocalTextLanes(cmd.Context(), &apiclient.ReportLocalTextLanesRequestOptions{Body: &request})
 	if err != nil {
 		return err
