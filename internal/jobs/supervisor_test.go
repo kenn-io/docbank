@@ -109,21 +109,52 @@ func discardLogger() *slog.Logger {
 }
 
 func TestWorkIdleForStartsWhenBusyJobReturns(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := New(t.Context(), discardLogger())
-		release := make(chan struct{})
-		require.NoError(t, s.Start("job", func(ctx context.Context) error {
-			ReportBusy(ctx, true)
-			<-release
-			return nil
-		}))
-		synctest.Wait()
-		require.Zero(t, s.WorkIdleFor())
-		close(release)
-		synctest.Wait()
-		time.Sleep(time.Second)
-		require.Equal(t, time.Second, s.WorkIdleFor())
-		require.NoError(t, s.Shutdown(t.Context()))
+	t.Run("returns while busy", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := New(t.Context(), discardLogger())
+			release := make(chan struct{})
+			require.NoError(t, s.Start("job", func(ctx context.Context) error {
+				ReportBusy(ctx, true)
+				<-release
+				return nil
+			}))
+			synctest.Wait()
+			require.Zero(t, s.WorkIdleFor())
+			close(release)
+			synctest.Wait()
+			time.Sleep(time.Second)
+			require.Equal(t, time.Second, s.WorkIdleFor())
+			require.NoError(t, s.Shutdown(t.Context()))
+		})
+	})
+	t.Run("reports idle before returning", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := New(t.Context(), discardLogger())
+			release := make(chan struct{})
+			require.NoError(t, s.Start("job", func(ctx context.Context) error {
+				ReportBusy(ctx, true)
+				ReportBusy(ctx, false)
+				<-release
+				return nil
+			}))
+			synctest.Wait()
+			time.Sleep(time.Second)
+			require.Equal(t, time.Second, s.WorkIdleFor())
+			close(release)
+			synctest.Wait()
+			require.Equal(t, time.Second, s.WorkIdleFor())
+			require.NoError(t, s.Shutdown(t.Context()))
+		})
+	})
+	t.Run("running without reported work", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := New(t.Context(), discardLogger())
+			require.NoError(t, s.Start("job", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }))
+			synctest.Wait()
+			time.Sleep(time.Minute)
+			require.GreaterOrEqual(t, s.WorkIdleFor(), time.Minute)
+			require.NoError(t, s.Shutdown(t.Context()))
+		})
 	})
 }
 

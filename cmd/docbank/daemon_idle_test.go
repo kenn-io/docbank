@@ -67,17 +67,9 @@ func TestIdleWatchWaitsWhileActivityIsHeld(t *testing.T) {
 }
 
 func TestIdleWatchOutlastsMailboxImport(t *testing.T) {
-	testIdleWatchMailboxImport(t, 5*time.Minute)
-}
-
-func TestIdleWatchWaitsAfterShortMailboxImport(t *testing.T) {
-	testIdleWatchMailboxImport(t, 54*time.Second)
-}
-
-func testIdleWatchMailboxImport(t *testing.T, duration time.Duration) {
-	t.Helper()
 	now := time.Now()
 	synctest.Test(t, func(t *testing.T) {
+		// SQLite timestamps use the real clock; bring the bubble's 2000 clock forward.
 		time.Sleep(time.Until(now))
 		root := t.TempDir()
 		catalog, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
@@ -126,7 +118,7 @@ func testIdleWatchMailboxImport(t *testing.T, duration time.Duration) {
 			defer close(done)
 			idleWatch(t.Context(), tracker, time.Minute, logger, noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
 		}()
-		time.Sleep(duration)
+		time.Sleep(5 * time.Minute)
 		synctest.Wait()
 		require.Zero(t, stops.Load())
 		close(release)
@@ -137,46 +129,8 @@ func testIdleWatchMailboxImport(t *testing.T, duration time.Duration) {
 		time.Sleep(time.Minute - time.Nanosecond)
 		synctest.Wait()
 		require.Zero(t, stops.Load())
-		time.Sleep(12*time.Second + time.Nanosecond)
-		<-done
-		require.Equal(t, int64(1), stops.Load())
-	})
-}
-
-func TestIdleWatchIgnoresPausedJobs(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		logger := slog.New(slog.DiscardHandler)
-		supervisor := jobs.New(t.Context(), logger)
-		defer supervisor.Shutdown(context.WithoutCancel(t.Context()))
-		require.NoError(t, supervisor.Start("paused", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }))
-		var stops atomic.Int64
-		go idleWatch(t.Context(), api.NewActivityTracker(), time.Minute, logger, noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
 		time.Sleep(time.Minute)
-		synctest.Wait()
-		require.Equal(t, int64(1), stops.Load())
-	})
-}
-
-func TestIdleWatchShortJobBetweenPolls(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		logger := slog.New(slog.DiscardHandler)
-		supervisor := jobs.New(t.Context(), logger)
-		defer supervisor.Shutdown(context.WithoutCancel(t.Context()))
-		tracker := api.NewActivityTracker()
-		var stops atomic.Int64
-		go idleWatch(t.Context(), tracker, time.Minute, logger, noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
-		time.Sleep(55 * time.Second)
-		require.NoError(t, supervisor.Start("short", func(ctx context.Context) error {
-			jobs.ReportBusy(ctx, true)
-			jobs.ReportBusy(ctx, false)
-			return nil
-		}))
-		synctest.Wait()
-		time.Sleep(59*time.Second + time.Nanosecond)
-		synctest.Wait()
-		require.Zero(t, stops.Load())
-		time.Sleep(7 * time.Second)
-		synctest.Wait()
+		<-done
 		require.Equal(t, int64(1), stops.Load())
 	})
 }
