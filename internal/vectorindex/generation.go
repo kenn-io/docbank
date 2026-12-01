@@ -260,9 +260,6 @@ func PreflightSource(space, metric, normalization string, dimension int, sets []
 	if len(sets) == 0 {
 		return 0, errors.New("vector index requires at least one logical row")
 	}
-	if len(sets) > defaultMaxRows {
-		return 0, fmt.Errorf("%w: needs %d sets, over the %d set limit", ErrGenerationTooManySets, len(sets), defaultMaxRows)
-	}
 	var metadata, rows uint64
 	header := document.VectorSetV1HeaderLength(space, metric, normalization)
 	for _, set := range sets {
@@ -290,15 +287,21 @@ func PreflightSource(space, metric, normalization string, dimension int, sets []
 			return 0, errors.New("vector index source metadata overflows")
 		}
 	}
-	if rows > uint64(bounds.MaxRows) {
-		return 0, fmt.Errorf("%w: needs %d rows, over the %d row limit", ErrGenerationTooManyRows, rows, bounds.MaxRows)
-	}
 	for _, value := range []string{generationLayout, strings.Repeat("0", sha256.Size*2), space, metric, normalization} {
 		if err := addFramedStringLength(&metadata, value); err != nil {
 			return 0, err
 		}
 	}
+	if rows > uint64(maxInt()) {
+		return 0, errors.New("vector index source metadata overflows")
+	}
 	sections, err := computeSections(metadata, int(rows), dimension, bounds.MaxBytes)
+	if len(sets) > defaultMaxRows {
+		err = errors.Join(fmt.Errorf("%w: needs %d sets, over the %d set limit", ErrGenerationTooManySets, len(sets), defaultMaxRows), err)
+	}
+	if rows > uint64(bounds.MaxRows) {
+		err = errors.Join(fmt.Errorf("%w: needs %d rows, over the %d row limit", ErrGenerationTooManyRows, rows, bounds.MaxRows), err)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -626,7 +629,7 @@ type generationSections struct {
 }
 
 func computeSections(metadataLength uint64, rows, dimension int, maxBytes int64) (generationSections, error) {
-	if rows < 1 || rows > defaultMaxRows || dimension < 1 || dimension > defaultMaxDimension {
+	if rows < 1 || dimension < 1 || dimension > defaultMaxDimension {
 		return generationSections{}, errors.New("vector index generation dimensions exceed bounds")
 	}
 	if maxBytes < 1 || maxBytes > defaultMaxBytes {

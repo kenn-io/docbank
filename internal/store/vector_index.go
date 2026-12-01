@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vectorindex"
 )
 
 var (
@@ -35,6 +36,7 @@ type VectorIndexMember struct {
 	PayloadSize     int64
 	RowCount        int
 	Dimensions      int
+	contractVersion string
 }
 
 type VectorIndexSource struct {
@@ -108,7 +110,7 @@ func (s *Store) captureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vect
 	}
 	source := VectorIndexSource{VectorSpaceID: vectorSpaceID, Dimensions: space.Dimensions, Metric: space.Metric, Normalization: space.Normalization}
 	var faceMembers []VectorIndexMember
-	rows, err := tx.QueryContext(ctx, `SELECT es.embedding_set_id,vs.vector_set_id,vs.payload_blob_hash,vs.payload_size,vs.row_count,vs.dimensions,
+	rows, err := tx.QueryContext(ctx, `SELECT es.embedding_set_id,vs.vector_set_id,vs.payload_blob_hash,vs.payload_size,vs.row_count,vs.dimensions,vs.contract_version,
 		es.input_kind,es.binding_id,g.generation_id,g.source_version_id,g.profile_fingerprint,g.evidence_fingerprint,g.chunk_policy_fingerprint,
 		(es.profile_fingerprint=h.profile_fingerprint AND es.vector_space_id=h.vector_space_id AND
 		CASE WHEN es.input_kind='image' THEN
@@ -131,7 +133,7 @@ func (s *Store) captureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vect
 		var binding string
 		var generation EmbeddingInputGenerationRecord
 		var eligible bool
-		if err := rows.Scan(&member.EmbeddingSetID, &member.VectorSetID, &member.PayloadBlobHash, &member.PayloadSize, &member.RowCount, &member.Dimensions,
+		if err := rows.Scan(&member.EmbeddingSetID, &member.VectorSetID, &member.PayloadBlobHash, &member.PayloadSize, &member.RowCount, &member.Dimensions, &member.contractVersion,
 			&kind, &binding, &generation.ID, &generation.SourceVersionID, &generation.ProcessingProfileFingerprint,
 			&generation.EvidenceFingerprint, &generation.ChunkPolicyFingerprint, &eligible); err != nil {
 			return VectorIndexSource{}, err
@@ -171,6 +173,12 @@ func (s *Store) captureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vect
 	}
 	if len(source.Members) == 0 {
 		return VectorIndexSource{}, ErrNotFound
+	}
+	for i := range source.Members {
+		if source.Members[i].contractVersion != EmbeddingVectorSetContractV1 {
+			return VectorIndexSource{}, fmt.Errorf("unsupported vector set contract %q", source.Members[i].contractVersion)
+		}
+		source.Members[i].contractVersion = ""
 	}
 	slices.SortFunc(source.Members, func(a, b VectorIndexMember) int { return cmp.Compare(a.EmbeddingSetID, b.EmbeddingSetID) })
 	source.ManifestChecksum = vectorIndexSourceChecksum(source.Members)
@@ -674,10 +682,30 @@ func (s *Store) ReclaimVectorIndexGenerations(ctx context.Context, at time.Time)
 	return removed, err
 }
 
-func (s *Store) ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []VectorIndexUnavailableCoverage) error {
+func (s *Store) ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []VectorIndexUnavailableCoverage, skipped ...string) error {
 	return s.withBookkeepingTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_unavailable_coverage`); err != nil {
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT vector_space_id FROM vector_index_unavailable_coverage`)
+		if err != nil {
 			return err
+		}
+		var clear []string
+		for rows.Next() {
+			var space string
+			if err := rows.Scan(&space); err != nil {
+				rows.Close()
+				return err
+			}
+			if !slices.Contains(skipped, space) {
+				clear = append(clear, space)
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for _, space := range clear {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_unavailable_coverage WHERE vector_space_id=$1`, space); err != nil {
+				return err
+			}
 		}
 		for _, item := range coverage {
 			if !item.ExternalReembeddingRequired {
@@ -708,6 +736,11 @@ func (s *Store) VectorIndexPublicationPending(ctx context.Context, space string)
 	if err != nil {
 		return false, err
 	}
+	if err := source.Preflight(vectorindex.Options{}); errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) || errors.Is(err, vectorindex.ErrGenerationTooManySets) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
 	var pending bool
 	err = s.db.QueryRowContext(ctx, `SELECT NOT EXISTS (
  SELECT 1 FROM vector_index_heads WHERE vector_space_id=$1 AND source_manifest_checksum=$2
@@ -716,4 +749,18 @@ func (s *Store) VectorIndexPublicationPending(ctx context.Context, space string)
  WHERE vector_space_id=$3 AND source_manifest_checksum=$4 AND external_reembedding_required=1
  )`, space, source.ManifestChecksum, space, source.ManifestChecksum).Scan(&pending)
 	return pending, err
+}
+
+func (source VectorIndexSource) Preflight(options vectorindex.Options) error {
+	seen := make(map[string]struct{}, len(source.Members))
+	sets := make([]vectorindex.SourceSetSize, 0, len(source.Members))
+	for _, member := range source.Members {
+		if _, ok := seen[member.VectorSetID]; ok {
+			continue
+		}
+		seen[member.VectorSetID] = struct{}{}
+		sets = append(sets, vectorindex.SourceSetSize{Rows: member.RowCount, Dimensions: member.Dimensions, PayloadSize: member.PayloadSize})
+	}
+	_, err := vectorindex.PreflightSource(source.VectorSpaceID, source.Metric, source.Normalization, source.Dimensions, sets, options)
+	return err
 }

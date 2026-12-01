@@ -156,6 +156,7 @@ type fakeIndexCatalog struct {
 	readStarted, allowRead                             chan struct{}
 	readCalls, stageCalls, publishCalls, providerCalls int
 	recordedUnavailable                                []UnavailableVectorCoverage
+	skippedCoverage                                    []string
 }
 
 func newIndexCatalogFixture(t *testing.T) (*fakeIndexCatalog, string) {
@@ -285,8 +286,9 @@ func (c *fakeIndexCatalog) ReleaseVectorIndexGeneration(context.Context, string,
 func (c *fakeIndexCatalog) ReclaimVectorIndexGenerations(context.Context, time.Time) (int, error) {
 	return 0, c.reclaimErr
 }
-func (c *fakeIndexCatalog) ReplaceVectorIndexUnavailableCoverage(_ context.Context, coverage []UnavailableVectorCoverage) error {
+func (c *fakeIndexCatalog) ReplaceVectorIndexUnavailableCoverage(_ context.Context, coverage []UnavailableVectorCoverage, skipped ...string) error {
 	c.recordedUnavailable = append([]UnavailableVectorCoverage(nil), coverage...)
+	c.skippedCoverage = append([]string(nil), skipped...)
 	return nil
 }
 
@@ -531,10 +533,12 @@ func TestIndexWorkerSkipsOversizedSourceBeforeReading(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, catalog.readCalls)
 	require.Empty(t, catalog.claim.VectorSpaceID)
+	require.Equal(t, []string{space}, catalog.skippedCoverage)
 	worker.buildBounds = vectorindex.Options{}
 	require.NoError(t, worker.scan(t.Context()))
 	require.Equal(t, 1, catalog.readCalls)
 	require.Equal(t, 1, catalog.publishCalls)
+	require.Empty(t, catalog.skippedCoverage)
 }
 
 func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
