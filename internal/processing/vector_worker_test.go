@@ -119,6 +119,33 @@ func TestIndexWorkerRestoreRebuildsIncludedAndReportsOmittedWithoutProvider(t *t
 	assert.Equal(t, 0, included.providerCalls, "the catalog exposes no provider operation to restore")
 }
 
+func TestIndexWorkerRestoreReportsOmittedOversizedSpace(t *testing.T) {
+	catalog, healthy := newIndexCatalogFixture(t)
+	missing := catalog.source.Members[0]
+	missing.PayloadBlobHash = indexWorkerHash("omitted-payload")
+	missing.RowCount = 3
+	missing.PayloadSize += 100
+	space := indexWorkerHash("omitted-oversized-space")
+	large := catalog.source
+	large.VectorSpaceID = space
+	large.Members = []store.VectorIndexMember{missing}
+	catalog.sources[space] = large
+	catalog.spaces = []string{space, healthy}
+	catalog.unavailable[missing.PayloadBlobHash] = true
+	worker := newIndexWorkerForTest(t, catalog)
+	worker.buildBounds = vectorindex.Options{MaxRows: 2}
+	report, err := worker.Restore(t.Context())
+	require.NoError(t, err)
+	require.Len(t, report.Rebuilt, 1)
+	require.Equal(t, healthy, report.Rebuilt[0].VectorSpaceID)
+	require.Len(t, report.Unavailable, 1)
+	require.Equal(t, []UnavailableVectorSet{{EmbeddingSetID: missing.EmbeddingSetID, VectorSetID: missing.VectorSetID, PayloadBlobHash: missing.PayloadBlobHash}}, report.Unavailable[0].Missing)
+	require.Equal(t, report.Unavailable, catalog.recordedUnavailable)
+	delete(catalog.unavailable, missing.PayloadBlobHash)
+	_, err = worker.Restore(t.Context())
+	require.ErrorIs(t, err, vectorindex.ErrGenerationTooManyRows)
+}
+
 func TestIndexWorkerRestoreSkipsSpacesWithoutEligibleMembership(t *testing.T) {
 	t.Parallel()
 	catalog, includedSpace := newIndexCatalogFixture(t)
