@@ -159,7 +159,7 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 			}
 			b.warn("backfill will retry", "error", err)
 		}
-		if len(targets) == b.Page && (attempted == len(targets) || attempted == 0 && err == nil) {
+		if len(targets) == b.Page && attempted == len(targets) || attempted == 0 && err == nil {
 			continue
 		}
 		delay := backfillBatchPause
