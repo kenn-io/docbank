@@ -867,6 +867,7 @@ func logOperationError(logger *slog.Logger, operation string, err error) {
 		if boundary, ok := errors.AsType[*daemonBoundaryError](err); ok {
 			code = boundary.diagnostic
 		}
+		_, versionOrder := errors.AsType[*daemonconn.VersionOrderError](err)
 		switch {
 		case errors.Is(err, errToolResultTooLarge):
 			code = "result_too_large"
@@ -876,6 +877,8 @@ func logOperationError(logger *slog.Logger, operation string, err error) {
 			code = "deadline_exceeded"
 		case errors.Is(err, errDaemonCredentialReuse):
 			code = "daemon_credential_reuse"
+		case versionOrder:
+			code = "daemon_version_order"
 		}
 	}
 	logger.Error("MCP operation failed", "operation", operation, "error_code", code)
