@@ -348,15 +348,16 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 				moved[lane.Profile] = true
 			}
 			if lane.Reason == voyageMediaRetained {
-				require.False(t, lane.Moves)
+				require.True(t, lane.Moves, "supported media moves while Voyage keeps the rest")
 				fallbacks[lane.Profile] = true
 			}
 		}
 		for _, profile := range plan.Profiles {
-			require.True(t, moved[profile.Name] || fallbacks[profile.Name], profile.Name)
+			require.True(t, moved[profile.Name], profile.Name)
 			delete(moved, profile.Name)
 		}
 		require.Empty(t, moved)
+		require.True(t, fallbacks["photos"], "the media-only profile reports its retained Voyage coverage")
 	}
 	require.NoError(t, connection.Close())
 	output, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", server.URL+"/api/v1/servers/example", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()

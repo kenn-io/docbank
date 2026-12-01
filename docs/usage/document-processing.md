@@ -68,8 +68,9 @@ command. It lists every current embedding lane, one binding of a profile such as
 text chunks or original media, with its provider, model, endpoint without
 credentials, and dimensions. `moves` is `true` for a lane setup would move to the
 new server. A lane that stays on its saved provider has `moves: false` and a
-reason, such as missing consent or an input kind the server doesn't serve, and a
-Voyage media fallback names the files Voyage keeps. If setup would refuse,
+reason, such as missing consent or an input kind the server doesn't serve. A
+partly moving Voyage media lane has `moves: true` and names the files Voyage
+keeps. If setup would refuse,
 every lane stays and its reason gives the refusal. With `--server local`, the
 chosen profile can move even after consent was revoked because setup grants it
 again. Invalid server settings return the same error as setup. The report changes nothing and

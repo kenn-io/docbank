@@ -345,7 +345,10 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 						row.Moves = true
 					}
 					if next.MediaFallbackBinding == binding.Name {
-						fallback = true
+						fallback = !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool {
+							return current.Name == next.Name && current.Descriptor.Fingerprint == next.Descriptor.Fingerprint && current.AuthorizationFingerprint == next.AuthorizationFingerprint
+						})
+						row.Moves = row.Moves || fallback
 					}
 				}
 			}
@@ -360,9 +363,9 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 				row.Reason = refusal
 			case candidate.inactive:
 				row.Reason = "profile consent is not active"
-			case fallback && !row.Moves && len(notes) == 0:
+			case fallback && len(notes) == 0:
 				row.Reason = "kept as fallback for media the server cannot embed"
-			case len(notes) > 0 && !row.Moves:
+			case len(notes) > 0 && (!row.Moves || fallback):
 				row.Reason = strings.Join(notes, "; ")
 			case !row.Moves:
 				row.Reason = "setup leaves this lane as it is"
