@@ -78,69 +78,59 @@ func (s *Store) openVectorReader(ctx context.Context, q metadataQuerier, heads m
 	return reader, nil
 }
 
-type vectorOpenKey struct{ space, id string }
-
-type vectorOpenCall struct {
-	done   chan struct{}
-	opened photoStackOpenedGeneration
-	err    error
-}
-
 // openVectorGeneration shares cold loads without holding the cache lock during I/O.
 func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, space, id string) (photoStackOpenedGeneration, error) {
-	key := vectorOpenKey{space, id}
 	for {
+		if err := ctx.Err(); err != nil {
+			return photoStackOpenedGeneration{}, err
+		}
 		s.photoStackVectorsMu.Lock()
 		if opened := s.photoStackVectors[space]; opened.id == id {
 			s.photoStackVectorsMu.Unlock()
 			return opened, nil
 		}
-		if call := s.vectorOpenCalls[key]; call != nil {
+		s.photoStackVectorsMu.Unlock()
+		result := s.vectorOpenCalls.DoChan(space+":"+id, func() (any, error) {
+			s.photoStackVectorsMu.Lock()
+			if opened := s.photoStackVectors[space]; opened.id == id {
+				s.photoStackVectorsMu.Unlock()
+				return opened, nil
+			}
+			version := s.vectorCacheVersion[space]
 			s.photoStackVectorsMu.Unlock()
-			select {
-			case <-ctx.Done():
-				return photoStackOpenedGeneration{}, ctx.Err()
-			case <-call.done:
-				if errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded) {
-					continue
+			record, err := loadVectorIndexGenerationTx(ctx, q, id)
+			if err == nil {
+				err = ctx.Err()
+			}
+			var index *vectorindex.Generation
+			if err == nil {
+				index, err = vectorindex.OpenGeneration(bytes.NewReader(record.Bytes), int64(len(record.Bytes)))
+				if err != nil {
+					err = errors.Join(errUnusableVectorIndexGeneration, err)
 				}
-				return call.opened, call.err
 			}
-		}
-		call := &vectorOpenCall{done: make(chan struct{})}
-		if s.vectorOpenCalls == nil {
-			s.vectorOpenCalls = make(map[vectorOpenKey]*vectorOpenCall)
-		}
-		s.vectorOpenCalls[key] = call
-		version := s.vectorCacheVersion[space]
-		s.photoStackVectorsMu.Unlock()
-
-		record, err := loadVectorIndexGenerationTx(ctx, q, id)
-		if err == nil {
-			err = ctx.Err()
-		}
-		var index *vectorindex.Generation
-		if err == nil {
-			index, err = vectorindex.OpenGeneration(bytes.NewReader(record.Bytes), int64(len(record.Bytes)))
-			if err != nil {
-				err = errors.Join(errUnusableVectorIndexGeneration, err)
+			record.Bytes = nil
+			opened := photoStackOpenedGeneration{id: id, record: record, index: index}
+			s.photoStackVectorsMu.Lock()
+			head, known := s.vectorCacheHeads[space]
+			if err == nil && !s.vectorCacheClosed && version == s.vectorCacheVersion[space] && (!known || head == id) {
+				if s.photoStackVectors == nil {
+					s.photoStackVectors = make(map[string]photoStackOpenedGeneration)
+				}
+				s.photoStackVectors[space] = opened
 			}
-		}
-		record.Bytes = nil
-		call.opened = photoStackOpenedGeneration{id: id, record: record, index: index}
-		call.err = err
-		s.photoStackVectorsMu.Lock()
-		head, known := s.vectorCacheHeads[space]
-		if err == nil && !s.vectorCacheClosed && version == s.vectorCacheVersion[space] && (!known || head == id) {
-			if s.photoStackVectors == nil {
-				s.photoStackVectors = make(map[string]photoStackOpenedGeneration)
+			s.photoStackVectorsMu.Unlock()
+			return opened, err
+		})
+		select {
+		case <-ctx.Done():
+			return photoStackOpenedGeneration{}, ctx.Err()
+		case result := <-result:
+			if errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, context.DeadlineExceeded) {
+				continue
 			}
-			s.photoStackVectors[space] = call.opened
+			return result.Val.(photoStackOpenedGeneration), result.Err
 		}
-		delete(s.vectorOpenCalls, key)
-		close(call.done)
-		s.photoStackVectorsMu.Unlock()
-		return call.opened, err
 	}
 }
 

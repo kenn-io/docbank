@@ -16,6 +16,7 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/singleflight"
 
 	"go.kenn.io/docbank/internal/store/pgschema"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -53,7 +54,7 @@ type Store struct {
 	vectorCacheVersion     map[string]uint64
 	vectorCacheClosed      bool
 	vectorCacheHeads       map[string]string
-	vectorOpenCalls        map[vectorOpenKey]*vectorOpenCall
+	vectorOpenCalls        singleflight.Group
 	vectorPublicationMu    WaitRWMutex
 	photoStackVectors      map[string]photoStackOpenedGeneration
 	photoHiddenNow         func() time.Time

@@ -3616,7 +3616,7 @@ func TestSemanticSearchReadsDoNotWaitForOpenWriter(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if name == "stale-index" {
 				now := time.Now().UTC()
-				require.NoError(t, putVectorIndexGenerationForTest(t, s, vectorIndexGenerationFixture("stale-search", source, []byte("index"), now)))
+				require.NoError(t, putVectorIndexGenerationForTest(t, s, semanticIndexFixture(t, "stale-search", record, source, now)))
 				publishVectorIndexMembersForTest(t, s, record, 2)
 			}
 			tx, err := s.writeDB.BeginTx(t.Context(), nil)
@@ -3649,7 +3649,7 @@ func TestAcquireSemanticSearchAuthorityReleasesLeaseOnFenceCancellation(t *testi
 	t.Parallel()
 	s, first, source := newPublishedVectorIndexFixture(t)
 	now := time.Now().UTC()
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, vectorIndexGenerationFixture("coverage-cancellation", source, []byte("index"), now)))
+	require.NoError(t, putVectorIndexGenerationForTest(t, s, semanticIndexFixture(t, "coverage-cancellation", first, source, now)))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	release := make(chan struct{})
@@ -3670,6 +3670,20 @@ func TestAcquireSemanticSearchAuthorityReleasesLeaseOnFenceCancellation(t *testi
 	var leases int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_reader_leases`).Scan(&leases))
 	require.Zero(t, leases)
+}
+
+func semanticIndexFixture(t *testing.T, label string, record EmbeddingSetRecord, source VectorIndexSource, now time.Time) VectorIndexGenerationRecord {
+	t.Helper()
+	set, _, err := document.DecodeVectorSetV1(record.VectorSet.Payload, document.VectorBounds{MaxRows: 100, MaxDimension: record.VectorSpace.Descriptor.Dimension, MaxBytes: len(record.VectorSet.Payload)})
+	require.NoError(t, err)
+	manifest, err := vectorindex.NewManifest([]string{record.VectorSet.ID})
+	require.NoError(t, err)
+	generation, err := vectorindex.BuildGeneration(manifest, []document.VectorSetV1{set}, vectorindex.Options{})
+	require.NoError(t, err)
+	stored := vectorIndexGenerationFixture(label, source, generation.Bytes(), now)
+	stored.IndexManifestChecksum = generation.Metadata().Manifest.Checksum
+	stored.RowCount = generation.Metadata().RowCount
+	return stored
 }
 
 // Compare paging with the original grouped query across ties and duplicate rows.
