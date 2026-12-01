@@ -88,7 +88,7 @@ func localTextSave(root string, restartPending *atomic.Bool, save func(string, c
 	}
 }
 
-func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, candidate func(processing.LocalTextTarget, string) (config.Config, []string, error)) func([]string, processing.LocalTextTarget) error {
+func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, candidate func(processing.LocalTextTarget, string) (config.Config, []processing.LocalTextRetained, error)) func([]string, processing.LocalTextTarget) error {
 	return func(names []string, target processing.LocalTextTarget) error {
 		choice, err := mergeLocalTextTargets(root, names, target)
 		if err == nil {
@@ -140,7 +140,7 @@ func serverModelFamily(model string) string {
 
 func mediaCapable(model string) bool { return serverModelFamily(model) == "gemini" }
 
-func collectMediaBindings(choice *config.LocalTextConfig, names []string, target processing.LocalTextTarget, candidate func(processing.LocalTextTarget, string) (config.Config, []string, error)) error {
+func collectMediaBindings(choice *config.LocalTextConfig, names []string, target processing.LocalTextTarget, candidate func(processing.LocalTextTarget, string) (config.Config, []processing.LocalTextRetained, error)) error {
 	for _, name := range names {
 		projected, _, err := candidate(target, name)
 		if err != nil {
@@ -245,7 +245,7 @@ func localTextCandidate(cfg config.Config, mode, name string) (config.Config, er
 	return candidate, nil
 }
 
-func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []string, error) {
+func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
 	selected := choice.Targets[name]
 	if !mediaCapable(target.EmbeddingModel) {
 		previous := selected.Media
@@ -264,7 +264,7 @@ func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.
 }
 
 // localTextServerCandidateWithBindings overlays one recipe with the reviewed server target.
-func localTextServerCandidateWithBindings(cfg config.Config, target processing.LocalTextTarget, name string, saved map[string]string) (config.Config, []string, error) {
+func localTextServerCandidateWithBindings(cfg config.Config, target processing.LocalTextTarget, name string, saved map[string]string) (config.Config, []processing.LocalTextRetained, error) {
 	candidate := cfg
 	candidate.EffectiveProfiles = nil
 	candidate.EmbeddingProfiles = maps.Clone(cfg.EmbeddingProfiles)
@@ -281,7 +281,7 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 		return cfg, nil, processing.ErrProfileNotConfigured
 	}
 	recipe.Embeddings = append([]string(nil), recipe.Embeddings...)
-	var retained []string
+	var retained []processing.LocalTextRetained
 	moved := false
 	for _, binding := range cfg.ProcessingProfiles[name].Embeddings {
 		p, err := cfg.EmbeddingProfile(binding)
@@ -289,7 +289,7 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 			return cfg, nil, err
 		}
 		if p.InputKind == string(document.EmbeddingInputRenditionChunk) && strings.HasPrefix(p.Model, "voyage-context-4") {
-			retained = append(retained, name+": contextual text stays with its provider")
+			retained = append(retained, processing.LocalTextRetained{Binding: binding, Reason: "contextual text stays with its provider"})
 			continue
 		}
 		direct := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Runtime != nil && p.Runtime.AdapterContract == voyageEmbeddingAdapter
@@ -299,7 +299,7 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 			if kitMedia {
 				provider = "Kit"
 			}
-			retained = append(retained, name+": "+provider+" media stays with its provider for this text-only model")
+			retained = append(retained, processing.LocalTextRetained{Binding: binding, Reason: provider + " media stays with its provider for this text-only model"})
 			continue
 		}
 		if !direct && !kitMedia && p.InputKind != string(document.EmbeddingInputRenditionChunk) {
@@ -311,12 +311,12 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 			if err != nil {
 				return cfg, nil, err
 			}
-			retained = append(retained, name+": "+voyageMediaRetained)
+			retained = append(retained, processing.LocalTextRetained{Binding: binding, Reason: voyageMediaRetained})
 			outputName, fallback = kitName, binding
 		} else if kitMedia {
 			fallback = p.Runtime.MediaFallbackBinding
 			if fallback != "" {
-				retained = append(retained, name+": "+voyageMediaRetained)
+				retained = append(retained, processing.LocalTextRetained{Binding: binding, Reason: voyageMediaRetained})
 			}
 		}
 		p, err = serverEmbedding(p, target, direct || kitMedia, fallback)
@@ -453,7 +453,7 @@ func projectLocalTextProfile(cfg config.Config, profiles map[string]processing.P
 }
 
 func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.ProfileConfig, choice config.LocalTextConfig,
-	candidate func(processing.LocalTextTarget, string) (map[string]processing.ProfileConfig, config.Config, []string, error), logger *slog.Logger,
+	candidate func(processing.LocalTextTarget, string) (map[string]processing.ProfileConfig, config.Config, []processing.LocalTextRetained, error), logger *slog.Logger,
 ) (config.Config, []string) {
 	var selectedProfiles []string
 	for _, name := range slices.Sorted(maps.Keys(choice.Targets)) {

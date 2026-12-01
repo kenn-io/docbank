@@ -206,7 +206,7 @@ func TestLocalTextServerPlanCountsRebuildDocuments(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, pending)
 	source := setup.Service.profiles["pdf"]
-	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []string, error) {
+	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
 		portable := source.portable
 		portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
 		portable.Embeddings[0].AuthorizationFingerprint = workerHash("candidate-auth")
@@ -843,7 +843,7 @@ func TestLocalTextReportLanes(t *testing.T) {
 	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
 	var saved string
 	move := newLocalTextMoveSetup(t, setup.Service, &saved)
-	setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []string, error) {
+	setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
 		if strings.HasPrefix(target.EmbeddingServer, "ftp:") {
 			return nil, nil, errors.New("embed endpoint must use http or https")
 		}
@@ -867,8 +867,8 @@ func TestLocalTextReportLanes(t *testing.T) {
 	require.Equal(t, "pdf", rows[0].Profile)
 	require.Equal(t, "chunk", rows[0].Binding)
 	require.True(t, rows[0].Moves)
-	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []string, error) {
-		return nil, []string{name + ": contextual text stays with its provider"}, ErrProfileNotConfigured
+	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
+		return nil, []LocalTextRetained{{Binding: "chunk", Reason: "contextual text stays with its provider"}, {Binding: "media", Reason: "media stays with its provider"}}, ErrProfileNotConfigured
 	}
 	_, err = setup.PlanTarget(t.Context(), target)
 	require.Error(t, err)

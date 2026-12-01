@@ -37,6 +37,11 @@ type LocalTextTarget struct {
 	EmbeddingDimensions int    `json:"embedding_dimensions"`
 }
 
+type LocalTextRetained struct {
+	Binding string
+	Reason  string
+}
+
 type LocalTextMove struct {
 	Moves  bool   `json:"moves"`
 	Reason string `json:"reason"`
@@ -96,7 +101,7 @@ type LocalTextSetup struct {
 	strict           bool
 	retryUnavailable bool
 
-	CandidateTarget func(LocalTextTarget, string) (*Service, []string, error)
+	CandidateTarget func(LocalTextTarget, string) (*Service, []LocalTextRetained, error)
 	SaveTarget      func([]string, LocalTextTarget) error
 	RestartPending  func() bool
 }
@@ -197,7 +202,7 @@ func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool
 type targetCandidate struct {
 	name     string
 	service  *Service
-	retained []string
+	retained []LocalTextRetained
 	inactive bool
 }
 
@@ -249,7 +254,9 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 	}
 	for _, candidate := range candidates {
 		name, service := candidate.name, candidate.service
-		plan.Retained = append(plan.Retained, candidate.retained...)
+		for _, note := range candidate.retained {
+			plan.Retained = append(plan.Retained, candidate.name+": "+note.Reason)
+		}
 		if service == nil {
 			continue
 		}
@@ -340,20 +347,23 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 					}
 					if next.MediaFallbackBinding == binding.Name {
 						fallback = true
-						row.Moves = true
 					}
 				}
 			}
 			notes := make([]string, 0, len(candidate.retained))
 			for _, note := range candidate.retained {
-				notes = append(notes, strings.TrimPrefix(note, name+": "))
+				if note.Binding == binding.Name {
+					notes = append(notes, note.Reason)
+				}
 			}
 			switch {
 			case refusal != "":
 				row.Reason = refusal
 			case candidate.inactive:
 				row.Reason = "profile consent is not active"
-			case len(notes) > 0 && (!row.Moves || fallback):
+			case fallback && !row.Moves && len(notes) == 0:
+				row.Reason = "kept as fallback for media the server cannot embed"
+			case len(notes) > 0 && !row.Moves:
 				row.Reason = strings.Join(notes, "; ")
 			case !row.Moves:
 				row.Reason = "setup leaves this lane as it is"
