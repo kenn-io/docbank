@@ -1687,13 +1687,9 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 		if w.immediate {
 			return err
 		}
-		if errors.Is(err, ErrSourceChanged) && observation.digest == "" && observation.accepted == nil {
-			delete(w.observations, rel)
-		} else {
-			observation.processed = false
-			observation.stableSince = w.now()
-			w.observations[rel] = observation
-		}
+		observation.processed = false
+		observation.stableSince = w.now()
+		w.observations[rel] = observation
 		return nil
 	}
 	if err != nil {

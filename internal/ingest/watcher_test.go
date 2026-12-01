@@ -490,12 +490,13 @@ func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(*testing.T, *Watcher, *watchRoot, time.Time)
-		retry bool
+		retry error
 	}{
 		{name: "unchanged"},
 		{name: "interrupted scan keeps age/source changed", setup: interrupt(ErrSourceChanged)},
 		{name: "interrupted scan keeps age/not found", setup: interrupt(os.ErrNotExist)},
-		{name: "retry later keeps age", retry: true},
+		{name: "retry later keeps age", retry: ErrRetryLater},
+		{name: "source changed during import keeps age", retry: ErrSourceChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ing := newTestIngester(t)
@@ -510,8 +511,8 @@ func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
 				SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
 			}, func(ctx context.Context, fn func() error) error {
 				attempts++
-				if tc.retry && attempts == 1 {
-					return ErrRetryLater
+				if tc.retry != nil && attempts == 1 {
+					return tc.retry
 				}
 				return runTestMutation(ctx, fn)
 			}, slog.New(slog.DiscardHandler))
@@ -525,7 +526,7 @@ func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
 			_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
 			require.ErrorIs(t, err, store.ErrNotFound)
 			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Hour)))
-			if tc.retry {
+			if tc.retry != nil {
 				_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
 				require.ErrorIs(t, err, store.ErrNotFound)
 				require.Equal(t, 1, attempts)

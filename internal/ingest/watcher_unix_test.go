@@ -3,6 +3,7 @@
 package ingest
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -83,17 +84,23 @@ func TestWatcherDoesNotFollowSwappedDirectoryAncestor(t *testing.T) {
 }
 
 func TestWatcherFutureMtimeDirectoryInterruptionKeepsAge(t *testing.T) {
-	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"sub/notes.txt": "notes"})
 	file := filepath.Join(source, "sub", "notes.txt")
 	t0 := time.Now().Truncate(time.Second)
 	future := t0.Add(2 * time.Hour)
 	require.NoError(t, os.Chtimes(file, future, future))
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	var processed []string
+	scanner, err := NewFolderScanner(config.WatchConfig{
 		Name: "folder", Source: source, Destination: "/archive", SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
-	}, runTestMutation, slog.New(slog.DiscardHandler))
+	}, func(_ context.Context, file FolderFile) error {
+		processed = append(processed, file.Ref)
+		return nil
+	}, failOnReject(t))
 	require.NoError(t, err)
-	root := openWatcherRoot(t, watcher)
+	watcher := scanner.watcher
+	root, err := scanner.openRoot()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
 	detached := filepath.Join(t.TempDir(), "sub")
 	watcher.beforeDescend = func(rel string) {
@@ -107,9 +114,10 @@ func TestWatcherFutureMtimeDirectoryInterruptionKeepsAge(t *testing.T) {
 	require.NoError(t, os.Rename(detached, filepath.Join(source, "sub")))
 	watcher.beforeDescend = nil
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(31*time.Minute)))
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(59*time.Minute)))
+	require.Empty(t, processed)
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Hour)))
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/sub/notes.txt")
-	require.NoError(t, err)
+	require.Equal(t, []string{"sub/notes.txt"}, processed)
 }
 
 func TestWatcherAliasCheckPrunesUnreadableExcludedDirectory(t *testing.T) {
