@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -254,7 +253,7 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 			ctx := t.Context()
 			first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 			require.NoError(t, err)
-			first.record.StartedAt = time.Now().Add(24 * time.Hour).UTC().Format(timestampLayout)
+			first.record.StartedAt = "9999-01-01T00:00:00.000000000Z"
 			node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-01T00:00:00Z")
 			require.NoError(t, err)
 			var firstObserved string
