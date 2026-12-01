@@ -234,9 +234,11 @@ The daemon's content jobs include:
 
 `process:renditions` runs only when a rendition provider is bound to the daemon.
 Its presence in `docbank jobs` means the daemon can process renditions.
-After a catalog error, `extract:plain-text`, `process:vector-indexes`, and
-`process:renditions` retry at a doubling interval up to two minutes. A corrupt
-or fenced pack store still stops `process:vector-indexes` as failed.
+When a catalog error ends a worker's step, `extract:plain-text`,
+`process:vector-indexes`, and `process:renditions` retry at a doubling interval
+up to two minutes. A running conversion retries its own catalog writes every
+250 ms while it holds its claim. A corrupt or fenced pack store still stops
+`process:vector-indexes` as failed.
 Configured watched inboxes add one `watch:<name>` runner each.
 
 All derived-data writes take the ordinary mutation side of the daemon operation
