@@ -536,11 +536,11 @@ though it adds no version when the bytes match.
 
 Setting `minimum_age = "168h"` additionally requires seven days since the source's last
 modification, which helps when an append-heavy session may pause for minutes or
-hours without closing. For a future modification time, the wait starts when the
-watcher first sees the file unchanged, and restarts if the file changes or the
-daemon restarts. Past modification times still apply after restart, while the
-settle observation does not, so in settled mode each file again waits for a full
-settle window after restart. For ordinary inboxes that need only the settle window,
+hours without closing. A future modification time counts from when the watcher
+first sees the file unchanged, and the wait starts over if the file changes or
+the daemon restarts. A past modification time still applies after restart, while
+the settle observation does not, so in settled mode each file again waits for a
+full window after restart. For ordinary inboxes that need only the settle window,
 set `minimum_age = "0s"` or omit it.
 
 For working notes that you want to archive promptly, opt in on a separate
