@@ -156,6 +156,7 @@ func checkFaceEmbeddingBoxesAndNilResults(t *testing.T, open faceEmbeddingFixtur
 
 type failingFaceCompletionCatalog struct {
 	*store.Store
+
 	err error
 }
 
