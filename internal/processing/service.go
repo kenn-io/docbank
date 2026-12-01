@@ -613,7 +613,6 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			}
 			runtime.catalog = config.Catalog
 			service.embeddings.profiles[configured.record.Fingerprint] = configured.record
-			service.embeddings.holds.register(binding)
 			if existing, exists := registeredEmbeddings[descriptor.Fingerprint]; !exists {
 				if err := service.embeddings.Register(descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q embedding %q: %w", name, binding.Name, err)
@@ -1967,6 +1966,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	for index, jobID := range jobIDs {
 		binding := bindings[index]
 		worker, err := NewEmbeddingWorker(EmbeddingWorkerConfig{
+			holds:   service.embeddings.holds,
 			Catalog: service.catalog, Authority: service.catalog, Blobs: service.blobs,
 			GenerationBlobs: service.blobs, Runtime: profile.embeddingRuntimes[binding.Name], Gate: service.gate,
 			Owner: "embedded-embedding-worker", LeaseDuration: 5 * time.Minute, IdleDelay: time.Millisecond,
@@ -1978,8 +1978,10 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		if err != nil {
 			return jobIDs, err
 		}
-		worker.holds = service.embeddings.holds
 		for {
+			if worker.holds.held(credentialForBinding(binding), service.clock()) {
+				return jobIDs, errEmbeddingAuthorizationHeld
+			}
 			_, runErr := worker.RunJob(ctx, jobID)
 			if runErr != nil {
 				if isEmbeddingWorkFence(runErr) {

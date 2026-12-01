@@ -734,14 +734,18 @@ func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, r
 	}
 	return store.EmbeddingReconcileResult{}, nil
 }
-func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, _ []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
+func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, excludedIDs []string, excluded ...store.EmbeddingCredential) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, "claim")
-	for len(c.queue) > 0 {
-		work := c.queue[0]
-		c.queue = c.queue[1:]
+	for i := 0; i < len(c.queue); {
+		work := c.queue[i]
 		key := headKey(work)
+		if slices.Contains(excludedIDs, workerHash(key)) || slices.Contains(excluded, store.EmbeddingCredential{Provider: work.Binding.Descriptor.ID, Binding: work.Binding.CredentialBinding}) {
+			i++
+			continue
+		}
+		c.queue = slices.Delete(c.queue, i, i+1)
 		if _, done := c.heads[key]; done {
 			continue
 		}
@@ -1742,12 +1746,12 @@ type unavailableEmbeddingStore struct {
 }
 
 func (s *unavailableEmbeddingStore) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time,
-	lease time.Duration, fingerprints []string,
+	lease time.Duration, fingerprints []string, excluded ...store.EmbeddingCredential,
 ) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	if s.beforeClaim != nil {
 		s.beforeClaim()
 	}
-	return s.Store.ClaimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints)
+	return s.Store.ClaimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints, excluded...)
 }
 
 func (s *unavailableEmbeddingStore) ValidateEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, at time.Time) error {
@@ -2101,7 +2105,6 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		require.Contains(t, snapshot.Error, "credential:synthetic")
 		require.NotContains(t, snapshot.Error, "secret provider response")
 		require.Equal(t, embeddingAuthorizationSummary, snapshot.ErrorSummary)
-		require.NotContains(t, snapshot.ErrorSummary, "credential:")
 		now = now.Add(time.Hour)
 		wake <- struct{}{}
 		synctest.Wait()
@@ -2120,7 +2123,6 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		snapshot = supervisor.Snapshot()[0]
 		require.Contains(t, snapshot.Error, "provider-two")
 		require.Equal(t, embeddingAuthorizationSummary, snapshot.ErrorSummary)
-		require.NotContains(t, snapshot.ErrorSummary, "credential:")
 		now = now.Add(time.Hour)
 		wake <- struct{}{}
 		synctest.Wait()
@@ -2852,7 +2854,7 @@ func TestEmbeddingWorkerBoundsProcessLocalRejectedPreviewCache(t *testing.T) {
 	}
 }
 
-func TestEmbeddingWorkerHeldTargetReleasesClaim(t *testing.T) {
+func TestEmbeddingWorkerSkipsHeldTarget(t *testing.T) {
 	t.Parallel()
 	fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
 	job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
@@ -2860,13 +2862,44 @@ func TestEmbeddingWorkerHeldTargetReleasesClaim(t *testing.T) {
 	key := embeddingCredential{provider: fake.descriptor.ID, binding: "credential:synthetic"}
 	worker.holds.hold(key, fake.descriptor, worker.clock().Add(time.Hour))
 	processed, err := worker.RunJob(t.Context(), job.ID)
-	require.True(t, processed)
-	require.ErrorIs(t, err, errEmbeddingAuthorizationHeld)
+	require.False(t, processed)
+	require.NoError(t, err)
 	status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "queued", status.State)
 	require.Empty(t, status.FailureCode)
 	require.Zero(t, fake.runtime.calls())
+}
+
+func TestEmbeddingWorkerSkipsHeldCredentialAtClaim(t *testing.T) {
+	t.Parallel()
+	_, fake, worker, _ := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+	worker.holds.hold(embeddingCredential{provider: fake.descriptor.ID, binding: "credential:synthetic"}, fake.descriptor, worker.clock().Add(time.Hour))
+	processed, err := worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, processed)
+	require.Zero(t, fake.runtime.calls())
+}
+
+func TestEmbeddingWorkerHeldCredentialDoesNotBlockAnother(t *testing.T) {
+	t.Parallel()
+	fixture := newEmbeddingWorkerFixture(t)
+	held := fixture.work("held", document.EmbeddingInputRenditionChunk, "held")
+	healthy := mutateEmbeddingWorkerBinding(t, fixture.work("healthy", document.EmbeddingInputRenditionChunk, "healthy"), func(binding *document.EmbeddingBindingV1) {
+		binding.CredentialBinding = "credential:healthy"
+	})
+	worker := fixture.worker(t)
+	worker.holds.hold(credentialForBinding(held.Binding), fixture.descriptor, fixture.now.Add(time.Hour))
+	fixture.catalog.enqueue(held, healthy)
+	processed, err := worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, processed)
+	require.EqualValues(t, 1, fixture.catalog.claimCount())
+	require.Contains(t, fixture.catalog.heads, headKey(healthy))
+	processed, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, processed)
+	require.EqualValues(t, 1, fixture.catalog.claimCount())
 }
 
 func TestEmbeddingWorkerSharesRejectedCredentialAcrossModels(t *testing.T) {
@@ -2947,45 +2980,33 @@ func TestEmbeddingWorkerSharesRejectedCredentialAcrossModels(t *testing.T) {
 	require.Equal(t, 1, fakes[2].runtime.callCount(firstRequest.BindingID))
 }
 
-func TestEmbeddingWorkerOlderSuccessKeepsNewerRejection(t *testing.T) {
+func TestEmbeddingWorkerReservesCredentialDuringProviderCall(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newEmbeddingWorkerFixture(t)
-		older := fixture.work("older-success", document.EmbeddingInputRenditionChunk, "older")
-		newer := fixture.work("newer-rejection", document.EmbeddingInputRenditionChunk, "newer")
-		third := fixture.work("after-rejection", document.EmbeddingInputRenditionChunk, "third")
+		first := fixture.work("first", document.EmbeddingInputRenditionChunk, "first")
+		second := fixture.work("second", document.EmbeddingInputRenditionChunk, "second")
 		registry := NewEmbeddingRuntimeRegistry()
-		runtime := embeddingScopedClassifierRuntime{EmbeddingRuntime: fixture.runtime, classification: EmbeddingProviderAuthorization}
-		require.NoError(t, registry.Register(fixture.descriptor.Fingerprint, runtime))
-		registry.holds.register(older.Binding)
+		require.NoError(t, registry.Register(fixture.descriptor.Fingerprint, fixture.runtime))
 		fixture.runtimeRegistry = registry
-		fixture.runtime.failures["newer"] = []error{errors.New("credential rejected")}
 		started, finish := make(chan struct{}), make(chan struct{})
-		fixture.runtime.mutate["older"] = func(result document.EmbeddingResult) document.EmbeddingResult {
+		fixture.runtime.mutate["first"] = func(result document.EmbeddingResult) document.EmbeddingResult {
 			close(started)
 			<-finish
 			return result
 		}
-		firstWorker, secondWorker := fixture.worker(t), fixture.worker(t)
-		fixture.catalog.enqueue(older)
-		done := make(chan error, 1)
-		go func() {
-			_, err := firstWorker.ScanOnce(t.Context())
-			done <- err
-		}()
+		fixture.catalog.enqueue(first)
+		firstDone := make(chan error, 1)
+		go func() { _, err := fixture.worker(t).ScanOnce(t.Context()); firstDone <- err }()
 		<-started
-		fixture.catalog.enqueue(newer)
-		processed, err := secondWorker.ScanOnce(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, 1, processed)
-		require.Equal(t, store.EmbeddingFailureAuthorization, fixture.catalog.failures[headKey(newer)])
+		fixture.catalog.enqueue(second)
+		secondDone := make(chan error, 1)
+		go func() { _, err := fixture.worker(t).ScanOnce(t.Context()); secondDone <- err }()
+		synctest.Wait()
+		calls := fixture.runtime.callCount("second")
 		close(finish)
-		require.NoError(t, <-done)
-		require.Contains(t, fixture.catalog.heads, headKey(older))
-		fixture.catalog.enqueue(third)
-		processed, err = secondWorker.ScanOnce(t.Context())
-		require.NoError(t, err)
-		require.Zero(t, processed)
-		require.Zero(t, fixture.runtime.callCount("third"))
+		require.NoError(t, <-firstDone)
+		require.NoError(t, <-secondDone)
+		require.Zero(t, calls)
 	})
 }

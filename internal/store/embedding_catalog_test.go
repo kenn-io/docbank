@@ -221,9 +221,28 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 	require.NoError(t, err)
 	second, err := s.EnqueueEmbeddingJob(t.Context(), secondRequest)
 	require.NoError(t, err)
+	var portable document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &portable))
+	var credential string
+	for _, binding := range portable.Embeddings {
+		if binding.Name == secondRequest.BindingID {
+			credential = binding.CredentialBinding
+		}
+	}
+	require.NotEmpty(t, credential)
+	excluded := EmbeddingCredential{Provider: secondRequest.Descriptor.ID, Binding: credential}
+	for range 3 {
+		_, _, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
+			"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint}, excluded)
+		require.NoError(t, err)
+		require.False(t, found)
+	}
+	var claims int
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT claim_count FROM embedding_jobs WHERE job_id=$1`, second.ID).Scan(&claims))
+	require.Zero(t, claims)
 
 	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
-		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint})
+		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint}, EmbeddingCredential{Provider: excluded.Provider, Binding: "credential:other"})
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, second.ID, claim.AttemptID)
