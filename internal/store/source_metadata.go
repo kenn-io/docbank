@@ -325,7 +325,7 @@ func sourceMetadataViewForVersion(
 		err = q.QueryRowContext(ctx, `SELECT p.original_path,COALESCE(p.original_mtime,''),i.started_at
 			FROM provenance p JOIN ingests i ON i.id=p.ingest_id WHERE p.node_id=$1
 			AND NOT EXISTS(SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)
-			ORDER BY i.started_at DESC,p.identity DESC LIMIT 1`, node.ID).Scan(
+			ORDER BY `+latestProvenanceOrderSQL+` LIMIT 1`, node.ID).Scan(
 			&facts.SourcePath, &facts.FilesystemMTime, &facts.IngestedAt)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return SourceMetadataView{}, fmt.Errorf("reading source-metadata provenance: %w", err)

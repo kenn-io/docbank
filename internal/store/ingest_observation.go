@@ -28,7 +28,7 @@ func (s *Store) latestIngestObservationMatchesTx(ctx context.Context, tx *sql.Tx
  SELECT p.identity, p.original_path, p.original_mtime, i.source_kind, i.source_desc
  FROM provenance p JOIN ingests i ON i.id=p.ingest_id
  WHERE p.node_id=$1 AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)
- ORDER BY i.started_at DESC, p.identity DESC LIMIT 1)
+ ORDER BY `+latestProvenanceOrderSQL+` LIMIT 1)
  SELECT source_kind, source_desc, (source_kind=$2 AND original_path=$3 AND COALESCE(original_mtime,'')=$4
  AND EXISTS (SELECT 1 FROM provenance_version_bindings b WHERE b.provenance_identity=latest.identity AND b.content_version_id=$5)) FROM latest`, args...).Scan(&latestKind, &latestDesc, &exact)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -48,7 +48,7 @@ func (s *Store) latestIngestObservationMatchesTx(ctx context.Context, tx *sql.Tx
  FROM provenance p JOIN ingests i ON i.id=p.ingest_id
  WHERE p.node_id=$1 AND i.source_kind=$2 AND p.original_path=$3
  AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)
- ORDER BY i.started_at DESC, p.identity DESC LIMIT 1)
+ ORDER BY `+latestProvenanceOrderSQL+` LIMIT 1)
  SELECT source_desc, (COALESCE(original_mtime,'')=$4 AND EXISTS (
  SELECT 1 FROM provenance_version_bindings b WHERE b.provenance_identity=latest_path.identity AND b.content_version_id=$5))
  FROM latest_path`, args...).Scan(&pathDesc, &pathMatches)

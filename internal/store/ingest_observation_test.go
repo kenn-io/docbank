@@ -394,10 +394,17 @@ func TestIngestRepeatedScanOfIdenticalInputsIsNoOp(t *testing.T) {
 	}
 
 	// A narrower scan of the other source re-points the source once.
-	var latestPath string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT p.original_path FROM provenance p JOIN ingests i ON i.id=p.ingest_id ORDER BY i.started_at DESC,p.identity DESC LIMIT 1`).Scan(&latestPath))
+	node, err := s.ChildByName(ctx, s.RootID(), "note.txt")
+	require.NoError(t, err)
+	canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1})
+	require.NoError(t, err)
+	_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f1"), canonical)
+	require.NoError(t, err)
+	view, err := s.NodeSourceMetadataViewByID(ctx, node.ID)
+	require.NoError(t, err)
+	require.NotNil(t, view.SourceMetadata)
 	otherRoot := "/a"
-	if latestPath == "/a/note.txt" {
+	if view.SourceMetadata.Attachment.SourcePath == "/a/note.txt" {
 		otherRoot = "/b"
 	}
 	only := DescribeSourceSet([]string{otherRoot})
@@ -436,4 +443,47 @@ func TestIngestSourceSetReturnsToEarlierMtime(t *testing.T) {
 		require.True(t, run.Stored(), "observation %s %s", input.path, input.mtime)
 		node = receipt.Node
 	}
+}
+
+func TestIngestOverlappingRunsObserveCommitOrder(t *testing.T) {
+	t.Parallel()
+	checkIngestOverlappingRunsObserveCommitOrder(t, newTestStore)
+}
+
+func checkIngestOverlappingRunsObserveCommitOrder(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	first.record.StartedAt = "2020-01-01T00:00:00.000000000Z"
+	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-01T00:00:00Z")
+	require.NoError(t, err)
+	older, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	newer, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	older.record.StartedAt = "2021-01-01T00:00:00.000000000Z"
+	newer.record.StartedAt = "2022-01-01T00:00:00.000000000Z"
+	for _, input := range []struct {
+		run   IngestRun
+		mtime string
+	}{{newer, "2025-01-02T00:00:00Z"}, {older, "2025-01-01T00:00:00Z"}} {
+		receipt, _, err := s.ReplaceContentForIngest(ctx, input.run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", input.mtime)
+		require.NoError(t, err)
+		node = receipt.Node
+	}
+	canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1})
+	require.NoError(t, err)
+	_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f1"), canonical)
+	require.NoError(t, err)
+	view, err := s.NodeSourceMetadataViewByID(ctx, node.ID)
+	require.NoError(t, err)
+	require.NotNil(t, view.SourceMetadata)
+	assert.Equal(t, "2025-01-01T00:00:00Z", view.SourceMetadata.Attachment.FilesystemMTime)
+	again, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	_, _, err = s.ReplaceContentForIngest(ctx, again, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
+	require.NoError(t, err)
+	require.True(t, again.Stored())
 }

@@ -1,5 +1,9 @@
 package store
 
+// latestProvenanceOrderSQL orders observations by their recorded time, falling
+// back to the ingest time for facts without a version binding.
+const latestProvenanceOrderSQL = `COALESCE((SELECT MAX(b.observed_at) FROM provenance_version_bindings b WHERE b.provenance_identity=p.identity),i.started_at) DESC,p.identity DESC`
+
 // provenanceSQLDialect keeps accepted provenance strings lossless. SQLite
 // stores TEXT; PostgreSQL uses BYTEA because TEXT cannot contain NUL.
 type provenanceSQLDialect struct{ postgres bool }
