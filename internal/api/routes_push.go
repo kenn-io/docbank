@@ -15,10 +15,7 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-const (
-	pushUploadPath      = "/api/v1/push/uploads"
-	maxPushCursorLength = 64
-)
+const pushUploadPath = "/api/v1/push/uploads"
 
 // PushSourceCursor is the last accepted bytes for one push source. It can
 // differ from the node's current head after an independent edit.
@@ -139,7 +136,7 @@ func handlePushUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 		return
 	}
 	previousCursor := query.Get("previous_cursor")
-	if utf8.RuneCountInString(previousCursor) > maxPushCursorLength {
+	if utf8.RuneCountInString(previousCursor) > 64 {
 		writeError(w, NewError(http.StatusUnprocessableEntity, "validation", "previous_cursor must be at most 64 characters"))
 		return
 	}
@@ -200,7 +197,7 @@ func registerPushUploadOpenAPI(api huma.API) {
 		{"push_name", "Portable push identity; lowercase letters, digits, -, _, .", true, 64},
 		{"source_ref", "Canonical relative slash path", true, 4096},
 		{"modified_at", "Original source modification time in canonical UTC RFC3339Nano", false, 64},
-		{"previous_cursor", "Last observed source cursor token, or none if the source was absent", false, maxPushCursorLength},
+		{"previous_cursor", "Last observed source cursor token, or none if the source was absent", false, 64},
 	} {
 		parameters = append(parameters, &huma.Param{
 			Name: field.name, In: openAPIQueryLocation, Required: field.required, Description: field.description,

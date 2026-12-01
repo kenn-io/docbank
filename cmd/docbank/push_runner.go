@@ -45,7 +45,6 @@ type pushReport struct {
 }
 
 // executePush executes a folder push without discovering or starting a local daemon.
-// A file changed by another client after this run read it is reported and skipped.
 // It first reads every cursor of the push name, so a wrong key, a failed key
 // proof, or a push name in use by a daemon watch fails before any scan. Watch
 // mode survives a retryable failure of that first read and rereads the cursors

@@ -27,18 +27,18 @@ import (
 )
 
 type uploadRequest struct {
-	urlFetch       string
-	name           string
-	filename       string
-	content        []byte
-	expectedHash   string
-	expectedSize   int64
-	extraPart      bool
-	pushName       string
-	sourceRef      string
-	runID          string
-	parentPath     string
-	previousCursor string
+	urlFetch     string
+	name         string
+	filename     string
+	content      []byte
+	expectedHash string
+	expectedSize int64
+	extraPart    bool
+	pushName     string
+	sourceRef    string
+	runID        string
+	parentPath   string
+	cursor       string
 }
 
 func sendUpload(
@@ -77,7 +77,7 @@ func sendUpload(
 		}
 		query.Set("push_name", in.pushName)
 		query.Set("source_ref", in.sourceRef)
-		query.Set("previous_cursor", in.previousCursor)
+		query.Set("previous_cursor", in.cursor)
 		query.Set("run_id", in.runID)
 		if in.runID == "" {
 			query.Set("run_id", uuid.NewV4().String())
@@ -98,25 +98,6 @@ func sendUpload(
 	_, err = response.ReadFrom(resp.Body)
 	require.NoError(t, err)
 	return resp, response.String()
-}
-
-func TestPushUploadPreviousCursorLength(t *testing.T) {
-	t.Parallel()
-	ts, s := newTestServer(t, nil)
-	content := []byte("upload")
-	in := uploadRequest{name: "report.txt", content: content, expectedHash: uploadIdentity(content),
-		expectedSize: int64(len(content)), pushName: "laptop", sourceRef: "report.txt"}
-	resp, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), in)
-	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
-
-	in.previousCursor = strings.Repeat("é", 64)
-	resp, body = sendUpload(t, ts.URL, ts.Client(), s.RootID(), in)
-	assert.Equal(t, http.StatusOK, resp.StatusCode, body)
-
-	in.previousCursor += "é"
-	resp, body = sendUpload(t, ts.URL, ts.Client(), s.RootID(), in)
-	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
-	assert.Contains(t, body, `"code":"validation"`)
 }
 
 func uploadIdentity(content []byte) string {
@@ -289,12 +270,18 @@ func TestPushUploadIdentityVersionsAndIdempotence(t *testing.T) {
 	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
 	var first api.PushUploadReceipt
 	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	in.cursor = strings.Repeat("é", 64)
 	resp, body = sendUpload(t, ts.URL, ts.Client(), s.RootID(), in)
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	var repeated api.PushUploadReceipt
 	require.NoError(t, json.Unmarshal([]byte(body), &repeated))
 	assert.Equal(t, first.Node.ID, repeated.Node.ID)
 	assert.Equal(t, first.Node.Revision, repeated.Node.Revision)
+	in.cursor += "é"
+	resp, body = sendUpload(t, ts.URL, ts.Client(), s.RootID(), in)
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
+	assert.Contains(t, body, `"code":"validation"`)
+	in.cursor = ""
 	in.content = []byte("second")
 	in.expectedHash, in.expectedSize = uploadIdentity(in.content), int64(len(in.content))
 	resp, body = sendUpload(t, ts.URL, ts.Client(), s.RootID(), in)
