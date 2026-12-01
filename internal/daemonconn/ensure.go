@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -24,7 +25,7 @@ import (
 	clientruntime "github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/apiclient"
 	kitdaemon "go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/selfupdate"
+	"golang.org/x/mod/semver"
 
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
@@ -395,6 +396,38 @@ func ensureDaemon(
 	return ensureDaemonWithOptions(ctx, root, persistent, startFn, discoverOptions(true))
 }
 
+var describeVersion = regexp.MustCompile(`^(v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)-([0-9]+)-g([0-9a-f]+)$`)
+
+// replacementError permits replacement only when the running version is known
+// to be no newer than this binary. Identical versions retain protocol repair.
+func replacementError(rec kitdaemon.RuntimeRecord) error {
+	if rec.Version == version.Version {
+		return nil
+	}
+	parse := func(v string) (string, uint64, bool) {
+		if strings.HasSuffix(v, "-dirty") {
+			return "", 0, false
+		}
+		if m := describeVersion.FindStringSubmatch(v); m != nil {
+			n, err := strconv.ParseUint(m[2], 10, 64)
+			return m[1], n, err == nil && semver.IsValid(m[1])
+		}
+		return v, 0, semver.IsValid(v) && semver.Canonical(v) == v
+	}
+	oldTag, oldCount, oldOK := parse(rec.Version)
+	newTag, newCount, newOK := parse(version.Version)
+	if oldOK && newOK {
+		order := semver.Compare(oldTag, newTag)
+		if order < 0 || (order == 0 && oldCount < newCount) {
+			return nil
+		}
+		if order > 0 || (order == 0 && oldCount > newCount) {
+			return fmt.Errorf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", rec.Version, rec.PID, version.Version)
+		}
+	}
+	return fmt.Errorf("cannot compare running daemon %s (pid %d) with this docbank %s; update this docbank binary", rec.Version, rec.PID, version.Version)
+}
+
 func ensureDaemonWithOptions(
 	ctx context.Context,
 	root string,
@@ -435,8 +468,8 @@ func ensureDaemonWithOptions(
 			return findErr
 		}
 		if found {
-			if selfupdate.IsNewer(old.Version, version.Version) {
-				return fmt.Errorf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", old.Version, old.PID, version.Version)
+			if err := replacementError(old); err != nil {
+				return err
 			}
 			if err := stopRecord(ctx, old); err != nil {
 				return fmt.Errorf("stopping incompatible daemon (pid %d, %s): %w",
@@ -454,6 +487,9 @@ func ensureDaemonWithOptions(
 				return liveErr
 			}
 			if live {
+				if err := replacementError(stopping); err != nil {
+					return err
+				}
 				// A pingless endpoint is not authenticated ownership evidence: once
 				// the recorded listener closes, another local process can claim its
 				// port and forge the public ping fields. Stop only the identity-checked

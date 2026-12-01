@@ -126,19 +126,7 @@ func TestStartWaitsPastTheOldDeadline(t *testing.T) {
 	child, err := os.FindProcess(rec.PID)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = child.Release() })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case kitdaemon.DefaultPingPath:
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: version.Version, PID: rec.PID})
-		case config.DaemonChallengePath:
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(challengeResponse(t, r, rec.Metadata[metaShutdownToken]))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
+	server := daemonTestServer(t, rec, version.Version)
 	rec.Address = strings.TrimPrefix(server.URL, "http://")
 	previous := startDetached
 	startDetached = func(_ context.Context, opts kitdaemon.StartDetachedOptions) error {
@@ -388,7 +376,11 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 	}{
 		{"newer daemon", "v0.18.0", "v0.19.0", true},
 		{"older daemon", "v0.18.0", "v0.17.0", false},
-		{"development binary", "dev", "v0.19.0", false},
+		{"development binary", "dev", "v0.19.0", true},
+		{"newer describe", "v0.18.0-2-gabcdef0", "v0.18.0-3-gabcdef1", true},
+		{"older describe", "v0.18.0-3-gabcdef1", "v0.18.0-2-gabcdef0", false},
+		{"unknown daemon", "v0.18.0", "unknown", true},
+		{"dirty daemon", "v0.18.0", "v0.18.0-2-gabcdef0-dirty", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			originalVersion := version.Version
@@ -396,18 +388,7 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 			t.Cleanup(func() { version.Version = originalVersion })
 			root, rec := startUnresponsiveRuntime(t)
 			rec.Version = tc.daemon
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case kitdaemon.DefaultPingPath:
-					_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: tc.daemon, PID: rec.PID})
-				case config.DaemonChallengePath:
-					_, _ = w.Write(challengeResponse(t, r, rec.Metadata[metaShutdownToken]))
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			t.Cleanup(server.Close)
+			server := daemonTestServer(t, rec, tc.daemon)
 			rec.Address = strings.TrimPrefix(server.URL, "http://")
 			_, err := RuntimeStore(root).Write(rec)
 			require.NoError(t, err)
@@ -417,7 +398,9 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 				return kitdaemon.RuntimeRecord{}, nil
 			})
 			if tc.leaveRunning {
-				require.EqualError(t, err, fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", tc.daemon, rec.PID, tc.binary))
+				require.ErrorContains(t, err, tc.daemon)
+				require.ErrorContains(t, err, tc.binary)
+				require.ErrorContains(t, err, "update this docbank binary")
 				assert.False(t, started)
 				assert.True(t, kitdaemon.ProcessAlive(rec.PID))
 				got, _, found, findErr := Find(t.Context(), root)
@@ -433,6 +416,59 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 			}
 		})
 	}
+}
+
+func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case kitdaemon.DefaultPingPath:
+			_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: daemonVersion, PID: rec.PID})
+		case config.DaemonChallengePath:
+			_, _ = w.Write(challengeResponse(t, r, rec.Metadata[metaShutdownToken]))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestEnsureLeavesNewerPinglessDaemonRunning(t *testing.T) {
+	originalVersion := version.Version
+	version.Version = "v0.18.0"
+	t.Cleanup(func() { version.Version = originalVersion })
+	root, rec := startUnresponsiveRuntime(t)
+	rec.Version = "v0.19.0"
+	_, err := RuntimeStore(root).Write(rec)
+	require.NoError(t, err)
+	_, err = ensureDaemon(t.Context(), root, false, func(context.Context, string, bool) (kitdaemon.RuntimeRecord, error) {
+		t.Fatal("started a replacement")
+		return kitdaemon.RuntimeRecord{}, nil
+	})
+	require.ErrorContains(t, err, "running daemon v0.19.0")
+	assert.True(t, kitdaemon.ProcessAlive(rec.PID))
+	got, live, err := liveRuntimeRecord(root)
+	require.NoError(t, err)
+	require.True(t, live)
+	assert.Equal(t, rec.PID, got.PID)
+}
+
+func TestEnsureWebLeavesNewerDaemonRunning(t *testing.T) {
+	originalVersion := version.Version
+	version.Version = "v0.18.0"
+	t.Cleanup(func() { version.Version = originalVersion })
+	root, rec := startUnresponsiveRuntime(t)
+	t.Setenv("DOCBANK_HOME", root)
+	rec.Version = "v0.19.0"
+	server := daemonTestServer(t, rec, rec.Version)
+	rec.Address = strings.TrimPrefix(server.URL, "http://")
+	_, err := RuntimeStore(root).Write(rec)
+	require.NoError(t, err)
+	_, err = EnsureWeb(t.Context())
+	require.ErrorContains(t, err, "running daemon v0.19.0")
+	assert.True(t, kitdaemon.ProcessAlive(rec.PID))
 }
 
 func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {

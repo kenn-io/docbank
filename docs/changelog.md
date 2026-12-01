@@ -183,8 +183,8 @@ See the [full contribution history](https://github.com/kenn-io/docbank/compare/v
 
 ### Upgrading
 
-- An older binary no longer stops a newer running daemon. It exits with an
-  error naming both versions; update that binary.
+- Binaries from this release leave newer running daemons in place and report
+  when their versions cannot be ordered. Earlier binaries retain their old behavior.
 - Watches now skip Syncthing partial files, Syncthing conflict copies
   (`*.sync-conflict-*`), and incomplete Chrome downloads (`*.crdownload`).
   Conflict copies are finished files, so existing watches capture fewer files.
