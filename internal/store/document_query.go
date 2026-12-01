@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -128,14 +129,29 @@ func (s *Store) ListDocuments(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	root, err := s.nodeByPath(ctx, tx, normalized.PathPrefix)
+	var root Node
+	var dirs []catalogEntry
+	walk := false
+	if boundary == nil && !normalized.SourcePresent && normalized.PathPrefix == "/" &&
+		normalized.Sort == DocumentCatalogSortPath && normalized.Direction == DocumentCatalogDirectionAscending {
+		root, dirs, walk, err = documentCatalogRoot(ctx, tx, s.rootID, s.postgresSchema != "")
+	} else {
+		root, err = s.nodeByPath(ctx, tx, normalized.PathPrefix)
+	}
 	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNotDir) {
 		return DocumentCatalogPage{}, fmt.Errorf("resolving document catalog prefix: %w", err)
 	}
-	args := append(documentCatalogArgs(root.ID, normalized.PathPrefix), normalized.SourcePresent)
-	page, err := s.queryDocumentCatalogPage(ctx, tx, normalized, boundary, traversal, args)
-	if err != nil {
-		return DocumentCatalogPage{}, err
+	var page DocumentCatalogPage
+	if walk {
+		if page, walk, err = s.queryBoundedTreePage(ctx, tx, normalized, root.ID, dirs); err != nil {
+			return DocumentCatalogPage{}, err
+		}
+	}
+	if !walk {
+		args := append(documentCatalogArgs(root.ID, normalized.PathPrefix), normalized.SourcePresent)
+		if page, err = s.queryDocumentCatalogPage(ctx, tx, normalized, boundary, traversal, args); err != nil {
+			return DocumentCatalogPage{}, err
+		}
 	}
 	page.Query = normalized
 	if len(page.Items) > 0 {
@@ -383,6 +399,90 @@ func documentCatalogProcessingState(postgres bool) string {
  ORDER BY j.updated_at DESC,j.job_id DESC LIMIT 1),'')`
 }
 
+func documentCatalogProjection(postgres bool) string {
+	return `COALESCE(d.node_id,0),COALESCE(d.content_version_id,''),COALESCE(d.path,''),
+  COALESCE(d.name,''),COALESCE(d.media_type,''),COALESCE(d.size,0),
+  COALESCE(d.modified_at,''),` + documentCatalogProcessingState(postgres) + `,
+  h.profile_fingerprint,h.attachment_id,a.build_id`
+}
+
+func documentCatalogFirstPageProjection(postgres bool) string {
+	return ` SELECT ` + documentCatalogProjection(postgres) + `,FALSE,FALSE,FALSE
+ FROM page d LEFT JOIN rendition_heads h ON h.content_version_id=d.content_version_id
+ LEFT JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
+ ORDER BY d.path,d.node_id,h.profile_fingerprint,h.attachment_id`
+}
+
+// At most four folders are checked before falling back to the subtree query.
+const maxDocumentCatalogDirectories = 4
+
+// Counting makes PostgreSQL use the partial index when it overestimates oversized names.
+func documentCatalogOversizedNamesSQL(postgres bool) string {
+	index := " INDEXED BY nodes_live_oversized_file_names"
+	if postgres {
+		index = ""
+	}
+	return `(SELECT COUNT(*)>0 FROM nodes` + index + ` WHERE parent_id=$1 AND trashed_at IS NULL AND kind='file' AND length(name)>` +
+		strconv.Itoa(MaxDocumentCatalogNameCharacters) + `)`
+}
+
+// documentCatalogRootSQL loads root metadata, a bounded directory batch, and
+// the indexed oversized-file check in the same snapshot.
+func documentCatalogRootSQL(postgres bool) string {
+	return `SELECT ` + nodeCols + `,COALESCE(child.id,0),COALESCE(child.name,''),
+ ` + documentCatalogOversizedNamesSQL(postgres) + `
+ FROM ` + nodeFrom + ` LEFT JOIN (SELECT id,name FROM nodes WHERE parent_id=$1 AND trashed_at IS NULL AND kind='dir'
+ ORDER BY name LIMIT ` + strconv.Itoa(maxDocumentCatalogDirectories+1) + `) child ON TRUE WHERE n.id=$1`
+}
+
+func documentCatalogRoot(ctx context.Context, tx *sql.Tx, rootID int64, postgres bool) (Node, []catalogEntry, bool, error) {
+	rows, err := tx.QueryContext(ctx, documentCatalogRootSQL(postgres), rootID)
+	if err != nil {
+		return Node{}, nil, false, fmt.Errorf("node %d: %w", rootID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var root Node
+	var children []catalogEntry
+	var longName bool
+	for rows.Next() {
+		var child catalogEntry
+		var name string
+		root, err = scanNode(rows, &child.id, &name, &longName)
+		if err != nil {
+			return Node{}, nil, false, err
+		}
+		if child.id != 0 {
+			child.path = "/" + name
+			children = append(children, child)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Node{}, nil, false, fmt.Errorf("reading document catalog root: %w", err)
+	}
+	if root.ID == 0 {
+		return Node{}, nil, false, ErrNotFound
+	}
+	return root, children, !longName && len(children) <= maxDocumentCatalogDirectories, nil
+}
+
+// scanFirstDocumentCatalogPage keeps versionless files on the subtree path,
+// which skips them, and uses one extra document to set the next-page flag.
+func scanFirstDocumentCatalogPage(rows *sql.Rows, query DocumentCatalogQuery) (DocumentCatalogPage, bool, error) {
+	page, err := scanDocumentCatalogPage(rows, query, DocumentCatalogTraversalNext)
+	if err != nil {
+		return DocumentCatalogPage{}, false, err
+	}
+	for _, item := range page.Items {
+		if item.ContentVersionID == "" {
+			return DocumentCatalogPage{}, false, nil
+		}
+	}
+	if page.HasNext = len(page.Items) > query.PageSize; page.HasNext {
+		page.Items = page.Items[:query.PageSize]
+	}
+	return page, true, nil
+}
+
 func documentCatalogArgs(rootID int64, prefix string) []any {
 	return []any{MaxWalkDepth, MaxWalkPathBytes, MaxDocumentCatalogNameCharacters,
 		prefix, len(splitPath(prefix)), rootID}
@@ -410,16 +510,18 @@ func (s *Store) queryDocumentCatalogPage(
 	// Page and continuation checks share the same recursive traversal. Compare
 	// against the returned edges so deleted or moved cursor rows remain valid.
 	limit := fmt.Sprintf("$%d", len(args))
+	// A first page has nothing before it.
+	previous := "FALSE"
+	if boundary != nil {
+		previous = `EXISTS(SELECT 1 FROM documents WHERE (` + keys + `) ` + previousOp + `
+    (SELECT ` + keys + ` FROM page ORDER BY ` + firstOrder + ` LIMIT 1))`
+	}
 	rows, err := tx.QueryContext(ctx, documentCatalogCTE(postgres)+`, page AS (
   SELECT * FROM documents `+where+` ORDER BY `+order+` LIMIT `+limit+`
  )
- SELECT COALESCE(d.node_id,0),COALESCE(d.content_version_id,''),COALESCE(d.path,''),
-  COALESCE(d.name,''),COALESCE(d.media_type,''),COALESCE(d.size,0),
-  COALESCE(d.modified_at,''),`+documentCatalogProcessingState(postgres)+`,
-  h.profile_fingerprint,h.attachment_id,a.build_id,
+ SELECT `+documentCatalogProjection(postgres)+`,
   EXISTS(SELECT 1 FROM live_nodes WHERE path IS NULL),
-  EXISTS(SELECT 1 FROM documents WHERE (`+keys+`) `+previousOp+`
-    (SELECT `+keys+` FROM page ORDER BY `+firstOrder+` LIMIT 1)),
+  `+previous+`,
   EXISTS(SELECT 1 FROM documents WHERE (`+keys+`) `+nextOp+`
     (SELECT `+keys+` FROM page ORDER BY `+lastOrder+` LIMIT 1))
  FROM (SELECT 1) LEFT JOIN page d ON TRUE
@@ -429,6 +531,10 @@ func (s *Store) queryDocumentCatalogPage(
 	if err != nil {
 		return DocumentCatalogPage{}, fmt.Errorf("querying document catalog page: %w", err)
 	}
+	return scanDocumentCatalogPage(rows, query, traversal)
+}
+
+func scanDocumentCatalogPage(rows *sql.Rows, query DocumentCatalogQuery, traversal DocumentCatalogTraversal) (DocumentCatalogPage, error) {
 	defer func() { _ = rows.Close() }()
 	items := make([]DocumentSummary, 0, query.PageSize)
 	var page DocumentCatalogPage

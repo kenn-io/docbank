@@ -238,9 +238,15 @@ owns the separate lifetimes of live handles, saved history, and evidence ZIPs.
 
 ### Document catalog pages
 
-Document listing reads the selected live subtree once per page. Page selection,
-previous/next availability, and traversal bounds share one SQL statement in the
-request's read snapshot. Processing state and active rendition identities are
+Document listing normally reads the selected live subtree once per page. Page
+selection, previous/next availability, and traversal bounds share the request's
+read snapshot. For the first page of an unfiltered path-ascending listing at
+`/`, one indexed query reads the root and up to five child folders while checking
+for oversized root file names. With at most four live folders, a bounded walk
+checks their name and path bounds, then reads file batches until the page is
+full. The extra file sets the next-page flag. Larger trees, an overlong file
+name, or a child without a current version use the subtree query, which keeps
+its bounds error. Processing state and active rendition identities are
 loaded for the returned documents. Continuation flags compare against those
 documents' first and last sort keys, so deleting or moving a cursor's original
 row does not restart traversal. Subsequent requests read current state rather

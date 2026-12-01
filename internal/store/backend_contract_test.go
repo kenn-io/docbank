@@ -27,6 +27,11 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkDocumentCatalogSortsCurrentLiveFilesDeterministically(t, newPostgresQueryStore(t))
 		}},
+		{"CatalogPlan", nil, checkDocumentCatalogPlanPostgres},
+		{"BoundedTreePage", nil, func(t *testing.T) {
+			t.Helper()
+			checkDocumentCatalogBoundedTreePage(t, newPostgresQueryStore(t))
+		}},
 		{"Snapshot", nil, checkDocumentCatalogSnapshotPostgres},
 		{"PathBounds", nil, func(t *testing.T) {
 			t.Helper()
