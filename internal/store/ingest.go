@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync/atomic"
-	"time"
 
 	"go.kenn.io/docbank/internal/query"
 )
@@ -99,20 +98,8 @@ func (s *Store) beginIngest(
 	if err != nil {
 		return IngestRun{}, fmt.Errorf("allocating ingest id: %w", err)
 	}
-	startedAt := nowRFC3339()
-	var latest sql.NullString
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(started_at) FROM ingests`).Scan(&latest); err != nil {
-		return IngestRun{}, fmt.Errorf("reading latest ingest time: %w", err)
-	}
-	if latest.Valid && latest.String >= startedAt {
-		t, err := time.Parse(time.RFC3339Nano, latest.String)
-		if err != nil {
-			return IngestRun{}, fmt.Errorf("parsing latest ingest time: %w", err)
-		}
-		startedAt = t.Add(time.Nanosecond).UTC().Format(timestampLayout)
-	}
 	record := metadataIngest{
-		Type: metadataIngestType, ID: id, StartedAt: startedAt,
+		Type: metadataIngestType, ID: id, StartedAt: nowRFC3339(),
 		SourceKind: sourceKind, SourceDesc: sourceDesc,
 	}
 	if err := validateIngestRecord(record); err != nil {

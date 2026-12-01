@@ -311,13 +311,11 @@ func TestIngestObservationSourceHistoryAndClockRollback(t *testing.T) {
 	} {
 		run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 		require.NoError(t, err)
-		require.Greater(t, run.record.StartedAt, first.record.StartedAt)
 		var receipt ContentWriteReceipt
 		receipt, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", input.path, input.mtime)
 		require.NoError(t, err)
 		node = receipt.Node
 		require.True(t, run.Stored())
-		first = run
 	}
 	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 	require.NoError(t, err)
@@ -486,4 +484,18 @@ func checkIngestOverlappingRunsObserveCommitOrder(t *testing.T, open func(*testi
 	_, _, err = s.ReplaceContentForIngest(ctx, again, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
 	require.NoError(t, err)
 	require.True(t, again.Stored())
+}
+
+func TestBeginIngestTimeIgnoresFutureHistory(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	first.record.StartedAt = "2099-01-01T00:00:00.000000000Z"
+	_, _, err = s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
+	require.NoError(t, err)
+	next, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	assert.Less(t, next.record.StartedAt, first.record.StartedAt)
 }
