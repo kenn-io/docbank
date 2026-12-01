@@ -605,3 +605,55 @@ func TestLocalTextServerPlaintextEgress(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalTextServerLanes(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
+	target := processing.LocalTextTarget{EmbeddingServer: "http://server.example/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+	moves, err := localTextServerLanes(cfg, config.LocalTextConfig{}, target, "photos")
+	require.NoError(t, err)
+	require.True(t, moves["media"].Moves)
+	require.Equal(t, voyageMediaRetained, moves["media"].Reason)
+	choice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"photos": {Bindings: map[string]string{"media": "media-kit"}}}}
+	moves, err = localTextServerLanes(cfg, choice, target, "photos")
+	require.NoError(t, err)
+	require.True(t, moves["media-kit"].Moves)
+	require.False(t, moves["media"].Moves)
+	require.Equal(t, voyageMediaRetained, moves["media"].Reason)
+	target.EmbeddingModel = "text-model"
+	moves, err = localTextServerLanes(cfg, choice, target, "photos")
+	require.NoError(t, err)
+	require.False(t, moves["media-kit"].Moves)
+	require.Contains(t, moves["media-kit"].Reason, "text-only")
+}
+
+func TestLocalTextReportCLI(t *testing.T) {
+	t.Run("unavailable", func(t *testing.T) {
+		t.Setenv("DOCBANK_HOME", filepath.Join(t.TempDir(), "absent"))
+		out, err := runCLI(t, "processing", "local", "--dry-run", "--json")
+		require.NoError(t, err)
+		require.JSONEq(t, `{"available":false,"reason":"daemon_unavailable"}`, out)
+		_, err = os.Stat(os.Getenv("DOCBANK_HOME"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+	t.Run("flag pairing", func(t *testing.T) {
+		for _, flag := range []string{"--dry-run", "--json"} {
+			cmd := newProcessingLocalCommand()
+			cmd.SetArgs([]string{flag})
+			require.ErrorContains(t, cmd.Execute(), "must be provided together")
+		}
+	})
+	t.Run("running", func(t *testing.T) {
+		setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, "/api/v1/processing/local/lanes", r.URL.Path)
+			require.Equal(t, http.MethodPost, r.Method)
+			w.Header().Set("Content-Type", "application/json")
+			_, err := io.WriteString(w, `{"lanes":[]}`)
+			require.NoError(t, err)
+		})
+		out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "https://user:pw@example.com/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
+		require.NoError(t, err)
+		require.JSONEq(t, `{"available":true,"lanes":[]}`, out)
+		require.NotContains(t, out, "user:pw")
+	})
+}

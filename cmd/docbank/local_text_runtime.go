@@ -275,36 +275,24 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 		if err != nil {
 			return cfg, nil, err
 		}
-		if p.InputKind == string(document.EmbeddingInputRenditionChunk) && strings.HasPrefix(p.Model, "voyage-context-4") {
-			retained = append(retained, name+": contextual text stays with its provider")
+		move := serverLane(p, target)
+		if move.Reason != "" {
+			retained = append(retained, name+": "+move.Reason)
+		}
+		if !move.Moves {
 			continue
 		}
 		direct := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Runtime != nil && p.Runtime.AdapterContract == voyageEmbeddingAdapter
 		kitMedia := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Embedder != nil && p.Embedder.API == embedconfig.APIKit
-		if (direct || kitMedia) && !mediaCapable(target.EmbeddingModel) {
-			provider := "Voyage"
-			if kitMedia {
-				provider = "Kit"
-			}
-			retained = append(retained, name+": "+provider+" media stays with its provider for this text-only model")
-			continue
-		}
-		if !direct && !kitMedia && p.InputKind != string(document.EmbeddingInputRenditionChunk) {
-			continue
-		}
 		outputName, fallback := binding, ""
 		if direct {
 			kitName, err := mediaKitBinding(cfg, &recipe, binding, saved[binding])
 			if err != nil {
 				return cfg, nil, err
 			}
-			retained = append(retained, name+": "+voyageMediaRetained)
 			outputName, fallback = kitName, binding
 		} else if kitMedia {
 			fallback = p.Runtime.MediaFallbackBinding
-			if fallback != "" {
-				retained = append(retained, name+": "+voyageMediaRetained)
-			}
 		}
 		p, err = serverEmbedding(p, target, direct || kitMedia, fallback)
 		if err != nil {
@@ -318,6 +306,68 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 	}
 	candidate.ProcessingProfiles = map[string]config.ProcessingProfileConfig{name: recipe}
 	return candidate, retained, nil
+}
+
+func serverLane(p config.EmbeddingProfileConfig, target processing.LocalTextTarget) processing.LocalTextMove {
+	if p.InputKind == string(document.EmbeddingInputRenditionChunk) {
+		if strings.HasPrefix(p.Model, "voyage-context-4") {
+			return processing.LocalTextMove{Reason: "contextual text stays with its provider"}
+		}
+		return processing.LocalTextMove{Moves: true}
+	}
+	direct := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Runtime != nil && p.Runtime.AdapterContract == voyageEmbeddingAdapter
+	kit := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Embedder != nil && p.Embedder.API == embedconfig.APIKit
+	if !direct && !kit {
+		return processing.LocalTextMove{}
+	}
+	if !mediaCapable(target.EmbeddingModel) {
+		provider := "Voyage"
+		if kit {
+			provider = "Kit"
+		}
+		return processing.LocalTextMove{Reason: provider + " media stays with its provider for this text-only model"}
+	}
+	move := processing.LocalTextMove{Moves: true}
+	if direct || (kit && p.Runtime != nil && p.Runtime.MediaFallbackBinding != "") {
+		move.Reason = voyageMediaRetained
+	}
+	return move
+}
+
+func localTextServerLanes(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (map[string]processing.LocalTextMove, error) {
+	recipe, ok := cfg.ProcessingProfiles[name]
+	if !ok && name == config.LocalTextProfile {
+		var err error
+		cfg, err = localTextCandidate(cfg, "local", name)
+		if err != nil {
+			return nil, err
+		}
+		recipe, ok = cfg.ProcessingProfiles[name]
+	}
+	if !ok {
+		return nil, processing.ErrProfileNotConfigured
+	}
+	moves := make(map[string]processing.LocalTextMove)
+	for _, binding := range recipe.Embeddings {
+		p, err := cfg.EmbeddingProfile(binding)
+		if err != nil {
+			return nil, err
+		}
+		move := serverLane(p, target)
+		if saved := choice.Targets[name].Bindings[binding]; saved != "" {
+			moves[saved] = move
+			if !move.Moves {
+				moves[saved] = processing.LocalTextMove{Reason: strings.Replace(move.Reason, "Voyage", "Kit", 1)}
+			}
+			moves[binding] = processing.LocalTextMove{Reason: voyageMediaRetained}
+			if !move.Moves {
+				moves[binding] = move
+			}
+		} else {
+			moves[binding] = move
+		}
+	}
+	return moves, nil
 }
 
 // voyageMediaRetained names the media the server can't embed.

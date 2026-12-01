@@ -827,3 +827,43 @@ func TestLocalTextInheritedGrantDoesNotUndoConcurrentRevocation(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, active, "a concurrent revocation must remain effective")
 }
+
+func TestLocalTextReportLanes(t *testing.T) {
+	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+	setup.Lanes = func(_ LocalTextTarget, _ string) (map[string]LocalTextMove, error) {
+		return map[string]LocalTextMove{"chunk": {Moves: true}}, nil
+	}
+	rows, err := setup.ReportLanes(t.Context(), target)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "pdf", rows[0].Profile)
+	require.Equal(t, "chunk", rows[0].Binding)
+	require.True(t, rows[0].Moves)
+	_, err = setup.Service.RevokeConsent(t.Context())
+	require.NoError(t, err)
+	rows, err = setup.ReportLanes(t.Context(), target)
+	require.NoError(t, err)
+	require.False(t, rows[0].Moves)
+	require.Equal(t, "profile consent is not active", rows[0].Reason)
+	setup.RestartPending = func() bool { return true }
+	rows, err = setup.ReportLanes(t.Context(), target)
+	require.NoError(t, err)
+	require.False(t, rows[0].Moves)
+	require.Equal(t, ErrRestartPending.Error(), rows[0].Reason)
+	setup.CheckLocal = func() error { return ErrRemoteEmbeddingSelected }
+	rows, err = setup.ReportLanes(t.Context(), LocalTextTarget{Server: "auto"})
+	require.NoError(t, err)
+	require.Equal(t, ErrRemoteEmbeddingSelected.Error(), rows[0].Reason)
+}
+
+func TestLocalTextReportLocalChoice(t *testing.T) {
+	_, original := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	var saved string
+	setup := newLocalTextMoveSetup(t, original.Service, &saved)
+	rows, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "local"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.True(t, rows[0].Moves)
+	require.Empty(t, saved)
+}

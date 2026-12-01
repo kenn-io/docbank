@@ -52,6 +52,8 @@ without `--server`.
 docbank processing local --embedding-server https://embedding.example.com/api/v1/servers/example --embedding-model gemini-embedding-2 --embedding-dimensions 3072
 ```
 
+Add `--dry-run --json` to report each current lane and whether it would move before running setup. The report includes its provider, model, credential-free endpoint, dimensions, and reason. It makes no changes and starts no daemon. If no running daemon is usable, it returns `{"available":false,"reason":"daemon_unavailable"}`.
+
 This moves every profile with active processing consent; others keep their
 providers. Text moves except Voyage contextual text. With a `gemini-embedding-2`
 model, Kit media moves, and Voyage media moves file by file: PNG, JPEG, and

@@ -69,6 +69,7 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		body any
 	}{
 		{"/api/v1/processing/local/plans", server},
+		{"/api/v1/processing/local/lanes", server},
 		{"/api/v1/processing/local/setup", api.LocalTextApplyRequest{Server: server.Server, EmbeddingServer: server.EmbeddingServer, EmbeddingModel: server.EmbeddingModel, EmbeddingDimensions: server.EmbeddingDimensions, PlanFingerprint: plan.Fingerprint, Consent: true}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
@@ -76,6 +77,13 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 			require.Equal(t, http.StatusForbidden, response.StatusCode, body)
 		})
 	}
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/lanes", nil, api.LocalTextPlanRequest{Server: "local"})
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	var report struct {
+		Lanes []processing.LocalTextLane `json:"lanes"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &report))
+	require.NotEmpty(t, report.Lanes)
 	request := api.LocalTextApplyRequest{Server: plan.Server, PlanFingerprint: plan.Fingerprint}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusPreconditionRequired, response.StatusCode, body)
