@@ -366,14 +366,15 @@ func NewEmbeddingWorker(config EmbeddingWorkerConfig) (*EmbeddingWorker, error) 
 	}, nil
 }
 
-// Run retries storage failures with bounded backoff. Claims whose outcome could
-// not be written remain reclaimable after their leases expire.
+// Run retries storage failures with capped backoff until storage recovers.
 func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
 	if worker == nil {
 		return errors.New("embedding worker is nil")
 	}
-	storageFailures := 0
+	baseDelay := min(max(worker.retryBaseDelay, worker.idleDelay), worker.maxRetryDelay)
+	delay := baseDelay
+	failing := false
 	// found records whether any scan since the last idle wait processed work.
 	found := false
 	for {
@@ -382,17 +383,22 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return err
 			}
-			storageFailures++
-			if !errors.Is(err, ErrEmbeddingPersistence) || storageFailures >= worker.retryLimit {
+			if !errors.Is(err, ErrEmbeddingPersistence) {
 				return err
 			}
-			delay := min(max(worker.retryBaseDelay, worker.idleDelay)*(1<<(storageFailures-1)), worker.maxRetryDelay)
+			jobs.ReportErrorSummary(ctx, err, "Embedding storage unavailable; retrying.")
+			failing = true
 			if err := worker.wait(ctx, delay); err != nil {
 				return err
 			}
+			delay = min(delay, worker.maxRetryDelay-delay) + delay
 			continue
 		}
-		storageFailures = 0
+		delay = baseDelay
+		if failing {
+			jobs.ReportError(ctx, nil)
+			failing = false
+		}
 		if processed > 0 {
 			found = true
 			continue
@@ -516,11 +522,20 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		jobs.ReportBusy(ctx, true)
 		err := worker.processClaim(ctx, claim, work)
 		jobs.ReportBusy(ctx, false)
+		if err == nil {
+			jobs.ReportError(ctx, nil)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return processed, err
 			}
-			if errors.Is(err, ErrEmbeddingPersistence) || !isEmbeddingWorkFence(err) {
+			if errors.Is(err, ErrEmbeddingPersistence) {
+				_ = worker.gate.MutateContext(ctx, func() error {
+					return worker.catalog.ReleaseEmbeddingWork(ctx, claim, worker.clock().UTC())
+				})
+				return processed, err
+			}
+			if !isEmbeddingWorkFence(err) {
 				return processed, err
 			}
 			if err := worker.gate.MutateContext(ctx, func() error {
@@ -669,9 +684,19 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 		if !ok {
 			return ErrEmbeddingPersistence
 		}
-		return worker.gate.MutateContext(attemptCtx, func() error {
+		err := worker.gate.MutateContext(attemptCtx, func() error {
 			return completer.CompleteUnmatchedFaceWork(attemptCtx, claim, work, receipt, worker.clock().UTC())
 		})
+		if err == nil {
+			return nil
+		}
+		if isEmbeddingWorkFence(err) {
+			return ErrEmbeddingWorkFenced
+		}
+		if attemptCtx.Err() != nil {
+			return fmt.Errorf("embedding persistence canceled: %w", context.Cause(attemptCtx))
+		}
+		return ErrEmbeddingPersistence
 	}
 	materializedWork := work
 	materializedWork.InputGeneration = materializedGeneration

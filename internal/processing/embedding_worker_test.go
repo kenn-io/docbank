@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image/color"
 	"io"
+	"log/slog"
 	"math"
 	"slices"
 	"strconv"
@@ -1729,6 +1730,8 @@ type unavailableEmbeddingStore struct {
 
 	validateErr, renewErr, publishErr, releaseErr error
 	beforeClaim                                   func()
+	publishFailures                               int
+	beforePublish                                 func()
 }
 
 func (s *unavailableEmbeddingStore) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time,
@@ -1764,6 +1767,13 @@ func (s *unavailableEmbeddingStore) ReleaseEmbeddingWork(ctx context.Context, cl
 
 func (s *unavailableEmbeddingStore) PublishEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork,
 	head store.EmbeddingHeadRecord, prior store.ProviderOperationAuthorization, receipt EmbeddingAttemptReceipt, at time.Time) error {
+	if s.beforePublish != nil {
+		s.beforePublish()
+	}
+	if s.publishFailures > 0 {
+		s.publishFailures--
+		return errors.New("synthetic storage outage")
+	}
 	if s.publishErr != nil {
 		err := s.publishErr
 		s.publishErr = nil
@@ -1875,43 +1885,112 @@ func checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T, makeF
 		})
 	}
 }
-func TestEmbeddingWorkerBoundsStorageRetries(t *testing.T) {
+func TestEmbeddingWorkerRecoversStorageRetries(t *testing.T) {
 	t.Parallel()
-	for _, withRecovery := range []bool{false, true} {
-		t.Run(strconv.FormatBool(withRecovery), func(t *testing.T) {
-			fixture := newEmbeddingWorkerFixture(t)
-			worker := fixture.worker(t)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			calls, waits := 0, 0
-			fixture.catalog.reconcileError = func() error {
-				calls++
-				if !withRecovery || calls == 1 {
-					return errors.New("synthetic storage outage")
-				}
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newEmbeddingWorkerFixture(t)
+		work := fixture.work("catalog-recovery", document.EmbeddingInputRenditionChunk, "receipt")
+		fixture.catalog.enqueue(work)
+		worker := fixture.worker(t)
+		worker.retryBaseDelay, worker.idleDelay, worker.maxRetryDelay = time.Second, time.Second, 30*time.Second
+		calls := 0
+		fixture.catalog.reconcileError = func() error {
+			calls++
+			if calls <= 5 || calls == 7 {
+				return errors.New("synthetic catalog outage")
+			}
+			return nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+		var delays []time.Duration
+		var snapshots []jobs.Snapshot
+		worker.wait = func(ctx context.Context, delay time.Duration) error {
+			delays = append(delays, delay)
+			snapshots = append(snapshots, supervisor.Snapshot()[0])
+			if len(delays) == 6 {
+				fixture.catalog.enqueue()
+				fixture.now = fixture.now.Add(time.Minute)
+			}
+			if len(delays) == 7 {
 				cancel()
-				return nil
+				return jobs.Wait(ctx, delay)
 			}
-			worker.wait = func(ctx context.Context, _ time.Duration) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				waits++
-				return nil
-			}
-			err := worker.Run(ctx)
-			if withRecovery {
-				require.ErrorIs(t, err, context.Canceled)
-				require.Equal(t, 2, calls)
-				require.Equal(t, 1, waits)
-			} else {
-				require.ErrorIs(t, err, ErrEmbeddingPersistence)
-				require.Equal(t, worker.retryLimit, calls)
-				require.Equal(t, worker.retryLimit-1, waits)
-			}
-		})
-	}
+			return nil
+		}
+		require.NoError(t, supervisor.Start("process:embeddings", worker.Run))
+		synctest.Wait()
+		require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
+		require.Equal(t, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, time.Second, time.Second}, delays)
+		for _, index := range []int{0, 1, 2, 3, 4, 6} {
+			snapshot := snapshots[index]
+			assert.Equal(t, jobs.StatusRunning, snapshot.Status)
+			assert.False(t, snapshot.Busy)
+			assert.Equal(t, ErrEmbeddingPersistence.Error(), snapshot.Error)
+			assert.Equal(t, "Embedding storage unavailable; retrying.", snapshot.ErrorSummary)
+		}
+		assert.Empty(t, snapshots[5].Error)
+		assert.Empty(t, snapshots[5].ErrorSummary)
+		assert.Contains(t, fixture.catalog.heads, headKey(work))
+	})
 }
+
+func TestEmbeddingWorkerRecoversPublicationOutage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, _, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+		first, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+		require.NoError(t, err)
+		data := mediatest.PNG(2, 2, color.White)
+		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "second.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		request.ContentVersionID = node.CurrentVersionID
+		request.InputGeneration.ID = workerHash("second-generation")
+		request.InputGeneration.SourceVersionID = node.CurrentVersionID
+		request.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+		second, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+		require.NoError(t, err)
+		catalog := &unavailableEmbeddingStore{Store: fixture.catalog, publishFailures: 5}
+		worker.authority = catalog
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+		waits, publications := 0, 0
+		catalog.beforePublish = func() {
+			publications++
+			if publications == 7 {
+				assert.Empty(t, supervisor.Snapshot()[0].Error)
+			}
+		}
+		worker.injectedWait = true
+		worker.wait = func(ctx context.Context, _ time.Duration) error {
+			waits++
+			if waits <= 5 {
+				assert.Equal(t, "Embedding storage unavailable; retrying.", supervisor.Snapshot()[0].ErrorSummary)
+				return nil
+			}
+			cancel()
+			return ctx.Err()
+		}
+		require.NoError(t, supervisor.Start("process:embeddings", worker.Run))
+		synctest.Wait()
+		require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
+		require.Equal(t, 7, publications)
+		for _, id := range []string{first.ID, second.ID} {
+			job, err := fixture.catalog.EmbeddingJobByID(t.Context(), id)
+			require.NoError(t, err)
+			assert.Equal(t, "completed", job.State)
+			assert.Empty(t, job.FailureCode)
+		}
+		var metadata bytes.Buffer
+		require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
+		assert.Equal(t, 2, strings.Count(metadata.String(), `"type":"embedding_head"`))
+	})
+}
+
 func TestEmbeddingWorkerRecoversProviderAuthorization(t *testing.T) {
 	t.Parallel()
 	checkEmbeddingWorkerRecoversProviderAuthorization(t, newPublicationFixture)

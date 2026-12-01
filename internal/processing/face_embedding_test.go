@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"image/color"
 	"io"
@@ -149,6 +150,38 @@ func checkFaceEmbeddingBoxesAndNilResults(t *testing.T, open faceEmbeddingFixtur
 			require.NoError(t, err)
 			require.Zero(t, n)
 			require.Equal(t, 1, x.calls)
+		})
+	}
+}
+
+type failingFaceCompletionCatalog struct {
+	*store.Store
+	err error
+}
+
+func (c *failingFaceCompletionCatalog) CompleteUnmatchedFaceWork(ctx context.Context, claim store.EmbeddingJobClaim, work store.EmbeddingJobWork, receipt store.EmbeddingAttemptReceipt, now time.Time) error {
+	return c.err
+}
+
+func TestFaceEmbeddingCompletionStorageFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		err, want error
+	}{
+		{"storage", errors.New("synthetic storage outage"), ErrEmbeddingPersistence},
+		{"fenced", store.ErrEmbeddingJobFenced, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newFaceEmbeddingFixture(t, true)
+			x.enable(t)
+			x.worker.catalog = &failingFaceCompletionCatalog{Store: x.f.catalog, err: tc.err}
+			_, err := x.worker.ScanOnce(t.Context())
+			if tc.want == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tc.want)
+			}
 		})
 	}
 }
