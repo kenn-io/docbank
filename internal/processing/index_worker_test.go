@@ -202,6 +202,7 @@ func checkVectorIndexRestoresRetainedVectors(t *testing.T, makeFixture publicati
 				},
 			})
 			require.NoError(t, err)
+			indexer.buildBounds = vectorindex.Options{MaxBytes: 1}
 			report, err := indexer.Restore(t.Context())
 			require.NoError(t, err)
 			require.Empty(t, report.Rebuilt)
@@ -216,6 +217,7 @@ func checkVectorIndexRestoresRetainedVectors(t *testing.T, makeFixture publicati
 			receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(payload))
 			require.NoError(t, err)
 			require.Equal(t, member.PayloadBlobHash, receipt.Hash)
+			indexer.buildBounds = vectorindex.Options{}
 			report, err = indexer.Restore(t.Context())
 			require.NoError(t, err)
 			require.Empty(t, report.Unavailable)

@@ -351,6 +351,16 @@ func (worker *IndexWorker) Restore(ctx context.Context) (IndexRestoreReport, err
 	report := IndexRestoreReport{}
 	for _, space := range spaces {
 		record, err := worker.Rebuild(ctx, space)
+		if errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) || errors.Is(err, vectorindex.ErrGenerationTooManySets) {
+			coverage, checkErr := worker.restoreUnavailableCoverage(ctx, space)
+			if checkErr != nil {
+				return report, checkErr
+			}
+			if len(coverage.Missing) != 0 {
+				report.Unavailable = append(report.Unavailable, coverage)
+				continue
+			}
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
@@ -369,6 +379,30 @@ func (worker *IndexWorker) Restore(ctx context.Context) (IndexRestoreReport, err
 		return report, err
 	}
 	return report, nil
+}
+
+func (worker *IndexWorker) restoreUnavailableCoverage(ctx context.Context, space string) (UnavailableVectorCoverage, error) {
+	source, err := worker.catalog.CaptureVectorIndexSource(ctx, space)
+	if err != nil {
+		return UnavailableVectorCoverage{}, err
+	}
+	coverage := UnavailableVectorCoverage{VectorSpaceID: space, SourceManifestChecksum: source.ManifestChecksum, ExternalReembeddingRequired: true}
+	checked := make(map[string]bool, len(source.Members))
+	for _, member := range source.Members {
+		missing, ok := checked[member.VectorSetID]
+		if !ok {
+			_, err := worker.readVectorSet(ctx, member)
+			if err != nil && !errors.Is(err, store.ErrVectorSetUnavailable) {
+				return coverage, err
+			}
+			missing = errors.Is(err, store.ErrVectorSetUnavailable)
+			checked[member.VectorSetID] = missing
+		}
+		if missing {
+			coverage.Missing = append(coverage.Missing, UnavailableVectorSet{EmbeddingSetID: member.EmbeddingSetID, VectorSetID: member.VectorSetID, PayloadBlobHash: member.PayloadBlobHash})
+		}
+	}
+	return coverage, nil
 }
 
 type IndexLease struct {
