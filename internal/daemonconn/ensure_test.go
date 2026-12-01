@@ -377,6 +377,8 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 		{"newer daemon", "v0.18.0", "v0.19.0", true},
 		{"older daemon", "v0.18.0", "v0.17.0", false},
 		{"prerelease daemon", "v0.19.0", "v0.19.0-rc.1", false},
+		{"newer prerelease daemon", "v0.19.0-rc.10", "v0.19.0-rc2", true},
+		{"older prerelease daemon", "v0.19.0-rc2", "v0.19.0-rc.10", false},
 		{"development binary", "dev", "v0.19.0", true},
 		{"divergent source", "v0.18.0-70-gaaaaaaa", "v0.18.0-67-gbbbbbbb", true},
 		{"divergent source reversed", "v0.18.0-67-gbbbbbbb", "v0.18.0-70-gaaaaaaa", true},
@@ -403,7 +405,7 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 				return kitdaemon.RuntimeRecord{}, nil
 			})
 			if tc.leaveRunning {
-				if tc.name == "newer daemon" {
+				if tc.name == "newer daemon" || tc.name == "newer prerelease daemon" {
 					require.EqualError(t, err, fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", tc.daemon, rec.PID, tc.binary))
 				} else {
 					require.EqualError(t, err, fmt.Sprintf("cannot order running daemon %s (pid %d) against this docbank %s; left it running", tc.daemon, rec.PID, tc.binary))
