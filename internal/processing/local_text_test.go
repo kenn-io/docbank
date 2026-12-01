@@ -837,7 +837,9 @@ func TestLocalTextInheritedGrantDoesNotUndoConcurrentRevocation(t *testing.T) {
 }
 
 func TestLocalTextReportLanes(t *testing.T) {
-	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	var embeds atomic.Int32
+	provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error { embeds.Add(1); return nil }}
+	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
 	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
 	var saved string
 	move := newLocalTextMoveSetup(t, setup.Service, &saved)
@@ -853,8 +855,14 @@ func TestLocalTextReportLanes(t *testing.T) {
 	_, planErr := setup.PlanTarget(t.Context(), invalid)
 	_, reportErr := setup.ReportLanes(t.Context(), invalid)
 	require.EqualError(t, reportErr, planErr.Error())
+	revision := fixture.catalog.WriteRevision()
+	fingerprint := setup.Service.profiles["pdf"].record.Fingerprint
 	rows, err := setup.ReportLanes(t.Context(), target)
 	require.NoError(t, err)
+	require.Equal(t, revision, fixture.catalog.WriteRevision())
+	require.Equal(t, fingerprint, setup.Service.profiles["pdf"].record.Fingerprint)
+	require.Zero(t, embeds.Load())
+	require.Empty(t, saved)
 	require.Len(t, rows, 1)
 	require.Equal(t, "pdf", rows[0].Profile)
 	require.Equal(t, "chunk", rows[0].Binding)
