@@ -1486,6 +1486,8 @@ type transientRenditionCatalog struct {
 
 	claimFailures       atomic.Int32
 	claimError          error
+	workFailures        atomic.Int32
+	workError           error
 	recordFailures      atomic.Int32
 	claimAttempts       atomic.Int32
 	recordAttempts      atomic.Int32
@@ -1503,6 +1505,9 @@ type transientRenditionCatalog struct {
 func (catalog *transientRenditionCatalog) RenditionJobWorkByClaim(
 	ctx context.Context, claim store.RenditionJobClaim, at time.Time,
 ) (store.RenditionJobWork, error) {
+	if catalog.workFailures.Add(-1) >= 0 {
+		return store.RenditionJobWork{}, catalog.workError
+	}
 	work, err := catalog.Store.RenditionJobWorkByClaim(ctx, claim, at)
 	if err == nil && catalog.mutateWork != nil {
 		catalog.mutateWork(&work)
@@ -2058,6 +2063,56 @@ func TestRenditionWorkerRecoversCatalogFailure(t *testing.T) {
 	})
 }
 
+func TestRenditionWorkerRecoversUnclassifiedActiveRead(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newPublicationFixture(t)
+		provider := newWorkerProvider(t)
+		profile := workerProcessingProfile(t, provider.Descriptor())
+		fixture.profile = profile
+		request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+		grantWorkerConsent(t, fixture.catalog, request)
+		job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
+		readErr := errors.New("catalog read unavailable")
+		catalog := &transientRenditionCatalog{Store: fixture.catalog, workError: readErr}
+		catalog.workFailures.Store(1)
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: newTestOperationGate(), Owner: "worker", LeaseDuration: 3 * time.Second, IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		s := jobs.New(t.Context(), nil)
+		attemptErrors := make(chan error, 1)
+		require.NoError(t, s.StartRetryingWorker("process:renditions", func(ctx context.Context) error {
+			err := worker.Run(ctx)
+			if errors.Is(err, readErr) {
+				attemptErrors <- err
+			}
+			return err
+		}))
+		synctest.Wait()
+		select {
+		case err := <-attemptErrors:
+			require.ErrorIs(t, err, readErr)
+			require.True(t, isRenditionWorkerFatal(err))
+		default:
+			t.Fatal("worker did not report the catalog read failure")
+		}
+		require.Zero(t, provider.calls)
+		require.Equal(t, jobs.StatusRunning, s.Snapshot()[0].Status)
+		time.Sleep(4 * time.Second)
+		synctest.Wait()
+		require.NoError(t, s.Settle(t.Context()))
+		current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.RenditionJobCompleted, current.State)
+		require.Equal(t, 1, provider.calls)
+		require.Equal(t, jobs.StatusRunning, s.Snapshot()[0].Status)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
 func TestRenditionWorkerStopsOnFatalError(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
@@ -2079,7 +2134,9 @@ func TestRenditionWorkerStopsOnFatalError(t *testing.T) {
 		})
 		require.NoError(t, err)
 		s := jobs.New(t.Context(), nil)
-		require.NoError(t, s.StartRetryingWorker("process:renditions", worker.Run))
+		require.NoError(t, s.StartRetryingWorker("process:renditions", func(ctx context.Context) error {
+			return errors.Join(worker.Run(ctx), errors.New("catalog unavailable"))
+		}))
 		synctest.Wait()
 		assert.Equal(t, jobs.StatusFailed, s.Snapshot()[0].Status)
 		time.Sleep(3 * time.Minute)

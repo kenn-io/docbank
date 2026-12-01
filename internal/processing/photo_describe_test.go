@@ -385,7 +385,8 @@ func TestPhotoDescriptionJobFailureIsLogged(t *testing.T) {
 type photoLimitCatalog struct {
 	*store.Store
 
-	jobID string
+	jobID  string
+	failed bool
 }
 
 func (c *photoLimitCatalog) ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration) (store.RenditionJobClaim, bool, error) {
@@ -396,8 +397,12 @@ func (c *photoLimitCatalog) ClaimNextRenditionJob(ctx context.Context, owner str
 	return claim, found, err
 }
 
-func (c *photoLimitCatalog) PublishPhotoDescription(context.Context, store.RenditionJobClaim, *document.RenditionResult, time.Time) (store.RenditionJobPublication, error) {
-	return store.RenditionJobPublication{}, store.ErrPhotoFaceLimit
+func (c *photoLimitCatalog) PublishPhotoDescription(ctx context.Context, claim store.RenditionJobClaim, result *document.RenditionResult, at time.Time) (store.RenditionJobPublication, error) {
+	if !c.failed {
+		c.failed = true
+		return store.RenditionJobPublication{}, store.ErrPhotoFaceLimit
+	}
+	return c.Store.PublishPhotoDescription(ctx, claim, result, at)
 }
 
 func TestPhotoDescriptionFaceLimitFailsJob(t *testing.T) {
@@ -418,6 +423,16 @@ func TestPhotoDescriptionFaceLimitFailsJob(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, store.RenditionJobFailed, job.State)
 	require.Equal(t, store.RenditionFailureTerminal, job.FailureCode)
+	second := f.addPhoto(t, "second.jpg", 700)
+	version, err := f.catalog.ContentVersionByID(t.Context(), second)
+	require.NoError(t, err)
+	require.NoError(t, f.service.admitPhotoDescription(t.Context(), photoDescriptionTarget{profile: "vision", version: version}))
+	processed, err = worker.RunOne(t.Context())
+	require.NoError(t, err)
+	require.True(t, processed)
+	job, err = f.catalog.RenditionJobByID(t.Context(), catalog.jobID)
+	require.NoError(t, err)
+	require.Equal(t, store.RenditionJobCompleted, job.State)
 }
 
 func checkPhotoDescriptionJobFailureIsLogged(t *testing.T, makeFixture photoDescriptionFixtureFactory) {
