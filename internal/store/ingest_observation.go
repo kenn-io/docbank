@@ -5,15 +5,25 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"go.kenn.io/docbank/internal/query"
 )
 
-// IngestRunStored reports whether the run has published evidence.
-func (s *Store) IngestRunStored(ctx context.Context, run IngestRun) (bool, error) {
-	var exists bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ingests WHERE id=$1)`, run.ID()).Scan(&exists)
-	return exists, err
+// IngestFilesystemFile returns the committed observation alongside its node.
+func (s *Store) IngestFilesystemFile(
+	ctx context.Context, run IngestRun, parentID int64, plan *IngestDirectoryPlan, exact bool,
+	name, blobHash string, size int64, mimeType, originalPath, originalMtime string,
+	physical ...BlobPhysical,
+) (ContentWriteReceipt, bool, IngestDirectoryResolution, error) {
+	if err := requireOperationalIngestRun(run); err != nil {
+		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
+	}
+	if plan != nil && run.initialLabel == nil {
+		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, errors.New("planned filesystem ingest requires an initial label")
+	}
+	return s.ingestFile(ctx, run, parentID, name, blobHash, size, mimeType, originalPath, originalMtime,
+		ingestFileOptions{exact: exact, observeMembership: !exact, directoryPlan: plan}, physical...)
 }
 
 func (s *Store) latestIngestObservationMatchesTx(ctx context.Context, tx *sql.Tx, nodeID int64, run IngestRun, path, mtime string) (bool, error) {
@@ -133,6 +143,19 @@ func (s *Store) observeOperationalIngestTx(
 	operation, err := newContentVersionOperation()
 	if err != nil {
 		return Node{}, err
+	}
+	var latest sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(COALESCE(
+  (SELECT MAX(b.observed_at) FROM provenance_version_bindings b WHERE b.provenance_identity=p.identity), i.started_at))
+  FROM provenance p JOIN ingests i ON i.id=p.ingest_id WHERE p.node_id=$1`, prior.ID).Scan(&latest); err != nil {
+		return Node{}, fmt.Errorf("reading prior observation time: %w", err)
+	}
+	if latest.Valid && operation.recordedAt <= latest.String {
+		previous, err := time.Parse(time.RFC3339Nano, latest.String)
+		if err != nil {
+			return Node{}, fmt.Errorf("reading prior observation time: %w", err)
+		}
+		operation.recordedAt = previous.Add(time.Nanosecond).UTC().Format(timestampLayout)
 	}
 	var binding *ProvenanceVersionBinding
 	if observedVersionID != "" {

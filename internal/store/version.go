@@ -402,6 +402,7 @@ func (s *Store) ReplaceContentForIngest(
 		if err != nil {
 			return err
 		}
+		receipt.IngestObserved = true
 		receipt.Physical, err = authorizedPhysicalContentTx(ctx, tx, blobHash)
 		return err
 	})

@@ -708,6 +708,34 @@ func TestAddCanceledAfterRecordingSourceReturnsCollection(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestRecordCommittedOutcomeAfterCancellation(t *testing.T) {
+	ing := newTestIngester(t)
+	run, err := ing.Store.BeginIngest(t.Context(), "cli", "Synthetic import")
+	require.NoError(t, err)
+	files := &filesystemIngest{ing: ing, run: run}
+	receipt, added, resolution, err := ing.Store.IngestFilesystemFile(t.Context(), run, ing.Store.RootID(), nil, false,
+		"note.txt", fmt.Sprintf("%064x", 1), 4, "text/plain", "/source/note.txt", "")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var report Report
+	require.NoError(t, files.recordOutcome(ctx, &report, "/source/note.txt", added, receipt.IngestObserved, resolution, nil, newProgressTracker(nil)))
+	assert.Equal(t, 1, report.Added)
+	assert.Equal(t, run.ID(), report.IngestID)
+	_, err = ing.Store.CollectionByID(t.Context(), report.IngestID)
+	require.NoError(t, err)
+	unchangedRun, err := ing.Store.BeginIngest(t.Context(), "cli", "Synthetic import")
+	require.NoError(t, err)
+	unchanged, added, resolution, err := ing.Store.IngestFilesystemFile(t.Context(), unchangedRun, ing.Store.RootID(), nil, false,
+		"note.txt", fmt.Sprintf("%064x", 1), 4, "text/plain", "/source/note.txt", "")
+	require.NoError(t, err)
+	files.run = unchangedRun
+	report = Report{}
+	require.NoError(t, files.recordOutcome(ctx, &report, "/source/note.txt", added, unchanged.IngestObserved, resolution, nil, newProgressTracker(nil)))
+	assert.Equal(t, 1, report.Skipped)
+	assert.Empty(t, report.IngestID)
+}
+
 func vaultState(t *testing.T, ing *Ingester) string {
 	t.Helper()
 	var metadata bytes.Buffer

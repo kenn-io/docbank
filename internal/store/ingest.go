@@ -562,6 +562,7 @@ func (s *Store) ingestFileTx(
 				if err != nil {
 					return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 				}
+				receipt.IngestObserved = true
 			}
 			if !options.completeReceipt {
 				return receipt, added, resolution, nil
@@ -605,6 +606,7 @@ func (s *Store) ingestFileTx(
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 		}
 	}
+	receipt.IngestObserved = true
 	operation, err := newContentVersionOperation()
 	if err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err

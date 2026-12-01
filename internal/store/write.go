@@ -415,9 +415,10 @@ func (s *Store) createFileWithOperationTx(
 // ContentWriteReceipt captures content authority from the transaction that
 // created or replaced a file. Callers need no fallible post-commit reads.
 type ContentWriteReceipt struct {
-	Node     Node
-	Version  ContentVersion
-	Physical PhysicalContent
+	Node           Node
+	Version        ContentVersion
+	Physical       PhysicalContent
+	IngestObserved bool
 }
 
 // CreateFileWithReceipt creates a file node and returns its complete committed

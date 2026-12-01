@@ -3,10 +3,38 @@ package store
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestIngestObservationAfterClockMovesBackward(t *testing.T) {
+	checkIngestObservationAfterClockMovesBackward(t, newTestStore)
+}
+
+func checkIngestObservationAfterClockMovesBackward(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	first.record.StartedAt = time.Now().Add(time.Hour).UTC().Format(timestampLayout)
+	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-01T00:00:00Z")
+	require.NoError(t, err)
+	second, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	changed, _, err := s.IngestFileWithMembership(ctx, second, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
+	require.NoError(t, err)
+	require.Equal(t, node.Revision+1, changed.Revision)
+	third, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	unchanged, _, err := s.IngestFileWithMembership(ctx, third, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
+	require.NoError(t, err)
+	assert.Equal(t, changed.Revision, unchanged.Revision)
+	_, err = s.CollectionByID(ctx, third.ID())
+	assert.ErrorIs(t, err, ErrNotFound)
+}
 
 func checkOverlappingIngestUsesLastRecordedSource(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
