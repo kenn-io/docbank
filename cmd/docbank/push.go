@@ -67,7 +67,7 @@ are reported and skipped, and then the exit code is nonzero.`,
 	cmd.Flags().BoolVar(&captureOnChange, "capture-on-change", false, "read observable changes promptly in watch mode")
 	cmd.Flags().StringArrayVar(&excludes, "exclude", nil, "literal basename or source-relative path to exclude (repeatable)")
 	cmd.Flags().DurationVar(&settle, "settle-time", 30*time.Second, "unchanged window before uploading in watch mode")
-	cmd.Flags().DurationVar(&age, "minimum-age", 0, "minimum time since source modification")
+	cmd.Flags().DurationVar(&age, "minimum-age", 0, "minimum age since modification or first sight of a future-dated file")
 	cmd.Flags().DurationVar(&interval, "scan-interval", 5*time.Second, "watch polling interval")
 	for _, flag := range []string{"to", "name", "dest"} {
 		if err := cmd.MarkFlagRequired(flag); err != nil {

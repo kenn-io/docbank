@@ -497,6 +497,33 @@ func TestWatcherImportsFutureMtimeAfterMinimumAge(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestWatcherFutureMtimeKeepsAgeAfterInterruptedScan(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"report.txt": "report"})
+	t0 := time.Unix(1_700_000_000, 0)
+	future := t0.Add(2 * time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(source, "report.txt"), future, future))
+	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+		Name: "future", Source: source, Destination: "/archive",
+		SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
+	}, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, watcher)
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
+	watcher.observeFile = func(watchSource, bool) (watchFileState, error) {
+		return watchFileState{}, ErrSourceChanged
+	}
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(30*time.Minute)))
+	watcher.observeFile = nil
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(31*time.Minute)))
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(59*time.Minute)))
+	_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
+	require.ErrorIs(t, err, store.ErrNotFound)
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Hour)))
+	_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
+	require.NoError(t, err)
+}
+
 func TestWatcherRequiresMinimumSourceAgeAfterRestart(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{
