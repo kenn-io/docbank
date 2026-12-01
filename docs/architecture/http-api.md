@@ -2652,7 +2652,9 @@ request keep the normal partial-import behavior.
 
 An unlabeled filesystem import with unchanged content and source details creates
 no collection and leaves node revisions unchanged, including with `replace: true`.
-Unchanged files keep their earlier collection membership. A run collects new files and files with new source details; a labeled run collects all successful files. Recording new membership advances the affected node's revision. Within one run, the same observation is idempotent. An equal
+When a scan records a file, its collection includes every successful file,
+including unchanged files. Changing the order of source roots does not count as
+a change. Recording new membership advances the affected node's revision. Within one run, the same observation is idempotent. An equal
 unkeyed `POST /uploads` retry also leaves the revision unchanged and does not
 expose an unused run identifier.
 

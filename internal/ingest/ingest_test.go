@@ -1195,7 +1195,7 @@ func TestAddRerunConverges(t *testing.T) {
 func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
 	for _, replace := range []bool{false, true} {
-		for _, name := range []string{"", "z-new.txt"} {
+		for _, name := range []string{"", "a-new.txt", "z-new.txt"} {
 			t.Run(fmt.Sprintf("replace=%t/new=%s", replace, name), func(t *testing.T) {
 				ing := open(t, blob.Options{})
 				ctx := t.Context()
@@ -1216,7 +1216,7 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 					revisions[path] = node.Revision
 				}
 				before := ing.Store.WriteRevision()
-				_, head, err := ing.Store.VaultChanges(ctx, "", 100)
+				_, collectionsBefore, err := ing.Store.Collections(ctx, 10, 0)
 				require.NoError(t, err)
 				if name != "" {
 					require.NoError(t, os.WriteFile(filepath.Join(src, name), []byte("new"), 0o600))
@@ -1229,22 +1229,96 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 					assert.Empty(t, report.IngestID)
 					assert.Zero(t, report.Added)
 					assert.Equal(t, before, ing.Store.WriteRevision())
+					_, collectionsAfter, err := ing.Store.Collections(ctx, 10, 0)
+					require.NoError(t, err)
+					assert.Equal(t, collectionsBefore, collectionsAfter)
 					return
 				}
 				assert.Equal(t, 1, report.Added)
 				for path, revision := range revisions {
 					node, err := ing.Store.NodeByPath(ctx, "/archive/"+filepath.Base(src)+"/"+path)
 					require.NoError(t, err)
-					assert.Equal(t, revision, node.Revision)
+					assert.Equal(t, revision+1, node.Revision)
 				}
-				changes, _, err := ing.Store.VaultChanges(ctx, head, 100)
-				require.NoError(t, err)
-				assert.Len(t, changes, 1)
 				collection, err := ing.Store.CollectionByID(ctx, report.IngestID)
 				require.NoError(t, err)
-				assert.Equal(t, int64(1), collection.FileCount)
+				assert.Equal(t, int64(21), collection.FileCount)
 			})
 		}
+	}
+	t.Run("source order", func(t *testing.T) {
+		ing := open(t, blob.Options{})
+		root := writeTree(t, map[string]string{"a/first.txt": "first", "b/second.txt": "second"})
+		a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+		first, err := ing.AddPaths(t.Context(), []string{a, b}, "/archive")
+		require.NoError(t, err)
+		require.Equal(t, 2, first.Added)
+		before := ing.Store.WriteRevision()
+		for _, sources := range [][]string{{b, a}, {a}, {a, b}} {
+			report, err := ing.AddPaths(t.Context(), sources, "/archive")
+			require.NoError(t, err)
+			assert.Empty(t, report.Failed)
+			assert.Empty(t, report.IngestID)
+			assert.Equal(t, len(sources), report.Skipped)
+			assert.Equal(t, before, ing.Store.WriteRevision())
+		}
+	})
+	t.Run("failure with and without new file", func(t *testing.T) {
+		ing := open(t, blob.Options{})
+		ctx := t.Context()
+		src := writeTree(t, map[string]string{"old.txt": "old"})
+		_, err := ing.AddPaths(ctx, []string{src}, "/archive")
+		require.NoError(t, err)
+		require.NoError(t, os.Symlink(filepath.Join(src, "missing"), filepath.Join(src, "dangling")))
+		before := ing.Store.WriteRevision()
+		report, err := ing.AddPaths(ctx, []string{src}, "/archive")
+		require.NoError(t, err)
+		require.Len(t, report.Failed, 1)
+		assert.Empty(t, report.IngestID)
+		assert.Equal(t, before, ing.Store.WriteRevision())
+		require.NoError(t, os.WriteFile(filepath.Join(src, "new.txt"), []byte("new"), 0o600))
+		report, err = ing.AddPaths(ctx, []string{src}, "/archive")
+		require.NoError(t, err)
+		require.Len(t, report.Failed, 1)
+		assert.Equal(t, 1, report.Added)
+		assert.Equal(t, 1, report.Skipped)
+		collection, err := ing.Store.CollectionByID(ctx, report.IngestID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(2), collection.FileCount)
+	})
+	for _, publish := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel after publish=%t", publish), func(t *testing.T) {
+			ing := open(t, blob.Options{})
+			paths := map[string]string{}
+			for i := range 70 {
+				paths[fmt.Sprintf("%03d.txt", i)] = fmt.Sprintf("content %d", i)
+			}
+			src := writeTree(t, paths)
+			_, err := ing.AddPaths(t.Context(), []string{src}, "/archive")
+			require.NoError(t, err)
+			name := "z-new.txt"
+			if publish {
+				name = "050-new.txt"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(src, name), []byte("new"), 0o600))
+			before := ing.Store.WriteRevision()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			report, err := ing.AddPathsWithOptions(ctx, []string{src}, "/archive", Options{Progress: func(event ProgressEvent) {
+				if !publish && event.Skipped >= 64 || publish && event.Added == 1 && event.Skipped >= 63 {
+					cancel()
+				}
+			}})
+			require.ErrorIs(t, err, context.Canceled)
+			if !publish {
+				assert.Empty(t, report.IngestID)
+				assert.Equal(t, before, ing.Store.WriteRevision())
+				return
+			}
+			collection, err := ing.Store.CollectionByID(t.Context(), report.IngestID)
+			require.NoError(t, err)
+			assert.Equal(t, int64(report.Added+report.Skipped), collection.FileCount)
+		})
 	}
 }
 

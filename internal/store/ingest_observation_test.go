@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"testing"
 
@@ -20,7 +21,7 @@ func TestOperationalReimportKeepsVersionAndAddsMembership(t *testing.T) {
 	secondRun, err := s.BeginIngest(ctx, "cli", "Second synthetic import")
 	require.NoError(t, err)
 	second, added, err := s.IngestFileWithMembership(ctx, secondRun, s.RootID(), "note.txt",
-		fakeHash("a1"), 4, "text/plain", "/synthetic/note.txt", "")
+		fakeHash("a1"), 4, "text/plain", "/synthetic/note.txt", "2025-01-01T00:00:00Z")
 	require.NoError(t, err)
 	require.False(t, added)
 	require.Equal(t, first.ID, second.ID)
@@ -34,7 +35,7 @@ func TestOperationalReimportKeepsVersionAndAddsMembership(t *testing.T) {
 	}
 
 	replayed, replayAdded, err := s.IngestFileWithMembership(ctx, secondRun, s.RootID(), "note.txt",
-		fakeHash("a1"), 4, "text/plain", "/synthetic/note.txt", "")
+		fakeHash("a1"), 4, "text/plain", "/synthetic/note.txt", "2025-01-01T00:00:00Z")
 	require.NoError(t, err)
 	assert.False(t, replayAdded)
 	assert.Equal(t, second.Revision, replayed.Revision)
@@ -72,7 +73,7 @@ func TestMembershipIngestSourceKinds(t *testing.T) {
 						fakeHash("b2"), 8, "text/plain", "new.txt", "")
 				case "reimport":
 					_, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), "note.txt",
-						fakeHash("a1"), 4, "text/plain", "note.txt", "")
+						fakeHash("a1"), 4, "text/plain", "note.txt", "2025-01-01T00:00:00Z")
 				case "replace":
 					_, _, err = s.ReplaceContentForIngest(ctx, run, prior.ID, prior.Revision,
 						fakeHash("b2"), 8, "text/plain", "note.txt", "")
@@ -124,7 +125,7 @@ func TestReplaceContentForIngestPublishesContentAndMembershipAtomically(t *testi
 	require.NoError(t, err)
 	confirmed, changed, err := s.ReplaceContentForIngest(
 		ctx, thirdRun, first.ID, receipt.Node.Revision, fakeHash("b2"), 8,
-		"text/markdown", "/synthetic/note.txt", "",
+		"text/markdown", "/synthetic/note.txt", "2025-01-01T00:00:00Z",
 	)
 	require.NoError(t, err)
 	assert.False(t, changed)
@@ -246,4 +247,79 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 			}
 		})
 	}
+}
+
+func checkIngestObservationBackfillsMixedRun(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	first, err := s.BeginIngest(ctx, "cli", "First source list")
+	require.NoError(t, err)
+	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
+	require.NoError(t, err)
+	run, err := s.BeginIngest(ctx, "cli", "Different source list")
+	require.NoError(t, err)
+	for range 2 {
+		unchanged, added, err := s.IngestFileWithMembership(ctx, run, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
+		require.NoError(t, err)
+		assert.False(t, added)
+		assert.Equal(t, node.Revision, unchanged.Revision)
+	}
+	_, err = s.CollectionByID(ctx, run.ID())
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = s.IngestFileExact(ctx, run, s.RootID(), "a.txt", fakeHash("b2"), 4, "text/plain", "/source/conflict.txt", "")
+	require.ErrorIs(t, err, ErrExists)
+	_, err = s.CollectionByID(ctx, run.ID())
+	require.ErrorIs(t, err, ErrNotFound)
+	_, added, err := s.IngestFileWithMembership(ctx, run, s.RootID(), "b.txt", fakeHash("b2"), 4, "text/plain", "/source/b.txt", "")
+	require.NoError(t, err)
+	require.True(t, added)
+	collection, err := s.CollectionByID(ctx, run.ID())
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), collection.FileCount)
+	var count int
+	var version string
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*), MIN(b.content_version_id) FROM provenance p JOIN provenance_version_bindings b ON b.provenance_identity=p.identity WHERE p.ingest_id=$1 AND p.node_id=$2`, run.ID(), node.ID).Scan(&count, &version))
+	assert.Equal(t, 1, count)
+	assert.Equal(t, node.CurrentVersionID, version)
+	direct, err := s.BeginIngest(ctx, "cli", "Direct transaction")
+	require.NoError(t, err)
+	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		_, _, _, err := s.ingestFileTx(ctx, tx, direct, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "", ingestFileOptions{observeMembership: true})
+		return err
+	}))
+	collection, err = s.CollectionByID(ctx, direct.ID())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), collection.FileCount)
+	other, err := s.BeginIngest(ctx, "filesystem", "Different source kind")
+	require.NoError(t, err)
+	current, err := s.NodeByID(ctx, node.ID)
+	require.NoError(t, err)
+	_, changed, err := s.ReplaceContentForIngest(ctx, other, node.ID, current.Revision, fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
+	require.NoError(t, err)
+	assert.False(t, changed)
+	collection, err = s.CollectionByID(ctx, other.ID())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), collection.FileCount)
+}
+
+func checkAuditedIngestObservationBackfillsMixedRun(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	seedInitialAuditAuthority(t, s, s.RootID())
+	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	_, _, err = s.IngestFileWithMembership(ctx, first, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
+	require.NoError(t, err)
+	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	_, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), "a.txt", fakeHash("a1"), 4, "text/plain", "/source/a.txt", "")
+	require.NoError(t, err)
+	_, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), "b.txt", fakeHash("b2"), 4, "text/plain", "/source/b.txt", "")
+	require.NoError(t, err)
+	collection, err := s.CollectionByID(ctx, run.ID())
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), collection.FileCount)
+	require.NoError(t, s.ValidateMetadata(ctx))
 }

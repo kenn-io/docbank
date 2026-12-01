@@ -9,15 +9,24 @@ import (
 	"go.kenn.io/docbank/internal/query"
 )
 
-func (s *Store) ingestObservationRecordedTx(ctx context.Context, tx *sql.Tx, nodeID int64, run IngestRun, path, mtime string) (bool, error) {
-	var recorded bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM provenance p
-  JOIN ingests i ON i.id=p.ingest_id
-  JOIN nodes n ON n.id=p.node_id
-  JOIN provenance_version_bindings b ON b.provenance_identity=p.identity AND b.content_version_id=n.current_version_id
-  WHERE p.node_id=$1 AND i.source_desc=$2 AND p.original_path=$3 AND COALESCE(p.original_mtime, '')=$4)`,
-		nodeID, storedString(s.postgresSchema != "", run.record.SourceDesc), storedString(s.postgresSchema != "", path), mtime).Scan(&recorded)
-	return recorded, err
+// RejectedIngestObservationError identifies a buffered observation that cannot be recorded.
+type RejectedIngestObservationError struct {
+	Path        string
+	Err         error
+	observation skippedIngestObservation
+}
+
+func (e *RejectedIngestObservationError) Error() string { return e.Err.Error() }
+func (e *RejectedIngestObservationError) Unwrap() error { return e.Err }
+
+func ingestObservationFact(run IngestRun, nodeID int64, path, mtime string) (metadataProvenance, error) {
+	fact := metadataProvenance{Type: metadataProvenanceType, NodeID: nodeID, IngestID: run.ID(), OriginalPath: path}
+	if mtime != "" {
+		fact.OriginalMTime = &mtime
+	}
+	identity, err := provenanceIdentity(fact)
+	fact.Identity = identity
+	return fact, err
 }
 
 // IngestFileWithMembership performs one logical operational import. When the

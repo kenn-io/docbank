@@ -309,7 +309,7 @@ func (s *Store) ConfirmIngestedContentWithReceipt(
 		}
 		matched, err := activeProvenanceMatchesTx(
 			ctx, tx, nodeID, storedSourceKind, sourceDescription,
-			sourceReference, sourceModifiedAt,
+			sourceReference, sourceModifiedAt, "",
 		)
 		if err != nil {
 			return err
@@ -365,6 +365,7 @@ func (s *Store) ReplaceContentForIngest(
 		receipt ContentWriteReceipt
 		changed bool
 		stored  bool
+		skipped skippedIngestObservation
 	)
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		prior, err := nodeByIDTx(ctx, tx, nodeID)
@@ -384,12 +385,13 @@ func (s *Store) ReplaceContentForIngest(
 		if err != nil {
 			return err
 		}
-		if !changed && run.initialLabel == nil {
-			match, err := s.ingestObservationRecordedTx(ctx, tx, nodeID, run, originalPath, originalMtime)
+		if !changed && run.initialLabel == nil && !run.Stored() {
+			match, err := activeProvenanceMatchesTx(ctx, tx, nodeID, run.record.SourceKind, "", originalPath, originalMtime, receipt.Node.CurrentVersionID)
 			if err != nil {
 				return err
 			}
 			if match {
+				skipped = skippedIngestObservation{nodeID: nodeID, versionID: receipt.Node.CurrentVersionID, path: originalPath, mtime: originalMtime}
 				return nil
 			}
 		}
@@ -410,8 +412,11 @@ func (s *Store) ReplaceContentForIngest(
 	if err != nil {
 		return ContentWriteReceipt{}, false, err
 	}
-	if stored && run.stored != nil {
-		run.stored.Store(true)
+	if stored && run.state != nil {
+		run.state.stored.Store(true)
+		run.state.skipped = nil
+	} else if skipped.nodeID != 0 {
+		run.remember(skipped)
 	}
 	return receipt, changed, nil
 }

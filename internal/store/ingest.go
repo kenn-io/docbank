@@ -28,11 +28,51 @@ type IngestRun struct {
 	record           metadataIngest
 	operationalWatch bool
 	initialLabel     *string
-	stored           *atomic.Bool
+	state            *ingestRunState
+}
+
+type ingestRunState struct {
+	stored  atomic.Bool
+	skipped []skippedIngestObservation
+}
+
+type skippedIngestObservation struct {
+	nodeID                 int64
+	versionID, path, mtime string
+	occurrences            int
+}
+
+func (r IngestRun) remember(observation skippedIngestObservation) {
+	if r.state == nil {
+		return
+	}
+	for i := range r.state.skipped {
+		prior := &r.state.skipped[i]
+		if prior.nodeID == observation.nodeID && prior.versionID == observation.versionID && prior.path == observation.path && prior.mtime == observation.mtime {
+			prior.occurrences++
+			return
+		}
+	}
+	observation.occurrences = 1
+	r.state.skipped = append(r.state.skipped, observation)
+}
+
+// DiscardRejectedObservation removes a failed buffered observation after rollback.
+func (r IngestRun) DiscardRejectedObservation(rejected *RejectedIngestObservationError) int {
+	if r.state == nil {
+		return 0
+	}
+	for i, observation := range r.state.skipped {
+		if observation == rejected.observation {
+			r.state.skipped = append(r.state.skipped[:i], r.state.skipped[i+1:]...)
+			return observation.occurrences
+		}
+	}
+	return 0
 }
 
 // Stored reports whether a committed write has published the run.
-func (r IngestRun) Stored() bool { return r.stored != nil && r.stored.Load() }
+func (r IngestRun) Stored() bool { return r.state != nil && r.state.stored.Load() }
 
 // ID returns the stable ingest identity.
 func (r IngestRun) ID() string { return r.record.ID }
@@ -101,7 +141,7 @@ func (s *Store) beginIngest(
 	if err := validateIngestRecord(record); err != nil {
 		return IngestRun{}, fmt.Errorf("validating ingest start: %w", err)
 	}
-	return IngestRun{record: record, operationalWatch: operationalWatch, stored: new(atomic.Bool)}, nil
+	return IngestRun{record: record, operationalWatch: operationalWatch, state: new(ingestRunState)}, nil
 }
 
 func validateProvenanceSourceFields(
@@ -127,15 +167,16 @@ func validateProvenanceSourceFields(
 
 func activeProvenanceMatchesTx(
 	ctx context.Context, tx *sql.Tx, nodeID int64,
-	sourceKind, sourceDescription, sourceReference, sourceModifiedAt string,
+	sourceKind, sourceDescription, sourceReference, sourceModifiedAt, versionID string,
 ) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT i.source_kind, i.source_desc, p.original_path, p.original_mtime
 		FROM provenance AS p JOIN ingests AS i ON i.id = p.ingest_id
 		WHERE p.node_id = $1
+		  AND ($2 = '' OR EXISTS (SELECT 1 FROM provenance_version_bindings b WHERE b.provenance_identity=p.identity AND b.content_version_id=$2))
 		  AND NOT EXISTS (
 			SELECT 1 FROM provenance AS successor WHERE successor.supersedes = p.identity
-		  )`, nodeID)
+		  )`, nodeID, versionID)
 	if err != nil {
 		return false, fmt.Errorf("reading active provenance for node %d: %w", nodeID, err)
 	}
@@ -151,7 +192,7 @@ func activeProvenanceMatchesTx(
 		if modifiedAt.Valid {
 			gotModifiedAt = modifiedAt.String
 		}
-		if kind == sourceKind && description == sourceDescription &&
+		if kind == sourceKind && (sourceDescription == "" || description == sourceDescription) &&
 			reference == sourceReference && gotModifiedAt == wantModifiedAt {
 			return true, nil
 		}
@@ -440,6 +481,7 @@ type ingestFileOptions struct {
 	// nodes before it creates one shared asset.
 	deferPhotoEnrollment bool
 	directoryPlan        *IngestDirectoryPlan
+	skipped              *skippedIngestObservation
 }
 
 func (s *Store) ingestFile(
@@ -451,11 +493,13 @@ func (s *Store) ingestFile(
 	var added bool
 	var resolution IngestDirectoryResolution
 	stored := false
+	var skipped skippedIngestObservation
+	options.skipped = &skipped
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		receipt, added, resolution, err = s.ingestFileTx(ctx, tx, run, parentID,
 			name, blobHash, size, mimeType, originalPath, originalMtime, options, physical...)
-		if err != nil || run.stored == nil || run.stored.Load() {
+		if err != nil || run.state == nil || run.Stored() {
 			return err
 		}
 		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ingests WHERE id=$1)`, run.ID()).Scan(&stored)
@@ -464,7 +508,10 @@ func (s *Store) ingestFile(
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 	}
 	if stored {
-		run.stored.Store(true)
+		run.state.stored.Store(true)
+		run.state.skipped = nil
+	} else if skipped.nodeID != 0 {
+		run.remember(skipped)
 	}
 	return receipt, added, resolution, nil
 }
@@ -550,14 +597,17 @@ func (s *Store) ingestFileTx(
 				return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("reading idempotent ingest node %d: %w", existingID, err)
 			}
 			if options.observeMembership {
-				if run.initialLabel == nil {
-					match, err := s.ingestObservationRecordedTx(ctx, tx, receipt.Node.ID, run, originalPath, originalMtime)
+				if options.skipped != nil && run.initialLabel == nil && !run.Stored() {
+					match, err := activeProvenanceMatchesTx(ctx, tx, receipt.Node.ID, run.record.SourceKind, "", originalPath, originalMtime, receipt.Node.CurrentVersionID)
 					if err != nil {
 						return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 					}
 					if match {
+						*options.skipped = skippedIngestObservation{nodeID: receipt.Node.ID, versionID: receipt.Node.CurrentVersionID, path: originalPath, mtime: originalMtime}
 						return receipt, false, resolution, nil
 					}
+				}
+				if run.initialLabel == nil {
 					ingestAdded, err = s.ensureIngestRunForMutationTx(ctx, tx, run)
 					if err != nil {
 						return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
@@ -592,6 +642,12 @@ func (s *Store) ingestFileTx(
 			return receipt, added, resolution, nil
 		}
 	}
+	if run.initialLabel == nil {
+		ingestAdded, err = s.ensureIngestRunForMutationTx(ctx, tx, run)
+		if err != nil {
+			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
+		}
+	}
 	active, err := auditAuthorityActiveTx(ctx, tx)
 	if err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
@@ -607,12 +663,6 @@ func (s *Store) ingestFileTx(
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 		}
 		authority, scopes, _, err = s.loadAuditedNodeAuthority(ctx, tx, parentID)
-		if err != nil {
-			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
-		}
-	}
-	if run.initialLabel == nil {
-		ingestAdded, err = s.ensureIngestRunForMutationTx(ctx, tx, run)
 		if err != nil {
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 		}

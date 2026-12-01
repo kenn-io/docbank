@@ -76,12 +76,26 @@ func (files *filesystemIngest) flush(
 			if physical, ok := created[file.content.hash]; ok {
 				file.content.physical = physical
 			}
-			if file.replacement != nil {
-				added, resolution, err = files.recordReplacement(
-					ctx, file.parent, file.sourcePath, file.content, file.replacement,
-				)
-			} else {
-				added, resolution, err = files.recordPreparedFile(ctx, file.parent, file.sourcePath, file.content)
+			for {
+				if file.replacement != nil {
+					added, resolution, err = files.recordReplacement(
+						ctx, file.parent, file.sourcePath, file.content, file.replacement,
+					)
+				} else {
+					added, resolution, err = files.recordPreparedFile(ctx, file.parent, file.sourcePath, file.content)
+				}
+				var rejected *store.RejectedIngestObservationError
+				if !errors.As(err, &rejected) {
+					break
+				}
+				count := files.run.DiscardRejectedObservation(rejected)
+				if count == 0 {
+					break
+				}
+				rep.Skipped -= count
+				for range count {
+					rep.Failed = append(rep.Failed, FileError{Path: reportPath(rejected.Path), Err: rejected})
+				}
 			}
 		}
 		if file.content.hash != "" {
