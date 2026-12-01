@@ -13,6 +13,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type busyActivityCounter struct{ active int }
+
+func (a *busyActivityCounter) Begin() { a.active++ }
+func (a *busyActivityCounter) End()   { a.active-- }
+
+func TestSupervisorTracksBusyActivity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		activity := &busyActivityCounter{}
+		s := NewWithActivity(t.Context(), discardLogger(), activity)
+		step := make(chan struct{})
+		require.NoError(t, s.StartWorker("worker", func(ctx context.Context) error {
+			ReportBusy(ctx, true)
+			<-step
+			ReportBusy(ctx, false)
+			ReportBusy(ctx, false)
+			<-step
+			ReportBusy(ctx, true)
+			<-ctx.Done()
+			return ctx.Err()
+		}))
+		synctest.Wait()
+		assert.Equal(t, 1, activity.active)
+		step <- struct{}{}
+		synctest.Wait()
+		assert.Zero(t, activity.active)
+		step <- struct{}{}
+		synctest.Wait()
+		assert.Equal(t, 1, activity.active)
+		require.NoError(t, s.Shutdown(t.Context()))
+		assert.Zero(t, activity.active)
+	})
+}
+
 func TestSupervisorTracksDeterministicTerminalStates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t.Context(), discardLogger())

@@ -24,7 +24,7 @@ func TestIdleWatchWaitsForBusyJobs(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				tracker := api.NewActivityTracker()
 				logger := slog.New(slog.DiscardHandler)
-				supervisor := jobs.New(t.Context(), logger)
+				supervisor := jobs.NewWithActivity(t.Context(), logger, tracker)
 				defer supervisor.Stop()
 				release := make(chan struct{})
 				require.NoError(t, supervisor.StartWorker("worker", func(ctx context.Context) error {
@@ -34,19 +34,17 @@ func TestIdleWatchWaitsForBusyJobs(t *testing.T) {
 				}))
 				var stops atomic.Int64
 				require.NoError(t, supervisor.Start("daemon.idle-timeout", func(ctx context.Context) error {
-					idleWatch(ctx, tracker, 30*time.Minute, logger, func(context.Context) (bool, error) {
-						return jobsBusy(supervisor), nil
-					}, func() { stops.Add(1) })
+					idleWatch(ctx, tracker, 30*time.Minute, logger, noPendingLocalText, func() { stops.Add(1) })
 					return nil
 				}))
 				synctest.Wait()
 				if busy {
-					time.Sleep(24 * time.Hour)
+					time.Sleep(24*time.Hour - time.Nanosecond)
 					synctest.Wait()
 					assert.Zero(t, stops.Load())
 					close(release)
 					synctest.Wait()
-					time.Sleep(30*time.Minute - time.Nanosecond)
+					time.Sleep(30 * time.Minute)
 					synctest.Wait()
 					assert.Zero(t, stops.Load())
 					time.Sleep(time.Nanosecond)
@@ -59,6 +57,36 @@ func TestIdleWatchWaitsForBusyJobs(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestIdleWatchWaitsAfterShortBusyJob(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tracker := api.NewActivityTracker()
+		logger := slog.New(slog.DiscardHandler)
+		supervisor := jobs.NewWithActivity(t.Context(), logger, tracker)
+		defer supervisor.Stop()
+		var stops atomic.Int64
+		require.NoError(t, supervisor.Start("daemon.idle-timeout", func(ctx context.Context) error {
+			idleWatch(ctx, tracker, 30*time.Minute, logger, noPendingLocalText, func() { stops.Add(1) })
+			return nil
+		}))
+		synctest.Wait()
+		time.Sleep(29 * time.Minute)
+		release := make(chan struct{})
+		require.NoError(t, supervisor.StartWorker("short-job", func(ctx context.Context) error {
+			<-release
+			return nil
+		}))
+		time.Sleep(30 * time.Second)
+		close(release)
+		synctest.Wait()
+		time.Sleep(30*time.Minute - time.Nanosecond)
+		synctest.Wait()
+		assert.Zero(t, stops.Load())
+		time.Sleep(30*time.Second + time.Nanosecond)
+		synctest.Wait()
+		assert.Equal(t, int64(1), stops.Load())
+	})
 }
 
 func TestIdleWatchStopsDaemonAfterQuietTimeout(t *testing.T) {

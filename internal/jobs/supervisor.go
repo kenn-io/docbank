@@ -140,9 +140,10 @@ func ReportErrorSummary(ctx context.Context, err error, summary string) {
 // jobs and cancels the shared root; Shutdown additionally waits for every job
 // to return before the daemon closes resources they may use.
 type Supervisor struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	logger *slog.Logger
+	ctx      context.Context
+	cancel   context.CancelFunc
+	logger   *slog.Logger
+	activity BusyActivity
 
 	mu       sync.Mutex
 	jobs     map[string]*state
@@ -159,7 +160,18 @@ type Supervisor struct {
 	changed chan struct{}
 }
 
+// BusyActivity tracks the lifetime of each busy supervised job.
+type BusyActivity interface {
+	Begin()
+	End()
+}
+
 func New(parent context.Context, logger *slog.Logger) *Supervisor {
+	return NewWithActivity(parent, logger, nil)
+}
+
+// NewWithActivity tracks busy jobs as activity, including their initial run and completion.
+func NewWithActivity(parent context.Context, logger *slog.Logger, activity BusyActivity) *Supervisor {
 	if parent == nil {
 		panic("jobs: nil parent context")
 	}
@@ -168,7 +180,7 @@ func New(parent context.Context, logger *slog.Logger) *Supervisor {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	return &Supervisor{
-		ctx: ctx, cancel: cancel, logger: logger, jobs: make(map[string]*state), done: make(chan struct{}),
+		ctx: ctx, cancel: cancel, logger: logger, activity: activity, jobs: make(map[string]*state), done: make(chan struct{}),
 		changed: make(chan struct{}),
 	}
 }
@@ -205,8 +217,9 @@ func (s *Supervisor) start(name string, run func(context.Context) error, transie
 		return fmt.Errorf("job %q: %w", name, ErrDuplicate)
 	}
 	job := &state{
-		Name: name, Status: StatusRunning, Busy: true, StartedAt: time.Now().UTC(),
+		Name: name, Status: StatusRunning, StartedAt: time.Now().UTC(),
 		transient: transient, worker: worker}
+	s.setBusyLocked(job, true)
 	s.jobs[name] = job
 	s.active++
 	go s.run(job, run)
@@ -235,7 +248,7 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		job.Busy = busy
+		s.setBusyLocked(job, busy)
 	})
 	if job.worker {
 		ctx = context.WithValue(ctx, idleKey{}, func(found bool) (<-chan struct{}, func()) {
@@ -253,6 +266,20 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 		})
 	}
 	runErr = run(ctx)
+}
+
+func (s *Supervisor) setBusyLocked(job *state, busy bool) {
+	if job.Busy == busy {
+		return
+	}
+	job.Busy = busy
+	if s.activity != nil {
+		if busy {
+			s.activity.Begin()
+		} else {
+			s.activity.End()
+		}
+	}
 }
 
 // park records that a worker waits in Idle. The returned function records the
@@ -372,7 +399,7 @@ func (s *Supervisor) finish(job *state, runErr error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	job.FinishedAt = &now
-	job.Busy = false
+	s.setBusyLocked(job, false)
 	switch {
 	case runErr == nil && s.ctx.Err() == nil:
 		job.Status = StatusCompleted
