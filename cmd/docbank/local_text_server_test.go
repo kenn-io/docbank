@@ -327,6 +327,34 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		_, err = connection.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: review.Fingerprint}})
 		require.NoError(t, err)
 	}
+	for _, endpoint := range []string{server.URL + "/api/v1/servers/example", "ftp://example.com/v1"} {
+		body := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: endpoint, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+		plan, planErr := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: body})
+		report, reportErr := exec.CommandContext(t.Context(), bin, "processing", "local", "--dry-run", "--json", "--embedding-server", endpoint, "--embedding-model", body.EmbeddingModel, "--embedding-dimensions", "2").CombinedOutput()
+		if planErr != nil {
+			require.Error(t, reportErr, string(report))
+			require.Contains(t, string(report), "processing_failed")
+			continue
+		}
+		require.NoError(t, reportErr, string(report))
+		var result struct {
+			Available bool                       `json:"available"`
+			Lanes     []processing.LocalTextLane `json:"lanes"`
+		}
+		require.NoError(t, json.Unmarshal(report, &result))
+		require.True(t, result.Available)
+		moved := make(map[string]bool)
+		for _, lane := range result.Lanes {
+			if lane.Moves {
+				moved[lane.Profile] = true
+			}
+		}
+		for _, profile := range plan.Profiles {
+			require.True(t, moved[profile.Name], profile.Name)
+			delete(moved, profile.Name)
+		}
+		require.Empty(t, moved)
+	}
 	require.NoError(t, connection.Close())
 	output, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", server.URL+"/api/v1/servers/example", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
 	require.NoError(t, err, string(output))
@@ -711,6 +739,12 @@ func TestLocalTextServerLanes(t *testing.T) {
 	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
 	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
 	target := processing.LocalTextTarget{EmbeddingServer: "http://server.example/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+	invalid := target
+	invalid.EmbeddingServer = "ftp://example.com/v1"
+	_, _, planErr := localTextServerCandidateWithRetainedMedia(cfg, config.LocalTextConfig{}, invalid, "photos")
+	_, reportErr := localTextServerLanes(cfg, config.LocalTextConfig{}, invalid, "photos")
+	require.ErrorContains(t, planErr, "embed endpoint must use http or https")
+	require.EqualError(t, reportErr, planErr.Error())
 	moves, err := localTextServerLanes(cfg, config.LocalTextConfig{}, target, "photos")
 	require.NoError(t, err)
 	require.True(t, moves["media"].Moves)

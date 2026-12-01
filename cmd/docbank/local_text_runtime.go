@@ -246,6 +246,10 @@ func localTextCandidate(cfg config.Config, mode, name string) (config.Config, er
 }
 
 func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []string, error) {
+	return localTextServerCandidateAndLanes(cfg, choice, target, name, nil)
+}
+
+func localTextServerCandidateAndLanes(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string, moves map[string]processing.LocalTextMove) (config.Config, []string, error) {
 	selected := choice.Targets[name]
 	if !mediaCapable(target.EmbeddingModel) {
 		previous := selected.Media
@@ -260,11 +264,15 @@ func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.
 			}
 		}
 	}
-	return localTextServerCandidateWithBindings(cfg, target, name, selected.Bindings)
+	return localTextServerCandidateWithMoves(cfg, target, name, selected.Bindings, moves)
 }
 
 // localTextServerCandidateWithBindings overlays one recipe with the reviewed server target.
 func localTextServerCandidateWithBindings(cfg config.Config, target processing.LocalTextTarget, name string, saved map[string]string) (config.Config, []string, error) {
+	return localTextServerCandidateWithMoves(cfg, target, name, saved, nil)
+}
+
+func localTextServerCandidateWithMoves(cfg config.Config, target processing.LocalTextTarget, name string, saved map[string]string, moves map[string]processing.LocalTextMove) (config.Config, []string, error) {
 	candidate := cfg
 	candidate.EffectiveProfiles = nil
 	candidate.EmbeddingProfiles = maps.Clone(cfg.EmbeddingProfiles)
@@ -275,7 +283,7 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 		if err != nil {
 			return cfg, nil, err
 		}
-		return localTextServerCandidateWithBindings(local, target, name, saved)
+		return localTextServerCandidateWithMoves(local, target, name, saved, moves)
 	}
 	if !ok {
 		return cfg, nil, processing.ErrProfileNotConfigured
@@ -289,6 +297,20 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 			return cfg, nil, err
 		}
 		move := serverLane(p, target)
+		if moves != nil {
+			if savedName := saved[binding]; savedName != "" {
+				moves[savedName] = move
+				if !move.Moves {
+					moves[savedName] = processing.LocalTextMove{Reason: strings.Replace(move.Reason, "Voyage", "Kit", 1)}
+				}
+				moves[binding] = processing.LocalTextMove{Reason: voyageMediaRetained}
+				if !move.Moves {
+					moves[binding] = move
+				}
+			} else {
+				moves[binding] = move
+			}
+		}
 		if move.Reason != "" {
 			retained = append(retained, name+": "+move.Reason)
 		}
@@ -348,39 +370,12 @@ func serverLane(p config.EmbeddingProfileConfig, target processing.LocalTextTarg
 }
 
 func localTextServerLanes(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (map[string]processing.LocalTextMove, error) {
-	recipe, ok := cfg.ProcessingProfiles[name]
-	if !ok && name == config.LocalTextProfile {
-		var err error
-		cfg, err = localTextCandidate(cfg, "local", name)
-		if err != nil {
-			return nil, err
-		}
-		recipe, ok = cfg.ProcessingProfiles[name]
-	}
-	if !ok {
-		return nil, processing.ErrProfileNotConfigured
-	}
 	moves := make(map[string]processing.LocalTextMove)
-	for _, binding := range recipe.Embeddings {
-		p, err := cfg.EmbeddingProfile(binding)
-		if err != nil {
-			return nil, err
-		}
-		move := serverLane(p, target)
-		if saved := choice.Targets[name].Bindings[binding]; saved != "" {
-			moves[saved] = move
-			if !move.Moves {
-				moves[saved] = processing.LocalTextMove{Reason: strings.Replace(move.Reason, "Voyage", "Kit", 1)}
-			}
-			moves[binding] = processing.LocalTextMove{Reason: voyageMediaRetained}
-			if !move.Moves {
-				moves[binding] = move
-			}
-		} else {
-			moves[binding] = move
-		}
+	_, _, err := localTextServerCandidateAndLanes(cfg, choice, target, name, moves)
+	if errors.Is(err, processing.ErrProfileNotConfigured) && len(moves) > 0 {
+		return moves, nil
 	}
-	return moves, nil
+	return moves, err
 }
 
 // voyageMediaRetained names the media the server can't embed.
