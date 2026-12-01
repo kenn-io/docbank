@@ -47,6 +47,7 @@ type embeddingWorkerCatalog interface {
 	FindReusableEmbeddingSet(ctx context.Context, work store.EmbeddingJobWork, after, semanticID string) (store.EmbeddingSetRecord, error)
 	WriteRevision() uint64
 	ReconcileEmbeddingJobs(ctx context.Context, request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error)
+	RepairEmbeddingWork(ctx context.Context, at time.Time, fingerprints []string, cursor store.EmbeddingRepairCursor) (store.EmbeddingRepairCursor, bool, error)
 	ClaimNextEmbeddingWork(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error)
 	RenewEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time, lease time.Duration) (EmbeddingWorkClaim, error)
 	ReleaseEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time) error
@@ -421,6 +422,8 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 	}
 	processed := 0
 	reconciled := false
+	repaired := false
+	var repairCursor store.EmbeddingRepairCursor
 	for {
 		if err := ctx.Err(); err != nil {
 			return processed, err
@@ -494,6 +497,21 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 				worker.reconcile.settled = !worker.reconcile.retry
 			}
 			reconciled = true
+		}
+		if !repaired {
+			if err := worker.gate.MutateContext(ctx, func() error {
+				var more bool
+				var err error
+				repairCursor, more, err = worker.catalog.RepairEmbeddingWork(ctx, worker.clock().UTC(), worker.descriptorFingerprints, repairCursor)
+				repaired = !more
+				return err
+			}); err != nil {
+				if ctx.Err() != nil {
+					return processed, ctx.Err()
+				}
+				return processed, ErrEmbeddingPersistence
+			}
+			continue
 		}
 		if err := worker.gate.MutateContext(ctx, func() error {
 			var err error

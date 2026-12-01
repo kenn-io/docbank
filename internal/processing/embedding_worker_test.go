@@ -509,6 +509,21 @@ func TestEmbeddingWorkerReconcilesDurableAuthorityBeforeClaim(t *testing.T) {
 	assert.Equal(t, []string{"reconcile", "claim", "claim"}, fixture.catalog.catalogEvents())
 }
 
+func TestEmbeddingWorkerContinuesRepairBeforeClaim(t *testing.T) {
+	t.Parallel()
+	fixture := newEmbeddingWorkerFixture(t)
+	pages := 0
+	fixture.catalog.repairPage = func() bool {
+		pages++
+		return pages < 3
+	}
+	processed, err := fixture.worker(t).ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, processed)
+	require.Equal(t, 3, pages)
+	assert.Equal(t, []string{"reconcile", "repair", "repair", "repair", "claim"}, fixture.catalog.catalogEvents())
+}
+
 func TestEmbeddingRuntimeRegistryClassifiesWithExactExecutingRuntime(t *testing.T) {
 	t.Parallel()
 	fixture := newEmbeddingWorkerFixture(t)
@@ -685,6 +700,7 @@ type embeddingWorkerFakeCatalog struct {
 	writeRevision                   func() uint64
 	reconcilePage                   func(store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error)
 	reconcileError                  func() error
+	repairPage                      func() bool
 	mu                              sync.Mutex
 	queue                           []EmbeddingWork
 	nextEpoch                       int64
@@ -732,6 +748,13 @@ func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, r
 		}
 	}
 	return store.EmbeddingReconcileResult{}, nil
+}
+func (c *embeddingWorkerFakeCatalog) RepairEmbeddingWork(_ context.Context, _ time.Time, _ []string, _ store.EmbeddingRepairCursor) (store.EmbeddingRepairCursor, bool, error) {
+	if c.repairPage != nil {
+		c.events = append(c.events, "repair")
+		return store.EmbeddingRepairCursor{}, c.repairPage(), nil
+	}
+	return store.EmbeddingRepairCursor{}, false, nil
 }
 func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWork(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	c.mu.Lock()
