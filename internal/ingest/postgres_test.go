@@ -38,6 +38,9 @@ func TestFilesystemImportPostgres(t *testing.T) {
 		{"AddTreeStaleDestinationDefaultSelectionDoesNotResurrect", checkAddTreeStaleDestinationDefaultSelectionDoesNotResurrect},
 		{"AddRecordsCompressedLooseAuthority", checkAddRecordsCompressedLooseAuthority},
 		{"PackedDuplicateIngestRemovesLooseCopy", checkPackedDuplicateIngestRemovesLooseCopy},
+		{"RerunDoesNotStageHeldContent", checkRerunDoesNotStageHeldContent},
+		{"RerunDoesNotStageCollisionOrRenamedFile", checkRerunDoesNotStageCollisionOrRenamedFile},
+		{"RerunImportsSameSizeEditWithRestoredModTime", checkRerunImportsSameSizeEditWithRestoredModTime},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()

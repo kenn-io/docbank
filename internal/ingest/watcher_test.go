@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -1443,4 +1444,57 @@ func TestWatcherMissingTagKeepsTrashedTargetFailure(t *testing.T) {
 	defer cancel()
 	err = watcher.run(runCtx, root, nil)
 	require.ErrorContains(t, err, "maps to trashed node")
+}
+
+// After a restart, unchanged watched files write no staging copy, and a file
+// edited while the daemon was down still imports its new bytes.
+func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
+	ing := newTestIngester(t)
+	_, paths := randomTree(t, 5, 8<<20)
+	source := filepath.Dir(paths[0])
+	cfg := config.WatchConfig{
+		Name: "videos", Source: source, Destination: "/archive",
+		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
+	}
+	at := time.Unix(1_700_000_000, 0)
+	scanFresh := func() {
+		t.Helper()
+		watcher, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		root := openWatcherRoot(t, watcher)
+		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
+		at = at.Add(10 * time.Second)
+		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
+		at = at.Add(time.Second)
+	}
+	scanFresh()
+	edited := paths[0]
+	destination := "/archive/" + filepath.Base(edited)
+	before, err := ing.Store.NodeByPath(t.Context(), destination)
+	require.NoError(t, err)
+
+	restore := blockStaging(t, ing)
+	scanFresh()
+	unchanged, err := ing.Store.NodeByPath(t.Context(), destination)
+	require.NoError(t, err)
+	assert.Equal(t, before, unchanged)
+	restore()
+
+	info, err := os.Stat(edited)
+	require.NoError(t, err)
+	replacement := make([]byte, info.Size())
+	_, err = rand.Read(replacement)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(edited, replacement, 0o644))
+	require.NoError(t, os.Chtimes(edited, info.ModTime(), info.ModTime()))
+	scanFresh()
+	after, err := ing.Store.NodeByPath(t.Context(), destination)
+	require.NoError(t, err)
+	assert.Equal(t, before.Revision+1, after.Revision)
+	reader, err := ing.Blobs.OpenContext(t.Context(), after.BlobHash)
+	require.NoError(t, err)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	assert.Equal(t, replacement, data)
 }

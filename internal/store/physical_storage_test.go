@@ -81,3 +81,61 @@ func TestLooseBacklogUsesIndexedPhysicalState(t *testing.T) {
 		Size:           20,
 	}, candidates[1])
 }
+
+// HeldPhysical receipts let an import record bytes the catalog already holds.
+func TestHeldPhysicalReceiptsMatchAuthority(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	const (
+		raw      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		zstd     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		packed   = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+		orphaned = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+		missing  = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	)
+	created := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC).Format(timestampLayout)
+	sizes := map[string]int64{raw: 10, zstd: 20, packed: 40, orphaned: 50}
+	err := s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+		for hash, size := range sizes {
+			if _, err := tx.ExecContext(t.Context(), `INSERT INTO blobs(hash,size,created_at) VALUES(?,?,?)`,
+				hash, size, created); err != nil {
+				return err
+			}
+		}
+		for hash, physical := range map[string]BlobPhysical{
+			raw:    {Encoding: "raw", StoredBytes: 10, PackEligible: true},
+			zstd:   {Encoding: "zstd", StoredBytes: 9, PackEligible: true},
+			packed: {Encoding: "raw", StoredBytes: 40, PackEligible: true},
+		} {
+			if err := writeLooseLocationTx(t.Context(), tx, s.primaryStoreID, hash, physical); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	packedHash, err := packstore.ParseHash(packed)
+	require.NoError(t, err)
+	require.NoError(t, NewPackCatalog(s).RecordPack(t.Context(), packstore.PackRecord{
+		PackID: "01k00000000000000000000000", EntryCount: 1, StoredBytes: 19,
+		CreatedAt: time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC),
+	}, []packstore.Adoption{{Entry: packstore.IndexEntry{
+		Hash: packedHash, PackID: "01k00000000000000000000000",
+		Offset: pack.MinEntryOffset, StoredLen: 19, RawLen: 40,
+	}}}))
+
+	for hash, want := range map[string]BlobPhysical{
+		raw:    {Encoding: "raw", StoredBytes: 10, PackEligible: true},
+		zstd:   {Encoding: "zstd", StoredBytes: 9, PackEligible: true},
+		packed: {Encoding: "raw", StoredBytes: 40, PackEligible: true},
+	} {
+		held, err := s.HeldPhysical(t.Context(), hash)
+		require.NoError(t, err)
+		assert.Equal(t, want, held)
+		require.NoError(t, s.RecordBlob(t.Context(), hash, sizes[hash], held))
+	}
+	_, err = s.HeldPhysical(t.Context(), orphaned)
+	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
+	_, err = s.HeldPhysical(t.Context(), missing)
+	require.ErrorIs(t, err, ErrNotFound)
+}

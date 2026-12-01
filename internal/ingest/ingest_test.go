@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -28,6 +30,8 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/store"
+	docsqlite "go.kenn.io/docbank/sqlite"
+	"go.kenn.io/docbank/sqlite/modernc"
 )
 
 func newTestIngester(t *testing.T) *Ingester {
@@ -51,7 +55,28 @@ func ingesterFixtureWithStore(t *testing.T, s *store.Store, home string, options
 	blobs, err := blob.NewWithOptions(store.NewPackCatalog(s), blobsDir, options)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = blobs.Close() })
-	return &Ingester{Store: s, Blobs: blobs}
+	ing := &Ingester{Store: s, Blobs: blobs}
+	fixtureStagingDirs.Store(ing, filepath.Join(blobsDir, "tmp"))
+	t.Cleanup(func() { fixtureStagingDirs.Delete(ing) })
+	return ing
+}
+
+// fixtureStagingDirs maps each fixture ingester to its blob staging directory.
+var fixtureStagingDirs sync.Map
+
+// blockStaging makes every blob staging write fail until the returned
+// function restores the directory.
+func blockStaging(t *testing.T, ing *Ingester) (restore func()) {
+	t.Helper()
+	dir, _ := fixtureStagingDirs.Load(ing)
+	staging, ok := dir.(string)
+	require.True(t, ok)
+	require.NoError(t, os.RemoveAll(staging))
+	require.NoError(t, os.WriteFile(staging, []byte("not a directory"), 0o600))
+	return func() {
+		require.NoError(t, os.Remove(staging))
+		require.NoError(t, os.Mkdir(staging, 0o700))
+	}
 }
 
 type ingesterFixtureFactory func(*testing.T, blob.Options) *Ingester
@@ -1881,4 +1906,187 @@ func TestUnchangedDuplicateRootsWriteNothing(t *testing.T) {
 			require.Equal(t, before.Bytes(), after.Bytes())
 		})
 	}
+}
+func randomTree(t *testing.T, count, size int) (string, []string) {
+	t.Helper()
+	files := make(map[string]string, count)
+	for i := range count {
+		data := make([]byte, size)
+		_, err := rand.Read(data)
+		require.NoError(t, err)
+		files[fmt.Sprintf("video-%d.bin", i)] = string(data)
+	}
+	src := writeTree(t, files)
+	paths := make([]string, 0, count)
+	for name := range files {
+		paths = append(paths, filepath.Join(src, name))
+	}
+	return src, paths
+}
+
+func TestRerunDoesNotStageHeldContent(t *testing.T) {
+	checkRerunDoesNotStageHeldContent(t, newTestIngesterWithOptions)
+}
+
+// A rerun over files the vault already holds reads and hashes them but
+// writes no staging copy, for raw, compressed, packed, and replaced content.
+func checkRerunDoesNotStageHeldContent(t *testing.T, open ingesterFixtureFactory) {
+	t.Helper()
+	for _, tc := range []struct {
+		name         string
+		options      blob.Options
+		count, size  int
+		compressible bool
+		pack         bool
+		replace      bool
+	}{
+		{name: "raw", count: 5, size: 8 << 20},
+		{name: "compressed", options: blob.ManagedOptions(), count: 1, compressible: true},
+		{name: "packed", options: blob.ManagedOptions(), count: 2, size: 256 << 10, pack: true},
+		{name: "replace", count: 2, size: 256 << 10, replace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ing := open(t, tc.options)
+			src, paths := randomTree(t, tc.count, tc.size)
+			if tc.compressible {
+				require.NoError(t, os.WriteFile(paths[0], []byte(strings.Repeat("compressible line\n", 64<<10)), 0o644))
+			}
+			first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+			require.NoError(t, err)
+			require.Empty(t, first.Failed)
+			require.Equal(t, len(paths), first.Added)
+			if tc.pack {
+				packed, err := ing.Blobs.Maintainer().Pack(t.Context(), packstore.PackOptions{})
+				require.NoError(t, err)
+				require.Equal(t, len(paths), packed.BlobsPacked)
+			}
+
+			blockStaging(t, ing)
+			second, err := ing.AddPathsWithOptions(t.Context(), []string{src}, "/inbox", Options{Replace: tc.replace})
+			require.NoError(t, err)
+			require.Empty(t, second.Failed)
+			assert.Equal(t, 0, second.Added)
+			assert.Equal(t, len(paths), second.Skipped)
+		})
+	}
+}
+
+func TestRerunCompressedDoesNotWriteTempCopy(t *testing.T) {
+	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
+	src := writeTree(t, map[string]string{"report.txt": strings.Repeat("compressible line\n", 64<<10)})
+	first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+	require.NoError(t, err)
+	require.Equal(t, 1, first.Added)
+	blockedTemp := filepath.Join(t.TempDir(), "blocked")
+	require.NoError(t, os.WriteFile(blockedTemp, nil, 0o600))
+	t.Setenv("TMPDIR", blockedTemp)
+	blockStaging(t, ing)
+	second, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+	require.NoError(t, err)
+	require.Empty(t, second.Failed)
+	require.Equal(t, 1, second.Skipped)
+}
+
+func TestRerunDoesNotStageCollisionOrRenamedFile(t *testing.T) {
+	checkRerunDoesNotStageCollisionOrRenamedFile(t, newTestIngesterWithOptions)
+}
+
+func checkRerunDoesNotStageCollisionOrRenamedFile(t *testing.T, open ingesterFixtureFactory) {
+	t.Helper()
+	ing := open(t, blob.Options{})
+	src := writeTree(t, map[string]string{"report.txt": "original"})
+	path := filepath.Join(src, "report.txt")
+	first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+	require.NoError(t, err)
+	require.Equal(t, 1, first.Added)
+	require.NoError(t, os.WriteFile(path, []byte("edited"), 0o644))
+	second, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+	require.NoError(t, err)
+	require.Equal(t, 1, second.Added)
+
+	restore := blockStaging(t, ing)
+	third, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+	require.NoError(t, err)
+	require.Empty(t, third.Failed)
+	require.Equal(t, 1, third.Skipped)
+	restore()
+
+	parent := mustNode(t, ing, "/inbox/"+filepath.Base(src))
+	node, err := ing.Store.ChildByName(t.Context(), parent.ID, "report (2).txt")
+	require.NoError(t, err)
+	_, _, err = ing.Store.Move(t.Context(), node.ID, parent.ID, "renamed.txt", node.Revision)
+	require.NoError(t, err)
+	blockStaging(t, ing)
+	fourth, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+	require.NoError(t, err)
+	require.Empty(t, fourth.Failed)
+	require.Equal(t, 1, fourth.Skipped)
+}
+
+func TestRerunImportsSameSizeEditWithRestoredModTime(t *testing.T) {
+	checkRerunImportsSameSizeEditWithRestoredModTime(t, newTestIngesterWithOptions)
+}
+
+// An edit that keeps the size and modified time still imports its new bytes.
+func checkRerunImportsSameSizeEditWithRestoredModTime(t *testing.T, open ingesterFixtureFactory) {
+	t.Helper()
+	for _, replace := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replace=%t", replace), func(t *testing.T) {
+			ing := open(t, blob.Options{})
+			src := writeTree(t, map[string]string{"report.txt": strings.Repeat("a", 128<<10)})
+			path := filepath.Join(src, "report.txt")
+			first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+			require.NoError(t, err)
+			require.Equal(t, 1, first.Added)
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+
+			edited := strings.Repeat("b", 128<<10)
+			require.NoError(t, os.WriteFile(path, []byte(edited), 0o644))
+			require.NoError(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+			second, err := ing.AddPathsWithOptions(t.Context(), []string{src}, "/inbox", Options{Replace: replace})
+			require.NoError(t, err)
+			require.Empty(t, second.Failed)
+			assert.Equal(t, 1, second.Added)
+
+			parent := mustNode(t, ing, "/inbox/"+filepath.Base(src))
+			children, err := ing.Store.Children(t.Context(), parent.ID)
+			require.NoError(t, err)
+			var found bool
+			for _, child := range children {
+				reader, err := ing.Blobs.OpenContext(t.Context(), child.BlobHash)
+				require.NoError(t, err)
+				data, err := io.ReadAll(reader)
+				require.NoError(t, err)
+				require.NoError(t, reader.Close())
+				found = found || string(data) == edited
+			}
+			assert.True(t, found)
+		})
+	}
+}
+
+func TestRerunRestoresMissingMD5(t *testing.T) {
+	ing := newTestIngester(t)
+	src := writeTree(t, map[string]string{"report.txt": strings.Repeat("content", 10000)})
+	first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+	require.NoError(t, err)
+	require.Equal(t, 1, first.Added)
+	node := mustNode(t, ing, "/inbox/"+filepath.Base(src)+"/report.txt")
+	dir, ok := fixtureStagingDirs.Load(ing)
+	require.True(t, ok)
+	db, err := (modernc.Driver{}).Open(filepath.Join(filepath.Dir(filepath.Dir(dir.(string))), "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting})
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM blob_checksums WHERE blob_sha256 = ?`, node.BlobHash)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	blockStaging(t, ing)
+	second, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+	require.NoError(t, err)
+	require.Empty(t, second.Failed)
+	versions, _, err := ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, versions, 1)
+	assert.Equal(t, node.MD5, versions[0].MD5)
+	assert.NotEmpty(t, versions[0].MD5)
 }
