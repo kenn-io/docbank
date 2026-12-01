@@ -43,10 +43,10 @@ type FolderFile struct {
 	Info fs.FileInfo
 	// Scan numbers the pass that admitted the file, starting at 1. Files from
 	// one pass share it, so a caller can group one pass's work.
-	Progress func(int64) error
-	Scan     uint64
-	check    func() error
-	digest   *string
+	Progress     func(int64) error
+	Scan         uint64
+	check        func() error
+	recordDigest func(string)
 }
 
 // Digest hashes the opened source and records the bytes observed by its scanner.
@@ -76,8 +76,8 @@ func (file FolderFile) Digest(ctx context.Context) (string, error) {
 		return "", ErrSourceChanged
 	}
 	digest := hash.SHA256()
-	if file.digest != nil {
-		*file.digest = digest
+	if file.recordDigest != nil {
+		file.recordDigest(digest)
 	}
 	return digest, nil
 }
@@ -182,7 +182,12 @@ func NewFolderScanner(
 		if !expected.matches(fingerprintOpenFile(f, before, expected.change != 0)) {
 			return ErrSourceChanged
 		}
-		file := FolderFile{Ref: ref, File: f, Info: before, Scan: scanner.scans, digest: &observation.digest, check: func() error {
+		file := FolderFile{Ref: ref, File: f, Info: before, Scan: scanner.scans, recordDigest: func(digest string) {
+			if observation.digest != "" && observation.digest != digest {
+				observation.unchangedSince = w.now()
+			}
+			observation.digest = digest
+		}, check: func() error {
 			after, statErr := f.Stat()
 			if statErr != nil {
 				return &SourceAccessError{Err: fmt.Errorf("rechecking folder file: %w", statErr)}

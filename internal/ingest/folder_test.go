@@ -84,6 +84,45 @@ func TestFolderWatchFutureMtimeInterruptedFileKeepsAge(t *testing.T) {
 	}
 }
 
+func TestFolderWatchFutureMtimeEditDuringUploadRestartsAge(t *testing.T) {
+	source := writeTree(t, map[string]string{"report.txt": "first"})
+	path := filepath.Join(source, "report.txt")
+	t0 := time.Now().Truncate(time.Second)
+	future := t0.Add(4 * time.Hour)
+	require.NoError(t, os.Chtimes(path, future, future))
+	attempts := 0
+	scanner, err := NewFolderScanner(config.WatchConfig{
+		Name: "future", Source: source, Destination: "/archive", SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
+	}, func(ctx context.Context, file FolderFile) error {
+		attempts++
+		_, err := file.Digest(ctx)
+		require.NoError(t, err)
+		if attempts == 1 {
+			require.NoError(t, os.WriteFile(path, []byte("other"), 0600))
+			require.NoError(t, os.Chtimes(path, future, future))
+			_, err = file.File.Seek(0, 0)
+			require.NoError(t, err)
+			_, err = file.Digest(ctx)
+			require.NoError(t, err)
+			return ErrSourceChanged
+		}
+		return nil
+	}, failOnReject(t))
+	require.NoError(t, err)
+	w := scanner.watcher
+	w.observeFile = func(source watchSource, _ bool) (watchFileState, error) { return source.observe(false) }
+	root, err := scanner.openRoot()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0))
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(time.Hour)))
+	require.Equal(t, 1, attempts)
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(70*time.Minute)))
+	require.Equal(t, 1, attempts)
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(2*time.Hour)))
+	require.Equal(t, 2, attempts)
+}
+
 func TestFolderWatchRechecksDigestsAndSettlesContentChanges(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
