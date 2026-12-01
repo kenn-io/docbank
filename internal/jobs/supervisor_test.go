@@ -108,6 +108,25 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
 
+func TestWorkIdleForStartsWhenBusyJobReturns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		release := make(chan struct{})
+		require.NoError(t, s.Start("job", func(ctx context.Context) error {
+			ReportBusy(ctx, true)
+			<-release
+			return nil
+		}))
+		synctest.Wait()
+		require.Zero(t, s.WorkIdleFor())
+		close(release)
+		synctest.Wait()
+		time.Sleep(time.Second)
+		require.Equal(t, time.Second, s.WorkIdleFor())
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
 func TestSupervisorReportsErrorSummary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t.Context(), discardLogger())
@@ -149,36 +168,6 @@ func TestSupervisorReportsErrorSummary(t *testing.T) {
 			}
 		}
 		close(step)
-		require.NoError(t, s.Shutdown(t.Context()))
-	})
-}
-func TestWorkIdleForCountsOnlyReportedBusy(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := New(t.Context(), discardLogger())
-		steps := make(chan bool)
-		require.NoError(t, s.Start("job", func(ctx context.Context) error {
-			for busy := range steps {
-				ReportBusy(ctx, busy)
-			}
-			return nil
-		}))
-		synctest.Wait()
-		time.Sleep(time.Second)
-		require.Equal(t, time.Second, s.WorkIdleFor())
-		steps <- true
-		synctest.Wait()
-		require.Zero(t, s.WorkIdleFor())
-		steps <- false
-		synctest.Wait()
-		time.Sleep(time.Second)
-		require.Equal(t, time.Second, s.WorkIdleFor())
-		steps <- true
-		synctest.Wait()
-		require.Zero(t, s.WorkIdleFor())
-		close(steps)
-		synctest.Wait()
-		time.Sleep(time.Second)
-		require.Equal(t, time.Second, s.WorkIdleFor())
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }

@@ -189,11 +189,11 @@ minutes) with no requests or background jobs working, such as a mailbox import.
 This keeps spawned daemons from accumulating across sessions. Set
 `idle_timeout = "0"` to disable idle shutdown. A foreground `docbank daemon run`
 and any daemon hosting MCP HTTP never idle out; they run until signaled or
-stopped. Daemons started with `daemon start` or `daemon
-restart`, along with their upgrade replacements, behave the same way. `daemon
-start` leaves a compatible automatic daemon unchanged, and `daemon restart`
-keeps it running. An open photo event stream counts as an in-flight request, so
-a visible Photos tab keeps a background daemon from reaching its idle timeout.
+stopped. Daemons started with `daemon start` or `daemon restart`, along with
+their upgrade replacements, behave the same way. `daemon start` leaves a
+compatible automatic daemon unchanged, and `daemon restart` keeps it running. An
+open photo event stream counts as an in-flight request, so a visible Photos tab
+keeps a background daemon from reaching its idle timeout.
 
 ## Background tasks
 

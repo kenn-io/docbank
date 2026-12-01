@@ -205,9 +205,9 @@ exclude_patterns = ["*.swp"]
   requests or background jobs working, such as a mailbox import, before exiting
   on its own. Setting `"0"` disables idle shutdown. A fresh `daemon start`,
   `daemon restart`, or foreground `daemon run` ignores this setting and never
-  idles out. Because `daemon start` reuses a compatible
-  automatic daemon with its existing idle policy, run `daemon restart` to keep
-  it running. A daemon hosting MCP HTTP also never idles out.
+  idles out. Because `daemon start` reuses a compatible automatic daemon with
+  its existing idle policy, run `daemon restart` to keep it running. A daemon
+  hosting MCP HTTP also never idles out.
 - **`[web] enabled`.** Controls whether the daemon serves the embedded web
   application. Running `docbank web` starts or reconnects to the compatible
   daemon and opens an authenticated browser session on a fresh per-daemon

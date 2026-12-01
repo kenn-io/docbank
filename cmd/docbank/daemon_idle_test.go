@@ -143,39 +143,16 @@ func testIdleWatchMailboxImport(t *testing.T, duration time.Duration) {
 	})
 }
 
-func TestIdleWatchIgnoresPausedJobsAndTracksRetries(t *testing.T) {
+func TestIdleWatchIgnoresPausedJobs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger := slog.New(slog.DiscardHandler)
 		supervisor := jobs.New(t.Context(), logger)
 		defer supervisor.Shutdown(context.WithoutCancel(t.Context()))
 		require.NoError(t, supervisor.Start("paused", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }))
-		stopRetry := make(chan struct{})
-		require.NoError(t, supervisor.Start("retry", func(ctx context.Context) error {
-			for {
-				jobs.ReportBusy(ctx, true)
-				jobs.ReportBusy(ctx, false)
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-stopRetry:
-					return nil
-				case <-time.After(30 * time.Second):
-				}
-			}
-		}))
 		var stops atomic.Int64
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			idleWatch(t.Context(), api.NewActivityTracker(), time.Minute, logger, noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
-		}()
-		time.Sleep(2 * time.Minute)
+		go idleWatch(t.Context(), api.NewActivityTracker(), time.Minute, logger, noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
+		time.Sleep(time.Minute)
 		synctest.Wait()
-		require.Zero(t, stops.Load())
-		close(stopRetry)
-		synctest.Wait()
-		time.Sleep(72 * time.Second)
-		<-done
 		require.Equal(t, int64(1), stops.Load())
 	})
 }

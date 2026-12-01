@@ -171,7 +171,7 @@ func New(parent context.Context, logger *slog.Logger) *Supervisor {
 	ctx, cancel := context.WithCancel(parent)
 	return &Supervisor{
 		ctx: ctx, cancel: cancel, logger: logger, jobs: make(map[string]*state), done: make(chan struct{}),
-		changed: make(chan struct{}), lastWork: time.Now(),
+		changed: make(chan struct{}),
 	}
 }
 
