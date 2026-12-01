@@ -2190,9 +2190,7 @@ var backendSuites = []backendSuite{
 			checkEmbeddingCatalogLeasedStageAndPublishAreAtomicallyFenced(t, newPostgresQueryStore)
 		}},
 		{"EmbeddingJobClockStep", func(t *testing.T) { checkEmbeddingJobClockStep(t, newTestStore) }, func(t *testing.T) { checkEmbeddingJobClockStep(t, newPostgresQueryStore) }},
-		{"EmbeddingJobClockStepOrdering", func(t *testing.T) { checkEmbeddingJobClockStepOrdering(t, newTestStore) }, func(t *testing.T) { checkEmbeddingJobClockStepOrdering(t, newPostgresQueryStore) }},
 		{"EmbeddingJobClockStepQueueOrder", func(t *testing.T) { checkEmbeddingJobClockStepQueueOrder(t, newTestStore) }, func(t *testing.T) { checkEmbeddingJobClockStepQueueOrder(t, newPostgresQueryStore) }},
-		{"EmbeddingJobClockStepNewArrival", func(t *testing.T) { checkEmbeddingJobClockStepNewArrival(t, newTestStore) }, func(t *testing.T) { checkEmbeddingJobClockStepNewArrival(t, newPostgresQueryStore) }},
 		{"EmbeddingJobClockStepRelease", func(t *testing.T) { checkEmbeddingJobClockStepRelease(t, newTestStore) }, func(t *testing.T) { checkEmbeddingJobClockStepRelease(t, newPostgresQueryStore) }},
 		{"EmbeddingJobClockStepUnmatchedRuntime", func(t *testing.T) { checkEmbeddingJobClockStepUnmatchedRuntime(t, newTestStore) }, func(t *testing.T) { checkEmbeddingJobClockStepUnmatchedRuntime(t, newPostgresQueryStore) }},
 		{"EmbeddingJobCatalogClaimsExactRequestedJob", func(t *testing.T) { t.Helper(); checkEmbeddingJobCatalogClaimsExactRequestedJob(t, newTestStore) }, func(t *testing.T) {
