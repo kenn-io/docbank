@@ -1,6 +1,7 @@
 package hostedvault_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -56,9 +58,12 @@ type hostingService struct {
 	redirect bool
 	// refuseHandshakes answers that many handshakes with 401.
 	refuseHandshakes int
-	// unavailable answers that many opens, renewals, and releases with
-	// "unavailable".
-	unavailable int
+	// refusals answers that many opens, renewals, and releases with refusal,
+	// "unavailable" unless set.
+	refusals int
+	refusal  provider.Status
+	// stallRelease makes the next release wait until Docbank gives up.
+	stallRelease bool
 	// loseOpen grants the next open but loses the answer on its way back.
 	loseOpen bool
 	// duringDocument runs while the vault holds a document request, before
@@ -111,7 +116,19 @@ func (s *hostingService) providers() (config.HostedProvidersFile, error) {
 func (s *hostingService) mount() string { return s.server.URL + "/documents/" + s.mountVault.String() }
 
 // exchange answers the helper side.
-func (s *hostingService) exchange(_ context.Context, helper []string, request provider.Request) (provider.Response, error) {
+func (s *hostingService) exchange(ctx context.Context, helper []string, request provider.Request) (provider.Response, error) {
+	if request.Operation == provider.OperationRelease {
+		s.mu.Lock()
+		stall := s.stallRelease
+		s.stallRelease = false
+		s.mu.Unlock()
+		if stall {
+			<-ctx.Done()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return provider.Response{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked = append(s.asked, request)
@@ -141,15 +158,15 @@ func (s *hostingService) exchange(_ context.Context, helper []string, request pr
 			}
 			break
 		}
-		if s.unavailable > 0 {
-			s.unavailable--
-			response.Status = provider.StatusUnavailable
-			break
-		}
 		if s.loseOpen {
 			s.loseOpen = false
 			issue(request.RequestID, 1)
 			return provider.Response{}, errors.New("the helper's answer was lost")
+		}
+		if s.refusals > 0 {
+			s.refusals--
+			response.Status = cmp.Or(s.refusal, provider.StatusUnavailable)
+			break
 		}
 		if !s.approved {
 			response.Status = provider.StatusApprovalRequired
@@ -158,16 +175,16 @@ func (s *hostingService) exchange(_ context.Context, helper []string, request pr
 		}
 		response.Status, response.Access = provider.StatusReady, issue(request.RequestID, 1)
 	case provider.OperationRenew:
-		if s.unavailable > 0 {
-			s.unavailable--
-			response.Status = provider.StatusUnavailable
+		if s.refusals > 0 {
+			s.refusals--
+			response.Status = cmp.Or(s.refusal, provider.StatusUnavailable)
 			break
 		}
 		response.Status, response.Access = provider.StatusReady, issue(request.OpenRequestID, request.Generation+1)
 	case provider.OperationRelease:
-		if s.unavailable > 0 {
-			s.unavailable--
-			response.Status = provider.StatusUnavailable
+		if s.refusals > 0 {
+			s.refusals--
+			response.Status = cmp.Or(s.refusal, provider.StatusUnavailable)
 			break
 		}
 		delete(s.opens, request.OpenRequestID)
@@ -228,7 +245,7 @@ func (s *hostingService) forwarder(t *testing.T) *hostedvault.Forwarder {
 	forwarder := hostedvault.New(hostedvault.Options{
 		Providers: s.providers, Exchange: s.exchange, Client: s.server.Client(), Now: s.clock,
 	})
-	t.Cleanup(func() { assert.NoError(t, forwarder.Close()) })
+	t.Cleanup(func() { assert.NoError(t, forwarder.Close(context.WithoutCancel(t.Context()))) })
 	return forwarder
 }
 
@@ -366,7 +383,7 @@ func TestForwarderAsksForUploadOnlyWhenAddingDocuments(t *testing.T) {
 	require.Equal(t, http.StatusOK, serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "").Code)
 	require.Equal(t, service.received[0].Header.Get("Authorization"), service.received[3].Header.Get("Authorization"))
 
-	require.NoError(t, forwarder.Close())
+	require.NoError(t, forwarder.Close(t.Context()))
 	require.Empty(t, service.opens, "stopping ends every open")
 	requireRefused(t, serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), ""),
 		http.StatusServiceUnavailable, "stopping")
@@ -536,7 +553,7 @@ func TestForwarderKeepsANewerOpenWhenAnOlderOneEnds(t *testing.T) {
 	require.Equal(t, []provider.Operation{"discover", "open", "discover", "open"}, service.operations(),
 		"the newer open still serves the vault")
 	newer := service.asked[3].RequestID
-	require.NoError(t, forwarder.Close())
+	require.NoError(t, forwarder.Close(t.Context()))
 	require.NotContains(t, service.opens, newer, "stopping ends the newer open")
 }
 
@@ -548,43 +565,72 @@ func TestForwarderEndsOpensItCouldNotConfirmWhenItStops(t *testing.T) {
 	get := func(forwarder *hostedvault.Forwarder, service *hostingService) *httptest.ResponseRecorder {
 		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
 	}
+	for _, refusal := range []struct {
+		status provider.Status
+		code   int
+		answer string
+	}{
+		{provider.StatusUnavailable, http.StatusServiceUnavailable, "provider_unavailable"},
+		{provider.StatusSignInRequired, http.StatusForbidden, "sign_in_required"},
+	} {
+		t.Run("lost open then "+string(refusal.status), func(t *testing.T) {
+			t.Parallel()
+			service := newHostingService(t)
+			service.approved, service.loseOpen = true, true
+			service.refusals, service.refusal = 1, refusal.status
+			forwarder := service.forwarder(t)
+			requireRefused(t, get(forwarder, service), http.StatusServiceUnavailable, "provider_unavailable")
+			requireRefused(t, get(forwarder, service), refusal.code, refusal.answer)
+			require.Equal(t, service.asked[1].RequestID, service.asked[2].RequestID, "the open is asked about again")
+			require.NoError(t, forwarder.Close(t.Context()))
+			require.Empty(t, service.opens)
+		})
 
-	t.Run("lost open", func(t *testing.T) {
-		t.Parallel()
-		service := newHostingService(t)
-		service.approved, service.loseOpen, service.unavailable = true, true, 1
-		forwarder := service.forwarder(t)
-		requireRefused(t, get(forwarder, service), http.StatusServiceUnavailable, "provider_unavailable")
-		requireRefused(t, get(forwarder, service), http.StatusServiceUnavailable, "provider_unavailable")
-		require.Equal(t, service.asked[1].RequestID, service.asked[2].RequestID, "the open is asked about again")
-		require.NoError(t, forwarder.Close())
-		require.Empty(t, service.opens)
-	})
+		t.Run("expired credential then "+string(refusal.status), func(t *testing.T) {
+			t.Parallel()
+			service := newHostingService(t)
+			service.approved = true
+			forwarder := service.forwarder(t)
+			require.Equal(t, http.StatusOK, get(forwarder, service).Code)
+			service.advance(credentialLife)
+			service.refusals, service.refusal = 1, refusal.status
+			requireRefused(t, get(forwarder, service), refusal.code, refusal.answer)
+			require.Len(t, service.received, 1, "an expired credential is not sent")
+			require.Equal(t, http.StatusOK, get(forwarder, service).Code)
+			require.Equal(t, []provider.Operation{"discover", "open", "renew", "renew"}, service.operations())
+			require.NoError(t, forwarder.Close(t.Context()))
+			require.Empty(t, service.opens)
+		})
+	}
 
 	t.Run("unconfirmed release", func(t *testing.T) {
 		t.Parallel()
 		service := newHostingService(t)
-		service.approved, service.conflict, service.unavailable = true, true, 1
+		service.approved, service.conflict, service.refusals = true, true, 1
 		forwarder := service.forwarder(t)
 		requireRefused(t, get(forwarder, service), http.StatusServiceUnavailable, "open_replaced")
 		require.Len(t, service.opens, 1)
-		require.NoError(t, forwarder.Close())
+		require.NoError(t, forwarder.Close(t.Context()))
 		require.Empty(t, service.opens)
 	})
+}
 
-	t.Run("expired credential", func(t *testing.T) {
-		t.Parallel()
-		service := newHostingService(t)
-		service.approved = true
-		forwarder := service.forwarder(t)
-		require.Equal(t, http.StatusOK, get(forwarder, service).Code)
-		service.advance(credentialLife)
-		service.unavailable = 1
-		requireRefused(t, get(forwarder, service), http.StatusServiceUnavailable, "provider_unavailable")
-		require.Len(t, service.received, 1, "an expired credential is not sent")
-		require.Equal(t, http.StatusOK, get(forwarder, service).Code)
-		require.Equal(t, []provider.Operation{"discover", "open", "renew", "renew"}, service.operations())
-		require.NoError(t, forwarder.Close())
-		require.Empty(t, service.opens)
+// A helper that never answers one release does not keep the daemon from
+// ending its other opens before it gives up.
+func TestForwarderEndsOtherOpensWhileOneReleaseStalls(t *testing.T) {
+	t.Parallel()
+	service := newHostingService(t)
+	service.approved = true
+	forwarder := service.forwarder(t)
+	require.Equal(t, http.StatusOK, serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "").Code)
+	require.Equal(t, http.StatusOK,
+		serve(t, forwarder, http.MethodPost, service.path("/api/v1/uploads?parent_path=/&name=a.txt"), "hello").Code)
+	service.stallRelease = true
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		require.ErrorIs(t, forwarder.Close(ctx), context.DeadlineExceeded)
 	})
+	require.Len(t, service.opens, 1, "only the stalled open is left")
 }

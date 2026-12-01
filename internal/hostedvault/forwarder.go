@@ -35,9 +35,6 @@ const handshakeLimit = 16 << 10
 // requests at once then starts one helper, not one for each request.
 const approvalPoll = 2 * time.Second
 
-// releaseTimeout bounds ending every open when the daemon stops.
-const releaseTimeout = 15 * time.Second
-
 // Options configures a Forwarder. Only Providers is required.
 type Options struct {
 	// Providers loads the saved provider connections.
@@ -501,7 +498,7 @@ func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Co
 		// was lost. End it, so that credential stops working, and open again.
 		a.forwarder.abandon(ctx, open)
 		return refuse(http.StatusServiceUnavailable, "open_replaced", "Docbank is opening the vault again; try again")
-	case provider.StatusUnavailable:
+	case provider.StatusUnavailable, provider.StatusSignInRequired:
 		// An earlier answer to this request may have been lost after the
 		// service granted it. Keep the request, so the next try asks about
 		// the same open and Close can end it.
@@ -531,12 +528,13 @@ func (a asker) renew(ctx context.Context, open *vaultOpen) error {
 		a.forwarder.grant(open, *response.Access)
 		return nil
 	}
-	if response.Status == provider.StatusUnavailable {
+	if response.Status == provider.StatusUnavailable || response.Status == provider.StatusSignInRequired {
 		if usable {
 			return nil
 		}
-		// The service may still honor the open. Keep it so the next request
-		// renews it and Close can end it, and forward nothing meanwhile.
+		// The service may still honor the open. Keep it so the next request,
+		// after the person signs in if needed, renews it and Close can end it.
+		// Forward nothing meanwhile.
 		return a.refused(response)
 	}
 	// The open is over. The next request starts a new one.
@@ -599,31 +597,33 @@ func (f *Forwarder) handshake(ctx context.Context, open *vaultOpen) error {
 }
 
 // Close ends every open, so the credentials the daemon held stop working.
-// It reports the opens the service did not confirm as ended.
-func (f *Forwarder) Close() error {
+// The releases run together, so a helper that does not answer delays no
+// other, and all of them stop when ctx ends. It reports the opens the service
+// did not confirm as ended.
+func (f *Forwarder) Close(ctx context.Context) error {
 	f.mu.Lock()
 	f.closed = true
 	opens := f.opens
 	f.opens = map[openKey]*vaultOpen{}
 	f.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
-	defer cancel()
-	var failures []error
+	var pending []unreleased
 	for _, open := range opens {
+		// Waits for a request still asking the helper about this open.
 		open.mu.Lock()
-		pending := open.unreleased
+		pending = append(pending, open.unreleased...)
 		if open.request != nil {
 			pending = append(pending, unreleased{*open.request, asker{forwarder: f, name: open.name, entry: open.entry}})
-		}
-		for _, held := range pending {
-			if err := held.via.release(ctx, held.request); err != nil {
-				failures = append(failures, err)
-			}
 		}
 		open.end()
 		open.unreleased = nil
 		open.mu.Unlock()
 	}
+	failures := make([]error, len(pending))
+	var wg sync.WaitGroup
+	for i, held := range pending {
+		wg.Go(func() { failures[i] = held.via.release(ctx, held.request) })
+	}
+	wg.Wait()
 	return errors.Join(failures...)
 }

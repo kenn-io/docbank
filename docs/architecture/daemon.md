@@ -54,18 +54,21 @@ During graceful shutdown, the daemon:
 
 1. Cancels background tasks.
 2. Drains in-flight HTTP requests.
-3. Waits for background tasks to return.
-4. Closes the store.
-5. Releases the vault lock.
-6. Removes the runtime record used for discovery.
+3. Ends its [hosted vault](../usage/providers.md#use-a-hosted-vault) opens
+   through each provider's helper.
+4. Waits for background tasks to return.
+5. Closes the store.
+6. Releases the vault lock.
+7. Removes the runtime record used for discovery.
 
-HTTP draining and background-task draining each have a ten-second ceiling.
+HTTP draining, ending hosted vault opens, and background-task draining each
+have a ten-second ceiling.
 If a daemon hosts MCP HTTP, it drains MCP first for at most half of the HTTP
 budget so in-flight MCP reads can finish against its API. Any read still
 running after that is canceled, leaving the rest of the budget for the API.
-Clients allow 25 seconds for graceful exit before forcing termination, which
-gives scheduling and cleanup extra time without cutting into either drain
-budget.
+Clients allow 35 seconds for graceful exit before forcing termination, which
+gives scheduling and cleanup extra time without cutting into any of those
+budgets.
 
 During API shutdown, the daemon invalidates cached query snapshots, rejects new
 snapshot builds, and signals active builders before waiting for cleanup. It

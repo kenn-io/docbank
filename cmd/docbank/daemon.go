@@ -814,7 +814,10 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	hostedVaults := hostedvault.New(hostedvault.Options{Providers: loadProviders, Logger: logger})
 	// Ends every hosted vault open after the last request has finished.
 	defer func() {
-		if err := hostedVaults.Close(); err != nil {
+		// Runs after sigCtx ends, so it must not inherit that cancellation.
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), daemonconn.HostedReleaseTimeout)
+		defer cancel()
+		if err := hostedVaults.Close(releaseCtx); err != nil {
 			logger.Warn("hosted vault opens were not all ended", "error", err)
 		}
 	}()
