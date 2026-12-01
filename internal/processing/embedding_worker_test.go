@@ -2041,6 +2041,7 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 }
 
 func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
 		fake.runtime.failures[request.BindingID] = []error{errors.New("secret provider response")}
