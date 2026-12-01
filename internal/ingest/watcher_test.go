@@ -517,19 +517,18 @@ func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
 			require.NoError(t, err)
 			root := openWatcherRoot(t, watcher)
 			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
-			start := t0
 			if tc.setup != nil {
 				tc.setup(t, watcher, root, t0)
 			}
-			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, start.Add(59*time.Minute)))
+			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(59*time.Minute)))
 			_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
 			require.ErrorIs(t, err, store.ErrNotFound)
-			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, start.Add(time.Hour)))
+			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Hour)))
 			if tc.retry {
 				_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
 				require.ErrorIs(t, err, store.ErrNotFound)
 				require.Equal(t, 1, attempts)
-				require.NoError(t, scanWatcherAt(t.Context(), watcher, root, start.Add(70*time.Minute)))
+				require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(70*time.Minute)))
 			}
 			_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
 			require.NoError(t, err)
