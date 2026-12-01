@@ -50,7 +50,7 @@ func TestAddRecoversMissingAuthorityWhenLaterInputPublishesFirst(t *testing.T) {
 			require.NoError(t, store.NewPackCatalog(ing.Store).DeleteIndexEntry(t.Context(), packstore.Hash(hash)))
 			_, err = ing.Store.PhysicalContent(t.Context(), hash)
 			require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
-			loose, err := ing.Blobs.List()
+			loose, err := ing.Blobs.List(t.Context())
 			require.NoError(t, err)
 			require.Empty(t, loose)
 
@@ -305,7 +305,7 @@ func TestAddCancellationCleansUncommittedPackedDuplicates(t *testing.T) {
 	require.Len(t, report.Failed, 1)
 	require.ErrorIs(t, report.Failed[0].Err, store.ErrExists)
 	assert.Empty(t, report.IngestID)
-	loose, err := ing.Blobs.List()
+	loose, err := ing.Blobs.List(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, loose, "cancellation must clean the seven remaining prepared duplicates")
 	_, err = ing.Store.NodeByPath(t.Context(), "/new")

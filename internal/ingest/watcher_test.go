@@ -1397,7 +1397,7 @@ func TestWatcherTagsImportedFiles(t *testing.T) {
 		assert.Equal(t, i+2, versions, "each edit must be recorded while new imports are blocked")
 		_, err = ing.Store.NodeByPath(t.Context(), "/archive/new.txt")
 		require.ErrorIs(t, err, store.ErrNotFound)
-		loose, err := ing.Blobs.ListDetailed()
+		loose, err := ing.Blobs.ListDetailed(t.Context())
 		require.NoError(t, err)
 		assert.NotContains(t, loose, fmt.Sprintf("%x", sha256.Sum256([]byte(pendingContents[i]))), "rejected source must not publish a loose blob")
 	}

@@ -102,7 +102,7 @@ func TestAbandonedMailboxChunksAreCollected(t *testing.T) {
 					return err
 				}))
 				require.Equal(t, 1, report.RemovedBlobs)
-				physical, err := f.Blobs.ListDetailed()
+				physical, err := f.Blobs.ListDetailed(t.Context())
 				require.NoError(t, err)
 				require.NotContains(t, physical, c.SHA256)
 			})
@@ -174,7 +174,7 @@ func checkFailedMailboxTransferIsCollected(t *testing.T, f *Service) {
 		_, err := processing.GarbageCollect(ctx, f.Store, f.Blobs, processing.GCOptions{})
 		return err
 	}))
-	physical, err := f.Blobs.ListDetailed()
+	physical, err := f.Blobs.ListDetailed(t.Context())
 	require.NoError(t, err)
 	require.Empty(t, physical)
 }

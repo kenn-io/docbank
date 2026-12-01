@@ -28,11 +28,11 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	}) (*storageStatusOutput, error) {
 		stats, err := d.Blobs.Stats(ctx)
 		if err != nil {
-			return nil, FromStoreError(err)
+			return nil, storageReportError("measuring physical storage", err)
 		}
 		stores, err := storageStoreStatuses(ctx, d, in.Refresh)
 		if err != nil {
-			return nil, FromStoreError(err)
+			return nil, storageReportError("reading blob-store status", err)
 		}
 		return &storageStatusOutput{Body: StorageStatus{
 			LooseBlobs: stats.LooseBlobs, LooseBytes: stats.LooseBytes,
@@ -503,7 +503,7 @@ func addRepackReport(total *processing.RepackReport, page processing.RepackRepor
 // leaves reconcilable row-without-file state, never the reverse.
 func runGC(ctx context.Context, d Deps, run bool) (GCReport, error) {
 	report := GCReport{Run: run}
-	loose, err := d.Blobs.ListDetailed()
+	loose, err := d.Blobs.ListDetailed(ctx)
 	if err != nil {
 		return GCReport{}, FromStoreError(err)
 	}
@@ -594,7 +594,7 @@ func runGC(ctx context.Context, d Deps, run bool) (GCReport, error) {
 	// A second full daemon-only scan therefore sees only pre-existing orphans
 	// and loose copies whose packed-authority row was just removed. This order
 	// prevents double-counting ordinary loose-authoritative candidates.
-	remaining, err := d.Blobs.ListDetailed()
+	remaining, err := d.Blobs.ListDetailed(ctx)
 	if err != nil {
 		return GCReport{}, FromStoreError(err)
 	}

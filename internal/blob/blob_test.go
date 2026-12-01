@@ -95,7 +95,7 @@ func TestCompressedWriteReceiptAndVerifiedRoundTrip(t *testing.T) {
 
 	assertVerifiedBlob(t, bs, receipt.Hash, content)
 
-	listed, err := bs.List()
+	listed, err := bs.List(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int64{receipt.Hash: receipt.StoredSize}, listed)
 }
@@ -185,7 +185,7 @@ func TestCompressedWritePreservesReadAheadFailure(t *testing.T) {
 			bs := newTestBlobStoreWithOptions(t, Options{LooseCompression: testLooseCompression()})
 			_, err := bs.WriteDetailedContext(t.Context(), tc.reader)
 			require.ErrorIs(t, err, tc.err)
-			blobs, err := bs.List()
+			blobs, err := bs.List(t.Context())
 			require.NoError(t, err)
 			require.Empty(t, blobs)
 		})
@@ -225,7 +225,7 @@ func TestCompressedWriteHonorsCancelledReadAhead(t *testing.T) {
 	_, err := bs.WriteDetailedContext(ctx, reader)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, reads)
-	blobs, err := bs.List()
+	blobs, err := bs.List(t.Context())
 	require.NoError(t, err)
 	require.Empty(t, blobs)
 }
@@ -257,7 +257,7 @@ func TestLegacyRawLooseObjectRemainsVerifiedReadable(t *testing.T) {
 
 	assertVerifiedBlob(t, bs, hash, content)
 
-	listed, err := bs.List()
+	listed, err := bs.List(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int64{hash: int64(len(content))}, listed)
 }
@@ -270,7 +270,7 @@ func TestListCountsBothLooseRepresentations(t *testing.T) {
 	require.Equal(t, packstore.LooseEncodingZstd, receipt.Encoding)
 	require.NoError(t, os.WriteFile(bs.path(receipt.Hash), content, 0o600))
 
-	listed, err := bs.List()
+	listed, err := bs.List(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, int64(len(content))+receipt.StoredSize, listed[receipt.Hash])
 }
@@ -688,4 +688,64 @@ func (s *Store) compressedPath(hash string) string {
 		return ""
 	}
 	return s.layout.CompressedLoosePath(parsed)
+}
+
+// cancelAfterContext reports no error for its first live calls to Err, then
+// context.Canceled. It ends the context after a walk has started, without a
+// timer or a hook in the code under test.
+type cancelAfterContext struct {
+	context.Context
+
+	live int
+}
+
+func (c *cancelAfterContext) Err() error {
+	if c.live > 0 {
+		c.live--
+		return nil
+	}
+	return context.Canceled
+}
+
+func TestListDetailedStopsWhenContextEnds(t *testing.T) {
+	t.Run("canceled before the walk reads the blob directory", func(t *testing.T) {
+		bs := newTestBlobStore(t)
+		// A walk that read the directory would report the missing directory
+		// instead of the cancellation.
+		require.NoError(t, os.RemoveAll(bs.dir))
+		t.Cleanup(func() { require.NoError(t, os.MkdirAll(filepath.Join(bs.dir, "tmp"), 0o700)) })
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		inventory, err := bs.ListDetailed(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, inventory)
+	})
+
+	bs := newTestBlobStoreWithOptions(t, Options{LooseCompression: testLooseCompression()})
+	compressible := []byte(strings.Repeat("dual representation\n", 256))
+	dual, err := bs.WriteDetailedContext(t.Context(), bytes.NewReader(compressible))
+	require.NoError(t, err)
+	require.Equal(t, packstore.LooseEncodingZstd, dual.Encoding)
+	require.NoError(t, os.WriteFile(bs.path(dual.Hash), compressible, 0o600))
+	small := []byte("small raw blob")
+	raw, err := bs.WriteDetailedContext(t.Context(), bytes.NewReader(small))
+	require.NoError(t, err)
+	require.NotEqual(t, dual.Hash[:2], raw.Hash[:2], "the fixture needs blobs in two shards")
+
+	t.Run("canceled after the walk starts", func(t *testing.T) {
+		ctx := &cancelAfterContext{Context: t.Context(), live: 1}
+		inventory, err := bs.ListDetailed(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, inventory, "a canceled walk must not return a partial inventory")
+	})
+
+	t.Run("live context lists every shard", func(t *testing.T) {
+		inventory, err := bs.ListDetailed(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, map[string]LooseInventory{
+			dual.Hash: {StoredBytes: int64(len(compressible)) + dual.StoredSize, Files: 2},
+			raw.Hash:  {StoredBytes: int64(len(small)), Files: 1},
+		}, inventory)
+	})
 }

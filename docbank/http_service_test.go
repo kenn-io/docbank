@@ -97,7 +97,7 @@ func checkHTTPServiceUploadDecision(t *testing.T, vault *Vault) {
 		require.ErrorIs(t, err, ErrNotFound)
 		// Reads go through the catalog, which never recorded these bytes, so
 		// only the files on disk show whether they were removed.
-		loose, err := vault.blobs.ListDetailed()
+		loose, err := vault.blobs.ListDetailed(t.Context())
 		require.NoError(t, err)
 		require.NotContains(t, loose, hash, "bytes of an upload that did not commit must be removed")
 	}
@@ -128,7 +128,7 @@ func checkHTTPServiceUploadDecision(t *testing.T, vault *Vault) {
 	assert.Equal(t, []string{"locked", "unlocked"}, held)
 	node, err := vault.Stat(t.Context(), "/inbox/accepted.html")
 	require.NoError(t, err)
-	loose, err := vault.blobs.ListDetailed()
+	loose, err := vault.blobs.ListDetailed(t.Context())
 	require.NoError(t, err)
 	require.Contains(t, loose, acceptedHash, "the listing must be able to see an upload's bytes")
 

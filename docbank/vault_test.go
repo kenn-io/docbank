@@ -1977,7 +1977,7 @@ func TestPutExpectedMismatchLeavesTreeUnchanged(t *testing.T) {
 			require.Equal(before, after)
 			_, err = vault.Stat(t.Context(), "/missing")
 			require.ErrorIs(err, ErrNotFound)
-			loose, err := vault.blobs.List()
+			loose, err := vault.blobs.List(t.Context())
 			require.NoError(err)
 			require.Empty(loose)
 		})
@@ -2005,7 +2005,7 @@ func TestPutMetadataFailureRemovesOnlyUnrecordedLooseBlob(t *testing.T) {
 	_, err = vault.Put(t.Context(), "/existing", strings.NewReader("orphan\n"), PutOptions{})
 	require.ErrorIs(err, ErrNotFile)
 
-	loose, err := vault.blobs.List()
+	loose, err := vault.blobs.List(t.Context())
 	require.NoError(err)
 	require.Equal(map[string]int64{kept.Computed.SHA256: kept.Computed.Size}, loose)
 }
@@ -2275,7 +2275,7 @@ func TestPackBoundsWorkAndPreservesVerifiedContent(t *testing.T) {
 	require.Equal(1, second.PacksSealed)
 	require.Equal(1, second.BlobsPacked)
 	require.False(second.BudgetExhausted)
-	loose, err := vault.blobs.List()
+	loose, err := vault.blobs.List(t.Context())
 	require.NoError(err)
 	require.Empty(loose)
 
