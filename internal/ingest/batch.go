@@ -69,7 +69,7 @@ func (files *filesystemIngest) flush(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var added, observed bool
+		var added bool
 		var resolution store.IngestDirectoryResolution
 		err := file.err
 		if err == nil {
@@ -77,18 +77,18 @@ func (files *filesystemIngest) flush(
 				file.content.physical = physical
 			}
 			if file.replacement != nil {
-				added, observed, resolution, err = files.recordReplacement(
+				added, resolution, err = files.recordReplacement(
 					ctx, file.parent, file.sourcePath, file.content, file.replacement,
 				)
 			} else {
-				added, observed, resolution, err = files.recordPreparedFile(ctx, file.parent, file.sourcePath, file.content)
+				added, resolution, err = files.recordPreparedFile(ctx, file.parent, file.sourcePath, file.content)
 			}
 		}
 		if file.content.hash != "" {
 			err = mutationCleanupResult(err, files.ing.cleanupLoose(ctx, file.content.hash))
 			file.content.hash = ""
 		}
-		if err := files.recordOutcome(ctx, rep, file.sourcePath, added, observed, resolution, err, progress); err != nil {
+		if err := files.recordOutcome(ctx, rep, file.sourcePath, added, resolution, err, progress); err != nil {
 			return err
 		}
 	}

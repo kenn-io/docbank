@@ -5,45 +5,19 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"go.kenn.io/docbank/internal/query"
 )
 
-// IngestFilesystemFile is the receipt-bearing form of a filesystem membership
-// import; the receipt reports whether the run recorded an observation.
-func (s *Store) IngestFilesystemFile(
-	ctx context.Context, run IngestRun, parentID int64, plan *IngestDirectoryPlan,
-	name, blobHash string, size int64, mimeType, originalPath, originalMtime string,
-	physical ...BlobPhysical,
-) (ContentWriteReceipt, bool, IngestDirectoryResolution, error) {
-	if err := requireOperationalIngestRun(run); err != nil {
-		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
-	}
-	if plan != nil && run.initialLabel == nil {
-		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, errors.New("planned filesystem ingest requires an initial label")
-	}
-	return s.ingestFile(ctx, run, parentID, name, blobHash, size, mimeType, originalPath, originalMtime,
-		ingestFileOptions{observeMembership: true, directoryPlan: plan}, physical...)
-}
-
-func (s *Store) latestIngestObservationMatchesTx(ctx context.Context, tx *sql.Tx, nodeID int64, run IngestRun, path, mtime string) (bool, error) {
-	var modified sql.NullString
-	var current bool
-	err := tx.QueryRowContext(ctx, `SELECT p.original_mtime,
-  EXISTS (SELECT 1 FROM provenance_version_bindings b JOIN nodes n ON n.id=p.node_id AND n.current_version_id=b.content_version_id WHERE b.provenance_identity=p.identity)
-  FROM provenance p JOIN ingests i ON i.id=p.ingest_id
-  WHERE p.node_id=$1 AND i.source_kind=$2 AND i.source_desc=$3 AND p.original_path=$4
-  AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)
-  ORDER BY COALESCE((SELECT MAX(b.observed_at) FROM provenance_version_bindings b WHERE b.provenance_identity=p.identity), i.started_at) DESC, p.identity DESC LIMIT 1`,
-		nodeID, storedString(s.postgresSchema != "", run.record.SourceKind), storedString(s.postgresSchema != "", run.record.SourceDesc), storedString(s.postgresSchema != "", path)).Scan(&modified, &current)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return current && modified.String == mtime, nil
+func (s *Store) ingestObservationRecordedTx(ctx context.Context, tx *sql.Tx, nodeID int64, run IngestRun, path, mtime string) (bool, error) {
+	var recorded bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM provenance p
+  JOIN ingests i ON i.id=p.ingest_id
+  JOIN nodes n ON n.id=p.node_id
+  JOIN provenance_version_bindings b ON b.provenance_identity=p.identity AND b.content_version_id=n.current_version_id
+  WHERE p.node_id=$1 AND i.source_desc=$2 AND p.original_path=$3 AND COALESCE(p.original_mtime, '')=$4)`,
+		nodeID, storedString(s.postgresSchema != "", run.record.SourceDesc), storedString(s.postgresSchema != "", path), mtime).Scan(&recorded)
+	return recorded, err
 }
 
 // IngestFileWithMembership performs one logical operational import. When the
@@ -144,19 +118,6 @@ func (s *Store) observeOperationalIngestTx(
 	operation, err := newContentVersionOperation()
 	if err != nil {
 		return Node{}, err
-	}
-	var latest sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT MAX(COALESCE(
-  (SELECT MAX(b.observed_at) FROM provenance_version_bindings b WHERE b.provenance_identity=p.identity), i.started_at))
-  FROM provenance p JOIN ingests i ON i.id=p.ingest_id WHERE p.node_id=$1`, prior.ID).Scan(&latest); err != nil {
-		return Node{}, fmt.Errorf("reading prior observation time: %w", err)
-	}
-	if latest.Valid && operation.recordedAt <= latest.String {
-		previous, err := time.Parse(time.RFC3339Nano, latest.String)
-		if err != nil {
-			return Node{}, fmt.Errorf("reading prior observation time: %w", err)
-		}
-		operation.recordedAt = previous.Add(time.Nanosecond).UTC().Format(timestampLayout)
 	}
 	var binding *ProvenanceVersionBinding
 	if observedVersionID != "" {

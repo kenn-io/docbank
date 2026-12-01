@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync/atomic"
 
 	"go.kenn.io/docbank/internal/query"
 )
@@ -27,7 +28,11 @@ type IngestRun struct {
 	record           metadataIngest
 	operationalWatch bool
 	initialLabel     *string
+	stored           *atomic.Bool
 }
+
+// Stored reports whether a committed write has published the run.
+func (r IngestRun) Stored() bool { return r.stored != nil && r.stored.Load() }
 
 // ID returns the stable ingest identity.
 func (r IngestRun) ID() string { return r.record.ID }
@@ -96,7 +101,7 @@ func (s *Store) beginIngest(
 	if err := validateIngestRecord(record); err != nil {
 		return IngestRun{}, fmt.Errorf("validating ingest start: %w", err)
 	}
-	return IngestRun{record: record, operationalWatch: operationalWatch}, nil
+	return IngestRun{record: record, operationalWatch: operationalWatch, stored: new(atomic.Bool)}, nil
 }
 
 func validateProvenanceSourceFields(
@@ -445,14 +450,21 @@ func (s *Store) ingestFile(
 	var receipt ContentWriteReceipt
 	var added bool
 	var resolution IngestDirectoryResolution
+	stored := false
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		receipt, added, resolution, err = s.ingestFileTx(ctx, tx, run, parentID,
 			name, blobHash, size, mimeType, originalPath, originalMtime, options, physical...)
-		return err
+		if err != nil || run.stored == nil || run.stored.Load() {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ingests WHERE id=$1)`, run.ID()).Scan(&stored)
 	})
 	if err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
+	}
+	if stored {
+		run.stored.Store(true)
 	}
 	return receipt, added, resolution, nil
 }
@@ -539,7 +551,7 @@ func (s *Store) ingestFileTx(
 			}
 			if options.observeMembership {
 				if run.initialLabel == nil {
-					match, err := s.latestIngestObservationMatchesTx(ctx, tx, receipt.Node.ID, run, originalPath, originalMtime)
+					match, err := s.ingestObservationRecordedTx(ctx, tx, receipt.Node.ID, run, originalPath, originalMtime)
 					if err != nil {
 						return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 					}
@@ -562,7 +574,6 @@ func (s *Store) ingestFileTx(
 				if err != nil {
 					return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 				}
-				receipt.IngestObserved = true
 			}
 			if !options.completeReceipt {
 				return receipt, added, resolution, nil
@@ -606,7 +617,6 @@ func (s *Store) ingestFileTx(
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 		}
 	}
-	receipt.IngestObserved = true
 	operation, err := newContentVersionOperation()
 	if err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err

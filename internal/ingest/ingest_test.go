@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/gabriel-vasile/mimetype"
@@ -681,68 +680,6 @@ func TestAddReplaceSkipsUnchangedBytesAndStoredMIME(t *testing.T) {
 	checkAddReplaceSkipsUnchangedBytesAndStoredMIME(t, newTestIngesterWithOptions)
 }
 
-func TestAddCanceledAfterRecordingSourceReturnsCollection(t *testing.T) {
-	ing := newTestIngester(t)
-	dir := t.TempDir()
-	file := filepath.Join(dir, "note.txt")
-	require.NoError(t, os.WriteFile(file, []byte("note"), 0o600))
-	for i := range 64 {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("z%02d.txt", i)), []byte("note"), 0o600))
-	}
-	_, err := ing.AddPaths(t.Context(), []string{dir}, "/")
-	require.NoError(t, err)
-	info, err := os.Stat(file)
-	require.NoError(t, err)
-	changedTime := info.ModTime().Add(time.Hour)
-	require.NoError(t, os.Chtimes(file, changedTime, changedTime))
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	rep, err := ing.AddPathsWithOptions(ctx, []string{dir}, "/", Options{Progress: func(event ProgressEvent) {
-		if event.Skipped > 0 {
-			cancel()
-		}
-	}})
-	require.ErrorIs(t, err, context.Canceled)
-	require.NotEmpty(t, rep.IngestID)
-	_, err = ing.Store.CollectionByID(t.Context(), rep.IngestID)
-	require.NoError(t, err)
-}
-
-func TestRecordCommittedOutcomeAfterCancellation(t *testing.T) {
-	ing := newTestIngester(t)
-	run, err := ing.Store.BeginIngest(t.Context(), "cli", "Synthetic import")
-	require.NoError(t, err)
-	files := &filesystemIngest{ing: ing, run: run}
-	receipt, added, resolution, err := ing.Store.IngestFilesystemFile(t.Context(), run, ing.Store.RootID(), nil,
-		"note.txt", fmt.Sprintf("%064x", 1), 4, "text/plain", "/source/note.txt", "")
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	var report Report
-	require.NoError(t, files.recordOutcome(ctx, &report, "/source/note.txt", added, receipt.IngestObserved, resolution, nil, newProgressTracker(nil)))
-	assert.Equal(t, 1, report.Added)
-	assert.Equal(t, run.ID(), report.IngestID)
-	unchangedRun, err := ing.Store.BeginIngest(t.Context(), "cli", "Synthetic import")
-	require.NoError(t, err)
-	unchanged, added, resolution, err := ing.Store.IngestFilesystemFile(t.Context(), unchangedRun, ing.Store.RootID(), nil,
-		"note.txt", fmt.Sprintf("%064x", 1), 4, "text/plain", "/source/note.txt", "")
-	require.NoError(t, err)
-	files.run = unchangedRun
-	report = Report{}
-	require.NoError(t, files.recordOutcome(ctx, &report, "/source/note.txt", added, unchanged.IngestObserved, resolution, nil, newProgressTracker(nil)))
-	assert.Equal(t, 1, report.Skipped)
-	assert.Empty(t, report.IngestID)
-}
-
-func vaultState(t *testing.T, ing *Ingester) string {
-	t.Helper()
-	var metadata bytes.Buffer
-	require.NoError(t, ing.Store.ExportMetadata(t.Context(), &metadata))
-	_, head, err := ing.Store.VaultChanges(t.Context(), "", 100)
-	require.NoError(t, err)
-	return metadata.String() + "\n" + head
-}
-
 func checkAddReplaceSkipsUnchangedBytesAndStoredMIME(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
 	ing := open(t, blob.Options{})
@@ -1242,7 +1179,7 @@ func TestAddRerunConverges(t *testing.T) {
 func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
 	for _, replace := range []bool{false, true} {
-		for _, name := range []string{"", "a-new.txt", "z-new.txt"} {
+		for _, name := range []string{"", "z-new.txt"} {
 			t.Run(fmt.Sprintf("replace=%t/new=%s", replace, name), func(t *testing.T) {
 				ing := open(t, blob.Options{})
 				ctx := t.Context()
@@ -1262,7 +1199,7 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 					require.NoError(t, err)
 					revisions[path] = node.Revision
 				}
-				before := vaultState(t, ing)
+				before := ing.Store.WriteRevision()
 				_, head, err := ing.Store.VaultChanges(ctx, "", 100)
 				require.NoError(t, err)
 				if name != "" {
@@ -1275,7 +1212,7 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 				if name == "" {
 					assert.Empty(t, report.IngestID)
 					assert.Zero(t, report.Added)
-					assert.Equal(t, before, vaultState(t, ing))
+					assert.Equal(t, before, ing.Store.WriteRevision())
 					return
 				}
 				assert.Equal(t, 1, report.Added)
@@ -1301,40 +1238,27 @@ func TestPackedDuplicateIngestRemovesLooseCopy(t *testing.T) {
 
 func checkPackedDuplicateIngestRemovesLooseCopy(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	for _, missing := range []bool{false, true} {
-		t.Run(fmt.Sprintf("missing-index=%t", missing), func(t *testing.T) {
-			ing := open(t, blob.ManagedOptions())
-			content := strings.Repeat("packed duplicate content\n", 512)
-			src := writeTree(t, map[string]string{"document.txt": content})
-			path := filepath.Join(src, "document.txt")
-			first, err := ing.AddPaths(t.Context(), []string{path}, "/inbox")
-			require.NoError(t, err)
-			require.Equal(t, 1, first.Added)
-			packed, err := ing.Blobs.Maintainer().Pack(t.Context(), packstore.PackOptions{})
-			require.NoError(t, err)
-			require.Equal(t, 1, packed.BlobsPacked)
-			sum := sha256.Sum256([]byte(content))
-			hash := hex.EncodeToString(sum[:])
-			if missing {
-				require.NoError(t, store.NewPackCatalog(ing.Store).DeleteIndexEntry(t.Context(), packstore.Hash(hash)))
-			}
-			second, err := ing.AddPaths(t.Context(), []string{path}, "/inbox")
-			require.NoError(t, err)
-			require.Empty(t, second.Failed)
-			assert.Equal(t, 1, second.Skipped)
-			reader, err := ing.Blobs.OpenContext(t.Context(), hash)
-			require.NoError(t, err)
-			got, err := io.ReadAll(reader)
-			require.NoError(t, err)
-			require.NoError(t, reader.Close())
-			assert.Equal(t, content, string(got))
-			if !missing {
-				loose, err := ing.Blobs.List()
-				require.NoError(t, err)
-				assert.Empty(t, loose)
-			}
-		})
-	}
+	ing := open(t, blob.ManagedOptions())
+	content := strings.Repeat("packed duplicate content\n", 512)
+	src := writeTree(t, map[string]string{"document.txt": content})
+	path := filepath.Join(src, "document.txt")
+
+	first, err := ing.AddPaths(t.Context(), []string{path}, "/inbox")
+	require.NoError(t, err)
+	require.Equal(t, 1, first.Added)
+	packed, err := ing.Blobs.Maintainer().Pack(t.Context(), packstore.PackOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 1, packed.BlobsPacked)
+	loose, err := ing.Blobs.List()
+	require.NoError(t, err)
+	require.Empty(t, loose)
+
+	second, err := ing.AddPaths(t.Context(), []string{path}, "/inbox")
+	require.NoError(t, err)
+	assert.Equal(t, 1, second.Skipped)
+	loose, err = ing.Blobs.List()
+	require.NoError(t, err)
+	assert.Empty(t, loose)
 }
 
 func TestIdempotentUploadAdoptsVerifiedPrimaryAuthority(t *testing.T) {

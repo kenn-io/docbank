@@ -894,7 +894,7 @@ func (files *filesystemIngest) addOne(
 		if flushErr := files.flush(ctx, rep, progress); flushErr != nil {
 			return flushErr
 		}
-		return files.recordOutcome(ctx, rep, sourcePath, false, false, store.IngestDirectoryResolution{}, err, progress)
+		return files.recordOutcome(ctx, rep, sourcePath, false, store.IngestDirectoryResolution{}, err, progress)
 	}
 	file := pendingLocalFile{parent: parent, openPath: openPath, sourcePath: sourcePath}
 	if replace {
@@ -923,7 +923,7 @@ func (files *filesystemIngest) addOne(
 
 func (files *filesystemIngest) recordOutcome(
 	ctx context.Context, rep *Report, sourcePath string,
-	added, observed bool, resolution store.IngestDirectoryResolution, err error,
+	added bool, resolution store.IngestDirectoryResolution, err error,
 	progress *progressTracker,
 ) error {
 	if err != nil {
@@ -936,7 +936,7 @@ func (files *filesystemIngest) recordOutcome(
 		rep.Failed = append(rep.Failed, FileError{Path: reportPath(sourcePath), Err: err})
 	} else {
 		files.applyResolution(resolution)
-		if observed {
+		if files.run.Stored() {
 			rep.IngestID = files.run.ID()
 		}
 		if added {
@@ -976,18 +976,17 @@ func (files *filesystemIngest) observeReplacement(
 func (files *filesystemIngest) recordReplacement(
 	ctx context.Context, parent *ingestDirectory, sourcePath string,
 	content localFileContent, observed *store.Node,
-) (added, recorded bool, resolution store.IngestDirectoryResolution, err error) {
+) (added bool, resolution store.IngestDirectoryResolution, err error) {
 	if observed.ID != 0 {
-		var receipt store.ContentWriteReceipt
-		receipt, added, err = files.ing.Store.ReplaceContentForIngest(
+		_, added, err = files.ing.Store.ReplaceContentForIngest(
 			ctx, files.run, observed.ID, observed.Revision,
 			content.hash, content.size, content.mimeType, sourcePath, content.mtime,
 			content.physical,
 		)
 		if err != nil {
-			return false, false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
+			return false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
 		}
-		return added, receipt.IngestObserved, resolution, nil
+		return added, resolution, nil
 	}
 	if parent.plan == nil {
 		_, err = files.ing.Store.IngestFileExact(
@@ -1001,22 +1000,29 @@ func (files *filesystemIngest) recordReplacement(
 		)
 	}
 	if err != nil {
-		return false, false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
+		return false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
 	}
-	return true, true, resolution, nil
+	return true, resolution, nil
 }
 
 func (files *filesystemIngest) recordPreparedFile(
 	ctx context.Context, parent *ingestDirectory, sourcePath string, content localFileContent,
-) (added, observed bool, resolution store.IngestDirectoryResolution, err error) {
-	receipt, added, resolution, err := files.ing.Store.IngestFilesystemFile(
-		ctx, files.run, parent.id, parent.plan, filepath.Base(sourcePath), content.hash,
-		content.size, content.mimeType, sourcePath, content.mtime, content.physical,
-	)
-	if err != nil {
-		return false, false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
+) (added bool, resolution store.IngestDirectoryResolution, err error) {
+	if parent.plan == nil {
+		_, added, err = files.ing.Store.IngestFileWithMembership(
+			ctx, files.run, parent.id, filepath.Base(sourcePath), content.hash, content.size,
+			content.mimeType, sourcePath, content.mtime, content.physical,
+		)
+	} else {
+		_, added, resolution, err = files.ing.Store.IngestFileWithMembershipPlanned(
+			ctx, files.run, *parent.plan, filepath.Base(sourcePath), content.hash, content.size,
+			content.mimeType, sourcePath, content.mtime, content.physical,
+		)
 	}
-	return added, receipt.IngestObserved, resolution, nil
+	if err != nil {
+		return false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
+	}
+	return added, resolution, nil
 }
 
 func (files *filesystemIngest) finalize(

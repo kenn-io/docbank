@@ -364,6 +364,7 @@ func (s *Store) ReplaceContentForIngest(
 	var (
 		receipt ContentWriteReceipt
 		changed bool
+		stored  bool
 	)
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		prior, err := nodeByIDTx(ctx, tx, nodeID)
@@ -384,7 +385,7 @@ func (s *Store) ReplaceContentForIngest(
 			return err
 		}
 		if !changed && run.initialLabel == nil {
-			match, err := s.latestIngestObservationMatchesTx(ctx, tx, nodeID, run, originalPath, originalMtime)
+			match, err := s.ingestObservationRecordedTx(ctx, tx, nodeID, run, originalPath, originalMtime)
 			if err != nil {
 				return err
 			}
@@ -396,18 +397,21 @@ func (s *Store) ReplaceContentForIngest(
 		if err != nil {
 			return err
 		}
+		stored = true
 		receipt.Node, err = s.observeOperationalIngestTx(
 			ctx, tx, run, receipt.Node, fact, ingestAdded, receipt.Node.CurrentVersionID,
 		)
 		if err != nil {
 			return err
 		}
-		receipt.IngestObserved = true
 		receipt.Physical, err = authorizedPhysicalContentTx(ctx, tx, blobHash)
 		return err
 	})
 	if err != nil {
 		return ContentWriteReceipt{}, false, err
+	}
+	if stored && run.stored != nil {
+		run.stored.Store(true)
 	}
 	return receipt, changed, nil
 }

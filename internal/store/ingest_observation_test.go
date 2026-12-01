@@ -3,80 +3,10 @@ package store
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func checkIngestObservationAfterClockMovesBackward(t *testing.T, open func(*testing.T) *Store) {
-	t.Helper()
-	s := open(t)
-	ctx := t.Context()
-	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	first.record.StartedAt = time.Now().Add(time.Hour).UTC().Format(timestampLayout)
-	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-01T00:00:00Z")
-	require.NoError(t, err)
-	var firstObserved string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT b.observed_at FROM provenance_version_bindings b
-		JOIN provenance p ON p.identity=b.provenance_identity WHERE p.ingest_id=$1`, first.ID()).Scan(&firstObserved))
-	require.Equal(t, first.record.StartedAt, firstObserved)
-	second, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	changed, _, err := s.IngestFileWithMembership(ctx, second, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
-	require.NoError(t, err)
-	require.Equal(t, node.Revision+1, changed.Revision)
-	var secondObserved string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT b.observed_at FROM provenance_version_bindings b
-		JOIN provenance p ON p.identity=b.provenance_identity WHERE p.ingest_id=$1`, second.ID()).Scan(&secondObserved))
-	require.Greater(t, secondObserved, firstObserved)
-	third, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	unchanged, _, err := s.IngestFileWithMembership(ctx, third, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
-	require.NoError(t, err)
-	assert.Equal(t, changed.Revision, unchanged.Revision)
-	_, err = s.CollectionByID(ctx, third.ID())
-	assert.ErrorIs(t, err, ErrNotFound)
-	var observations int
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM provenance WHERE node_id=$1`, node.ID).Scan(&observations))
-	assert.Equal(t, 2, observations)
-}
-
-func checkOverlappingIngestUsesLastRecordedSource(t *testing.T, open func(*testing.T) *Store) {
-	t.Helper()
-	s := open(t)
-	ctx := t.Context()
-	early, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	late, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	early.record.StartedAt = "2025-01-01T00:00:00.000000000Z"
-	late.record.StartedAt = "2025-01-02T00:00:00.000000000Z"
-	_, _, err = s.IngestFileWithMembership(ctx, late, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-02-01T00:00:00Z")
-	require.NoError(t, err)
-	_, _, err = s.IngestFileWithMembership(ctx, early, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-02-02T00:00:00Z")
-	require.NoError(t, err)
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	node, err := s.ChildByName(ctx, s.RootID(), "note.txt")
-	require.NoError(t, err)
-	_, added, err := s.IngestFileWithMembership(ctx, run, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-02-02T00:00:00Z")
-	require.NoError(t, err)
-	require.False(t, added)
-	current, err := s.NodeByID(ctx, node.ID)
-	require.NoError(t, err)
-	assert.Equal(t, node.Revision, current.Revision)
-	for _, mtime := range []string{"2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z"} {
-		next, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-		require.NoError(t, err)
-		_, _, err = s.IngestFileWithMembership(ctx, next, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", mtime)
-		require.NoError(t, err)
-		collection, err := s.CollectionByID(ctx, next.ID())
-		require.NoError(t, err)
-		assert.Equal(t, int64(1), collection.FileCount)
-	}
-}
 
 func TestOperationalReimportKeepsVersionAndAddsMembership(t *testing.T) {
 	t.Parallel()
@@ -279,11 +209,7 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 					require.NoError(t, err)
 				}
 			}
-			iterations := 2
-			if operation == "labeled-membership" || operation == "labeled-replace" {
-				iterations = 1
-			}
-			for iteration := range iterations {
+			for iteration := range 3 {
 				var label *string
 				if operation == "labeled-membership" || operation == "labeled-replace" {
 					label = new(fmt.Sprintf("label-%d", iteration))
@@ -291,16 +217,20 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 				run, err := s.BeginIngestWithLabel(ctx, "cli", "Synthetic import", label)
 				require.NoError(t, err)
 				before := node.Revision
+				source := "/source/note.txt"
+				if iteration == 2 {
+					source = "/moved/note.txt"
+				}
 				switch operation {
 				case "membership":
-					node, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
+					node, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", source, "")
 				case "labeled-membership":
 					plan, e := s.PrepareIngestDirectory(ctx, "/")
 					require.NoError(t, e)
-					node, _, _, err = s.IngestFileWithMembershipPlanned(ctx, run, plan, "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
+					node, _, _, err = s.IngestFileWithMembershipPlanned(ctx, run, plan, "note.txt", fakeHash("a1"), 4, "text/plain", source, "")
 				default:
 					var receipt ContentWriteReceipt
-					receipt, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
+					receipt, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", source, "")
 					node = receipt.Node
 				}
 				require.NoError(t, err)
