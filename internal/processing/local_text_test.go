@@ -837,113 +837,93 @@ func TestLocalTextInheritedGrantDoesNotUndoConcurrentRevocation(t *testing.T) {
 }
 
 func TestLocalTextReportLanes(t *testing.T) {
-	var embeds atomic.Int32
-	provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error { embeds.Add(1); return nil }}
-	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
-	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
-	var saved string
-	move := newLocalTextMoveSetup(t, setup.Service, &saved)
-	setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
-		if strings.HasPrefix(target.EmbeddingServer, "ftp:") {
-			return nil, nil, errors.New("embed endpoint must use http or https")
-		}
-		service, err := move.Candidate(target.Server, name)
-		return service, nil, err
-	}
-	invalid := target
-	invalid.EmbeddingServer = "ftp://example.com"
-	_, planErr := setup.PlanTarget(t.Context(), invalid)
-	_, reportErr := setup.ReportLanes(t.Context(), invalid)
-	require.EqualError(t, reportErr, planErr.Error())
-	revision := fixture.catalog.WriteRevision()
-	fingerprint := setup.Service.profiles["pdf"].record.Fingerprint
-	rows, err := setup.ReportLanes(t.Context(), target)
-	require.NoError(t, err)
-	require.Equal(t, revision, fixture.catalog.WriteRevision())
-	require.Equal(t, fingerprint, setup.Service.profiles["pdf"].record.Fingerprint)
-	require.Zero(t, embeds.Load())
-	require.Empty(t, saved)
-	require.Len(t, rows, 1)
-	require.Equal(t, "pdf", rows[0].Profile)
-	require.Equal(t, "chunk", rows[0].Binding)
-	require.True(t, rows[0].Moves)
-	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
-		return nil, []LocalTextRetained{{Binding: "chunk", Reason: "contextual text stays with its provider"}, {Binding: "media", Reason: "media stays with its provider"}}, ErrProfileNotConfigured
-	}
-	_, err = setup.PlanTarget(t.Context(), target)
-	require.Error(t, err)
-	rows, err = setup.ReportLanes(t.Context(), target)
-	require.NoError(t, err)
-	require.False(t, rows[0].Moves)
-	require.Equal(t, "pdf: contextual text stays with its provider; pdf: media stays with its provider", rows[0].Reason)
-	_, err = setup.Service.RevokeConsent(t.Context())
-	require.NoError(t, err)
-	rows, err = setup.ReportLanes(t.Context(), target)
-	require.NoError(t, err)
-	require.False(t, rows[0].Moves)
-	require.Equal(t, ErrProfileNotConfigured.Error(), rows[0].Reason)
-	setup.RestartPending = func() bool { return true }
-	rows, err = setup.ReportLanes(t.Context(), target)
-	require.NoError(t, err)
-	require.False(t, rows[0].Moves)
-	require.Equal(t, ErrRestartPending.Error(), rows[0].Reason)
-	setup.CheckLocal = func() error { return ErrRemoteEmbeddingSelected }
-	rows, err = setup.ReportLanes(t.Context(), LocalTextTarget{Server: "auto"})
-	require.NoError(t, err)
-	require.Equal(t, ErrRemoteEmbeddingSelected.Error(), rows[0].Reason)
-}
-
-func TestLocalTextReportLocalChoice(t *testing.T) {
-	_, original := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-	var saved string
-	setup := newLocalTextMoveSetup(t, original.Service, &saved)
-	_, err := original.Service.RevokeConsent(t.Context())
-	require.NoError(t, err)
-	rows, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "local"})
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.True(t, rows[0].Moves)
-	require.Empty(t, saved)
-}
-
-func TestLocalTextReportPlanRefusals(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		retained []LocalTextRetained
-		local    bool
-	}{
-		{name: "no candidates"},
-		{name: "retained candidates", retained: []LocalTextRetained{{Binding: "chunk", Reason: "text stays with its provider"}}},
-		{name: "local retained", retained: []LocalTextRetained{{Binding: "chunk", Reason: "text stays with its provider"}}, local: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	for _, name := range []string{"read-only report", "invalid endpoint", "incomplete target", "retained candidates", "consent revoked", "restart pending", "remote embedding selected", "local retained", "local choice with consent revoked"} {
+		t.Run(name, func(t *testing.T) {
+			var embeds atomic.Int32
+			provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error { embeds.Add(1); return nil }}
+			fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
 			target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
-			setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
-				return nil, tc.retained, ErrProfileNotConfigured
+			var saved string
+			move := newLocalTextMoveSetup(t, setup.Service, &saved)
+			setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
+				if strings.HasPrefix(target.EmbeddingServer, "ftp:") {
+					return nil, nil, errors.New("embed endpoint must use http or https")
+				}
+				service, err := move.Candidate(target.Server, name)
+				return service, nil, err
 			}
-			if tc.local {
+			switch name {
+			case "invalid endpoint":
+				target.EmbeddingServer = "ftp://example.com"
+			case "incomplete target":
+				target.EmbeddingModel = ""
+				target.EmbeddingDimensions = 0
+			case "retained candidates", "consent revoked":
+				setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+					return nil, []LocalTextRetained{{Binding: "chunk", Reason: "text stays with its provider"}}, ErrProfileNotConfigured
+				}
+			case "restart pending":
+				setup.RestartPending = func() bool { return true }
+			case "remote embedding selected":
+				target = LocalTextTarget{Server: "auto"}
+				setup.CheckLocal = func() error { return ErrRemoteEmbeddingSelected }
+			case "local retained":
 				target = LocalTextTarget{Server: "local"}
 				setup.CheckLocal = func() error { return &LocalTextRetainedError{Reasons: []string{"text stays with its provider"}} }
+			case "local choice with consent revoked":
+				target = LocalTextTarget{Server: "local"}
+				setup = move
 			}
-			_, planErr := setup.PlanTarget(t.Context(), target)
-			require.Error(t, planErr)
+			if name == "consent revoked" || name == "local choice with consent revoked" {
+				_, err := setup.Service.RevokeConsent(t.Context())
+				require.NoError(t, err)
+			}
+			revision := fixture.catalog.WriteRevision()
+			fingerprint := setup.Service.profiles["pdf"].record.Fingerprint
+			if name == "invalid endpoint" || name == "incomplete target" {
+				_, planErr := setup.PlanTarget(t.Context(), target)
+				_, reportErr := setup.ReportLanes(t.Context(), target)
+				if name == "incomplete target" {
+					require.ErrorIs(t, planErr, ErrProfileNotConfigured)
+					require.ErrorIs(t, reportErr, ErrProfileNotConfigured)
+				} else {
+					require.Error(t, planErr)
+					require.EqualError(t, reportErr, planErr.Error())
+				}
+				return
+			}
+			var planErr error
+			if name == "retained candidates" || name == "local retained" {
+				_, planErr = setup.PlanTarget(t.Context(), target)
+				require.Error(t, planErr)
+			}
 			rows, err := setup.ReportLanes(t.Context(), target)
 			require.NoError(t, err)
-			require.NotEmpty(t, rows)
-			for _, row := range rows {
-				require.False(t, row.Moves)
-				require.Equal(t, planErr.Error(), row.Reason)
+			require.Len(t, rows, 1)
+			switch name {
+			case "read-only report":
+				require.Equal(t, revision, fixture.catalog.WriteRevision())
+				require.Equal(t, fingerprint, setup.Service.profiles["pdf"].record.Fingerprint)
+				require.Zero(t, embeds.Load())
+				require.Equal(t, "pdf", rows[0].Profile)
+				require.Equal(t, "chunk", rows[0].Binding)
+				require.True(t, rows[0].Moves)
+			case "local choice with consent revoked":
+				require.True(t, rows[0].Moves)
+				require.Empty(t, saved)
+			default:
+				require.False(t, rows[0].Moves)
+				switch name {
+				case "retained candidates", "local retained":
+					require.Equal(t, planErr.Error(), rows[0].Reason)
+				case "consent revoked":
+					require.Equal(t, ErrProfileNotConfigured.Error(), rows[0].Reason)
+				case "restart pending":
+					require.Equal(t, ErrRestartPending.Error(), rows[0].Reason)
+				case "remote embedding selected":
+					require.Equal(t, ErrRemoteEmbeddingSelected.Error(), rows[0].Reason)
+				}
 			}
 		})
 	}
-}
-
-func TestLocalTextReportIncompleteTarget(t *testing.T) {
-	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1"}
-	_, planErr := setup.PlanTarget(t.Context(), target)
-	_, reportErr := setup.ReportLanes(t.Context(), target)
-	require.ErrorIs(t, planErr, ErrProfileNotConfigured)
-	require.ErrorIs(t, reportErr, ErrProfileNotConfigured)
 }

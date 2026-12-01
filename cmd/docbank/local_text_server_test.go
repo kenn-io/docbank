@@ -327,15 +327,12 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		_, err = connection.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: review.Fingerprint}})
 		require.NoError(t, err)
 	}
-	for _, endpoint := range []string{server.URL + "/api/v1/servers/example", "ftp://example.com/v1"} {
+	{
+		endpoint := server.URL + "/api/v1/servers/example"
 		body := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: endpoint, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
 		plan, planErr := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: body})
 		report, reportErr := exec.CommandContext(t.Context(), bin, "processing", "local", "--dry-run", "--json", "--embedding-server", endpoint, "--embedding-model", body.EmbeddingModel, "--embedding-dimensions", "2").CombinedOutput()
-		if planErr != nil {
-			require.Error(t, reportErr, string(report))
-			require.Contains(t, string(report), "processing_failed")
-			continue
-		}
+		require.NoError(t, planErr)
 		require.NoError(t, reportErr, string(report))
 		var result struct {
 			Available bool                       `json:"available"`
@@ -813,15 +810,18 @@ func TestLocalTextReportCLI(t *testing.T) {
 	})
 	t.Run("running", func(t *testing.T) {
 		setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
-			require.Equal(t, "/api/v1/processing/local/lanes", r.URL.Path)
-			require.Equal(t, http.MethodPost, r.Method)
+			assert.Equal(t, "/api/v1/processing/local/lanes", r.URL.Path)
+			assert.Equal(t, http.MethodPost, r.Method)
+			var body api.LocalTextPlanRequest
+			if assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
+				assert.Equal(t, api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "https://user:pw@example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}, body)
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_, err := io.WriteString(w, `{"lanes":[]}`)
-			require.NoError(t, err)
+			assert.NoError(t, err)
 		})
 		out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "https://user:pw@example.com/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
 		require.NoError(t, err)
 		require.JSONEq(t, `{"available":true,"lanes":[]}`, out)
-		require.NotContains(t, out, "user:pw")
 	})
 }

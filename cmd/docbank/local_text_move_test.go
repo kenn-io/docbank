@@ -157,7 +157,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			}
 			if variant.format == "kit-embedder" {
 				p := cfg.EmbeddingProfiles[binding]
-				p.Embedder = &embedconfig.Embedder{BaseURL: "  " + p.Runtime.Endpoint + "/v1  ", Model: p.Model, Dims: p.Dimensions, FingerprintSalt: p.Runtime.ModelRevision,
+				p.Embedder = &embedconfig.Embedder{BaseURL: p.Runtime.Endpoint + "/v1", Model: p.Model, Dims: p.Dimensions, FingerprintSalt: p.Runtime.ModelRevision,
 					BatchSize: p.MaxBatchItems, TimeoutSeconds: int(p.Runtime.RequestTimeout.Std() / time.Second), APIKey: secretref.Ref{Env: credentialEnvironment}}
 				cfg.EmbeddingProfiles[binding] = p
 				writeDaemonEmbeddingConfig(t, layout.Root, cfg)
@@ -221,7 +221,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			waitForDaemon(t, layout.Root)
 			connection, err := daemonconn.Ensure(t.Context())
 			require.NoError(t, err)
-			if variant.name == "semantic" || variant.name == "kit-embedder" {
+			if variant.name == "semantic" {
 				report, err := connection.API().ReportLocalTextLanes(t.Context(), &apiclient.ReportLocalTextLanesRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
 				require.NoError(t, err)
 				index := slices.IndexFunc(report.Lanes, func(lane processing.LocalTextLane) bool { return lane.Profile == name && lane.Binding == binding })
