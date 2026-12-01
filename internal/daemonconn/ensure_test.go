@@ -381,6 +381,60 @@ func TestEnsureProbesVaultOwnershipBeforeStarting(t *testing.T) {
 	}
 }
 
+func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
+	for _, tc := range []struct {
+		name, binary, daemon string
+		leaveRunning         bool
+	}{
+		{"newer daemon", "v0.18.0", "v0.19.0", true},
+		{"older daemon", "v0.18.0", "v0.17.0", false},
+		{"development binary", "dev", "v0.19.0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			originalVersion := version.Version
+			version.Version = tc.binary
+			t.Cleanup(func() { version.Version = originalVersion })
+			root, rec := startUnresponsiveRuntime(t)
+			rec.Version = tc.daemon
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case kitdaemon.DefaultPingPath:
+					_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: tc.daemon, PID: rec.PID})
+				case config.DaemonChallengePath:
+					_, _ = w.Write(challengeResponse(t, r, rec.Metadata[metaShutdownToken]))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			rec.Address = strings.TrimPrefix(server.URL, "http://")
+			_, err := RuntimeStore(root).Write(rec)
+			require.NoError(t, err)
+			started := false
+			result, err := ensureDaemon(t.Context(), root, false, func(context.Context, string, bool) (kitdaemon.RuntimeRecord, error) {
+				started = true
+				return kitdaemon.RuntimeRecord{}, nil
+			})
+			if tc.leaveRunning {
+				require.EqualError(t, err, fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", tc.daemon, rec.PID, tc.binary))
+				assert.False(t, started)
+				assert.True(t, kitdaemon.ProcessAlive(rec.PID))
+				got, _, found, findErr := Find(t.Context(), root)
+				require.NoError(t, findErr)
+				require.True(t, found)
+				got.SourcePath = ""
+				assert.Equal(t, rec, got)
+			} else {
+				require.NoError(t, err)
+				assert.True(t, started)
+				require.NotNil(t, result.Replaced)
+				assert.Equal(t, rec.PID, result.Replaced.PID)
+			}
+		})
+	}
+}
+
 func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

@@ -24,6 +24,7 @@ import (
 	clientruntime "github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/apiclient"
 	kitdaemon "go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/selfupdate"
 
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
@@ -428,12 +429,15 @@ func ensureDaemonWithOptions(
 			return nil
 		}
 
-		// Any live incompatible daemon blocks the vault lock: replace it.
+		// A live incompatible daemon blocks the vault lock.
 		old, _, found, findErr := Find(ctx, root)
 		if findErr != nil && !errors.Is(findErr, kitdaemon.ErrDaemonUnreachable) {
 			return findErr
 		}
 		if found {
+			if selfupdate.IsNewer(old.Version, version.Version) {
+				return fmt.Errorf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", old.Version, old.PID, version.Version)
+			}
 			if err := stopRecord(ctx, old); err != nil {
 				return fmt.Errorf("stopping incompatible daemon (pid %d, %s): %w",
 					old.PID, old.Version, err)
