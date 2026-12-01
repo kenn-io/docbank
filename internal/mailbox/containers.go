@@ -20,8 +20,8 @@ type Service struct {
 	Blobs  *blob.Store
 	Spool  string
 	Logger *slog.Logger
-	// Mutate coordinates background publication with maintenance. HTTP and
-	// embedded callers already hold their owner gate and leave this nil.
+	// Mutate coordinates background publication with maintenance. HTTP callers
+	// already hold their owner gate and leave this nil.
 	Mutate func(context.Context, func() error) error
 }
 

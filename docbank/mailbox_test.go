@@ -2,13 +2,16 @@ package docbank
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/store"
+	"io"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 )
 
 func TestVaultMailboxTransferRevisionAndTombstone(t *testing.T) {
@@ -87,4 +90,88 @@ func TestVaultMailboxTransferNewestReceiptSurvivesRestore(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, newest, selected)
 	}
+}
+
+type blockingMailboxReader struct {
+	reader  *bytes.Reader
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingMailboxReader) Read(p []byte) (int, error) {
+	if r.entered != nil {
+		entered := r.entered
+		r.entered = nil
+		close(entered)
+		<-r.release
+	}
+	return r.reader.Read(p) //nolint:wrapcheck // Preserve the reader's EOF and error identity.
+}
+
+func TestVaultMailboxTransferAllowsConcurrentWrite(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		v, err := New(ctx, Config{Root: t.TempDir()})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, v.Close()) })
+		require.NoError(t, v.RegisterMailboxArchive(ctx, "synthetic-export", "Synthetic export"))
+		raw := []byte("Subject: Test\r\n\r\nSynthetic body")
+		digest := sha256.Sum256(raw)
+		request := MailboxTransferRequest{ArchiveID: "synthetic-export", Reference: "message-one", SHA256: hex.EncodeToString(digest[:]), Size: int64(len(raw)), Settings: "mime-v1", DestinationID: v.metadata.RootID(), Name: "message.eml"}
+		func() {
+			require.NoError(t, v.mutation.Lock(ctx))
+			transferCtx, cancel := context.WithCancel(ctx)
+			done := make(chan error, 1)
+			entered, release := make(chan struct{}), make(chan struct{})
+			close(release)
+			reader := &blockingMailboxReader{reader: bytes.NewReader(raw), entered: entered, release: release}
+			go func() { _, err := v.TransferEML(transferCtx, request, reader); done <- err }()
+			synctest.Wait()
+			select {
+			case <-entered:
+			default:
+				cancel()
+				v.mutation.Unlock()
+				err := <-done
+				t.Fatalf("transfer waited for the mutation lock before reading input: %v", err)
+			}
+			cancel()
+			err := <-done
+			v.mutation.Unlock()
+			require.ErrorIs(t, err, context.Canceled)
+			_, err = v.metadata.MailboxTransfer(ctx, "vault:"+v.metadata.VaultID(), request.ArchiveID, request.Reference)
+			require.ErrorIs(t, err, store.ErrNotFound)
+			_, err = v.TransferEML(ctx, request, bytes.NewReader(raw))
+			require.NoError(t, err)
+		}()
+		request.Reference = "message-two"
+		func() {
+			entered, release := make(chan struct{}), make(chan struct{})
+			reader := io.MultiReader(bytes.NewReader(raw[:10]), &blockingMailboxReader{reader: bytes.NewReader(raw[10:]), entered: entered, release: release})
+			type result struct {
+				receipt MailboxTransferReceipt
+				err     error
+			}
+			transfer := make(chan result, 1)
+			go func() { receipt, err := v.TransferEML(ctx, request, reader); transfer <- result{receipt, err} }()
+			<-entered
+			write := make(chan error, 1)
+			go func() { _, err := v.MkdirPath(ctx, "/concurrent"); write <- err }()
+			synctest.Wait()
+			select {
+			case err := <-write:
+				require.NoError(t, err)
+			default:
+				close(release)
+				<-transfer
+				writeErr := <-write
+				t.Fatalf("write waited for transfer input: %v", writeErr)
+			}
+			close(release)
+			got := <-transfer
+			require.NoError(t, got.err)
+			require.NotEmpty(t, got.receipt.ID)
+		}()
+	})
 }
