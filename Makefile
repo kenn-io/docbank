@@ -81,8 +81,11 @@ clean:
 	find internal/web/dist -mindepth 1 ! -name .keep -exec rm -rf {} +
 	rm -rf frontend/dist
 
+TEST_PACKAGES ?= ./...
+TEST_RUN ?= .
+
 test:
-	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" ./...
+	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" -run '$(TEST_RUN)' $(TEST_PACKAGES)
 
 .PHONY: backend-coverage test-pg
 backend-coverage:
