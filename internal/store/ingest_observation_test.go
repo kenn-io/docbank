@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -245,6 +246,52 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 					assert.Equal(t, before+1, node.Revision)
 				}
 			}
+		})
+	}
+	for _, replace := range []bool{false, true} {
+		t.Run(fmt.Sprintf("clock rollback/replace=%t", replace), func(t *testing.T) {
+			s := open(t)
+			ctx := t.Context()
+			first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+			require.NoError(t, err)
+			first.record.StartedAt = time.Now().Add(24 * time.Hour).UTC().Format(timestampLayout)
+			node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-01T00:00:00Z")
+			require.NoError(t, err)
+			var firstObserved string
+			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT b.observed_at FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity WHERE p.ingest_id=$1`, first.ID()).Scan(&firstObserved))
+			require.Equal(t, first.record.StartedAt, firstObserved)
+			second, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+			require.NoError(t, err)
+			if replace {
+				var receipt ContentWriteReceipt
+				receipt, _, err = s.ReplaceContentForIngest(ctx, second, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
+				node = receipt.Node
+			} else {
+				node, _, err = s.IngestFileWithMembership(ctx, second, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
+			}
+			require.NoError(t, err)
+			var secondObserved string
+			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT b.observed_at FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity WHERE p.ingest_id=$1`, second.ID()).Scan(&secondObserved))
+			require.Less(t, secondObserved, firstObserved)
+			collection, err := s.CollectionByID(ctx, second.ID())
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), collection.FileCount)
+			third, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+			require.NoError(t, err)
+			before := s.WriteRevision()
+			var unchanged Node
+			if replace {
+				var receipt ContentWriteReceipt
+				receipt, _, err = s.ReplaceContentForIngest(ctx, third, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
+				unchanged = receipt.Node
+			} else {
+				unchanged, _, err = s.IngestFileWithMembership(ctx, third, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
+			}
+			require.NoError(t, err)
+			assert.Equal(t, node.Revision, unchanged.Revision)
+			assert.Equal(t, before, s.WriteRevision())
+			_, err = s.CollectionByID(ctx, third.ID())
+			assert.ErrorIs(t, err, ErrNotFound)
 		})
 	}
 }
