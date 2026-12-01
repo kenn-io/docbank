@@ -222,6 +222,13 @@ func TestConcurrentColdVectorReadersShareLoad(t *testing.T) {
 	index.generation(t, "concurrent-cold")
 	synctest.Test(t, func(t *testing.T) {
 		started, resume := make(chan struct{}), make(chan struct{})
+		defer func() {
+			select {
+			case <-resume:
+			default:
+				close(resume)
+			}
+		}()
 		var once sync.Once
 		var loads atomic.Int64
 		q := photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() {
