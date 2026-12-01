@@ -324,12 +324,8 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 	if worker == nil {
 		return errors.New("rendition worker is nil")
 	}
-	if admission, ok := worker.runtime.(interface {
-		WaitReady(ctx context.Context) error
-	}); ok {
-		if err := admission.WaitReady(ctx); err != nil {
-			return err
-		}
+	if err := worker.waitReady(ctx); err != nil {
+		return err
 	}
 	// found records whether any build since the last idle wait ran.
 	found := false
@@ -344,12 +340,15 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 			if errors.Is(err, store.ErrRenditionJobFenced) {
 				continue
 			}
-			if err := jobs.Wait(ctx, delay); err != nil {
+			if processed && isRenditionWorkerFatal(err) {
 				return err
 			}
-			delay = min(delay*2, workerRetryMaxDelay)
+			if err := waitRetry(ctx, err, &delay); err != nil {
+				return err
+			}
 			continue
 		}
+		jobs.ReportError(ctx, nil)
 		delay = initialDelay
 		if processed {
 			found = true
@@ -360,6 +359,16 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 		}
 		found = false
 	}
+}
+
+// waitReady blocks until the runtime, when it has an admission gate, is ready.
+func (worker *RenditionWorker) waitReady(ctx context.Context) error {
+	if admission, ok := worker.runtime.(interface {
+		WaitReady(ctx context.Context) error
+	}); ok {
+		return admission.WaitReady(ctx)
+	}
+	return nil
 }
 
 // RunOne processes at most one ready shared build.

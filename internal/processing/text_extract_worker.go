@@ -99,12 +99,12 @@ func (w *TextExtractWorker) Run(ctx context.Context) error {
 			processed, err = w.ScanOnce(ctx)
 		}
 		if err != nil {
-			if err := jobs.Wait(ctx, delay); err != nil {
+			if err := waitRetry(ctx, err, &delay); err != nil {
 				return err
 			}
-			delay = min(delay*2, workerRetryMaxDelay)
 			continue
 		}
+		jobs.ReportError(ctx, nil)
 		delay = w.interval
 		found = found || processed > 0
 		if processed == textExtractBatchSize {
