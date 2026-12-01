@@ -2015,6 +2015,21 @@ func TestEmbeddingWorkerRecoversProviderAuthorization(t *testing.T) {
 func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture, fake, worker, request, config := embeddingWorkerWithDescriptorFixture(t, makeFixture, document.EmbeddingInputOriginalFile, nil)
+	for i := range 2 {
+		data := mediatest.PNG(3+i, 3+i, color.Black)
+		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("sibling-%d.png", i), receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		sibling := request
+		sibling.ContentVersionID = node.CurrentVersionID
+		sibling.InputGeneration.ID = workerHash(fmt.Sprintf("sibling-generation-%d", i))
+		sibling.InputGeneration.SourceVersionID = node.CurrentVersionID
+		sibling.InputGeneration.GenerationChecksum = receipt.Hash
+		sibling.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+		_, err = fixture.catalog.EnqueueEmbeddingJob(t.Context(), sibling)
+		require.NoError(t, err)
+	}
 	fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic credential unavailable"), errors.New("synthetic credential unavailable")}
 	runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: fake.descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
 	require.NoError(t, err)
@@ -2050,11 +2065,11 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	now = now.Add(time.Minute)
 	processed, err = worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, processed)
-	require.Equal(t, 3, fake.runtime.callCount(request.BindingID))
+	require.Equal(t, 3, processed)
+	require.Equal(t, 5, fake.runtime.callCount(request.BindingID))
 	metadata.Reset()
 	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
-	require.Contains(t, metadata.String(), `"type":"embedding_head"`)
+	require.Equal(t, 3, strings.Count(metadata.String(), `"type":"embedding_head"`))
 }
 
 func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
@@ -2104,6 +2119,13 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		snapshot = supervisor.Snapshot()[0]
 		require.Contains(t, snapshot.Error, "provider-two")
 		require.Equal(t, "The embedding provider refused or lacks its API key in credential:second, credential:synthetic. Docbank tries again hourly, or at once after a daemon restart.", snapshot.ErrorSummary)
+		now = now.Add(time.Hour)
+		wake <- struct{}{}
+		synctest.Wait()
+		snapshot = supervisor.Snapshot()[0]
+		require.Empty(t, snapshot.Error)
+		require.Empty(t, snapshot.ErrorSummary)
+		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
 		require.NoError(t, supervisor.Shutdown(t.Context()))
 	})
 }

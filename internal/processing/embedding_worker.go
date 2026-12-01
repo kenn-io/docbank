@@ -384,13 +384,14 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 	defer holds.mu.Unlock()
 	var details, credentials []string
 	for key, hold := range holds.items {
+		if !now.Before(hold.next) {
+			delete(holds.items, key)
+			continue
+		}
 		if !slices.Contains(credentials, key.binding) {
 			credentials = append(credentials, key.binding)
 		}
-		retry := "retry pending"
-		if now.Before(hold.next) {
-			retry = "next try after " + hold.next.Format(time.RFC3339)
-		}
+		retry := "next try after " + hold.next.Format(time.RFC3339)
 		details = append(details, fmt.Sprintf("embedding provider %s (model %s, credential %s) refused or lacks its API key; %s", key.provider, hold.descriptor.Model, key.binding, retry))
 	}
 	slices.Sort(details)
