@@ -88,13 +88,7 @@ func reportPath(path string) string {
 	return strconv.QuoteToASCII(path)
 }
 
-func describeSources(sources []string) string {
-	quoted := make([]string, len(sources))
-	for i, source := range sources {
-		quoted[i] = strconv.QuoteToASCII(source)
-	}
-	return "[" + strings.Join(quoted, ", ") + "]"
-}
+func describeSources(sources []string) string { return store.DescribeSourceSet(sources) }
 
 // Report summarizes an ingest run.
 type Report struct {

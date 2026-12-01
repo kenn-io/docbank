@@ -1134,6 +1134,8 @@ CREATE TABLE IF NOT EXISTS ingests (
     source_desc TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS ingests_started_at ON ingests(started_at);
+
 -- Mutable collection labels are separate from immutable ingest identity.
 -- A cleared label retains its row so optimistic-concurrency fences never reset.
 CREATE TABLE IF NOT EXISTS collection_labels (

@@ -368,6 +368,8 @@ CREATE TABLE {{schema}}.photo_library_settings (
 
 CREATE TABLE {{schema}}.photo_xmp_unsettled (asset_id TEXT COLLATE "C" PRIMARY KEY);
 
+CREATE INDEX ingests_started_at ON {{schema}}.ingests(started_at);
+
 CREATE INDEX provenance_ingest ON {{schema}}.provenance(ingest_id, node_id);
 CREATE INDEX provenance_node ON {{schema}}.provenance(node_id);
 
