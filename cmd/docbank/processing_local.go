@@ -124,7 +124,8 @@ func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) 
 	return writeCLIJSON(cmd.OutOrStdout(), struct {
 		Available bool                       `json:"available"`
 		Lanes     []processing.LocalTextLane `json:"lanes"`
-	}{true, result.Lanes})
+		Reason    *string                    `json:"reason,omitempty"`
+	}{true, result.Lanes, result.Reason})
 }
 
 // applyLocalText acquires a fresh proven connection after any download.

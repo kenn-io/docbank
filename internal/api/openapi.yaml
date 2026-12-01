@@ -8670,6 +8670,8 @@ components:
           items:
             $ref: "#/components/schemas/LocalTextLane"
           type: array
+        reason:
+          type: string
       required:
         - lanes
       type: object

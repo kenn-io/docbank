@@ -862,6 +862,45 @@ func TestLocalTextReportPlanStorageFailure(t *testing.T) {
 	}
 }
 
+func TestLocalTextReportNewProfile(t *testing.T) {
+	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	setup.Selected = ""
+	var saved string
+	move := newLocalTextMoveSetup(t, setup.Service, &saved)
+	setup.Candidate = func(mode, _ string) (*Service, error) {
+		service, err := move.Candidate(mode, "pdf")
+		if err == nil {
+			service.profiles[config.LocalTextProfile] = service.profiles["pdf"]
+			delete(service.profiles, "pdf")
+		}
+		return service, err
+	}
+	report, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "local"})
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(report.Lanes, func(row LocalTextLane) bool { return row.Profile == config.LocalTextProfile && row.Moves }))
+}
+
+func TestLocalTextReportMovingFallbackNote(t *testing.T) {
+	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	var saved string
+	move := newLocalTextMoveSetup(t, setup.Service, &saved)
+	setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
+		service, err := move.Candidate(target.Server, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		profile := service.profiles[name]
+		profile.portable.Embeddings = slices.Clone(profile.portable.Embeddings)
+		profile.portable.Embeddings[0].MediaFallbackBinding = "old-media"
+		service.profiles[name] = profile
+		return service, []LocalTextRetained{{Binding: "old-media", Reason: "fallback coverage"}}, nil
+	}
+	report, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2})
+	require.NoError(t, err)
+	require.True(t, report.Lanes[0].Moves)
+	require.Equal(t, "fallback coverage", report.Lanes[0].Reason)
+}
+
 func TestLocalTextReportLanes(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"read-only report", "invalid endpoint", "incomplete target", "retained candidates", "consent revoked", "restart pending", "remote embedding selected", "local retained", "local choice with consent revoked"} {
@@ -924,8 +963,9 @@ func TestLocalTextReportLanes(t *testing.T) {
 				_, planErr = setup.PlanTarget(t.Context(), target)
 				require.Error(t, planErr)
 			}
-			rows, err := setup.ReportLanes(t.Context(), target)
+			report, err := setup.ReportLanes(t.Context(), target)
 			require.NoError(t, err)
+			rows := report.Lanes
 			require.Len(t, rows, 1)
 			switch name {
 			case "read-only report":
@@ -934,21 +974,24 @@ func TestLocalTextReportLanes(t *testing.T) {
 				require.Zero(t, embeds.Load())
 				require.Equal(t, "pdf", rows[0].Profile)
 				require.Equal(t, "chunk", rows[0].Binding)
-				require.True(t, rows[0].Moves)
+				require.True(t, report.Lanes[0].Moves)
 			case "local choice with consent revoked":
-				require.True(t, rows[0].Moves)
+				require.True(t, report.Lanes[0].Moves)
 				require.Empty(t, saved)
 			default:
 				require.False(t, rows[0].Moves)
 				switch name {
-				case "retained candidates", "local retained":
-					require.Equal(t, planErr.Error(), rows[0].Reason)
+				case "retained candidates":
+					require.Equal(t, planErr.Error(), report.Reason)
+					require.Equal(t, "text stays with its provider", rows[0].Reason)
+				case "local retained":
+					require.Equal(t, planErr.Error(), report.Reason)
 				case "consent revoked":
-					require.Equal(t, ErrProfileNotConfigured.Error(), rows[0].Reason)
+					require.Equal(t, ErrProfileNotConfigured.Error(), report.Reason)
 				case "restart pending":
-					require.Equal(t, ErrRestartPending.Error(), rows[0].Reason)
+					require.Equal(t, ErrRestartPending.Error(), report.Reason)
 				case "remote embedding selected":
-					require.Equal(t, ErrRemoteEmbeddingSelected.Error(), rows[0].Reason)
+					require.Equal(t, ErrRemoteEmbeddingSelected.Error(), report.Reason)
 				}
 			}
 		})

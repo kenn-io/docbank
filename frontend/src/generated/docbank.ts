@@ -3914,6 +3914,7 @@ export interface LanesOutputBody {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   lanes: LocalTextLane[];
+  reason?: string;
 }
 
 export type LocalTextApplyRequestServer = typeof LocalTextApplyRequestServer[keyof typeof LocalTextApplyRequestServer];
