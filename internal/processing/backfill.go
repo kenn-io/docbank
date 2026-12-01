@@ -42,8 +42,9 @@ type Backfill[T any] struct {
 	// Three consecutive listing failures or three failures of one target return
 	// the last error so synchronous callers do not wait indefinitely.
 	DrainOnce bool
-	// WriteRevision changes after committed catalog writes. When set, an empty
-	// first page settles the scan until the revision changes. DrainOnce ignores it.
+	// WriteRevision changes after committed catalog writes. When set, a scan
+	// that attempts nothing settles until the revision changes or a retry is due.
+	// DrainOnce ignores it.
 	WriteRevision func() uint64
 	// Busy reports work whose completion does not change WriteRevision.
 	// A busy lane keeps listing until that work finishes.
@@ -85,12 +86,11 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 	// any target.
 	passFound := false
 	var settled bool
-	var settledRevision uint64
+	var revision, settledRevision uint64
 	for {
-		var revision uint64
 		if !b.DrainOnce && b.WriteRevision != nil && cursor == "" {
 			revision = b.WriteRevision()
-			if revision != settledRevision {
+			if revision != settledRevision || retries.waitDelay(b.now(), idleDelay) == 0 {
 				settled = false
 			}
 		}
@@ -117,13 +117,14 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 		}
 		listFailures = 0
 		if len(targets) == 0 {
-			firstPage := cursor == ""
 			cursor = ""
-			retries.retainSeen()
+			if !settled {
+				retries.retainSeen()
+			}
 			if b.DrainOnce && len(retries) == 0 {
 				return nil
 			}
-			if !b.DrainOnce && b.WriteRevision != nil && firstPage && len(retries) == 0 && (b.Busy == nil || !b.Busy()) {
+			if !b.DrainOnce && b.WriteRevision != nil && !passFound && (b.Busy == nil || !b.Busy()) {
 				settled, settledRevision = true, revision
 			}
 			// Only a completed scan reports no work to Settle. Targets in retry
@@ -158,7 +159,7 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 			}
 			b.warn("backfill will retry", "error", err)
 		}
-		if attempted == len(targets) && len(targets) == b.Page {
+		if len(targets) == b.Page && (attempted == len(targets) || attempted == 0 && err == nil) {
 			continue
 		}
 		delay := backfillBatchPause

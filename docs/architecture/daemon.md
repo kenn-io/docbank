@@ -213,8 +213,9 @@ Source-metadata, email, visual-preview, photo-quality, document-events,
 document-people, media-continuations, and local-text backfills stop scanning
 after an empty full scan, then rescan after any committed vault write or a
 daemon restart. A write wakes a settled backfill within its existing idle wait,
-at most ten seconds. A failing target retries on its own backoff while its lane
-reads later pages and rescans at the idle wait, at most ten seconds. Local text
+at most ten seconds. A lane reads past a failing target, then waits for a write
+or that target's retry. It checks for writes within its idle wait, at most ten
+seconds. Local text
 also polls while waiting for index publication to finish.
 
 The daemon's content jobs include:

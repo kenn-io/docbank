@@ -256,12 +256,12 @@ func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
 }
 
 func TestBackfillNewTargetAfterBackedOffPages(t *testing.T) {
-	for offset := time.Duration(0); offset < backfillMaxRetryDelay; offset += 15 * time.Second {
+	for _, offset := range []time.Duration{20 * time.Second, 40 * time.Second, 80 * time.Second, 5 * time.Minute} {
 		t.Run(offset.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				catalog := newFakeBackfillCatalog()
-				for i := range 40 {
-					key := fmt.Sprintf("m%02d", i)
+				for i := range 3000 {
+					key := fmt.Sprintf("m%04d", i)
 					catalog.keys = append(catalog.keys, key)
 					catalog.failing[key] = 1000
 				}
@@ -280,14 +280,14 @@ func TestBackfillNewTargetAfterBackedOffPages(t *testing.T) {
 					time.Sleep(time.Second)
 					synctest.Wait()
 					catalog.mu.Lock()
-					attempts := catalog.attempts["m39"]
+					attempts := catalog.attempts["m2999"]
 					catalog.mu.Unlock()
 					if attempts >= 8 {
 						break
 					}
 				}
 				catalog.mu.Lock()
-				attempts := catalog.attempts["m39"]
+				attempts := catalog.attempts["m2999"]
 				catalog.mu.Unlock()
 				require.GreaterOrEqual(t, attempts, 8)
 				time.Sleep(offset)
@@ -305,6 +305,39 @@ func TestBackfillNewTargetAfterBackedOffPages(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestBackfillSettlesWithPendingRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		catalog := newFakeBackfillCatalog("m")
+		catalog.failing["m"] = 1000
+		backfill := newTestBackfill(catalog, 1, false)
+		backfill.IdleDelay = time.Second
+		backfill.WriteRevision = func() uint64 { return 0 }
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- backfill.Run(ctx) }()
+		time.Sleep(12 * time.Minute)
+		synctest.Wait()
+		catalog.mu.Lock()
+		listed, attempts := catalog.listed, catalog.attempts["m"]
+		catalog.mu.Unlock()
+		time.Sleep(8 * time.Minute)
+		synctest.Wait()
+		catalog.mu.Lock()
+		listedAfter := catalog.listed
+		catalog.mu.Unlock()
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		catalog.mu.Lock()
+		attemptsAfter := catalog.attempts["m"]
+		catalog.mu.Unlock()
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		require.Equal(t, 8, attempts)
+		assert.Equal(t, listed, listedAfter, "a pending retry should not cause catalog reads")
+		assert.Equal(t, 9, attemptsAfter, "the due retry wakes the lane")
+	})
 }
 
 func TestBackfillBackedOffTargetUsesIdleCadence(t *testing.T) {
