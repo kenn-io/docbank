@@ -3,6 +3,7 @@ package processing
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -196,6 +197,62 @@ func TestBackfillCapsIdleDelay(t *testing.T) {
 		require.ErrorIs(t, <-done, context.Canceled)
 		assert.Equal(t, 11, catalog.listed, "an empty scan waits at most one second")
 	})
+}
+
+func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
+	for offset := time.Duration(0); offset < backfillMaxRetryDelay; offset += 15 * time.Second {
+		for _, key := range []string{"a", "z"} {
+			t.Run(fmt.Sprintf("%s/%s", key, offset), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					catalog := newFakeBackfillCatalog("m")
+					catalog.failing["m"] = 1000
+					var revision atomic.Uint64
+					backfill := newTestBackfill(catalog, 1, false)
+					backfill.IdleDelay = time.Second
+					backfill.WriteRevision = revision.Load
+					var attempts []time.Time
+					backfill.Process = func(ctx context.Context, target string) error {
+						if target == "m" {
+							attempts = append(attempts, time.Now())
+						}
+						return catalog.process(ctx, target)
+					}
+					ctx, cancel := context.WithCancel(t.Context())
+					done := make(chan error, 1)
+					go func() { done <- backfill.Run(ctx) }()
+					defer func() {
+						cancel()
+						assert.ErrorIs(t, <-done, context.Canceled)
+					}()
+					for seconds := 0; len(attempts) < 8 && seconds < 1000; seconds++ {
+						time.Sleep(time.Second)
+						synctest.Wait()
+					}
+					require.Len(t, attempts, 8)
+					time.Sleep(offset)
+					synctest.Wait()
+					catalog.mu.Lock()
+					if key == "a" {
+						catalog.keys = []string{key, "m"}
+					} else {
+						catalog.keys = []string{"m", key}
+					}
+					catalog.mu.Unlock()
+					revision.Add(1)
+					time.Sleep(30 * time.Second)
+					synctest.Wait()
+					catalog.mu.Lock()
+					processed := catalog.done[key]
+					catalog.mu.Unlock()
+					assert.True(t, processed, "new target should be processed within 30 seconds")
+					for i := 1; i < len(attempts); i++ {
+						delay := min(backfillFirstRetryDelay<<min(i-1, 7), backfillMaxRetryDelay)
+						assert.GreaterOrEqual(t, attempts[i].Sub(attempts[i-1]), delay)
+					}
+				})
+			})
+		}
+	}
 }
 
 func TestBackfillBusyKeepsListingUntilReleased(t *testing.T) {
@@ -406,7 +463,8 @@ func TestBackfillRetrySetDropsTargetsAbsentFromCompletedScan(t *testing.T) {
 	retries.seen("present")
 	retries.retainSeen()
 	assert.Equal(t, []string{"present"}, retryKeys(retries))
-	assert.Equal(t, 5*time.Second, retries.waitDelay(now, time.Second))
+	assert.Equal(t, time.Second, retries.waitDelay(now, time.Second))
+	assert.Equal(t, 5*time.Second, retries.waitDelay(now, time.Minute))
 }
 
 func retryKeys(retries backfillRetrySet) []string {

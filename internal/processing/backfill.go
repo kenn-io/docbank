@@ -361,8 +361,8 @@ func (retries backfillRetrySet) retainSeen() {
 	}
 }
 
-// waitDelay returns the time until the earliest retry, zero when one is
-// already due, or fallback when nothing is waiting.
+// waitDelay returns the time until the earliest retry, capped at fallback,
+// or zero when a retry is already due.
 func (retries backfillRetrySet) waitDelay(now time.Time, fallback time.Duration) time.Duration {
 	if len(retries) == 0 {
 		return fallback
@@ -377,5 +377,5 @@ func (retries backfillRetrySet) waitDelay(now time.Time, fallback time.Duration)
 			delay = candidate
 		}
 	}
-	return delay
+	return min(delay, fallback)
 }
