@@ -444,6 +444,18 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	secondServer := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}))
 	defer secondServer.Close()
 	validBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: secondServer.URL, EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
+	report, err := connection.API().ReportLocalTextLanes(t.Context(), &apiclient.ReportLocalTextLanesRequestOptions{Body: validBody})
+	require.NoError(t, err)
+	lanes := make(map[string]processing.LocalTextLane)
+	for _, lane := range report.Lanes {
+		if lane.Profile == "photos" {
+			lanes[lane.Binding] = lane
+		}
+	}
+	require.Contains(t, lanes, "media")
+	require.Contains(t, lanes, "media-kit")
+	require.False(t, lanes["media"].Moves, "Voyage remains the fallback")
+	require.True(t, lanes["media-kit"].Moves, "Kit moves to the second server")
 	secondBody := &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: server.URL, EmbeddingModel: "text-model", EmbeddingDimensions: 2}
 	secondPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: secondBody})
 	require.NoError(t, err)
