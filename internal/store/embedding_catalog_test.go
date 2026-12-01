@@ -333,46 +333,6 @@ func checkEmbeddingJobClockStepUnmatchedRuntime(t *testing.T, open func(*testing
 	require.Equal(t, future, available)
 }
 
-func TestEmbeddingJobClockStepUnmatchedRuntimeDoesNotWaitForWriter(t *testing.T) {
-	t.Parallel()
-	s, versionID, profile, _ := seedEmbeddingCatalog(t, newTestStore(t))
-	request := embeddingJobTestRequest(t, s, versionID, profile, "clock-unmatched-writer")
-	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
-	s.writeDB.SetMaxOpenConns(1)
-	synctest.Test(t, func(t *testing.T) {
-		locked, release := make(chan struct{}), make(chan struct{})
-		writerDone, claimDone := make(chan error, 1), make(chan error, 1)
-		go func() {
-			writerDone <- s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-				close(locked)
-				<-release
-				return nil
-			})
-		}()
-		<-locked
-		go func() {
-			_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", time.Now().UTC(), time.Minute, []string{"another-runtime"})
-			if found && err == nil {
-				err = fmt.Errorf("claimed work for an unavailable runtime")
-			}
-			claimDone <- err
-		}()
-		synctest.Wait()
-		select {
-		case err := <-claimDone:
-			close(release)
-			require.NoError(t, <-writerDone)
-			require.NoError(t, err)
-		default:
-			close(release)
-			<-writerDone
-			<-claimDone
-			t.Fatal("unmatched work waited for the writer")
-		}
-	})
-}
-
 func TestEmbeddingJobClockStepConcurrentFailure(t *testing.T) {
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, newTestStore(t))

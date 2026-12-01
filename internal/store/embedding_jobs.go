@@ -390,19 +390,6 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 		    AND ` + d.text("b.value", "input_kind") + `=j.input_kind
 		    AND ` + d.text("b.value", "descriptor.fingerprint") + ` IN (SELECT value FROM ` + d.arrayValues("$4") + `))`
 	started := time.Now()
-	var candidate int
-	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM embedding_vector_spaces v CROSS JOIN embedding_jobs j
-		WHERE ($1='' OR j.job_id=$2) AND `+eligible+`
-		AND j.vector_space_id=v.vector_space_id AND v.descriptor_fingerprint IN (SELECT value FROM `+d.arrayValues("$4")+`)
-		AND (j.state='queued' OR (j.state='retry_wait' AND (j.available_at<=$3 OR j.available_at>$5))
-		  OR (j.state='running' AND j.available_at<=$3 AND j.lease_expires_at<=$3)) LIMIT 1`,
-		jobID, jobID, at.UTC().Format(timestampLayout), string(executable), at.Add(time.Since(started)+embeddingJobRetryDelay).UTC().Format(timestampLayout)).Scan(&candidate)
-	if errors.Is(err, sql.ErrNoRows) {
-		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, nil
-	}
-	if err != nil {
-		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
-	}
 	var claim EmbeddingJobClaim
 	var work EmbeddingJobWork
 	found := false
