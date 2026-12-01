@@ -1310,7 +1310,7 @@ func checkEmbeddingJobsRetainQueuedInputsUntilExplicitPurge(t *testing.T, open f
 	require.ErrorIs(t, err, ErrEmbeddingJobFenced, "purged intent must not be resubmitted to a provider")
 }
 
-func checkEmbeddingJobReleasePreservesSuccessorClaim(t *testing.T, open func(*testing.T) *Store) {
+func checkEmbeddingJobReleaseSemantics(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
