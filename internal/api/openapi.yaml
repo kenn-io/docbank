@@ -31499,7 +31499,7 @@ paths:
           in: query
           name: previous_cursor
           schema:
-            maxLength: 70
+            maxLength: 64
             type: string
         - description: UUIDv4 naming the client's scan; every file one run accepts joins one ingest run
           in: query

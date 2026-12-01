@@ -10450,7 +10450,7 @@ source_ref: string;
 modified_at?: string;
 /**
  * Last observed source cursor token, or none if the source was absent
- * @maxLength 70
+ * @maxLength 64
  */
 previous_cursor?: string;
 /**

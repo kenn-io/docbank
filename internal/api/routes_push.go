@@ -134,13 +134,8 @@ func handlePushUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 		writeError(w, NewError(http.StatusUnprocessableEntity, "validation", err.Error()))
 		return
 	}
-	previousCursor := query.Get("previous_cursor")
-	if err := store.ValidatePushPreviousCursor(previousCursor); err != nil {
-		writeError(w, NewError(http.StatusUnprocessableEntity, "validation", err.Error()))
-		return
-	}
 	content := store.PushContent{
-		RunID: runID, ParentPath: parentPath, Name: name, Hash: expectedHash, Size: expectedSize, PreviousCursor: previousCursor,
+		RunID: runID, ParentPath: parentPath, Name: name, Hash: expectedHash, Size: expectedSize, PreviousCursor: query.Get("previous_cursor"),
 	}
 	var result ingest.UploadResult
 	var outcome string
@@ -196,7 +191,7 @@ func registerPushUploadOpenAPI(api huma.API) {
 		{"push_name", "Portable push identity; lowercase letters, digits, -, _, .", true, 64},
 		{"source_ref", "Canonical relative slash path", true, 4096},
 		{"modified_at", "Original source modification time in canonical UTC RFC3339Nano", false, 64},
-		{"previous_cursor", "Last observed source cursor token, or none if the source was absent", false, 70},
+		{"previous_cursor", "Last observed source cursor token, or none if the source was absent", false, 64},
 	} {
 		parameters = append(parameters, &huma.Param{
 			Name: field.name, In: openAPIQueryLocation, Required: field.required, Description: field.description,
