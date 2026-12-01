@@ -382,13 +382,12 @@ func (holds *embeddingAuthorizationHolds) clear(key embeddingCredential, generat
 func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
-	var details, credentials []string
+	var details []string
 	for key, hold := range holds.items {
 		if !now.Before(hold.next) {
 			delete(holds.items, key)
 			continue
 		}
-		credentials = append(credentials, key.binding)
 		details = append(details, fmt.Sprintf("embedding provider %s (model %s, credential %s) refused or lacks its API key; next try after %s", key.provider, hold.descriptor.Model, key.binding, hold.next.Format(time.RFC3339)))
 	}
 	slices.Sort(details)
@@ -396,9 +395,10 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 		jobs.ReportError(ctx, nil)
 		return
 	}
-	slices.Sort(credentials)
-	jobs.ReportErrorSummary(ctx, errors.New(strings.Join(details, "; ")), "The embedding provider refused or lacks its API key in "+strings.Join(slices.Compact(credentials), ", ")+". Docbank tries again hourly, or at once after a daemon restart.")
+	jobs.ReportErrorSummary(ctx, errors.New(strings.Join(details, "; ")), embeddingAuthorizationSummary)
 }
+
+const embeddingAuthorizationSummary = "An embedding provider refused or lacks its API key. Docbank tries again hourly, or at once after a daemon restart."
 
 var errEmbeddingAuthorizationHeld = errors.New("embedding provider key retry is delayed; restart the daemon to retry now")
 
