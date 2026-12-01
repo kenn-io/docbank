@@ -70,7 +70,9 @@ credentials, and dimensions. `moves` is `true` for a lane setup would move to th
 new server. A lane that stays on its saved provider has `moves: false` and a
 reason, such as missing consent or an input kind the server doesn't serve, and a
 moving Voyage media lane names the files Voyage keeps. If setup would refuse,
-every lane stays and its reason gives the refusal. The report changes nothing and
+every lane stays and its reason gives the refusal. With `--server local`, the
+chosen profile can move even after consent was revoked because setup grants it
+again. Invalid server settings return the same error as setup. The report changes nothing and
 starts no daemon. Without a running daemon this CLI can use, it prints
 `{"available":false,"reason":"daemon_unavailable"}`; start the daemon and run it
 again.

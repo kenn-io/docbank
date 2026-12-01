@@ -246,10 +246,6 @@ func localTextCandidate(cfg config.Config, mode, name string) (config.Config, er
 }
 
 func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []string, error) {
-	return localTextServerCandidateAndLanes(cfg, choice, target, name, nil)
-}
-
-func localTextServerCandidateAndLanes(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string, moves map[string]processing.LocalTextMove) (config.Config, []string, error) {
 	selected := choice.Targets[name]
 	if !mediaCapable(target.EmbeddingModel) {
 		previous := selected.Media
@@ -264,15 +260,11 @@ func localTextServerCandidateAndLanes(cfg config.Config, choice config.LocalText
 			}
 		}
 	}
-	return localTextServerCandidateWithMoves(cfg, target, name, selected.Bindings, moves)
+	return localTextServerCandidateWithBindings(cfg, target, name, selected.Bindings)
 }
 
 // localTextServerCandidateWithBindings overlays one recipe with the reviewed server target.
 func localTextServerCandidateWithBindings(cfg config.Config, target processing.LocalTextTarget, name string, saved map[string]string) (config.Config, []string, error) {
-	return localTextServerCandidateWithMoves(cfg, target, name, saved, nil)
-}
-
-func localTextServerCandidateWithMoves(cfg config.Config, target processing.LocalTextTarget, name string, saved map[string]string, moves map[string]processing.LocalTextMove) (config.Config, []string, error) {
 	candidate := cfg
 	candidate.EffectiveProfiles = nil
 	candidate.EmbeddingProfiles = maps.Clone(cfg.EmbeddingProfiles)
@@ -283,7 +275,7 @@ func localTextServerCandidateWithMoves(cfg config.Config, target processing.Loca
 		if err != nil {
 			return cfg, nil, err
 		}
-		return localTextServerCandidateWithMoves(local, target, name, saved, moves)
+		return localTextServerCandidateWithBindings(local, target, name, saved)
 	}
 	if !ok {
 		return cfg, nil, processing.ErrProfileNotConfigured
@@ -296,38 +288,36 @@ func localTextServerCandidateWithMoves(cfg config.Config, target processing.Loca
 		if err != nil {
 			return cfg, nil, err
 		}
-		move := serverLane(p, target)
-		if moves != nil {
-			if savedName := saved[binding]; savedName != "" {
-				moves[savedName] = move
-				if !move.Moves {
-					moves[savedName] = processing.LocalTextMove{Reason: strings.Replace(move.Reason, "Voyage", "Kit", 1)}
-				}
-				moves[binding] = processing.LocalTextMove{Reason: voyageMediaRetained}
-				if !move.Moves {
-					moves[binding] = move
-				}
-			} else {
-				moves[binding] = move
-			}
-		}
-		if move.Reason != "" {
-			retained = append(retained, name+": "+move.Reason)
-		}
-		if !move.Moves {
+		if p.InputKind == string(document.EmbeddingInputRenditionChunk) && strings.HasPrefix(p.Model, "voyage-context-4") {
+			retained = append(retained, name+": contextual text stays with its provider")
 			continue
 		}
 		direct := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Runtime != nil && p.Runtime.AdapterContract == voyageEmbeddingAdapter
 		kitMedia := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Embedder != nil && p.Embedder.API == embedconfig.APIKit
+		if (direct || kitMedia) && !mediaCapable(target.EmbeddingModel) {
+			provider := "Voyage"
+			if kitMedia {
+				provider = "Kit"
+			}
+			retained = append(retained, name+": "+provider+" media stays with its provider for this text-only model")
+			continue
+		}
+		if !direct && !kitMedia && p.InputKind != string(document.EmbeddingInputRenditionChunk) {
+			continue
+		}
 		outputName, fallback := binding, ""
 		if direct {
 			kitName, err := mediaKitBinding(cfg, &recipe, binding, saved[binding])
 			if err != nil {
 				return cfg, nil, err
 			}
+			retained = append(retained, name+": "+voyageMediaRetained)
 			outputName, fallback = kitName, binding
 		} else if kitMedia {
 			fallback = p.Runtime.MediaFallbackBinding
+			if fallback != "" {
+				retained = append(retained, name+": "+voyageMediaRetained)
+			}
 		}
 		p, err = serverEmbedding(p, target, direct || kitMedia, fallback)
 		if err != nil {
@@ -341,41 +331,6 @@ func localTextServerCandidateWithMoves(cfg config.Config, target processing.Loca
 	}
 	candidate.ProcessingProfiles = map[string]config.ProcessingProfileConfig{name: recipe}
 	return candidate, retained, nil
-}
-
-func serverLane(p config.EmbeddingProfileConfig, target processing.LocalTextTarget) processing.LocalTextMove {
-	if p.InputKind == string(document.EmbeddingInputRenditionChunk) {
-		if strings.HasPrefix(p.Model, "voyage-context-4") {
-			return processing.LocalTextMove{Reason: "contextual text stays with its provider"}
-		}
-		return processing.LocalTextMove{Moves: true}
-	}
-	direct := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Runtime != nil && p.Runtime.AdapterContract == voyageEmbeddingAdapter
-	kit := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Embedder != nil && p.Embedder.API == embedconfig.APIKit
-	if !direct && !kit {
-		return processing.LocalTextMove{}
-	}
-	if !mediaCapable(target.EmbeddingModel) {
-		provider := "Voyage"
-		if kit {
-			provider = "Kit"
-		}
-		return processing.LocalTextMove{Reason: provider + " media stays with its provider for this text-only model"}
-	}
-	move := processing.LocalTextMove{Moves: true}
-	if direct || (kit && p.Runtime != nil && p.Runtime.MediaFallbackBinding != "") {
-		move.Reason = voyageMediaRetained
-	}
-	return move
-}
-
-func localTextServerLanes(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (map[string]processing.LocalTextMove, error) {
-	moves := make(map[string]processing.LocalTextMove)
-	_, _, err := localTextServerCandidateAndLanes(cfg, choice, target, name, moves)
-	if errors.Is(err, processing.ErrProfileNotConfigured) && len(moves) > 0 {
-		return moves, nil
-	}
-	return moves, err
 }
 
 // voyageMediaRetained names the media the server can't embed.
