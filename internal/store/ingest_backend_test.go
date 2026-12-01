@@ -76,17 +76,6 @@ func checkIngestOperationsPostgres(t *testing.T) {
 			bindings, err = s.ProvenanceVersionBindings(ctx, receipt.Node.CurrentVersionID)
 			require.NoError(t, err)
 			require.Len(t, bindings, 1)
-			for _, mtime := range []string{"2026-01-01T00:00:00Z", ""} {
-				repeated, err := s.BeginIngest(ctx, "cli", "Replacement")
-				require.NoError(t, err)
-				observed, added, err := s.IngestFileWithMembership(ctx, repeated, s.RootID(), "note.txt", fakeHash("a2"), 8, "text/plain", "/source/note.txt", mtime)
-				require.NoError(t, err)
-				require.False(t, added)
-				require.Equal(t, receipt.Node.Revision+1, observed.Revision)
-				receipt.Node = observed
-				_, err = s.CollectionByID(ctx, repeated.ID())
-				require.NoError(t, err)
-			}
 			suffixed, added, err := s.IngestFile(ctx, run, s.RootID(), "note.txt", fakeHash("a3"), 12, "text/plain", "/source/note.txt", "")
 			require.NoError(t, err)
 			require.True(t, added)

@@ -143,37 +143,6 @@ func TestAddRecoversMissingAuthorityWhenLaterInputPublishesFirst(t *testing.T) {
 	}
 }
 
-func TestAddRejectsChangedBytesOnSecondRead(t *testing.T) {
-	ing := newTestIngester(t)
-	source := filepath.Join(t.TempDir(), "note.txt")
-	require.NoError(t, os.WriteFile(source, []byte("older"), 0o600))
-	_, err := ing.AddPaths(t.Context(), []string{source}, "/")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(source, []byte("first"), 0o600))
-	info, err := os.Stat(source)
-	require.NoError(t, err)
-	originalOpen := openBatchSource
-	t.Cleanup(func() { openBatchSource = originalOpen })
-	var opens atomic.Int32
-	openBatchSource = func(path string) (*os.File, error) {
-		if opens.Add(1) == 2 {
-			if err := os.WriteFile(source, []byte("other"), 0o600); err != nil {
-				return nil, err
-			}
-			if err := os.Chtimes(source, info.ModTime(), info.ModTime()); err != nil {
-				return nil, err
-			}
-		}
-		return originalOpen(path)
-	}
-	report, err := ing.AddPaths(t.Context(), []string{source}, "/")
-	require.NoError(t, err)
-	require.Len(t, report.Failed, 1)
-	require.ErrorIs(t, report.Failed[0].Err, ErrSourceChanged)
-	_, err = ing.Store.ChildByName(t.Context(), ing.Store.RootID(), "note (2).txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
-}
-
 func TestAddOverlapsDurableWritesBeforeMetadata(t *testing.T) {
 	for _, tc := range []struct {
 		outcome string

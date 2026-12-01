@@ -1060,12 +1060,11 @@ func sourceTreePath(sourceRoot, walkRoot, walkPath string) string {
 }
 
 type localFileContent struct {
-	hash        string
-	size        int64
-	mimeType    string
-	mtime       string
-	physical    store.BlobPhysical
-	fingerprint localFileFingerprint
+	hash     string
+	size     int64
+	mimeType string
+	mtime    string
+	physical store.BlobPhysical
 }
 
 type localFileFingerprint struct {
@@ -1172,7 +1171,6 @@ func (ing *Ingester) prepareLocalFileWith(
 	}
 	withChange := expected != nil && expected.change != 0
 	initialFingerprint := fingerprintOpenFile(f, info, withChange)
-	result.fingerprint = initialFingerprint
 	if expected != nil && !initialFingerprint.matches(*expected) {
 		return result, fmt.Errorf("%s: observed file was replaced before opening: %w",
 			sourcePath, ErrSourceChanged)

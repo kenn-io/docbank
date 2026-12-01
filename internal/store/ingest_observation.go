@@ -36,10 +36,6 @@ func (s *Store) HasIngestSource(ctx context.Context, run IngestRun, parentID int
 
 // UnchangedIngestSource checks a source without publishing a run.
 func (s *Store) UnchangedIngestSource(ctx context.Context, run IngestRun, parentID int64, name string, replacementID int64, blobHash string, size int64, path, mtime string) (observation UnchangedIngest, unchanged bool, err error) {
-	operational := requireOperationalIngestRun(run) == nil
-	if run.initialLabel != nil || !operational {
-		return observation, false, nil
-	}
 	name, err = NormalizeName(name)
 	if err != nil {
 		return observation, false, err
@@ -97,9 +93,6 @@ func (s *Store) observeDeferredIngestTx(ctx context.Context, tx *sql.Tx, run Ing
 }
 
 func (s *Store) observeUnchangedIngestTx(ctx context.Context, tx *sql.Tx, run IngestRun, observation UnchangedIngest) error {
-	if err := requireOperationalIngestRun(run); err != nil {
-		return err
-	}
 	var mtime *string
 	if observation.Mtime != "" {
 		mtime = &observation.Mtime
@@ -110,9 +103,6 @@ func (s *Store) observeUnchangedIngestTx(ctx context.Context, tx *sql.Tx, run In
 		return err
 	}
 	fact.Identity = identity
-	if err := validateProvenanceRecord(fact); err != nil {
-		return err
-	}
 	node, err := nodeByIDTx(ctx, tx, observation.NodeID)
 	if errors.Is(err, ErrNotFound) {
 		return &StaleIngestObservationError{observation}

@@ -681,54 +681,6 @@ func TestAddReplaceSkipsUnchangedBytesAndStoredMIME(t *testing.T) {
 	checkAddReplaceSkipsUnchangedBytesAndStoredMIME(t, newTestIngesterWithOptions)
 }
 
-func TestAddUnchangedFolderOmitsCollection(t *testing.T) {
-	t.Parallel()
-	ing := newTestIngester(t)
-	dir := t.TempDir()
-	for _, name := range []string{"one.txt", "two.txt"} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600))
-	}
-	first, err := ing.AddPaths(t.Context(), []string{dir}, "/")
-	require.NoError(t, err)
-	require.Equal(t, 2, first.Added)
-	for _, replace := range []bool{false, true} {
-		rep, err := ing.AddPathsWithOptions(t.Context(), []string{dir}, "/", Options{Replace: replace})
-		require.NoError(t, err)
-		assert.Empty(t, rep.Failed)
-		assert.Zero(t, rep.Added)
-		assert.Equal(t, 2, rep.Skipped)
-		assert.Empty(t, rep.IngestID)
-	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "three.txt"), []byte("three"), 0o600))
-	mixed, err := ing.AddPaths(t.Context(), []string{dir}, "/")
-	require.NoError(t, err)
-	assert.Equal(t, 1, mixed.Added)
-	assert.Equal(t, 2, mixed.Skipped)
-	collection, err := ing.Store.CollectionByID(t.Context(), mixed.IngestID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(3), collection.FileCount)
-	changedPath := filepath.Join(dir, "one.txt")
-	info, err := os.Stat(changedPath)
-	require.NoError(t, err)
-	changedTime := info.ModTime().Add(time.Hour)
-	require.NoError(t, os.Chtimes(changedPath, changedTime, changedTime))
-	observed, err := ing.AddPaths(t.Context(), []string{dir}, "/")
-	require.NoError(t, err)
-	assert.Zero(t, observed.Added)
-	assert.Equal(t, 3, observed.Skipped)
-	collection, err = ing.Store.CollectionByID(t.Context(), observed.IngestID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(3), collection.FileCount)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "four.txt"), []byte("four"), 0o600))
-	replaced, err := ing.AddPathsWithOptions(t.Context(), []string{dir}, "/", Options{Replace: true})
-	require.NoError(t, err)
-	assert.Equal(t, 1, replaced.Added)
-	assert.Equal(t, 3, replaced.Skipped)
-	collection, err = ing.Store.CollectionByID(t.Context(), replaced.IngestID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(4), collection.FileCount)
-}
-
 func TestAddCanceledAfterRecordingSourceReturnsCollection(t *testing.T) {
 	ing := newTestIngester(t)
 	dir := t.TempDir()
@@ -790,10 +742,7 @@ func TestUnchangedTreeLeavesMetadataAndChangesUntouched(t *testing.T) {
 	first, err := ing.AddPaths(t.Context(), []string{source}, "/archive")
 	require.NoError(t, err)
 	require.Equal(t, 20, first.Added)
-	var before bytes.Buffer
-	require.NoError(t, ing.Store.ExportMetadata(t.Context(), &before))
-	_, head, err := ing.Store.VaultChanges(t.Context(), "", 100)
-	require.NoError(t, err)
+	before := vaultState(t, ing)
 	for _, replace := range []bool{false, true} {
 		report, err := ing.AddPathsWithOptions(t.Context(), []string{source}, "/archive", Options{Replace: replace})
 		require.NoError(t, err)
@@ -801,12 +750,7 @@ func TestUnchangedTreeLeavesMetadataAndChangesUntouched(t *testing.T) {
 		assert.Empty(t, report.IngestID)
 		assert.Zero(t, report.Added)
 		assert.Equal(t, 20, report.Skipped)
-		var after bytes.Buffer
-		require.NoError(t, ing.Store.ExportMetadata(t.Context(), &after))
-		assert.Equal(t, before.String(), after.String())
-		_, afterHead, err := ing.Store.VaultChanges(t.Context(), "", 100)
-		require.NoError(t, err)
-		assert.Equal(t, head, afterHead)
+		assert.Equal(t, before, vaultState(t, ing))
 	}
 }
 
@@ -886,10 +830,7 @@ func TestFailedReplacementKeepsBufferedMembersForLaterFile(t *testing.T) {
 	}
 	_, _, err = ing.Store.ReplaceContent(ctx, target.ID, target.Revision, target.BlobHash, target.Size, target.MimeType)
 	require.NoError(t, err)
-	var before bytes.Buffer
-	require.NoError(t, ing.Store.ExportMetadata(ctx, &before))
-	_, head, err := ing.Store.VaultChanges(ctx, "", 100)
-	require.NoError(t, err)
+	before := vaultState(t, ing)
 	changed := filepath.Join(dir, "changed.txt")
 	require.NoError(t, os.WriteFile(changed, []byte("changed"), 0o600))
 	parent := &ingestDirectory{id: ing.Store.RootID()}
@@ -899,18 +840,22 @@ func TestFailedReplacementKeepsBufferedMembersForLaterFile(t *testing.T) {
 	require.Len(t, report.Failed, 1)
 	require.ErrorIs(t, report.Failed[0].Err, store.ErrStaleRevision)
 	require.Len(t, files.unchanged, 2)
-	var after bytes.Buffer
-	require.NoError(t, ing.Store.ExportMetadata(ctx, &after))
-	assert.Equal(t, before.String(), after.String())
-	_, afterHead, err := ing.Store.VaultChanges(ctx, "", 100)
-	require.NoError(t, err)
-	assert.Equal(t, head, afterHead)
+	assert.Equal(t, before, vaultState(t, ing))
 	files.pending = []pendingLocalFile{{parent: parent, openPath: changed, sourcePath: changed}}
 	require.NoError(t, files.flush(ctx, &report, nil))
 	require.Len(t, report.Failed, 1, "%+v", report.Failed)
 	collection, err := ing.Store.CollectionByID(ctx, report.IngestID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), collection.FileCount)
+}
+
+func vaultState(t *testing.T, ing *Ingester) string {
+	t.Helper()
+	var metadata bytes.Buffer
+	require.NoError(t, ing.Store.ExportMetadata(t.Context(), &metadata))
+	_, head, err := ing.Store.VaultChanges(t.Context(), "", 100)
+	require.NoError(t, err)
+	return metadata.String() + "\n" + head
 }
 
 func checkAddReplaceSkipsUnchangedBytesAndStoredMIME(t *testing.T, open ingesterFixtureFactory) {
@@ -1474,21 +1419,13 @@ func TestUnchangedIngestReportsUnrepairedCorruptContent(t *testing.T) {
 	layout, err := packstore.NewLayout(filepath.Join(home, "blobs"), packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(layout.LoosePath(hash), []byte("other"), 0o600))
-	var before bytes.Buffer
-	require.NoError(t, ing.Store.ExportMetadata(t.Context(), &before))
-	_, head, err := ing.Store.VaultChanges(t.Context(), "", 100)
-	require.NoError(t, err)
+	before := vaultState(t, ing)
 	report, err := ing.AddPaths(t.Context(), []string{source}, "/inbox")
 	require.NoError(t, err)
 	require.Len(t, report.Failed, 1)
 	assert.Zero(t, report.Skipped)
 	assert.Empty(t, report.IngestID)
-	var after bytes.Buffer
-	require.NoError(t, ing.Store.ExportMetadata(t.Context(), &after))
-	assert.Equal(t, before.String(), after.String())
-	_, afterHead, err := ing.Store.VaultChanges(t.Context(), "", 100)
-	require.NoError(t, err)
-	assert.Equal(t, head, afterHead)
+	assert.Equal(t, before, vaultState(t, ing))
 }
 
 func checkPackedDuplicateIngestRemovesLooseCopy(t *testing.T, open ingesterFixtureFactory) {

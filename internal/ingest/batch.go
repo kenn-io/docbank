@@ -3,7 +3,6 @@ package ingest
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -49,7 +48,7 @@ func (files *filesystemIngest) flush(
 		workers.Go(func() {
 			open := func() (*os.File, error) { return openBatchSource(file.openPath) }
 			probe := false
-			if file.parent.plan == nil && (file.replacement == nil || file.replacement.ID != 0) {
+			if file.replacement == nil || file.replacement.ID != 0 {
 				probe, file.err = files.ing.Store.HasIngestSource(ctx, files.run, file.parent.id, file.sourcePath)
 				if file.err != nil {
 					return
@@ -61,7 +60,6 @@ func (files *filesystemIngest) flush(
 				return
 			}
 			file.content, file.err = files.ing.prepareLocalFileWith(ctx, open, file.sourcePath, progress, nil, true)
-			fingerprint := file.content.fingerprint
 			if file.err != nil {
 				return
 			}
@@ -85,12 +83,8 @@ func (files *filesystemIngest) flush(
 				file.err = nil
 				file.unchanged = false
 			}
-			inspected := file.content
 			file.staged = true
-			file.content, file.err = files.ing.prepareLocalFileWith(ctx, open, file.sourcePath, nil, &fingerprint)
-			if file.err == nil && (file.content.hash != inspected.hash || file.content.size != inspected.size) {
-				file.err = fmt.Errorf("%s: %w", file.sourcePath, ErrSourceChanged)
-			}
+			file.content, file.err = files.ing.prepareLocalFileWith(ctx, open, file.sourcePath, nil, nil)
 		})
 	}
 	workers.Wait()
@@ -122,9 +116,6 @@ func (files *filesystemIngest) flush(
 		if err == nil {
 			if physical, ok := created[file.content.hash]; ok {
 				file.content.physical = physical
-			}
-			if !unchanged && !file.content.physical.Created {
-				err = files.verifyPreparedContent(ctx, file.content)
 			}
 			for err == nil && !unchanged {
 				run := files.run.WithDeferredObservations(files.unchanged)
@@ -170,43 +161,9 @@ func (files *filesystemIngest) flush(
 }
 
 func (files *filesystemIngest) verifyStoredContent(ctx context.Context, content localFileContent) error {
-	reader, size, err := files.ing.Blobs.OpenStreamContext(ctx, content.hash)
+	reader, _, err := files.ing.Blobs.OpenStreamContext(ctx, content.hash)
 	if err != nil {
 		return err
 	}
-	verifyErr := reader.Verify()
-	closeErr := reader.Close()
-	if size != content.size {
-		return errors.Join(fmt.Errorf("stored content size %d differs from %d", size, content.size), verifyErr, closeErr)
-	}
-	return errors.Join(verifyErr, closeErr)
-}
-
-// verifyPreparedContent checks the deduplicated loose file when it has no catalog authority yet.
-func (files *filesystemIngest) verifyPreparedContent(ctx context.Context, content localFileContent) error {
-	err := files.verifyStoredContent(ctx, content)
-	if err == nil || (!errors.Is(err, packstore.ErrPhysicalAuthorityMissing) && !errors.Is(err, packstore.ErrPhysicalMissing) && !errors.Is(err, os.ErrNotExist)) {
-		return err
-	}
-	_, authorityErr := files.ing.Store.PhysicalContent(ctx, content.hash)
-	if !errors.Is(authorityErr, store.ErrNotFound) {
-		return errors.Join(err, authorityErr)
-	}
-	backend, ok := files.ing.Blobs.ReadBackend(packstore.StoreID(files.ing.Store.PrimaryBlobStoreID()))
-	if !ok {
-		return err
-	}
-	encoding := packstore.LooseEncodingRaw
-	if content.physical.Encoding == "zstd" {
-		encoding = packstore.LooseEncodingZstd
-	}
-	reader, size, openErr := backend.OpenLoose(ctx, packstore.Hash(content.hash), packstore.LooseLocation{Encoding: encoding, LogicalSize: content.size, StoredSize: content.physical.StoredBytes})
-	if openErr != nil {
-		return errors.Join(err, openErr)
-	}
-	verifyErr, closeErr := reader.Verify(), reader.Close()
-	if size != content.size {
-		return errors.Join(fmt.Errorf("stored content size %d differs from %d", size, content.size), verifyErr, closeErr)
-	}
-	return errors.Join(verifyErr, closeErr)
+	return errors.Join(reader.Verify(), reader.Close())
 }
