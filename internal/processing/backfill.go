@@ -165,7 +165,7 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 		delay := backfillBatchPause
 		// Later pages are still unread, so a pause inside a scan reports found
 		// work: Settle wakes the backfill to read on instead of waiting it out.
-		found := true
+		found := len(targets) == b.Page || attempted > 0
 		if errors.Is(err, errBackfillControl) {
 			// The page is relisted, so an overdue retry must not make this a busy
 			// loop. Only the next control read can tell whether it works again.

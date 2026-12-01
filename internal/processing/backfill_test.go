@@ -211,9 +211,12 @@ func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
 					backfill.IdleDelay = time.Second
 					backfill.WriteRevision = revision.Load
 					var attempts []time.Time
+					var attemptsMu sync.Mutex
 					backfill.Process = func(ctx context.Context, target string) error {
 						if target == "m" {
+							attemptsMu.Lock()
 							attempts = append(attempts, time.Now())
+							attemptsMu.Unlock()
 						}
 						return catalog.process(ctx, target)
 					}
@@ -224,11 +227,18 @@ func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
 						cancel()
 						assert.ErrorIs(t, <-done, context.Canceled)
 					}()
-					for seconds := 0; len(attempts) < 8 && seconds < 1000; seconds++ {
+					var recorded []time.Time
+					for seconds := 0; seconds < 1000; seconds++ {
 						time.Sleep(time.Second)
 						synctest.Wait()
+						attemptsMu.Lock()
+						recorded = append(recorded[:0], attempts...)
+						attemptsMu.Unlock()
+						if len(recorded) >= 8 {
+							break
+						}
 					}
-					require.Len(t, attempts, 8)
+					require.Len(t, recorded, 8)
 					time.Sleep(offset)
 					synctest.Wait()
 					catalog.mu.Lock()
@@ -245,9 +255,12 @@ func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
 					processed := catalog.done[key]
 					catalog.mu.Unlock()
 					assert.True(t, processed, "new target should be processed within 30 seconds")
-					for i := 1; i < len(attempts); i++ {
+					attemptsMu.Lock()
+					recorded = append(recorded[:0], attempts...)
+					attemptsMu.Unlock()
+					for i := 1; i < len(recorded); i++ {
 						delay := min(backfillFirstRetryDelay<<min(i-1, 7), backfillMaxRetryDelay)
-						assert.GreaterOrEqual(t, attempts[i].Sub(attempts[i-1]), delay)
+						assert.GreaterOrEqual(t, recorded[i].Sub(recorded[i-1]), delay)
 					}
 				})
 			})
