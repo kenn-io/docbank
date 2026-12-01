@@ -152,7 +152,7 @@ func TestSupervisorReportsErrorSummary(t *testing.T) {
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }
-func TestWorkingCountsOnlyReportedBusy(t *testing.T) {
+func TestWorkIdleForCountsOnlyReportedBusy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t.Context(), discardLogger())
 		steps := make(chan bool)
@@ -163,19 +163,22 @@ func TestWorkingCountsOnlyReportedBusy(t *testing.T) {
 			return nil
 		}))
 		synctest.Wait()
-		require.False(t, s.Working())
+		time.Sleep(time.Second)
+		require.Equal(t, time.Second, s.WorkIdleFor())
 		steps <- true
 		synctest.Wait()
-		require.True(t, s.Working())
+		require.Zero(t, s.WorkIdleFor())
 		steps <- false
 		synctest.Wait()
-		require.False(t, s.Working())
+		time.Sleep(time.Second)
+		require.Equal(t, time.Second, s.WorkIdleFor())
 		steps <- true
 		synctest.Wait()
-		require.True(t, s.Working())
+		require.Zero(t, s.WorkIdleFor())
 		close(steps)
 		synctest.Wait()
-		require.False(t, s.Working())
+		time.Sleep(time.Second)
+		require.Equal(t, time.Second, s.WorkIdleFor())
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }

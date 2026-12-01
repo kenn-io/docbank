@@ -31,7 +31,7 @@ func TestIdleWatchStopsDaemonAfterQuietTimeout(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			idleWatch(t.Context(), tracker, 30*time.Minute, slog.New(slog.DiscardHandler), noPendingLocalText, func() bool { return false }, func() { stops.Add(1) })
+			idleWatch(t.Context(), tracker, 30*time.Minute, slog.New(slog.DiscardHandler), noPendingLocalText, func() time.Duration { return 24 * time.Hour }, func() { stops.Add(1) })
 		}()
 		time.Sleep(30*time.Minute - time.Nanosecond)
 		synctest.Wait()
@@ -50,7 +50,7 @@ func TestIdleWatchWaitsWhileActivityIsHeld(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			idleWatch(t.Context(), tracker, 30*time.Minute, slog.New(slog.DiscardHandler), noPendingLocalText, func() bool { return false }, func() { stops.Add(1) })
+			idleWatch(t.Context(), tracker, 30*time.Minute, slog.New(slog.DiscardHandler), noPendingLocalText, func() time.Duration { return 24 * time.Hour }, func() { stops.Add(1) })
 		}()
 		time.Sleep(24 * time.Hour)
 		synctest.Wait()
@@ -124,7 +124,7 @@ func testIdleWatchMailboxImport(t *testing.T, duration time.Duration) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			idleWatch(t.Context(), tracker, time.Minute, logger, noPendingLocalText, supervisor.Working, func() { stops.Add(1) })
+			idleWatch(t.Context(), tracker, time.Minute, logger, noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
 		}()
 		time.Sleep(duration)
 		synctest.Wait()
@@ -143,12 +143,13 @@ func testIdleWatchMailboxImport(t *testing.T, duration time.Duration) {
 	})
 }
 
-func TestIdleWatchIgnoresWaitingJobs(t *testing.T) {
+func TestIdleWatchIgnoresPausedJobsAndTracksRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger := slog.New(slog.DiscardHandler)
 		supervisor := jobs.New(t.Context(), logger)
 		defer supervisor.Shutdown(context.WithoutCancel(t.Context()))
 		require.NoError(t, supervisor.Start("paused", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }))
+		stopRetry := make(chan struct{})
 		require.NoError(t, supervisor.Start("retry", func(ctx context.Context) error {
 			for {
 				jobs.ReportBusy(ctx, true)
@@ -156,6 +157,8 @@ func TestIdleWatchIgnoresWaitingJobs(t *testing.T) {
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
+				case <-stopRetry:
+					return nil
 				case <-time.After(30 * time.Second):
 				}
 			}
@@ -164,10 +167,39 @@ func TestIdleWatchIgnoresWaitingJobs(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			idleWatch(t.Context(), api.NewActivityTracker(), time.Minute, logger, noPendingLocalText, supervisor.Working, func() { stops.Add(1) })
+			idleWatch(t.Context(), api.NewActivityTracker(), time.Minute, logger, noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
 		}()
-		time.Sleep(time.Minute)
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		require.Zero(t, stops.Load())
+		close(stopRetry)
+		synctest.Wait()
+		time.Sleep(72 * time.Second)
 		<-done
+		require.Equal(t, int64(1), stops.Load())
+	})
+}
+
+func TestIdleWatchShortJobBetweenPolls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger := slog.New(slog.DiscardHandler)
+		supervisor := jobs.New(t.Context(), logger)
+		defer supervisor.Shutdown(context.WithoutCancel(t.Context()))
+		tracker := api.NewActivityTracker()
+		var stops atomic.Int64
+		go idleWatch(t.Context(), tracker, time.Minute, logger, noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
+		time.Sleep(55 * time.Second)
+		require.NoError(t, supervisor.Start("short", func(ctx context.Context) error {
+			jobs.ReportBusy(ctx, true)
+			jobs.ReportBusy(ctx, false)
+			return nil
+		}))
+		synctest.Wait()
+		time.Sleep(59*time.Second + time.Nanosecond)
+		synctest.Wait()
+		require.Zero(t, stops.Load())
+		time.Sleep(7 * time.Second)
+		synctest.Wait()
 		require.Equal(t, int64(1), stops.Load())
 	})
 }

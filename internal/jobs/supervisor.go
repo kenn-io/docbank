@@ -148,6 +148,7 @@ type Supervisor struct {
 	mu       sync.Mutex
 	jobs     map[string]*state
 	active   int
+	lastWork time.Time
 	stopping bool
 	done     chan struct{}
 	doneOnce sync.Once
@@ -170,7 +171,7 @@ func New(parent context.Context, logger *slog.Logger) *Supervisor {
 	ctx, cancel := context.WithCancel(parent)
 	return &Supervisor{
 		ctx: ctx, cancel: cancel, logger: logger, jobs: make(map[string]*state), done: make(chan struct{}),
-		changed: make(chan struct{}),
+		changed: make(chan struct{}), lastWork: time.Now(),
 	}
 }
 
@@ -237,6 +238,9 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		job.Busy = busy
+		if job.working && !busy {
+			s.lastWork = time.Now()
+		}
 		job.working = busy
 	})
 	if job.worker {
@@ -375,6 +379,9 @@ func (s *Supervisor) finish(job *state, runErr error) {
 	defer s.mu.Unlock()
 	job.FinishedAt = &now
 	job.Busy = false
+	if job.working {
+		s.lastWork = time.Now()
+	}
 	switch {
 	case runErr == nil && s.ctx.Err() == nil:
 		job.Status = StatusCompleted
@@ -424,16 +431,16 @@ func (s *Supervisor) Shutdown(ctx context.Context) error {
 	}
 }
 
-// Working reports whether a running job has explicitly reported active work.
-func (s *Supervisor) Working() bool {
+// WorkIdleFor reports how long no job has reported active work.
+func (s *Supervisor) WorkIdleFor() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, job := range s.jobs {
 		if job.Status == StatusRunning && job.working {
-			return true
+			return 0
 		}
 	}
-	return false
+	return time.Since(s.lastWork)
 }
 
 // Snapshot returns every registered job sorted by stable name.
