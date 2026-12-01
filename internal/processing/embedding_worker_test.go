@@ -2068,7 +2068,8 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		require.Contains(t, snapshot.Error, fake.descriptor.Model)
 		require.Contains(t, snapshot.Error, "credential:synthetic")
 		require.NotContains(t, snapshot.Error, "secret provider response")
-		require.Equal(t, "The embedding provider refused or lacks its API key. Docbank tries again hourly, or at once after a daemon restart.", snapshot.ErrorSummary)
+		require.Equal(t, "The embedding provider refused or lacks its API key in credential:synthetic. Docbank tries again hourly, or at once after a daemon restart.", snapshot.ErrorSummary)
+		require.NotContains(t, snapshot.ErrorSummary, "secret provider response")
 		second := fake.descriptor
 		second.Fingerprint, second.ID, second.Model = "second", "provider-two", "model-two"
 		secondKey := embeddingCredential{provider: second.ID, binding: "credential:second"}
@@ -2077,6 +2078,7 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		synctest.Wait()
 		snapshot = supervisor.Snapshot()[0]
 		require.Contains(t, snapshot.Error, "provider-two")
+		require.Equal(t, "The embedding provider refused or lacks its API key in credential:second, credential:synthetic. Docbank tries again hourly, or at once after a daemon restart.", snapshot.ErrorSummary)
 		worker.descriptorFingerprints = nil
 		worker.reconcileAt = now.Add(3 * time.Hour)
 		now = now.Add(time.Hour)

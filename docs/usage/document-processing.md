@@ -35,7 +35,7 @@ comparison metric, normalization setting, and existing vectors. Only new or
 changed content needs embedding.
 
 If an embedding provider refuses or lacks its API key, `docbank jobs` names the
-provider and model and shows when Docbank will try again. Fix the key to resume indexing
+provider, model, and credential and shows when Docbank will try again. Fix the key to resume indexing
 on the next hourly attempt. Restart the daemon to retry immediately.
 
 If another model, text format, or formatted input limit above 2,046 rune tokens
