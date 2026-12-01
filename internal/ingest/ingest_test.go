@@ -1891,3 +1891,56 @@ func checkAddMissingSourceIsReportedNotFatal(t *testing.T, open ingesterFixtureF
 	_, err = ing.Store.NodeByPath(ctx, "/inbox/good.txt")
 	require.NoError(t, err)
 }
+
+func TestUnchangedDirectoryScanLeavesMetadataUntouched(t *testing.T) {
+	t.Parallel()
+	for _, replace := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replace=%t", replace), func(t *testing.T) {
+			ing := newTestIngester(t)
+			ctx := t.Context()
+			files := make(map[string]string)
+			for i := range 50 {
+				files[fmt.Sprintf("%03d.txt", i)] = fmt.Sprintf("content %d", i)
+			}
+			src := writeTree(t, files)
+			first, err := ing.AddPaths(ctx, []string{src}, "/archive")
+			require.NoError(t, err)
+			require.Equal(t, 50, first.Added)
+			beforeRevision := ing.Store.WriteRevision()
+			var before, after bytes.Buffer
+			require.NoError(t, ing.Store.ExportMetadata(ctx, &before))
+			report, err := ing.AddPathsWithOptions(ctx, []string{src}, "/archive", Options{Replace: replace})
+			require.NoError(t, err)
+			require.Empty(t, report.Failed)
+			require.Empty(t, report.IngestID)
+			require.Equal(t, 50, report.Skipped)
+			require.NoError(t, ing.Store.ExportMetadata(ctx, &after))
+			assert.Equal(t, before.String(), after.String())
+			assert.Equal(t, beforeRevision, ing.Store.WriteRevision())
+		})
+	}
+}
+
+func TestUnchangedDuplicateRootsWriteNothing(t *testing.T) {
+	t.Parallel()
+	for _, replace := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replace=%t", replace), func(t *testing.T) {
+			ing := newTestIngester(t)
+			ctx := t.Context()
+			root := writeTree(t, map[string]string{"a/note.txt": "same", "b/note.txt": "same"})
+			a, b := filepath.Join(root, "a", "note.txt"), filepath.Join(root, "b", "note.txt")
+			first, err := ing.AddPathsWithOptions(ctx, []string{a, b}, "/", Options{Replace: replace})
+			require.NoError(t, err)
+			require.Empty(t, first.Failed)
+			var before, after bytes.Buffer
+			require.NoError(t, ing.Store.ExportMetadata(ctx, &before))
+			report, err := ing.AddPathsWithOptions(ctx, []string{b, a}, "/", Options{Replace: replace})
+			require.NoError(t, err)
+			require.Empty(t, report.Failed)
+			require.Empty(t, report.IngestID)
+			require.Equal(t, 2, report.Skipped)
+			require.NoError(t, ing.Store.ExportMetadata(ctx, &after))
+			require.Equal(t, before.Bytes(), after.Bytes())
+		})
+	}
+}
