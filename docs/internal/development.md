@@ -938,8 +938,10 @@ The Store shares opened, validated generations between semantic and photo
 readers. Concurrent cold reads share one load and open; later reads reuse the
 opened index while acquiring their own leases and checking current membership.
 A committed publication or retirement releases the replaced cache entry, while
-in-flight readers can finish with their existing reference. An older snapshot
-cannot cache a replaced generation. Store shutdown clears the cache.
+in-flight readers can finish with their existing reference. The Store retains
+at most one opened index per accessed vector space until replacement, local
+retirement, or shutdown. An older snapshot can replace a cache entry, but each reader uses
+the generation selected in its own snapshot.
 
 The source checksum cache reads a per-space membership revision in the same
 repeatable-read snapshot as its members. PostgreSQL advances affected revisions

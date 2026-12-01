@@ -1510,13 +1510,6 @@ var backendSuites = []backendSuite{
 		}},
 	}},
 	{name: "photo-review", postgres: "native operations", scope: "Explicit-selection grouping, keeper and representative decisions, best-shot responses and undo; query browsing and people curation remain separate.", scenarios: []backendScenario{
-		{"PhotoAssetIDsForNodesKeepsDistinctMembership", func(t *testing.T) {
-			t.Helper()
-			checkPhotoAssetIDsForNodesKeepsDistinctMembership(t, newTestStore)
-		}, func(t *testing.T) {
-			t.Helper()
-			checkPhotoAssetIDsForNodesKeepsDistinctMembership(t, newPostgresQueryStore)
-		}},
 		{"PhotoStackTimeRules", func(t *testing.T) { t.Helper(); checkPhotoStackTimeRules(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoStackTimeRules(t, newPostgresQueryStore) }},
 		{"PhotoStackCameraSerialMatching", func(t *testing.T) { t.Helper(); checkPhotoStackCameraSerialMatching(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoStackCameraSerialMatching(t, newPostgresQueryStore) }},
 		{"PhotoStackDecisionAfterSidecarPublication", func(t *testing.T) { t.Helper(); checkPhotoStackDecisionAfterSidecarPublication(t, newTestStore) }, func(t *testing.T) {

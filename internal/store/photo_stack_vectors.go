@@ -112,8 +112,7 @@ func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, spa
 			record.Bytes = nil
 			opened := photoStackOpenedGeneration{id: id, record: record, index: index}
 			s.photoStackVectorsMu.Lock()
-			head, known := s.vectorCacheHeads[space]
-			if err == nil && !s.vectorCacheClosed && version == s.vectorCacheVersion[space] && (!known || head == id) {
+			if err == nil && !s.vectorCacheClosed && version == s.vectorCacheVersion[space] {
 				if s.photoStackVectors == nil {
 					s.photoStackVectors = make(map[string]photoStackOpenedGeneration)
 				}
@@ -137,10 +136,6 @@ func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, spa
 func (s *Store) invalidateVectorCache(space, current string) {
 	s.photoStackVectorsMu.Lock()
 	defer s.photoStackVectorsMu.Unlock()
-	if s.vectorCacheHeads == nil {
-		s.vectorCacheHeads = make(map[string]string)
-	}
-	s.vectorCacheHeads[space] = current
 	if s.vectorCacheVersion == nil {
 		s.vectorCacheVersion = make(map[string]uint64)
 	}
