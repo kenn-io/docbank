@@ -95,7 +95,7 @@ type pusher struct {
 	cursorErr     error
 	runScan       uint64
 	runID         string
-	trashFailures map[string]bool
+	trashFailures map[string]time.Duration
 	uploads       map[string]chan struct{} // First digest byte bounds this to 256 slots.
 }
 
@@ -152,7 +152,7 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 func (p *pusher) clearTrashFailure(ref string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.trashFailures[ref] {
+	if p.trashFailures[ref] != 0 {
 		delete(p.trashFailures, ref)
 		p.report.Failed--
 	}
@@ -175,17 +175,19 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 		}
 		p.mu.Lock()
 		if p.trashFailures == nil {
-			p.trashFailures = make(map[string]bool)
+			p.trashFailures = make(map[string]time.Duration)
 		}
-		first := !p.trashFailures[file.Ref]
-		p.trashFailures[file.Ref] = true
+		delay := p.trashFailures[file.Ref]
+		first := delay == 0
+		delay = min(max(time.Second, delay*2), 60*time.Second)
+		p.trashFailures[file.Ref] = delay
 		p.mu.Unlock()
 		if first {
 			if rejectErr := p.reject(ctx, file.Ref, err); rejectErr != nil {
 				return rejectErr
 			}
 		}
-		return &ingest.RetryAfterError{After: max(p.opts.Folder.SettleTime.Std(), time.Second), Err: err}
+		return &ingest.RetryAfterError{After: max(p.opts.Folder.SettleTime.Std(), delay), Err: err}
 	}
 	if retryable(err) {
 		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, err)

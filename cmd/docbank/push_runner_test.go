@@ -1042,7 +1042,7 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 				select {
 				case outcome := <-events:
 					assert.Equal(t, "updated", outcome)
-				case <-time.After(max(timing.settle, time.Second) + timing.scan):
+				case <-time.After(max(timing.settle, 2*time.Second) + timing.scan):
 					t.Fatal("restored document was not updated")
 				}
 				assert.Equal(t, "second", readNode(t, f, node.ID))
@@ -1051,6 +1051,67 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPushWatchTrashRetryBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.txt")
+		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+		_, err := executePush(t.Context(), f.connection, options(dir))
+		require.NoError(t, err)
+		node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
+		require.NoError(t, err)
+		_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(file, []byte("second"), 0600))
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(time.Second)
+		failures := make(chan string, 2)
+		opts.Failure = func(ref string, _ error) error { failures <- ref; return nil }
+		events := make(chan string, 2)
+		opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan pushReport, 1)
+		go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
+		require.Equal(t, "a.txt", next(t, failures, "trash refusal"))
+		synctest.Wait()
+		listings := f.listings.Load()
+		for _, delay := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 60 * time.Second, 60 * time.Second} {
+			time.Sleep(delay - time.Millisecond)
+			synctest.Wait()
+			assert.Equal(t, listings, f.listings.Load(), "retry before %s", delay)
+			time.Sleep(time.Millisecond)
+			synctest.Wait()
+			listings++
+			require.Equal(t, listings, f.listings.Load(), "retry after %s", delay)
+		}
+		assert.Empty(t, failures)
+		trashed, err := f.store.NodeByID(t.Context(), node.ID)
+		require.NoError(t, err)
+		_, _, err = f.store.Restore(t.Context(), node.ID, trashed.Revision)
+		require.NoError(t, err)
+		time.Sleep(60 * time.Second)
+		synctest.Wait()
+		require.Equal(t, "updated", next(t, events, "restored document"))
+		assert.Equal(t, "second", readNode(t, f, node.ID))
+		updated, err := f.store.NodeByID(t.Context(), node.ID)
+		require.NoError(t, err)
+		_, _, err = f.store.Trash(t.Context(), node.ID, updated.Revision)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(file, []byte("third"), 0600))
+		require.Equal(t, "a.txt", next(t, failures, "new trash refusal"))
+		synctest.Wait()
+		listings = f.listings.Load()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Equal(t, listings+1, f.listings.Load(), "a new refusal starts at one second")
+		cancel()
+		assert.Equal(t, 1, (<-done).Failed)
+	})
 }
 
 func TestPushWatchClearsTrashFailureWhenSourceIsRemoved(t *testing.T) {
