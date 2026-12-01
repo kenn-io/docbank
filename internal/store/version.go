@@ -309,7 +309,7 @@ func (s *Store) ConfirmIngestedContentWithReceipt(
 		}
 		matched, err := activeProvenanceMatchesTx(
 			ctx, tx, nodeID, storedSourceKind, sourceDescription,
-			sourceReference, sourceModifiedAt, "",
+			sourceReference, sourceModifiedAt,
 		)
 		if err != nil {
 			return err
@@ -372,21 +372,19 @@ func (s *Store) ReplaceContentForIngest(
 		if err != nil {
 			return err
 		}
-		if prior.BlobHash == blobHash && prior.Size == size {
+		sameContent := prior.BlobHash == blobHash && prior.Size == size
+		if sameContent {
 			receipt, err = s.confirmContentWithReceiptTx(
 				ctx, tx, prior, ifRev, blobHash, size, prior.MimeType, physical...,
 			)
 		} else {
-			receipt.Node, receipt.Version, err = s.replaceContentTx(
-				ctx, tx, prior, ifRev, blobHash, size, mimeType, physical...,
-			)
-			changed = err == nil
+			err = validateContentReplacementTarget(prior, ifRev)
 		}
 		if err != nil {
 			return err
 		}
-		if !changed && run.initialLabel == nil && !run.Stored() {
-			match, err := activeProvenanceMatchesTx(ctx, tx, nodeID, run.record.SourceKind, "", originalPath, originalMtime, receipt.Node.CurrentVersionID)
+		if sameContent && run.initialLabel == nil && !run.Stored() {
+			match, err := s.latestIngestObservationMatchesTx(ctx, tx, nodeID, run, originalPath, originalMtime, receipt.Node.CurrentVersionID)
 			if err != nil {
 				return err
 			}
@@ -400,6 +398,21 @@ func (s *Store) ReplaceContentForIngest(
 			return err
 		}
 		stored = true
+		prior, err = nodeByIDTx(ctx, tx, nodeID)
+		if err != nil {
+			return err
+		}
+		if sameContent {
+			receipt.Node = prior
+		} else {
+			receipt.Node, receipt.Version, err = s.replaceContentTx(
+				ctx, tx, prior, prior.Revision, blobHash, size, mimeType, physical...,
+			)
+			if err != nil {
+				return err
+			}
+			changed = true
+		}
 		receipt.Node, err = s.observeOperationalIngestTx(
 			ctx, tx, run, receipt.Node, fact, ingestAdded, receipt.Node.CurrentVersionID,
 		)
@@ -415,6 +428,7 @@ func (s *Store) ReplaceContentForIngest(
 	if stored && run.state != nil {
 		run.state.stored.Store(true)
 		run.state.skipped = nil
+		run.state.skippedIndex = nil
 	} else if skipped.nodeID != 0 {
 		run.remember(skipped)
 	}

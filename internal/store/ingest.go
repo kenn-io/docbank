@@ -32,8 +32,9 @@ type IngestRun struct {
 }
 
 type ingestRunState struct {
-	stored  atomic.Bool
-	skipped []skippedIngestObservation
+	stored       atomic.Bool
+	skipped      []skippedIngestObservation
+	skippedIndex map[skippedIngestObservation]int
 }
 
 type skippedIngestObservation struct {
@@ -42,17 +43,24 @@ type skippedIngestObservation struct {
 	occurrences            int
 }
 
+func (observation skippedIngestObservation) key() skippedIngestObservation {
+	observation.occurrences = 0
+	return observation
+}
+
 func (r IngestRun) remember(observation skippedIngestObservation) {
 	if r.state == nil {
 		return
 	}
-	for i := range r.state.skipped {
-		prior := &r.state.skipped[i]
-		if prior.nodeID == observation.nodeID && prior.versionID == observation.versionID && prior.path == observation.path && prior.mtime == observation.mtime {
-			prior.occurrences++
-			return
-		}
+	if r.state.skippedIndex == nil {
+		r.state.skippedIndex = make(map[skippedIngestObservation]int)
 	}
+	key := observation.key()
+	if index, ok := r.state.skippedIndex[key]; ok {
+		r.state.skipped[index].occurrences++
+		return
+	}
+	r.state.skippedIndex[key] = len(r.state.skipped)
 	observation.occurrences = 1
 	r.state.skipped = append(r.state.skipped, observation)
 }
@@ -62,13 +70,18 @@ func (r IngestRun) DiscardRejectedObservation(rejected *RejectedIngestObservatio
 	if r.state == nil {
 		return 0
 	}
-	for i, observation := range r.state.skipped {
-		if observation == rejected.observation {
-			r.state.skipped = append(r.state.skipped[:i], r.state.skipped[i+1:]...)
-			return observation.occurrences
-		}
+	key := rejected.observation.key()
+	index, ok := r.state.skippedIndex[key]
+	if !ok {
+		return 0
 	}
-	return 0
+	count := r.state.skipped[index].occurrences
+	delete(r.state.skippedIndex, key)
+	r.state.skipped = append(r.state.skipped[:index], r.state.skipped[index+1:]...)
+	for i := index; i < len(r.state.skipped); i++ {
+		r.state.skippedIndex[r.state.skipped[i].key()] = i
+	}
+	return count
 }
 
 // Stored reports whether a committed write has published the run.
@@ -167,16 +180,15 @@ func validateProvenanceSourceFields(
 
 func activeProvenanceMatchesTx(
 	ctx context.Context, tx *sql.Tx, nodeID int64,
-	sourceKind, sourceDescription, sourceReference, sourceModifiedAt, versionID string,
+	sourceKind, sourceDescription, sourceReference, sourceModifiedAt string,
 ) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT i.source_kind, i.source_desc, p.original_path, p.original_mtime
 		FROM provenance AS p JOIN ingests AS i ON i.id = p.ingest_id
 		WHERE p.node_id = $1
-		  AND ($2 = '' OR EXISTS (SELECT 1 FROM provenance_version_bindings b WHERE b.provenance_identity=p.identity AND b.content_version_id=$2))
 		  AND NOT EXISTS (
 			SELECT 1 FROM provenance AS successor WHERE successor.supersedes = p.identity
-		  )`, nodeID, versionID)
+		  )`, nodeID)
 	if err != nil {
 		return false, fmt.Errorf("reading active provenance for node %d: %w", nodeID, err)
 	}
@@ -192,7 +204,7 @@ func activeProvenanceMatchesTx(
 		if modifiedAt.Valid {
 			gotModifiedAt = modifiedAt.String
 		}
-		if kind == sourceKind && (sourceDescription == "" || description == sourceDescription) &&
+		if kind == sourceKind && description == sourceDescription &&
 			reference == sourceReference && gotModifiedAt == wantModifiedAt {
 			return true, nil
 		}
@@ -510,6 +522,7 @@ func (s *Store) ingestFile(
 	if stored {
 		run.state.stored.Store(true)
 		run.state.skipped = nil
+		run.state.skippedIndex = nil
 	} else if skipped.nodeID != 0 {
 		run.remember(skipped)
 	}
@@ -598,7 +611,7 @@ func (s *Store) ingestFileTx(
 			}
 			if options.observeMembership {
 				if options.skipped != nil && run.initialLabel == nil && !run.Stored() {
-					match, err := activeProvenanceMatchesTx(ctx, tx, receipt.Node.ID, run.record.SourceKind, "", originalPath, originalMtime, receipt.Node.CurrentVersionID)
+					match, err := s.latestIngestObservationMatchesTx(ctx, tx, receipt.Node.ID, run, originalPath, originalMtime, receipt.Node.CurrentVersionID)
 					if err != nil {
 						return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 					}

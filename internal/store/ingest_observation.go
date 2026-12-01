@@ -9,6 +9,21 @@ import (
 	"go.kenn.io/docbank/internal/query"
 )
 
+func (s *Store) latestIngestObservationMatchesTx(ctx context.Context, tx *sql.Tx, nodeID int64, run IngestRun, path, mtime, versionID string) (bool, error) {
+	var matches bool
+	err := tx.QueryRowContext(ctx, `WITH active AS (
+  SELECT p.identity, p.original_path, COALESCE(p.original_mtime,'') AS mtime, i.source_kind, i.started_at
+  FROM provenance p JOIN ingests i ON i.id=p.ingest_id
+  WHERE p.node_id=$1 AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)),
+latest AS (SELECT identity, started_at FROM active ORDER BY started_at DESC, identity DESC LIMIT 1)
+SELECT EXISTS (SELECT 1 FROM active a, latest l
+  WHERE a.source_kind=$2 AND a.original_path=$3 AND a.mtime=$4
+    AND EXISTS (SELECT 1 FROM provenance_version_bindings b WHERE b.provenance_identity=a.identity AND b.content_version_id=$5)
+    AND (a.identity=l.identity OR $6 <= l.started_at))`, nodeID,
+		storedString(s.postgresSchema != "", run.record.SourceKind), storedString(s.postgresSchema != "", path), mtime, versionID, run.record.StartedAt).Scan(&matches)
+	return matches, err
+}
+
 // RejectedIngestObservationError identifies a buffered observation that cannot be recorded.
 type RejectedIngestObservationError struct {
 	Path        string

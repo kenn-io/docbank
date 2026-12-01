@@ -351,10 +351,11 @@ func TestRejectedBufferedObservationDoesNotStopImport(t *testing.T) {
 	ing := newTestIngester(t)
 	ctx := t.Context()
 	dir := t.TempDir()
-	oldFile, newFile := filepath.Join(dir, "old.txt"), filepath.Join(dir, "new.txt")
+	oldFile, otherFile, newFile := filepath.Join(dir, "old.txt"), filepath.Join(dir, "other.txt"), filepath.Join(dir, "new.txt")
 	require.NoError(t, os.WriteFile(oldFile, []byte("old"), 0o600))
+	require.NoError(t, os.WriteFile(otherFile, []byte("other"), 0o600))
 	require.NoError(t, os.WriteFile(newFile, []byte("new"), 0o600))
-	_, err := ing.AddPaths(ctx, []string{oldFile}, "/")
+	_, err := ing.AddPaths(ctx, []string{oldFile, otherFile}, "/")
 	require.NoError(t, err)
 	old, err := ing.Store.ChildByName(ctx, ing.Store.RootID(), "old.txt")
 	require.NoError(t, err)
@@ -373,15 +374,26 @@ func TestRejectedBufferedObservationDoesNotStopImport(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, added)
 	}
+	other, err := ing.Store.ChildByName(ctx, ing.Store.RootID(), "other.txt")
+	require.NoError(t, err)
+	info, err = os.Stat(otherFile)
+	require.NoError(t, err)
+	_, added, err := ing.Store.IngestFileWithMembership(ctx, run, ing.Store.RootID(), other.Name, other.BlobHash, other.Size, other.MimeType, otherFile, info.ModTime().UTC().Format(time.RFC3339Nano))
+	require.NoError(t, err)
+	require.False(t, added)
 	parent := &ingestDirectory{id: audited.ID}
 	files := &filesystemIngest{ing: ing, run: run, destination: parent, pending: []pendingLocalFile{{parent: parent, openPath: newFile, sourcePath: newFile}}}
-	report := Report{Skipped: 2}
+	report := Report{Skipped: 3}
 	require.NoError(t, files.flush(ctx, &report, newProgressTracker(nil)))
 	assert.Zero(t, report.Skipped)
 	assert.Equal(t, 1, report.Added)
-	require.Len(t, report.Failed, 2)
-	for _, failure := range report.Failed {
-		assert.Equal(t, reportPath(oldFile), failure.Path)
+	require.Len(t, report.Failed, 3)
+	for i, failure := range report.Failed {
+		path := oldFile
+		if i == 2 {
+			path = otherFile
+		}
+		assert.Equal(t, reportPath(path), failure.Path)
 		require.ErrorIs(t, failure.Err, store.ErrAuditMutationUnsupported)
 	}
 	collection, err := ing.Store.CollectionByID(ctx, report.IngestID)
