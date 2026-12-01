@@ -1543,8 +1543,8 @@ func (w *Watcher) scanDirectory(
 				}
 				return fmt.Errorf("observing entry %q: %w", rel, err)
 			}
-			if errors.Is(err, ErrSourceChanged) {
-				if w.immediate && w.sourceChanged != nil {
+			if errors.Is(err, ErrSourceChanged) || (transientWatchObservationError(err) && !w.reportsHeldEntry(err)) {
+				if errors.Is(err, ErrSourceChanged) && w.immediate && w.sourceChanged != nil {
 					if changeErr := w.sourceChanged(ctx, rel, err); changeErr != nil {
 						return changeErr
 					}
@@ -1552,13 +1552,10 @@ func (w *Watcher) scanDirectory(
 					continue
 				}
 				w.interruptSettling(rel)
-				if w.immediate {
+				if w.immediate && errors.Is(err, ErrSourceChanged) {
 					return err
 				}
-				continue
-			}
-			if transientWatchObservationError(err) && !w.reportsHeldEntry(err) {
-				w.interruptSettling(rel)
+				seen[rel] = struct{}{}
 				continue
 			}
 			if w.reject != nil {

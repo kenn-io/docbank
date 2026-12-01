@@ -638,7 +638,7 @@ accepted hashes.
 | `--watch` | false | Keep scanning until interrupted |
 | `--exclude` | none | Literal basename or source-relative path; repeatable |
 | `--settle-time` | `30s` | Unchanged window before uploading in watch mode |
-| `--minimum-age` | `0s` | Minimum time since modification; a future timestamp counts from when push first saw the file unchanged |
+| `--minimum-age` | `0s` | Minimum time since modification; with `--watch`, a future timestamp counts from when push first saw the file unchanged |
 | `--scan-interval` | `5s` | Watch polling interval |
 
 See [Push a folder to another daemon](usage/pushing.md) for connection setup,
