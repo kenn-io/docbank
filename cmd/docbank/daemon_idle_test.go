@@ -74,10 +74,10 @@ func TestIdleWatchOutlastsMailboxImport(t *testing.T) {
 		root := t.TempDir()
 		catalog, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
 		require.NoError(t, err)
-		defer catalog.Close()
+		defer func() { assert.NoError(t, catalog.Close()) }()
 		blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
 		require.NoError(t, err)
-		defer blobs.Close()
+		defer func() { assert.NoError(t, blobs.Close()) }()
 		service := &mailbox.Service{Store: catalog, Blobs: blobs, Spool: root}
 		raw := []byte("From sender@example.org Sat Jan  1 00:00:00 2022\nSubject: First\n\nBody\n\nFrom sender@example.org Sat Jan  1 00:00:01 2022\nSubject: Second\n\nBody\n")
 		hash := sha256.Sum256(raw)
@@ -108,7 +108,7 @@ func TestIdleWatchOutlastsMailboxImport(t *testing.T) {
 		}
 		logger := slog.New(slog.DiscardHandler)
 		supervisor := jobs.New(t.Context(), logger)
-		defer supervisor.Shutdown(context.WithoutCancel(t.Context()))
+		defer func() { assert.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
 		require.NoError(t, supervisor.StartWorker("import:mailbox", service.RunWorker))
 		<-held
 		tracker := api.NewActivityTracker()
