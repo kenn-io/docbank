@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"go.kenn.io/docbank/document"
@@ -343,17 +344,23 @@ func (s *Store) embeddingJobsForVersionProfile(ctx context.Context, versionID,
 	return result, rows.Err()
 }
 
+type EmbeddingCredential struct {
+	Provider   string `json:"provider"`
+	Binding    string `json:"binding"`
+	Descriptor string `json:"descriptor"`
+}
+
 func (s *Store) ClaimNextEmbeddingWork(ctx context.Context, owner string, at time.Time,
 	lease time.Duration, fingerprints []string,
 ) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
-	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, nil)
+	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, nil, nil)
 }
 
 // ClaimNextEmbeddingWorkExcluding skips jobs whose prior claims await release.
 func (s *Store) ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time,
-	lease time.Duration, fingerprints, excluded []string,
+	lease time.Duration, fingerprints, excluded []string, credentials ...EmbeddingCredential,
 ) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
-	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, excluded)
+	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, excluded, credentials)
 }
 
 // ClaimEmbeddingWork claims only the requested job using the queue's runtime,
@@ -364,23 +371,18 @@ func (s *Store) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	if err := validateCatalogSHA256(jobID, "embedding job ID"); err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
-	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints, nil)
+	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints, nil, nil)
 }
 
-func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
+func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string, credentials []EmbeddingCredential) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
 	if !validRenditionWorkerOwner(owner) || at.IsZero() || lease <= 0 || len(fingerprints) == 0 {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, errors.New("embedding claim is invalid")
-	}
-	d := metadataJSONDialect{s.postgresSchema != ""}
-	bindings := "json_each(CAST(p.canonical_profile AS TEXT),'$.embeddings') b"
-	if d.postgres {
-		bindings = "jsonb_array_elements(p.embedding_bindings_json::jsonb) AS b(value)"
 	}
 	executable, err := json.Marshal(fingerprints)
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
-	exclusions, err := json.Marshal(excluded)
+	exclusions, err := json.Marshal(append([]string{}, excluded...))
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
@@ -388,29 +390,65 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	var work EmbeddingJobWork
 	found := false
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		type excludedBinding struct {
+			Profile string `json:"profile"`
+			Name    string `json:"name"`
+		}
+		held := []excludedBinding{}
+		if len(credentials) > 0 {
+			rows, err := tx.QueryContext(ctx, `SELECT profile_fingerprint,canonical_profile FROM processing_profiles`)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var fingerprint string
+				var raw []byte
+				if err := rows.Scan(&fingerprint, &raw); err != nil {
+					return err
+				}
+				var profile document.ProcessingProfileV1
+				if err := json.Unmarshal(raw, &profile); err != nil {
+					return err
+				}
+				for _, binding := range profile.Embeddings {
+					if slices.ContainsFunc(credentials, func(key EmbeddingCredential) bool {
+						return key.Provider == binding.Descriptor.ID && key.Binding == binding.CredentialBinding && (key.Descriptor == "" || key.Descriptor == binding.Descriptor.Fingerprint)
+					}) {
+						held = append(held, excludedBinding{Profile: fingerprint, Name: binding.Name})
+					}
+				}
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+		heldJSON, err := json.Marshal(held)
+		if err != nil {
+			return err
+		}
 		var claimedID string
-		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(executable), string(exclusions)}
+		d := metadataJSONDialect{s.postgresSchema != ""}
+		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(executable), string(heldJSON), string(exclusions)}
 		for {
 			var state string
 			var count int
 			var expiredEpoch int64
 			err := tx.QueryRowContext(ctx, `SELECT j.job_id,j.state,j.claim_count,j.claim_epoch FROM embedding_jobs j
 			WHERE ($1='' OR j.job_id=$2)
-			AND j.state IN ('queued','retry_wait','running') AND j.available_at<=$3
+			AND (j.state IN ('queued','retry_wait','running') OR (j.state='failed' AND j.failure_code='provider_unavailable'))
+			AND j.available_at<=$3
 			AND (j.state<>'running' OR j.lease_expires_at<=$4)
-			  AND NOT EXISTS(SELECT 1 FROM embedding_heads h
-			    JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
-			    WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
-			      AND h.binding_id=j.binding_id
-			      AND h.input_kind=j.input_kind AND s.profile_fingerprint=j.profile_fingerprint
-			      AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id)
 			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=`+storedStringSQL(s.postgresSchema != "", "j.job_id")+`
 			    AND r.active=1 AND r.expires_at>$5)
-			AND EXISTS(SELECT 1 FROM processing_profiles p, `+bindings+`
-			  WHERE p.profile_fingerprint=j.profile_fingerprint
-			    AND `+d.text("b.value", "name")+`=j.binding_id AND `+d.text("b.value", "input_kind")+`=j.input_kind
-			    AND `+d.text("b.value", "descriptor.fingerprint")+` IN (SELECT value FROM `+d.arrayValues("$6")+`))
-			AND j.job_id NOT IN (SELECT value FROM `+d.arrayValues("$7")+`)
+			AND `+s.embeddingJobEligibleSQL("$6")+`
+			AND NOT EXISTS(SELECT 1 FROM `+d.arrayValues("$7")+`
+			  WHERE `+d.text("value", "profile")+`=j.profile_fingerprint
+			    AND `+d.text("value", "name")+`=j.binding_id)
+			AND j.job_id NOT IN (SELECT value FROM `+d.arrayValues("$8")+`)
 			ORDER BY j.available_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
@@ -421,13 +459,15 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			if state != "running" || count < embeddingJobMaxClaims {
 				break
 			}
-			// No live attempt remains to report a result. Retire only the
-			// disposable job; an expired lease cannot publish catalog failure
-			// authority or fabricate a receipt for an interrupted provider call.
+			// No live attempt remains to report a result. Retire the disposable
+			// job with the failure code it already has: an expired lease cannot
+			// publish catalog failure authority or fabricate a receipt for an
+			// interrupted provider call. A job that already saw the provider
+			// down stays paced for another outage retry.
 			if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs
-				SET state='failed',failure_code=$1,claim_owner=NULL,lease_expires_at=NULL,updated_at=$2
+				SET state='failed',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,updated_at=$2
 				WHERE job_id=$3 AND state='running' AND claim_epoch=$4`,
-				EmbeddingFailureProviderUnavailable, at.UTC().Format(timestampLayout), claimedID, expiredEpoch); err != nil {
+				providerRetryAt(at, count).Format(timestampLayout), at.UTC().Format(timestampLayout), claimedID, expiredEpoch); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE current_rendition_roots SET active=0,released_at=$1
@@ -465,6 +505,46 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 		return nil
 	})
 	return claim, work, found, err
+}
+
+// providerRetryAt paces a job that has spent its claim budget on provider
+// outages: 1, 2, 4, then 8 minutes, and at most 10 minutes after that.
+func providerRetryAt(at time.Time, claims int) time.Time {
+	return at.UTC().Add(min(time.Minute<<min(max(claims-embeddingJobMaxClaims, 0), 4), 10*time.Minute))
+}
+
+// embeddingJobEligibleSQL selects jobs j whose head is not yet published and
+// whose binding has an executable descriptor among the JSON array in arg.
+func (s *Store) embeddingJobEligibleSQL(arg string) string {
+	d := metadataJSONDialect{s.postgresSchema != ""}
+	bindings := "json_each(CAST(p.canonical_profile AS TEXT),'$.embeddings') b"
+	if d.postgres {
+		bindings = "jsonb_array_elements(p.embedding_bindings_json::jsonb) AS b(value)"
+	}
+	return `NOT EXISTS(SELECT 1 FROM embedding_heads h
+		JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
+		WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
+		  AND h.binding_id=j.binding_id
+		  AND h.input_kind=j.input_kind AND s.profile_fingerprint=j.profile_fingerprint
+		  AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id)
+	AND EXISTS(SELECT 1 FROM processing_profiles p, ` + bindings + `
+	  WHERE p.profile_fingerprint=j.profile_fingerprint
+	    AND ` + d.text("b.value", "name") + `=j.binding_id AND ` + d.text("b.value", "input_kind") + `=j.input_kind
+	    AND ` + d.text("b.value", "descriptor.fingerprint") + ` IN (SELECT value FROM ` + d.arrayValues(arg) + `))`
+}
+
+// EmbeddingProviderRetryPending reports whether an executable job is waiting
+// to retry after the embedding provider was unavailable.
+func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints []string) (bool, error) {
+	executable, err := json.Marshal(fingerprints)
+	if err != nil {
+		return false, err
+	}
+	var pending bool
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM embedding_jobs j
+		WHERE j.failure_code='provider_unavailable' AND j.state IN ('failed','retry_wait')
+		AND `+s.embeddingJobEligibleSQL("$1")+`)`, string(executable)).Scan(&pending)
+	return pending, err
 }
 
 func (s *Store) RenewEmbeddingWork(ctx context.Context, claim EmbeddingJobClaim, at time.Time, lease time.Duration) (EmbeddingJobClaim, error) {
@@ -643,6 +723,10 @@ func (s *Store) FailEmbeddingWork(ctx context.Context, claim EmbeddingJobClaim, 
 	}
 	if code == EmbeddingFailureProviderUnavailable && claims < embeddingJobMaxClaims {
 		state, available = "retry_wait", at.UTC().Add(time.Minute)
+	} else if code == EmbeddingFailureProviderUnavailable {
+		// Foreground builds stop at failed; the background worker keeps
+		// retrying the outage at a slower pace.
+		available = providerRetryAt(at, claims)
 	}
 	return s.finishEmbeddingWork(ctx, claim, work, state, code, receipt, at, available)
 }

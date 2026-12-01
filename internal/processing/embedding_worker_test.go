@@ -750,6 +750,9 @@ func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.C
 	}
 	return EmbeddingWorkClaim{}, EmbeddingWork{}, false, nil
 }
+func (c *embeddingWorkerFakeCatalog) EmbeddingProviderRetryPending(context.Context, []string) (bool, error) {
+	return false, nil
+}
 func (c *embeddingWorkerFakeCatalog) catalogEvents() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -875,6 +878,7 @@ type embeddingWorkerFakeRuntime struct {
 	onBlock           func()
 	reopenOriginal    bool
 	inspectInputs     func([]document.EmbeddingInput)
+	fail              func([]document.EmbeddingInput) error
 	consumeOriginal   bool
 	deadlineSeen      bool
 	batchesByBinding  map[string][]int
@@ -979,7 +983,7 @@ func (p *embeddingWorkerProvider) Embed(ctx context.Context, inputs []document.E
 	failures := p.runtime.failures[p.binding]
 	capacityAbove := p.runtime.capacityAbove[p.binding]
 	mutate := p.runtime.mutate[p.binding]
-	inspectInputs := p.runtime.inspectInputs
+	inspectInputs, fail := p.runtime.inspectInputs, p.runtime.fail
 	consumeOriginal := p.runtime.consumeOriginal
 	_, p.runtime.deadlineSeen = ctx.Deadline()
 	p.runtime.mu.Unlock()
@@ -992,6 +996,11 @@ func (p *embeddingWorkerProvider) Embed(ctx context.Context, inputs []document.E
 	}
 	if inspectInputs != nil {
 		inspectInputs(inputs)
+	}
+	if fail != nil {
+		if err := fail(inputs); err != nil {
+			return document.EmbeddingResult{}, err
+		}
 	}
 	if consumeOriginal {
 		for _, input := range inputs {
@@ -1652,6 +1661,100 @@ func TestEmbeddingWorkerRetriesTimedOutAttemptAndPublishesSibling(t *testing.T) 
 		require.True(t, found)
 		require.Equal(t, request.ContentVersionID, retry.ContentVersionID)
 		require.Equal(t, int64(2), claim.Epoch)
+	})
+}
+
+func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		// Keep SQLite's pool goroutines and cleanup in the same synctest bubble.
+		fixture, fake, worker, request := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
+		worker.idleDelay = 5 * time.Second
+		var mu sync.Mutex
+		down := true
+		var attempts []time.Time
+		siblingIndexed := false
+		fake.runtime.fail = func(inputs []document.EmbeddingInput) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if inputs[0].Key != request.ContentVersionID {
+				siblingIndexed = true
+				return nil
+			}
+			if !down {
+				return nil
+			}
+			attempts = append(attempts, time.Now())
+			return embeddingTransientError{}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+		t.Cleanup(func() {
+			cancel()
+			require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
+		})
+		started := time.Now()
+		require.NoError(t, supervisor.StartWorker("embedding", worker.Run))
+
+		// The third unavailable attempt leaves the job failed, as before.
+		time.Sleep(2*time.Minute + 10*time.Second)
+		synctest.Wait()
+		status, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), request.ContentVersionID, request.Profile.Fingerprint)
+		require.NoError(t, err)
+		require.Len(t, status, 1)
+		require.Equal(t, "failed", status[0].State)
+		require.Equal(t, store.EmbeddingFailureProviderUnavailable, status[0].FailureCode)
+		snapshot := supervisor.Snapshot()[0]
+		require.Equal(t, "Waiting on the embedding provider; retrying automatically.", snapshot.ErrorSummary)
+		require.NotEmpty(t, snapshot.Error)
+		require.Equal(t, []string{"embedding"}, supervisor.PendingRetries())
+
+		// A healthy document queued during the outage indexes meanwhile.
+		data := mediatest.PNG(3, 3, color.Black)
+		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "sibling.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		sibling := request
+		sibling.ContentVersionID = node.CurrentVersionID
+		sibling.InputGeneration.ID = workerHash("outage-sibling-generation")
+		sibling.InputGeneration.SourceVersionID = node.CurrentVersionID
+		sibling.InputGeneration.GenerationChecksum = receipt.Hash
+		sibling.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+		_, err = fixture.catalog.EnqueueEmbeddingJob(t.Context(), sibling)
+		require.NoError(t, err)
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		mu.Lock()
+		require.True(t, siblingIndexed)
+		mu.Unlock()
+
+		// The provider stays down for 30 minutes; the worker retries only at
+		// the backoff times and Jobs keeps showing it waiting.
+		time.Sleep(time.Until(started.Add(30 * time.Minute)))
+		synctest.Wait()
+		mu.Lock()
+		var gaps []time.Duration
+		for index := worker.retryLimit; index < len(attempts); index += worker.retryLimit {
+			gap := attempts[index].Sub(attempts[index-worker.retryLimit])
+			gaps = append(gaps, gap.Truncate(time.Minute))
+			require.Less(t, gap%time.Minute, worker.idleDelay+time.Second, "attempt %d", index/worker.retryLimit)
+		}
+		down = false
+		mu.Unlock()
+		require.Equal(t, []time.Duration{time.Minute, time.Minute, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute}, gaps)
+		require.Equal(t, "Waiting on the embedding provider; retrying automatically.", supervisor.Snapshot()[0].ErrorSummary)
+
+		// It indexes once the provider answers, with no user action.
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		status, err = fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), request.ContentVersionID, request.Profile.Fingerprint)
+		require.NoError(t, err)
+		require.Equal(t, "completed", status[0].State)
+		snapshot = supervisor.Snapshot()[0]
+		require.Empty(t, snapshot.ErrorSummary)
+		require.Empty(t, snapshot.Error)
+		require.Empty(t, supervisor.PendingRetries())
 	})
 }
 

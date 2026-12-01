@@ -246,6 +246,17 @@ identity and membership. The vector-index worker builds disposable generations
 from those retained sets and publishes only against the source membership it
 read, while reader leases keep a selected generation available during a query.
 
+An embedding job tries the provider three times, a minute apart. If the
+provider is still unavailable, the job is `failed` with `provider_unavailable`,
+so `docbank processing build` returns. The background embedding worker keeps
+retrying that job 1, 2, 4, and 8 minutes later, then every 10 minutes, while
+other ready jobs run between retries. Until none are left, the embedding
+worker's row in `docbank jobs` and the Jobs panel shows "Waiting on the
+embedding provider; retrying automatically." A rebuild, or a vault-wide search
+by meaning backfill, retries the job at once. An attempt interrupted by a crash
+or restart keeps the failure code it already had, so it never becomes an
+outage retry by itself.
+
 Coverage reads source visibility, serving heads, and replacement jobs in a
 single catalog snapshot. A replacement counts as `rebuilding`, and the separate
 `previous_generation_serving` count records whether a complete prior result
