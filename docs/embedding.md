@@ -184,6 +184,10 @@ the handler serves. Daemon routes such as backup, storage, shutdown, and web
 sign-in are never served. Docbank classifies every served route and fails
 `NewHTTPService` if any route has no classification.
 
+An open vault reads the text of plain-text files in the background, so search
+finds an uploaded text file by its words within a few seconds. Other formats
+need a processing profile.
+
 Your application owns authentication and authorization. The service trusts every
 request it receives, so admit each request before calling it. Access is to the
 **whole vault**.

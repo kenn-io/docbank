@@ -108,6 +108,9 @@ later are within the
 - Serve Docbank's read and upload HTTP routes from an existing Go HTTP server
   with `Vault.NewHTTPService`, without starting a daemon or listener. See
   [Serve the HTTP API from your own server](embedding.md#serve-the-http-api-from-your-own-server).
+- Search an embedded vault for the words in its plain-text files. A vault
+  opened from the Go library now reads their text in the background, as the
+  daemon does.
 
 ### Improvements
 

@@ -451,6 +451,13 @@ func openVaultWithCatalog(
 		Key:           func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
 		Process:       processingService.ContinueMediaProcessing,
 	}
+	// Plain text becomes searchable without a processing profile.
+	textWorker, err := internalprocessing.NewTextExtractWorker(
+		metadata, blobs, embeddedMutationGate{vault: vault}.MutateContext)
+	if err != nil {
+		return nil, err
+	}
+	vault.startProcessingWorker(workerContext, textWorker.Run)
 	vault.startProcessingWorker(workerContext, packageWorker.Run)
 	vault.startProcessingWorker(workerContext, worker.Run)
 	vault.startProcessingWorker(workerContext, mediaContinuations.Run)

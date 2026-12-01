@@ -9,10 +9,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +58,51 @@ func uploadToVault(t *testing.T, service *docbank.HTTPService, name, content str
 		"Content-Type":        {writer.FormDataContentType()},
 		"X-Docbank-Blob-Hash": {hex.EncodeToString(digest[:])},
 		"X-Docbank-Blob-Size": {strconv.Itoa(len(content))},
+	})
+}
+
+func TestHTTPServiceFindsUploadedPlainTextByItsWords(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		vault := newHTTPServiceVault(t)
+		service, err := vault.NewHTTPService(docbank.HTTPServiceOptions{
+			Capabilities: []docbank.HTTPCapability{docbank.HTTPRead, docbank.HTTPUpload},
+		})
+		require.NoError(t, err)
+
+		const content = "the quarterly zebra census is complete"
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		header := textproto.MIMEHeader{}
+		header.Set("Content-Disposition", `form-data; name="file"; filename="census.txt"`)
+		header.Set("Content-Type", "text/plain")
+		part, err := writer.CreatePart(header)
+		require.NoError(t, err)
+		_, err = part.Write([]byte(content))
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		digest := sha256.Sum256([]byte(content))
+		uploaded := serveVault(t, service, http.MethodPost, "/api/v1/uploads?parent_path=/inbox&name=census.txt", &body, http.Header{
+			"Content-Type":        {writer.FormDataContentType()},
+			"X-Docbank-Blob-Hash": {hex.EncodeToString(digest[:])},
+			"X-Docbank-Blob-Size": {strconv.Itoa(len(content))},
+		})
+		require.Equal(t, http.StatusCreated, uploaded.Code, uploaded.Body.String())
+
+		// The word is in the file's text and not in its name. The text worker
+		// polls on its interval, which the bubble's clock advances.
+		var report struct {
+			Hits []struct {
+				Node vaultNode `json:"node"`
+			} `json:"hits"`
+		}
+		for deadline := time.Now().Add(30 * time.Second); len(report.Hits) == 0 && time.Now().Before(deadline); {
+			time.Sleep(100 * time.Millisecond)
+			found := serveVault(t, service, http.MethodGet, "/api/v1/search?q=zebra", nil, nil)
+			require.NoError(t, json.Unmarshal(found.Body.Bytes(), &report), found.Body.String())
+		}
+		require.Len(t, report.Hits, 1)
+		assert.Equal(t, "census.txt", report.Hits[0].Node.Name)
 	})
 }
 
