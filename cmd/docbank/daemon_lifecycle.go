@@ -49,7 +49,8 @@ var daemonStartCmd = &cobra.Command{
 	Use:     "start",
 	Short:   "Start the daemon in the background",
 	Long: `Start a daemon for this vault in the background, replacing an older daemon
-or one with an incompatible protocol. Leave a newer daemon running. Reuse a compatible
+or one with an incompatible protocol. Leave a newer daemon running, or one whose
+version can't be ordered against this binary's. Reuse a compatible
 daemon with its existing idle policy. A new daemon stays running until
 docbank daemon stop; use daemon restart to keep an automatic daemon running.`,
 	Args: cobra.NoArgs,

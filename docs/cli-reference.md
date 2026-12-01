@@ -2020,7 +2020,8 @@ no newer than the binary. The CLI starts the matching daemon and prints
 `replaced daemon <old> (pid N) with <new>: ...`. If
 the running daemon is newer than the binary, they leave it running and exit
 with an error naming both versions; update the binary. They also leave it running
-when the versions cannot be ordered. `restart` replaces the
+when the versions cannot be ordered, such as different source builds stamped by
+`git describe` or `dev`. `restart` replaces the
 running daemon whatever its version. See
 [Daemon](architecture/daemon.md).
 
