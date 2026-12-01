@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -12,7 +13,7 @@ import (
 func TestFocusedMakeTest(t *testing.T) {
 	if marker := os.Getenv("DOCBANK_FOCUSED_TEST_MARKER"); marker != "" {
 		t.Run("O'Brien", func(t *testing.T) {
-			if err := os.WriteFile(marker, []byte(os.Getenv("TMPDIR")), 0600); err != nil {
+			if err := os.WriteFile(marker, []byte("selected"), 0600); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -47,24 +48,41 @@ func TestFocusedMakeTest(t *testing.T) {
 			if err != nil {
 				t.Fatalf("selected subtest did not run: %v", err)
 			}
-			if string(got) != tmp {
-				t.Fatalf("selected subtest saw %q, want TMPDIR %q", got, tmp)
+			if string(got) != "selected" {
+				t.Fatalf("marker contains %q, want selected", got)
 			}
 		})
 	}
 }
 
-func TestTestTmpdirPreservesExplicitEmpty(t *testing.T) {
+func TestTestTmpdirPreservesCallerValue(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test wrapper uses a shell script")
 	}
-	cmd := exec.CommandContext(t.Context(), "bash", "with-test-tmpdir.sh", "bash", "-c", `printf '%s:%s' "${TMPDIR+x}" "$TMPDIR"`)
-	cmd.Env = append(os.Environ(), "TMPDIR=")
-	output, err := cmd.CombinedOutput()
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "TMPDIR=") })
+	probe := exec.CommandContext(t.Context(), "bash", "with-test-tmpdir.sh", "bash", "-c", `printf '%s' "${TMPDIR-}"`)
+	probe.Env = env
+	output, err := probe.Output()
 	if err != nil {
-		t.Fatalf("test wrapper: %v\n%s", err, output)
+		t.Fatalf("probe test wrapper: %v", err)
 	}
-	if string(output) != "x:" {
-		t.Fatalf("test wrapper passed TMPDIR %q, want it set and empty", output)
+	if len(output) == 0 {
+		t.Skip("test wrapper cannot use /dev/shm on this host")
+	}
+	for _, tc := range []struct{ name, value string }{
+		{"directory", t.TempDir()},
+		{"empty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "bash", "with-test-tmpdir.sh", "bash", "-c", `printf '%s:%s' "${TMPDIR+x}" "$TMPDIR"`)
+			cmd.Env = append(env, "TMPDIR="+tc.value)
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("test wrapper: %v\n%s", err, output)
+			}
+			if string(output) != "x:"+tc.value {
+				t.Fatalf("test wrapper passed TMPDIR %q, want %q", output, "x:"+tc.value)
+			}
+		})
 	}
 }
