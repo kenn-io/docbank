@@ -329,7 +329,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		profiles, err := executableProcessingProfiles(candidate, bundle)
 		return profiles, candidate, err
 	}
-	serverCandidateProfiles := func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
+	serverCandidateProfiles := func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []processing.LocalTextRetained, error) {
 		candidate, retained, err := localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
 		if err != nil {
 			return nil, candidate, retained, err
@@ -449,11 +449,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			Principal:          "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
 		return service, err
 	}
-	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []string, error) {
+	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
 		return localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
 	})
 	localText.RestartPending = restartPending.Load
-	localText.CandidateTarget = func(target processing.LocalTextTarget, name string) (*processing.Service, []string, error) {
+	localText.CandidateTarget = func(target processing.LocalTextTarget, name string) (*processing.Service, []processing.LocalTextRetained, error) {
 		profiles, _, retained, err := serverCandidateProfiles(target, name)
 		if err != nil {
 			return nil, retained, err

@@ -75,7 +75,9 @@ chosen profile can move even after consent was revoked because setup grants it
 again. Invalid server settings return the same error as setup. The report changes nothing and
 starts no daemon. Without a running daemon this CLI can use, it prints
 `{"available":false,"reason":"daemon_unavailable"}`; start the daemon and run it
-again.
+again. A running daemon from an incompatible version returns
+`{"available":false,"reason":"daemon_version_mismatch"}`; restart it to use
+the current CLI.
 
 Use HTTPS for public servers. HTTP supports loopback, private, and shared
 network addresses.

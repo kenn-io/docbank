@@ -1441,7 +1441,9 @@ names what its provider keeps, such as the GIFs Voyage keeps. When setup would
 refuse, every lane stays with the refusal as its reason. Without a running
 daemon this CLI can use, the output is
 `{"available":false,"reason":"daemon_unavailable"}`. The report starts no daemon
-and makes no changes.
+and makes no changes. A running daemon from an incompatible version returns
+`{"available":false,"reason":"daemon_version_mismatch"}`; restart it to use
+the current CLI.
 
 Not in the latest release yet.
 
