@@ -421,9 +421,8 @@ The daemon checks each file in this order:
    absent. Prompt mode skips only this delay.
 2. Require the source modification time to satisfy `minimum_age`, if enabled. A
    future modification time counts from when the watcher first saw the file
-   unchanged. A change in the identity, size, modification time, or available
-   native change timestamp starts that wait over. Metadata changes, such as
-   permissions, can change the native timestamp.
+   unchanged. Any change step 1 observes starts that wait over, including a
+   permissions change that updates the native change timestamp.
 3. Read the file, then check that the source path still names the same object.
    If it changed, the daemon does not accept that read as a Docbank node.
 

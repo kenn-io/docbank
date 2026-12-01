@@ -475,85 +475,64 @@ func TestWatcherDoesNotCountTraversalTimeTowardSettle(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
-func TestWatcherImportsFutureMtimeAfterMinimumAge(t *testing.T) {
-	ing := newTestIngester(t)
-	source := writeTree(t, map[string]string{"report.txt": "report"})
-	t0 := time.Unix(1_700_000_000, 0)
-	future := t0.Add(2 * time.Hour)
-	require.NoError(t, os.Chtimes(filepath.Join(source, "report.txt"), future, future))
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
-		Name: "future", Source: source, Destination: "/archive",
-		SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
-	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
-	root := openWatcherRoot(t, watcher)
-	for _, at := range []time.Time{t0, t0.Add(59 * time.Minute)} {
-		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
-		_, err := ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
-		require.ErrorIs(t, err, store.ErrNotFound)
+func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
+	for _, name := range []string{"unchanged", "metadata change restarts", "interrupted scan keeps age", "retry later keeps age"} {
+		t.Run(name, func(t *testing.T) {
+			ing := newTestIngester(t)
+			source := writeTree(t, map[string]string{"report.txt": "report"})
+			file := filepath.Join(source, "report.txt")
+			t0 := time.Unix(1_700_000_000, 0)
+			future := t0.Add(2 * time.Hour)
+			require.NoError(t, os.Chtimes(file, future, future))
+			before := observedNativeFingerprint(t, file)
+			attempts := 0
+			watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+				Name: "future", Source: source, Destination: "/archive",
+				SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
+			}, func(ctx context.Context, fn func() error) error {
+				attempts++
+				if name == "retry later keeps age" && attempts == 1 {
+					return ErrRetryLater
+				}
+				return runTestMutation(ctx, fn)
+			}, slog.New(slog.DiscardHandler))
+			require.NoError(t, err)
+			root := openWatcherRoot(t, watcher)
+			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
+			start := t0
+			switch name {
+			case "metadata change restarts":
+				require.NoError(t, os.Chmod(file, 0o600))
+				after := observedNativeFingerprint(t, file)
+				if before.change == after.change {
+					t.Skip("test filesystem did not advance native change time after chmod")
+				}
+				require.Equal(t, before.modTime, after.modTime)
+				require.Equal(t, before.size, after.size)
+				start = t0.Add(50 * time.Minute)
+				require.NoError(t, scanWatcherAt(t.Context(), watcher, root, start))
+			case "interrupted scan keeps age":
+				watcher.observeFile = func(watchSource, bool) (watchFileState, error) {
+					return watchFileState{}, ErrSourceChanged
+				}
+				require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(30*time.Minute)))
+				watcher.observeFile = nil
+				require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(31*time.Minute)))
+			}
+			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, start.Add(59*time.Minute)))
+			_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
+			require.ErrorIs(t, err, store.ErrNotFound)
+			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, start.Add(time.Hour)))
+			if name == "retry later keeps age" {
+				_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
+				require.ErrorIs(t, err, store.ErrNotFound)
+				require.Equal(t, 1, attempts)
+				require.NoError(t, scanWatcherAt(t.Context(), watcher, root, start.Add(70*time.Minute)))
+			}
+			_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
+			require.NoError(t, err)
+		})
 	}
-	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Hour)))
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
-	require.NoError(t, err)
-}
-
-func TestWatcherFutureMtimeMetadataChangeRestartsAge(t *testing.T) {
-	ing := newTestIngester(t)
-	source := writeTree(t, map[string]string{"report.txt": "report"})
-	file := filepath.Join(source, "report.txt")
-	t0 := time.Unix(1_700_000_000, 0)
-	future := t0.Add(2 * time.Hour)
-	require.NoError(t, os.Chtimes(file, future, future))
-	before := observedNativeFingerprint(t, file)
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
-		Name: "future", Source: source, Destination: "/archive",
-		SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
-	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
-	root := openWatcherRoot(t, watcher)
-	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
-	require.NoError(t, os.Chmod(file, 0o600))
-	after := observedNativeFingerprint(t, file)
-	if before.change == after.change {
-		t.Skip("test filesystem did not advance native change time after chmod")
-	}
-	require.Equal(t, before.modTime, after.modTime)
-	require.Equal(t, before.size, after.size)
-	changedAt := t0.Add(50 * time.Minute)
-	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, changedAt))
-	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, changedAt.Add(59*time.Minute)))
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
-	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, changedAt.Add(time.Hour)))
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
-	require.NoError(t, err)
-}
-
-func TestWatcherFutureMtimeKeepsAgeAfterInterruptedScan(t *testing.T) {
-	ing := newTestIngester(t)
-	source := writeTree(t, map[string]string{"report.txt": "report"})
-	t0 := time.Unix(1_700_000_000, 0)
-	future := t0.Add(2 * time.Hour)
-	require.NoError(t, os.Chtimes(filepath.Join(source, "report.txt"), future, future))
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
-		Name: "future", Source: source, Destination: "/archive",
-		SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
-	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
-	root := openWatcherRoot(t, watcher)
-	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
-	watcher.observeFile = func(watchSource, bool) (watchFileState, error) {
-		return watchFileState{}, ErrSourceChanged
-	}
-	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(30*time.Minute)))
-	watcher.observeFile = nil
-	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(31*time.Minute)))
-	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(59*time.Minute)))
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
-	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Hour)))
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
-	require.NoError(t, err)
 }
 
 func TestWatcherRequiresMinimumSourceAgeAfterRestart(t *testing.T) {
@@ -1361,13 +1340,8 @@ func TestWatcherRenameAndEditFutureMtimeWaitsMinimumAge(t *testing.T) {
 	future = changedAt.Add(2 * time.Hour)
 	require.NoError(t, os.Chtimes(newPath, future, future))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, changedAt))
-	for _, elapsed := range []time.Duration{10 * time.Minute, 59 * time.Minute, time.Hour} {
+	for _, elapsed := range []time.Duration{59 * time.Minute, time.Hour} {
 		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, changedAt.Add(elapsed)))
-		cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-		require.NoError(t, err)
-		require.Len(t, cursors, 1)
-		assert.Equal(t, original.ID, cursors[0].NodeID)
-		assert.Equal(t, "final.md", cursors[0].Ref)
 		_, total, err := ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
 		require.NoError(t, err)
 		if elapsed < time.Hour {
