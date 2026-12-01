@@ -293,6 +293,35 @@ func checkEmbeddingJobClockStepOrdering(t *testing.T, open func(*testing.T) *Sto
 	require.Greater(t, reclaimed.Epoch, int64(1))
 }
 
+func checkEmbeddingJobClockStepQueueOrder(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
+	var jobs []string
+	var fingerprint string
+	for _, suffix := range []string{"clock-queue-a", "clock-queue-b", "clock-queue-c"} {
+		request := embeddingJobTestRequest(t, s, versionID, profile, suffix)
+		job, err := s.EnqueueEmbeddingJob(t.Context(), request)
+		require.NoError(t, err)
+		jobs = append(jobs, job.ID)
+		fingerprint = request.Descriptor.Fingerprint
+	}
+	slices.Sort(jobs)
+	slices.Reverse(jobs)
+	at := time.Now().UTC()
+	for i, id := range jobs {
+		queuedAt := at.Add(time.Hour + time.Duration(i)*time.Minute).Format(timestampLayout)
+		_, err := s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET available_at=$1,updated_at=$1 WHERE job_id=$2`, queuedAt, id)
+		require.NoError(t, err)
+	}
+	for _, id := range jobs {
+		claim, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, 5*time.Minute, []string{fingerprint})
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, id, claim.AttemptID)
+	}
+}
+
 func TestEmbeddingJobClockStepConcurrentFailure(t *testing.T) {
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, newTestStore(t))
@@ -1502,6 +1531,17 @@ func checkEmbeddingJobAbandonmentPreservesSuccessorClaim(t *testing.T, open func
 	var failures int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_failures`).Scan(&failures))
 	require.Zero(t, failures)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET available_at=$1 WHERE job_id=$2`, at.Add(time.Hour).Format(timestampLayout), successor.AttemptID)
+	require.NoError(t, err)
+	_, err = s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	var available, updated string
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT available_at,updated_at FROM embedding_jobs WHERE job_id=$1`, successor.AttemptID).Scan(&available, &updated))
+	require.Equal(t, updated, available)
+	reopened, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "reopen-worker", time.Now().UTC(), time.Minute, []string{request.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, successor.AttemptID, reopened.AttemptID)
 }
 
 func checkEmbeddingEgressKeepsOriginalConsentAcrossBatches(t *testing.T, open func(*testing.T) *Store) {

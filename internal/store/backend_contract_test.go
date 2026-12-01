@@ -2191,6 +2191,7 @@ var backendSuites = []backendSuite{
 		}},
 		{"EmbeddingJobClockStep", func(t *testing.T) { checkEmbeddingJobClockStep(t, newTestStore) }, func(t *testing.T) { checkEmbeddingJobClockStep(t, newPostgresQueryStore) }},
 		{"EmbeddingJobClockStepOrdering", func(t *testing.T) { checkEmbeddingJobClockStepOrdering(t, newTestStore) }, func(t *testing.T) { checkEmbeddingJobClockStepOrdering(t, newPostgresQueryStore) }},
+		{"EmbeddingJobClockStepQueueOrder", func(t *testing.T) { checkEmbeddingJobClockStepQueueOrder(t, newTestStore) }, func(t *testing.T) { checkEmbeddingJobClockStepQueueOrder(t, newPostgresQueryStore) }},
 		{"EmbeddingJobCatalogClaimsExactRequestedJob", func(t *testing.T) { t.Helper(); checkEmbeddingJobCatalogClaimsExactRequestedJob(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkEmbeddingJobCatalogClaimsExactRequestedJob(t, newPostgresQueryStore)

@@ -216,7 +216,7 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 		// validated above. Keep claim epochs and retry counts so old workers stay
 		// fenced and retry budgets stay bounded.
 		if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs SET state='queued',
-			failure_code=NULL,updated_at=$1 WHERE job_id=$2 AND state='abandoned'
+			failure_code=NULL,available_at=$1,updated_at=$1 WHERE job_id=$2 AND state='abandoned'
 			AND EXISTS(SELECT 1 FROM content_versions v JOIN nodes n ON n.id=v.node_id
 			  AND n.current_version_id=v.version_id AND n.trashed_at IS NULL WHERE v.version_id=$3)`,
 			now, jobID, request.ContentVersionID); err != nil {
@@ -408,7 +408,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			  WHERE p.profile_fingerprint=j.profile_fingerprint
 			    AND `+d.text("b.value", "name")+`=j.binding_id AND `+d.text("b.value", "input_kind")+`=j.input_kind
 			    AND `+d.text("b.value", "descriptor.fingerprint")+` IN (SELECT value FROM `+d.arrayValues("$6")+`))
-			ORDER BY j.available_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch)
+			ORDER BY j.available_at,j.updated_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
