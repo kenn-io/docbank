@@ -51,14 +51,14 @@ func ValidatePushRunID(runID string) error {
 	return nil
 }
 
-// PushSourceAbsent means the client saw no cursor for the source.
+// PushSourceAbsent is the previous hash a client sends when it saw no source.
 const PushSourceAbsent = "none"
 
-// ValidatePushPreviousHash checks the cursor supplied by a push client.
+// ValidatePushPreviousHash checks the source hash a push client last saw.
 func ValidatePushPreviousHash(hash string) error {
 	if hash != "" && hash != PushSourceAbsent {
 		if _, err := packstore.ParseHash(hash); err != nil {
-			return errors.New("previous hash must be a lowercase SHA-256 hash or none")
+			return errors.New("previous_hash must be a lowercase SHA-256 hex digest or none")
 		}
 	}
 	return nil
@@ -258,7 +258,7 @@ func (s *Store) AcceptPush(
 			return nil
 		}
 		if content.PreviousHash != "" && content.PreviousHash != state.Hash {
-			return fmt.Errorf("%w: another upload arrived after this client read the source; current hash is %.12s; push again to make this copy the newest version", ErrStaleRevision, state.Hash)
+			return fmt.Errorf("%w: another upload of this file arrived after this client read it; the daemon now holds %.12s; push again to make this copy the newest version", ErrStaleRevision, state.Hash)
 		}
 		run, err = pushObservationRun(run, state.AcceptedAt)
 		if err != nil {
