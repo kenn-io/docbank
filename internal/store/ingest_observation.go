@@ -115,6 +115,9 @@ func (s *Store) observeUnchangedIngestTx(ctx context.Context, tx *sql.Tx, run In
 		return err
 	}
 	fact.Identity = identity
+	if err := validateProvenanceRecord(fact); err != nil {
+		return err
+	}
 	node, err := nodeByIDTx(ctx, tx, observation.NodeID)
 	if errors.Is(err, ErrNotFound) {
 		return &StaleIngestObservationError{observation}
@@ -129,8 +132,30 @@ func (s *Store) observeUnchangedIngestTx(ctx context.Context, tx *sql.Tx, run In
 	if err != nil {
 		return err
 	}
-	_, err = s.observeOperationalIngestTx(ctx, tx, run, node, fact, added, observation.VersionID)
-	return err
+	active, err := auditAuthorityActiveTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if active {
+		_, err = s.observeOperationalIngestTx(ctx, tx, run, node, fact, added, observation.VersionID)
+		return err
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM provenance WHERE identity=$1)`, fact.Identity).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO provenance(identity,node_id,ingest_id,original_path,original_mtime,supersedes) VALUES($1,$2,$3,$4,$5,NULL)`, fact.Identity, fact.NodeID, fact.IngestID, storedString(s.postgresSchema != "", fact.OriginalPath), fact.OriginalMTime); err != nil {
+		return err
+	}
+	operation, err := newContentVersionOperation()
+	if err != nil {
+		return err
+	}
+	binding := ProvenanceVersionBinding{ProvenanceIdentity: fact.Identity, ContentVersionID: observation.VersionID, ObservedAt: operation.recordedAt, BasisRef: provenanceVersionBindingBasis}
+	return s.bindProvenanceVersionTxWithEvents(ctx, tx, binding, false)
 }
 
 // IngestFileWithMembership performs one logical operational import. When the

@@ -554,3 +554,26 @@ func mustAuditText(t *testing.T, value string) audit.Value {
 	require.NoError(t, err)
 	return result
 }
+
+func TestAuditedBufferedIngestUsesFullObservation(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	dir, err := s.Mkdir(ctx, s.RootID(), "audited")
+	require.NoError(t, err)
+	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	node, _, err := s.IngestFileWithMembership(ctx, first, dir.ID, "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
+	require.NoError(t, err)
+	seedInitialAuditAuthority(t, s, dir.ID)
+	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	observation, unchanged, err := s.UnchangedIngestSource(ctx, run, dir.ID, "note.txt", 0, fakeHash("a1"), 4, "/source/note.txt", "")
+	require.NoError(t, err)
+	require.True(t, unchanged)
+	require.NoError(t, s.ObserveUnchangedIngest(ctx, run, observation))
+	current, err := s.NodeByID(ctx, node.ID)
+	require.NoError(t, err)
+	assert.Equal(t, node.Revision+1, current.Revision)
+	assert.Equal(t, "ingest_observe", auditEventKindForSequence(t, s, 2))
+	require.NoError(t, s.ValidateMetadata(ctx))
+}

@@ -713,18 +713,38 @@ func TestMixedFolderCollectsEveryFile(t *testing.T) {
 		for _, name := range []string{"a-new.txt", "z-new.txt"} {
 			t.Run(fmt.Sprintf("replace=%t/%s", replace, name), func(t *testing.T) {
 				ing := newTestIngester(t)
-				source := writeTree(t, map[string]string{"m-one.txt": "one", "n-two.txt": "two"})
+				paths := map[string]string{}
+				for i := range 20 {
+					paths[fmt.Sprintf("m-%02d.txt", i)] = fmt.Sprintf("content %d", i)
+				}
+				source := writeTree(t, paths)
 				_, err := ing.AddPaths(t.Context(), []string{source}, "/")
+				require.NoError(t, err)
+				revisions := map[string]int64{}
+				for path := range paths {
+					node, err := ing.Store.NodeByPath(t.Context(), "/"+filepath.Base(source)+"/"+path)
+					require.NoError(t, err)
+					revisions[path] = node.Revision
+				}
+				_, head, err := ing.Store.VaultChanges(t.Context(), "", 100)
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(filepath.Join(source, name), []byte("new"), 0o600))
 				report, err := ing.AddPathsWithOptions(t.Context(), []string{source}, "/", Options{Replace: replace})
 				require.NoError(t, err)
 				assert.Empty(t, report.Failed)
 				assert.Equal(t, 1, report.Added)
-				assert.Equal(t, 2, report.Skipped)
+				assert.Equal(t, 20, report.Skipped)
+				for path, revision := range revisions {
+					node, err := ing.Store.NodeByPath(t.Context(), "/"+filepath.Base(source)+"/"+path)
+					require.NoError(t, err)
+					assert.Equal(t, revision, node.Revision)
+				}
+				changes, _, err := ing.Store.VaultChanges(t.Context(), head, 100)
+				require.NoError(t, err)
+				assert.Len(t, changes, 1)
 				collection, err := ing.Store.CollectionByID(t.Context(), report.IngestID)
 				require.NoError(t, err)
-				assert.Equal(t, int64(3), collection.FileCount)
+				assert.Equal(t, int64(21), collection.FileCount)
 			})
 		}
 	}

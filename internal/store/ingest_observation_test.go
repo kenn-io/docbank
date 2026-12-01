@@ -21,14 +21,21 @@ func checkBufferedIngestObservation(t *testing.T, open func(*testing.T) *Store) 
 	require.NoError(t, err)
 	require.True(t, unchanged)
 	require.Equal(t, node.CurrentVersionID, observation.VersionID)
+	var dirtyBefore int64
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT revision FROM document_event_dirty WHERE content_version_id=$1`, node.CurrentVersionID).Scan(&dirtyBefore))
 	success, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 	require.NoError(t, err)
 	require.NoError(t, s.ObserveUnchangedIngest(ctx, success, observation))
 	bindings, err := s.ProvenanceVersionBindings(ctx, observation.VersionID)
 	require.NoError(t, err)
 	assert.Len(t, bindings, 2)
+	var dirtyAfter int64
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT revision FROM document_event_dirty WHERE content_version_id=$1`, node.CurrentVersionID).Scan(&dirtyAfter))
+	assert.Equal(t, dirtyBefore, dirtyAfter)
+	previousRevision := node.Revision
 	node, err = s.NodeByID(ctx, node.ID)
 	require.NoError(t, err)
+	assert.Equal(t, previousRevision, node.Revision)
 	// Equal bytes still install a new version, which the captured observation must not bind.
 	updated, _, err := s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain")
 	require.NoError(t, err)
