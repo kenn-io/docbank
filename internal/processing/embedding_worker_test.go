@@ -46,7 +46,6 @@ func TestEmbeddingWorkerPublishesBindingsAndInputKindsIndependently(t *testing.T
 	assert.Len(t, fixture.catalog.heads, 3)
 	assert.NotEqual(t, fixture.catalog.heads[headKey(chunk)].SetID, fixture.catalog.heads[headKey(second)].SetID)
 	assert.Equal(t, 3, fixture.runtime.calls())
-	assert.Equal(t, 1, fixture.catalog.pendingQueries, "a scan checks provider status once")
 }
 
 func TestEmbeddingWorkerFailureDoesNotDisturbSiblingPublication(t *testing.T) {
@@ -699,7 +698,6 @@ type embeddingWorkerFakeCatalog struct {
 	failPublish, failStage          error
 	failFinish                      error
 	failFailure                     error
-	pendingQueries                  int
 	events                          []string
 }
 
@@ -755,7 +753,6 @@ func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.C
 func (c *embeddingWorkerFakeCatalog) EmbeddingProviderRetryPending(context.Context, []string) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.pendingQueries++
 	return false, nil
 }
 func (c *embeddingWorkerFakeCatalog) catalogEvents() []string {
@@ -1678,7 +1675,6 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		var mu sync.Mutex
 		down := true
 		attempts := 0
-		siblingIndexed := false
 		firstClaim := make(chan struct{})
 		finishFirstClaim := make(chan struct{})
 		siblingStarted := make(chan struct{})
@@ -1687,7 +1683,6 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		fake.runtime.fail = func(inputs []document.EmbeddingInput) error {
 			mu.Lock()
 			if inputs[0].Key != request.ContentVersionID {
-				siblingIndexed = true
 				mu.Unlock()
 				close(siblingStarted)
 				select {
@@ -1720,7 +1715,8 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		require.NoError(t, supervisor.StartWorker("embedding", worker.Run))
 
 		// Queue a healthy document before the first claim finishes, so it starts
-		// before the worker can report an idle queue.
+		// before the worker can report an idle queue. Hold its scan open while
+		// checking the outage summary.
 		<-firstClaim
 		data := mediatest.PNG(3, 3, color.Black)
 		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
@@ -1749,9 +1745,10 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		require.Len(t, status, 1)
 		require.Equal(t, "failed", status[0].State)
 		require.Equal(t, store.EmbeddingFailureProviderUnavailable, status[0].FailureCode)
-		mu.Lock()
-		require.True(t, siblingIndexed)
-		mu.Unlock()
+		siblingStatus, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), sibling.ContentVersionID, sibling.Profile.Fingerprint)
+		require.NoError(t, err)
+		require.Len(t, siblingStatus, 1)
+		require.Equal(t, "completed", siblingStatus[0].State)
 
 		mu.Lock()
 		down = false

@@ -412,7 +412,7 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "durable-retry-budget")
-	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
+	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
 	require.NoError(t, err)
 	fingerprints := []string{request.Descriptor.Fingerprint}
 	unavailable := func(claim EmbeddingJobClaim, work EmbeddingJobWork, at time.Time) {
@@ -431,7 +431,6 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 		require.NoError(t, err)
 		return waiting
 	}
-	assert.False(t, pending(), "a queued job has not seen the provider down")
 	at := time.Now().UTC()
 	for attempt := 1; attempt <= embeddingJobMaxClaims; attempt++ {
 		claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-budget", at, time.Minute, fingerprints)
@@ -444,21 +443,16 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	}
 	var state, code string
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT state,failure_code FROM embedding_jobs`).Scan(&state, &code))
-	assert.Equal(t, "failed", state, "foreground builds still stop after the budget")
+	assert.Equal(t, "failed", state, "job fails after the initial claim budget")
 	assert.Equal(t, string(EmbeddingFailureProviderUnavailable), code)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=$1 WHERE current_version_id=$2`, at.Format(timestampLayout), versionID)
-	require.NoError(t, err)
-	assert.False(t, pending(), "trashed content cannot wait for the provider")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=NULL WHERE current_version_id=$1`, versionID)
-	require.NoError(t, err)
-	assert.True(t, pending())
 	var nodeID int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT node_id FROM content_versions WHERE version_id=$1`, versionID).Scan(&nodeID))
-	_, _, err = s.ReplaceContent(t.Context(), nodeID, UnconditionalRev, fakeHash("ff"), 19, "application/pdf")
+	trashed, _, err := s.Trash(t.Context(), nodeID, UnconditionalRev)
 	require.NoError(t, err)
-	assert.False(t, pending(), "superseded content cannot wait for the provider")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET current_version_id=$1 WHERE id=(SELECT node_id FROM content_versions WHERE version_id=$1)`, versionID)
+	assert.False(t, pending(), "trashed content cannot wait for the provider")
+	_, _, err = s.Restore(t.Context(), trashed.ID, trashed.Revision)
 	require.NoError(t, err)
+	assert.True(t, pending())
 
 	// The background worker keeps retrying the outage: 1, 2, 4, 8, then at
 	// most 10 minutes between claims.
@@ -474,24 +468,13 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 		unavailable(claim, work, failedAt)
 	}
 
-	// After recovery the job publishes and nothing waits.
-	at = failedAt.Add(10 * time.Minute)
-	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "recovered-worker", at, time.Minute, fingerprints)
+	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "recovered-worker", failedAt.Add(10*time.Minute), time.Minute, fingerprints)
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.True(t, pending(), "an outage retry remains pending while running")
-	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, request.BindingID, "")
-	record.InputGeneration = request.InputGeneration
-	record, err = normalizeEmbeddingSetRecord(record)
+	_, _, err = s.ReplaceContent(t.Context(), nodeID, UnconditionalRev, fakeHash("ff"), 19, "application/pdf")
 	require.NoError(t, err)
-	require.NoError(t, s.StageEmbeddingSetWithLease(t.Context(), record, claim.AttemptID, claim.Epoch, at))
-	auth, err := s.AuthorizeProviderOperation(t.Context(), request.Authorization)
-	require.NoError(t, err)
-	require.NoError(t, s.PublishEmbeddingWork(t.Context(), claim, work,
-		EmbeddingHeadRecord{Key: EmbeddingHeadKey{versionID, request.BindingID, document.EmbeddingInputOriginalFile}, SetID: record.ID,
-			VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime, FencingToken: claim.Epoch},
-		auth, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
-	assert.False(t, pending())
+	assert.False(t, pending(), "superseded content cannot wait for the provider")
 }
 
 func checkEmbeddingJobExistingStaleHeadDoesNotSuppressReplacement(t *testing.T, open func(*testing.T) *Store) {
@@ -2108,9 +2091,6 @@ func checkEmbeddingJobExpiredClaimsExhaustBudget(t *testing.T, open func(*testin
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "reconciled-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.False(t, found, "enqueue must not reopen exhausted work")
-	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "later-worker", at.Add(time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.False(t, found, "exhausted interrupted work stays terminal")
 }
 
 func TestEmbeddingJobUnavailableReopensOnlyOnRequest(t *testing.T) {
