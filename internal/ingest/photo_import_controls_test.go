@@ -77,6 +77,9 @@ func testPhotoImportPauseAfterGroupThenCancel(t *testing.T) {
 	operation, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport, fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
 	require.NoError(t, err)
 	runner := PhotoImportRunner{Ingester: ing}
+	var holds int
+	runner.Options.ActivityBegin = func() { holds++ }
+	runner.Options.ActivityEnd = func() { holds-- }
 	calls := 0
 	runner.Options.Mutate = func(_ context.Context, fn func() error) error {
 		if err := fn(); err != nil {
@@ -97,6 +100,8 @@ func testPhotoImportPauseAfterGroupThenCancel(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, store.StorageOperationQueued, current.State)
 	require.Equal(t, int64(1), current.CompletedObjects)
+	require.False(t, supervisor.Working())
+	require.Zero(t, holds)
 	require.Empty(t, current.Error)
 	require.NoError(t, ing.Store.RequestStorageOperationCancel(t.Context(), operation.ID))
 	time.Sleep(jobs.LanePollInterval)
