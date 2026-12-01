@@ -613,6 +613,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			}
 			runtime.catalog = config.Catalog
 			service.embeddings.profiles[configured.record.Fingerprint] = configured.record
+			service.embeddings.holds.register(binding)
 			if existing, exists := registeredEmbeddings[descriptor.Fingerprint]; !exists {
 				if err := service.embeddings.Register(descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q embedding %q: %w", name, binding.Name, err)

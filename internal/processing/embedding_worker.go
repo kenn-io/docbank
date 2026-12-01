@@ -8,7 +8,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -310,51 +309,88 @@ type EmbeddingWorker struct {
 
 const embeddingRejectedKeyRetry = time.Hour
 
+type embeddingCredential struct {
+	provider, binding string
+}
+
+func credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredential {
+	return embeddingCredential{provider: binding.Descriptor.ID, binding: binding.CredentialBinding}
+}
+
 type embeddingAuthorizationHold struct {
 	descriptor document.EmbeddingDescriptor
 	next       time.Time
+	generation uint64
 }
 
 type embeddingAuthorizationHolds struct {
-	mu    sync.Mutex
-	items map[string]embeddingAuthorizationHold
+	mu          sync.Mutex
+	items       map[embeddingCredential]embeddingAuthorizationHold
+	descriptors map[string]map[embeddingCredential]struct{}
+	generation  uint64
 }
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
-	return &embeddingAuthorizationHolds{items: make(map[string]embeddingAuthorizationHold)}
+	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]embeddingAuthorizationHold), descriptors: make(map[string]map[embeddingCredential]struct{})}
 }
 
-func (holds *embeddingAuthorizationHolds) held(fingerprint string, now time.Time) bool {
+func (holds *embeddingAuthorizationHolds) register(binding document.EmbeddingBindingV1) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
-	return now.Before(holds.items[fingerprint].next)
+	if holds.descriptors[binding.Descriptor.Fingerprint] == nil {
+		holds.descriptors[binding.Descriptor.Fingerprint] = make(map[embeddingCredential]struct{})
+	}
+	holds.descriptors[binding.Descriptor.Fingerprint][credentialForBinding(binding)] = struct{}{}
 }
 
-func (holds *embeddingAuthorizationHolds) hold(descriptor document.EmbeddingDescriptor, until time.Time) {
+func (holds *embeddingAuthorizationHolds) descriptorHeld(fingerprint string, now time.Time) bool {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
-	holds.items[descriptor.Fingerprint] = embeddingAuthorizationHold{descriptor: descriptor, next: until}
+	keys := holds.descriptors[fingerprint]
+	if len(keys) == 0 {
+		return false
+	}
+	for key := range keys {
+		if !now.Before(holds.items[key].next) {
+			return false
+		}
+	}
+	return true
 }
 
-func (holds *embeddingAuthorizationHolds) clear(fingerprint string) {
+func (holds *embeddingAuthorizationHolds) state(key embeddingCredential, now time.Time) (bool, uint64) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
-	delete(holds.items, fingerprint)
+	return now.Before(holds.items[key].next), holds.items[key].generation
+}
+
+func (holds *embeddingAuthorizationHolds) hold(key embeddingCredential, descriptor document.EmbeddingDescriptor, until time.Time) {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	holds.generation++
+	holds.items[key] = embeddingAuthorizationHold{descriptor: descriptor, next: until, generation: holds.generation}
+}
+
+func (holds *embeddingAuthorizationHolds) clear(key embeddingCredential, generation uint64) {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	if holds.items[key].generation == generation {
+		delete(holds.items, key)
+	}
 }
 
 func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
-	for key, hold := range holds.items {
-		if !now.Before(hold.next) {
-			delete(holds.items, key)
-		}
-	}
 	var details []string
-	for _, key := range slices.Sorted(maps.Keys(holds.items)) {
-		hold := holds.items[key]
-		details = append(details, fmt.Sprintf("embedding provider %s (model %s) refused or lacks its API key; next try after %s", hold.descriptor.ID, hold.descriptor.Model, hold.next.Format(time.RFC3339)))
+	for key, hold := range holds.items {
+		retry := "retry pending"
+		if now.Before(hold.next) {
+			retry = "next try after " + hold.next.Format(time.RFC3339)
+		}
+		details = append(details, fmt.Sprintf("embedding provider %s (model %s, credential %s) refused or lacks its API key; %s", key.provider, hold.descriptor.Model, key.binding, retry))
 	}
+	slices.Sort(details)
 	if len(details) == 0 {
 		jobs.ReportError(ctx, nil)
 		return
@@ -362,7 +398,7 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 	jobs.ReportErrorSummary(ctx, errors.New(strings.Join(details, "; ")), "The embedding provider refused or lacks its API key. Docbank tries again hourly, or at once after a daemon restart.")
 }
 
-var errEmbeddingAuthorizationHeld = errors.New("embedding provider authorization retry is delayed")
+var errEmbeddingAuthorizationHeld = errors.New("embedding provider key retry is delayed; restart the daemon to retry now")
 
 type embeddingReconcileState struct {
 	sweeping, settled, retry bool
@@ -565,7 +601,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		}
 		var eligible []string
 		for _, fingerprint := range worker.descriptorFingerprints {
-			if !worker.holds.held(fingerprint, now) {
+			if !worker.holds.descriptorHeld(fingerprint, now) {
 				eligible = append(eligible, fingerprint)
 			}
 		}
@@ -603,6 +639,9 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		if err != nil {
 			if ctx.Err() != nil {
 				return processed, err
+			}
+			if errors.Is(err, errEmbeddingAuthorizationHeld) {
+				return processed, nil
 			}
 			if errors.Is(err, ErrEmbeddingPersistence) {
 				worker.pendingReleases = append(worker.pendingReleases, claim)
@@ -757,6 +796,12 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 		result, authorization, code, err = worker.executeBatches(attemptCtx, claim, work, &materializedGeneration, &receipt, started)
 	}
 	if err != nil {
+		if errors.Is(err, errEmbeddingAuthorizationHeld) {
+			if releaseErr := worker.gate.MutateContext(attemptCtx, func() error { return worker.catalog.ReleaseEmbeddingWork(attemptCtx, claim, worker.clock().UTC()) }); releaseErr != nil {
+				return ErrEmbeddingPersistence
+			}
+			return err
+		}
 		if isEmbeddingWorkFence(err) {
 			return ErrEmbeddingWorkFenced
 		}
@@ -838,8 +883,10 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork,
 	materializedGeneration *store.EmbeddingInputGenerationRecord, receipt *EmbeddingAttemptReceipt, started time.Time,
 ) (document.EmbeddingResult, store.ProviderOperationAuthorization, store.EmbeddingFailureCode, error) {
-	if worker.holds.held(work.Descriptor.Fingerprint, worker.clock()) {
-		return document.EmbeddingResult{}, store.ProviderOperationAuthorization{}, store.EmbeddingFailureAuthorization, errEmbeddingAuthorizationHeld
+	key := credentialForBinding(work.Binding)
+	worker.holds.register(work.Binding)
+	if held, _ := worker.holds.state(key, worker.clock()); held {
+		return document.EmbeddingResult{}, store.ProviderOperationAuthorization{}, "", errEmbeddingAuthorizationHeld
 	}
 	batchSize := min(work.Binding.MaxBatchItems, worker.maxRows)
 	if work.Binding.InputKind == document.EmbeddingInputFace {
@@ -915,6 +962,11 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				closeEmbeddingInputs(execution.Inputs)
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
 			}
+			held, holdGeneration := worker.holds.state(key, worker.clock())
+			if held {
+				closeEmbeddingInputs(execution.Inputs)
+				return document.EmbeddingResult{}, prior, "", errEmbeddingAuthorizationHeld
+			}
 			authorized, fence, err := worker.catalog.BeginEmbeddingProviderEgress(ctx, claim, work, priorPtr, worker.clock().UTC())
 			if err != nil {
 				closeEmbeddingInputs(execution.Inputs)
@@ -931,7 +983,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			}()
 			closeEmbeddingInputs(execution.Inputs)
 			if err == nil {
-				worker.holds.clear(work.Descriptor.Fingerprint)
+				worker.holds.clear(key, holdGeneration)
 				batchResult = normalizeEmbeddingProviderResult(batch, batchResult)
 				break
 			}
@@ -958,7 +1010,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
 			}
 			if classification == EmbeddingProviderAuthorization {
-				worker.holds.hold(work.Descriptor, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
+				worker.holds.hold(key, work.Descriptor, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, err
 			}
 			if classification != EmbeddingProviderTransient {
