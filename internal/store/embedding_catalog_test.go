@@ -2113,7 +2113,7 @@ func TestEmbeddingClaimUsesFailureIndex(t *testing.T) {
 	s := newTestStore(t)
 	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+s.embeddingClaimSQL(), "", "", "2026", "2026", "2026", `[]`)
 	require.NoError(t, err)
-	defer rows.Close()
+	defer func() { require.NoError(t, rows.Close()) }()
 	var plan []string
 	for rows.Next() {
 		var id, parent, unused int
