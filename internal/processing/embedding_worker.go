@@ -384,7 +384,7 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 	defer holds.mu.Unlock()
 	var details, credentials []string
 	for key, hold := range holds.items {
-		if key.binding != "" && !slices.Contains(credentials, key.binding) {
+		if !slices.Contains(credentials, key.binding) {
 			credentials = append(credentials, key.binding)
 		}
 		retry := "retry pending"
@@ -893,7 +893,8 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 ) (document.EmbeddingResult, store.ProviderOperationAuthorization, store.EmbeddingFailureCode, error) {
 	key := credentialForBinding(work.Binding)
 	worker.holds.register(work.Binding)
-	if held, _ := worker.holds.state(key, worker.clock()); held {
+	held, holdGeneration := worker.holds.state(key, worker.clock())
+	if held {
 		return document.EmbeddingResult{}, store.ProviderOperationAuthorization{}, "", errEmbeddingAuthorizationHeld
 	}
 	batchSize := min(work.Binding.MaxBatchItems, worker.maxRows)
@@ -969,11 +970,6 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			if err := document.ValidateEmbeddingProviderRequest(execution.Provider, batch, authorization); err != nil {
 				closeEmbeddingInputs(execution.Inputs)
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
-			}
-			held, holdGeneration := worker.holds.state(key, worker.clock())
-			if held {
-				closeEmbeddingInputs(execution.Inputs)
-				return document.EmbeddingResult{}, prior, "", errEmbeddingAuthorizationHeld
 			}
 			authorized, fence, err := worker.catalog.BeginEmbeddingProviderEgress(ctx, claim, work, priorPtr, worker.clock().UTC())
 			if err != nil {
