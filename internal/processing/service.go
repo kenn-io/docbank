@@ -85,9 +85,10 @@ type ProfileConfig struct {
 	EmbeddingDisclosures      map[string]RuntimeDisclosure
 	// EmbeddingServers holds the bindings that embed through a Kit embedding server.
 	EmbeddingServers     map[string]bool
-	EmbeddingEndpoints        map[string]string
 	EmbeddingClassifiers map[string]func(error) (EmbeddingProviderFailure, time.Duration)
 	Tokenizers           map[string]document.Tokenizer
+	EmbeddingClassifiers      map[string]func(error) (EmbeddingProviderFailure, time.Duration)
+	Tokenizers                map[string]document.Tokenizer
 }
 
 // PDFSourceIneligibleError carries the reason found after unlocking a PDF.
@@ -136,7 +137,6 @@ type configuredProfile struct {
 	tokenizers                map[string]document.Tokenizer
 	renderDisclosure          RuntimeDisclosure
 	embedDisclosures          map[string]RuntimeDisclosure
-	embedEndpoints            map[string]string
 	mediaFallbackBindings     map[string]string
 }
 
@@ -534,7 +534,6 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			embeddingRuntimes: make(map[string]*ProviderEmbeddingRuntime, len(profile.Embeddings)),
 			tokenizers:        make(map[string]document.Tokenizer, len(supplied.Tokenizers)),
 			embedDisclosures:  make(map[string]RuntimeDisclosure, len(supplied.EmbeddingProviders)),
-			embedEndpoints:    make(map[string]string, len(supplied.EmbeddingEndpoints)),
 			record: store.ProcessingProfileRecord{Fingerprint: fingerprints.Profile,
 				CanonicalProfile: jsontext.Value(canonical), RenditionRequestFingerprint: fingerprints.RenditionRequest,
 				EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
@@ -629,13 +628,6 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			}
 			configured.embedDisclosures[binding.Name] = disclosure
 			service.embeddings.holds.registerEndpoint(descriptor.Fingerprint, disclosure.Endpoint)
-			if endpoint := supplied.EmbeddingEndpoints[binding.Name]; endpoint != "" {
-				endpoint, err = canonicalDisclosureEndpoint(endpoint, string(descriptor.TrustBoundary))
-				if err != nil {
-					return nil, fmt.Errorf("processing profile %q embedding %q endpoint: %w", name, binding.Name, err)
-				}
-				configured.embedEndpoints[binding.Name] = endpoint
-			}
 			classifier, customClassifier := supplied.EmbeddingClassifiers[binding.Name]
 			if !customClassifier || classifier == nil {
 				classifier = classifyEmbeddingProviderError

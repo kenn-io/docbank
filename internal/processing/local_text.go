@@ -345,8 +345,10 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 		slices.SortFunc(bindings, func(a, b document.EmbeddingBindingV1) int { return strings.Compare(a.Name, b.Name) })
 		for _, binding := range bindings {
 			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: profile.embedDisclosures[binding.Name].Endpoint, Dimensions: binding.Dimensions}
-			if endpoint := profile.embedEndpoints[binding.Name]; endpoint != "" {
-				row.Endpoint = endpoint
+			if provider, ok := profile.embedders[binding.Name].(interface{ EmbeddingEndpoint() string }); ok {
+				if endpoint := provider.EmbeddingEndpoint(); endpoint != "" {
+					row.Endpoint = endpoint
+				}
 			}
 			var fallback bool
 			if candidate.service != nil {
