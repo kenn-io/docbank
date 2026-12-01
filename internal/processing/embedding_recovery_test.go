@@ -479,6 +479,20 @@ func TestEmbeddingHTTPOutageRecovery(t *testing.T) {
 	status, err = f.catalog.EmbeddingJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "completed", status.State)
+	index, err := NewIndexWorker(IndexWorkerConfig{
+		Catalog: f.catalog, Mutate: newTestOperationGate().MutateContext,
+		Owner: "outage-index", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
+		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+			return f.catalog.ReadVectorIndexVectorSet(ctx, f.blobs, member)
+		},
+	})
+	require.NoError(t, err)
+	_, err = index.Rebuild(t.Context(), request.VectorSpaceID)
+	require.NoError(t, err)
+	search, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{version.ID}}, Query: "synthetic", Mode: "semantic", Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, search.Results, 1)
+	require.Equal(t, version.ID, search.Results[0].Document.ContentVersionID)
 }
 
 func TestEmbeddingUpgradeRetainsLocalSimilarityAfterConsentRevocation(t *testing.T) {

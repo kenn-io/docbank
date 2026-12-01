@@ -246,11 +246,13 @@ identity and membership. The vector-index worker builds disposable generations
 from those retained sets and publishes only against the source membership it
 read, while reader leases keep a selected generation available during a query.
 
-An embedding job has three claims, a minute apart. If the provider is still
-unavailable, the job is `failed` with `provider_unavailable`, so `docbank processing build` returns.
-The background embedding worker then retries it
-after 1, 2, 4, and 8 minutes, then every 10 minutes, while other ready jobs
-run. While any retry is pending or running, the embedding worker's row in
+An embedding job has three claims, a minute apart. Each claim can call the
+provider more than once. If the provider remains unavailable, the job is
+`failed` with `provider_unavailable`, so `docbank processing build` returns.
+The background embedding worker retries it after 1, 2, 4, and 8 minutes, then
+every 10 minutes, while other ready jobs run. Interrupted claims follow the
+same schedule after the initial budget. Vault-wide backfill can retry at once.
+While any retry is pending or running, the embedding worker's row in
 `docbank jobs` and the Jobs panel shows "Waiting on the embedding provider;
 retrying automatically."
 

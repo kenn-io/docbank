@@ -431,25 +431,12 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			return err
 		}
 		var claimedID string
-		d := metadataJSONDialect{s.postgresSchema != ""}
 		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(executable), string(heldJSON), string(exclusions)}
 		for {
 			var state string
 			var count int
 			var expiredEpoch int64
-			err := tx.QueryRowContext(ctx, `SELECT j.job_id,j.state,j.claim_count,j.claim_epoch FROM embedding_jobs j
-			WHERE ($1='' OR j.job_id=$2)
-			AND (j.state IN ('queued','retry_wait','running') OR (j.state='failed' AND j.failure_code='provider_unavailable'))
-			AND j.available_at<=$3
-			AND (j.state<>'running' OR j.lease_expires_at<=$4)
-			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=`+storedStringSQL(s.postgresSchema != "", "j.job_id")+`
-			    AND r.active=1 AND r.expires_at>$5)
-			AND `+s.embeddingJobEligibleSQL("$6")+`
-			AND NOT EXISTS(SELECT 1 FROM `+d.arrayValues("$7")+`
-			  WHERE `+d.text("value", "profile")+`=j.profile_fingerprint
-			    AND `+d.text("value", "name")+`=j.binding_id)
-			AND j.job_id NOT IN (SELECT value FROM `+d.arrayValues("$8")+`)
-			ORDER BY j.available_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch)
+			err := tx.QueryRowContext(ctx, s.embeddingClaimSQL(), args...).Scan(&claimedID, &state, &count, &expiredEpoch)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
@@ -459,11 +446,10 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			if state != "running" || count < embeddingJobMaxClaims {
 				break
 			}
-			// An expired lease doesn't establish why the attempt stopped.
 			if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs
-				SET state='failed',failure_code=NULL,claim_owner=NULL,lease_expires_at=NULL,updated_at=$1
-				WHERE job_id=$2 AND state='running' AND claim_epoch=$3`,
-				at.UTC().Format(timestampLayout), claimedID, expiredEpoch); err != nil {
+				SET state='failed',failure_code='provider_unavailable',available_at=$1,claim_owner=NULL,lease_expires_at=NULL,updated_at=$2
+				WHERE job_id=$3 AND state='running' AND claim_epoch=$4`,
+				providerRetryAt(at, count).Format(timestampLayout), at.UTC().Format(timestampLayout), claimedID, expiredEpoch); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE current_rendition_roots SET active=0,released_at=$1
@@ -503,6 +489,23 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	return claim, work, found, err
 }
 
+func (s *Store) embeddingClaimSQL() string {
+	d := metadataJSONDialect{s.postgresSchema != ""}
+	return `SELECT j.job_id,j.state,j.claim_count,j.claim_epoch FROM embedding_jobs j
+		WHERE ($1='' OR j.job_id=$2)
+		AND (j.state IN ('queued','retry_wait','running') OR (j.state='failed' AND j.failure_code='provider_unavailable'))
+		AND j.available_at<=$3
+		AND (j.state<>'running' OR j.lease_expires_at<=$4)
+		AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=` + storedStringSQL(s.postgresSchema != "", "j.job_id") + `
+		  AND r.active=1 AND r.expires_at>$5)
+		AND ` + s.embeddingJobEligibleSQL("$6") + `
+		AND NOT EXISTS(SELECT 1 FROM ` + d.arrayValues("$7") + `
+		  WHERE ` + d.text("value", "profile") + `=j.profile_fingerprint
+		    AND ` + d.text("value", "name") + `=j.binding_id)
+		AND j.job_id NOT IN (SELECT value FROM ` + d.arrayValues("$8") + `)
+		ORDER BY j.available_at,j.job_id LIMIT 1`
+}
+
 // providerRetryAt paces a job that has spent its claim budget on provider
 // outages: 1, 2, 4, then 8 minutes, and at most 10 minutes after that.
 func providerRetryAt(at time.Time, claims int) time.Time {
@@ -517,7 +520,9 @@ func (s *Store) embeddingJobEligibleSQL(arg string) string {
 	if d.postgres {
 		bindings = "jsonb_array_elements(p.embedding_bindings_json::jsonb) AS b(value)"
 	}
-	return `NOT EXISTS(SELECT 1 FROM embedding_heads h
+	return `EXISTS(SELECT 1 FROM content_versions v JOIN nodes n ON n.id=v.node_id
+		AND n.current_version_id=v.version_id AND n.trashed_at IS NULL WHERE v.version_id=j.content_version_id)
+	AND NOT EXISTS(SELECT 1 FROM embedding_heads h
 		JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
 		WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
 		  AND h.binding_id=j.binding_id
@@ -539,8 +544,6 @@ func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints 
 	var pending bool
 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM embedding_jobs j
 		WHERE j.failure_code='provider_unavailable' AND j.state IN ('failed','retry_wait','running')
-		AND EXISTS(SELECT 1 FROM content_versions v JOIN nodes n ON n.id=v.node_id
-			AND n.current_version_id=v.version_id AND n.trashed_at IS NULL WHERE v.version_id=j.content_version_id)
 		AND `+s.embeddingJobEligibleSQL("$1")+`)`, string(executable)).Scan(&pending)
 	return pending, err
 }

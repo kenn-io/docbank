@@ -450,6 +450,9 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	trashed, _, err := s.Trash(t.Context(), nodeID, UnconditionalRev)
 	require.NoError(t, err)
 	assert.False(t, pending(), "trashed content cannot wait for the provider")
+	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-trashed", at, time.Minute, fingerprints)
+	require.NoError(t, err)
+	assert.False(t, found, "trashed content cannot be claimed")
 	_, _, err = s.Restore(t.Context(), trashed.ID, trashed.Revision)
 	require.NoError(t, err)
 	assert.True(t, pending())
@@ -468,7 +471,7 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 		unavailable(claim, work, failedAt)
 	}
 
-	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "recovered-worker", failedAt.Add(10*time.Minute), time.Minute, fingerprints)
+	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "recovered-worker", failedAt.Add(10*time.Minute), time.Minute, fingerprints)
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.True(t, pending(), "an outage retry remains pending while running")
@@ -2076,11 +2079,11 @@ func checkEmbeddingJobExpiredClaimsExhaustBudget(t *testing.T, open func(*testin
 	var count int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT state,failure_code,claim_count FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&state, &code, &count))
 	require.Equal(t, "failed", state)
-	require.False(t, code.Valid, "an expired lease does not establish a provider outage")
+	require.Equal(t, string(EmbeddingFailureProviderUnavailable), code.String)
 	require.Equal(t, 3, count)
 	pending, err := s.EmbeddingProviderRetryPending(t.Context(), []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
-	require.False(t, pending)
+	require.True(t, pending)
 	var active bool
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT active FROM current_rendition_roots WHERE root_id=$1 AND fencing_token=$2`, job.ID, last.Epoch).Scan(&active))
 	require.False(t, active)
@@ -2091,6 +2094,35 @@ func checkEmbeddingJobExpiredClaimsExhaustBudget(t *testing.T, open func(*testin
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "reconciled-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.False(t, found, "enqueue must not reopen exhausted work")
+	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "retry-worker", at.Add(time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found, "an expired claim is retried after the delay")
+	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "other-worker", at.Add(2*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.False(t, found, "another expired retry must also be paced")
+	request.RetryUnavailable = true
+	_, err = s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	status, err := s.EmbeddingJobByID(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "queued", status.State)
+}
+
+func TestEmbeddingClaimUsesFailureIndex(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+s.embeddingClaimSQL(), "", "", "2026", "2026", "2026", `[]`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		plan = append(plan, detail)
+	}
+	require.NoError(t, rows.Err())
+	assert.Contains(t, strings.Join(plan, "\n"), "embedding_jobs_failure_state (failure_code=? AND state=? AND available_at<?)")
 }
 
 func TestEmbeddingJobUnavailableReopensOnlyOnRequest(t *testing.T) {
