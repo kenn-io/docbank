@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -1982,4 +1983,47 @@ func checkRenditionWorkerRejectsResumeAfterSourceChanges(t *testing.T, newFixtur
 			require.Equal(t, "rejected", rejected.State)
 		})
 	}
+}
+
+type failingRenditionCatalog struct {
+	*store.Store
+	failures int
+}
+
+func (c *failingRenditionCatalog) ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration) (store.RenditionJobClaim, bool, error) {
+	if c.failures > 0 {
+		c.failures--
+		return store.RenditionJobClaim{}, false, errors.New("catalog unavailable")
+	}
+	return c.Store.ClaimNextRenditionJob(ctx, owner, at, lease)
+}
+
+func TestRenditionWorkerRecoversCatalogFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newPublicationFixture(t)
+		provider := newWorkerProvider(t)
+		profile := workerProcessingProfile(t, provider.Descriptor())
+		fixture.profile = profile
+		request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+		grantWorkerConsent(t, fixture.catalog, request)
+		catalog := &failingRenditionCatalog{Store: fixture.catalog, failures: 2}
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: newTestOperationGate(), Owner: "worker", LeaseDuration: time.Minute, IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		s := jobs.New(t.Context(), nil)
+		require.NoError(t, s.StartRetryingWorker("process:renditions", worker.Run))
+		synctest.Wait()
+		job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		require.NoError(t, s.Settle(t.Context()))
+		current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.RenditionJobCompleted, current.State)
+		assert.Equal(t, jobs.StatusRunning, s.Snapshot()[0].Status)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
 }

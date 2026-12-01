@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -342,5 +343,48 @@ func TestWorkerUsesBatchedStartupSeedingOutsideMutationGate(t *testing.T) {
 		cancel2()
 		require.NoError(t, <-done2)
 		assert.Zero(t, noopMutateCalls.Load(), "discovery scan with no missing work must not acquire the mutation gate")
+	})
+}
+
+type failingTextCatalog struct {
+	*store.Store
+	failures int
+}
+
+func (c *failingTextCatalog) PendingTextExtractions(ctx context.Context, limit int) ([]store.ExtractionCandidate, error) {
+	if c.failures > 0 {
+		c.failures--
+		return nil, errors.New("database is locked")
+	}
+	return c.Store.PendingTextExtractions(ctx, limit)
+}
+
+func TestTextWorkerRecoversCatalogFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		catalog, err := store.Open(t.Context(), filepath.Join(dir, "docbank.db"))
+		require.NoError(t, err)
+		defer catalog.Close()
+		blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(dir, "blobs"))
+		require.NoError(t, err)
+		defer blobs.Close()
+		broken := &failingTextCatalog{Store: catalog, failures: 3}
+		worker, err := NewTextExtractWorker(broken, blobs, nil)
+		require.NoError(t, err)
+		s := jobs.New(t.Context(), nil)
+		require.NoError(t, s.StartRetryingWorker("extract:plain-text", worker.Run))
+		synctest.Wait()
+		hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("lighthouse archive"))
+		require.NoError(t, err)
+		_, err = catalog.CreateFile(t.Context(), catalog.RootID(), "notes.txt", hash, size, "text/plain")
+		require.NoError(t, err)
+		time.Sleep(7 * time.Second)
+		synctest.Wait()
+		require.NoError(t, s.Settle(t.Context()))
+		hits, _, err := catalog.SearchPage(t.Context(), "lighthouse", 10)
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		assert.Equal(t, jobs.StatusRunning, s.Snapshot()[0].Status)
+		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }

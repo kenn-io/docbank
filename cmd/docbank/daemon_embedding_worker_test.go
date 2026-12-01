@@ -318,13 +318,19 @@ type embeddingReady bool
 func (ready embeddingReady) Ready() bool { return bool(ready) }
 
 type fakeEmbeddingJobStarter struct {
-	name string
-	run  func(context.Context) error
+	retrying bool
+	name     string
+	run      func(context.Context) error
 }
 
 func (starter *fakeEmbeddingJobStarter) StartWorker(name string, run func(context.Context) error) error {
 	starter.name, starter.run = name, run
 	return nil
+}
+
+func (starter *fakeEmbeddingJobStarter) StartRetryingWorker(name string, run func(context.Context) error) error {
+	starter.retrying = true
+	return starter.StartWorker(name, run)
 }
 
 type embeddingRunnerFunc func(context.Context) error

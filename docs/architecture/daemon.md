@@ -232,6 +232,8 @@ The daemon's content jobs include:
   On an existing vault, the first daemon start after this upgrade therefore
   reads every stored blob once.
 
+The plain-text extraction, vector index, and rendition workers retry errors at a growing interval of up to two minutes.
+
 `process:renditions` runs only when a rendition provider is bound to the daemon.
 Its presence in `docbank jobs` means the daemon can process renditions.
 Configured watched inboxes add one `watch:<name>` runner each.

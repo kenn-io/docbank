@@ -186,6 +186,35 @@ func (s *Supervisor) StartWorker(name string, run func(context.Context) error) e
 	return s.start(name, run, false, true)
 }
 
+// StartRetryingWorker restarts a polling worker after an error.
+func (s *Supervisor) StartRetryingWorker(name string, run func(context.Context) error) error {
+	if err := validate(name, run); err != nil {
+		return err
+	}
+	return s.StartWorker(name, func(ctx context.Context) error {
+		const maxDelay = 2 * time.Minute
+		delay := time.Second
+		for {
+			started := time.Now()
+			err := run(ctx)
+			if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			if time.Since(started) >= maxDelay {
+				delay = time.Second
+			}
+			s.logger.Error("background worker retrying", "job", name, "delay", delay, "error", err)
+			ReportBusy(ctx, false)
+			ReportRetryPending(ctx, true)
+			if err := Idle(ctx, delay, false); err != nil {
+				return err
+			}
+			ReportRetryPending(ctx, false)
+			delay = min(delay*2, maxDelay)
+		}
+	})
+}
+
 // StartTransient registers a job only until its runner returns. Shutdown still
 // cancels and waits for it, but completed requests do not remain in Snapshot.
 func (s *Supervisor) StartTransient(name string, run func(context.Context) error) error {
