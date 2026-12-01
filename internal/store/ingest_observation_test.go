@@ -296,6 +296,7 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 }
 
 func TestIngestObservationSourceHistoryAndClockRollback(t *testing.T) {
+	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
 	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
