@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/jobs"
 )
 
 func TestJobsDisplaysLaneControlState(t *testing.T) {
@@ -50,4 +56,43 @@ func TestJobsPauseResumeAndConcurrency(t *testing.T) {
 	}
 	_, err := runCLI(t, "jobs", "concurrency", "derive:visual-previews", "0")
 	require.ErrorContains(t, err, "validation")
+}
+
+func TestJobsDisplaysAllVectorSpaceErrorsOnOneRow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		step := make(chan int)
+		var ids []string
+		var refusals []error
+		for i := range 40 {
+			id := fmt.Sprintf("%064x", i+1)
+			ids = append(ids, id)
+			refusals = append(refusals, fmt.Errorf("vector space %s: needs 600000000 bytes, over the 536870912 byte limit", id))
+		}
+		require.NoError(t, supervisor.StartWorker("process:vector-indexes", func(ctx context.Context) error {
+			for n := range step {
+				jobs.ReportErrors(ctx, refusals[n:])
+			}
+			return nil
+		}))
+		for _, recovered := range []int{0, 1} {
+			step <- recovered
+			synctest.Wait()
+			snapshot := supervisor.Snapshot()[0]
+			require.Equal(t, jobs.StatusRunning, snapshot.Status)
+			var out bytes.Buffer
+			require.NoError(t, writeJobs(&out, []api.Job{{Name: snapshot.Name, Status: string(snapshot.Status), Busy: snapshot.Busy, Error: snapshot.Error}}))
+			lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+			require.Len(t, lines, 2)
+			require.Greater(t, len(lines[1]), 4096)
+			for _, id := range ids[recovered:] {
+				require.Contains(t, lines[1], id)
+			}
+			if recovered > 0 {
+				require.NotContains(t, lines[1], ids[0])
+			}
+		}
+		close(step)
+		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
 }
