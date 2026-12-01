@@ -333,6 +333,70 @@ func TestBackfillFailedRetrySettles(t *testing.T) {
 	})
 }
 
+func TestBackfillPacesBackedOffPagesWithoutRevision(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		catalog := newFakeBackfillCatalog()
+		for i := range 3000 {
+			key := fmt.Sprintf("m%04d", i)
+			catalog.keys = append(catalog.keys, key)
+			catalog.failing[key] = 1000
+		}
+		backfill := newTestBackfill(catalog, 50, false)
+		backfill.IdleDelay = time.Second
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- backfill.Run(ctx) }()
+		defer func() {
+			cancel()
+			assert.ErrorIs(t, <-done, context.Canceled)
+		}()
+		time.Sleep(12 * time.Minute)
+		synctest.Wait()
+		catalog.mu.Lock()
+		before := catalog.listed
+		catalog.mu.Unlock()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		catalog.mu.Lock()
+		listed := catalog.listed - before
+		catalog.keys = append(catalog.keys, "z")
+		catalog.mu.Unlock()
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		catalog.mu.Lock()
+		processed := catalog.done["z"]
+		catalog.mu.Unlock()
+		assert.LessOrEqual(t, listed, 250, "deferred pages should be paced")
+		assert.True(t, processed, "new work should still be reached promptly")
+	})
+}
+
+func TestBackfillDrainPacesBackedOffPages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		catalog := newFakeBackfillCatalog()
+		for i := range 3000 {
+			key := fmt.Sprintf("m%04d", i)
+			catalog.keys = append(catalog.keys, key)
+			catalog.failing[key] = 1000
+		}
+		backfill := newTestBackfill(catalog, 50, true)
+		backfill.IdleDelay = time.Second
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- backfill.Run(ctx) }()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		catalog.mu.Lock()
+		before := catalog.listed
+		catalog.mu.Unlock()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		assert.LessOrEqual(t, catalog.listed-before, 21, "deferred pages should be paced")
+	})
+}
+
 func TestBackfillBusyKeepsListingUntilReleased(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
