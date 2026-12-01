@@ -2652,9 +2652,7 @@ request keep the normal partial-import behavior.
 
 An unlabeled filesystem import with unchanged content and source details creates
 no collection and leaves node revisions unchanged, including with `replace: true`.
-A run with a label, new content, or new source details collects its successful
-files. Membership advances node revisions, so clients must refresh old ETags
-before writing. Within one run, the same observation is idempotent. An equal
+Unchanged files keep their earlier collection membership. A run collects new files and files with new source details; a labeled run collects all successful files. Recording new membership advances the affected node's revision. Within one run, the same observation is idempotent. An equal
 unkeyed `POST /uploads` retry also leaves the revision unchanged and does not
 expose an unused run identifier.
 

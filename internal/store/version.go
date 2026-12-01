@@ -309,7 +309,7 @@ func (s *Store) ConfirmIngestedContentWithReceipt(
 		}
 		matched, err := activeProvenanceMatchesTx(
 			ctx, tx, nodeID, storedSourceKind, sourceDescription,
-			sourceReference, sourceModifiedAt, false,
+			sourceReference, sourceModifiedAt,
 		)
 		if err != nil {
 			return err
@@ -370,17 +370,6 @@ func (s *Store) ReplaceContentForIngest(
 		if err != nil {
 			return err
 		}
-		if prior.Revision != ifRev {
-			return ErrStaleRevision
-		}
-		if err := s.observeDeferredIngestTx(ctx, tx, run); err != nil {
-			return err
-		}
-		prior, err = nodeByIDTx(ctx, tx, nodeID)
-		if err != nil {
-			return err
-		}
-		ifRev = prior.Revision
 		if prior.BlobHash == blobHash && prior.Size == size {
 			receipt, err = s.confirmContentWithReceiptTx(
 				ctx, tx, prior, ifRev, blobHash, size, prior.MimeType, physical...,
@@ -393,6 +382,15 @@ func (s *Store) ReplaceContentForIngest(
 		}
 		if err != nil {
 			return err
+		}
+		if !changed && run.initialLabel == nil {
+			match, err := s.latestIngestObservationMatchesTx(ctx, tx, nodeID, run, originalPath, originalMtime)
+			if err != nil {
+				return err
+			}
+			if match {
+				return nil
+			}
 		}
 		ingestAdded, err := s.ensureIngestRunForMutationTx(ctx, tx, run)
 		if err != nil {

@@ -2,9 +2,12 @@ package ingest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -150,11 +153,25 @@ func observePhotoImportSourceChecked(path string, check func() error) (observati
 		return observation, errors.New("not a regular file")
 	}
 	observation.fingerprint = fingerprintFileInfo(info)
-	hash, size, err := inspectLocalContent(f, check)
-	if err != nil {
-		return observation, err
+	digest := sha256.New()
+	buffer := make([]byte, 64*1024)
+	var size int64
+	for {
+		if err := check(); err != nil {
+			return observation, err
+		}
+		n, readErr := f.Read(buffer)
+		_, _ = digest.Write(buffer[:n])
+		size += int64(n)
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return observation, readErr
+		}
 	}
-	if err := verifyLocalFileRead(f, observation.fingerprint, size, false); err != nil {
+	after, err := f.Stat()
+	if err != nil {
 		return observation, err
 	}
 	current, err := blob.OpenNoFollow(path)
@@ -165,10 +182,10 @@ func observePhotoImportSourceChecked(path string, check func() error) (observati
 	if err := errors.Join(statErr, current.Close()); err != nil {
 		return observation, err
 	}
-	if !currentInfo.Mode().IsRegular() || !observation.fingerprint.matches(fingerprintFileInfo(currentInfo)) {
+	if size != observation.fingerprint.size || !observation.fingerprint.matches(fingerprintFileInfo(after)) || !currentInfo.Mode().IsRegular() || !observation.fingerprint.matches(fingerprintFileInfo(currentInfo)) {
 		return observation, ErrSourceChanged
 	}
-	observation.hash = hash
+	observation.hash = hex.EncodeToString(digest.Sum(nil))
 	return observation, nil
 }
 

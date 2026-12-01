@@ -27,13 +27,6 @@ type IngestRun struct {
 	record           metadataIngest
 	operationalWatch bool
 	initialLabel     *string
-	deferred         []UnchangedIngest
-}
-
-// WithDeferredObservations attaches preceding observations to the next file transaction.
-func (r IngestRun) WithDeferredObservations(observations []UnchangedIngest) IngestRun {
-	r.deferred = observations
-	return r
 }
 
 // ID returns the stable ingest identity.
@@ -129,19 +122,15 @@ func validateProvenanceSourceFields(
 
 func activeProvenanceMatchesTx(
 	ctx context.Context, tx *sql.Tx, nodeID int64,
-	sourceKind, sourceDescription, sourceReference, sourceModifiedAt string, latestOnly bool,
+	sourceKind, sourceDescription, sourceReference, sourceModifiedAt string,
 ) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT i.source_kind, i.source_desc, p.original_path, p.original_mtime,
-		       EXISTS (SELECT 1 FROM provenance_version_bindings AS b
-		               JOIN nodes AS n ON n.id = p.node_id AND n.current_version_id = b.content_version_id
-		               WHERE b.provenance_identity = p.identity)
+		SELECT i.source_kind, i.source_desc, p.original_path, p.original_mtime
 		FROM provenance AS p JOIN ingests AS i ON i.id = p.ingest_id
 		WHERE p.node_id = $1
 		  AND NOT EXISTS (
 			SELECT 1 FROM provenance AS successor WHERE successor.supersedes = p.identity
-		  ) ORDER BY COALESCE((SELECT MAX(b.observed_at) FROM provenance_version_bindings AS b
-		                       WHERE b.provenance_identity = p.identity), i.started_at) DESC, p.identity DESC`, nodeID)
+		  )`, nodeID)
 	if err != nil {
 		return false, fmt.Errorf("reading active provenance for node %d: %w", nodeID, err)
 	}
@@ -149,8 +138,7 @@ func activeProvenanceMatchesTx(
 	for rows.Next() {
 		var kind, description, reference string
 		var modifiedAt sql.NullString
-		var currentBinding bool
-		if err := rows.Scan(&kind, &description, &reference, &modifiedAt, &currentBinding); err != nil {
+		if err := rows.Scan(&kind, &description, &reference, &modifiedAt); err != nil {
 			return false, fmt.Errorf("scanning active provenance for node %d: %w", nodeID, err)
 		}
 		wantModifiedAt := sourceModifiedAt
@@ -158,13 +146,9 @@ func activeProvenanceMatchesTx(
 		if modifiedAt.Valid {
 			gotModifiedAt = modifiedAt.String
 		}
-		if kind == sourceKind && description == sourceDescription && reference == sourceReference {
-			if gotModifiedAt == wantModifiedAt && (!latestOnly || currentBinding) {
-				return true, nil
-			}
-			if latestOnly {
-				return false, nil
-			}
+		if kind == sourceKind && description == sourceDescription &&
+			reference == sourceReference && gotModifiedAt == wantModifiedAt {
+			return true, nil
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -463,9 +447,6 @@ func (s *Store) ingestFile(
 	var resolution IngestDirectoryResolution
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		if err = s.observeDeferredIngestTx(ctx, tx, run); err != nil {
-			return err
-		}
 		receipt, added, resolution, err = s.ingestFileTx(ctx, tx, run, parentID,
 			name, blobHash, size, mimeType, originalPath, originalMtime, options, physical...)
 		return err
@@ -510,7 +491,7 @@ func (s *Store) ingestFileTx(
 		resolution IngestDirectoryResolution
 	)
 	ingestAdded := false
-	if run.initialLabel != nil || options.observeMembership {
+	if run.initialLabel != nil {
 		ingestAdded, err = s.ensureIngestRunForMutationTx(ctx, tx, run)
 		if err != nil {
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
@@ -557,6 +538,19 @@ func (s *Store) ingestFileTx(
 				return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("reading idempotent ingest node %d: %w", existingID, err)
 			}
 			if options.observeMembership {
+				if run.initialLabel == nil {
+					match, err := s.latestIngestObservationMatchesTx(ctx, tx, receipt.Node.ID, run, originalPath, originalMtime)
+					if err != nil {
+						return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
+					}
+					if match {
+						return receipt, false, resolution, nil
+					}
+					ingestAdded, err = s.ensureIngestRunForMutationTx(ctx, tx, run)
+					if err != nil {
+						return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
+					}
+				}
 				provenance.NodeID = receipt.Node.ID
 				provenance.Identity, err = provenanceIdentity(provenance)
 				if err != nil {
@@ -605,7 +599,7 @@ func (s *Store) ingestFileTx(
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 		}
 	}
-	if run.initialLabel == nil && !options.observeMembership {
+	if run.initialLabel == nil {
 		ingestAdded, err = s.ensureIngestRunForMutationTx(ctx, tx, run)
 		if err != nil {
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err

@@ -7,59 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func checkBufferedIngestObservation(t *testing.T, open func(*testing.T) *Store) {
-	t.Helper()
-	s := open(t)
-	ctx := t.Context()
-	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
-	require.NoError(t, err)
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	observation, unchanged, err := s.UnchangedIngestSource(ctx, run, s.RootID(), "note.txt", 0, fakeHash("a1"), 4, "/source/note.txt", "")
-	require.NoError(t, err)
-	require.True(t, unchanged)
-	require.Equal(t, node.CurrentVersionID, observation.VersionID)
-	var dirtyBefore int64
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT revision FROM document_event_dirty WHERE content_version_id=$1`, node.CurrentVersionID).Scan(&dirtyBefore))
-	success, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	require.NoError(t, s.ObserveUnchangedIngest(ctx, success, observation))
-	bindings, err := s.ProvenanceVersionBindings(ctx, observation.VersionID)
-	require.NoError(t, err)
-	assert.Len(t, bindings, 2)
-	var dirtyAfter int64
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT revision FROM document_event_dirty WHERE content_version_id=$1`, node.CurrentVersionID).Scan(&dirtyAfter))
-	assert.Equal(t, dirtyBefore, dirtyAfter)
-	previousRevision := node.Revision
-	node, err = s.NodeByID(ctx, node.ID)
-	require.NoError(t, err)
-	assert.Equal(t, previousRevision, node.Revision)
-	// Equal bytes still install a new version, which the captured observation must not bind.
-	updated, _, err := s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain")
-	require.NoError(t, err)
-	require.NotEqual(t, observation.VersionID, updated.CurrentVersionID)
-	var before, after [5]int64
-	query := `SELECT (SELECT COUNT(*) FROM ingests), (SELECT COUNT(*) FROM provenance), (SELECT COUNT(*) FROM provenance_version_bindings), (SELECT COALESCE(SUM(revision),0) FROM nodes), (SELECT COUNT(*) FROM document_event_heads)`
-	require.NoError(t, s.db.QueryRowContext(ctx, query).Scan(&before[0], &before[1], &before[2], &before[3], &before[4]))
-	require.ErrorIs(t, s.ObserveUnchangedIngest(ctx, run, observation), ErrStaleRevision)
-	require.NoError(t, s.db.QueryRowContext(ctx, query).Scan(&after[0], &after[1], &after[2], &after[3], &after[4]))
-	assert.Equal(t, before, after)
-	_, err = s.CollectionByID(ctx, run.ID())
-	require.ErrorIs(t, err, ErrNotFound)
-	currentRun, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	_, hit, err := s.UnchangedIngestSource(ctx, currentRun, s.RootID(), "note.txt", 0, fakeHash("a1"), 4, "/source/note.txt", "")
-	require.NoError(t, err)
-	assert.False(t, hit)
-	_, _, err = s.IngestFileWithMembership(ctx, currentRun, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
-	require.NoError(t, err)
-	_, hit, err = s.UnchangedIngestSource(ctx, currentRun, s.RootID(), "note.txt", 0, fakeHash("a1"), 4, "/source/note.txt", "")
-	require.NoError(t, err)
-	assert.True(t, hit)
-}
-
 func checkOverlappingIngestUsesLastRecordedSource(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
@@ -76,30 +23,28 @@ func checkOverlappingIngestUsesLastRecordedSource(t *testing.T, open func(*testi
 	require.NoError(t, err)
 	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 	require.NoError(t, err)
-	found, err := s.HasIngestSource(ctx, run, s.RootID(), "/source/note.txt")
+	node, err := s.ChildByName(ctx, s.RootID(), "note.txt")
 	require.NoError(t, err)
-	require.True(t, found)
-	found, err = s.HasIngestSource(ctx, run, s.RootID(), "/source/new.txt")
+	_, added, err := s.IngestFileWithMembership(ctx, run, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-02-02T00:00:00Z")
 	require.NoError(t, err)
-	require.False(t, found)
-	_, unchanged, err := s.UnchangedIngestSource(ctx, run, s.RootID(), "note.txt", 0, fakeHash("a1"), 4, "/source/note.txt", "2025-02-02T00:00:00Z")
+	require.False(t, added)
+	current, err := s.NodeByID(ctx, node.ID)
 	require.NoError(t, err)
-	require.True(t, unchanged)
+	assert.Equal(t, node.Revision, current.Revision)
 }
 
 func TestOperationalReimportRecordsReturningMtime(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	for i, mtime := range []string{"2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z"} {
+	for _, mtime := range []string{"2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z"} {
 		run, err := s.BeginIngest(t.Context(), "cli", "Synthetic import")
 		require.NoError(t, err)
-		if i > 0 {
-			_, unchanged, err := s.UnchangedIngestSource(t.Context(), run, s.RootID(), "note.txt", 0, fakeHash("a1"), 4, "/source/note.txt", mtime)
-			require.NoError(t, err)
-			assert.False(t, unchanged)
-		}
+
 		_, _, err = s.IngestFileWithMembership(t.Context(), run, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", mtime)
 		require.NoError(t, err)
+		collection, err := s.CollectionByID(t.Context(), run.ID())
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), collection.FileCount)
 	}
 }
 
@@ -286,4 +231,54 @@ func TestReplaceContentForIngestRejectsStaleRevisionBeforePublishingRun(t *testi
 		(SELECT COUNT(*) FROM provenance WHERE ingest_id=?)`, run.ID(), run.ID()).Scan(&ingests, &facts))
 	assert.Zero(t, ingests)
 	assert.Zero(t, facts)
+}
+
+func TestReturningContentRecordsNewObservation(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
+	require.NoError(t, err)
+	for _, hash := range []string{fakeHash("b2"), fakeHash("a1")} {
+		run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+		require.NoError(t, err)
+		receipt, changed, err := s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, hash, 4, "text/plain", "/source/note.txt", "")
+		require.NoError(t, err)
+		require.True(t, changed)
+		node = receipt.Node
+	}
+	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	receipt, changed, err := s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Equal(t, node.Revision, receipt.Node.Revision)
+	_, err = s.CollectionByID(ctx, run.ID())
+	assert.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestUnboundObservationIsBoundOnNextScan(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
+	require.NoError(t, err)
+	_, err = s.db.ExecContext(ctx, `DELETE FROM provenance_version_bindings WHERE content_version_id=$1`, node.CurrentVersionID)
+	require.NoError(t, err)
+	second, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	updated, _, err := s.IngestFileWithMembership(ctx, second, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
+	require.NoError(t, err)
+	assert.Equal(t, node.Revision+1, updated.Revision)
+	third, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	replayed, _, err := s.IngestFileWithMembership(ctx, third, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
+	require.NoError(t, err)
+	assert.Equal(t, updated.Revision, replayed.Revision)
+	_, err = s.CollectionByID(ctx, third.ID())
+	assert.ErrorIs(t, err, ErrNotFound)
 }

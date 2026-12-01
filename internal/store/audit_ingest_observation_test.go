@@ -167,22 +167,21 @@ func TestAuditedReplacementForIngestRecordsBothTransitions(t *testing.T) {
 	run, err := s.BeginIngest(t.Context(), "filesystem", "Replacement import")
 	require.NoError(t, err)
 
-	pending := []UnchangedIngest{{NodeID: file.ID, VersionID: file.CurrentVersionID, Path: "/synthetic/earlier.txt"}}
 	receipt, changed, err := s.ReplaceContentForIngest(
-		t.Context(), run.WithDeferredObservations(pending), file.ID, file.Revision, fakeHash("b2"), 8,
+		t.Context(), run, file.ID, file.Revision, fakeHash("b2"), 8,
 		"text/markdown", "/synthetic/report.txt", "",
 	)
 	require.NoError(t, err)
 	assert.True(t, changed)
-	assert.Equal(t, file.Revision+3, receipt.Node.Revision)
+	assert.Equal(t, file.Revision+2, receipt.Node.Revision)
 	assert.Equal(t, receipt.Version.ID, receipt.Node.CurrentVersionID)
 	binding := bindingForIngest(t, s, receipt.Version.ID, run.ID())
 	assert.Equal(t, receipt.Version.ID, binding.ContentVersionID)
 	var dirtyRevision int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT revision FROM document_event_dirty
 		WHERE content_version_id=?`, receipt.Version.ID).Scan(&dirtyRevision))
-	assert.Equal(t, []string{"ingest_observe", "content_replace", "ingest_observe"},
-		auditEventKindsAfterEnrollment(t, s, 4))
+	assert.Equal(t, []string{"content_replace", "ingest_observe"},
+		auditEventKindsAfterEnrollment(t, s, 3))
 
 	replayed, changed, err := s.ReplaceContentForIngest(
 		t.Context(), run, receipt.Node.ID, receipt.Node.Revision, fakeHash("b2"), 8,
@@ -196,8 +195,8 @@ func TestAuditedReplacementForIngestRecordsBothTransitions(t *testing.T) {
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT revision FROM document_event_dirty
 		WHERE content_version_id=?`, receipt.Version.ID).Scan(&replayDirtyRevision))
 	assert.Equal(t, dirtyRevision, replayDirtyRevision)
-	assert.Equal(t, []string{"ingest_observe", "content_replace", "ingest_observe"},
-		auditEventKindsAfterEnrollment(t, s, 4))
+	assert.Equal(t, []string{"content_replace", "ingest_observe"},
+		auditEventKindsAfterEnrollment(t, s, 3))
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 }
 
@@ -553,27 +552,4 @@ func mustAuditText(t *testing.T, value string) audit.Value {
 	result, err := audit.Text(value)
 	require.NoError(t, err)
 	return result
-}
-
-func TestAuditedBufferedIngestUsesFullObservation(t *testing.T) {
-	s := newTestStore(t)
-	ctx := t.Context()
-	dir, err := s.Mkdir(ctx, s.RootID(), "audited")
-	require.NoError(t, err)
-	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	node, _, err := s.IngestFileWithMembership(ctx, first, dir.ID, "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, dir.ID)
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	observation, unchanged, err := s.UnchangedIngestSource(ctx, run, dir.ID, "note.txt", 0, fakeHash("a1"), 4, "/source/note.txt", "")
-	require.NoError(t, err)
-	require.True(t, unchanged)
-	require.NoError(t, s.ObserveUnchangedIngest(ctx, run, observation))
-	current, err := s.NodeByID(ctx, node.ID)
-	require.NoError(t, err)
-	assert.Equal(t, node.Revision+1, current.Revision)
-	assert.Equal(t, "ingest_observe", auditEventKindForSequence(t, s, 2))
-	require.NoError(t, s.ValidateMetadata(ctx))
 }

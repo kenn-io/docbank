@@ -9,158 +9,35 @@ import (
 	"go.kenn.io/docbank/internal/query"
 )
 
-// UnchangedIngest captures the version and source observed by a filesystem scan.
-type UnchangedIngest struct {
-	NodeID    int64
-	VersionID string
-	Path      string
-	Mtime     string
-}
-
-// HasIngestSource reports whether this folder has evidence for this source.
-func (s *Store) HasIngestSource(ctx context.Context, run IngestRun, parentID int64, path string) (bool, error) {
-	operational := requireOperationalIngestRun(run) == nil
-	if run.initialLabel != nil || !operational {
-		return false, nil
-	}
+// IngestRunStored reports whether the run has published evidence.
+func (s *Store) IngestRunStored(ctx context.Context, run IngestRun) (bool, error) {
 	var exists bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM provenance p JOIN nodes n ON n.id=p.node_id
-		JOIN ingests i ON i.id=p.ingest_id
-		WHERE p.original_path=$1 AND n.parent_id=$2 AND n.trashed_at IS NULL
-		AND i.source_kind=$3 AND i.source_desc=$4
-	)`, storedString(s.postgresSchema != "", path), parentID,
-		storedString(s.postgresSchema != "", run.record.SourceKind), storedString(s.postgresSchema != "", run.record.SourceDesc)).Scan(&exists)
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ingests WHERE id=$1)`, run.ID()).Scan(&exists)
 	return exists, err
 }
 
-// UnchangedIngestSource checks a source without publishing a run.
-func (s *Store) UnchangedIngestSource(ctx context.Context, run IngestRun, parentID int64, name string, replacementID int64, blobHash string, size int64, path, mtime string) (observation UnchangedIngest, unchanged bool, err error) {
-	name, err = NormalizeName(name)
-	if err != nil {
-		return observation, false, err
-	}
-	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
-		id := replacementID
-		if id == 0 {
-			var err error
-			id, err = findIngestMatchTx(ctx, tx, parentID, name, blobHash, run.record.SourceKind, path)
-			if err != nil || id == 0 {
-				return err
-			}
-		}
-		node, err := nodeByIDTx(ctx, tx, id)
-		if errors.Is(err, ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if node.TrashedAt != nil || node.IsDir() || node.BlobHash != blobHash || node.Size != size {
-			return nil
-		}
-		unchanged, err = activeProvenanceMatchesTx(ctx, tx, id, run.record.SourceKind, run.record.SourceDesc, path, mtime, true)
-		if unchanged {
-			observation = UnchangedIngest{NodeID: id, VersionID: node.CurrentVersionID, Path: path, Mtime: mtime}
-		}
-		return err
-	})
-	return observation, unchanged, err
-}
-
-// StaleIngestObservationError identifies a buffered observation whose version changed.
-type StaleIngestObservationError struct{ Observation UnchangedIngest }
-
-func (e *StaleIngestObservationError) Error() string {
-	return fmt.Sprintf("stale observation %s: %v", e.Observation.Path, ErrStaleRevision)
-}
-func (e *StaleIngestObservationError) Unwrap() error { return ErrStaleRevision }
-
-// RejectedIngestObservationError identifies a deferred observation that cannot be recorded.
-type RejectedIngestObservationError struct {
-	Observation UnchangedIngest
-	Err         error
-}
-
-func (e *RejectedIngestObservationError) Error() string { return e.Err.Error() }
-func (e *RejectedIngestObservationError) Unwrap() error { return e.Err }
-
-// ObserveUnchangedIngest records an observation while its version remains current.
-func (s *Store) ObserveUnchangedIngest(ctx context.Context, run IngestRun, observation UnchangedIngest) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return s.observeUnchangedIngestTx(ctx, tx, run, observation)
-	})
-}
-
-func (s *Store) observeDeferredIngestTx(ctx context.Context, tx *sql.Tx, run IngestRun) error {
-	for _, observation := range run.deferred {
-		if err := s.observeUnchangedIngestTx(ctx, tx, run, observation); err != nil {
-			if errors.Is(err, ErrStaleRevision) || errors.Is(err, ErrAuditMutationUnsupported) {
-				return &RejectedIngestObservationError{Observation: observation, Err: err}
-			}
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Store) observeUnchangedIngestTx(ctx context.Context, tx *sql.Tx, run IngestRun, observation UnchangedIngest) error {
-	var mtime *string
-	if observation.Mtime != "" {
-		mtime = &observation.Mtime
-	}
-	fact := metadataProvenance{Type: metadataProvenanceType, NodeID: observation.NodeID, IngestID: run.ID(), OriginalPath: observation.Path, OriginalMTime: mtime}
-	identity, err := provenanceIdentity(fact)
-	if err != nil {
-		return err
-	}
-	fact.Identity = identity
-	if err := validateProvenanceRecord(fact); err != nil {
-		return err
-	}
-	node, err := nodeByIDTx(ctx, tx, observation.NodeID)
-	if errors.Is(err, ErrNotFound) {
-		return &StaleIngestObservationError{observation}
+func (s *Store) latestIngestObservationMatchesTx(ctx context.Context, tx *sql.Tx, nodeID int64, run IngestRun, path, mtime string) (bool, error) {
+	var modified sql.NullString
+	var current bool
+	err := tx.QueryRowContext(ctx, `SELECT p.original_mtime,
+  EXISTS (SELECT 1 FROM provenance_version_bindings b JOIN nodes n ON n.id=p.node_id AND n.current_version_id=b.content_version_id WHERE b.provenance_identity=p.identity)
+  FROM provenance p JOIN ingests i ON i.id=p.ingest_id
+  WHERE p.node_id=$1 AND i.source_kind=$2 AND i.source_desc=$3 AND p.original_path=$4
+  AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)
+  ORDER BY COALESCE((SELECT MAX(b.observed_at) FROM provenance_version_bindings b WHERE b.provenance_identity=p.identity), i.started_at) DESC, p.identity DESC LIMIT 1`,
+		nodeID, storedString(s.postgresSchema != "", run.record.SourceKind), storedString(s.postgresSchema != "", run.record.SourceDesc), storedString(s.postgresSchema != "", path)).Scan(&modified, &current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	if node.TrashedAt != nil || node.IsDir() || node.CurrentVersionID != observation.VersionID {
-		return &StaleIngestObservationError{observation}
-	}
-	added, err := s.ensureIngestRunForMutationTx(ctx, tx, run)
-	if err != nil {
-		return err
-	}
-	active, err := auditAuthorityActiveTx(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if active {
-		_, err = s.observeOperationalIngestTx(ctx, tx, run, node, fact, added, observation.VersionID)
-		return err
-	}
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM provenance WHERE identity=$1)`, fact.Identity).Scan(&exists); err != nil {
-		return err
-	}
-	if exists {
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO provenance(identity,node_id,ingest_id,original_path,original_mtime,supersedes) VALUES($1,$2,$3,$4,$5,NULL)`, fact.Identity, fact.NodeID, fact.IngestID, storedString(s.postgresSchema != "", fact.OriginalPath), fact.OriginalMTime); err != nil {
-		return err
-	}
-	operation, err := newContentVersionOperation()
-	if err != nil {
-		return err
-	}
-	binding := ProvenanceVersionBinding{ProvenanceIdentity: fact.Identity, ContentVersionID: observation.VersionID, ObservedAt: operation.recordedAt, BasisRef: provenanceVersionBindingBasis}
-	return s.bindProvenanceVersionTxWithEvents(ctx, tx, binding, false)
+	return current && modified.String == mtime, nil
 }
 
 // IngestFileWithMembership performs one logical operational import. When the
-// bytes already identify an existing node, it records new source evidence as
-// membership without creating a content version or reporting added content.
+// bytes already identify an existing node, it records that node as a member of
+// run without creating a content version or reporting added content.
 func (s *Store) IngestFileWithMembership(
 	ctx context.Context, run IngestRun, parentID int64,
 	name, blobHash string, size int64, mimeType, originalPath, originalMtime string,

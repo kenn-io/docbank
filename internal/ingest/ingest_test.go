@@ -744,7 +744,7 @@ func TestMixedFolderCollectsEveryFile(t *testing.T) {
 				assert.Len(t, changes, 1)
 				collection, err := ing.Store.CollectionByID(t.Context(), report.IngestID)
 				require.NoError(t, err)
-				assert.Equal(t, int64(21), collection.FileCount)
+				assert.Equal(t, int64(1), collection.FileCount)
 			})
 		}
 	}
@@ -789,126 +789,6 @@ func TestReplaceSameBasenameAfterUnchangedSource(t *testing.T) {
 	assert.Empty(t, report.Failed)
 	assert.Equal(t, 1, report.Added)
 	assert.Equal(t, 1, report.Skipped)
-}
-
-func TestStaleBufferedObservationDoesNotStopImport(t *testing.T) {
-	ing := newTestIngester(t)
-	ctx := t.Context()
-	dir := t.TempDir()
-	file := filepath.Join(dir, "old.txt")
-	require.NoError(t, os.WriteFile(file, []byte("old"), 0o600))
-	_, err := ing.AddPaths(ctx, []string{file}, "/")
-	require.NoError(t, err)
-	node, err := ing.Store.ChildByName(ctx, ing.Store.RootID(), "old.txt")
-	require.NoError(t, err)
-	info, err := os.Stat(file)
-	require.NoError(t, err)
-	run, err := ing.Store.BeginIngest(ctx, "cli", describeSources([]string{file}))
-	require.NoError(t, err)
-	observation, unchanged, err := ing.Store.UnchangedIngestSource(ctx, run, ing.Store.RootID(), "old.txt", 0, node.BlobHash, node.Size, file, info.ModTime().UTC().Format(time.RFC3339Nano))
-	require.NoError(t, err)
-	require.True(t, unchanged)
-	_, _, err = ing.Store.ReplaceContent(ctx, node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType)
-	require.NoError(t, err)
-	newFile := filepath.Join(dir, "new.txt")
-	require.NoError(t, os.WriteFile(newFile, []byte("new"), 0o600))
-	parent := &ingestDirectory{id: ing.Store.RootID()}
-	files := &filesystemIngest{ing: ing, run: run, destination: parent, unchanged: []store.UnchangedIngest{observation}, pending: []pendingLocalFile{{parent: parent, openPath: newFile, sourcePath: newFile}}}
-	report := Report{Skipped: 1}
-	require.NoError(t, files.flush(ctx, &report, nil))
-	assert.Zero(t, report.Skipped)
-	assert.Equal(t, 1, report.Added)
-	require.Len(t, report.Failed, 1)
-	require.ErrorIs(t, report.Failed[0].Err, store.ErrStaleRevision)
-	require.NotEmpty(t, report.IngestID)
-}
-
-func TestRejectedBufferedObservationDoesNotStopImport(t *testing.T) {
-	ing := newTestIngester(t)
-	ctx := t.Context()
-	dir := t.TempDir()
-	oldFile := filepath.Join(dir, "old.txt")
-	newFile := filepath.Join(dir, "new.txt")
-	require.NoError(t, os.WriteFile(oldFile, []byte("old"), 0o600))
-	require.NoError(t, os.WriteFile(newFile, []byte("new"), 0o600))
-	_, err := ing.AddPaths(ctx, []string{oldFile}, "/")
-	require.NoError(t, err)
-	old, err := ing.Store.ChildByName(ctx, ing.Store.RootID(), "old.txt")
-	require.NoError(t, err)
-	audited, err := ing.Store.Mkdir(ctx, ing.Store.RootID(), "audited")
-	require.NoError(t, err)
-	plan, err := ing.Store.PreviewInitialAudit(ctx, audited.ID, "api", nil)
-	require.NoError(t, err)
-	_, err = ing.Store.EnableInitialAudit(ctx, plan)
-	require.NoError(t, err)
-	run, err := ing.Store.BeginIngest(ctx, "cli", describeSources([]string{oldFile}))
-	require.NoError(t, err)
-	info, err := os.Stat(oldFile)
-	require.NoError(t, err)
-	observation, unchanged, err := ing.Store.UnchangedIngestSource(ctx, run, ing.Store.RootID(), old.Name, 0, old.BlobHash, old.Size, oldFile, info.ModTime().UTC().Format(time.RFC3339Nano))
-	require.NoError(t, err)
-	require.True(t, unchanged)
-	parent := &ingestDirectory{id: audited.ID}
-	files := &filesystemIngest{ing: ing, run: run, destination: parent, unchanged: []store.UnchangedIngest{observation}, pending: []pendingLocalFile{{parent: parent, openPath: newFile, sourcePath: newFile}}}
-	report := Report{Skipped: 1}
-	require.NoError(t, files.flush(ctx, &report, nil))
-	assert.Zero(t, report.Skipped)
-	assert.Equal(t, 1, report.Added)
-	require.Len(t, report.Failed, 1)
-	assert.Equal(t, reportPath(oldFile), report.Failed[0].Path)
-	assert.ErrorIs(t, report.Failed[0].Err, store.ErrAuditMutationUnsupported)
-	collection, err := ing.Store.CollectionByID(ctx, report.IngestID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), collection.FileCount)
-	current, err := ing.Store.NodeByID(ctx, old.ID)
-	require.NoError(t, err)
-	assert.Equal(t, old.Revision, current.Revision)
-}
-
-func TestFailedReplacementKeepsBufferedMembersForLaterFile(t *testing.T) {
-	ing := newTestIngester(t)
-	ctx := t.Context()
-	dir := writeTree(t, map[string]string{"one.txt": "one", "two.txt": "two", "target.txt": "target"})
-	sources := []string{filepath.Join(dir, "one.txt"), filepath.Join(dir, "two.txt"), filepath.Join(dir, "target.txt")}
-	_, err := ing.AddPaths(ctx, sources, "/")
-	require.NoError(t, err)
-	one, err := ing.Store.ChildByName(ctx, ing.Store.RootID(), "one.txt")
-	require.NoError(t, err)
-	two, err := ing.Store.ChildByName(ctx, ing.Store.RootID(), "two.txt")
-	require.NoError(t, err)
-	target, err := ing.Store.ChildByName(ctx, ing.Store.RootID(), "target.txt")
-	require.NoError(t, err)
-	run, err := ing.Store.BeginIngest(ctx, "cli", describeSources(sources))
-	require.NoError(t, err)
-	var observations []store.UnchangedIngest
-	for _, node := range []store.Node{one, two} {
-		path := filepath.Join(dir, node.Name)
-		info, err := os.Stat(path)
-		require.NoError(t, err)
-		observation, unchanged, err := ing.Store.UnchangedIngestSource(ctx, run, ing.Store.RootID(), node.Name, 0, node.BlobHash, node.Size, path, info.ModTime().UTC().Format(time.RFC3339Nano))
-		require.NoError(t, err)
-		require.True(t, unchanged)
-		observations = append(observations, observation)
-	}
-	_, _, err = ing.Store.ReplaceContent(ctx, target.ID, target.Revision, target.BlobHash, target.Size, target.MimeType)
-	require.NoError(t, err)
-	before := vaultState(t, ing)
-	changed := filepath.Join(dir, "changed.txt")
-	require.NoError(t, os.WriteFile(changed, []byte("changed"), 0o600))
-	parent := &ingestDirectory{id: ing.Store.RootID()}
-	files := &filesystemIngest{ing: ing, run: run, destination: parent, unchanged: observations, pending: []pendingLocalFile{{parent: parent, openPath: changed, sourcePath: changed, replacement: &target}}}
-	report := Report{Skipped: 2}
-	require.NoError(t, files.flush(ctx, &report, nil))
-	require.Len(t, report.Failed, 1)
-	require.ErrorIs(t, report.Failed[0].Err, store.ErrStaleRevision)
-	require.Len(t, files.unchanged, 2)
-	assert.Equal(t, before, vaultState(t, ing))
-	files.pending = []pendingLocalFile{{parent: parent, openPath: changed, sourcePath: changed}}
-	require.NoError(t, files.flush(ctx, &report, nil))
-	require.Len(t, report.Failed, 1, "%+v", report.Failed)
-	collection, err := ing.Store.CollectionByID(ctx, report.IngestID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(3), collection.FileCount)
 }
 
 func vaultState(t *testing.T, ing *Ingester) string {
@@ -1467,37 +1347,6 @@ func TestUnchangedIngestRestoresMissingPackedAuthority(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, reader.Close())
 	assert.Equal(t, data, got)
-}
-
-func TestUnchangedIngestReportsUnrepairedCorruptContent(t *testing.T) {
-	home := t.TempDir()
-	s, err := store.Open(t.Context(), filepath.Join(home, "docbank.db"))
-	require.NoError(t, err)
-	ing := ingesterFixtureWithStore(t, s, home, blob.Options{})
-	source := writeTree(t, map[string]string{"note.txt": "first"})
-	_, err = ing.AddPaths(t.Context(), []string{source}, "/inbox")
-	require.NoError(t, err)
-	hash := packstore.Hash(fmt.Sprintf("%x", sha256.Sum256([]byte("first"))))
-	layout, err := packstore.NewLayout(filepath.Join(home, "blobs"), packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(layout.LoosePath(hash), []byte("other"), 0o600))
-	before := vaultState(t, ing)
-	report, err := ing.AddPaths(t.Context(), []string{source}, "/inbox")
-	require.NoError(t, err)
-	require.Len(t, report.Failed, 1)
-	assert.Zero(t, report.Skipped)
-	assert.Empty(t, report.IngestID)
-	assert.Equal(t, before, vaultState(t, ing))
-	file := filepath.Join(source, "note.txt")
-	info, err := os.Stat(file)
-	require.NoError(t, err)
-	changedTime := info.ModTime().Add(time.Hour)
-	require.NoError(t, os.Chtimes(file, changedTime, changedTime))
-	report, err = ing.AddPaths(t.Context(), []string{source}, "/inbox")
-	require.NoError(t, err)
-	require.Len(t, report.Failed, 1)
-	assert.Empty(t, report.IngestID)
-	assert.Equal(t, before, vaultState(t, ing))
 }
 
 func checkPackedDuplicateIngestRemovesLooseCopy(t *testing.T, open ingesterFixtureFactory) {
@@ -2071,4 +1920,51 @@ func checkAddMissingSourceIsReportedNotFatal(t *testing.T, open ingesterFixtureF
 
 	_, err = ing.Store.NodeByPath(ctx, "/inbox/good.txt")
 	require.NoError(t, err)
+}
+
+func TestUnchangedUnauditedFileDoesNotBlockAuditedImport(t *testing.T) {
+	ing := newTestIngester(t)
+	ctx := t.Context()
+	dir := t.TempDir()
+	oldFile := filepath.Join(dir, "old.txt")
+	newFile := filepath.Join(dir, "new.txt")
+	require.NoError(t, os.WriteFile(oldFile, []byte("old"), 0o600))
+	require.NoError(t, os.WriteFile(newFile, []byte("new"), 0o600))
+	_, err := ing.AddPaths(ctx, []string{oldFile}, "/")
+	require.NoError(t, err)
+	audited, err := ing.Store.Mkdir(ctx, ing.Store.RootID(), "audited")
+	require.NoError(t, err)
+	plan, err := ing.Store.PreviewInitialAudit(ctx, audited.ID, "api", nil)
+	require.NoError(t, err)
+	_, err = ing.Store.EnableInitialAudit(ctx, plan)
+	require.NoError(t, err)
+	run, err := ing.Store.BeginIngest(ctx, "cli", describeSources([]string{oldFile}))
+	require.NoError(t, err)
+	oldParent := &ingestDirectory{id: ing.Store.RootID()}
+	newParent := &ingestDirectory{id: audited.ID}
+	files := &filesystemIngest{ing: ing, run: run, destination: oldParent, pending: []pendingLocalFile{
+		{parent: oldParent, openPath: oldFile, sourcePath: oldFile},
+		{parent: newParent, openPath: newFile, sourcePath: newFile},
+	}}
+	var report Report
+	require.NoError(t, files.flush(ctx, &report, nil))
+	assert.Empty(t, report.Failed)
+	assert.Equal(t, 1, report.Skipped)
+	assert.Equal(t, 1, report.Added)
+	_, err = ing.Store.ChildByName(ctx, audited.ID, "new.txt")
+	require.NoError(t, err)
+}
+
+func TestLabeledRerunCollectsUnchangedFiles(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"one.txt": "one", "two.txt": "two"})
+	_, err := ing.AddPaths(t.Context(), []string{source}, "/")
+	require.NoError(t, err)
+	label := "Rescan"
+	report, err := ing.AddPathsWithOptions(t.Context(), []string{source}, "/", Options{CollectionLabel: &label})
+	require.NoError(t, err)
+	require.Empty(t, report.Failed)
+	collection, err := ing.Store.CollectionByID(t.Context(), report.IngestID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), collection.FileCount)
 }

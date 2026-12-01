@@ -71,12 +71,6 @@ func validateAuditedProvenanceVersionBinding(
 func (s *Store) bindProvenanceVersionTx(
 	ctx context.Context, tx *sql.Tx, binding ProvenanceVersionBinding,
 ) error {
-	return s.bindProvenanceVersionTxWithEvents(ctx, tx, binding, true)
-}
-
-func (s *Store) bindProvenanceVersionTxWithEvents(
-	ctx context.Context, tx *sql.Tx, binding ProvenanceVersionBinding, invalidate bool,
-) error {
 	if _, err := time.Parse(time.RFC3339Nano, binding.ObservedAt); err != nil {
 		return fmt.Errorf("validating provenance binding observation time: %w", err)
 	}
@@ -118,7 +112,7 @@ func (s *Store) bindProvenanceVersionTxWithEvents(
 	if err != nil {
 		return err
 	}
-	if count == 0 || !invalidate {
+	if count == 0 {
 		return nil
 	}
 	_, err = s.invalidateDocumentEventsForVersionsTx(ctx, tx, []string{binding.ContentVersionID})
