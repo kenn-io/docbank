@@ -2849,32 +2849,6 @@ func TestEmbeddingWorkerBoundsProcessLocalRejectedPreviewCache(t *testing.T) {
 	}
 }
 
-func TestEmbeddingAuthorizationHoldsShareCredentialAcrossModels(t *testing.T) {
-	t.Parallel()
-	holds := newEmbeddingAuthorizationHolds()
-	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	first := document.EmbeddingBindingV1{CredentialBinding: "credential:first", Descriptor: document.ProviderDescriptorV1{ID: "provider", Fingerprint: "model-a"}}
-	second := first
-	second.Descriptor.Fingerprint = "model-b"
-	other := second
-	other.CredentialBinding = "credential:other"
-	other.Descriptor.Fingerprint = "model-c"
-	for _, binding := range []document.EmbeddingBindingV1{first, second, other} {
-		holds.register(binding)
-	}
-	key := credentialForBinding(first)
-	_, before := holds.state(key, now)
-	holds.hold(key, document.EmbeddingDescriptor{ID: "provider", Model: "model-a"}, now.Add(time.Hour))
-	require.True(t, holds.descriptorHeld("model-a", now))
-	require.True(t, holds.descriptorHeld("model-b", now))
-	require.False(t, holds.descriptorHeld("model-c", now))
-	holds.clear(key, before)
-	require.True(t, holds.descriptorHeld("model-b", now))
-	_, rejected := holds.state(key, now)
-	holds.clear(key, rejected)
-	require.False(t, holds.descriptorHeld("model-a", now))
-}
-
 func TestEmbeddingWorkerHeldTargetReleasesClaim(t *testing.T) {
 	t.Parallel()
 	fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
@@ -2890,4 +2864,116 @@ func TestEmbeddingWorkerHeldTargetReleasesClaim(t *testing.T) {
 	require.Equal(t, "queued", status.State)
 	require.Empty(t, status.FailureCode)
 	require.Zero(t, fake.runtime.calls())
+}
+
+func TestEmbeddingWorkerSharesRejectedCredentialAcrossModels(t *testing.T) {
+	t.Parallel()
+	fixture := newEmbeddingWorkerFixture(t)
+	first := fixture.work("shared-key-a", document.EmbeddingInputRenditionChunk, "first")
+	secondDescriptor := fixture.descriptor
+	secondDescriptor.Model = "second-model"
+	secondDescriptor, err := document.NewEmbeddingDescriptor(secondDescriptor)
+	require.NoError(t, err)
+	second := fixture.work("shared-key-b", document.EmbeddingInputRenditionChunk, "second")
+	second = mutateEmbeddingWorkerBinding(t, second, func(binding *document.EmbeddingBindingV1) {
+		binding.Model = secondDescriptor.Model
+		binding.Descriptor.Fingerprint = secondDescriptor.Fingerprint
+	})
+	second.Descriptor = secondDescriptor
+	otherDescriptor := fixture.descriptor
+	otherDescriptor.Model = "third-model"
+	otherDescriptor, err = document.NewEmbeddingDescriptor(otherDescriptor)
+	require.NoError(t, err)
+	other := fixture.work("independent-key", document.EmbeddingInputRenditionChunk, "other")
+	other = mutateEmbeddingWorkerBinding(t, other, func(binding *document.EmbeddingBindingV1) {
+		binding.Model = otherDescriptor.Model
+		binding.Descriptor.Fingerprint = otherDescriptor.Fingerprint
+		binding.CredentialBinding = "credential:other"
+	})
+	other.Descriptor = otherDescriptor
+	registry := NewEmbeddingRuntimeRegistry()
+	runtime := embeddingScopedClassifierRuntime{EmbeddingRuntime: fixture.runtime, classification: EmbeddingProviderAuthorization}
+	for _, descriptor := range []document.EmbeddingDescriptor{first.Descriptor, second.Descriptor, other.Descriptor} {
+		require.NoError(t, registry.Register(descriptor.Fingerprint, runtime))
+	}
+	for _, work := range []EmbeddingWork{first, second, other} {
+		registry.holds.register(work.Binding)
+	}
+	fixture.runtimeRegistry = registry
+	fixture.runtime.failures["first"] = []error{errors.New("credential rejected")}
+	worker := fixture.worker(t)
+	fixture.catalog.enqueue(first)
+	processed, err := worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, processed)
+	require.Equal(t, store.EmbeddingFailureAuthorization, fixture.catalog.failures[headKey(first)])
+
+	worker.descriptorFingerprints = []string{second.Descriptor.Fingerprint}
+	fixture.catalog.enqueue(second)
+	processed, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, processed)
+	require.Zero(t, fixture.runtime.callCount("second"))
+	require.Len(t, fixture.catalog.queue, 1)
+	// The fake catalog ignores descriptor filters, so isolate the other job.
+	fixture.catalog.queue = nil
+	worker.descriptorFingerprints = []string{other.Descriptor.Fingerprint}
+	fixture.catalog.enqueue(other)
+	processed, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, processed)
+	require.Equal(t, 1, fixture.runtime.callCount("other"))
+	require.Contains(t, fixture.catalog.heads, headKey(other))
+
+	fixture.now = fixture.now.Add(time.Hour)
+	worker.descriptorFingerprints = []string{second.Descriptor.Fingerprint}
+	fixture.catalog.enqueue(second)
+	processed, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, processed)
+	require.Equal(t, 1, fixture.runtime.callCount("second"))
+	require.Contains(t, fixture.catalog.heads, headKey(second))
+}
+
+func TestEmbeddingWorkerOlderSuccessKeepsNewerRejection(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newEmbeddingWorkerFixture(t)
+		older := fixture.work("older-success", document.EmbeddingInputRenditionChunk, "older")
+		newer := fixture.work("newer-rejection", document.EmbeddingInputRenditionChunk, "newer")
+		third := fixture.work("after-rejection", document.EmbeddingInputRenditionChunk, "third")
+		registry := NewEmbeddingRuntimeRegistry()
+		runtime := embeddingScopedClassifierRuntime{EmbeddingRuntime: fixture.runtime, classification: EmbeddingProviderAuthorization}
+		require.NoError(t, registry.Register(fixture.descriptor.Fingerprint, runtime))
+		registry.holds.register(older.Binding)
+		fixture.runtimeRegistry = registry
+		fixture.runtime.failures["newer"] = []error{errors.New("credential rejected")}
+		started, finish := make(chan struct{}), make(chan struct{})
+		fixture.runtime.mutate["older"] = func(result document.EmbeddingResult) document.EmbeddingResult {
+			close(started)
+			<-finish
+			return result
+		}
+		firstWorker, secondWorker := fixture.worker(t), fixture.worker(t)
+		fixture.catalog.enqueue(older)
+		done := make(chan error, 1)
+		go func() {
+			_, err := firstWorker.ScanOnce(t.Context())
+			done <- err
+		}()
+		<-started
+		fixture.catalog.enqueue(newer)
+		processed, err := secondWorker.ScanOnce(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 1, processed)
+		require.Equal(t, store.EmbeddingFailureAuthorization, fixture.catalog.failures[headKey(newer)])
+		close(finish)
+		require.NoError(t, <-done)
+		require.Contains(t, fixture.catalog.heads, headKey(older))
+		fixture.catalog.enqueue(third)
+		processed, err = secondWorker.ScanOnce(t.Context())
+		require.NoError(t, err)
+		require.Zero(t, processed)
+		require.Zero(t, fixture.runtime.callCount("third"))
+	})
 }
