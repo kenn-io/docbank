@@ -253,6 +253,10 @@ func TestPushRejectsDelayedUpload(t *testing.T) {
 			code, ok := daemonconn.ProblemCode(failure)
 			assert.True(t, ok)
 			assert.Equal(t, "stale_revision", code)
+			node, err := f.store.NodeByPath(t.Context(), "/archive/"+file)
+			require.NoError(t, err)
+			sum := sha256.Sum256([]byte("newer"))
+			assert.Equal(t, hex.EncodeToString(sum[:]), node.BlobHash)
 		})
 	}
 }

@@ -83,9 +83,11 @@ key and push name before reading any files, so mistakes there fail right away
 even with `--watch`.
 
 If another computer pushes the same name and path after this client fetched
-those hashes, this client's upload of that file is listed as `failed` and the
-other computer's version stays current. Push again from this computer to make
-its copy the newest version. A rerun also uploads other local files that differ,
+those hashes, an upload with different bytes is listed as `failed` and the
+other computer's version stays current. An upload with the same bytes is skipped.
+Push again from this computer to make its copy the newest version. If the source
+is purged after the client fetched its cursor, the upload is also refused. Push
+again to deliberately recreate the source. A rerun also uploads other local files that differ,
 including files changed only on the other computer. The check needs a client and
 a daemon from a release that includes it; if either is older, the last upload to
 arrive becomes current.
