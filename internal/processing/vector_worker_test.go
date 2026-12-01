@@ -15,9 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
-	"go.kenn.io/kit/packstore"
 )
 
 func TestIndexWorkerRebuildPublishesValidatedSearchableGeneration(t *testing.T) {

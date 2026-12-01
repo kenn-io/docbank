@@ -16,7 +16,6 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -72,6 +71,66 @@ func (c *workerCatalogStub) RecordExtraction(context.Context, store.ExtractionRe
 
 type workerBlobReaderStub struct {
 	calls atomic.Int32
+}
+
+type failingTextCatalog struct {
+	*store.Store
+	seedAttempts int
+	scanTimes    []time.Time
+}
+
+func (c *failingTextCatalog) SeedTextExtractionQueue(ctx context.Context, name string, version int64) error {
+	c.seedAttempts++
+	if c.seedAttempts == 1 {
+		return errors.New("disk full")
+	}
+	return c.Store.SeedTextExtractionQueue(ctx, name, version)
+}
+
+func (c *failingTextCatalog) PendingTextExtractions(ctx context.Context, limit int) ([]store.ExtractionCandidate, error) {
+	c.scanTimes = append(c.scanTimes, time.Now())
+	if len(c.scanTimes) <= 5 {
+		return nil, errors.New("disk full")
+	}
+	return c.Store.PendingTextExtractions(ctx, limit)
+}
+
+func TestWorkerRecoversFromCatalogErrors(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := store.Open(t.Context(), filepath.Join(dir, "docbank.db"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, s.Close()) }()
+		blobs, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, blobs.Close()) }()
+		catalog := &failingTextCatalog{Store: s}
+		worker, err := NewTextExtractWorker(catalog, blobs, nil)
+		require.NoError(t, err)
+		worker.interval = time.Second
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- worker.Run(ctx) }()
+		synctest.Wait()
+		hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("recoverable nebula"))
+		require.NoError(t, err)
+		_, err = s.CreateFile(t.Context(), s.RootID(), "notes.txt", hash, size, "text/plain")
+		require.NoError(t, err)
+		time.Sleep(63 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 2, catalog.seedAttempts)
+		require.Len(t, catalog.scanTimes, 6)
+		for i, wait := range []time.Duration{2, 4, 8, 16, 32} {
+			require.Equal(t, wait*time.Second, catalog.scanTimes[i+1].Sub(catalog.scanTimes[i]))
+		}
+		hits, _, err := s.SearchPage(t.Context(), "nebula", 10)
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		cancel()
+		require.NoError(t, <-done)
+	})
 }
 
 func (r *workerBlobReaderStub) OpenStreamContext(

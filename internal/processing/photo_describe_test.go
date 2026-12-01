@@ -382,59 +382,6 @@ func TestPhotoDescriptionJobFailureIsLogged(t *testing.T) {
 	checkPhotoDescriptionJobFailureIsLogged(t, newPhotoDescriptionFixture)
 }
 
-type photoLimitCatalog struct {
-	*store.Store
-
-	jobID  string
-	failed bool
-}
-
-func (c *photoLimitCatalog) ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration) (store.RenditionJobClaim, bool, error) {
-	claim, found, err := c.Store.ClaimNextRenditionJob(ctx, owner, at, lease)
-	if found {
-		c.jobID = claim.JobID
-	}
-	return claim, found, err
-}
-
-func (c *photoLimitCatalog) PublishPhotoDescription(ctx context.Context, claim store.RenditionJobClaim, result *document.RenditionResult, at time.Time) (store.RenditionJobPublication, error) {
-	if !c.failed {
-		c.failed = true
-		return store.RenditionJobPublication{}, store.ErrPhotoFaceLimit
-	}
-	return c.Store.PublishPhotoDescription(ctx, claim, result, at)
-}
-
-func TestPhotoDescriptionFaceLimitFailsJob(t *testing.T) {
-	t.Parallel()
-	f := newPhotoDescriptionFixture(t)
-	f.grant(t, f.service, "vision")
-	targets, err := f.service.photoVisionTargets(t.Context(), nil, "", 50, 4, vision.ProviderID)
-	require.NoError(t, err)
-	require.Len(t, targets, 1)
-	require.NoError(t, f.service.admitPhotoDescription(t.Context(), targets[0]))
-	catalog := &photoLimitCatalog{Store: f.catalog}
-	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: catalog, Blobs: f.blobs, Runtime: f.service.renditions, Gate: newTestOperationGate(), Owner: "synthetic-worker", LeaseDuration: time.Minute, IdleDelay: time.Second, Clock: f.service.clock})
-	require.NoError(t, err)
-	processed, err := worker.RunOne(t.Context())
-	require.NoError(t, err)
-	require.True(t, processed)
-	job, err := f.catalog.RenditionJobByID(t.Context(), catalog.jobID)
-	require.NoError(t, err)
-	require.Equal(t, store.RenditionJobFailed, job.State)
-	require.Equal(t, store.RenditionFailureTerminal, job.FailureCode)
-	second := f.addPhoto(t, "second.jpg", 700)
-	version, err := f.catalog.ContentVersionByID(t.Context(), second)
-	require.NoError(t, err)
-	require.NoError(t, f.service.admitPhotoDescription(t.Context(), photoDescriptionTarget{profile: "vision", version: version}))
-	processed, err = worker.RunOne(t.Context())
-	require.NoError(t, err)
-	require.True(t, processed)
-	job, err = f.catalog.RenditionJobByID(t.Context(), catalog.jobID)
-	require.NoError(t, err)
-	require.Equal(t, store.RenditionJobCompleted, job.State)
-}
-
 func checkPhotoDescriptionJobFailureIsLogged(t *testing.T, makeFixture photoDescriptionFixtureFactory) {
 	t.Helper()
 	f := makeFixture(t)

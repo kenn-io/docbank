@@ -422,6 +422,8 @@ func (lease *IndexLease) Release(ctx context.Context) error {
 	return lease.releaseErr
 }
 
+const workerRetryMaxDelay = 2 * time.Minute
+
 func (worker *IndexWorker) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
 	failures := 0
