@@ -331,7 +331,7 @@ func metadataEmbeddingTimeForTest(value time.Time) string {
 
 func putVectorIndexGenerationForTest(tb testing.TB, s *Store, record VectorIndexGenerationRecord) error {
 	tb.Helper()
-	return s.withStorageTx(tb.Context(), func(tx *sql.Tx) error {
+	err := s.withStorageTx(tb.Context(), func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(tb.Context(), `INSERT INTO vector_index_generations(
 			generation_id,vector_space_id,source_manifest_checksum,index_manifest_checksum,
 			generation_bytes,byte_size,row_count,built_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, record.ID,
@@ -346,6 +346,10 @@ func putVectorIndexGenerationForTest(tb testing.TB, s *Store, record VectorIndex
 			record.ID, record.SourceManifestChecksum)
 		return err
 	})
+	if err == nil {
+		s.invalidateVectorCache(record.VectorSpaceID, record.ID)
+	}
+	return err
 }
 
 func vectorIndexGenerationExistsForTest(t *testing.T, s *Store, generationID string) bool {

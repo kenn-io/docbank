@@ -697,7 +697,11 @@ func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts
 		profile, binding = "$"+strconv.Itoa(offset+1), "$"+strconv.Itoa(offset+2)
 	}
 	if opts.photoLexical.sql != "" {
-		staleName += " OR source.node_id NOT IN (" + opts.photoLexical.sql + ")"
+		predicate := opts.photoLexical.sql
+		if postgres {
+			predicate = bindCompiledPostgresRead(predicate, offset-len(opts.photoLexical.args))
+		}
+		staleName += " OR source.node_id NOT IN (" + predicate + ")"
 	}
 	differentSourceSQL := "source.node_id<>scoped.node_id"
 	if opts.CollapsesPhotoDuplicates() {
@@ -2968,6 +2972,7 @@ func (s *Store) withSearchOptionsTx(ctx context.Context, opts SearchOptions, fn 
 		if opts.PhotoScope != nil {
 			request := *opts.PhotoScope
 			request.Query.Syntax = "advanced"
+			request.Query.Filters.CollapseDuplicates = false
 			var err error
 			if opts.photoFilter, err = photoSearchFragment(ctx, tx, request, s.postgresSchema != ""); err != nil {
 				return err
@@ -3004,7 +3009,10 @@ func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoB
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	statement, args, err := scope.bind(`SELECT n.id FROM ` + photoJoins(photoBrowseDisplayFrom, postgres) + ` WHERE ` + scope.where())
+	statement, args, err := bindQueryPopulationForBackend(compiledQueryFragment{
+		sql:  `SELECT n.id FROM ` + photoJoins(photoBrowseDisplayFrom, postgres) + ` WHERE ` + scope.where(),
+		args: scope.match.args, relations: scope.match.relations,
+	}, scope.coverage, scope.generation, postgres)
 	return compiledQueryFragment{sql: statement, args: args}, err
 }
 
@@ -3225,7 +3233,11 @@ func searchFilterSQL(opts SearchOptions, postgres bool, offset int) (string, []a
 		clauses = append(clauses, "AND "+sourcePresentSQL)
 	}
 	if opts.photoFilter.sql != "" {
-		clauses = append(clauses, `AND n.id IN (`+opts.photoFilter.sql+`)`)
+		predicate := opts.photoFilter.sql
+		if postgres {
+			predicate = bindCompiledPostgresRead(predicate, offset+len(args))
+		}
+		clauses = append(clauses, `AND n.id IN (`+predicate+`)`)
 		args = append(args, opts.photoFilter.args...)
 	}
 	if len(opts.ContentVersionIDs) != 0 {
@@ -3278,8 +3290,8 @@ func searchFilterSQL(opts SearchOptions, postgres bool, offset int) (string, []a
 
 // CollapsesPhotoDuplicates reports whether photo retrieval groups copies by content.
 func (opts SearchOptions) CollapsesPhotoDuplicates() bool {
-	return opts.PhotoScope != nil && opts.PhotoLexicalQuery != nil &&
-		opts.PhotoLexicalQuery.Filters.CollapseDuplicates
+	return opts.PhotoScope != nil && (opts.PhotoScope.Query.Filters.CollapseDuplicates ||
+		opts.PhotoLexicalQuery != nil && opts.PhotoLexicalQuery.Filters.CollapseDuplicates)
 }
 
 // NormalizeSearchTimeBounds accepts optional absolute RFC3339 timestamps and

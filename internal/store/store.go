@@ -51,6 +51,9 @@ type Store struct {
 	vectorSourceMemos      map[string]vectorSourceMemo
 	photoStackVectorsMu    sync.Mutex
 	vectorCacheVersion     uint64
+	vectorCacheHeads       map[string]string
+	vectorOpenCalls        map[vectorOpenKey]*vectorOpenCall
+	vectorPublicationMu    WaitRWMutex
 	photoStackVectors      map[string]photoStackOpenedGeneration
 	photoHiddenNow         func() time.Time
 	photoHiddenAuthMu      sync.Mutex // Serialize session creation and revocation across database commits.
@@ -176,7 +179,7 @@ func openCurrentStoreOnce(
 	// Queue writers in database/sql instead of racing SQLite's busy timeout.
 	// Read snapshots use the separate deferred pool and do not reserve the writer.
 	writeDB.SetMaxOpenConns(1)
-	s := &Store{db: db, writeDB: writeDB, path: path, vaultDir: filepath.Dir(path), driver: driver, providerEgressMu: NewWaitRWMutex(), photoHiddenSessions: make(map[string]time.Time), photoExportSlot: make(chan struct{}, 1)}
+	s := &Store{db: db, writeDB: writeDB, path: path, vaultDir: filepath.Dir(path), driver: driver, providerEgressMu: NewWaitRWMutex(), vectorPublicationMu: NewWaitRWMutex(), photoHiddenSessions: make(map[string]time.Time), photoExportSlot: make(chan struct{}, 1)}
 	if err := s.bootstrap(ctx, incarnation); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -360,6 +363,7 @@ func (s *Store) Close() error {
 	}
 	s.photoStackVectorsMu.Lock()
 	s.photoStackVectors = nil
+	s.vectorCacheHeads = nil
 	s.vectorCacheVersion++
 	s.photoStackVectorsMu.Unlock()
 	return err

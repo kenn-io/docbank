@@ -79,7 +79,6 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 	}
 	semanticRequest := request
 	semanticRequest.Query = scope
-	semanticRequest.Query.Filters.CollapseDuplicates = false
 	var lexicalQuery *query.Query
 	if request.Query.Mode == string(retrieval.ModeHybrid) {
 		lexicalQuery = &request.Query

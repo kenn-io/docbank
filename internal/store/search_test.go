@@ -316,9 +316,8 @@ func TestResolveSemanticCandidatesCollapsesPhotoDuplicatesBeforeLimit(t *testing
 			require.NoError(t, err)
 			scope := PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "lexical",
 				Sort: query.Sort{Field: "name", Direction: "asc"}}}
-			lexicalQuery := scope.Query
-			lexicalQuery.Filters.CollapseDuplicates = true
-			options := SearchOptions{PhotoScope: &scope, PhotoLexicalQuery: &lexicalQuery}
+			scope.Query.Filters.CollapseDuplicates = true
+			options := SearchOptions{PhotoScope: &scope}
 			_, annRows, _, err := s.semanticSearchAuthorityFence(t.Context(), profile.Fingerprint,
 				records[0].BindingID, records[0].InputKind, records[0].VectorSpace.ID, options, nil)
 			require.NoError(t, err)
@@ -951,6 +950,7 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 			byteLoads.Add(1)
 		}
 	}})
+	s.db.SetMaxOpenConns(1)
 	t.Cleanup(func() {
 		require.NoError(t, s.db.Close())
 		require.NoError(t, readDB.Close())

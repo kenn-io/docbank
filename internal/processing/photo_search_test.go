@@ -90,6 +90,17 @@ func checkPhotoSearchUsesReplacementVectorIndex(t *testing.T, fixture photoDescr
 		require.NoError(t, err)
 		require.Len(t, ranked.Members, 1)
 	}
+	request.Query.Filters.RatingMin = new(int64(0))
+	ranked, err := x.service.SearchPhotos(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, "semantic", ranked.ActualMode)
+	require.Len(t, ranked.Members, 1)
+	request.Query.Filters.RatingMin = new(int64(1))
+	ranked, err = x.service.SearchPhotos(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, "semantic", ranked.ActualMode)
+	require.Empty(t, ranked.Members)
+	request.Query.Filters.RatingMin = nil
 	spaces, err := x.f.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
@@ -108,7 +119,12 @@ func checkPhotoSearchUsesReplacementVectorIndex(t *testing.T, fixture photoDescr
 	head, err := x.f.catalog.ActiveVectorIndexHead(t.Context(), spaces[0])
 	require.NoError(t, err)
 	require.NotEqual(t, old.GenerationID, head.GenerationID)
-	ranked, err := x.service.SearchPhotos(t.Context(), request)
+	ranked, err = x.service.SearchPhotos(t.Context(), request)
 	require.NoError(t, err)
 	require.Len(t, ranked.Members, 2)
+	request.Query.Filters.CollapseDuplicates = true
+	ranked, err = x.service.SearchPhotos(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, "semantic", ranked.ActualMode)
+	require.Len(t, ranked.Members, 1)
 }

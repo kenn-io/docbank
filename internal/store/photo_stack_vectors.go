@@ -64,23 +64,6 @@ func (s *Store) newPhotoStackVectorReader(ctx context.Context, q metadataQuerier
 }
 
 func (s *Store) openVectorReader(ctx context.Context, q metadataQuerier, heads map[string]string) (*photoStackVectorReader, error) {
-	// Sweep against live heads, never the caller's potentially older snapshot.
-	s.photoStackVectorsMu.Lock()
-	version := s.vectorCacheVersion
-	s.photoStackVectorsMu.Unlock()
-	active, err := vectorHeads(ctx, s.db, "")
-	if err != nil {
-		return nil, err
-	}
-	s.photoStackVectorsMu.Lock()
-	if version == s.vectorCacheVersion {
-		for space, opened := range s.photoStackVectors {
-			if active[space] != opened.id {
-				delete(s.photoStackVectors, space)
-			}
-		}
-	}
-	s.photoStackVectorsMu.Unlock()
 	reader := &photoStackVectorReader{heads: heads}
 	for space, id := range heads {
 		opened, err := s.openVectorGeneration(ctx, q, space, id)
@@ -95,49 +78,79 @@ func (s *Store) openVectorReader(ctx context.Context, q metadataQuerier, heads m
 	return reader, nil
 }
 
-// openVectorGeneration retains only a generation that is still the live head.
+type vectorOpenKey struct{ space, id string }
+
+type vectorOpenCall struct {
+	done   chan struct{}
+	opened photoStackOpenedGeneration
+	err    error
+}
+
+// openVectorGeneration shares cold loads without holding the cache lock during I/O.
 func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, space, id string) (photoStackOpenedGeneration, error) {
-	s.photoStackVectorsMu.Lock()
-	opened := s.photoStackVectors[space]
-	version := s.vectorCacheVersion
-	s.photoStackVectorsMu.Unlock()
-	if opened.id == id {
-		return opened, nil
-	}
-	record, err := loadVectorIndexGenerationTx(ctx, q, id)
-	if err != nil {
-		return photoStackOpenedGeneration{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return photoStackOpenedGeneration{}, err
-	}
-	index, err := vectorindex.OpenGeneration(bytes.NewReader(record.Bytes), int64(len(record.Bytes)))
-	if err != nil {
-		return photoStackOpenedGeneration{}, errors.Join(errUnusableVectorIndexGeneration, err)
-	}
-	record.Bytes = nil
-	opened = photoStackOpenedGeneration{id: id, record: record, index: index}
-	head, err := s.ActiveVectorIndexHead(ctx, space)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return photoStackOpenedGeneration{}, err
-	}
-	s.photoStackVectorsMu.Lock()
-	defer s.photoStackVectorsMu.Unlock()
-	if version == s.vectorCacheVersion && head.GenerationID == id {
-		if existing := s.photoStackVectors[space]; existing.id == id {
-			return existing, nil
+	key := vectorOpenKey{space, id}
+	for {
+		s.photoStackVectorsMu.Lock()
+		if opened := s.photoStackVectors[space]; opened.id == id {
+			s.photoStackVectorsMu.Unlock()
+			return opened, nil
 		}
-		if s.photoStackVectors == nil {
-			s.photoStackVectors = make(map[string]photoStackOpenedGeneration)
+		if call := s.vectorOpenCalls[key]; call != nil {
+			s.photoStackVectorsMu.Unlock()
+			select {
+			case <-ctx.Done():
+				return photoStackOpenedGeneration{}, ctx.Err()
+			case <-call.done:
+				if errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded) {
+					continue
+				}
+				return call.opened, call.err
+			}
 		}
-		s.photoStackVectors[space] = opened
+		call := &vectorOpenCall{done: make(chan struct{})}
+		if s.vectorOpenCalls == nil {
+			s.vectorOpenCalls = make(map[vectorOpenKey]*vectorOpenCall)
+		}
+		s.vectorOpenCalls[key] = call
+		version := s.vectorCacheVersion
+		s.photoStackVectorsMu.Unlock()
+
+		record, err := loadVectorIndexGenerationTx(ctx, q, id)
+		if err == nil {
+			err = ctx.Err()
+		}
+		var index *vectorindex.Generation
+		if err == nil {
+			index, err = vectorindex.OpenGeneration(bytes.NewReader(record.Bytes), int64(len(record.Bytes)))
+			if err != nil {
+				err = errors.Join(errUnusableVectorIndexGeneration, err)
+			}
+		}
+		record.Bytes = nil
+		call.opened = photoStackOpenedGeneration{id: id, record: record, index: index}
+		call.err = err
+		s.photoStackVectorsMu.Lock()
+		head, known := s.vectorCacheHeads[space]
+		if err == nil && version == s.vectorCacheVersion && (!known || head == id) {
+			if s.photoStackVectors == nil {
+				s.photoStackVectors = make(map[string]photoStackOpenedGeneration)
+			}
+			s.photoStackVectors[space] = call.opened
+		}
+		delete(s.vectorOpenCalls, key)
+		close(call.done)
+		s.photoStackVectorsMu.Unlock()
+		return call.opened, err
 	}
-	return opened, nil
 }
 
 func (s *Store) invalidateVectorCache(space, current string) {
 	s.photoStackVectorsMu.Lock()
 	defer s.photoStackVectorsMu.Unlock()
+	if s.vectorCacheHeads == nil {
+		s.vectorCacheHeads = make(map[string]string)
+	}
+	s.vectorCacheHeads[space] = current
 	s.vectorCacheVersion++
 	if s.photoStackVectors[space].id != current {
 		delete(s.photoStackVectors, space)

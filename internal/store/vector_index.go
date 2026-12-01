@@ -243,6 +243,10 @@ func (s *Store) ListVectorIndexSpaces(ctx context.Context) (_ []string, retErr e
 // RetireEmptyVectorIndexHead rechecks eligibility in the deletion transaction
 // so a concurrent publication cannot lose a head for live membership.
 func (s *Store) RetireEmptyVectorIndexHead(ctx context.Context, vectorSpaceID string, at time.Time) error {
+	if err := s.vectorPublicationMu.Lock(ctx); err != nil {
+		return err
+	}
+	defer s.vectorPublicationMu.Unlock()
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		_, err := s.captureVectorIndexSourceTx(ctx, tx, vectorSpaceID)
 		if err == nil {
@@ -417,6 +421,10 @@ func (s *Store) StageVectorIndexGeneration(ctx context.Context, claim VectorInde
 func (s *Store) PublishVectorIndexGeneration(ctx context.Context, claim VectorIndexBuildClaim,
 	generationID string, at time.Time,
 ) error {
+	if err := s.vectorPublicationMu.Lock(ctx); err != nil {
+		return err
+	}
+	defer s.vectorPublicationMu.Unlock()
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := requireVectorIndexBuildClaimTx(ctx, tx, claim, at); err != nil {
 			return err

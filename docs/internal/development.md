@@ -935,11 +935,11 @@ owners retain accepted NUL and backslash characters. Lease bookkeeping does not
 advance the Store write revision or wake embedding discovery.
 
 The Store shares opened, validated generations between semantic and photo
-readers. A cold read loads and opens the bytes; later reads reuse the opened
-index while acquiring their own leases and checking current membership. A
-committed publication or retirement releases the replaced cache entry, while
-in-flight readers can finish with their existing reference. Store shutdown
-clears the cache.
+readers. Concurrent cold reads share one load and open; later reads reuse the
+opened index while acquiring their own leases and checking current membership.
+A committed publication or retirement releases the replaced cache entry, while
+in-flight readers can finish with their existing reference. An older snapshot
+cannot cache a replaced generation. Store shutdown clears the cache.
 
 The source checksum cache reads a per-space membership revision in the same
 repeatable-read snapshot as its members. PostgreSQL advances affected revisions

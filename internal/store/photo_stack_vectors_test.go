@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -178,14 +181,83 @@ func TestPhotoStackOldSnapshotDoesNotReplaceNewCacheEntry(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, browseHash("snapshot-new"), now))
-	current, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
-	require.NoError(t, err)
 	close(resume)
 	old := <-results
 	require.NoError(t, old.err)
 	require.Len(t, old.reader.indexes, 1)
+	require.Empty(t, f.s.photoStackVectors)
+	late, err := f.s.openVectorReader(t.Context(), tx, heads)
+	require.NoError(t, err)
+	require.Len(t, late.indexes, 1)
+	require.Empty(t, f.s.photoStackVectors, "an old snapshot cannot fill an empty cache")
+	current, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+	require.NoError(t, err)
 	require.NotSame(t, current.indexes[0], old.reader.indexes[0])
 	require.Same(t, current.indexes[0], f.s.photoStackVectors[index.space].index)
+}
+
+func TestPhotoStackColdReaderUsesOneConnection(t *testing.T) {
+	t.Parallel()
+	f := newImageEmbeddingCatalogFixture(t)
+	record, vector := f.publish(t)
+	index := newCursorIndexFixture(f)
+	index.add(record, vector)
+	index.generation(t, "one-connection")
+	f.s.db.SetMaxOpenConns(1)
+	require.NoError(t, f.s.withReadTx(t.Context(), func(tx *sql.Tx) error {
+		reader, err := f.s.newPhotoStackVectorReader(t.Context(), tx)
+		if err == nil {
+			require.Len(t, reader.indexes, 1)
+		}
+		return err
+	}))
+}
+
+func TestConcurrentColdVectorReadersShareLoad(t *testing.T) {
+	t.Parallel()
+	f := newImageEmbeddingCatalogFixture(t)
+	record, vector := f.publish(t)
+	index := newCursorIndexFixture(f)
+	index.add(record, vector)
+	index.generation(t, "concurrent-cold")
+	synctest.Test(t, func(t *testing.T) {
+		started, resume := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		var loads atomic.Int64
+		q := photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() {
+			loads.Add(1)
+			once.Do(func() { close(started) })
+			<-resume
+		}}
+		type result struct {
+			opened photoStackOpenedGeneration
+			err    error
+		}
+		results := make(chan result, 8)
+		read := func() {
+			opened, err := f.s.openVectorGeneration(t.Context(), q, index.space, browseHash("concurrent-cold"))
+			results <- result{opened, err}
+		}
+		go read()
+		<-started
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := f.s.openVectorGeneration(canceled, q, index.space, browseHash("concurrent-cold"))
+		require.ErrorIs(t, err, context.Canceled)
+		for range 7 {
+			go read()
+		}
+		synctest.Wait()
+		close(resume)
+		first := <-results
+		require.NoError(t, first.err)
+		for range 7 {
+			other := <-results
+			require.NoError(t, other.err)
+			require.Same(t, first.opened.index, other.opened.index)
+		}
+		require.EqualValues(t, 1, loads.Load())
+	})
 }
 
 func TestPhotoStackDecisionKeepsUnchangedStackAcrossIndexPublication(t *testing.T) {
