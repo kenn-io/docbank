@@ -10,9 +10,10 @@ import (
 	"go.kenn.io/docbank/internal/query"
 )
 
-// IngestFilesystemFile returns the committed observation alongside its node.
+// IngestFilesystemFile is the receipt-bearing form of a filesystem membership
+// import; the receipt reports whether the run recorded an observation.
 func (s *Store) IngestFilesystemFile(
-	ctx context.Context, run IngestRun, parentID int64, plan *IngestDirectoryPlan, exact bool,
+	ctx context.Context, run IngestRun, parentID int64, plan *IngestDirectoryPlan,
 	name, blobHash string, size int64, mimeType, originalPath, originalMtime string,
 	physical ...BlobPhysical,
 ) (ContentWriteReceipt, bool, IngestDirectoryResolution, error) {
@@ -23,7 +24,7 @@ func (s *Store) IngestFilesystemFile(
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, errors.New("planned filesystem ingest requires an initial label")
 	}
 	return s.ingestFile(ctx, run, parentID, name, blobHash, size, mimeType, originalPath, originalMtime,
-		ingestFileOptions{exact: exact, observeMembership: !exact, directoryPlan: plan}, physical...)
+		ingestFileOptions{observeMembership: true, directoryPlan: plan}, physical...)
 }
 
 func (s *Store) latestIngestObservationMatchesTx(ctx context.Context, tx *sql.Tx, nodeID int64, run IngestRun, path, mtime string) (bool, error) {

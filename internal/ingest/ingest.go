@@ -975,34 +975,42 @@ func (files *filesystemIngest) observeReplacement(
 
 func (files *filesystemIngest) recordReplacement(
 	ctx context.Context, parent *ingestDirectory, sourcePath string,
-	content localFileContent, target *store.Node,
-) (added, observed bool, resolution store.IngestDirectoryResolution, err error) {
-	if target.ID != 0 {
-		receipt, changed, replaceErr := files.ing.Store.ReplaceContentForIngest(
-			ctx, files.run, target.ID, target.Revision,
+	content localFileContent, observed *store.Node,
+) (added, recorded bool, resolution store.IngestDirectoryResolution, err error) {
+	if observed.ID != 0 {
+		var receipt store.ContentWriteReceipt
+		receipt, added, err = files.ing.Store.ReplaceContentForIngest(
+			ctx, files.run, observed.ID, observed.Revision,
 			content.hash, content.size, content.mimeType, sourcePath, content.mtime,
 			content.physical,
 		)
-		if replaceErr != nil {
-			return false, false, resolution, fmt.Errorf("recording %s: %w", sourcePath, replaceErr)
+		if err != nil {
+			return false, false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
 		}
-		return changed, receipt.IngestObserved, resolution, nil
+		return added, receipt.IngestObserved, resolution, nil
 	}
-	receipt, _, resolution, err := files.ing.Store.IngestFilesystemFile(
-		ctx, files.run, parent.id, parent.plan, true, filepath.Base(sourcePath), content.hash,
-		content.size, content.mimeType, sourcePath, content.mtime, content.physical,
-	)
+	if parent.plan == nil {
+		_, err = files.ing.Store.IngestFileExact(
+			ctx, files.run, parent.id, filepath.Base(sourcePath), content.hash,
+			content.size, content.mimeType, sourcePath, content.mtime, content.physical,
+		)
+	} else {
+		_, resolution, err = files.ing.Store.IngestFileExactPlanned(
+			ctx, files.run, *parent.plan, filepath.Base(sourcePath), content.hash,
+			content.size, content.mimeType, sourcePath, content.mtime, content.physical,
+		)
+	}
 	if err != nil {
 		return false, false, resolution, fmt.Errorf("recording %s: %w", sourcePath, err)
 	}
-	return true, receipt.IngestObserved, resolution, nil
+	return true, true, resolution, nil
 }
 
 func (files *filesystemIngest) recordPreparedFile(
 	ctx context.Context, parent *ingestDirectory, sourcePath string, content localFileContent,
 ) (added, observed bool, resolution store.IngestDirectoryResolution, err error) {
 	receipt, added, resolution, err := files.ing.Store.IngestFilesystemFile(
-		ctx, files.run, parent.id, parent.plan, false, filepath.Base(sourcePath), content.hash,
+		ctx, files.run, parent.id, parent.plan, filepath.Base(sourcePath), content.hash,
 		content.size, content.mimeType, sourcePath, content.mtime, content.physical,
 	)
 	if err != nil {

@@ -713,7 +713,7 @@ func TestRecordCommittedOutcomeAfterCancellation(t *testing.T) {
 	run, err := ing.Store.BeginIngest(t.Context(), "cli", "Synthetic import")
 	require.NoError(t, err)
 	files := &filesystemIngest{ing: ing, run: run}
-	receipt, added, resolution, err := ing.Store.IngestFilesystemFile(t.Context(), run, ing.Store.RootID(), nil, false,
+	receipt, added, resolution, err := ing.Store.IngestFilesystemFile(t.Context(), run, ing.Store.RootID(), nil,
 		"note.txt", fmt.Sprintf("%064x", 1), 4, "text/plain", "/source/note.txt", "")
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -724,7 +724,7 @@ func TestRecordCommittedOutcomeAfterCancellation(t *testing.T) {
 	assert.Equal(t, run.ID(), report.IngestID)
 	unchangedRun, err := ing.Store.BeginIngest(t.Context(), "cli", "Synthetic import")
 	require.NoError(t, err)
-	unchanged, added, resolution, err := ing.Store.IngestFilesystemFile(t.Context(), unchangedRun, ing.Store.RootID(), nil, false,
+	unchanged, added, resolution, err := ing.Store.IngestFilesystemFile(t.Context(), unchangedRun, ing.Store.RootID(), nil,
 		"note.txt", fmt.Sprintf("%064x", 1), 4, "text/plain", "/source/note.txt", "")
 	require.NoError(t, err)
 	files.run = unchangedRun

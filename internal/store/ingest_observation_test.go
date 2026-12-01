@@ -9,10 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIngestObservationAfterClockMovesBackward(t *testing.T) {
-	checkIngestObservationAfterClockMovesBackward(t, newTestStore)
-}
-
 func checkIngestObservationAfterClockMovesBackward(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
