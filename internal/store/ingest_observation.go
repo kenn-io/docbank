@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.kenn.io/docbank/internal/query"
 )
@@ -196,6 +197,18 @@ func (s *Store) observeOperationalIngestTx(
 	operation, err := newContentVersionOperation()
 	if err != nil {
 		return Node{}, err
+	}
+	var latest sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(b.observed_at) FROM provenance p
+ JOIN provenance_version_bindings b ON b.provenance_identity=p.identity WHERE p.node_id=$1`, prior.ID).Scan(&latest); err != nil {
+		return Node{}, fmt.Errorf("reading previous ingest observation time: %w", err)
+	}
+	if latest.Valid && latest.String >= operation.recordedAt {
+		observed, err := time.Parse(time.RFC3339Nano, latest.String)
+		if err != nil {
+			return Node{}, fmt.Errorf("parsing previous ingest observation time: %w", err)
+		}
+		operation.recordedAt = observed.Add(time.Nanosecond).UTC().Format(timestampLayout)
 	}
 	var binding *ProvenanceVersionBinding
 	if observedVersionID != "" {
