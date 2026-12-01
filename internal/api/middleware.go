@@ -169,8 +169,12 @@ func mailboxTimeoutExempt(method, path string) bool {
 }
 
 func timeoutExemptRequest(r *http.Request) bool {
-	if hostedvault.TransferRequest(r) {
-		return true
+	if rest, ok := hostedvault.APIPath(r.URL.Path); ok {
+		// A hosted vault request may run as long as the same request to the
+		// daemon's own vault.
+		native := r.Clone(r.Context())
+		native.URL.Path, native.URL.RawPath = rest, ""
+		return timeoutExemptRequest(native)
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/mailbox/") {
 		return mailboxTimeoutExempt(r.Method, r.URL.EscapedPath())

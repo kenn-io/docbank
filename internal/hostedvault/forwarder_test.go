@@ -468,17 +468,3 @@ func TestForwarderRefusesAddressesThatNameNoHostedVault(t *testing.T) {
 	}
 	require.Empty(t, service.received)
 }
-
-func TestTransferRequestNamesUploadsAndContent(t *testing.T) {
-	t.Parallel()
-	vault := "/hosted/work/" + uuid.New().String()
-	for target, transfer := range map[string]bool{
-		vault + "/api/v1/uploads":             true,
-		vault + "/api/v1/versions/v1/content": true,
-		vault + "/api/v1/path":                false,
-		"/api/v1/uploads":                     false,
-	} {
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
-		assert.Equal(t, transfer, hostedvault.TransferRequest(request), target)
-	}
-}

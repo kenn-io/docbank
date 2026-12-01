@@ -63,8 +63,8 @@ computer use the vault. It opens no documents.
 
 The running Docbank daemon serves a hosted vault on its own API at
 `/hosted/<provider>/<vault ID>/api/v1/...`. `<provider>` is the connection name
-from `docbank provider list`, and `<vault ID>` is the vault's `id` from
-`docbank provider vaults <provider>`. Everything after `/api/v1/` is the same
+from `provider list`, and `<vault ID>` is the vault's `id` from
+`provider vaults <provider>`. Everything after `/api/v1/` is the same
 request Docbank's own API takes, for example
 `GET /hosted/work/22222222-2222-4222-8222-222222222222/api/v1/path?path=/inbox`,
 `GET /hosted/work/22222222-2222-4222-8222-222222222222/api/v1/search?q=zebra`,

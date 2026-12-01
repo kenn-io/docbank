@@ -117,11 +117,11 @@ func New(options Options) *Forwarder {
 	return &Forwarder{options: options, opens: map[openKey]*vaultOpen{}}
 }
 
-// TransferRequest reports whether r moves a file to or from a hosted vault,
-// which takes as long as the file's size needs.
-func TransferRequest(r *http.Request) bool {
-	_, _, rest, ok := splitPath(r.URL.Path)
-	return ok && (rest == "/api/v1/uploads" || strings.HasSuffix(rest, "/content"))
+// APIPath returns the vault API path, from /api/v1 on, of a request path
+// below Prefix. ok is false for any other path.
+func APIPath(requestPath string) (rest string, ok bool) {
+	_, _, rest, ok = splitPath(requestPath)
+	return rest, ok
 }
 
 // NeedsUpload reports whether a vault request adds documents, so it needs
