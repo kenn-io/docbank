@@ -54,7 +54,8 @@ func TestFocusedMakeTest(t *testing.T) {
 				env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 					return strings.HasPrefix(entry, "TEST_RUN=") || strings.HasPrefix(entry, "GOFLAGS=") || strings.HasPrefix(entry, "MAKEFLAGS=") || strings.HasPrefix(entry, "MAKELEVEL=")
 				})
-				cmd.Env = append(env, "TMPDIR="+tmp, "DOCBANK_FOCUSED_TEST_MARKER="+marker, "GOFLAGS=-run="+tc.goPattern)
+				env = append(env, "TMPDIR="+tmp, "DOCBANK_FOCUSED_TEST_MARKER="+marker, "GOFLAGS=-run="+tc.goPattern)
+				cmd.Env = env
 				output, err := cmd.CombinedOutput()
 				if err != nil {
 					t.Fatalf("make %s: %v\n%s", target, err, output)
@@ -97,7 +98,7 @@ func TestTestTmpdirPreservesCallerValue(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "bash", "with-test-tmpdir.sh", "bash", "-c", `printf '%s:%s' "${TMPDIR+x}" "$TMPDIR"`)
-			cmd.Env = append(env, "TMPDIR="+tc.value)
+			cmd.Env = slices.Concat(env, []string{"TMPDIR=" + tc.value})
 			output, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("test wrapper: %v\n%s", err, output)
