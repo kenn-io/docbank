@@ -232,7 +232,6 @@ func (w *Watcher) rebindCandidates(ctx context.Context, root *watchRoot, invento
 		if err != nil {
 			return nil, nil, err
 		}
-		old.fingerprint = entry.state.fingerprint
 		old.stableSince = entry.observedAt
 		old.processed = false
 		w.observations[candidate.newRef] = old

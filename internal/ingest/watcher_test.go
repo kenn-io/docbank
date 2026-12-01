@@ -1277,6 +1277,48 @@ func TestWatcherLiveRenameKeepsNodeAndHistory(t *testing.T) {
 	assert.Equal(t, 2, total)
 }
 
+func TestWatcherRenameAndEditFutureMtimeWaitsMinimumAge(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"draft.md": "first"})
+	oldPath := filepath.Join(source, "draft.md")
+	newPath := filepath.Join(source, "final.md")
+	requireRenameEvidence(t, oldPath)
+	at := time.Unix(1700000000, 0)
+	future := at.Add(2 * time.Hour)
+	require.NoError(t, os.Chtimes(oldPath, future, future))
+	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+		Name: "notes", Source: source, Destination: "/archive",
+		SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
+	}, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, watcher)
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at.Add(time.Hour)))
+	original, err := ing.Store.NodeByPath(t.Context(), "/archive/draft.md")
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(oldPath, newPath))
+	require.NoError(t, os.WriteFile(newPath, []byte("second longer"), 0o644))
+	changedAt := at.Add(time.Hour + time.Minute)
+	future = changedAt.Add(2 * time.Hour)
+	require.NoError(t, os.Chtimes(newPath, future, future))
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, changedAt))
+	for _, elapsed := range []time.Duration{10 * time.Minute, 59 * time.Minute, time.Hour} {
+		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, changedAt.Add(elapsed)))
+		cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
+		require.NoError(t, err)
+		require.Len(t, cursors, 1)
+		assert.Equal(t, original.ID, cursors[0].NodeID)
+		assert.Equal(t, "final.md", cursors[0].Ref)
+		_, total, err := ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
+		require.NoError(t, err)
+		if elapsed < time.Hour {
+			assert.Equal(t, 1, total)
+		} else {
+			assert.Equal(t, 2, total)
+		}
+	}
+}
+
 func TestWatcherRenameAndEditBeforeFirstScanKeepsNode(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"draft.md": "first"})
