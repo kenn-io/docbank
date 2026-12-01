@@ -133,9 +133,9 @@ func (files *filesystemIngest) flush(
 				} else {
 					added, resolution, err = files.recordPreparedFile(ctx, run, file.parent, file.sourcePath, file.content)
 				}
-				if stale, ok := errors.AsType[*store.StaleIngestObservationError](err); ok {
+				if rejected, ok := errors.AsType[*store.RejectedIngestObservationError](err); ok {
 					for j, buffered := range files.unchanged {
-						if buffered == stale.Observation {
+						if buffered == rejected.Observation {
 							files.unchanged = append(files.unchanged[:j], files.unchanged[j+1:]...)
 							rep.Skipped--
 							rep.Failed = append(rep.Failed, FileError{Path: reportPath(buffered.Path), Err: err})

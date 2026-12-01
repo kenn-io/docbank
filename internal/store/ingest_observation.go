@@ -76,6 +76,15 @@ func (e *StaleIngestObservationError) Error() string {
 }
 func (e *StaleIngestObservationError) Unwrap() error { return ErrStaleRevision }
 
+// RejectedIngestObservationError identifies a deferred observation that cannot be recorded.
+type RejectedIngestObservationError struct {
+	Observation UnchangedIngest
+	Err         error
+}
+
+func (e *RejectedIngestObservationError) Error() string { return e.Err.Error() }
+func (e *RejectedIngestObservationError) Unwrap() error { return e.Err }
+
 // ObserveUnchangedIngest records an observation while its version remains current.
 func (s *Store) ObserveUnchangedIngest(ctx context.Context, run IngestRun, observation UnchangedIngest) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
@@ -86,6 +95,9 @@ func (s *Store) ObserveUnchangedIngest(ctx context.Context, run IngestRun, obser
 func (s *Store) observeDeferredIngestTx(ctx context.Context, tx *sql.Tx, run IngestRun) error {
 	for _, observation := range run.deferred {
 		if err := s.observeUnchangedIngestTx(ctx, tx, run, observation); err != nil {
+			if errors.Is(err, ErrStaleRevision) || errors.Is(err, ErrAuditMutationUnsupported) {
+				return &RejectedIngestObservationError{Observation: observation, Err: err}
+			}
 			return err
 		}
 	}
