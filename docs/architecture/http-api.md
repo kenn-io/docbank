@@ -3217,6 +3217,8 @@ include a `position` span:
 | `digest_mismatch` / `size_mismatch` | 422 | uploaded file bytes disagree with the required declaration; no node/blob authority committed |
 | `too_large` | 413 | upload exceeded its declared size plus bounded multipart overhead |
 | `maintenance_busy` | 503 | exclusive vault maintenance is running or waiting for in-flight mutations; retry the mutation after it finishes |
+| `storage_report_timeout` | 504 | the request deadline ended during `GET /info`, `GET /storage`, or `GET /storage/stores`; `detail` names the report step that observed it (reading the vault summary, measuring physical storage, or reading blob-store status), which is not necessarily the step that used the time |
+| `storage_report_canceled` | 408 | the request was canceled during one of the same storage reports; a client that disconnected never sees this response |
 | `pack_retirement_deferred` | 503 | repack authority committed but an old source pack remains physically locked; release the lock, then run `storage pack` reconciliation |
 | `unauthorized` | 401 | missing or invalid API key; bad shutdown token |
 | `web_session_read_only` | 403 | a daemon-issued browser session attempted an endpoint outside its attenuated allowlist |

@@ -32,15 +32,15 @@ func registerInfoRoute(api huma.API, d Deps) {
 func readVaultInfo(ctx context.Context, d Deps) (VaultInfo, error) {
 	logical, err := d.Store.Info(ctx)
 	if err != nil {
-		return VaultInfo{}, FromStoreError(err)
+		return VaultInfo{}, storageReportError("reading vault summary", err)
 	}
 	physical, err := d.Blobs.Stats(ctx)
 	if err != nil {
-		return VaultInfo{}, FromStoreError(err)
+		return VaultInfo{}, storageReportError("measuring physical storage", err)
 	}
 	stores, err := storageStoreStatuses(ctx, d, false)
 	if err != nil {
-		return VaultInfo{}, FromStoreError(err)
+		return VaultInfo{}, storageReportError("reading blob-store status", err)
 	}
 	return VaultInfo{
 		VaultID: logical.VaultID, VaultPath: d.VaultRoot,

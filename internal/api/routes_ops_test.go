@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -417,6 +418,64 @@ func TestStorageStatusReportsLooseAndPackedUsage(t *testing.T) {
 	assert.Positive(t, status.PackedStoredBytes)
 	assert.Equal(t, status.PackedStoredBytes, status.PackStoredBytes)
 	assert.Zero(t, status.DeadPackedBytes)
+}
+
+// TestStorageReportsClassifyEndedContexts covers the three storage report
+// routes. Each route's first step observes the ended context, so the step in
+// the problem differs by route: /storage starts with the loose-blob walk, and
+// the other two start with a catalog query.
+func TestStorageReportsClassifyEndedContexts(t *testing.T) {
+	t.Parallel()
+	s, key := newTestAPIServer(t, nil)
+	handler := s.Server.Handler()
+	firstSteps := map[string]string{
+		"/api/v1/info":           "reading vault summary",
+		"/api/v1/storage":        "measuring physical storage",
+		"/api/v1/storage/stores": "reading blob-store status",
+	}
+	// A caller deadline that already passed stands in for any shorter
+	// deadline the caller set. It needs no wait on the clock.
+	expired, cancelExpired := context.WithDeadline(t.Context(), time.Unix(1, 0))
+	t.Cleanup(cancelExpired)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for path, step := range firstSteps {
+		t.Run(path, func(t *testing.T) {
+			response := serveLoopback(expired, handler, http.MethodGet, path,
+				map[string]string{"X-Api-Key": key}, nil)
+			problem := decodeStorageReportProblem(t, response)
+			assert.Equal(t, http.StatusGatewayTimeout, problem.Status)
+			assert.Equal(t, "storage_report_timeout", problem.Code)
+			assert.Contains(t, problem.Detail, "timed out while "+step)
+
+			response = serveLoopback(canceled, handler, http.MethodGet, path,
+				map[string]string{"X-Api-Key": key}, nil)
+			problem = decodeStorageReportProblem(t, response)
+			assert.Equal(t, http.StatusRequestTimeout, problem.Status)
+			assert.Equal(t, "storage_report_canceled", problem.Code)
+			assert.Contains(t, problem.Detail, "canceled while "+step)
+		})
+	}
+
+	t.Run("other failures keep their store mapping", func(t *testing.T) {
+		s, key := newTestAPIServer(t, nil)
+		require.NoError(t, os.RemoveAll(s.BlobsDir))
+		response := serveLoopback(t.Context(), s.Server.Handler(), http.MethodGet,
+			"/api/v1/storage", map[string]string{"X-Api-Key": key}, nil)
+		problem := decodeStorageReportProblem(t, response)
+		assert.Equal(t, http.StatusInternalServerError, problem.Status)
+		assert.Equal(t, "internal", problem.Code)
+		assert.Contains(t, problem.Detail, "reading blob dir")
+	})
+}
+
+func decodeStorageReportProblem(t *testing.T, response *httptest.ResponseRecorder) api.Error {
+	t.Helper()
+	var problem api.Error
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &problem), response.Body.String())
+	require.Equal(t, response.Code, problem.Status, response.Body.String())
+	return problem
 }
 
 func TestInventoryReadsDuringPacking(t *testing.T) {

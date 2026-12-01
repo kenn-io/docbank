@@ -422,9 +422,9 @@ type StorageStats struct {
 // Stats reports loose files and catalog-authorized pack usage without opening
 // or rewriting content.
 func (s *Store) Stats(ctx context.Context) (StorageStats, error) {
-	loose, err := s.List()
+	loose, err := s.List(ctx)
 	if err != nil {
-		return StorageStats{}, err
+		return StorageStats{}, fmt.Errorf("counting loose blobs: %w", err)
 	}
 	usage, err := s.catalog.ListPackUsage(ctx)
 	if err != nil {
@@ -889,7 +889,14 @@ type LooseInventory struct {
 // ListDetailed returns canonical loose objects only, including representation
 // multiplicity. GC uses this to find interrupted writes that never gained a
 // blobs row; pack files are deliberately excluded.
-func (s *Store) ListDetailed() (map[string]LooseInventory, error) {
+//
+// The walk checks ctx before each directory read and file stat. When ctx ends
+// it returns only the context error, never a partial inventory: GC would treat
+// a missing hash as absent and a report would undercount.
+func (s *Store) ListDetailed(ctx context.Context) (map[string]LooseInventory, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	shards, err := os.ReadDir(s.dir)
 	if err != nil {
 		return nil, fmt.Errorf("reading blob dir: %w", err)
@@ -898,6 +905,9 @@ func (s *Store) ListDetailed() (map[string]LooseInventory, error) {
 	for _, shard := range shards {
 		if !shard.IsDir() || len(shard.Name()) != 2 {
 			continue // tmp/, packs/, and anything else that is not a shard
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		entries, err := os.ReadDir(filepath.Join(s.dir, shard.Name()))
 		if err != nil {
@@ -912,6 +922,9 @@ func (s *Store) ListDetailed() (map[string]LooseInventory, error) {
 			}
 			if !validHash(logicalName) || logicalName[:2] != shard.Name() || !entry.Type().IsRegular() {
 				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			info, err := entry.Info()
 			if errors.Is(err, fs.ErrNotExist) {
@@ -930,12 +943,15 @@ func (s *Store) ListDetailed() (map[string]LooseInventory, error) {
 			out[logicalName] = inventory
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
 // List returns the aggregate stored bytes for each logical loose hash.
-func (s *Store) List() (map[string]int64, error) {
-	detailed, err := s.ListDetailed()
+func (s *Store) List(ctx context.Context) (map[string]int64, error) {
+	detailed, err := s.ListDetailed(ctx)
 	if err != nil {
 		return nil, err
 	}

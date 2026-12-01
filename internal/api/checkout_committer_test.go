@@ -643,7 +643,7 @@ func TestCheckoutConflictsAllowIndependentCommits(t *testing.T) {
 							require.NoError(t, err)
 							require.Equal(t, 2, total)
 							require.Equal(t, hash, versions[0].BlobHash)
-							inventory, err := s.Blobs.ListDetailed()
+							inventory, err := s.Blobs.ListDetailed(t.Context())
 							require.NoError(t, err)
 							require.NotContains(t, inventory, "578fc60ccde2943065b5e1c589a611e716e082589afe62ffc78a99201afe1152")
 						}
@@ -1074,7 +1074,7 @@ func TestCheckoutCommitCleansPackedDuplicate(t *testing.T) {
 		require.NoError(t, s.RunCommit(t.Context(), c))
 		node, err := s.Store.NodeByID(t.Context(), duplicate.Files[0].NodeID)
 		require.NoError(t, err)
-		loose, err := s.Blobs.List()
+		loose, err := s.Blobs.List(t.Context())
 		require.NoError(t, err)
 		require.NotContains(t, loose, node.BlobHash)
 	})

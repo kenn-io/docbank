@@ -132,7 +132,7 @@ func registerStorageRegistryRoutes(api huma.API, d Deps, g *gate) {
 	}) (*storesOutput, error) {
 		stores, err := readBlobStores(ctx, d, in.Refresh)
 		if err != nil {
-			return nil, FromStoreError(err)
+			return nil, storageReportError("reading blob-store status", err)
 		}
 		result := make([]BlobStore, 0, len(stores))
 		for _, item := range stores {
@@ -527,6 +527,25 @@ func storageStoreStatuses(
 		).StorageStoreStatus)
 	}
 	return result, nil
+}
+
+// storageReportError classifies one failed storage report step while its
+// context error is still in the chain. A deadline and a cancellation get their
+// own problems, following exportProblem; every other error keeps its
+// FromStoreError mapping. The message names the step that observed the end of
+// the context. It claims no duration or cause, because a shorter caller
+// deadline or an earlier step may have used up the time.
+func storageReportError(step string, err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return NewError(http.StatusGatewayTimeout, "storage_report_timeout",
+			fmt.Sprintf("storage report timed out while %s: %v", step, err))
+	case errors.Is(err, context.Canceled):
+		return NewError(http.StatusRequestTimeout, "storage_report_canceled",
+			"storage report canceled while "+step)
+	default:
+		return FromStoreError(err)
+	}
 }
 
 type blobStoreSnapshot struct {

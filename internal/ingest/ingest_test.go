@@ -1306,14 +1306,14 @@ func checkPackedDuplicateIngestRemovesLooseCopy(t *testing.T, open ingesterFixtu
 	packed, err := ing.Blobs.Maintainer().Pack(t.Context(), packstore.PackOptions{})
 	require.NoError(t, err)
 	require.Equal(t, 1, packed.BlobsPacked)
-	loose, err := ing.Blobs.List()
+	loose, err := ing.Blobs.List(t.Context())
 	require.NoError(t, err)
 	require.Empty(t, loose)
 
 	second, err := ing.AddPaths(t.Context(), []string{path}, "/inbox")
 	require.NoError(t, err)
 	assert.Equal(t, 1, second.Skipped)
-	loose, err = ing.Blobs.List()
+	loose, err = ing.Blobs.List(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, loose)
 }
@@ -1366,7 +1366,7 @@ func TestRejectedUploadPreservesAuthorityFreeAndRemovesPackedDuplicateLooseFiles
 			bytes.NewReader(content), wrong, int64(len(content)),
 		)
 		require.ErrorIs(t, err, ErrUploadDigestMismatch)
-		loose, err := ing.Blobs.List()
+		loose, err := ing.Blobs.List(t.Context())
 		require.NoError(t, err)
 		assert.Len(t, loose, 1)
 		assert.Contains(t, loose, hash)
@@ -1380,7 +1380,7 @@ func TestRejectedUploadPreservesAuthorityFreeAndRemovesPackedDuplicateLooseFiles
 		)
 		require.NoError(t, err)
 		require.NoError(t, prepared.Discard(t.Context()))
-		loose, err := ing.Blobs.List()
+		loose, err := ing.Blobs.List(t.Context())
 		require.NoError(t, err)
 		assert.Len(t, loose, 1)
 		assert.Contains(t, loose, hash)
@@ -1404,7 +1404,7 @@ func TestRejectedUploadPreservesAuthorityFreeAndRemovesPackedDuplicateLooseFiles
 			bytes.NewReader(content), wrong, int64(len(content)),
 		)
 		require.ErrorIs(t, err, ErrUploadDigestMismatch)
-		loose, err := ing.Blobs.List()
+		loose, err := ing.Blobs.List(t.Context())
 		require.NoError(t, err)
 		assert.Empty(t, loose)
 	})
