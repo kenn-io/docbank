@@ -81,8 +81,11 @@ clean:
 	find internal/web/dist -mindepth 1 ! -name .keep -exec rm -rf {} +
 	rm -rf frontend/dist
 
+TEST_PACKAGES ?= ./...
+TEST_RUN_ARG = $(if $(filter undefined,$(origin TEST_RUN)),,-run '$(subst ','"'"',$(value TEST_RUN))')
+
 test:
-	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" ./...
+	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" $(TEST_RUN_ARG) $(TEST_PACKAGES)
 
 .PHONY: backend-coverage test-pg
 backend-coverage:
@@ -124,7 +127,7 @@ test-pg-processing:
 	$(call gotestsum,$(PG_SUITE)-processing,./internal/processing) -race -parallel 4 -count=1 -timeout 8m -tags "$(BUILD_TAGS)" -run 'Postgres$$/'
 
 test-v:
-	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" -v ./...
+	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" -v $(TEST_RUN_ARG) $(TEST_PACKAGES)
 
 openapi:
 	go run -tags "$(BUILD_TAGS)" ./cmd/docbank openapi > internal/api/openapi.yaml

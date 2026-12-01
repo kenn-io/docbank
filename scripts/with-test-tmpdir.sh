@@ -8,16 +8,17 @@
 # its own temporary directory, so concurrent runs can share it. The directory
 # must belong to the current user and be private to it.
 #
-# Hosts without /dev/shm, with less than 8 GiB free there, or where it cannot
-# run programs keep the default TMPDIR. A full parallel run holds a few GiB of
-# temporary files at once, and tests run helpers from temporary directories.
+# Preserve a caller-provided TMPDIR. Hosts without /dev/shm, with less than
+# 8 GiB free there, or where it cannot run programs keep the default TMPDIR.
+# A full parallel run holds a few GiB of temporary files at once, and tests run
+# helpers from temporary directories.
 #
 # Test processes of one run also share compiled PDFium code through
 # DOCBANK_TEST_WASM_CACHE_DIR, a new directory that is removed after the run.
 set -euo pipefail
 
 free_kib=0
-if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+if [ -z "${TMPDIR+x}" ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
 	free_kib=$(df -Pk /dev/shm | awk 'NR == 2 { print $4 }')
 fi
 if [ "${free_kib:-0}" -ge $((8 * 1024 * 1024)) ]; then

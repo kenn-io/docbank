@@ -2637,7 +2637,7 @@ rationale.
 ### Test run time
 
 `make test` and `make test-pg` run `go test` through
-`scripts/with-test-tmpdir.sh`. On Linux it points `TMPDIR` at a private
+`scripts/with-test-tmpdir.sh`. When `TMPDIR` is unset, on Linux it points it at a private
 directory under the memory-backed `/dev/shm`, because tests sync many small
 files and a disk makes each sync wait. The tests still make every sync. The
 directory stays the same between runs, so `go test` can reuse cached results.
@@ -2647,6 +2647,10 @@ The wrapper also names a new directory in `DOCBANK_TEST_WASM_CACHE_DIR`. The
 under a file lock, and the other processes load the compiled code. Add the
 call to a package whose tests start rendering PDFs. The CLI tests share one built
 `docbank` binary the same way.
+
+To run selected tests, pass packages and a Go test name pattern, for example:
+`make test TEST_PACKAGES=./internal/store TEST_RUN='^TestImportMetadata'`.
+Use the same variables with `make test-v` for verbose output.
 
 A package whose tests cannot call `t.Parallel`, because they change
 environment variables, the working directory or other process-wide state,
