@@ -1,8 +1,10 @@
 package pdfproduction
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -13,6 +15,9 @@ import (
 
 	"github.com/klippa-app/go-pdfium"
 	"github.com/stretchr/testify/require"
+	"github.com/tetratelabs/wazero"
+	"go.kenn.io/docbank/document/redaction"
+	"go.kenn.io/docbank/internal/redactiontest"
 )
 
 func TestNativeEngineRSSMonitorCause(t *testing.T) {
@@ -141,4 +146,109 @@ func forcedGCCount() uint64 {
 	sample := []metrics.Sample{{Name: "/gc/cycles/forced:gc-cycles"}}
 	metrics.Read(sample)
 	return sample[0].Value.Uint64()
+}
+
+type countingCodeLock struct {
+	locks   atomic.Int32
+	unlocks atomic.Int32
+}
+
+func (l *countingCodeLock) Lock() error {
+	l.locks.Add(1)
+	return nil
+}
+
+func (l *countingCodeLock) Unlock() error {
+	l.unlocks.Add(1)
+	return nil
+}
+
+func TestWazeroRuntimeConfigForOS(t *testing.T) {
+	require.Equal(t, wazero.NewRuntimeConfigInterpreter(), wazeroRuntimeConfig("darwin"))
+	require.NotEqual(t, wazero.NewRuntimeConfig(), wazeroRuntimeConfig("darwin"))
+	for _, goos := range []string{"linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			require.Equal(t, wazero.NewRuntimeConfig(), wazeroRuntimeConfig(goos))
+			require.NotEqual(t, wazero.NewRuntimeConfigInterpreter(), wazeroRuntimeConfig(goos))
+		})
+	}
+}
+
+func TestPDFiumInterpreterModeRenderTextAndVerify(t *testing.T) {
+	recipe := qualificationRecipe()
+	pdf := redactiontest.PDF(t, []string{"synthetic interpreter page"}, "synthetic interpreter")
+	page := redaction.Page{Number: 1, FrameSHA256: digest([]byte("frame")), Width: 85000, Height: 110000}
+
+	// Render a reference raster with the host's default runtime before switching
+	// to interpreter mode so non-darwin hosts verify pixel-exact parity.
+	var wantPixels []byte
+	if runtime.GOOS != "darwin" {
+		refEngine, err := NewPDFium(recipe)
+		require.NoError(t, err)
+		refRaster, err := refEngine.Render(t.Context(), Source{
+			StagingDirectory: t.TempDir(),
+			Reader:           bytes.NewReader(pdf),
+			Size:             int64(len(pdf)),
+			SHA256:           digest(pdf),
+		}, page, recipe)
+		require.NoError(t, err)
+		require.NoError(t, refEngine.Close())
+		wantPixels = bytes.Clone(refRaster.Pixels.Pix)
+	}
+
+	prevRuntimeConfig := newWazeroRuntimeConfig
+	prevCode, prevLock, prevWarm := wasmCode, wasmCodeLock, wasmCodeWarm.Load()
+	cache, err := wazero.NewCompilationCacheWithDir(t.TempDir())
+	require.NoError(t, err)
+	lock := &countingCodeLock{}
+	t.Cleanup(func() {
+		newWazeroRuntimeConfig = prevRuntimeConfig
+		wasmCode, wasmCodeLock = prevCode, prevLock
+		wasmCodeWarm.Store(prevWarm)
+		require.NoError(t, cache.Close(context.WithoutCancel(t.Context())))
+		debug.FreeOSMemory()
+	})
+	newWazeroRuntimeConfig = func() wazero.RuntimeConfig { return wazeroRuntimeConfig("darwin") }
+	wasmCodeWarm.Store(false)
+	ShareCompiledCode(cache, lock)
+
+	engine, err := NewPDFium(recipe)
+	require.NoError(t, err)
+	raster, err := engine.Render(t.Context(), Source{
+		StagingDirectory: t.TempDir(),
+		Reader:           bytes.NewReader(pdf),
+		Size:             int64(len(pdf)),
+		SHA256:           digest(pdf),
+	}, page, recipe)
+	require.NoError(t, err)
+	require.NoError(t, engine.Close())
+	require.Equal(t, image.Rect(0, 0, 2550, 3300), raster.Pixels.Bounds())
+	require.Equal(t, 300, raster.DPI)
+	require.Equal(t, page, raster.Page)
+	if wantPixels != nil {
+		require.True(t, bytes.Equal(wantPixels, raster.Pixels.Pix), "interpreter pixels must match compiler pixels")
+	}
+
+	extracted, err := ReadPDFTextPage(t.Context(), pdf, 0, 1, 1024)
+	require.NoError(t, err)
+	require.Equal(t, 1, extracted.Pages)
+	require.Contains(t, extracted.Text, "synthetic interpreter page")
+
+	artifact := unicodeArtifact(t)
+	var fresh bytes.Buffer
+	require.NoError(t, writeFresh(t.Context(), &fresh, &artifactSequence{pages: []PageArtifact{artifact}}, PDFWriteOptions{
+		Recipe:           recipe,
+		StagingDirectory: t.TempDir(),
+		MaxBytes:         recipe.MaxStagingBytes,
+	}))
+	freshBytes := fresh.Bytes()
+	require.NoError(t, VerifyFresh(t.Context(), bytes.NewReader(freshBytes), int64(len(freshBytes)), verificationFor(t, []PageArtifact{artifact})))
+	tampered := bytes.Replace(bytes.Clone(freshBytes), []byte("3 Tr"), []byte("0 Tr"), 1)
+	require.NotEqual(t, freshBytes, tampered)
+	require.Error(t, VerifyFresh(t.Context(), bytes.NewReader(tampered), int64(len(tampered)), verificationFor(t, []PageArtifact{artifact})))
+
+	// Only the first interpreter compilation acquires the shared-code lock;
+	// later engines reuse the cached interpreter module in memory.
+	require.Equal(t, int32(1), lock.locks.Load())
+	require.Equal(t, int32(1), lock.unlocks.Load())
 }

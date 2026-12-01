@@ -15,6 +15,8 @@ import (
 	"github.com/klippa-app/go-pdfium/webassembly"
 	"github.com/stretchr/testify/require"
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/experimental"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/canonical"
@@ -105,7 +107,11 @@ func TestFreshUnicodePDF(t *testing.T) {
 	require.NoError(t, writeFresh(t.Context(), &output, &artifactSequence{pages: []PageArtifact{artifact}}, PDFWriteOptions{Recipe: qualificationRecipe(), StagingDirectory: t.TempDir(), MaxBytes: qualificationRecipe().MaxStagingBytes}))
 	// PDFium independently interprets the PDF font program and ToUnicode CMap.
 	// The expected Unicode is manually authored, not serialized by production code.
-	pool, err := webassembly.Init(webassembly.Config{FSConfig: wazero.NewFSConfig(), MaxTotal: 1})
+	pool, err := webassembly.Init(webassembly.Config{
+		FSConfig:      wazero.NewFSConfig(),
+		RuntimeConfig: newWazeroRuntimeConfig().WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling),
+		MaxTotal:      1,
+	})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	instance, err := pool.GetInstanceWithContext(t.Context())
