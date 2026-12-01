@@ -2067,7 +2067,7 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		require.Contains(t, snapshot.Error, fake.descriptor.ID)
 		require.Contains(t, snapshot.Error, fake.descriptor.Model)
 		require.NotContains(t, snapshot.Error, "secret provider response")
-		require.Equal(t, "The embedding provider rejected its API key. Docbank tries again hourly, or at once after a daemon restart.", snapshot.ErrorSummary)
+		require.Equal(t, "Embedding provider authorization failed. Docbank tries again hourly, or at once after a daemon restart.", snapshot.ErrorSummary)
 		now = now.Add(time.Hour)
 		wake <- struct{}{}
 		synctest.Wait()
@@ -2194,7 +2194,7 @@ func TestEmbeddingWorkerPreservesPreparationFailureKinds(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Zero(t, fixture.runtime.calls())
-			require.Empty(t, worker.rejectedKeys)
+			require.Empty(t, worker.holds.items)
 			if test.failure == "" {
 				require.Empty(t, fixture.catalog.failures)
 			} else {
@@ -2822,4 +2822,38 @@ func TestEmbeddingWorkerBoundsProcessLocalRejectedPreviewCache(t *testing.T) {
 			tc.verify(t, newRejectedPreviewFixture(t))
 		})
 	}
+}
+
+func TestEmbeddingWorkerReportsRemainingAuthorizationHold(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		holds := newEmbeddingAuthorizationHolds()
+		first := document.EmbeddingDescriptor{ID: "provider-a", Model: "model-a", Fingerprint: "a"}
+		second := document.EmbeddingDescriptor{ID: "provider-b", Model: "model-b", Fingerprint: "b"}
+		holds.items[first.Fingerprint] = embeddingAuthorizationHold{descriptor: first, next: time.Now().Add(time.Hour)}
+		holds.items[second.Fingerprint] = embeddingAuthorizationHold{descriptor: second, next: time.Now().Add(time.Hour)}
+		wake := make(chan struct{})
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, supervisor.StartWorker("process:embeddings", func(ctx context.Context) error {
+			for {
+				holds.report(ctx)
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-wake:
+				}
+			}
+		}))
+		synctest.Wait()
+		require.Contains(t, supervisor.Snapshot()[0].Error, "provider-a")
+		require.Contains(t, supervisor.Snapshot()[0].Error, "provider-b")
+		holds.mu.Lock()
+		delete(holds.items, second.Fingerprint)
+		holds.mu.Unlock()
+		wake <- struct{}{}
+		synctest.Wait()
+		require.Contains(t, supervisor.Snapshot()[0].Error, "provider-a")
+		require.NotContains(t, supervisor.Snapshot()[0].Error, "provider-b")
+		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
 }

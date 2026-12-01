@@ -214,3 +214,37 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalTextBackfillSharesAuthorizationHold(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error {
+			calls++
+			return errors.New("synthetic authorization failure")
+		}}
+		fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
+		profile := setup.Service.profiles["pdf"]
+		profile.embeddingRuntimes["chunk"].classify = func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }
+		now := time.Now().UTC()
+		setup.Service.clock = func() time.Time { return now }
+		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
+		require.NoError(t, err)
+		for _, name := range []string{"one.pdf", "two.pdf"} {
+			_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), name, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+			require.NoError(t, err)
+		}
+		items, err := setup.targets(t.Context(), "", 50)
+		require.NoError(t, err)
+		require.Len(t, items, 3)
+		for _, item := range items[:2] {
+			_ = setup.process(t.Context(), item)
+		}
+		now = now.Add(59 * time.Minute)
+		_ = setup.process(t.Context(), items[0])
+		require.Equal(t, 1, calls)
+		now = now.Add(time.Minute)
+		_ = setup.process(t.Context(), items[0])
+		require.Equal(t, 2, calls)
+	})
+}

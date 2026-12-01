@@ -34,7 +34,7 @@ in name order, then moves it to the shared server with its extractor, chunks,
 comparison metric, normalization setting, and existing vectors. Only new or
 changed content needs embedding.
 
-If an embedding provider rejects its API key, `docbank jobs` names the provider
+If embedding provider authorization fails, `docbank jobs` names the provider
 and model and shows when Docbank will try again. Fix the key to resume indexing
 on the next hourly attempt. Restart the daemon to retry immediately.
 

@@ -8,9 +8,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -103,6 +105,7 @@ type EmbeddingRuntimeRegistry struct {
 	runtimes map[string]EmbeddingRuntime
 	bindings map[embeddingRuntimeBinding]EmbeddingRuntime
 	profiles map[string]store.ProcessingProfileRecord
+	holds    *embeddingAuthorizationHolds
 }
 
 type embeddingRuntimeBinding struct {
@@ -151,7 +154,7 @@ func (registry *EmbeddingRuntimeRegistry) Fingerprints() []string {
 
 func NewEmbeddingRuntimeRegistry() *EmbeddingRuntimeRegistry {
 	return &EmbeddingRuntimeRegistry{
-		profiles: make(map[string]store.ProcessingProfileRecord), runtimes: make(map[string]EmbeddingRuntime), bindings: make(map[embeddingRuntimeBinding]EmbeddingRuntime),
+		holds: newEmbeddingAuthorizationHolds(), profiles: make(map[string]store.ProcessingProfileRecord), runtimes: make(map[string]EmbeddingRuntime), bindings: make(map[embeddingRuntimeBinding]EmbeddingRuntime),
 	}
 }
 
@@ -292,7 +295,7 @@ type EmbeddingWorker struct {
 	clock                                          func() time.Time
 	wait                                           func(context.Context, time.Duration) error
 	descriptorFingerprints                         []string
-	rejectedKeys                                   map[string]time.Time
+	holds                                          *embeddingAuthorizationHolds
 	reconcileAfter                                 string
 	reconcileTextDone, reconcileImageDone          bool
 	imageAfter                                     store.ImageReconcilePosition
@@ -306,6 +309,82 @@ type EmbeddingWorker struct {
 }
 
 const embeddingRejectedKeyRetry = time.Hour
+
+type embeddingAuthorizationHold struct {
+	descriptor document.EmbeddingDescriptor
+	next       time.Time
+}
+
+type embeddingAuthorizationHolds struct {
+	mu    sync.Mutex
+	items map[string]embeddingAuthorizationHold
+	locks map[string]chan struct{}
+}
+
+func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
+	return &embeddingAuthorizationHolds{items: make(map[string]embeddingAuthorizationHold), locks: make(map[string]chan struct{})}
+}
+
+func (holds *embeddingAuthorizationHolds) ready(fingerprint string, now time.Time) bool {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	return !now.Before(holds.items[fingerprint].next)
+}
+
+func (holds *embeddingAuthorizationHolds) report(ctx context.Context) {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	keys := slices.Sorted(maps.Keys(holds.items))
+	var details []string
+	for _, key := range keys {
+		hold := holds.items[key]
+		details = append(details, fmt.Sprintf("embedding provider %s (model %s) authorization failed; next try after %s", hold.descriptor.ID, hold.descriptor.Model, hold.next.Format(time.RFC3339)))
+	}
+	if len(details) == 0 {
+		jobs.ReportError(ctx, nil)
+		return
+	}
+	jobs.ReportErrorSummary(ctx, errors.New(strings.Join(details, "; ")), "Embedding provider authorization failed. Docbank tries again hourly, or at once after a daemon restart.")
+}
+
+func (worker *EmbeddingWorker) callProvider(ctx context.Context, execution EmbeddingExecution, batch []document.EmbeddingInput, authorization document.EmbeddingAuthorization, descriptor document.EmbeddingDescriptor, fence *store.ProviderEgressFence, receipt *EmbeddingAttemptReceipt) (document.EmbeddingResult, EmbeddingProviderFailure, time.Duration, error) {
+	defer fence.Close()
+	holds := worker.holds
+	holds.mu.Lock()
+	lock := holds.locks[descriptor.Fingerprint]
+	if lock == nil {
+		lock = make(chan struct{}, 1)
+		holds.locks[descriptor.Fingerprint] = lock
+	}
+	holds.mu.Unlock()
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		return document.EmbeddingResult{}, "", 0, ctx.Err()
+	}
+	if !holds.ready(descriptor.Fingerprint, worker.clock()) {
+		return document.EmbeddingResult{}, EmbeddingProviderAuthorization, 0, errors.New("embedding provider authorization retry is delayed")
+	}
+	receipt.ProviderCalls++
+	result, err := document.ExecuteEmbedding(ctx, execution.Provider, batch, authorization)
+	if err == nil {
+		holds.mu.Lock()
+		delete(holds.items, descriptor.Fingerprint)
+		holds.mu.Unlock()
+		return result, "", 0, nil
+	}
+	if ctx.Err() != nil || errors.Is(err, document.ErrEmbeddingInvalidResult) {
+		return result, "", 0, err
+	}
+	classification, retryAfter := execution.Classify(err)
+	if classification == EmbeddingProviderAuthorization {
+		holds.mu.Lock()
+		holds.items[descriptor.Fingerprint] = embeddingAuthorizationHold{descriptor: descriptor, next: worker.clock().UTC().Add(embeddingRejectedKeyRetry)}
+		holds.mu.Unlock()
+	}
+	return result, classification, retryAfter, err
+}
 
 type embeddingReconcileState struct {
 	sweeping, settled, retry bool
@@ -357,9 +436,13 @@ func NewEmbeddingWorker(config EmbeddingWorkerConfig) (*EmbeddingWorker, error) 
 	if !injectedWait {
 		config.Wait = jobs.Wait
 	}
+	holds := newEmbeddingAuthorizationHolds()
+	if registry, ok := config.Runtime.(*EmbeddingRuntimeRegistry); ok {
+		holds = registry.holds
+	}
 	return &EmbeddingWorker{
+		holds:           holds,
 		imageRejections: make(map[store.ImagePreparationRejectionKey]struct{}),
-		rejectedKeys:    make(map[string]time.Time),
 		catalog:         config.Catalog, authority: config.Authority, blobs: config.Blobs,
 		generationBlobs: config.GenerationBlobs, runtime: config.Runtime, gate: config.Gate,
 		owner: config.Owner, leaseDuration: config.LeaseDuration, idleDelay: config.IdleDelay,
@@ -504,10 +587,11 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		}
 		var eligible []string
 		for _, fingerprint := range worker.descriptorFingerprints {
-			if !now.Before(worker.rejectedKeys[fingerprint]) {
+			if worker.holds.ready(fingerprint, now) {
 				eligible = append(eligible, fingerprint)
 			}
 		}
+		worker.holds.report(ctx)
 		if len(eligible) == 0 {
 			return processed, nil
 		}
@@ -859,19 +943,11 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, "", err
 			}
 			prior = authorized
-			receipt.ProviderCalls++
-			batchResult, err = func() (document.EmbeddingResult, error) {
-				defer fence.Close()
-				return document.ExecuteEmbedding(ctx, execution.Provider, batch, authorization)
-			}()
+			var classification EmbeddingProviderFailure
+			var retryAfter time.Duration
+			batchResult, classification, retryAfter, err = worker.callProvider(ctx, execution, batch, authorization, work.Descriptor, fence, receipt)
 			closeEmbeddingInputs(execution.Inputs)
 			if err == nil {
-				if _, rejected := worker.rejectedKeys[work.Descriptor.Fingerprint]; rejected {
-					delete(worker.rejectedKeys, work.Descriptor.Fingerprint)
-					if len(worker.rejectedKeys) == 0 {
-						jobs.ReportError(ctx, nil)
-					}
-				}
 				batchResult = normalizeEmbeddingProviderResult(batch, batchResult)
 				break
 			}
@@ -881,7 +957,6 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			if errors.Is(err, document.ErrEmbeddingInvalidResult) {
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInvalidResponse, err
 			}
-			classification, retryAfter := execution.Classify(err)
 			if classification == EmbeddingProviderInvalidResponse {
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInvalidResponse, err
 			}
@@ -898,10 +973,6 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
 			}
 			if classification == EmbeddingProviderAuthorization {
-				next := worker.clock().UTC().Add(embeddingRejectedKeyRetry)
-				worker.rejectedKeys[work.Descriptor.Fingerprint] = next
-				detail := fmt.Errorf("embedding provider %s (model %s) rejected its API key; next try after %s", work.Descriptor.ID, work.Descriptor.Model, next.Format(time.RFC3339))
-				jobs.ReportErrorSummary(ctx, detail, "The embedding provider rejected its API key. Docbank tries again hourly, or at once after a daemon restart.")
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, err
 			}
 			if classification != EmbeddingProviderTransient {
