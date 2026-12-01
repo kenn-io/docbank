@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -20,6 +21,43 @@ type contentionDriver struct {
 	docsqlite.Driver
 
 	dbs []*sql.DB
+}
+
+func TestMailboxWorkerReportsBusyDuringImport(t *testing.T) {
+	now := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now))
+		f := mailboxFixture(t)
+		r := queuedArchive(t, f, []byte(separator+"Subject: Synthetic\n\nBody\n"), "mbox")
+		ready, release := make(chan struct{}), make(chan struct{})
+		calls := 0
+		f.Mutate = func(ctx context.Context, fn func() error) error {
+			calls++
+			if calls == 2 {
+				close(ready)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return fn()
+		}
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		defer supervisor.Stop()
+		require.NoError(t, supervisor.StartWorker("mailbox", f.RunWorker))
+		<-ready
+		require.True(t, supervisor.Snapshot()[0].Busy)
+		require.Equal(t, jobs.StatusRunning, supervisor.Snapshot()[0].Status)
+		close(release)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.False(t, supervisor.Snapshot()[0].Busy)
+		j, err := f.Store.MailboxJob(t.Context(), "one", r.ID)
+		require.NoError(t, err)
+		require.Equal(t, "complete", j.State)
+		require.Equal(t, int64(1), j.Imported)
+	})
 }
 
 func TestMailboxWorkerLogsJobFailureAndProcessesNextJob(t *testing.T) {

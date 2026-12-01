@@ -857,6 +857,9 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	if idleTimeout > 0 {
 		if err := jobSupervisor.Start("daemon.idle-timeout", func(ctx context.Context) error {
 			idleWatch(ctx, tracker, idleTimeout, logger, func(ctx context.Context) (bool, error) {
+				if jobsBusy(jobSupervisor) {
+					return true, nil
+				}
 				for _, lane := range lanes {
 					pending, err := lane.Pending(ctx)
 					if pending || err != nil {
@@ -1495,6 +1498,15 @@ func listenWebOriginWithIdentity(
 		Path:   "/",
 	}
 	return listener, origin.String(), nil
+}
+
+func jobsBusy(supervisor *jobs.Supervisor) bool {
+	for _, job := range supervisor.Snapshot() {
+		if job.Status == jobs.StatusRunning && job.Busy {
+			return true
+		}
+	}
+	return false
 }
 
 // idleWatch exits an auto-started daemon after a fully quiet window so
