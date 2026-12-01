@@ -16,7 +16,7 @@ func enforceMode(path string, _ os.FileMode) error {
 		return fmt.Errorf("checking permissions of %s: %w", path, err)
 	}
 	if info.IsDir() {
-		if err := safefileio.EnsurePrivateDir(path); err != nil {
+		if err := safefileio.EnsurePrivateDirShallow(path); err != nil {
 			return fmt.Errorf("securing directory %s: %w", path, err)
 		}
 		return nil
