@@ -40,9 +40,15 @@ func checkVectorIndexSourceCapturesExactEligibleMembership(t *testing.T, open fu
 	require.NoError(t, err)
 	assert.Equal(t, revision, s.WriteRevision(), "capturing membership must not wake mutation observers")
 	assert.Equal(t, record.VectorSpace.ID, source.VectorSpaceID)
+	set, _, err := document.DecodeVectorSetV1(record.VectorSet.Payload, document.VectorBounds{MaxRows: 100_000, MaxDimension: 1_048_576, MaxBytes: len(record.VectorSet.Payload)})
+	require.NoError(t, err)
+	assert.Equal(t, set.Dimension, source.Dimensions)
+	assert.Equal(t, set.Metric, source.Metric)
+	assert.Equal(t, set.Normalization, source.Normalization)
 	assert.Equal(t, []VectorIndexMember{{
 		EmbeddingSetID: record.ID, VectorSetID: record.VectorSet.ID,
 		PayloadBlobHash: record.VectorSet.PayloadBlobHash, PayloadSize: int64(len(record.VectorSet.Payload)),
+		RowCount: len(set.Vectors), Dimensions: set.Dimension,
 	}}, source.Members)
 	assert.Equal(t, vectorIndexSourceChecksum(source.Members), source.ManifestChecksum)
 

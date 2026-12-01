@@ -6,7 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -15,7 +18,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vectorindex"
 )
 
 func TestIndexWorkerRebuildPublishesValidatedSearchableGeneration(t *testing.T) {
@@ -93,7 +98,7 @@ func TestIndexWorkerRestoreRebuildsIncludedAndReportsOmittedWithoutProvider(t *t
 	included.sources = map[string]store.VectorIndexSource{
 		includedSpace: included.source,
 		omittedSpace: {
-			VectorSpaceID: omittedSpace, ManifestChecksum: indexWorkerHash("omitted-source"),
+			VectorSpaceID: omittedSpace, Dimensions: 2, Metric: document.VectorMetricDotProduct, Normalization: document.VectorNormalizationNone, ManifestChecksum: indexWorkerHash("omitted-source"),
 			Members: []store.VectorIndexMember{missingPayload},
 		},
 	}
@@ -167,10 +172,10 @@ func newIndexCatalogFixture(t *testing.T) (*fakeIndexCatalog, string) {
 	payload, setID, err := document.EncodeVectorSetV1(set)
 	require.NoError(t, err)
 	payloadHash := indexWorkerHashBytes(payload)
-	source := store.VectorIndexSource{VectorSpaceID: space,
+	source := store.VectorIndexSource{VectorSpaceID: space, Dimensions: 2, Metric: document.VectorMetricDotProduct, Normalization: document.VectorNormalizationNone,
 		ManifestChecksum: indexWorkerHash("source-manifest"), Members: []store.VectorIndexMember{{
 			EmbeddingSetID: indexWorkerHash("embedding-set"), VectorSetID: setID,
-			PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload)),
+			PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload)), RowCount: 2, Dimensions: 2,
 		}}}
 	return &fakeIndexCatalog{source: source, sources: map[string]store.VectorIndexSource{space: source},
 		spaces: []string{space}, payloads: map[string][]byte{payloadHash: payload},
@@ -440,9 +445,10 @@ func TestIndexWorkerRestoresAndSearchesLargeDimensionVectors(t *testing.T) {
 	require.NoError(t, err)
 	payloadHash := indexWorkerHashBytes(payload)
 	catalog.payloads = map[string][]byte{payloadHash: payload}
+	catalog.source.Dimensions = dimension
 	catalog.source.Members = []store.VectorIndexMember{{
 		EmbeddingSetID: indexWorkerHash("large-dimension-embedding"), VectorSetID: setID,
-		PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload)),
+		PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload)), RowCount: 1, Dimensions: dimension,
 	}}
 	catalog.sources[space] = catalog.source
 	worker := newIndexWorkerForTest(t, catalog)
@@ -460,4 +466,72 @@ func TestIndexWorkerRestoresAndSearchesLargeDimensionVectors(t *testing.T) {
 	require.Equal(t, setID, neighbors[0].SetID)
 	require.InDelta(t, float64(1), neighbors[0].Score, 1e-12)
 	require.NoError(t, lease.Release(t.Context()))
+}
+
+func TestIndexWorkerSkipsOversizedSourceBeforeReading(t *testing.T) {
+	catalog, space := newIndexCatalogFixture(t)
+	worker := newIndexWorkerForTest(t, catalog)
+	worker.buildBounds = vectorindex.Options{MaxRows: 1}
+	duplicate := catalog.source.Members[0]
+	catalog.source.Members = append(catalog.source.Members, duplicate)
+	catalog.sources[space] = catalog.source
+	err := worker.scan(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, catalog.readCalls)
+	require.Empty(t, catalog.claim.VectorSpaceID)
+	worker.buildBounds = vectorindex.Options{}
+	require.NoError(t, worker.scan(t.Context()))
+	require.Equal(t, 1, catalog.readCalls)
+	require.Equal(t, 1, catalog.publishCalls)
+}
+
+func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		catalog, healthy := newIndexCatalogFixture(t)
+		worker := newIndexWorkerForTest(t, catalog)
+		worker.buildBounds = vectorindex.Options{MaxRows: 2}
+		var spaces []string
+		for i := range 40 {
+			space := indexWorkerHash(fmt.Sprintf("oversized-%d", i))
+			source := catalog.source
+			source.VectorSpaceID = space
+			source.ManifestChecksum = indexWorkerHash(fmt.Sprintf("manifest-%d", i))
+			source.Members = append([]store.VectorIndexMember(nil), source.Members...)
+			source.Members[0].RowCount = 3
+			source.Members[0].PayloadSize += 100
+			catalog.sources[space] = source
+			spaces = append(spaces, space)
+		}
+		catalog.spaces = append(spaces, healthy)
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		step := make(chan struct{})
+		require.NoError(t, supervisor.StartWorker("process:vector-indexes", func(ctx context.Context) error {
+			for range step {
+				if err := worker.scan(ctx); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		step <- struct{}{}
+		synctest.Wait()
+		job := supervisor.Snapshot()[0]
+		require.Greater(t, len(job.Error), 4096)
+		for _, space := range spaces {
+			require.Contains(t, job.Error, space)
+		}
+		require.NotContains(t, job.Error, "\n")
+		require.Equal(t, 1, catalog.readCalls)
+		require.Equal(t, 1, catalog.publishCalls)
+		delete(catalog.sources, spaces[0])
+		catalog.spaces = append(spaces[1:], healthy)
+		step <- struct{}{}
+		synctest.Wait()
+		job = supervisor.Snapshot()[0]
+		require.NotContains(t, job.Error, spaces[0])
+		require.True(t, strings.Contains(job.Error, spaces[1]))
+		require.Equal(t, 1, catalog.readCalls)
+		close(step)
+		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
 }

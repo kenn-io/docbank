@@ -129,6 +129,21 @@ func ReportError(ctx context.Context, err error) {
 	ReportErrorSummary(ctx, err, "")
 }
 
+// ReportErrors records a batch of individually bounded errors on one line.
+func ReportErrors(ctx context.Context, errs []error) {
+	messages := make([]string, 0, len(errs))
+	for _, err := range errs {
+		if err != nil {
+			messages = append(messages, strings.NewReplacer("\n", " ", "\r", " ").Replace(boundedError(err)))
+		}
+	}
+	if report, ok := ctx.Value(reportErrorsKey{}).(func(string)); ok {
+		report(strings.Join(messages, "; "))
+	}
+}
+
+type reportErrorsKey struct{}
+
 // ReportErrorSummary records a detailed error and a browser-safe summary.
 func ReportErrorSummary(ctx context.Context, err error, summary string) {
 	if report, ok := ctx.Value(reportErrorKey{}).(func(error, string)); ok {
@@ -231,6 +246,11 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 			job.Error = boundedError(err)
 			job.ErrorSummary = summary
 		}
+	})
+	ctx = context.WithValue(ctx, reportErrorsKey{}, func(message string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		job.Error, job.ErrorSummary = message, ""
 	})
 	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy bool) {
 		s.mu.Lock()

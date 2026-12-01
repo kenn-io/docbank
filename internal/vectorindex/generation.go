@@ -33,6 +33,15 @@ const (
 	defaultMaxBytes         = int64(512 << 20)
 )
 
+// ErrGenerationTooLarge identifies a generation that exceeds its byte limit.
+var ErrGenerationTooLarge = errors.New("vector index generation exceeds byte bounds")
+
+// ErrGenerationTooManyRows and ErrGenerationTooManySets identify capacity limits.
+var (
+	ErrGenerationTooManyRows = errors.New("vector index source allocation exceeds build bounds")
+	ErrGenerationTooManySets = errors.New("vector index manifest membership exceeds bounds")
+)
+
 var generationHeaderSize = uint32(len(generationDomain) + 4 + 4 + 8*6 + 4)
 
 // Manifest is the canonical logical membership authority for one projection.
@@ -109,6 +118,9 @@ type buildProjection struct {
 
 // NewManifest constructs sorted logical membership and its complete checksum.
 func NewManifest(setIDs []string) (Manifest, error) {
+	if len(setIDs) > defaultMaxRows {
+		return Manifest{}, validateManifest(Manifest{SetIDs: setIDs})
+	}
 	canonical := append([]string(nil), setIDs...)
 	slices.Sort(canonical)
 	manifest := Manifest{SetIDs: canonical}
@@ -180,8 +192,11 @@ func preflightBuildProjection(manifest Manifest, sets []document.VectorSetV1, bo
 			return buildProjection{}, errors.New("vector index source allocation exceeds build bounds")
 		}
 		if len(set.Vectors) == 0 || len(set.InputKeys) != len(set.Vectors) ||
-			len(set.InputChecksums) != len(set.Vectors) || len(set.Vectors) > bounds.MaxRows-projection.rowCount {
+			len(set.InputChecksums) != len(set.Vectors) {
 			return buildProjection{}, errors.New("vector index source allocation exceeds build bounds")
+		}
+		if len(set.Vectors) > bounds.MaxRows-projection.rowCount {
+			return buildProjection{}, fmt.Errorf("%w: needs at least %d rows, over the %d row limit", ErrGenerationTooManyRows, projection.rowCount+len(set.Vectors), bounds.MaxRows)
 		}
 		if setIndex == 0 {
 			projection.space, projection.metric = set.VectorSpaceFingerprint, set.Metric
@@ -225,6 +240,69 @@ func preflightBuildProjection(manifest Manifest, sets []document.VectorSetV1, bo
 	}
 	projection.sections = sections
 	return projection, nil
+}
+
+// SourceSetSize describes a distinct canonical set without loading its payload.
+type SourceSetSize struct {
+	Rows, Dimensions int
+	PayloadSize      int64
+}
+
+// PreflightSource checks the exact encoded generation size from catalog metadata.
+func PreflightSource(space, metric, normalization string, dimension int, sets []SourceSetSize, options Options) (uint64, error) {
+	bounds, err := normalizeOptions(options)
+	if err != nil {
+		return 0, err
+	}
+	if !validFingerprint(space) || !document.IsValidVectorMetric(metric) || !validNormalization(normalization) || dimension < 1 || dimension > bounds.MaxDimension {
+		return 0, errors.New("vector index source has an invalid descriptor")
+	}
+	if len(sets) == 0 {
+		return 0, errors.New("vector index requires at least one logical row")
+	}
+	if len(sets) > defaultMaxRows {
+		return 0, fmt.Errorf("%w: needs %d sets, over the %d set limit", ErrGenerationTooManySets, len(sets), defaultMaxRows)
+	}
+	var metadata, rows uint64
+	header := document.VectorSetV1HeaderLength(space, metric, normalization)
+	for _, set := range sets {
+		if set.Rows < 1 || set.Dimensions != dimension || set.PayloadSize < 1 {
+			return 0, errors.New("vector index source has invalid set metadata")
+		}
+		vectors, ok := checkedProduct(uint64(set.Rows), uint64(dimension), 4)
+		minimum, ok2 := checkedAdd(header, vectors)
+		if !ok || !ok2 || uint64(set.PayloadSize) < minimum {
+			return 0, errors.New("vector index source has inconsistent set size")
+		}
+		identities := uint64(set.PayloadSize) - minimum
+		minIdentities, ok := checkedProduct(uint64(set.Rows), 4+1+4+sha256.Size*2)
+		if !ok || identities < minIdentities {
+			return 0, errors.New("vector index source has inconsistent identity size")
+		}
+		setIDs, ok := checkedProduct(uint64(set.Rows), 4+sha256.Size*2)
+		metadata, ok2 = checkedAdd(metadata, identities)
+		if !ok || !ok2 {
+			return 0, errors.New("vector index source metadata overflows")
+		}
+		metadata, ok = checkedAdd(metadata, setIDs)
+		rows, ok2 = checkedAdd(rows, uint64(set.Rows))
+		if !ok || !ok2 {
+			return 0, errors.New("vector index source metadata overflows")
+		}
+	}
+	if rows > uint64(bounds.MaxRows) {
+		return 0, fmt.Errorf("%w: needs %d rows, over the %d row limit", ErrGenerationTooManyRows, rows, bounds.MaxRows)
+	}
+	for _, value := range []string{generationLayout, strings.Repeat("0", sha256.Size*2), space, metric, normalization} {
+		if err := addFramedStringLength(&metadata, value); err != nil {
+			return 0, err
+		}
+	}
+	sections, err := computeSections(metadata, int(rows), dimension, bounds.MaxBytes)
+	if err != nil {
+		return 0, err
+	}
+	return sections.totalLength, nil
 }
 
 // OpenGeneration reads and completely validates one exact generation before
@@ -508,8 +586,11 @@ func normalizeOptions(options Options) (Options, error) {
 }
 
 func validateManifest(manifest Manifest) error {
-	if len(manifest.SetIDs) == 0 || len(manifest.SetIDs) > defaultMaxRows {
+	if len(manifest.SetIDs) == 0 {
 		return errors.New("vector index manifest membership exceeds bounds")
+	}
+	if len(manifest.SetIDs) > defaultMaxRows {
+		return fmt.Errorf("%w: needs %d sets, over the %d set limit", ErrGenerationTooManySets, len(manifest.SetIDs), defaultMaxRows)
 	}
 	for index, setID := range manifest.SetIDs {
 		if !validFingerprint(setID) {
@@ -555,8 +636,11 @@ func computeSections(metadataLength uint64, rows, dimension int, maxBytes int64)
 	vectorOffset, metadataOK := checkedAdd(uint64(generationHeaderSize), metadataLength)
 	checksumOffset, vectorOK := checkedAdd(vectorOffset, vectorLength)
 	totalLength, totalOK := checkedAdd(checksumOffset, generationChecksumBytes)
-	if !ok || !metadataOK || !vectorOK || !totalOK || totalLength > uint64(maxBytes) {
+	if !ok || !metadataOK || !vectorOK || !totalOK {
 		return generationSections{}, errors.New("vector index generation exceeds byte bounds")
+	}
+	if totalLength > uint64(maxBytes) {
+		return generationSections{}, fmt.Errorf("%w: needs %d bytes (%.1f MiB), over the %d byte (%g MiB) limit", ErrGenerationTooLarge, totalLength, float64(totalLength)/(1<<20), maxBytes, float64(maxBytes)/(1<<20))
 	}
 	return generationSections{uint64(generationHeaderSize), metadataLength, vectorOffset, vectorLength, checksumOffset, totalLength}, nil
 }

@@ -125,6 +125,11 @@ type VectorBounds struct {
 	MaxBytes     int
 }
 
+// VectorSetV1HeaderLength returns the encoded header length for a descriptor.
+func VectorSetV1HeaderLength(space, metric, normalization string) uint64 {
+	return uint64(len(vectorSetV1Magic) + 4 + 3*4 + len(space) + len(metric) + len(normalization) + 8)
+}
+
 // EncodeVectorSetV1 emits the platform-independent vector-set/v1 framing and
 // a SHA-256 over its domain prefix followed by the exact emitted bytes.
 func EncodeVectorSetV1(set VectorSetV1) ([]byte, string, error) {
