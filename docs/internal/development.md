@@ -2650,6 +2650,7 @@ call to a package whose tests start rendering PDFs. The CLI tests share one buil
 
 To run selected tests, pass packages and a Go test name pattern, for example:
 `make test TEST_PACKAGES=./internal/store TEST_RUN='^TestImportMetadata'`.
+Use the same variables with `make test-v` for verbose output.
 
 A package whose tests cannot call `t.Parallel`, because they change
 environment variables, the working directory or other process-wide state,

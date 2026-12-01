@@ -85,7 +85,7 @@ TEST_PACKAGES ?= ./...
 TEST_RUN ?= .
 
 test:
-	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" -run '$(TEST_RUN)' $(TEST_PACKAGES)
+	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" -run '$(subst ','"'"',$(value TEST_RUN))' $(TEST_PACKAGES)
 
 .PHONY: backend-coverage test-pg
 backend-coverage:
@@ -127,7 +127,7 @@ test-pg-processing:
 	$(call gotestsum,$(PG_SUITE)-processing,./internal/processing) -race -parallel 4 -count=1 -timeout 8m -tags "$(BUILD_TAGS)" -run 'Postgres$$/'
 
 test-v:
-	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" -v ./...
+	scripts/with-test-tmpdir.sh go test -timeout 20m -tags "$(BUILD_TAGS)" -v -run '$(subst ','"'"',$(value TEST_RUN))' $(TEST_PACKAGES)
 
 openapi:
 	go run -tags "$(BUILD_TAGS)" ./cmd/docbank openapi > internal/api/openapi.yaml
