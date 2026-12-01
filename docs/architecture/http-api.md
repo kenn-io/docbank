@@ -2651,11 +2651,16 @@ reports through the same per-file failure protocol while other files in the
 request keep the normal partial-import behavior.
 
 An unlabeled filesystem import with unchanged content and source details creates
-no collection and leaves node revisions unchanged, including with `replace: true`.
-A scan collection includes the files it records. Changing the order of source roots does not count as
-a change. Recording new membership advances the affected node's revision. Within one run, the same observation is idempotent. An equal
-unkeyed `POST /uploads` retry also leaves the revision unchanged and does not
-expose an unused run identifier.
+no collection and leaves node revisions unchanged, including with `replace:
+true`. A scan collection holds only the files the scan records. An unlabeled
+scan does not record unchanged files; a labeled scan still records them. For an
+unlabeled scan that finds 20 unchanged files and one new file, the new
+collection contains only the new file, and the 20 unchanged files stay in their
+earlier collections. Changing the order of source roots does not count as a
+change. Recording new membership advances the affected node's revision. Within
+one run, the same observation is idempotent. An equal unkeyed `POST /uploads`
+retry also leaves the revision unchanged and does not expose an unused run
+identifier.
 
 Because they grant "read any daemon-readable local path," `POST /ingest` and
 `POST /ingest/stream` check `RemoteAddr` on every request and are **restricted
