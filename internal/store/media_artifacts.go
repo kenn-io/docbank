@@ -256,7 +256,7 @@ func (s *Store) sealMediaContentTx(
 			return ContentVersion{}, ErrMediaOperationConflict
 		}
 		matched, err := activeProvenanceMatchesTx(ctx, tx, existing.ID,
-			callerSuppliedSourceKindPrefix+"media", description, reference, "")
+			callerSuppliedSourceKindPrefix+"media", description, reference, "", false)
 		if err != nil {
 			return ContentVersion{}, err
 		}

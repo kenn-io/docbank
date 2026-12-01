@@ -5,6 +5,8 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -681,6 +683,7 @@ type filesystemIngest struct {
 	directories       []*ingestDirectory // Deferred plans, including the destination.
 	admissionRejected bool
 	pending           []pendingLocalFile
+	unchanged         []store.UnchangedIngest
 }
 
 func (files *filesystemIngest) applyResolution(
@@ -936,7 +939,6 @@ func (files *filesystemIngest) recordOutcome(
 		rep.Failed = append(rep.Failed, FileError{Path: reportPath(sourcePath), Err: err})
 	} else {
 		files.applyResolution(resolution)
-		rep.IngestID = files.run.ID()
 		if added {
 			rep.Added++
 		} else {
@@ -972,12 +974,12 @@ func (files *filesystemIngest) observeReplacement(
 }
 
 func (files *filesystemIngest) recordReplacement(
-	ctx context.Context, parent *ingestDirectory, sourcePath string,
+	ctx context.Context, run store.IngestRun, parent *ingestDirectory, sourcePath string,
 	content localFileContent, observed *store.Node,
 ) (added bool, resolution store.IngestDirectoryResolution, err error) {
 	if observed.ID != 0 {
 		_, added, err = files.ing.Store.ReplaceContentForIngest(
-			ctx, files.run, observed.ID, observed.Revision,
+			ctx, run, observed.ID, observed.Revision,
 			content.hash, content.size, content.mimeType, sourcePath, content.mtime,
 			content.physical,
 		)
@@ -988,12 +990,12 @@ func (files *filesystemIngest) recordReplacement(
 	}
 	if parent.plan == nil {
 		_, err = files.ing.Store.IngestFileExact(
-			ctx, files.run, parent.id, filepath.Base(sourcePath), content.hash,
+			ctx, run, parent.id, filepath.Base(sourcePath), content.hash,
 			content.size, content.mimeType, sourcePath, content.mtime, content.physical,
 		)
 	} else {
 		_, resolution, err = files.ing.Store.IngestFileExactPlanned(
-			ctx, files.run, *parent.plan, filepath.Base(sourcePath), content.hash,
+			ctx, run, *parent.plan, filepath.Base(sourcePath), content.hash,
 			content.size, content.mimeType, sourcePath, content.mtime, content.physical,
 		)
 	}
@@ -1004,16 +1006,16 @@ func (files *filesystemIngest) recordReplacement(
 }
 
 func (files *filesystemIngest) recordPreparedFile(
-	ctx context.Context, parent *ingestDirectory, sourcePath string, content localFileContent,
+	ctx context.Context, run store.IngestRun, parent *ingestDirectory, sourcePath string, content localFileContent,
 ) (added bool, resolution store.IngestDirectoryResolution, err error) {
 	if parent.plan == nil {
 		_, added, err = files.ing.Store.IngestFileWithMembership(
-			ctx, files.run, parent.id, filepath.Base(sourcePath), content.hash, content.size,
+			ctx, run, parent.id, filepath.Base(sourcePath), content.hash, content.size,
 			content.mimeType, sourcePath, content.mtime, content.physical,
 		)
 	} else {
 		_, added, resolution, err = files.ing.Store.IngestFileWithMembershipPlanned(
-			ctx, files.run, *parent.plan, filepath.Base(sourcePath), content.hash, content.size,
+			ctx, run, *parent.plan, filepath.Base(sourcePath), content.hash, content.size,
 			content.mimeType, sourcePath, content.mtime, content.physical,
 		)
 	}
@@ -1058,11 +1060,12 @@ func sourceTreePath(sourceRoot, walkRoot, walkPath string) string {
 }
 
 type localFileContent struct {
-	hash     string
-	size     int64
-	mimeType string
-	mtime    string
-	physical store.BlobPhysical
+	hash        string
+	size        int64
+	mimeType    string
+	mtime       string
+	physical    store.BlobPhysical
+	fingerprint localFileFingerprint
 }
 
 type localFileFingerprint struct {
@@ -1147,7 +1150,7 @@ func (ing *Ingester) readLocalFileWith(
 // a packed duplicate that another writer may still be verifying.
 func (ing *Ingester) prepareLocalFileWith(
 	ctx context.Context, open localFileOpener, sourcePath string, progress *progressTracker,
-	expected *localFileFingerprint,
+	expected *localFileFingerprint, inspect ...bool,
 ) (result localFileContent, retErr error) {
 	// No-follow plus fstat, not the earlier Lstat/WalkDir classification:
 	// the file could have been swapped since, and "symlinks are skipped"
@@ -1169,6 +1172,7 @@ func (ing *Ingester) prepareLocalFileWith(
 	}
 	withChange := expected != nil && expected.change != 0
 	initialFingerprint := fingerprintOpenFile(f, info, withChange)
+	result.fingerprint = initialFingerprint
 	if expected != nil && !initialFingerprint.matches(*expected) {
 		return result, fmt.Errorf("%s: observed file was replaced before opening: %w",
 			sourcePath, ErrSourceChanged)
@@ -1194,14 +1198,26 @@ func (ing *Ingester) prepareLocalFileWith(
 	if progress != nil {
 		content = progressReader{Reader: f, ctx: ctx, tracker: progress}
 	}
-	written, err := ing.Blobs.WriteDetailedContext(ctx, content)
-	if err != nil {
-		return result, fmt.Errorf("storing content of %s: %w", sourcePath, err)
-	}
-	result.hash, result.size = written.Hash, written.Size
-	result.physical, err = physicalReceipt(written)
-	if err != nil {
-		return result, fmt.Errorf("recording physical content of %s: %w", sourcePath, err)
+	if len(inspect) > 0 && inspect[0] {
+		hash := sha256.New()
+		result.size, err = io.Copy(hash, io.LimitReader(blob.ReaderWithContext(ctx, content), blob.MaxIngestBytes+1))
+		if err != nil {
+			return result, fmt.Errorf("reading %s: %w", sourcePath, err)
+		}
+		if result.size > blob.MaxIngestBytes {
+			return result, fmt.Errorf("%s: file exceeds ingest size limit", sourcePath)
+		}
+		result.hash = hex.EncodeToString(hash.Sum(nil))
+	} else {
+		written, err := ing.Blobs.WriteDetailedContext(ctx, content)
+		if err != nil {
+			return result, fmt.Errorf("storing content of %s: %w", sourcePath, err)
+		}
+		result.hash, result.size = written.Hash, written.Size
+		result.physical, err = physicalReceipt(written)
+		if err != nil {
+			return result, fmt.Errorf("recording physical content of %s: %w", sourcePath, err)
+		}
 	}
 	after, err := f.Stat()
 	if err != nil {

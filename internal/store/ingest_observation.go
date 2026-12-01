@@ -9,9 +9,114 @@ import (
 	"go.kenn.io/docbank/internal/query"
 )
 
+// UnchangedIngest captures the version and source observed by a filesystem scan.
+type UnchangedIngest struct {
+	NodeID    int64
+	VersionID string
+	Path      string
+	Mtime     string
+}
+
+// UnchangedIngestSource checks a source without publishing a run.
+func (s *Store) UnchangedIngestSource(ctx context.Context, run IngestRun, parentID int64, name string, replacementID int64, blobHash string, size int64, path, mtime string) (observation UnchangedIngest, unchanged bool, err error) {
+	operational := requireOperationalIngestRun(run) == nil
+	if run.initialLabel != nil || !operational {
+		return observation, false, nil
+	}
+	name, err = NormalizeName(name)
+	if err != nil {
+		return observation, false, err
+	}
+	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
+		id := replacementID
+		if id == 0 {
+			var err error
+			id, err = findIngestMatchTx(ctx, tx, parentID, name, blobHash, run.record.SourceKind, path)
+			if err != nil || id == 0 {
+				return err
+			}
+		}
+		node, err := nodeByIDTx(ctx, tx, id)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if node.TrashedAt != nil || node.IsDir() || node.BlobHash != blobHash || node.Size != size {
+			return nil
+		}
+		unchanged, err = activeProvenanceMatchesTx(ctx, tx, id, run.record.SourceKind, run.record.SourceDesc, path, mtime, true)
+		if unchanged {
+			observation = UnchangedIngest{NodeID: id, VersionID: node.CurrentVersionID, Path: path, Mtime: mtime}
+		}
+		return err
+	})
+	return observation, unchanged, err
+}
+
+// StaleIngestObservation identifies a buffered observation whose version changed.
+type StaleIngestObservation struct{ Observation UnchangedIngest }
+
+func (e *StaleIngestObservation) Error() string {
+	return fmt.Sprintf("stale observation %s: %v", e.Observation.Path, ErrStaleRevision)
+}
+func (e *StaleIngestObservation) Unwrap() error { return ErrStaleRevision }
+
+// ObserveUnchangedIngest records an observation while its version remains current.
+func (s *Store) ObserveUnchangedIngest(ctx context.Context, run IngestRun, observation UnchangedIngest) error {
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		return s.observeUnchangedIngestTx(ctx, tx, run, observation)
+	})
+}
+
+func (s *Store) observeDeferredIngestTx(ctx context.Context, tx *sql.Tx, run IngestRun) error {
+	for _, observation := range run.deferred {
+		if err := s.observeUnchangedIngestTx(ctx, tx, run, observation); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) observeUnchangedIngestTx(ctx context.Context, tx *sql.Tx, run IngestRun, observation UnchangedIngest) error {
+	if err := requireOperationalIngestRun(run); err != nil {
+		return err
+	}
+	var mtime *string
+	if observation.Mtime != "" {
+		mtime = &observation.Mtime
+	}
+	fact := metadataProvenance{Type: metadataProvenanceType, NodeID: observation.NodeID, IngestID: run.ID(), OriginalPath: observation.Path, OriginalMTime: mtime}
+	identity, err := provenanceIdentity(fact)
+	if err != nil {
+		return err
+	}
+	fact.Identity = identity
+	if err := validateProvenanceRecord(fact); err != nil {
+		return err
+	}
+	node, err := nodeByIDTx(ctx, tx, observation.NodeID)
+	if errors.Is(err, ErrNotFound) {
+		return &StaleIngestObservation{observation}
+	}
+	if err != nil {
+		return err
+	}
+	if node.TrashedAt != nil || node.IsDir() || node.CurrentVersionID != observation.VersionID {
+		return &StaleIngestObservation{observation}
+	}
+	added, err := s.ensureIngestRunForMutationTx(ctx, tx, run)
+	if err != nil {
+		return err
+	}
+	_, err = s.observeOperationalIngestTx(ctx, tx, run, node, fact, added, observation.VersionID)
+	return err
+}
+
 // IngestFileWithMembership performs one logical operational import. When the
-// bytes already identify an existing node, it records that node as a member of
-// run without creating a content version or reporting added content.
+// bytes already identify an existing node, it records new source evidence as
+// membership without creating a content version or reporting added content.
 func (s *Store) IngestFileWithMembership(
 	ctx context.Context, run IngestRun, parentID int64,
 	name, blobHash string, size int64, mimeType, originalPath, originalMtime string,

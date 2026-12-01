@@ -2644,21 +2644,19 @@ blob never receives node authority.
 One request equals one logical ingest run, and `ingest_id` appears only after
 at least one document observation commits. Because of that, a partial import
 returns the run owning its successful files alongside individual failures,
-while a scan, an excluded-only request, or an all-failed request returns no
+while an unchanged scan, an excluded-only request, or an all-failed request returns no
 `ingest_id` and creates no collection or label authority. An initial label
 collision, or an initial label attempted after permanent audit enrollment,
 reports through the same per-file failure protocol while other files in the
 request keep the normal partial-import behavior.
 
-Repeating a logical filesystem import starts a new run and records the existing
-same-content node as a member without creating a content version. That new
-provenance advances the node revision even when `collection_label` and
-`replace` are omitted or `replace: true` sees identical bytes. A client holding
-the previous ETag must re-read the node before writing (the old `If-Match`
-returns `412 stale_revision`). Within one run, the same observation
-is idempotent. The separate unkeyed `POST /uploads` retry contract stays
-unchanged: an equal retry returns the existing node without changing its
-revision and does not expose an unused run identifier.
+An unlabeled filesystem import with unchanged content and source details creates
+no collection and leaves node revisions unchanged, including with `replace: true`.
+A run with a label, new content, or new source details collects its successful
+files. Membership advances node revisions, so clients must refresh old ETags
+before writing. Within one run, the same observation is idempotent. An equal
+unkeyed `POST /uploads` retry also leaves the revision unchanged and does not
+expose an unused run identifier.
 
 Because they grant "read any daemon-readable local path," `POST /ingest` and
 `POST /ingest/stream` check `RemoteAddr` on every request and are **restricted

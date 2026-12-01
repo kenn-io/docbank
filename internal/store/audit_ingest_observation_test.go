@@ -167,21 +167,22 @@ func TestAuditedReplacementForIngestRecordsBothTransitions(t *testing.T) {
 	run, err := s.BeginIngest(t.Context(), "filesystem", "Replacement import")
 	require.NoError(t, err)
 
+	pending := []UnchangedIngest{{NodeID: file.ID, VersionID: file.CurrentVersionID, Path: "/synthetic/earlier.txt"}}
 	receipt, changed, err := s.ReplaceContentForIngest(
-		t.Context(), run, file.ID, file.Revision, fakeHash("b2"), 8,
+		t.Context(), run.WithDeferredObservations(pending), file.ID, file.Revision, fakeHash("b2"), 8,
 		"text/markdown", "/synthetic/report.txt", "",
 	)
 	require.NoError(t, err)
 	assert.True(t, changed)
-	assert.Equal(t, file.Revision+2, receipt.Node.Revision)
+	assert.Equal(t, file.Revision+3, receipt.Node.Revision)
 	assert.Equal(t, receipt.Version.ID, receipt.Node.CurrentVersionID)
 	binding := bindingForIngest(t, s, receipt.Version.ID, run.ID())
 	assert.Equal(t, receipt.Version.ID, binding.ContentVersionID)
 	var dirtyRevision int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT revision FROM document_event_dirty
 		WHERE content_version_id=?`, receipt.Version.ID).Scan(&dirtyRevision))
-	assert.Equal(t, []string{"content_replace", "ingest_observe"},
-		auditEventKindsAfterEnrollment(t, s, 3))
+	assert.Equal(t, []string{"ingest_observe", "content_replace", "ingest_observe"},
+		auditEventKindsAfterEnrollment(t, s, 4))
 
 	replayed, changed, err := s.ReplaceContentForIngest(
 		t.Context(), run, receipt.Node.ID, receipt.Node.Revision, fakeHash("b2"), 8,
@@ -195,8 +196,8 @@ func TestAuditedReplacementForIngestRecordsBothTransitions(t *testing.T) {
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT revision FROM document_event_dirty
 		WHERE content_version_id=?`, receipt.Version.ID).Scan(&replayDirtyRevision))
 	assert.Equal(t, dirtyRevision, replayDirtyRevision)
-	assert.Equal(t, []string{"content_replace", "ingest_observe"},
-		auditEventKindsAfterEnrollment(t, s, 3))
+	assert.Equal(t, []string{"ingest_observe", "content_replace", "ingest_observe"},
+		auditEventKindsAfterEnrollment(t, s, 4))
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 }
 
