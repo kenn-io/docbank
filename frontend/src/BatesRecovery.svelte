@@ -17,8 +17,15 @@
     active: boolean;
     unauthorized: (cause: unknown) => boolean;
     children: Snippet<[BatesExport]>;
+    recipientPackage?: Snippet<[BatesExport]>;
   }
-  let { session, active = $bindable(false), unauthorized, children }: Props = $props();
+  let {
+    session,
+    active = $bindable(false),
+    unauthorized,
+    children,
+    recipientPackage,
+  }: Props = $props();
   let input = $state("");
   let submitted = $state("");
   let items = $state<BatesCandidate[]>([]);
@@ -198,6 +205,9 @@
                       : "."}
                   </p>
                 </div>
+                {#if detail.kind === "Numbered redaction" && recipientPackage}
+                  {@render recipientPackage(detail.receipt)}
+                {/if}
               {/if}
             </div>
           </Disclosure>
