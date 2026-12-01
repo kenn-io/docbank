@@ -2354,6 +2354,9 @@ CREATE INDEX visual_preview_generations_output
 CREATE INDEX embedding_jobs_ready
     ON {{schema}}.embedding_jobs(state,available_at,job_id);
 
+CREATE INDEX embedding_jobs_failure_state
+    ON {{schema}}.embedding_jobs(failure_code,state);
+
 CREATE INDEX embedding_jobs_generation
     ON {{schema}}.embedding_jobs(generation_id);
 

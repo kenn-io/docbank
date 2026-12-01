@@ -436,6 +436,13 @@ func TestEmbeddingOutageRecoveryBecomesSearchable(t *testing.T) {
 	provider := newRecoveryProvider(t, f.request.Descriptor)
 	service := f.service(t, provider.Descriptor(), provider)
 	f.grant(t, service, true)
+	other, err := f.catalog.ContentVersionByID(t.Context(), f.versions[0])
+	require.NoError(t, err)
+	selector := Selector{Profile: "current", NodeID: other.NodeID, ContentVersionID: other.ID}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.NoError(t, err)
 	receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(append(mediatest.PDF(), []byte("\n% outage document")...)))
 	require.NoError(t, err)
 	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "outage.pdf", receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
@@ -479,20 +486,49 @@ func TestEmbeddingOutageRecoveryBecomesSearchable(t *testing.T) {
 	status, err = f.catalog.EmbeddingJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "completed", status.State)
+	indexed := make(chan struct{}, 1)
+	gate := newTestOperationGate()
 	index, err := NewIndexWorker(IndexWorkerConfig{
-		Catalog: f.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "outage-index",
-		BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Second,
+		Catalog: f.catalog, Owner: "outage-index", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Second,
+		Mutate: func(ctx context.Context, fn func() error) error {
+			if err := gate.MutateContext(ctx, fn); err != nil {
+				return err
+			}
+			head, headErr := f.catalog.ActiveVectorIndexHead(ctx, request.VectorSpaceID)
+			source, sourceErr := f.catalog.CaptureVectorIndexSource(ctx, request.VectorSpaceID)
+			if headErr == nil && sourceErr == nil && head.SourceManifestChecksum == source.ManifestChecksum {
+				select {
+				case indexed <- struct{}{}:
+				default:
+				}
+			}
+			return nil
+		},
 		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 			return f.catalog.ReadVectorIndexVectorSet(ctx, f.blobs, member)
 		},
 	})
 	require.NoError(t, err)
-	_, err = index.Rebuild(t.Context(), request.VectorSpaceID)
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan error, 1)
+	go func() {
+		defer close(finished)
+		finished <- index.Run(ctx)
+	}()
+	defer func() { cancel(); <-finished }()
+	select {
+	case <-indexed:
+	case err := <-finished:
+		t.Fatalf("index worker stopped before publishing: %v", err)
+	case <-t.Context().Done():
+		t.Fatal("index worker did not publish")
+	}
+	cancel()
+	require.ErrorIs(t, <-finished, context.Canceled)
+	search, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{version.ID, other.ID}}, Query: "synthetic", Mode: "semantic", Limit: 2})
 	require.NoError(t, err)
-	search, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{version.ID}}, Query: "synthetic", Mode: "semantic", Limit: 1})
-	require.NoError(t, err)
-	require.Len(t, search.Results, 1)
-	require.Equal(t, version.ID, search.Results[0].Document.ContentVersionID)
+	require.Len(t, search.Results, 2)
+	assert.ElementsMatch(t, []string{version.ID, other.ID}, []string{search.Results[0].Document.ContentVersionID, search.Results[1].Document.ContentVersionID})
 }
 
 func TestEmbeddingUpgradeRetainsLocalSimilarityAfterConsentRevocation(t *testing.T) {
