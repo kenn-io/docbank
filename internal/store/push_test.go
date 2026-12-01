@@ -9,6 +9,43 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPushPreviousHash(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, previous, upload, outcome string
+		stale, invalid                  bool
+	}{
+		{"stale", fakeHash("a1"), fakeHash("c3"), "", true, false},
+		{"absent", PushSourceAbsent, fakeHash("c3"), "", true, false},
+		{"current", fakeHash("b2"), fakeHash("a1"), "updated", false, false},
+		{"same bytes", fakeHash("a1"), fakeHash("b2"), "skipped", false, false},
+		{"old client", "", fakeHash("a1"), "updated", false, false},
+		{"invalid", "wrong", fakeHash("c3"), "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			source := PushSource{Name: "laptop", Ref: "file.txt"}
+			content := PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("b2"), Size: 3, MIMEType: "text/plain"}
+			original, _, err := s.AcceptPush(t.Context(), source, content)
+			require.NoError(t, err)
+			content.RunID, content.Hash, content.PreviousHash = testRunID(t), tc.upload, tc.previous
+			node, outcome, err := s.AcceptPush(t.Context(), source, content)
+			if tc.stale || tc.invalid {
+				require.Error(t, err)
+				if tc.stale {
+					require.ErrorIs(t, err, ErrStaleRevision)
+				}
+				assert.Equal(t, original.CurrentVersionID, requireNodeByID(t, s, original.ID).CurrentVersionID)
+				assert.Equal(t, fakeHash("b2"), requirePushCursor(t, s, source).Hash)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.outcome, outcome)
+			assert.Equal(t, tc.upload, node.BlobHash)
+		})
+	}
+}
+
 func TestPushPreservesIndependentEditAndPortableCursor(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

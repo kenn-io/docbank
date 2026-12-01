@@ -45,6 +45,7 @@ type pushReport struct {
 }
 
 // executePush executes a folder push without discovering or starting a local daemon.
+// A file changed by another client after this run read it is reported and skipped.
 // It first reads every cursor of the push name, so a wrong key, a failed key
 // proof, or a push name in use by a daemon watch fails before any scan. Watch
 // mode survives a retryable failure of that first read and rereads the cursors
@@ -226,11 +227,15 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 		return "", err
 	}
 	defer release()
+	previousHash := store.PushSourceAbsent
+	if known {
+		previousHash = cursor.Hash
+	}
 	receipt, err := p.connection.PushUpload(ctx, store.PushSource{
 		Name: p.opts.Folder.Name, Ref: file.Ref,
 		ModifiedAt: file.Info.ModTime().UTC().Format(time.RFC3339Nano),
 	}, store.PushContent{
-		RunID:      runID,
+		RunID: runID, PreviousHash: previousHash,
 		ParentPath: path.Join(p.opts.Folder.Destination, path.Dir(file.Ref)),
 		Name:       path.Base(file.Ref), Hash: digest, Size: file.Info.Size(), MIMEType: mimeType,
 	}, contextReader{ctx: ctx, reader: file.File})

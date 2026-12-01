@@ -31492,6 +31492,12 @@ paths:
           schema:
             maxLength: 64
             type: string
+        - description: Last observed source hash, or none if the source was absent
+          in: query
+          name: previous_hash
+          schema:
+            maxLength: 64
+            type: string
         - description: UUIDv4 naming the client's scan; every file one run accepts joins one ingest run
           in: query
           name: run_id

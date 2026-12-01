@@ -217,6 +217,56 @@ func options(dir string) pushOptions {
 	return pushOptions{Folder: config.WatchConfig{Name: "laptop", Source: dir, Destination: "/archive", SettleTime: config.Duration(30 * time.Second), ScanInterval: config.Duration(5 * time.Second)}}
 }
 
+func TestPushRejectsDelayedUpload(t *testing.T) {
+	t.Parallel()
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			f := newFixture(t)
+			first, second := t.TempDir(), t.TempDir()
+			file := "file.txt"
+			if existing {
+				require.NoError(t, os.WriteFile(filepath.Join(first, file), []byte("initial"), 0600))
+				_, err := executePush(t.Context(), f.connection, options(first))
+				require.NoError(t, err)
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(first, file), []byte("older"), 0600))
+			require.NoError(t, os.WriteFile(filepath.Join(second, file), []byte("newer"), 0600))
+			started, release := make(chan struct{}), make(chan struct{})
+			hook := func() { close(started); <-release }
+			f.onUpload.Store(&hook)
+			type result struct {
+				report pushReport
+				err    error
+			}
+			resultCh := make(chan result, 1)
+			var failure error
+			opts := options(first)
+			opts.Failure = func(ref string, err error) error { assert.Equal(t, file, ref); failure = err; return nil }
+			go func() { report, err := executePush(t.Context(), f.connection, opts); resultCh <- result{report, err} }()
+			<-started
+			_, err := executePush(t.Context(), f.connect(t), options(second))
+			close(release)
+			require.NoError(t, err)
+			got := <-resultCh
+			require.ErrorIs(t, got.err, errPushFilesFailed)
+			assert.Equal(t, 1, got.report.Failed)
+			code, ok := daemonconn.ProblemCode(failure)
+			assert.True(t, ok)
+			assert.Equal(t, "stale_revision", code)
+			node, err := f.store.NodeByPath(t.Context(), "/archive/"+file)
+			require.NoError(t, err)
+			hash := sha256.Sum256([]byte("newer"))
+			assert.Equal(t, hex.EncodeToString(hash[:]), node.BlobHash)
+			_, err = executePush(t.Context(), f.connection, options(first))
+			require.NoError(t, err)
+			node, err = f.store.NodeByID(t.Context(), node.ID)
+			require.NoError(t, err)
+			hash = sha256.Sum256([]byte("older"))
+			assert.Equal(t, hex.EncodeToString(hash[:]), node.BlobHash)
+		})
+	}
+}
+
 func TestPushFolderResumesWithoutUploadsAndKeepsDeletedDocuments(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

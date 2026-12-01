@@ -51,6 +51,19 @@ func ValidatePushRunID(runID string) error {
 	return nil
 }
 
+// PushSourceAbsent means the client saw no cursor for the source.
+const PushSourceAbsent = "none"
+
+// ValidatePushPreviousHash checks the cursor supplied by a push client.
+func ValidatePushPreviousHash(hash string) error {
+	if hash != "" && hash != PushSourceAbsent {
+		if _, err := packstore.ParseHash(hash); err != nil {
+			return errors.New("previous hash must be a lowercase SHA-256 hash or none")
+		}
+	}
+	return nil
+}
+
 // ValidatePushRef checks a canonical source-relative slash path.
 func ValidatePushRef(ref string) error {
 	if !utf8.ValidString(ref) || len(ref) > 4096 || ref == "" || ref == "." || path.IsAbs(ref) ||
@@ -194,12 +207,13 @@ func (s *Store) PushCursors(ctx context.Context, name, after string, limit int) 
 // collection. ParentPath and Name place a newly created node; an existing
 // source keeps its node wherever it is.
 type PushContent struct {
-	RunID      string
-	ParentPath string
-	Name       string
-	Hash       string
-	Size       int64
-	MIMEType   string
+	PreviousHash string
+	RunID        string
+	ParentPath   string
+	Name         string
+	Hash         string
+	Size         int64
+	MIMEType     string
 }
 
 // AcceptPush records verified bytes and their source atomically. A new source
@@ -216,6 +230,9 @@ func (s *Store) AcceptPush(
 		return Node{}, "", err
 	}
 	if err := ValidatePushRunID(content.RunID); err != nil {
+		return Node{}, "", err
+	}
+	if err := ValidatePushPreviousHash(content.PreviousHash); err != nil {
 		return Node{}, "", err
 	}
 	var node Node
@@ -239,6 +256,9 @@ func (s *Store) AcceptPush(
 		case state.Hash == content.Hash && state.Size == content.Size:
 			node, outcome = state.Node, "skipped"
 			return nil
+		}
+		if content.PreviousHash != "" && content.PreviousHash != state.Hash {
+			return fmt.Errorf("%w: another upload arrived after this client read the source; current hash is %.12s; push again to make this copy the newest version", ErrStaleRevision, state.Hash)
 		}
 		run, err = pushObservationRun(run, state.AcceptedAt)
 		if err != nil {

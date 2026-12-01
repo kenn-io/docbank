@@ -10448,6 +10448,11 @@ source_ref: string;
  */
 modified_at?: string;
 /**
+ * Last observed source hash, or none if the source was absent
+ * @maxLength 64
+ */
+previous_hash?: string;
+/**
  * UUIDv4 naming the client's scan; every file one run accepts joins one ingest run
  */
 run_id: string;
