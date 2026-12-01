@@ -57,17 +57,20 @@ func pdfTextRuntimePages(pages, textPages int) []string {
 	return text
 }
 
+// pdfTextRuntimeWorkerEnv names the test that a re-executed test binary runs
+// in its own process.
+const pdfTextRuntimeWorkerEnv = "DOCBANK_TEST_PDFTEXT_RUNTIME_WORKER"
+
 func isolatedPDFTextRuntime(t *testing.T) bool {
 	t.Helper()
-	const worker = "DOCBANK_TEST_PDFTEXT_RUNTIME_WORKER"
-	if os.Getenv(worker) == t.Name() {
+	if os.Getenv(pdfTextRuntimeWorkerEnv) == t.Name() {
 		return true
 	}
 	// PDFium qualifies whole-process RSS; earlier daemon heaps aren't its workload.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v") //nolint:gosec // Runs this test binary with the current test's name.
-	command.Env = append(os.Environ(), worker+"="+t.Name())
+	command.Env = append(os.Environ(), pdfTextRuntimeWorkerEnv+"="+t.Name())
 	output, err := command.CombinedOutput()
 	t.Log(string(output))
 	require.NoError(t, err)

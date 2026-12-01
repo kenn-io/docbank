@@ -72,6 +72,34 @@ Entering redaction during a smooth page turn preserves its destination rather
 than an intermediate scroll offset. Returning to reading restores that page;
 settled reading positions retain their exact scroll offsets.
 
+### macOS hardened runtime
+
+Release macOS executables run under the hardened runtime. They must carry
+exactly the entitlement in `cmd/docbank/docbank.entitlements`,
+`com.apple.security.cs.allow-unsigned-executable-memory`. The embedded PDFium
+engine runs in wazero's compiler. The compiler maps anonymous memory, writes
+machine code into it, and then makes the pages executable, without `MAP_JIT`.
+The hardened runtime kills a process that runs such pages unless it holds this
+entitlement. `com.apple.security.cs.allow-jit` covers only `MAP_JIT` memory, so
+it does not help. The distribution system's macOS signing applies the same
+entitlement; change both together.
+
+The entitlement applies to the whole process, so keep the file to this one key.
+`TestEntitlementsGrantOnlyUnsignedExecutableMemory` runs on every platform. It
+fails if the file stops being an XML property list, gains a key, or holds
+anything other than `<true/>`.
+
+`make build` output and Go test binaries carry only the linker's ad-hoc
+signature without the hardened runtime, so they never show the failure.
+`TestHardenedRuntimePDFText` runs in the macOS CI job. It signs two copies of
+the `cmd/docbank` test binary ad hoc with `codesign --options runtime`, one with
+the entitlements file and one without. Each copy runs
+`TestDaemonAutomaticPDFText/import`, which adds a PDF to an in-process daemon
+and searches for its body text. The entitled copy must pass. The unentitled
+copy must be killed with SIGKILL. If it is not killed, for example after a
+wazero upgrade that maps code with `MAP_JIT`, the test fails; check whether the
+entitlement is still needed.
+
 ## Share the Go build cache across worktrees
 
 Make targets, CI, and the container image compile Go with `-trimpath`, so

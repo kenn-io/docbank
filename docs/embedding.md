@@ -489,6 +489,18 @@ the [HTTP media source contract](architecture/http-api.md#coverage-and-source-fe
 Invalid selectors, or a mode or reranking choice they do not support, match
 `docbank.ErrMediaSearchInvalid`.
 
+### Sign macOS applications that read PDFs
+
+Docbank reads and renders PDFs in process with PDFium compiled to WebAssembly,
+for example in the
+[`document/pdftext` provider](document-understanding.md#extract-pdf-text-locally).
+The WebAssembly runtime writes compiled code to ordinary memory without
+`MAP_JIT`. If you sign a macOS application with the hardened runtime, grant it
+`com.apple.security.cs.allow-unsigned-executable-memory`. Without this
+entitlement, macOS kills the process the first time it runs PDF code.
+`com.apple.security.cs.allow-jit` is not enough. Docbank's own release
+executables carry the same single entitlement.
+
 ## Read exact evidence windows
 
 Call `ReadEvidenceWindow` to read a bounded excerpt from a rendition you have
