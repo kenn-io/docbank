@@ -292,6 +292,7 @@ type EmbeddingWorker struct {
 	clock                                          func() time.Time
 	wait                                           func(context.Context, time.Duration) error
 	descriptorFingerprints                         []string
+	rejectedKeys                                   map[string]time.Time
 	reconcileAfter                                 string
 	reconcileTextDone, reconcileImageDone          bool
 	imageAfter                                     store.ImageReconcilePosition
@@ -303,6 +304,8 @@ type EmbeddingWorker struct {
 	// injectedWait makes wait replace the idle wait between scans too.
 	injectedWait bool
 }
+
+const embeddingRejectedKeyRetry = time.Hour
 
 type embeddingReconcileState struct {
 	sweeping, settled, retry bool
@@ -356,6 +359,7 @@ func NewEmbeddingWorker(config EmbeddingWorkerConfig) (*EmbeddingWorker, error) 
 	}
 	return &EmbeddingWorker{
 		imageRejections: make(map[store.ImagePreparationRejectionKey]struct{}),
+		rejectedKeys:    make(map[string]time.Time),
 		catalog:         config.Catalog, authority: config.Authority, blobs: config.Blobs,
 		generationBlobs: config.GenerationBlobs, runtime: config.Runtime, gate: config.Gate,
 		owner: config.Owner, leaseDuration: config.LeaseDuration, idleDelay: config.IdleDelay,
@@ -498,10 +502,19 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			}
 			reconciled = true
 		}
+		var eligible []string
+		for _, fingerprint := range worker.descriptorFingerprints {
+			if !now.Before(worker.rejectedKeys[fingerprint]) {
+				eligible = append(eligible, fingerprint)
+			}
+		}
+		if len(eligible) == 0 {
+			return processed, nil
+		}
 		if err := worker.gate.MutateContext(ctx, func() error {
 			var err error
 			claim, work, found, err = worker.catalog.ClaimNextEmbeddingWorkExcluding(
-				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, worker.descriptorFingerprints, worker.releaseIDs())
+				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, eligible, worker.releaseIDs())
 			if err != nil {
 				return ErrEmbeddingPersistence
 			}
@@ -853,6 +866,12 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			}()
 			closeEmbeddingInputs(execution.Inputs)
 			if err == nil {
+				if _, rejected := worker.rejectedKeys[work.Descriptor.Fingerprint]; rejected {
+					delete(worker.rejectedKeys, work.Descriptor.Fingerprint)
+					if len(worker.rejectedKeys) == 0 {
+						jobs.ReportError(ctx, nil)
+					}
+				}
 				batchResult = normalizeEmbeddingProviderResult(batch, batchResult)
 				break
 			}
@@ -879,6 +898,10 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
 			}
 			if classification == EmbeddingProviderAuthorization {
+				next := worker.clock().UTC().Add(embeddingRejectedKeyRetry)
+				worker.rejectedKeys[work.Descriptor.Fingerprint] = next
+				detail := fmt.Errorf("embedding provider %s (model %s) rejected its API key; next try after %s", work.Descriptor.ID, work.Descriptor.Model, next.Format(time.RFC3339))
+				jobs.ReportErrorSummary(ctx, detail, "The embedding provider rejected its API key. Docbank tries again hourly, or at once after a daemon restart.")
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, err
 			}
 			if classification != EmbeddingProviderTransient {

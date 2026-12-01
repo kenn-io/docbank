@@ -2008,21 +2008,95 @@ func TestEmbeddingWorkerRecoversProviderAuthorization(t *testing.T) {
 func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture, fake, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
-	fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic credential unavailable")}
+	fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic credential unavailable"), errors.New("synthetic credential unavailable")}
 	runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: fake.descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
 	require.NoError(t, err)
 	worker.runtime = runtime
+	now := worker.clock()
+	worker.clock = func() time.Time { return now }
 	processed, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 1, processed)
 	var metadata bytes.Buffer
 	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
 	require.Contains(t, metadata.String(), `"failure_code":"authorization"`)
-	worker.clock = func() time.Time { return worker.reconcileAt }
+	for range 59 {
+		now = now.Add(time.Minute)
+		_, err = worker.ScanOnce(t.Context())
+		require.NoError(t, err)
+	}
+	require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
+	now = now.Add(time.Minute)
+	processed, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, processed)
+	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
+	now = now.Add(time.Hour)
 	processed, err = worker.ScanOnce(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 1, processed)
 	metadata.Reset()
+	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
+	require.Contains(t, metadata.String(), `"type":"embedding_head"`)
+}
+
+func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+		fake.runtime.failures[request.BindingID] = []error{errors.New("secret provider response")}
+		runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: fake.descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
+		require.NoError(t, err)
+		worker.runtime = runtime
+		now := time.Now()
+		worker.clock = func() time.Time { return now }
+		wake := make(chan struct{})
+		worker.injectedWait = true
+		worker.wait = func(ctx context.Context, _ time.Duration) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-wake:
+				return nil
+			}
+		}
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, supervisor.StartWorker("process:embeddings", worker.Run))
+		synctest.Wait()
+		snapshot := supervisor.Snapshot()[0]
+		require.Contains(t, snapshot.Error, fake.descriptor.ID)
+		require.Contains(t, snapshot.Error, fake.descriptor.Model)
+		require.NotContains(t, snapshot.Error, "secret provider response")
+		require.Equal(t, "The embedding provider rejected its API key. Docbank tries again hourly, or at once after a daemon restart.", snapshot.ErrorSummary)
+		now = now.Add(time.Hour)
+		wake <- struct{}{}
+		synctest.Wait()
+		snapshot = supervisor.Snapshot()[0]
+		require.Empty(t, snapshot.Error)
+		require.Empty(t, snapshot.ErrorSummary)
+		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
+}
+
+func TestEmbeddingWorkerRetriesRejectedKeyAfterRestart(t *testing.T) {
+	t.Parallel()
+	fixture, fake, worker, request, config := embeddingWorkerWithDescriptorFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile, nil)
+	fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic credential unavailable")}
+	runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: fake.descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
+	require.NoError(t, err)
+	worker.runtime = runtime
+	now := worker.clock()
+	worker.clock = func() time.Time { return now }
+	_, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	now = now.Add(time.Second)
+	config.Runtime = runtime
+	config.Clock = func() time.Time { return now }
+	restarted, err := NewEmbeddingWorker(config)
+	require.NoError(t, err)
+	processed, err := restarted.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, processed)
+	var metadata bytes.Buffer
 	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
 	require.Contains(t, metadata.String(), `"type":"embedding_head"`)
 }
@@ -2111,13 +2185,15 @@ func TestEmbeddingWorkerPreservesPreparationFailureKinds(t *testing.T) {
 			work := fixture.work("prepare-"+test.name, document.EmbeddingInputRenditionChunk, "chunks")
 			fixture.catalog.enqueue(work)
 			fixture.runtimeRegistry = afterEmbeddingPrepare{EmbeddingRuntime: fixture.runtime, after: func() error { return test.preparation }}
-			_, err := fixture.worker(t).ScanOnce(t.Context())
+			worker := fixture.worker(t)
+			_, err := worker.ScanOnce(t.Context())
 			if test.persistence {
 				require.ErrorIs(t, err, ErrEmbeddingPersistence)
 			} else {
 				require.NoError(t, err)
 			}
 			require.Zero(t, fixture.runtime.calls())
+			require.Empty(t, worker.rejectedKeys)
 			if test.failure == "" {
 				require.Empty(t, fixture.catalog.failures)
 			} else {
