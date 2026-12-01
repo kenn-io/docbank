@@ -37,10 +37,10 @@ func TestFocusedMakeTest(t *testing.T) {
 	}
 	for _, target := range []string{"test", "test-v"} {
 		for _, tc := range []struct {
-			name, pattern, want string
+			name, pattern, goPattern, want string
 		}{
-			{"goflags", "", "unexpected subtest"},
-			{"explicit", "^TestFocusedMakeTest$/^O'Brien$", "selected"},
+			{"goflags", "", "^TestFocusedMakeTest/^O'Brien", "selected"},
+			{"explicit", "^TestFocusedMakeTest$/^O'Brien$", "^TestFocusedMakeTest/^Other", "selected"},
 		} {
 			t.Run(target+"/"+tc.name, func(t *testing.T) {
 				tmp := t.TempDir()
@@ -52,9 +52,9 @@ func TestFocusedMakeTest(t *testing.T) {
 				cmd := exec.CommandContext(t.Context(), "make", args...)
 				cmd.Dir = ".."
 				env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
-					return strings.HasPrefix(entry, "TEST_RUN=") || strings.HasPrefix(entry, "GOFLAGS=")
+					return strings.HasPrefix(entry, "TEST_RUN=") || strings.HasPrefix(entry, "GOFLAGS=") || strings.HasPrefix(entry, "MAKEFLAGS=") || strings.HasPrefix(entry, "MAKELEVEL=")
 				})
-				cmd.Env = append(env, "TMPDIR="+tmp, "DOCBANK_FOCUSED_TEST_MARKER="+marker, "GOFLAGS=-run=^TestFocusedMakeTest/^Other")
+				cmd.Env = append(env, "TMPDIR="+tmp, "DOCBANK_FOCUSED_TEST_MARKER="+marker, "GOFLAGS=-run="+tc.goPattern)
 				output, err := cmd.CombinedOutput()
 				if err != nil {
 					t.Fatalf("make %s: %v\n%s", target, err, output)
