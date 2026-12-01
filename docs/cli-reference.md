@@ -1436,7 +1436,7 @@ output is `{"available":true,"lanes":[...]}`, with one entry per current
 embedding lane: `profile`, `binding`, `input_kind`, `provider`, `model`,
 `endpoint` (without credentials), `dimensions`, `moves`, and `reason`. `moves`
 is `true` when setup would move the lane to the selected server; otherwise the
-lane stays on its saved provider and `reason` says why. A moving lane's reason
+lane stays on its saved provider and `reason` says why. A fallback lane's reason
 names what its provider keeps, such as the GIFs Voyage keeps. When setup would
 refuse, every lane stays with the refusal as its reason. Without a running
 daemon this CLI can use, the output is
