@@ -1439,7 +1439,7 @@ the version 1 request format, date choices, counts, and retention limits.
 
 ```
 docbank processing vision-fingerprints [--task <descriptor-id>] --model <model> --trust-boundary <boundary> --endpoint <origin> --deployment-fingerprint <sha256>
-docbank processing local [--server auto|local] [--dry-run --json]
+docbank processing local [--server auto|local]
 docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
 docbank processing faces
 docbank processing profiles [--json]
@@ -1448,6 +1448,12 @@ docbank processing coverage <version-uuid> --profile <name> [--json]
 docbank processing plan <path-or-id> --profile <name> [--json]
 docbank processing build <path-or-id> --profile <name> --plan-fingerprint <sha256> --consent [--json | --ndjson]
 docbank processing status <job-id> [--json]
+```
+
+Not in the latest release yet
+
+```
+docbank processing local [--server auto|local] --dry-run --json
 ```
 
 `vision-fingerprints` prints the descriptor and disclosure fingerprints for a
