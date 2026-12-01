@@ -338,30 +338,26 @@ func TestUnavailableDaemonReturnsDomainErrorAndSafeDiagnostics(t *testing.T) {
 }
 
 func TestDaemonVersionOrderReachesMCPClient(t *testing.T) {
-	for _, newer := range []bool{true, false} {
-		t.Run(fmt.Sprintf("newer=%t", newer), func(t *testing.T) {
-			var logs bytes.Buffer
-			versionErr := &daemonconn.VersionOrderError{DaemonVersion: "v0.19.0", BinaryVersion: "v0.18.0", PID: 4242, Newer: newer}
-			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-				return nil, fmt.Errorf("acquire: %w", versionErr)
-			}, func(*daemonconn.Connection) error { return nil })
-			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{Logger: slog.New(slog.NewTextHandler(&logs, nil))}, lease)
-			wire := exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-				"name": "list_documents", "arguments": map[string]any{},
-			}))
-			result := decodeResult(t, wire)
-			require.Equal(t, true, result["isError"])
-			structured := objectField(t, result, "structuredContent")
-			assert.Equal(t, "daemon_version_order", structured["code"])
-			assert.Equal(t, versionErr.Error(), structured["message"])
-			resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
-				"uri": canonicalTestRenditionURI(),
-			})))
-			assert.Equal(t, versionErr.Error(), resourceErr.Message)
-			assert.Contains(t, logs.String(), "operation=list_documents error_code=daemon_version_order")
-			assert.Contains(t, logs.String(), "operation=resources/read error_code=daemon_version_order")
-		})
-	}
+	var logs bytes.Buffer
+	versionErr := &daemonconn.VersionOrderError{DaemonVersion: "v0.19.0", BinaryVersion: "v0.18.0", PID: 4242}
+	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+		return nil, fmt.Errorf("acquire: %w", versionErr)
+	}, func(*daemonconn.Connection) error { return nil })
+	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{Logger: slog.New(slog.NewTextHandler(&logs, nil))}, lease)
+	wire := exchangeRaw(t, server, requestFor("tools/call", map[string]any{
+		"name": "list_documents", "arguments": map[string]any{},
+	}))
+	result := decodeResult(t, wire)
+	require.Equal(t, true, result["isError"])
+	structured := objectField(t, result, "structuredContent")
+	assert.Equal(t, "daemon_version_order", structured["code"])
+	assert.Equal(t, versionErr.Error(), structured["message"])
+	resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
+		"uri": canonicalTestRenditionURI(),
+	})))
+	assert.Equal(t, versionErr.Error(), resourceErr.Message)
+	assert.Contains(t, logs.String(), "operation=list_documents error_code=daemon_version_order")
+	assert.Contains(t, logs.String(), "operation=resources/read error_code=daemon_version_order")
 }
 
 func TestReadToolRejectsDaemonOutputOutsidePublishedSchema(t *testing.T) {

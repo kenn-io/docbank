@@ -125,9 +125,8 @@ safe against stale state:
   daemon, so they report any live daemon regardless of version. Automatic
   startup and `daemon start` require the exact match. If the running daemon
   is newer than the binary, they leave it running and exit with an error
-  naming both versions. They also leave it running when the versions cannot
-  be ordered, such as different source builds stamped by `git describe` or `dev`.
-  Otherwise, they stop the daemon and start
+  naming both versions. This protection applies when both are releases. In
+  other cases, including source builds and unknown versions, they stop the daemon and start
   a matching one under the launch lock. `daemon restart` replaces the running
   daemon whatever its version. The exclusive vault lock guarantees at most one
   daemon per vault, and a successful start runs the invoking binary's version.

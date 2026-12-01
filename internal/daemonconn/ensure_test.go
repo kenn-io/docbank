@@ -377,17 +377,17 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 		{"newer daemon", "v0.18.0", "v0.19.0", true},
 		{"older daemon", "v0.18.0", "v0.17.0", false},
 		{"prerelease daemon", "v0.19.0", "v0.19.0-rc.1", false},
-		{"newer prerelease daemon", "v0.19.0-rc.10", "v0.19.0-rc2", true},
-		{"older prerelease daemon", "v0.19.0-rc2", "v0.19.0-rc.10", false},
-		{"development binary", "dev", "v0.19.0", true},
-		{"divergent source", "v0.18.0-70-gaaaaaaa", "v0.18.0-67-gbbbbbbb", true},
-		{"divergent source reversed", "v0.18.0-67-gbbbbbbb", "v0.18.0-70-gaaaaaaa", true},
-		{"same tag source", "v0.18.0-67-gbbbbbbb", "v0.18.0-65-gccccccc", true},
-		{"source binary", "v0.18.0-70-gaaaaaaa", "v0.17.0", true},
-		{"source daemon", "v0.19.0", "v0.18.0-70-gaaaaaaa", true},
-		{"unknown daemon", "v0.18.0", "unknown", true},
-		{"dirty daemon", "v0.18.0", "v0.18.0-dirty", true},
-		{"unprefixed daemon", "v0.18.0", "0.17.0", true},
+		{"older prerelease daemon", "v0.19.0-rc.10", "v0.19.0-rc2", false},
+		{"newer prerelease daemon", "v0.19.0-rc2", "v0.19.0-rc.10", true},
+		{"development binary", "dev", "v0.19.0", false},
+		{"divergent source", "v0.18.0-70-gaaaaaaa", "v0.18.0-67-gbbbbbbb", false},
+		{"divergent source reversed", "v0.18.0-67-gbbbbbbb", "v0.18.0-70-gaaaaaaa", false},
+		{"same tag source", "v0.18.0-67-gbbbbbbb", "v0.18.0-65-gccccccc", false},
+		{"source binary", "v0.18.0-70-gaaaaaaa", "v0.17.0", false},
+		{"source daemon", "v0.19.0", "v0.18.0-70-gaaaaaaa", false},
+		{"unknown daemon", "v0.18.0", "unknown", false},
+		{"dirty daemon", "v0.18.0", "v0.18.0-dirty", false},
+		{"unprefixed daemon", "v0.18.0", "0.17.0", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			originalVersion := version.Version
@@ -405,11 +405,7 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 				return kitdaemon.RuntimeRecord{}, nil
 			})
 			if tc.leaveRunning {
-				if tc.name == "newer daemon" || tc.name == "newer prerelease daemon" {
-					require.EqualError(t, err, fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", tc.daemon, rec.PID, tc.binary))
-				} else {
-					require.EqualError(t, err, fmt.Sprintf("cannot order running daemon %s (pid %d) against this docbank %s; left it running", tc.daemon, rec.PID, tc.binary))
-				}
+				require.EqualError(t, err, fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary, or run docbank daemon restart to use it anyway", tc.daemon, rec.PID, tc.binary))
 				assert.False(t, started)
 				assert.True(t, kitdaemon.ProcessAlive(rec.PID))
 				got, _, found, findErr := Find(t.Context(), root)

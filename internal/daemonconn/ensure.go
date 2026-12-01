@@ -401,34 +401,21 @@ type VersionOrderError struct {
 	DaemonVersion string
 	BinaryVersion string
 	PID           int
-	Newer         bool
 }
 
 func (e *VersionOrderError) Error() string {
-	if e.Newer {
-		return fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", e.DaemonVersion, e.PID, e.BinaryVersion)
-	}
-	return fmt.Sprintf("cannot order running daemon %s (pid %d) against this docbank %s; left it running", e.DaemonVersion, e.PID, e.BinaryVersion)
+	return fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary, or run docbank daemon restart to use it anyway", e.DaemonVersion, e.PID, e.BinaryVersion)
 }
 
-// replacementError permits replacement only when the running version is known
-// to be no newer than this binary. Identical versions retain protocol repair.
+// replacementError protects newer releases while retaining replacement for source builds.
 func replacementError(rec kitdaemon.RuntimeRecord) error {
-	if rec.Version == version.Version {
-		return nil
-	}
 	release := func(v string) bool {
 		return semver.IsValid(v) && !selfupdate.IsDevBuildVersion(v) && !strings.HasSuffix(v, "-dirty")
 	}
-	newer := false
-	if release(rec.Version) && release(version.Version) {
-		order := semver.Compare(version.Version, rec.Version)
-		if order > 0 {
-			return nil
-		}
-		newer = order < 0
+	if release(rec.Version) && release(version.Version) && selfupdate.IsNewer(rec.Version, version.Version) {
+		return &VersionOrderError{DaemonVersion: rec.Version, BinaryVersion: version.Version, PID: rec.PID}
 	}
-	return &VersionOrderError{DaemonVersion: rec.Version, BinaryVersion: version.Version, PID: rec.PID, Newer: newer}
+	return nil
 }
 
 func ensureDaemonWithOptions(
