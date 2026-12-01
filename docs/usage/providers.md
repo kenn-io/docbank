@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-28
+last_edited: 2026-12-01
 title: Hosted vault providers
 description: Connect Docbank to a service that hosts vaults for you, and see which vaults you can open.
 ---
@@ -58,6 +58,63 @@ computer use the vault. It opens no documents.
 - On success it prints the vault's address and when your approval ends. The
   JSON has `vault`, `actions`, `mount`, and `approval_expires_at`. The command
   never prints the credential.
+
+## Use a hosted vault
+
+The running Docbank daemon serves a hosted vault on its own API at
+`/hosted/<provider>/<vault ID>/api/v1/...`. `<provider>` is the connection name
+from `docbank provider list`, and `<vault ID>` is the vault's `id` from
+`docbank provider vaults <provider>`. Everything after `/api/v1/` is the same
+request Docbank's own API takes, for example
+`GET /hosted/work/22222222-2222-4222-8222-222222222222/api/v1/path?path=/inbox`,
+`GET /hosted/work/22222222-2222-4222-8222-222222222222/api/v1/search?q=zebra`,
+or the digest-checked upload
+`POST /hosted/work/22222222-2222-4222-8222-222222222222/api/v1/uploads`.
+
+The example below uses `DOCBANK_URL`, the daemon's address such as
+`http://127.0.0.1:7486`, and `DOCBANK_API_KEY` from the
+[agent connection setup](../agents/integration.md#give-an-independent-client-a-stable-endpoint).
+
+Not in the latest release yet:
+
+```sh
+curl --fail-with-body --get \
+  -H "X-Api-Key: $DOCBANK_API_KEY" \
+  --data-urlencode 'path=/inbox' \
+  "$DOCBANK_URL/hosted/work/22222222-2222-4222-8222-222222222222/api/v1/path"
+```
+
+Sign in to the daemon with the daemon's API key, as for the rest of the daemon's
+API, using the `X-Api-Key` header or the same key as a bearer token. The caller
+never sees or sends the hosted vault's credential. A browser session of the web
+application cannot use these addresses.
+
+On the first request for a vault, the daemon asks the provider's helper to open
+it. Reading with `GET` or `HEAD` asks for `read`. Any other request asks for
+`read` and `upload`. After you approve `read` and `upload`, reads use that same
+approval.
+
+The daemon keeps the credential in memory only and replaces it through the
+helper before it expires. When the daemon stops, it ends every open so those
+credentials stop working. Before sending any document request, the daemon checks
+that the address the provider named serves the vault it asked for.
+
+The hosting service serves only some of Docbank's API in a hosted vault:
+browsing, search, reading documents and versions, and uploads. A request for
+anything else gets the service's own "not found" answer.
+
+Refusals from the daemon are JSON problem documents with `status`, `code`, and
+`detail`. Answers from the vault itself pass through unchanged.
+
+| `code` | HTTP status | Meaning |
+| --- | --- | --- |
+| `approval_required` | 403 | The provider needs your approval. The answer also has `approval_url`, the page where you decide. Open it, approve, and send the request again. |
+| `sign_in_required` | 403 | Sign in to the provider's own application, then send the request again. |
+| `access_denied` | 403 | The provider does not let this computer use the vault. |
+| `provider_unknown`, `vault_unknown` | 404 | No connection has that name, or the provider lists no vault with that ID. |
+| `provider_unavailable`, `credential_refused`, `open_replaced` | 503 | Temporary problem. Send the request again. |
+| `vault_unreachable` | 502 | The daemon could not reach the vault's address. |
+| `vault_mismatch` | 502 | The address the provider named does not serve this vault. |
 
 ## Add or replace a connection
 
@@ -303,3 +360,24 @@ Docbank enforces these rules on the process and its result:
   2048 bytes with no user information or fragment. It may include a query
   string. `ValidateApprovalURL` also requires it to be on the connection's
   `browser_origin`.
+
+## Serve a vault
+
+A hosting service serves each vault at the `mount` address its helper returns,
+under the connection's `mount_prefix`.
+
+- Docbank sends the credential only as `Authorization: Bearer <credential>`, on
+  every request, and only to that mount address. It follows no redirects.
+- `GET <mount>/vault` must answer 200 with JSON holding `vault_id`, the
+  service's ID for the vault, and `vault_uuid`, the Docbank vault UUID. Docbank
+  refuses to use the mount when either differs from the vault it opened.
+- `<mount>/api/v1/...` serves Docbank's API for that vault. A Go service can
+  serve it with `HTTPService` from `go.kenn.io/docbank/docbank`. See
+  [Serve the HTTP API from your own server](../embedding.md#serve-the-http-api-from-your-own-server).
+- Answer 401 when the credential is missing, expired, or replaced. Docbank
+  renews the credential and the caller retries.
+- Answer 403 with a problem document whose `code` is `access_ended` when the
+  person's access to the vault has ended. Docbank forgets the open and asks the
+  provider again on the next request.
+- Docbank does not forward the caller's daemon API key, cookies, or `Origin` to
+  the service, and removes any `Set-Cookie` the service sends.
