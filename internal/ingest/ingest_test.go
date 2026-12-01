@@ -680,6 +680,22 @@ func TestAddReplaceSkipsUnchangedBytesAndStoredMIME(t *testing.T) {
 	checkAddReplaceSkipsUnchangedBytesAndStoredMIME(t, newTestIngesterWithOptions)
 }
 
+func TestRecordCommittedOutcomeAfterCancellation(t *testing.T) {
+	ing := newTestIngester(t)
+	ctx := t.Context()
+	run, err := ing.Store.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	_, added, err := ing.Store.IngestFileWithMembership(ctx, run, ing.Store.RootID(), "note.txt", fmt.Sprintf("%064x", 1), 4, "text/plain", "/source/note.txt", "")
+	require.NoError(t, err)
+	files := &filesystemIngest{ing: ing, run: run}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	var report Report
+	require.NoError(t, files.recordOutcome(canceled, &report, "/source/note.txt", added, store.IngestDirectoryResolution{}, nil, newProgressTracker(nil)))
+	assert.Equal(t, 1, report.Added)
+	assert.Equal(t, run.ID(), report.IngestID)
+}
+
 func checkAddReplaceSkipsUnchangedBytesAndStoredMIME(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
 	ing := open(t, blob.Options{})
