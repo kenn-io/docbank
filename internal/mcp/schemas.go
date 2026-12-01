@@ -866,6 +866,11 @@ func getProcessingPlanSchemas() (schema, schema) {
 		"consent_state":               enumSchema("active", "required", "expired", "revoked"),
 		"backup_consequence":          stringSchema(4096),
 		"rendition_ineligible_reason": stringSchema(64),
+		"watch_embedding_consent": objectSchema(schema{
+			"fingerprint": sha256Schema(),
+			"state":       enumSchema("active", "required", "expired", "revoked"),
+			"scope":       stringSchema(256),
+		}, "fingerprint", "state"),
 	}), cacheRequired("fingerprint", "vault_uid", "selector", "profile_fingerprint", "flow", "disclosed_classes",
 		"retained_classes", "estimate", "consent_required", "consent_state", "backup_consequence")...)
 	return input, output

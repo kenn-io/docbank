@@ -1475,6 +1475,7 @@ CREATE TABLE IF NOT EXISTS embedding_input_generations (
     attachment_id                  TEXT,
     input_count                    INTEGER NOT NULL CHECK (input_count > 0),
     created_at                     TEXT NOT NULL,
+    admission_origin               TEXT NOT NULL DEFAULT '',
     CHECK (attachment_context_fingerprint = '' OR attachment_id IS NOT NULL),
     CHECK ((generation_blob_hash IS NULL AND generation_encoded_size = 0)
         OR (generation_blob_hash IS NOT NULL AND generation_encoded_size > 0))

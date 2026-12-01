@@ -1961,6 +1961,12 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		default:
 			return jobIDs, fmt.Errorf("embedding binding %q has an unsupported input kind", binding.Name)
 		}
+		if binding.InputKind == document.EmbeddingInputRenditionChunk {
+			generation.AdmissionOrigin = store.EmbeddingAdmissionOriginExplicit
+			if options.watchChunks {
+				generation.AdmissionOrigin = store.EmbeddingAdmissionOriginAutomaticWatch
+			}
+		}
 		authorization := embeddingConsentRequest(profile, binding, principal, scope, options.watchChunks)
 		var admitted store.ProviderOperationAuthorization
 		if consentSetGrantID == "" {

@@ -220,6 +220,37 @@ func TestProcessingPlanToolReportsIneligibleSource(t *testing.T) {
 	require.Equal(t, "unbounded_media_family", structuredMap(t, result.StructuredContent)["rendition_ineligible_reason"])
 }
 
+func TestProcessingPlanToolReportsWatchEmbeddingConsent(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/v1/processing/plans" {
+			http.NotFound(response, request)
+			return
+		}
+		writeDaemonJSON(t, response, api.ProcessingPlan{
+			Fingerprint: strings.Repeat("a", 64), VaultUID: testVaultID,
+			Selector:           api.ProcessingSelector{NodeID: 7, ContentVersionID: testVersionID, Profile: "local"},
+			ProfileFingerprint: strings.Repeat("b", 64), Flow: []api.ProcessingFlowHop{},
+			DisclosedClasses: []string{}, RetainedClasses: []string{}, ConsentState: "active",
+			BackupConsequence: "derivatives are backed up",
+			WatchEmbeddingConsent: &api.WatchEmbeddingConsentPlan{
+				Fingerprint: strings.Repeat("c", 64), State: "required", Scope: "watch:inbox",
+			},
+		})
+	}))
+	t.Cleanup(daemon.Close)
+	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+		return daemonconn.New(daemon.URL, ""), nil
+	}, func(*daemonconn.Connection) error { return nil })
+	result, err := invokeReadTool(t.Context(), lease, "get_processing_plan", map[string]any{
+		"node_id": 7, "content_version_id": testVersionID, "profile": "local",
+	})
+	require.NoError(t, err)
+	consent := structuredMap(t, result.StructuredContent)["watch_embedding_consent"].(map[string]any)
+	assert.Equal(t, strings.Repeat("c", 64), consent["fingerprint"])
+	assert.Equal(t, "required", consent["state"])
+	assert.Equal(t, "watch:inbox", consent["scope"])
+}
+
 func TestReadToolResultCapFailsClosed(t *testing.T) {
 	daemon := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/api/v1/processing/plans" {

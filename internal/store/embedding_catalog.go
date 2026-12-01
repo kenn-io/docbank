@@ -86,7 +86,13 @@ type EmbeddingInputGenerationRecord struct {
 	AttachmentID                 string
 	Inputs                       []EmbeddingInputReference
 	CreatedAt                    string
+	AdmissionOrigin              string
 }
+
+const (
+	EmbeddingAdmissionOriginExplicit       = "explicit"
+	EmbeddingAdmissionOriginAutomaticWatch = "automatic_watch"
+)
 
 // EmbeddingVectorRowRecord binds one canonical vector-set row to one exact E2
 // input without storing vector scalar values in SQLite.
@@ -757,6 +763,9 @@ func validateEmbeddingInputGeneration(record EmbeddingInputGenerationRecord) err
 	if err := validateUUIDv4(record.SourceVersionID); err != nil {
 		return fmt.Errorf("source version ID: %w", err)
 	}
+	if record.AdmissionOrigin != "" && record.AdmissionOrigin != EmbeddingAdmissionOriginExplicit && record.AdmissionOrigin != EmbeddingAdmissionOriginAutomaticWatch {
+		return errors.New("invalid embedding admission origin")
+	}
 	for value, subject := range map[string]string{
 		record.ID:                           "input-generation ID",
 		record.ProcessingProfileFingerprint: "input-generation profile fingerprint",
@@ -1148,12 +1157,12 @@ func insertInputGenerationTx(ctx context.Context, tx *sql.Tx, record EmbeddingIn
 		generation_id,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,profile_fingerprint,
 		evidence_fingerprint,tokenizer_fingerprint,chunk_policy_fingerprint,
 		formatter_fingerprint,attachment_context_fingerprint,attachment_id,
-		input_count,created_at
-	) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING`, record.ID, nullableCatalogString(record.GenerationBlobHash), record.GenerationEncodedSize, record.GenerationChecksum,
+		input_count,created_at,admission_origin
+	) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING`, record.ID, nullableCatalogString(record.GenerationBlobHash), record.GenerationEncodedSize, record.GenerationChecksum,
 		record.SourceVersionID, record.ProcessingProfileFingerprint, record.EvidenceFingerprint,
 		record.TokenizerFingerprint, record.ChunkPolicyFingerprint, record.FormatterFingerprint,
 		record.AttachmentContextFingerprint, attachment,
-		len(record.Inputs), record.CreatedAt)
+		len(record.Inputs), record.CreatedAt, record.AdmissionOrigin)
 	if err != nil {
 		return fmt.Errorf("inserting embedding input generation: %w", err)
 	}
@@ -1343,10 +1352,10 @@ func loadInputGenerationsTx(ctx context.Context, tx metadataQuerier, ids []strin
 	counts := map[string]int{}
 	err := queryInChunks(ctx, tx, `SELECT generation_id,COALESCE(generation_blob_hash,''),generation_encoded_size,generation_checksum,source_version_id,
  profile_fingerprint,evidence_fingerprint,tokenizer_fingerprint,chunk_policy_fingerprint,formatter_fingerprint,attachment_context_fingerprint,
- COALESCE(attachment_id,''),input_count,created_at FROM embedding_input_generations WHERE generation_id IN (`, ids, func(rows *sql.Rows) error {
+	COALESCE(attachment_id,''),input_count,created_at,admission_origin FROM embedding_input_generations WHERE generation_id IN (`, ids, func(rows *sql.Rows) error {
 		var r EmbeddingInputGenerationRecord
 		var count int
-		if err := rows.Scan(&r.ID, &r.GenerationBlobHash, &r.GenerationEncodedSize, &r.GenerationChecksum, &r.SourceVersionID, &r.ProcessingProfileFingerprint, &r.EvidenceFingerprint, &r.TokenizerFingerprint, &r.ChunkPolicyFingerprint, &r.FormatterFingerprint, &r.AttachmentContextFingerprint, &r.AttachmentID, &count, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.GenerationBlobHash, &r.GenerationEncodedSize, &r.GenerationChecksum, &r.SourceVersionID, &r.ProcessingProfileFingerprint, &r.EvidenceFingerprint, &r.TokenizerFingerprint, &r.ChunkPolicyFingerprint, &r.FormatterFingerprint, &r.AttachmentContextFingerprint, &r.AttachmentID, &count, &r.CreatedAt, &r.AdmissionOrigin); err != nil {
 			return err
 		}
 		records[r.ID], counts[r.ID] = r, count
@@ -1564,7 +1573,7 @@ type embeddingCatalogTableSchema struct {
 
 var embeddingCatalogSchema = []embeddingCatalogTableSchema{
 	{"embedding_vector_spaces", []string{metadataEmbeddingVectorSpaceIDField, "contract_version", "descriptor_json", "provider_descriptor", "provider_revision", "descriptor_fingerprint", "compatibility_id", "dimensions", "metric", "normalization", "scalar_encoding", "document_formatter", "query_formatter", "model_input_fingerprint"}},
-	{"embedding_input_generations", []string{metadataGenerationIDField, "generation_blob_hash", "generation_encoded_size", "generation_checksum", auditSourceVersionIDField, metadataEmbeddingProfileField, "evidence_fingerprint", "tokenizer_fingerprint", "chunk_policy_fingerprint", "formatter_fingerprint", "attachment_context_fingerprint", "attachment_id", "input_count", metadataCreatedAtField}},
+	{"embedding_input_generations", []string{metadataGenerationIDField, "generation_blob_hash", "generation_encoded_size", "generation_checksum", auditSourceVersionIDField, metadataEmbeddingProfileField, "evidence_fingerprint", "tokenizer_fingerprint", "chunk_policy_fingerprint", "formatter_fingerprint", "attachment_context_fingerprint", "attachment_id", "input_count", metadataCreatedAtField, "admission_origin"}},
 	{"embedding_generation_inputs", []string{metadataGenerationIDField, "input_id", "input_order", "rendered_checksum"}},
 	{"embedding_vector_sets", []string{"vector_set_id", "contract_version", metadataEmbeddingVectorSpaceIDField, "payload_blob_hash", "payload_size", "payload_checksum", "manifest_checksum", "row_count", "dimensions"}},
 	{"embedding_vector_rows", []string{"vector_set_id", "row_id", "row_order", "input_id", "dimensions", "checksum"}},

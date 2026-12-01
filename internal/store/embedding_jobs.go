@@ -394,28 +394,40 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			var state string
 			var count int
 			var expiredEpoch int64
-			err := tx.QueryRowContext(ctx, `SELECT j.job_id,j.state,j.claim_count,j.claim_epoch FROM embedding_jobs j
+			var satisfied bool
+			err := tx.QueryRowContext(ctx, `SELECT j.job_id,j.state,j.claim_count,j.claim_epoch,EXISTS(SELECT 1 FROM embedding_heads h
+				JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
+				WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
+				  AND h.binding_id=j.binding_id AND h.input_kind=j.input_kind
+				  AND s.profile_fingerprint=j.profile_fingerprint
+				  AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id) FROM embedding_jobs j
 			WHERE ($1='' OR j.job_id=$2)
 			AND j.state IN ('queued','retry_wait','running') AND j.available_at<=$3
 			AND (j.state<>'running' OR j.lease_expires_at<=$4)
-			  AND NOT EXISTS(SELECT 1 FROM embedding_heads h
-			    JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
-			    WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
-			      AND h.binding_id=j.binding_id
-			      AND h.input_kind=j.input_kind AND s.profile_fingerprint=j.profile_fingerprint
-			      AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id)
 			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=`+storedStringSQL(s.postgresSchema != "", "j.job_id")+`
 			    AND r.active=1 AND r.expires_at>$5)
 			AND EXISTS(SELECT 1 FROM processing_profiles p, `+bindings+`
 			  WHERE p.profile_fingerprint=j.profile_fingerprint
 			    AND `+d.text("b.value", "name")+`=j.binding_id AND `+d.text("b.value", "input_kind")+`=j.input_kind
 			    AND `+d.text("b.value", "descriptor.fingerprint")+` IN (SELECT value FROM `+d.arrayValues("$6")+`))
-			ORDER BY j.available_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch)
+			ORDER BY j.available_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch, &satisfied)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
 			if err != nil {
 				return err
+			}
+			if satisfied {
+				if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs
+					SET state='completed',claim_owner=NULL,lease_expires_at=NULL,updated_at=$1
+					WHERE job_id=$2 AND state IN ('queued','retry_wait','running')`, at.UTC().Format(timestampLayout), claimedID); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE current_rendition_roots SET active=0,released_at=$1
+					WHERE root_id=$2 AND active=1`, at.UTC().Format(timestampLayout), storedString(s.postgresSchema != "", claimedID)); err != nil {
+					return err
+				}
+				continue
 			}
 			if state != "running" || count < embeddingJobMaxClaims {
 				break

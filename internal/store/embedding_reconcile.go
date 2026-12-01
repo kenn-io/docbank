@@ -203,7 +203,7 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 					continue
 				}
 				if binding.InputKind == document.EmbeddingInputRenditionChunk {
-					eligible, err := canReconcileChunkGeneration(ctx, tx, generation, binding)
+					eligible, err := canReconcileChunkGeneration(ctx, tx, generation, binding, request.At.UTC())
 					if err != nil {
 						return err
 					}
@@ -320,27 +320,29 @@ func exactEmbeddingHeadExistsTx(ctx context.Context, tx *sql.Tx, versionID, prof
 
 // The watch lane owns recovery of its generations. A watch job identifies
 // that authority in a live catalog. After restore, the source cursor and
-// historical grants still identify watched generations that could have used
-// watch consent. A prior ordinary job preserves ordinary recovery.
+// Admission origin is durable generation authority. Explicit work follows the
+// ordinary chunk grant, while automatic watch work remains watch-consent gated.
 func canReconcileChunkGeneration(ctx context.Context, tx *sql.Tx, generation EmbeddingInputGenerationRecord,
-	binding document.EmbeddingBindingV1,
+	binding document.EmbeddingBindingV1, at time.Time,
 ) (bool, error) {
+	inputClasses := `["rendition_chunk"]`
+	watchVersion := ""
+	if generation.AdmissionOrigin == EmbeddingAdmissionOriginAutomaticWatch {
+		inputClasses = watchRenditionChunkInputClassesJSON
+		watchVersion = generation.SourceVersionID
+	}
 	var eligible bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM embedding_jobs j JOIN processing_consent_grants g ON g.grant_id=j.authorization_grant_id
-		WHERE j.generation_id=$1 AND j.binding_id=$2 AND g.input_classes_json=$3
-	) OR NOT EXISTS (
 		SELECT 1 FROM processing_consent_grants g
-		WHERE g.profile_fingerprint=$4 AND g.disclosure_fingerprint=$5 AND g.input_classes_json=$6
-		AND (EXISTS (
-			SELECT 1 FROM embedding_jobs j
-			WHERE j.generation_id=$1 AND j.binding_id=$2 AND j.authorization_grant_id=g.grant_id
-		) OR EXISTS (
+		JOIN current_processing_incarnation c ON c.incarnation_id=g.incarnation_id
+		WHERE g.profile_fingerprint=$1 AND g.disclosure_fingerprint=$2 AND g.input_classes_json=$3
+		AND (g.expires_at IS NULL OR g.expires_at>$4)
+		AND ($5='' OR EXISTS (
 			SELECT 1 FROM content_versions v JOIN watch_sources w ON w.node_id=v.node_id
-			WHERE v.version_id=$7
+			WHERE v.version_id=$5
 		))
-	)`, generation.ID, binding.Name, `["rendition_chunk"]`, generation.ProcessingProfileFingerprint,
-		binding.DisclosureFingerprint, watchRenditionChunkInputClassesJSON, generation.SourceVersionID).Scan(&eligible)
+	)`, generation.ProcessingProfileFingerprint, binding.DisclosureFingerprint, inputClasses,
+		at.Format(timestampLayout), watchVersion).Scan(&eligible)
 	return eligible, err
 }
 

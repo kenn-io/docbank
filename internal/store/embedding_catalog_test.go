@@ -1825,17 +1825,31 @@ func TestEmbeddingSatisfiedHeadSkipsWork(t *testing.T) {
 	result, err := s.ReconcileEmbeddingJobs(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Enqueued)
-	deleted, err := s.db.ExecContext(t.Context(), `DELETE FROM embedding_jobs WHERE content_version_id=$1 AND binding_id=$2`, versionID, binding.Name)
+	secondConsent := consent
+	secondConsent.Principal = "operator:satisfied-head-duplicate"
+	_, err = s.GrantConsent(t.Context(), grantRequestForAuthorization(secondConsent, nil))
 	require.NoError(t, err)
-	count, err := deleted.RowsAffected()
+	_, err = s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{
+		ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
+		Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: secondConsent,
+	})
 	require.NoError(t, err)
-	require.EqualValues(t, 1, count)
 	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
 		FencingToken: 1,
 		Key:          EmbeddingHeadKey{versionID, record.BindingID, record.InputKind},
 		SetID:        record.ID, VectorSpaceID: record.VectorSpace.ID,
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
+	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "queued-duplicate-worker", time.Now().UTC(), time.Minute, []string{record.VectorSpace.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.False(t, found)
+	jobs, err := s.EmbeddingJobsForVersionProfile(t.Context(), versionID, profile.Fingerprint)
+	require.NoError(t, err)
+	require.Len(t, jobs, 2)
+	require.NotEqual(t, jobs[0].AuthorizationGrantID, jobs[1].AuthorizationGrantID)
+	for _, job := range jobs {
+		require.Equal(t, "completed", job.State)
+	}
 	t.Run("reconcile", func(t *testing.T) {
 		result, err := s.ReconcileEmbeddingJobs(t.Context(), request)
 		require.NoError(t, err)

@@ -57,6 +57,7 @@ type metadataEmbeddingGeneration struct {
 	AttachmentID                 *string `json:"attachment_id"`
 	InputCount                   int     `json:"input_count"`
 	CreatedAt                    string  `json:"created_at"`
+	AdmissionOrigin              *string `json:"admission_origin,omitzero"`
 }
 
 type metadataEmbeddingInput struct {
@@ -187,7 +188,7 @@ func exportEmbeddingGenerations(ctx context.Context, tx metadataQuerier, write m
 	rows, err := tx.QueryContext(ctx, `SELECT generation_id,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,
 		profile_fingerprint,evidence_fingerprint,tokenizer_fingerprint,chunk_policy_fingerprint,
 		formatter_fingerprint,attachment_context_fingerprint,attachment_id,
-		input_count,created_at FROM embedding_input_generations ORDER BY generation_id`)
+		input_count,created_at,admission_origin FROM embedding_input_generations ORDER BY generation_id`)
 	if err != nil {
 		return err
 	}
@@ -200,7 +201,7 @@ func exportEmbeddingGenerations(ctx context.Context, tx metadataQuerier, write m
 			&value.ProfileFingerprint, &value.EvidenceFingerprint, &value.TokenizerFingerprint,
 			&value.ChunkPolicyFingerprint, &value.FormatterFingerprint,
 			&value.AttachmentContextFingerprint, &attachment,
-			&value.InputCount, &value.CreatedAt); err != nil {
+			&value.InputCount, &value.CreatedAt, &value.AdmissionOrigin); err != nil {
 			return err
 		}
 		if attachment.Valid {
@@ -217,6 +218,9 @@ func exportEmbeddingGenerations(ctx context.Context, tx metadataQuerier, write m
 }
 
 func validateMetadataEmbeddingGeneration(value metadataEmbeddingGeneration) error {
+	if value.AdmissionOrigin != nil && *value.AdmissionOrigin != "" && *value.AdmissionOrigin != EmbeddingAdmissionOriginExplicit && *value.AdmissionOrigin != EmbeddingAdmissionOriginAutomaticWatch {
+		return errors.New("invalid embedding admission origin")
+	}
 	if value.InputCount < 1 || value.InputCount > maxEmbeddingCatalogRows {
 		return errors.New("embedding input count exceeds bounds")
 	}
@@ -228,11 +232,15 @@ func validateMetadataEmbeddingGeneration(value metadataEmbeddingGeneration) erro
 }
 
 func importMetadataEmbeddingGeneration(ctx context.Context, tx *sql.Tx, value metadataEmbeddingGeneration, postgres bool) error {
+	origin := ""
+	if value.AdmissionOrigin != nil {
+		origin = *value.AdmissionOrigin
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO embedding_input_generations(
 		generation_id,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,profile_fingerprint,evidence_fingerprint,
 		tokenizer_fingerprint,chunk_policy_fingerprint,formatter_fingerprint,
-		attachment_context_fingerprint,attachment_id,input_count,created_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, value.ID, nullableCatalogString(value.GenerationBlobHash), value.GenerationEncodedSize, value.GenerationChecksum, value.SourceVersionID, value.ProfileFingerprint, value.EvidenceFingerprint, value.TokenizerFingerprint, value.ChunkPolicyFingerprint, value.FormatterFingerprint, value.AttachmentContextFingerprint, value.AttachmentID, value.InputCount, value.CreatedAt)
+		attachment_context_fingerprint,attachment_id,input_count,created_at,admission_origin)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, value.ID, nullableCatalogString(value.GenerationBlobHash), value.GenerationEncodedSize, value.GenerationChecksum, value.SourceVersionID, value.ProfileFingerprint, value.EvidenceFingerprint, value.TokenizerFingerprint, value.ChunkPolicyFingerprint, value.FormatterFingerprint, value.AttachmentContextFingerprint, value.AttachmentID, value.InputCount, value.CreatedAt, origin)
 	return err
 }
 

@@ -134,6 +134,21 @@ var releasedStorageSchemas = []releasedStorageSchema{
 		restoreSourceState:         restoreV41SourceState,
 		keepsProcessingIncarnation: true,
 	},
+	{
+		version: 48, release: "v0.17.0", backupSuffix: ".schema-v48.bak",
+		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
+			columns, err := queryTableColumns(ctx, db, "embedding_input_generations")
+			if err != nil {
+				return err
+			}
+			return requireReleasedColumns(columns, []string{"generation_id", "generation_blob_hash", "generation_encoded_size", "generation_checksum", "source_version_id", "profile_fingerprint", "evidence_fingerprint", "tokenizer_fingerprint", "chunk_policy_fingerprint", "formatter_fingerprint", "attachment_context_fingerprint", "attachment_id", "input_count", "created_at"})
+		},
+		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
+			return exportReleasedMetadataSnapshot(ctx, source, dst, 48)
+		},
+		restoreSourceState:         restoreV41SourceState,
+		keepsProcessingIncarnation: true,
+	},
 }
 
 var (
@@ -1042,6 +1057,13 @@ func validateReleasedLayout(ctx context.Context, db *sql.DB, release, layout str
 			return fmt.Errorf("not a released %s database: unexpected %s columns (%s)",
 				release, table, strings.Join(got, ","))
 		}
+	}
+	return nil
+}
+
+func requireReleasedColumns(got, want []string) error {
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("unexpected released columns (%s)", strings.Join(got, ","))
 	}
 	return nil
 }

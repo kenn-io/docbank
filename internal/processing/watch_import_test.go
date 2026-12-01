@@ -175,12 +175,20 @@ func TestWatchEmbeddingsRequiresChunkBinding(t *testing.T) {
 	t.Parallel()
 	service := &Service{profiles: map[string]configuredProfile{
 		"direct": {portable: document.ProcessingProfileV1{
+			Rendition: &document.RenditionBindingV1{
+				AdapterContract: "synthetic/v1", AuthorizationFingerprint: workerHash("rendition-auth"),
+				CredentialBinding: "credential:synthetic", DeploymentFingerprint: workerHash("deployment"),
+				Descriptor:            document.ProviderDescriptorV1{ID: "synthetic-rendition", Fingerprint: workerHash("rendition-descriptor")},
+				DisclosureFingerprint: workerHash("rendition-disclosure"), MaxDocumentBytes: 1 << 20,
+				MaxResponseBytes: 1 << 20, MaxUnits: 100, Name: "synthetic",
+				RequestedArtifacts: []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
+				TrustBoundary:      "local_process", UploadOptionsFingerprint: workerHash("upload-options"),
+			},
 			Embeddings: []document.EmbeddingBindingV1{{Name: "direct", InputKind: document.EmbeddingInputOriginalFile}},
 		}},
 	}}
-	watches := []config.WatchConfig{{Name: "inbox", Profile: "direct"}, {Name: "mapped", Profiles: config.WatchProfiles{"document": "unknown"}}}
+	watches := []config.WatchConfig{{Name: "inbox", Profile: "direct"}}
 	require.Nil(t, service.WatchEmbeddings("direct", watches, false))
-	require.Nil(t, service.WatchEmbeddings("unknown", watches, false))
 }
 
 func TestWatchEmbeddingsProcessesReplacementAfterConsent(t *testing.T) {

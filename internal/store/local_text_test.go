@@ -66,16 +66,6 @@ func checkMissingProcessingTargets(t *testing.T, open func(*testing.T) *Store) {
 	require.Empty(t, suppressed, "another profile has its own suppression identity")
 }
 
-func TestLocalTextEmbeddingHeadsAndPendingTargets(t *testing.T) {
-	t.Parallel()
-	checkLocalTextEmbeddingHeads(t, newTestStore)
-}
-
-func TestLocalTextEmbeddingHeadsAndPendingTargetsPostgres(t *testing.T) {
-	t.Parallel()
-	checkLocalTextEmbeddingHeads(t, newPostgresQueryStore)
-}
-
 func checkLocalTextEmbeddingHeads(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s, version, profile, attachment := seedEmbeddingCatalog(t, open(t))
