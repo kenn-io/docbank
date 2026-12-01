@@ -458,6 +458,69 @@ func TestRenditionWorkerActiveCatalogRetryBackoff(t *testing.T) {
 	})
 }
 
+func TestRenditionWorkerLeaseSurvivesActiveCatalogOutage(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		provider := newWorkerProvider(t)
+		provider.renderStarted = make(chan struct{})
+		provider.renderRelease = make(chan struct{})
+		profile := workerProcessingProfile(t, provider.Descriptor())
+		request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+		grantWorkerConsent(t, fixture.catalog, request)
+		job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
+		catalog := &transientRenditionCatalog{Store: fixture.catalog}
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: newWorkerTestGate(), Owner: "worker", LeaseDuration: 5 * time.Minute, IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		done := make(chan error, 1)
+		go func() { _, err := worker.RunOne(t.Context()); done <- err }()
+		<-provider.renderStarted
+		catalog.renewalOutage.Store(true)
+		time.Sleep(230 * time.Second)
+		catalog.renewalOutage.Store(false)
+		time.Sleep(60 * time.Second)
+		_, err = fixture.catalog.ClaimRenditionJob(t.Context(), job.ID, "other", time.Now().UTC(), 5*time.Minute)
+		require.ErrorIs(t, err, store.ErrRenditionJobLeaseHeld)
+		close(provider.renderRelease)
+		require.NoError(t, <-done)
+	})
+}
+
+func TestRenditionWorkerCatalogRetryReleasesMaintenanceGate(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		gate := newWorkerTestGate()
+		provider := newWorkerProvider(t)
+		profile := workerProcessingProfile(t, provider.Descriptor())
+		request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+		grantWorkerConsent(t, fixture.catalog, request)
+		_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
+		catalog := &transientRenditionCatalog{Store: fixture.catalog, workError: errSyntheticTransientCatalog, workAttempt: make(chan struct{}, 1)}
+		catalog.workFailures.Store(100)
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: gate, Owner: "worker", LeaseDuration: 5 * time.Minute, IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { _, err := worker.RunOne(ctx); done <- err }()
+		<-catalog.workAttempt
+		synctest.Wait()
+		maintained := false
+		require.NoError(t, gate.MaintainContext(t.Context(), func() error { maintained = true; return nil }))
+		require.True(t, maintained)
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
+
 func TestRenditionWorkerStopsLeaseWhileRenewalRetries(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
@@ -1488,6 +1551,7 @@ type transientRenditionCatalog struct {
 	claimError          error
 	workFailures        atomic.Int32
 	workError           error
+	workAttempt         chan struct{}
 	recordFailures      atomic.Int32
 	claimAttempts       atomic.Int32
 	recordAttempts      atomic.Int32
@@ -1500,12 +1564,19 @@ type transientRenditionCatalog struct {
 	failClaimsForever   bool
 	failRecordsForever  bool
 	failRenewalsForever bool
+	renewalOutage       atomic.Bool
 }
 
 func (catalog *transientRenditionCatalog) RenditionJobWorkByClaim(
 	ctx context.Context, claim store.RenditionJobClaim, at time.Time,
 ) (store.RenditionJobWork, error) {
 	if catalog.workFailures.Add(-1) >= 0 {
+		if catalog.workAttempt != nil {
+			select {
+			case catalog.workAttempt <- struct{}{}:
+			default:
+			}
+		}
 		return store.RenditionJobWork{}, catalog.workError
 	}
 	work, err := catalog.Store.RenditionJobWorkByClaim(ctx, claim, at)
@@ -1567,7 +1638,7 @@ func (catalog *transientRenditionCatalog) RenewRenditionJobClaim(
 	ctx context.Context, claim store.RenditionJobClaim, at time.Time, lease time.Duration,
 ) (store.RenditionJobClaim, error) {
 	catalog.renewalAttempts.Add(1)
-	if catalog.failRenewalsForever {
+	if catalog.failRenewalsForever || catalog.renewalOutage.Load() {
 		return store.RenditionJobClaim{}, errSyntheticTransientCatalog
 	}
 	return catalog.Store.RenewRenditionJobClaim(ctx, claim, at, lease)

@@ -442,8 +442,8 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 	}()
 	ctx = leaseCtx
 	var work store.RenditionJobWork
-	err := worker.mutate(ctx, func() error {
-		return worker.retryCatalog(ctx, func() error {
+	err := worker.retryCatalog(ctx, func() error {
+		return worker.mutate(ctx, func() error {
 			var workErr error
 			work, workErr = worker.catalog.RenditionJobWorkByClaim(
 				ctx, claim, worker.clock().UTC())
@@ -504,8 +504,8 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 			EvidencePolicy: evidencePolicy, RenditionPolicy: renditionPolicy,
 		}
 		durableResume.Store(true)
-		if err := worker.mutate(ctx, func() error {
-			return worker.retryCatalog(ctx, func() error {
+		if err := worker.retryCatalog(ctx, func() error {
+			return worker.mutate(ctx, func() error {
 				_, fence, beginErr := worker.catalog.BeginRenditionProviderEgress(
 					ctx, claim, work.Waiter.ID, worker.clock().UTC())
 				egressFence = fence
@@ -563,8 +563,8 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		// The sealed canonical copy is the sole authorization used for both
 		// the first provider call and any later durable resume.
 		execution.Authorization = snapshot.Authorization
-		if err := worker.mutate(ctx, func() error {
-			return worker.retryCatalog(ctx, func() error {
+		if err := worker.retryCatalog(ctx, func() error {
+			return worker.mutate(ctx, func() error {
 				_, fence, beginErr := worker.catalog.BeginRenditionProviderEgress(
 					ctx, claim, work.Waiter.ID, worker.clock().UTC(), snapshot)
 				egressFence = fence
@@ -577,8 +577,8 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 	defer egressFence.Close()
 	execution.Provider = renditionProviderWithEgressFence(execution.Provider, egressFence)
 	checkpoint := func(handle document.RenditionResumeHandle) error {
-		err := worker.mutate(ctx, func() error {
-			return worker.retryCatalog(ctx, func() error {
+		err := worker.retryCatalog(ctx, func() error {
+			return worker.mutate(ctx, func() error {
 				return worker.catalog.CheckpointRenditionProvider(
 					ctx, claim, handle.Value, worker.clock().UTC())
 			})
@@ -611,8 +611,8 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 	}
 	if execution.Authorization.InputKind == document.RenditionInputDerivedUpload {
 		// A description is a suggestion, so nothing is staged or attached.
-		err := worker.mutate(ctx, func() error {
-			return worker.retryCatalog(ctx, func() error {
+		err := worker.retryCatalog(ctx, func() error {
+			return worker.mutate(ctx, func() error {
 				_, err := worker.catalog.PublishPhotoDescription(ctx, claim, &result, worker.clock().UTC())
 				return err
 			})
@@ -660,13 +660,23 @@ func (worker *RenditionWorker) keepLease(
 				done <- nil
 				return
 			case <-ticker.C:
-				err := worker.mutate(leaseCtx, func() error {
-					return worker.retryCatalog(leaseCtx, func() error {
-						_, renewErr := worker.catalog.RenewRenditionJobClaim(
-							leaseCtx, claim, worker.clock().UTC(), worker.leaseDuration)
+				deadline := claim.LeaseExpires
+				if deadline.IsZero() {
+					deadline = worker.clock().Add(worker.leaseDuration)
+				}
+				renewCtx, cancelRenew := context.WithDeadline(leaseCtx, deadline)
+				err := worker.retryCatalogWithMaxDelay(renewCtx, max(worker.leaseDuration/6, time.Second), func() error {
+					return worker.mutate(renewCtx, func() error {
+						var renewErr error
+						renewed, renewErr := worker.catalog.RenewRenditionJobClaim(
+							renewCtx, claim, worker.clock().UTC(), worker.leaseDuration)
+						if renewErr == nil {
+							claim = renewed
+						}
 						return renewErr
 					})
 				})
+				cancelRenew()
 				if err != nil {
 					if errors.Is(context.Cause(leaseCtx), errRenditionLeaseStopped) {
 						done <- nil
@@ -696,9 +706,13 @@ func (worker *RenditionWorker) mutate(ctx context.Context, operation func() erro
 }
 
 func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func() error) error {
+	return worker.retryCatalogWithMaxDelay(ctx, 2*time.Minute, operation)
+}
+
+func (worker *RenditionWorker) retryCatalogWithMaxDelay(ctx context.Context, maxDelay time.Duration, operation func() error) error {
 	delay := backoff.NewExponentialBackOff()
 	delay.InitialInterval = time.Second
-	delay.MaxInterval = 2 * time.Minute
+	delay.MaxInterval = min(maxDelay, 2*time.Minute)
 	delay.Multiplier = 2
 	delay.RandomizationFactor = 0
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
@@ -708,6 +722,9 @@ func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func(
 		}
 		if ctx.Err() != nil {
 			return struct{}{}, backoff.Permanent(ctx.Err())
+		}
+		if isRenditionWorkerFatal(err) {
+			return struct{}{}, backoff.Permanent(err)
 		}
 		if !worker.catalog.RenditionJobErrorRetryable(err) {
 			return struct{}{}, backoff.Permanent(&renditionWorkerFatalError{cause: err})
@@ -744,59 +761,72 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 	if err := validateStagedRendition(staged); err != nil {
 		return err
 	}
-	return worker.mutate(ctx, func() error {
-		return worker.blobs.WithMutation(ctx, func() error {
-			payloads := make(map[string]StagedArtifact, len(staged.Artifacts))
-			for _, artifact := range staged.Artifacts {
-				payloads[artifact.ID] = artifact
-			}
-			for index, record := range staged.Build.Artifacts {
-				candidate := payloads[record.ID]
-				receipt, writeErr := worker.blobs.WriteDetailedContext(
-					ctx, io.LimitReader(candidate.Payload, record.Size+1))
-				if receipt.Hash != "" {
-					encoding, encodingErr := receipt.EncodingName()
-					if encodingErr != nil {
-						return errors.Join(writeErr, encodingErr)
+	payloads := make(map[string]io.ReadSeeker, len(staged.Artifacts))
+	for _, artifact := range staged.Artifacts {
+		reader, ok := artifact.Payload.(io.ReadSeeker)
+		if !ok {
+			return errors.New("rendition artifact payload cannot be replayed")
+		}
+		payloads[artifact.ID] = reader
+	}
+	var artifactErr error
+	err := worker.retryCatalog(ctx, func() error {
+		return worker.mutate(ctx, func() error {
+			return worker.blobs.WithMutation(ctx, func() error {
+				for index, record := range staged.Build.Artifacts {
+					reader := payloads[record.ID]
+					if _, err := reader.Seek(0, io.SeekStart); err != nil {
+						artifactErr = err
+						return &renditionWorkerFatalError{cause: err}
 					}
-					physical := store.BlobPhysical{
-						Encoding: encoding, StoredBytes: receipt.StoredSize,
-						PackEligible: receipt.PackEligible, Created: receipt.Created,
+					receipt, writeErr := worker.blobs.WriteDetailedContext(ctx, io.LimitReader(reader, record.Size+1))
+					if receipt.Hash != "" {
+						encoding, err := receipt.EncodingName()
+						if err != nil {
+							artifactErr = errors.Join(writeErr, err)
+							return &renditionWorkerFatalError{cause: artifactErr}
+						}
+						physical := store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created}
+						if record.Role == "sanitized_markdown" {
+							physical.MD5 = receipt.MD5
+							staged.Build.Artifacts[index].MD5 = receipt.MD5
+						}
+						if err := worker.catalog.RecordRenditionBlob(ctx, receipt.Hash, receipt.Size, physical); err != nil {
+							if writeErr != nil {
+								artifactErr = errors.Join(writeErr, err)
+								return &renditionWorkerFatalError{cause: artifactErr}
+							}
+							return err
+						}
 					}
-					if record.Role == "sanitized_markdown" {
-						physical.MD5 = receipt.MD5
-						staged.Build.Artifacts[index].MD5 = receipt.MD5
+					if writeErr != nil {
+						artifactErr = writeErr
+						return &renditionWorkerFatalError{cause: writeErr}
 					}
-					if err := worker.retryCatalog(ctx, func() error {
-						return worker.catalog.RecordRenditionBlob(
-							ctx, receipt.Hash, receipt.Size, physical)
-					}); err != nil {
-						return errors.Join(writeErr, err)
+					if receipt.Hash != record.BlobHash || receipt.Size != record.Size {
+						artifactErr = errors.New("verified rendition artifact receipt does not match its catalog identity")
+						return &renditionWorkerFatalError{cause: artifactErr}
 					}
 				}
-				if writeErr != nil {
-					return writeErr
+				if err := store.ValidateRenditionBuildRecord(staged.Build); err != nil {
+					artifactErr = err
+					return &renditionWorkerFatalError{cause: err}
 				}
-				if receipt.Hash != record.BlobHash || receipt.Size != record.Size {
-					return errors.New("verified rendition artifact receipt does not match its catalog identity")
-				}
-			}
-			if err := store.ValidateRenditionBuildRecord(staged.Build); err != nil {
-				return err
-			}
-			return worker.retryCatalog(ctx, func() error {
-				return worker.catalog.StageRenditionJobBuild(
-					ctx, claim, staged.Build, worker.clock().UTC())
+				return worker.catalog.StageRenditionJobBuild(ctx, claim, staged.Build, worker.clock().UTC())
 			})
 		})
 	})
+	if artifactErr != nil {
+		return artifactErr
+	}
+	return err
 }
 
 func (worker *RenditionWorker) stageGenerationAndPublish(
 	ctx context.Context, claim store.RenditionJobClaim,
 ) error {
-	err := worker.mutate(ctx, func() error {
-		return worker.retryCatalog(ctx, func() error {
+	err := worker.retryCatalog(ctx, func() error {
+		return worker.mutate(ctx, func() error {
 			_, publishErr := worker.catalog.PublishRenditionJob(ctx, claim, worker.clock().UTC())
 			return publishErr
 		})
@@ -1007,8 +1037,8 @@ func (worker *RenditionWorker) markRetry(
 	ctx context.Context, claim store.RenditionJobClaim, code store.RenditionFailureCode,
 	at, availableAt time.Time,
 ) error {
-	return worker.mutate(ctx, func() error {
-		return worker.retryCatalog(ctx, func() error {
+	return worker.retryCatalog(ctx, func() error {
+		return worker.mutate(ctx, func() error {
 			return worker.catalog.MarkRenditionJobRetry(ctx, claim, code, at, availableAt)
 		})
 	})
@@ -1017,8 +1047,8 @@ func (worker *RenditionWorker) markRetry(
 func (worker *RenditionWorker) markOperatorRequired(
 	ctx context.Context, claim store.RenditionJobClaim, at time.Time,
 ) error {
-	return worker.mutate(ctx, func() error {
-		return worker.retryCatalog(ctx, func() error {
+	return worker.retryCatalog(ctx, func() error {
+		return worker.mutate(ctx, func() error {
 			return worker.catalog.MarkRenditionJobOperatorRequired(ctx, claim, at)
 		})
 	})
@@ -1028,8 +1058,8 @@ func (worker *RenditionWorker) markFailed(
 	ctx context.Context, claim store.RenditionJobClaim,
 	code store.RenditionFailureCode, at time.Time,
 ) error {
-	return worker.mutate(ctx, func() error {
-		return worker.retryCatalog(ctx, func() error {
+	return worker.retryCatalog(ctx, func() error {
+		return worker.mutate(ctx, func() error {
 			return worker.catalog.MarkRenditionJobFailed(ctx, claim, code, at)
 		})
 	})

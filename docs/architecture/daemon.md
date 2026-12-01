@@ -234,9 +234,10 @@ The daemon's content jobs include:
 
 After an error, `extract:plain-text`, `process:vector-indexes`, and
 `process:renditions` keep running and try again after 1 second, doubling the
-wait up to two minutes. A corrupt or fenced vector store, or a rendition error
-that retrying cannot fix, such as revoked processing consent or a commit with
-an unknown outcome, stops the worker as `failed` until the daemon restarts.
+wait up to two minutes. A corrupt or fenced vector store or a rendition invariant stops its worker as
+`failed` until the daemon restarts. Revoked consent fails the affected rendition
+job while the worker continues. An unknown commit outcome can retry through the
+supervisor.
 
 `process:renditions` runs only when a rendition provider is bound to the daemon.
 Its presence in `docbank jobs` means the daemon can process renditions.

@@ -195,8 +195,8 @@ func PermanentWorkerError(err error) error { return permanentWorkerError{err} }
 
 // StartRetryingWorker restarts a polling worker after an error.
 func (s *Supervisor) StartRetryingWorker(name string, run func(context.Context) error) error {
-	if err := validate(name, run); err != nil {
-		return err
+	if run == nil {
+		return s.StartWorker(name, nil)
 	}
 	return s.StartWorker(name, func(ctx context.Context) error {
 		const maxDelay = 2 * time.Minute
