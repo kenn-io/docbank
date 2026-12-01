@@ -17,6 +17,23 @@ type UnchangedIngest struct {
 	Mtime     string
 }
 
+// HasIngestSource reports whether this folder has evidence for this source.
+func (s *Store) HasIngestSource(ctx context.Context, run IngestRun, parentID int64, path string) (bool, error) {
+	operational := requireOperationalIngestRun(run) == nil
+	if run.initialLabel != nil || !operational {
+		return false, nil
+	}
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM provenance p JOIN nodes n ON n.id=p.node_id
+		JOIN ingests i ON i.id=p.ingest_id
+		WHERE p.original_path=$1 AND n.parent_id=$2 AND n.trashed_at IS NULL
+		AND i.source_kind=$3 AND i.source_desc=$4
+	)`, storedString(s.postgresSchema != "", path), parentID,
+		storedString(s.postgresSchema != "", run.record.SourceKind), storedString(s.postgresSchema != "", run.record.SourceDesc)).Scan(&exists)
+	return exists, err
+}
+
 // UnchangedIngestSource checks a source without publishing a run.
 func (s *Store) UnchangedIngestSource(ctx context.Context, run IngestRun, parentID int64, name string, replacementID int64, blobHash string, size int64, path, mtime string) (observation UnchangedIngest, unchanged bool, err error) {
 	operational := requireOperationalIngestRun(run) == nil
@@ -55,13 +72,13 @@ func (s *Store) UnchangedIngestSource(ctx context.Context, run IngestRun, parent
 	return observation, unchanged, err
 }
 
-// StaleIngestObservation identifies a buffered observation whose version changed.
-type StaleIngestObservation struct{ Observation UnchangedIngest }
+// StaleIngestObservationError identifies a buffered observation whose version changed.
+type StaleIngestObservationError struct{ Observation UnchangedIngest }
 
-func (e *StaleIngestObservation) Error() string {
+func (e *StaleIngestObservationError) Error() string {
 	return fmt.Sprintf("stale observation %s: %v", e.Observation.Path, ErrStaleRevision)
 }
-func (e *StaleIngestObservation) Unwrap() error { return ErrStaleRevision }
+func (e *StaleIngestObservationError) Unwrap() error { return ErrStaleRevision }
 
 // ObserveUnchangedIngest records an observation while its version remains current.
 func (s *Store) ObserveUnchangedIngest(ctx context.Context, run IngestRun, observation UnchangedIngest) error {
@@ -98,13 +115,13 @@ func (s *Store) observeUnchangedIngestTx(ctx context.Context, tx *sql.Tx, run In
 	}
 	node, err := nodeByIDTx(ctx, tx, observation.NodeID)
 	if errors.Is(err, ErrNotFound) {
-		return &StaleIngestObservation{observation}
+		return &StaleIngestObservationError{observation}
 	}
 	if err != nil {
 		return err
 	}
 	if node.TrashedAt != nil || node.IsDir() || node.CurrentVersionID != observation.VersionID {
-		return &StaleIngestObservation{observation}
+		return &StaleIngestObservationError{observation}
 	}
 	added, err := s.ensureIngestRunForMutationTx(ctx, tx, run)
 	if err != nil {

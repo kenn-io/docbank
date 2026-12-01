@@ -48,7 +48,14 @@ func (files *filesystemIngest) flush(
 		}
 		workers.Go(func() {
 			open := func() (*os.File, error) { return openBatchSource(file.openPath) }
-			if file.parent.plan != nil {
+			probe := false
+			if file.parent.plan == nil && (file.replacement == nil || file.replacement.ID != 0) {
+				probe, file.err = files.ing.Store.HasIngestSource(ctx, files.run, file.parent.id, file.sourcePath)
+				if file.err != nil {
+					return
+				}
+			}
+			if !probe {
 				file.staged = true
 				file.content, file.err = files.ing.prepareLocalFileWith(ctx, open, file.sourcePath, progress, nil)
 				return
@@ -58,27 +65,25 @@ func (files *filesystemIngest) flush(
 			if file.err != nil {
 				return
 			}
-			if file.parent.plan == nil && (file.replacement == nil || file.replacement.ID != 0) {
-				var replacementID int64
-				if file.replacement != nil {
-					replacementID = file.replacement.ID
-				}
-				file.observation, file.unchanged, file.err = files.ing.Store.UnchangedIngestSource(ctx, files.run, file.parent.id,
-					filepath.Base(file.sourcePath), replacementID, file.content.hash, file.content.size, file.sourcePath, file.content.mtime)
-				if file.err != nil {
+			var replacementID int64
+			if file.replacement != nil {
+				replacementID = file.replacement.ID
+			}
+			file.observation, file.unchanged, file.err = files.ing.Store.UnchangedIngestSource(ctx, files.run, file.parent.id,
+				filepath.Base(file.sourcePath), replacementID, file.content.hash, file.content.size, file.sourcePath, file.content.mtime)
+			if file.err != nil {
+				return
+			}
+			if file.unchanged {
+				file.err = files.verifyStoredContent(ctx, file.content)
+				if file.err == nil {
 					return
 				}
-				if file.unchanged {
-					file.err = files.verifyStoredContent(ctx, file.content)
-					if file.err == nil {
-						return
-					}
-					if !errors.Is(file.err, packstore.ErrPhysicalAuthorityMissing) && !errors.Is(file.err, packstore.ErrPhysicalMissing) && !errors.Is(file.err, os.ErrNotExist) {
-						return
-					}
-					file.err = nil
-					file.unchanged = false
+				if !errors.Is(file.err, packstore.ErrPhysicalAuthorityMissing) && !errors.Is(file.err, packstore.ErrPhysicalMissing) && !errors.Is(file.err, os.ErrNotExist) {
+					return
 				}
+				file.err = nil
+				file.unchanged = false
 			}
 			inspected := file.content
 			file.staged = true
@@ -128,8 +133,7 @@ func (files *filesystemIngest) flush(
 				} else {
 					added, resolution, err = files.recordPreparedFile(ctx, run, file.parent, file.sourcePath, file.content)
 				}
-				var stale *store.StaleIngestObservation
-				if errors.As(err, &stale) {
+				if stale, ok := errors.AsType[*store.StaleIngestObservationError](err); ok {
 					for j, buffered := range files.unchanged {
 						if buffered == stale.Observation {
 							files.unchanged = append(files.unchanged[:j], files.unchanged[j+1:]...)

@@ -97,6 +97,38 @@ func checkBufferedIngestObservation(t *testing.T, open func(*testing.T) *Store) 
 	}
 }
 
+func TestOverlappingIngestUsesLastRecordedSource(t *testing.T) {
+	t.Parallel()
+	checkOverlappingIngestUsesLastRecordedSource(t, newTestStore)
+}
+
+func checkOverlappingIngestUsesLastRecordedSource(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	early, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	late, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	early.record.StartedAt = "2025-01-01T00:00:00.000000000Z"
+	late.record.StartedAt = "2025-01-02T00:00:00.000000000Z"
+	_, _, err = s.IngestFileWithMembership(ctx, late, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-02-01T00:00:00Z")
+	require.NoError(t, err)
+	_, _, err = s.IngestFileWithMembership(ctx, early, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-02-02T00:00:00Z")
+	require.NoError(t, err)
+	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
+	require.NoError(t, err)
+	found, err := s.HasIngestSource(ctx, run, s.RootID(), "/source/note.txt")
+	require.NoError(t, err)
+	require.True(t, found)
+	found, err = s.HasIngestSource(ctx, run, s.RootID(), "/source/new.txt")
+	require.NoError(t, err)
+	require.False(t, found)
+	_, unchanged, err := s.UnchangedIngestSource(ctx, run, s.RootID(), "note.txt", 0, fakeHash("a1"), 4, "/source/note.txt", "2025-02-02T00:00:00Z")
+	require.NoError(t, err)
+	require.True(t, unchanged)
+}
+
 func TestOperationalReimportRecordsReturningMtime(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

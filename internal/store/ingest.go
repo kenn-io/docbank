@@ -140,7 +140,8 @@ func activeProvenanceMatchesTx(
 		WHERE p.node_id = $1
 		  AND NOT EXISTS (
 			SELECT 1 FROM provenance AS successor WHERE successor.supersedes = p.identity
-		  ) ORDER BY i.started_at DESC, p.identity DESC`, nodeID)
+		  ) ORDER BY COALESCE((SELECT MAX(b.observed_at) FROM provenance_version_bindings AS b
+		                       WHERE b.provenance_identity = p.identity), i.started_at) DESC, p.identity DESC`, nodeID)
 	if err != nil {
 		return false, fmt.Errorf("reading active provenance for node %d: %w", nodeID, err)
 	}

@@ -22,6 +22,23 @@ import (
 	"go.kenn.io/kit/packstore"
 )
 
+func TestNewFilesReadSourceOnce(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"one.txt": "first", "two.txt": "second"})
+	var opens atomic.Int64
+	originalOpen := openBatchSource
+	t.Cleanup(func() { openBatchSource = originalOpen })
+	openBatchSource = func(path string) (*os.File, error) {
+		opens.Add(1)
+		return originalOpen(path)
+	}
+	report, err := ing.AddPaths(t.Context(), []string{source}, "/")
+	require.NoError(t, err)
+	require.Empty(t, report.Failed)
+	require.Equal(t, 2, report.Added)
+	require.Equal(t, int64(2), opens.Load())
+}
+
 func TestAddRecoversMissingAuthorityWhenLaterInputPublishesFirst(t *testing.T) {
 	for _, tc := range []struct {
 		sourceChanged, replace, existing bool
@@ -129,6 +146,9 @@ func TestAddRecoversMissingAuthorityWhenLaterInputPublishesFirst(t *testing.T) {
 func TestAddRejectsChangedBytesOnSecondRead(t *testing.T) {
 	ing := newTestIngester(t)
 	source := filepath.Join(t.TempDir(), "note.txt")
+	require.NoError(t, os.WriteFile(source, []byte("older"), 0o600))
+	_, err := ing.AddPaths(t.Context(), []string{source}, "/")
+	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(source, []byte("first"), 0o600))
 	info, err := os.Stat(source)
 	require.NoError(t, err)
@@ -150,7 +170,7 @@ func TestAddRejectsChangedBytesOnSecondRead(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, report.Failed, 1)
 	require.ErrorIs(t, report.Failed[0].Err, ErrSourceChanged)
-	_, err = ing.Store.ChildByName(t.Context(), ing.Store.RootID(), "note.txt")
+	_, err = ing.Store.ChildByName(t.Context(), ing.Store.RootID(), "note (2).txt")
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
