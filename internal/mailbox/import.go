@@ -269,12 +269,6 @@ func (s *Service) RunWorker(ctx context.Context) error {
 func (s *Service) runCancelableJob(ctx context.Context, j store.MailboxJob) error {
 	jobs.ReportBusy(ctx, true)
 	defer jobs.ReportBusy(ctx, false)
-	if s.ActivityBegin != nil {
-		s.ActivityBegin()
-	}
-	if s.ActivityEnd != nil {
-		defer s.ActivityEnd()
-	}
 	parent := ctx
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(context.Canceled)

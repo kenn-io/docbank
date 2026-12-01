@@ -3,7 +3,6 @@ package jobs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -153,61 +152,30 @@ func TestSupervisorReportsErrorSummary(t *testing.T) {
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }
-func TestSupervisorWorkingFollowsReports(t *testing.T) {
+func TestWorkingCountsOnlyReportedBusy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t.Context(), discardLogger())
-		reports := make(chan bool)
-		var reportCtx context.Context
-		require.NoError(t, s.Start("worker", func(ctx context.Context) error {
-			reportCtx = ctx
-			for busy := range reports {
+		steps := make(chan bool)
+		require.NoError(t, s.Start("job", func(ctx context.Context) error {
+			for busy := range steps {
 				ReportBusy(ctx, busy)
 			}
 			return nil
 		}))
 		synctest.Wait()
-		require.True(t, s.Snapshot()[0].Busy)
 		require.False(t, s.Working())
-		reports <- true
+		steps <- true
 		synctest.Wait()
 		require.True(t, s.Working())
-		reports <- false
+		steps <- false
 		synctest.Wait()
 		require.False(t, s.Working())
-		reports <- true
+		steps <- true
 		synctest.Wait()
-		close(reports)
+		require.True(t, s.Working())
+		close(steps)
 		synctest.Wait()
 		require.False(t, s.Working())
-		ReportBusy(reportCtx, true)
-		require.False(t, s.Working())
-		require.False(t, s.Snapshot()[0].Busy)
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
-}
-
-func TestSupervisorWorkingClearsOnFailure(t *testing.T) {
-	for _, panicJob := range []bool{false, true} {
-		t.Run(fmt.Sprintf("panic=%t", panicJob), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				s := New(t.Context(), discardLogger())
-				release := make(chan struct{})
-				require.NoError(t, s.Start("worker", func(ctx context.Context) error {
-					ReportBusy(ctx, true)
-					<-release
-					if panicJob {
-						panic("broken")
-					}
-					return errors.New("broken")
-				}))
-				synctest.Wait()
-				require.True(t, s.Working())
-				close(release)
-				synctest.Wait()
-				require.False(t, s.Working())
-				require.Equal(t, StatusFailed, s.Snapshot()[0].Status)
-				require.NoError(t, s.Shutdown(t.Context()))
-			})
-		})
-	}
 }

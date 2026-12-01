@@ -12,6 +12,8 @@ later are within the
 
 ## Unreleased
 
+- Automatically started daemons stay running while background jobs such as mailbox imports are working.
+
 ### Upgrading
 
 - Watches now skip Syncthing partial files, Syncthing conflict copies
@@ -130,9 +132,6 @@ later are within the
 
 ### Bug fixes
 
-- Keep an automatically started daemon running until its background work, such
-  as a mailbox import, finishes. Previously it exited after `idle_timeout` with
-  the import partway through.
 - Save Voyage embeddings when Voyage returns `"text": null` with a valid
   vector. Previously each retry paid for the same failed job.
 - Keep running PDF jobs on macOS after one large job. Previously every later

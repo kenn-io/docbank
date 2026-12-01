@@ -44,8 +44,8 @@ type Snapshot struct {
 type state struct {
 	Snapshot
 
-	working   bool
 	transient bool
+	working   bool
 	// worker marks a polling worker that parks in Idle between polls.
 	worker bool
 	// wake is non-nil while the worker is parked in Idle. Settle closes it.
@@ -148,7 +148,6 @@ type Supervisor struct {
 	mu       sync.Mutex
 	jobs     map[string]*state
 	active   int
-	lastWork time.Time
 	stopping bool
 	done     chan struct{}
 	doneOnce sync.Once
@@ -237,13 +236,8 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if job.FinishedAt == nil {
-			job.Busy = busy
-			if job.working && !busy && !job.retryPending {
-				s.lastWork = time.Now()
-			}
-			job.working = busy
-		}
+		job.Busy = busy
+		job.working = busy
 	})
 	if job.worker {
 		ctx = context.WithValue(ctx, idleKey{}, func(found bool) (<-chan struct{}, func()) {
@@ -381,10 +375,6 @@ func (s *Supervisor) finish(job *state, runErr error) {
 	defer s.mu.Unlock()
 	job.FinishedAt = &now
 	job.Busy = false
-	if job.working && !job.retryPending {
-		s.lastWork = time.Now()
-	}
-	job.working = false
 	switch {
 	case runErr == nil && s.ctx.Err() == nil:
 		job.Status = StatusCompleted
@@ -434,31 +424,16 @@ func (s *Supervisor) Shutdown(ctx context.Context) error {
 	}
 }
 
-// Working reports whether any running job has reported work in progress.
+// Working reports whether a running job has explicitly reported active work.
 func (s *Supervisor) Working() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, job := range s.jobs {
-		if job.working {
+		if job.Status == StatusRunning && job.working {
 			return true
 		}
 	}
 	return false
-}
-
-// WorkIdleFor reports how long supervised jobs have been free of work.
-func (s *Supervisor) WorkIdleFor() time.Duration {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, job := range s.jobs {
-		if job.working {
-			return 0
-		}
-	}
-	if s.lastWork.IsZero() {
-		return time.Duration(1<<63 - 1)
-	}
-	return time.Since(s.lastWork)
 }
 
 // Snapshot returns every registered job sorted by stable name.

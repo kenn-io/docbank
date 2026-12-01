@@ -134,9 +134,8 @@ func runServe(ctx context.Context) error {
 // serveReady describes a daemon that is ready to serve. In-process tests use
 // it to wait for background work and to check idle shutdown without polling.
 type serveReady struct {
-	tracker     *api.ActivityTracker
-	jobs        *jobs.Supervisor
-	idlePending func(context.Context) (bool, error)
+	tracker *api.ActivityTracker
+	jobs    *jobs.Supervisor
 }
 
 // serveDaemon runs the daemon until ctx ends or a shutdown request arrives.
@@ -277,7 +276,6 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			logger.Warn("telemetry close failed", "error", err)
 		}
 	}()
-	tracker := api.NewActivityTracker()
 	jobSupervisor := jobs.New(sigCtx, logger)
 	defer func() {
 		// The bounded drain runs after sigCtx ends, so it must not inherit that cancellation.
@@ -306,8 +304,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	if err != nil {
 		return err
 	}
-	mailboxPending, err := startMailboxJobs(sigCtx, jobSupervisor, s, blobs, layout.BlobTmpDir(), operationGate, tracker, logger)
-	if err != nil {
+	if err := startMailboxJobs(sigCtx, jobSupervisor, s, blobs, layout.BlobTmpDir(), operationGate, logger); err != nil {
 		return err
 	}
 	runtimeRegistry := processing.NewRenditionRuntimeRegistry()
@@ -453,6 +450,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		return fmt.Errorf("configuring processing service: %w", err)
 	}
 
+	tracker := api.NewActivityTracker()
 	var restartPending, inheritedReady atomic.Bool
 	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
@@ -856,22 +854,17 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		servers = append(servers, servingHTTP{name: "MCP HTTP", server: mcpHTTP, listener: mcpListener, drainedFirst: true})
 	}
 
-	idlePending := func(ctx context.Context) (bool, error) {
-		pending, err := mailboxPending(ctx)
-		if pending || err != nil {
-			return pending, err
-		}
-		for _, lane := range lanes {
-			pending, err := lane.Pending(ctx)
-			if pending || err != nil {
-				return pending, err
-			}
-		}
-		return pdfText.Pending(ctx)
-	}
 	if idleTimeout > 0 {
 		if err := jobSupervisor.Start("daemon.idle-timeout", func(ctx context.Context) error {
-			idleWatch(ctx, tracker, idleTimeout, logger, idlePending, jobSupervisor.WorkIdleFor, stop)
+			idleWatch(ctx, tracker, idleTimeout, logger, func(ctx context.Context) (bool, error) {
+				for _, lane := range lanes {
+					pending, err := lane.Pending(ctx)
+					if pending || err != nil {
+						return pending, err
+					}
+				}
+				return pdfText.Pending(ctx)
+			}, jobSupervisor.Working, stop)
 			return nil
 		}); err != nil {
 			return fmt.Errorf("starting idle-timeout job: %w", err)
@@ -901,7 +894,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		}
 	}
 	if ready != nil {
-		ready(serveReady{tracker: tracker, jobs: jobSupervisor, idlePending: idlePending})
+		ready(serveReady{tracker: tracker, jobs: jobSupervisor})
 	}
 
 	return serveDaemonHTTP(sigCtx, stopCh, servers, drainMCP, func() {
@@ -1507,19 +1500,37 @@ func listenWebOriginWithIdentity(
 // idleWatch exits an auto-started daemon after a fully quiet window so
 // spawned daemons don't accumulate. Foreground `daemon run` never idles out.
 func idleWatch(ctx context.Context, t *api.ActivityTracker, timeout time.Duration,
-	logger *slog.Logger, pending func(context.Context) (bool, error), workIdleFor func() time.Duration, stop func()) {
+	logger *slog.Logger, pending func(context.Context) (bool, error), working func() bool, stop func()) {
 	jobs.ReportBusy(ctx, false)
 	// Clamp the poll interval: NewTicker panics on a non-positive duration,
 	// and a pathologically small configured timeout must not spin.
 	interval := max(timeout/10, 50*time.Millisecond)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	held := false
+	defer func() {
+		if held {
+			t.End()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if t.IdleFor() >= timeout && localTextIdle(ctx, t, timeout, pending, logger) && workIdleFor() >= timeout {
+			if held {
+				if !working() {
+					t.End()
+					held = false
+				}
+				continue
+			}
+			if t.IdleFor() >= timeout && localTextIdle(ctx, t, timeout, pending, logger) {
+				if working() {
+					t.Begin()
+					held = true
+					continue
+				}
 				logger.Info("idle timeout reached, shutting down", "idle", timeout.String())
 				stop()
 				return
@@ -1653,7 +1664,7 @@ func randomHex32() (string, error) {
 func localTextIdle(ctx context.Context, tracker *api.ActivityTracker, timeout time.Duration, pending func(context.Context) (bool, error), logger *slog.Logger) bool {
 	busy, err := pending(ctx)
 	if err != nil {
-		logger.Warn("check pending work before idle shutdown", "error", err)
+		logger.Warn("check local text work before idle shutdown", "error", err)
 		return false
 	}
 	if busy {

@@ -196,6 +196,7 @@ func (b *Backfill[T]) processPage(
 	var recovered any
 	record := func(done result) {
 		active--
+		jobs.ReportBusy(ctx, active > 0)
 		if done.recovered != nil {
 			recovered = done.recovered
 			next = len(targets)
@@ -206,8 +207,6 @@ func (b *Backfill[T]) processPage(
 		} else {
 			retries.succeeded(done.key)
 		}
-		jobs.ReportRetryPending(ctx, len(retries) > 0)
-		jobs.ReportBusy(ctx, active > 0)
 	}
 	defer func() {
 		for active > 0 {

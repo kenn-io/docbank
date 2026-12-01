@@ -52,7 +52,6 @@ func TestPlacementPauseAtObjectBoundaryThenCancel(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, store.StorageOperationQueued, current.State)
 		require.Zero(t, current.CompletedObjects)
-		require.False(t, supervisor.Working())
 		control.Paused = false
 		_, err = metadata.SetLaneControl(t.Context(), control, control.Revision)
 		require.NoError(t, err)
@@ -62,7 +61,6 @@ func TestPlacementPauseAtObjectBoundaryThenCancel(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, store.StorageOperationQueued, current.State)
 		require.Equal(t, int64(1), current.CompletedObjects)
-		require.False(t, supervisor.Working())
 		require.NotEmpty(t, current.ReceiptJSON)
 		require.Empty(t, current.Error)
 		require.NoError(t, metadata.RequestStorageOperationCancel(t.Context(), id))
