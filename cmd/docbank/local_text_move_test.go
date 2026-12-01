@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -220,6 +221,13 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			waitForDaemon(t, layout.Root)
 			connection, err := daemonconn.Ensure(t.Context())
 			require.NoError(t, err)
+			if variant.format == "kit-embedder" {
+				report, err := connection.API().ReportLocalTextLanes(t.Context(), &apiclient.ReportLocalTextLanesRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
+				require.NoError(t, err)
+				index := slices.IndexFunc(report.Lanes, func(lane processing.LocalTextLane) bool { return lane.Profile == name && lane.Binding == binding })
+				require.NotEqual(t, -1, index)
+				require.Equal(t, ollama.URL+"/v1", report.Lanes[index].Endpoint)
+			}
 			plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
 			require.NoError(t, err)
 			require.Equal(t, name, plan.Profile)

@@ -224,6 +224,7 @@ func executableProcessingProfiles(cfg config.Config,
 			EmbeddingSimilarityFloors: make(map[string]float64),
 			EmbeddingProviders:        make(map[string]document.EmbeddingProvider),
 			EmbeddingDisclosures:      make(map[string]processing.RuntimeDisclosure),
+			EmbeddingEndpoints:        make(map[string]string),
 			EmbeddingClassifiers:      make(map[string]func(error) (processing.EmbeddingProviderFailure, time.Duration)),
 			Tokenizers:                make(map[string]document.Tokenizer)}
 		if runtime, ok := rerankingRuntimes[name]; ok {
@@ -248,6 +249,9 @@ func executableProcessingProfiles(cfg config.Config,
 			bindingConfig, err := cfg.EmbeddingProfile(binding.Name)
 			if err != nil {
 				return nil, err
+			}
+			if bindingConfig.Embedder != nil && !config.ManagedEmbedding(bindingConfig) {
+				configured.EmbeddingEndpoints[binding.Name] = bindingConfig.Embedder.BaseURL
 			}
 			if runtime := bindingConfig.Runtime; runtime != nil {
 				if runtime.MinQuerySimilarity != nil {

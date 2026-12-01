@@ -333,7 +333,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		report, reportErr := exec.CommandContext(t.Context(), bin, "processing", "local", "--dry-run", "--json", "--embedding-server", endpoint, "--embedding-model", body.EmbeddingModel, "--embedding-dimensions", "2").CombinedOutput()
 		if planErr != nil {
 			require.Error(t, reportErr, string(report))
-			require.Contains(t, string(report), "processing_failed")
+			require.Contains(t, string(report), "embedding server URL is invalid")
 			continue
 		}
 		require.NoError(t, reportErr, string(report))
