@@ -202,16 +202,18 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 			ctx := t.Context()
 			var node Node
 			var last IngestRun
-			for i, mtime := range []string{"2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z", "2025-01-01T00:00:00Z"} {
+			for i, input := range []struct{ path, mtime string }{{"/source/note.txt", "2025-01-01T00:00:00Z"}, {"/source/note.txt", "2025-01-02T00:00:00Z"}, {"/other/note.txt", "2025-01-01T00:00:00Z"}, {"/source/note.txt", "2025-01-01T00:00:00Z"}} {
 				run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
 				require.NoError(t, err)
-				run.record.StartedAt = fmt.Sprintf("202%d-01-01T00:00:00.000000000Z", i)
+				if replace && i == 0 {
+					run.record.StartedAt = "2099-01-01T00:00:00.000000000Z"
+				}
 				if replace && i > 0 {
 					var receipt ContentWriteReceipt
-					receipt, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", mtime)
+					receipt, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", input.path, input.mtime)
 					node = receipt.Node
 				} else {
-					node, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", mtime)
+					node, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", input.path, input.mtime)
 				}
 				require.NoError(t, err)
 				last = run
@@ -227,6 +229,7 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 			require.NoError(t, err)
 			require.NotNil(t, view.SourceMetadata)
 			assert.Equal(t, "2025-01-01T00:00:00Z", view.SourceMetadata.Attachment.FilesystemMTime)
+			assert.Equal(t, "/source/note.txt", view.SourceMetadata.Attachment.SourcePath)
 			last, err = s.BeginIngest(ctx, "cli", "Synthetic import")
 			require.NoError(t, err)
 			last.record.StartedAt = "2023-01-01T00:00:00.000000000Z"
@@ -295,69 +298,8 @@ func checkIngestObservationCurrentVersionAndLabel(t *testing.T, open func(*testi
 	}
 }
 
-func TestIngestObservationSourceHistoryAndClockRollback(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	ctx := t.Context()
-	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	first.record.StartedAt = "2099-01-01T00:00:00.000000000Z"
-	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/a/note.txt", "2025-01-01T00:00:00Z")
-	require.NoError(t, err)
-	for _, input := range []struct{ path, mtime string }{
-		{"/a/note.txt", "2025-01-02T00:00:00Z"},
-		{"/b/note.txt", "2025-01-01T00:00:00Z"},
-		{"/a/note.txt", "2025-01-01T00:00:00Z"},
-	} {
-		run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-		require.NoError(t, err)
-		var receipt ContentWriteReceipt
-		receipt, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", input.path, input.mtime)
-		require.NoError(t, err)
-		node = receipt.Node
-		require.True(t, run.Stored())
-	}
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	before := s.WriteRevision()
-	_, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/a/note.txt", "2025-01-01T00:00:00Z")
-	require.NoError(t, err)
-	assert.Equal(t, before, s.WriteRevision())
-	assert.False(t, run.Stored())
-}
-
-func checkIngestReturnsToPreviousSource(t *testing.T, open func(*testing.T) *Store) {
-	t.Helper()
-	s := open(t)
-	ctx := t.Context()
-	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/a/note.txt", "2025-01-01T00:00:00Z")
-	require.NoError(t, err)
-	for _, path := range []string{"/b/note.txt", "/a/note.txt"} {
-		run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-		require.NoError(t, err)
-		receipt, _, err := s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", path, "2025-01-01T00:00:00Z")
-		require.NoError(t, err)
-		node = receipt.Node
-	}
-	canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1})
-	require.NoError(t, err)
-	_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f1"), canonical)
-	require.NoError(t, err)
-	view, err := s.NodeSourceMetadataViewByID(ctx, node.ID)
-	require.NoError(t, err)
-	require.NotNil(t, view.SourceMetadata)
-	assert.Equal(t, "/a/note.txt", view.SourceMetadata.Attachment.SourcePath)
-}
-
 func TestCanonicalSourceSet(t *testing.T) {
 	t.Parallel()
-	roots := []string{"/b, \"x\"", "/a", "/é", "/a"}
-	want := canonicalSourceSet("cli", DescribeSourceSet(roots))
-	require.NotEmpty(t, want)
-	assert.Equal(t, want, canonicalSourceSet("cli", DescribeSourceSet([]string{"/é", "/a", "/b, \"x\""})))
-	assert.NotEqual(t, want, canonicalSourceSet("cli", DescribeSourceSet([]string{"/a"})))
 	for _, desc := range []string{"Synthetic import", "[]", `["/a",]`, `["/a" "/b"]`, `["/a", ]`, `[/a]`} {
 		assert.Empty(t, canonicalSourceSet("cli", desc), desc)
 	}
@@ -383,7 +325,7 @@ func TestIngestRepeatedScanOfIdenticalInputsIsNoOp(t *testing.T) {
 	stored, _ := scan(both, "/a/note.txt", "/b/note.txt")
 	require.True(t, stored)
 
-	// Same root set in another order: no write, whichever path is visited first.
+	// Reordering the same roots stays silent, whichever path is visited first.
 	reordered := DescribeSourceSet([]string{"/b", "/a"})
 	for _, paths := range [][]string{{"/a/note.txt", "/b/note.txt"}, {"/b/note.txt", "/a/note.txt"}} {
 		stored, before := scan(reordered, paths...)
@@ -401,6 +343,9 @@ func TestIngestRepeatedScanOfIdenticalInputsIsNoOp(t *testing.T) {
 	view, err := s.NodeSourceMetadataViewByID(ctx, node.ID)
 	require.NoError(t, err)
 	require.NotNil(t, view.SourceMetadata)
+	stored, before := scan("single source", view.SourceMetadata.Attachment.SourcePath)
+	assert.False(t, stored)
+	assert.Equal(t, before, s.WriteRevision())
 	otherRoot := "/a"
 	if view.SourceMetadata.Attachment.SourcePath == "/a/note.txt" {
 		otherRoot = "/b"
@@ -408,10 +353,9 @@ func TestIngestRepeatedScanOfIdenticalInputsIsNoOp(t *testing.T) {
 	only := DescribeSourceSet([]string{otherRoot})
 	stored, _ = scan(only, otherRoot+"/note.txt")
 	assert.True(t, stored)
-	stored, before := scan(only, otherRoot+"/note.txt")
+	stored, before = scan(only, otherRoot+"/note.txt")
 	assert.False(t, stored)
 	assert.Equal(t, before, s.WriteRevision())
-
 	// Opaque descriptions use global latest: alternating identical paths keep writing.
 	stored, _ = scan("Synthetic import", "/a/note.txt", "/b/note.txt")
 	assert.True(t, stored)

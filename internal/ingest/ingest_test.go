@@ -1201,14 +1201,14 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 				ctx := t.Context()
 				paths := map[string]string{}
 				for folder := range 5 {
-					for file := range 4 {
+					for file := range 14 {
 						paths[fmt.Sprintf("m-folder%d/file%d.txt", folder, file)] = fmt.Sprintf("file %d %d", folder, file)
 					}
 				}
 				src := writeTree(t, paths)
 				first, err := ing.AddPaths(ctx, []string{src}, "/archive")
 				require.NoError(t, err)
-				require.Equal(t, 20, first.Added)
+				require.Equal(t, 70, first.Added)
 				revisions := map[string]int64{}
 				for path := range paths {
 					node, err := ing.Store.NodeByPath(ctx, "/archive/"+filepath.Base(src)+"/"+path)
@@ -1224,7 +1224,7 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 				report, err := ing.AddPathsWithOptions(ctx, []string{src}, "/archive", Options{Replace: replace})
 				require.NoError(t, err)
 				require.Empty(t, report.Failed)
-				assert.Equal(t, 20, report.Skipped)
+				assert.Equal(t, 70, report.Skipped)
 				if name == "" {
 					assert.Empty(t, report.IngestID)
 					assert.Zero(t, report.Added)
@@ -1246,23 +1246,6 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 			})
 		}
 	}
-	t.Run("source order", func(t *testing.T) {
-		ing := open(t, blob.Options{})
-		root := writeTree(t, map[string]string{"a/first.txt": "first", "b/second.txt": "second"})
-		a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
-		first, err := ing.AddPaths(t.Context(), []string{a, b}, "/archive")
-		require.NoError(t, err)
-		require.Equal(t, 2, first.Added)
-		before := ing.Store.WriteRevision()
-		for _, sources := range [][]string{{b, a}, {a}, {a, b}} {
-			report, err := ing.AddPaths(t.Context(), sources, "/archive")
-			require.NoError(t, err)
-			assert.Empty(t, report.Failed)
-			assert.Empty(t, report.IngestID)
-			assert.Equal(t, len(sources), report.Skipped)
-			assert.Equal(t, before, ing.Store.WriteRevision())
-		}
-	})
 	t.Run("failure with and without new file", func(t *testing.T) {
 		ing := open(t, blob.Options{})
 		ctx := t.Context()
@@ -1890,35 +1873,6 @@ func checkAddMissingSourceIsReportedNotFatal(t *testing.T, open ingesterFixtureF
 
 	_, err = ing.Store.NodeByPath(ctx, "/inbox/good.txt")
 	require.NoError(t, err)
-}
-
-func TestUnchangedDirectoryScanLeavesMetadataUntouched(t *testing.T) {
-	t.Parallel()
-	for _, replace := range []bool{false, true} {
-		t.Run(fmt.Sprintf("replace=%t", replace), func(t *testing.T) {
-			ing := newTestIngester(t)
-			ctx := t.Context()
-			files := make(map[string]string)
-			for i := range 50 {
-				files[fmt.Sprintf("%03d.txt", i)] = fmt.Sprintf("content %d", i)
-			}
-			src := writeTree(t, files)
-			first, err := ing.AddPaths(ctx, []string{src}, "/archive")
-			require.NoError(t, err)
-			require.Equal(t, 50, first.Added)
-			beforeRevision := ing.Store.WriteRevision()
-			var before, after bytes.Buffer
-			require.NoError(t, ing.Store.ExportMetadata(ctx, &before))
-			report, err := ing.AddPathsWithOptions(ctx, []string{src}, "/archive", Options{Replace: replace})
-			require.NoError(t, err)
-			require.Empty(t, report.Failed)
-			require.Empty(t, report.IngestID)
-			require.Equal(t, 50, report.Skipped)
-			require.NoError(t, ing.Store.ExportMetadata(ctx, &after))
-			assert.Equal(t, before.String(), after.String())
-			assert.Equal(t, beforeRevision, ing.Store.WriteRevision())
-		})
-	}
 }
 
 func TestUnchangedDuplicateRootsWriteNothing(t *testing.T) {
