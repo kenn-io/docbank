@@ -94,7 +94,8 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 		})
 	type lanesOutput struct {
 		Body struct {
-			Lanes []processing.LocalTextLane `json:"lanes"`
+			Lanes  []processing.LocalTextLane `json:"lanes"`
+			Reason string                     `json:"reason,omitempty"`
 		}
 	}
 	huma.Register(api, huma.Operation{OperationID: "reportLocalTextLanes", Method: http.MethodPost,
@@ -106,12 +107,13 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if d.LocalText == nil {
 				return nil, processingUnavailable()
 			}
-			lanes, err := d.LocalText.ReportLanes(ctx, processing.LocalTextTarget{Server: input.Body.Server, EmbeddingServer: input.Body.EmbeddingServer, EmbeddingModel: input.Body.EmbeddingModel, EmbeddingDimensions: input.Body.EmbeddingDimensions})
+			report, err := d.LocalText.ReportLanes(ctx, processing.LocalTextTarget{Server: input.Body.Server, EmbeddingServer: input.Body.EmbeddingServer, EmbeddingModel: input.Body.EmbeddingModel, EmbeddingDimensions: input.Body.EmbeddingDimensions})
 			if err != nil {
 				return nil, fromProcessingError(err)
 			}
 			out := &lanesOutput{}
-			out.Body.Lanes = lanes
+			out.Body.Lanes = report.Lanes
+			out.Body.Reason = report.Reason
 			return out, nil
 		})
 	type applyInput struct{ Body LocalTextApplyRequest }

@@ -824,4 +824,14 @@ func TestLocalTextReportCLI(t *testing.T) {
 		require.NoError(t, err)
 		require.JSONEq(t, `{"available":true,"lanes":[]}`, out)
 	})
+	t.Run("refusal", func(t *testing.T) {
+		setupFakeDaemon(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, err := io.WriteString(w, `{"lanes":[],"reason":"setup refused"}`)
+			assert.NoError(t, err)
+		})
+		out, err := runCLI(t, "processing", "local", "--dry-run", "--json")
+		require.NoError(t, err)
+		require.JSONEq(t, `{"available":true,"lanes":[],"reason":"setup refused"}`, out)
+	})
 }

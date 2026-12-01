@@ -1476,13 +1476,13 @@ reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
 
 Pass `--dry-run --json` together to preview setup without running it. The
-output is `{"available":true,"lanes":[...]}`, with one entry per current
+output is `{"available":true,"lanes":[...]}`, with one entry per current or newly selected
 embedding lane: `profile`, `binding`, `input_kind`, `provider`, `model`,
 `endpoint` (without credentials), `dimensions`, `moves`, and `reason`. `moves`
 is `true` when setup would move the lane to the selected server; otherwise the
 lane stays on its saved provider and `reason` says why. A partly moving lane has
 `moves: true` and names what its provider keeps, such as the GIFs Voyage keeps. When setup would
-refuse, every lane stays with the refusal as its reason. Without a running
+refuse, the report includes a top-level `reason`. Without a running
 daemon this CLI can use, the output is
 `{"available":false,"reason":"daemon_unavailable"}`. The report starts no daemon
 and makes no changes. A running daemon from an incompatible version returns

@@ -33159,6 +33159,7 @@ type LanesOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema *string         `json:"$schema,omitempty"`
 	Lanes  []LocalTextLane `json:"lanes"`
+	Reason *string         `json:"reason,omitempty"`
 }
 
 type LocalTextApplyRequest = api.LocalTextApplyRequest
