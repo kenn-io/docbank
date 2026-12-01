@@ -52,8 +52,6 @@ without `--server`.
 docbank processing local --embedding-server https://embedding.example.com/api/v1/servers/example --embedding-model gemini-embedding-2 --embedding-dimensions 3072
 ```
 
-Add `--dry-run --json` to report each current lane and whether it would move before running setup. The report includes its provider, model, credential-free endpoint, dimensions, and reason. It makes no changes and starts no daemon. If no running daemon is usable, it returns `{"available":false,"reason":"daemon_unavailable"}`.
-
 This moves every profile with active processing consent; others keep their
 providers. Text moves except Voyage contextual text. With a `gemini-embedding-2`
 model, Kit media moves, and Voyage media moves file by file: PNG, JPEG, and
@@ -64,6 +62,18 @@ can't reach files that stay with Voyage. A text-only model leaves
 media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error.
+
+To see what setup would do before you run it, add `--dry-run --json` to either
+command. It lists every current embedding lane, one binding of a profile such as
+text chunks or original media, with its provider, model, endpoint without
+credentials, and dimensions. `moves` is `true` for a lane setup would move to the
+new server. A lane that stays on its saved provider has `moves: false` and a
+reason, such as missing consent or an input kind the server doesn't serve, and a
+moving Voyage media lane names the files Voyage keeps. If setup would refuse,
+every lane stays and its reason gives the refusal. The report changes nothing and
+starts no daemon. Without a running daemon this CLI can use, it prints
+`{"available":false,"reason":"daemon_unavailable"}`; start the daemon and run it
+again.
 
 Use HTTPS for public servers. HTTP supports loopback, private, and shared
 network addresses.
