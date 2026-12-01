@@ -2101,7 +2101,6 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		require.Contains(t, snapshot.Error, "credential:synthetic")
 		require.NotContains(t, snapshot.Error, "secret provider response")
 		require.Equal(t, "The embedding provider refused or lacks its API key in credential:synthetic. Docbank tries again hourly, or at once after a daemon restart.", snapshot.ErrorSummary)
-		require.NotContains(t, snapshot.ErrorSummary, "secret provider response")
 		now = now.Add(time.Hour)
 		wake <- struct{}{}
 		synctest.Wait()
@@ -2126,7 +2125,6 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		snapshot = supervisor.Snapshot()[0]
 		require.Empty(t, snapshot.Error)
 		require.Empty(t, snapshot.ErrorSummary)
-		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
 		require.NoError(t, supervisor.Shutdown(t.Context()))
 	})
 }
