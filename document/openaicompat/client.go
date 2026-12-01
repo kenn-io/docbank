@@ -297,10 +297,7 @@ func New(profile Profile, secrets SecretResolver, httpClient *http.Client) (*Cli
 	isolate.Timeout = 0
 	normalized.Descriptor = cloneDescriptor(descriptor)
 	client := &Client{profile: normalized, descriptor: cloneDescriptor(descriptor), secrets: secrets, http: &isolate}
-	baseURL := client.profile.Origin + "/v1"
-	if client.profile.API == embedconfig.APIKit && strings.Count(client.profile.Origin, "/") > 2 {
-		baseURL = client.profile.Origin // a normalized Kit origin keeps only a printed path prefix
-	}
+	baseURL := client.textEndpoint()
 	client.text, err = embedclient.New(embedclient.Options{
 		Model: embedconfig.Model{Name: client.descriptor.Model, Dimensions: client.descriptor.Dimension,
 			Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone, EncodingFormat: "float"},
@@ -313,6 +310,21 @@ func New(profile Profile, secrets SecretResolver, httpClient *http.Client) (*Cli
 		return nil, fmt.Errorf("openaicompat: configure text transport: %w", err)
 	}
 	return client, nil
+}
+
+func (client *Client) textEndpoint() string {
+	if client.profile.API == embedconfig.APIKit && strings.Count(client.profile.Origin, "/") > 2 {
+		return client.profile.Origin
+	}
+	return client.profile.Origin + "/v1"
+}
+
+// EmbeddingEndpoint reports the configured request base, or leaves managed servers to their disclosure.
+func (client *Client) EmbeddingEndpoint() string {
+	if client.profile.ManagedService != "" {
+		return ""
+	}
+	return client.textEndpoint()
 }
 
 // Descriptor returns a defensive copy of the immutable provider contract.
