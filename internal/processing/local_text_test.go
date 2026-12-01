@@ -828,6 +828,40 @@ func TestLocalTextInheritedGrantDoesNotUndoConcurrentRevocation(t *testing.T) {
 	require.False(t, active, "a concurrent revocation must remain effective")
 }
 
+func TestLocalTextReportPlanStorageFailure(t *testing.T) {
+	for _, report := range []bool{false, true} {
+		for _, serverSwitch := range []bool{false, true} {
+			t.Run(fmt.Sprintf("report=%t/switch=%t", report, serverSwitch), func(t *testing.T) {
+				fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+				var saved string
+				move := newLocalTextMoveSetup(t, setup.Service, &saved)
+				setup.Selected = "pdf"
+				setup.Candidate = func(mode, name string) (*Service, error) {
+					service, err := move.Candidate(mode, name)
+					require.NoError(t, err)
+					require.NoError(t, fixture.catalog.Close())
+					return service, nil
+				}
+				target := LocalTextTarget{Server: "local"}
+				if serverSwitch {
+					target = LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+					setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
+						service, err := setup.Candidate(target.Server, name)
+						return service, nil, err
+					}
+				}
+				var err error
+				if report {
+					_, err = setup.ReportLanes(t.Context(), target)
+				} else {
+					_, err = setup.PlanTarget(t.Context(), target)
+				}
+				require.Error(t, err)
+			})
+		}
+	}
+}
+
 func TestLocalTextReportLanes(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"read-only report", "invalid endpoint", "incomplete target", "retained candidates", "consent revoked", "restart pending", "remote embedding selected", "local retained", "local choice with consent revoked"} {
