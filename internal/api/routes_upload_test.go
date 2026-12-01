@@ -27,17 +27,18 @@ import (
 )
 
 type uploadRequest struct {
-	urlFetch     string
-	name         string
-	filename     string
-	content      []byte
-	expectedHash string
-	expectedSize int64
-	extraPart    bool
-	pushName     string
-	sourceRef    string
-	runID        string
-	parentPath   string
+	urlFetch       string
+	name           string
+	filename       string
+	content        []byte
+	expectedHash   string
+	expectedSize   int64
+	extraPart      bool
+	pushName       string
+	sourceRef      string
+	runID          string
+	parentPath     string
+	previousCursor string
 }
 
 func sendUpload(
@@ -76,6 +77,9 @@ func sendUpload(
 		}
 		query.Set("push_name", in.pushName)
 		query.Set("source_ref", in.sourceRef)
+		if in.previousCursor != "" {
+			query.Set("previous_cursor", in.previousCursor)
+		}
 		query.Set("run_id", in.runID)
 		if in.runID == "" {
 			query.Set("run_id", uuid.NewV4().String())
@@ -283,6 +287,19 @@ func TestPushUploadIdentityVersionsAndIdempotence(t *testing.T) {
 	assert.Equal(t, "updated", changed.Status)
 	assert.Equal(t, first.Node.ID, changed.Node.ID)
 	assert.NotEqual(t, first.Node.CurrentVersionID, changed.Node.CurrentVersionID)
+}
+
+func TestPushUploadRejectsInvalidPreviousCursor(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	in := uploadRequest{name: "report.txt", pushName: "laptop", sourceRef: "report.txt", content: []byte("first"), previousCursor: "WRONG"}
+	in.expectedHash, in.expectedSize = uploadIdentity(in.content), int64(len(in.content))
+	resp, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), in)
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
+	assert.Contains(t, body, `"code":"validation"`)
+	in.previousCursor = ""
+	resp, body = sendUpload(t, ts.URL, ts.Client(), s.RootID(), in)
+	assert.Equal(t, http.StatusCreated, resp.StatusCode, body)
 }
 
 func TestPushUploadGivesIdenticalSourcesSeparateNodesInOneRun(t *testing.T) {

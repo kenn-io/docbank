@@ -24,6 +24,7 @@ type PushSourceCursor struct {
 	Hash      string `json:"hash" pattern:"^[0-9a-f]{64}$"`
 	Size      int64  `json:"size" minimum:"0"`
 	Trashed   bool   `json:"trashed"`
+	Token     string `json:"token"`
 }
 
 // PushSourcePage is one page of a push name's cursors in source_ref byte
@@ -67,7 +68,7 @@ func registerPushRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 		page := PushSourcePage{Items: make([]PushSourceCursor, 0, len(cursors))}
 		for _, cursor := range cursors {
 			page.Items = append(page.Items, PushSourceCursor{
-				SourceRef: cursor.Ref, NodeID: cursor.NodeID, Hash: cursor.Hash, Size: cursor.Size, Trashed: cursor.Trashed,
+				SourceRef: cursor.Ref, NodeID: cursor.NodeID, Hash: cursor.Hash, Size: cursor.Size, Trashed: cursor.Trashed, Token: cursor.Token,
 			})
 		}
 		if len(cursors) == in.Limit {
@@ -133,13 +134,13 @@ func handlePushUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 		writeError(w, NewError(http.StatusUnprocessableEntity, "validation", err.Error()))
 		return
 	}
-	previousHash := query.Get("previous_hash")
-	if err := store.ValidatePushPreviousHash(previousHash); err != nil {
+	previousCursor := query.Get("previous_cursor")
+	if err := store.ValidatePushPreviousCursor(previousCursor); err != nil {
 		writeError(w, NewError(http.StatusUnprocessableEntity, "validation", err.Error()))
 		return
 	}
 	content := store.PushContent{
-		RunID: runID, ParentPath: parentPath, Name: name, Hash: expectedHash, Size: expectedSize, PreviousHash: previousHash,
+		RunID: runID, ParentPath: parentPath, Name: name, Hash: expectedHash, Size: expectedSize, PreviousCursor: previousCursor,
 	}
 	var result ingest.UploadResult
 	var outcome string
@@ -195,7 +196,7 @@ func registerPushUploadOpenAPI(api huma.API) {
 		{"push_name", "Portable push identity; lowercase letters, digits, -, _, .", true, 64},
 		{"source_ref", "Canonical relative slash path", true, 4096},
 		{"modified_at", "Original source modification time in canonical UTC RFC3339Nano", false, 64},
-		{"previous_hash", "Last observed source hash, or none if the source was absent", false, 64},
+		{"previous_cursor", "Last observed source cursor token, or none if the source was absent", false, 70},
 	} {
 		parameters = append(parameters, &huma.Param{
 			Name: field.name, In: openAPIQueryLocation, Required: field.required, Description: field.description,

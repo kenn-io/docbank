@@ -17661,6 +17661,8 @@ components:
           type: integer
         source_ref:
           type: string
+        token:
+          type: string
         trashed:
           type: boolean
       required:
@@ -17669,6 +17671,7 @@ components:
         - hash
         - size
         - trashed
+        - token
       type: object
       x-go-type: api.PushSourceCursor
       x-go-type-import:
@@ -31492,11 +31495,11 @@ paths:
           schema:
             maxLength: 64
             type: string
-        - description: Last observed source hash, or none if the source was absent
+        - description: Last observed source cursor token, or none if the source was absent
           in: query
-          name: previous_hash
+          name: previous_cursor
           schema:
-            maxLength: 64
+            maxLength: 70
             type: string
         - description: UUIDv4 naming the client's scan; every file one run accepts joins one ingest run
           in: query

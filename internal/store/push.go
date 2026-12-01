@@ -51,17 +51,30 @@ func ValidatePushRunID(runID string) error {
 	return nil
 }
 
-// PushSourceAbsent is the previous hash a client sends when it saw no source.
+// PushSourceAbsent is the cursor a client sends when it saw no source.
 const PushSourceAbsent = "none"
 
-// ValidatePushPreviousHash checks the source hash a push client last saw.
-func ValidatePushPreviousHash(hash string) error {
-	if hash != "" && hash != PushSourceAbsent {
-		if _, err := packstore.ParseHash(hash); err != nil {
-			return errors.New("previous_hash must be a lowercase SHA-256 hex digest or none")
+// ValidatePushPreviousCursor checks the source observation a client last saw.
+func ValidatePushPreviousCursor(cursor string) error {
+	if cursor == "" || cursor == PushSourceAbsent {
+		return nil
+	}
+	if value, ok := strings.CutPrefix(cursor, "push:"); ok && validateMetadataTime("push cursor", value) == nil {
+		return nil
+	}
+	if value, ok := strings.CutPrefix(cursor, "watch:"); ok {
+		if _, err := packstore.ParseHash(value); err == nil {
+			return nil
 		}
 	}
-	return nil
+	return errors.New("invalid previous_cursor")
+}
+
+func pushCursorToken(hash, acceptedAt string) string {
+	if acceptedAt == "" {
+		return "watch:" + hash
+	}
+	return "push:" + acceptedAt
 }
 
 // ValidatePushRef checks a canonical source-relative slash path.
@@ -146,6 +159,7 @@ type PushCursor struct {
 	Hash    string
 	Size    int64
 	Trashed bool
+	Token   string
 }
 
 // MaxPushCursorPage bounds one page of PushCursors.
@@ -175,11 +189,11 @@ func (s *Store) PushCursors(ctx context.Context, name, after string, limit int) 
 			THEN convert_from(w.source_ref,'UTF8') END`
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+pushRef+`, p.node_id, p.blob_hash, p.size, n.trashed_at IS NOT NULL
+		SELECT `+pushRef+`, p.node_id, p.blob_hash, p.size, n.trashed_at IS NOT NULL, p.accepted_at
 		FROM push_sources p JOIN nodes n ON n.id=p.node_id
 		WHERE p.push_name=$1 AND p.source_ref>$2
 		UNION ALL
-		SELECT w.source_ref, w.node_id, w.blob_hash, w.size, n.trashed_at IS NOT NULL
+		SELECT w.source_ref, w.node_id, w.blob_hash, w.size, n.trashed_at IS NOT NULL, ''
 		FROM watch_sources w JOIN nodes n ON n.id=w.node_id
 		WHERE w.watch_name=$3 AND w.source_ref>$4 AND NOT EXISTS (
 			SELECT 1 FROM push_sources p WHERE `+watchDuplicate+`)
@@ -191,9 +205,11 @@ func (s *Store) PushCursors(ctx context.Context, name, after string, limit int) 
 	cursors := make([]PushCursor, 0, limit)
 	for rows.Next() {
 		var cursor PushCursor
-		if err := rows.Scan(&cursor.Ref, &cursor.NodeID, &cursor.Hash, &cursor.Size, &cursor.Trashed); err != nil {
+		var acceptedAt string
+		if err := rows.Scan(&cursor.Ref, &cursor.NodeID, &cursor.Hash, &cursor.Size, &cursor.Trashed, &acceptedAt); err != nil {
 			return nil, fmt.Errorf("reading push cursor: %w", err)
 		}
+		cursor.Token = pushCursorToken(cursor.Hash, acceptedAt)
 		cursors = append(cursors, cursor)
 	}
 	if err := rows.Err(); err != nil {
@@ -207,13 +223,13 @@ func (s *Store) PushCursors(ctx context.Context, name, after string, limit int) 
 // collection. ParentPath and Name place a newly created node; an existing
 // source keeps its node wherever it is.
 type PushContent struct {
-	PreviousHash string
-	RunID        string
-	ParentPath   string
-	Name         string
-	Hash         string
-	Size         int64
-	MIMEType     string
+	PreviousCursor string
+	RunID          string
+	ParentPath     string
+	Name           string
+	Hash           string
+	Size           int64
+	MIMEType       string
 }
 
 // AcceptPush records verified bytes and their source atomically. A new source
@@ -232,7 +248,7 @@ func (s *Store) AcceptPush(
 	if err := ValidatePushRunID(content.RunID); err != nil {
 		return Node{}, "", err
 	}
-	if err := ValidatePushPreviousHash(content.PreviousHash); err != nil {
+	if err := ValidatePushPreviousCursor(content.PreviousCursor); err != nil {
 		return Node{}, "", err
 	}
 	var node Node
@@ -257,7 +273,7 @@ func (s *Store) AcceptPush(
 			node, outcome = state.Node, "skipped"
 			return nil
 		}
-		if content.PreviousHash != "" && content.PreviousHash != state.Hash {
+		if content.PreviousCursor != "" && content.PreviousCursor != pushCursorToken(state.Hash, state.AcceptedAt) {
 			return fmt.Errorf("%w: another upload of this file arrived after this client read it; the daemon now holds %.12s; push again to make this copy the newest version", ErrStaleRevision, state.Hash)
 		}
 		run, err = pushObservationRun(run, state.AcceptedAt)

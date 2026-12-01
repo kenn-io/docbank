@@ -267,6 +267,36 @@ func TestPushRejectsDelayedUpload(t *testing.T) {
 	}
 }
 
+func TestPushRejectsDelayedUploadAfterBytesReturn(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	first, second := t.TempDir(), t.TempDir()
+	firstFile, secondFile := filepath.Join(first, "file.txt"), filepath.Join(second, "file.txt")
+	require.NoError(t, os.WriteFile(secondFile, []byte("A"), 0600))
+	_, err := executePush(t.Context(), f.connection, options(second))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(firstFile, []byte("C"), 0600))
+	started, release := make(chan struct{}), make(chan struct{})
+	hook := func() { close(started); <-release }
+	f.onUpload.Store(&hook)
+	done := make(chan error, 1)
+	go func() { _, err := executePush(t.Context(), f.connection, options(first)); done <- err }()
+	<-started
+	for _, body := range []string{"B", "A"} {
+		require.NoError(t, os.WriteFile(secondFile, []byte(body), 0600))
+		_, err = executePush(t.Context(), f.connect(t), options(second))
+		if err != nil {
+			break
+		}
+	}
+	close(release)
+	require.NoError(t, err)
+	require.ErrorIs(t, <-done, errPushFilesFailed)
+	node, err := f.store.NodeByPath(t.Context(), "/archive/file.txt")
+	require.NoError(t, err)
+	assert.Equal(t, "A", readNode(t, f, node.ID))
+}
+
 func TestPushFolderResumesWithoutUploadsAndKeepsDeletedDocuments(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -464,6 +494,42 @@ func TestPushWatchUploadsSettledChangesAndStopsOnCancellation(t *testing.T) {
 		cancel()
 		require.ErrorIs(t, next(t, done, "the watch to stop"), context.Canceled)
 		assert.EqualValues(t, 2, f.uploads.Load())
+	})
+}
+
+func TestPushWatchDoesNotRetryStaleFile(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		first, second := t.TempDir(), t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(first, "file.txt"), []byte("older"), 0600))
+		require.NoError(t, os.WriteFile(filepath.Join(second, "file.txt"), []byte("newer"), 0600))
+		started, release := make(chan struct{}), make(chan struct{})
+		hook := func() { close(started); <-release }
+		f.onUpload.Store(&hook)
+		opts := options(first)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		failures := make(chan error, 4)
+		opts.Failure = func(_ string, err error) error { failures <- err; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+		<-started
+		_, err := executePush(t.Context(), f.connect(t), options(second))
+		close(release)
+		require.NoError(t, err)
+		failure := next(t, failures, "the stale file rejection")
+		code, ok := daemonconn.ProblemCode(failure)
+		require.True(t, ok)
+		assert.Equal(t, "stale_revision", code)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.EqualValues(t, 2, f.uploads.Load())
+		assert.Empty(t, failures)
+		cancel()
+		require.ErrorIs(t, next(t, done, "the watch to stop"), context.Canceled)
 	})
 }
 
