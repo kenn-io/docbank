@@ -2969,12 +2969,12 @@ func (s *Store) withSearchOptionsTx(ctx context.Context, opts SearchOptions, fn 
 			request := *opts.PhotoScope
 			request.Query.Syntax = "advanced"
 			var err error
-			if opts.photoFilter, err = photoSearchFragment(ctx, tx, request); err != nil {
+			if opts.photoFilter, err = photoSearchFragment(ctx, tx, request, s.postgresSchema != ""); err != nil {
 				return err
 			}
 			if opts.PhotoLexicalQuery != nil {
 				request.Query = *opts.PhotoLexicalQuery
-				if opts.photoLexical, err = photoSearchFragment(ctx, tx, request); err != nil {
+				if opts.photoLexical, err = photoSearchFragment(ctx, tx, request, s.postgresSchema != ""); err != nil {
 					return err
 				}
 			}
@@ -2985,9 +2985,10 @@ func (s *Store) withSearchOptionsTx(ctx context.Context, opts SearchOptions, fn 
 }
 
 // photoSearchFragment compiles one photo query as lexical node membership.
-func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoBrowseRequest) (compiledQueryFragment, error) {
+func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoBrowseRequest, postgres bool) (compiledQueryFragment, error) {
 	request.Query.Mode = querypkg.ModeLexical
-	compiled, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: request.Hidden}).compile(ctx, request.Query, queryResolver{q: queryer})
+	request.Query.Sort = querypkg.Sort{Field: "name", Direction: "asc"}
+	compiled, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: request.Hidden, postgres: postgres}).compile(ctx, request.Query, queryResolver{q: queryer, postgres: postgres})
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
@@ -3003,7 +3004,7 @@ func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoB
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	statement, args, err := scope.bind(`SELECT n.id FROM ` + photoBrowseDisplayFrom + ` WHERE ` + scope.where())
+	statement, args, err := scope.bind(`SELECT n.id FROM ` + photoJoins(photoBrowseDisplayFrom, postgres) + ` WHERE ` + scope.where())
 	return compiledQueryFragment{sql: statement, args: args}, err
 }
 

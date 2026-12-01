@@ -2214,7 +2214,12 @@ type photoSearchFixture struct {
 
 func newPhotoSearchFixture(t *testing.T, wrapProvider ...func(*embeddingWorkerProvider) document.EmbeddingProvider) photoSearchFixture {
 	t.Helper()
-	f := newPhotoDescriptionFixture(t)
+	return photoSearchFixtureWithStore(t, newPhotoDescriptionFixture, wrapProvider...)
+}
+
+func photoSearchFixtureWithStore(t *testing.T, fixture photoDescriptionFixtureFactory, wrapProvider ...func(*embeddingWorkerProvider) document.EmbeddingProvider) photoSearchFixture {
+	t.Helper()
+	f := fixture(t)
 	_, err := f.catalog.SetPhotoAssetExcluded(t.Context(), f.asset.ID, f.asset.Revision, true)
 	require.NoError(t, err)
 	f.node, err = f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "last-photo.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))

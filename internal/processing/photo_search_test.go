@@ -78,7 +78,12 @@ func TestDocumentSearchSelectsTextBindingInMixedProfile(t *testing.T) {
 
 func TestPhotoSearchUsesReplacementVectorIndex(t *testing.T) {
 	t.Parallel()
-	x := newPhotoSearchFixture(t)
+	checkPhotoSearchUsesReplacementVectorIndex(t, newPhotoDescriptionFixture)
+}
+
+func checkPhotoSearchUsesReplacementVectorIndex(t *testing.T, fixture photoDescriptionFixtureFactory) {
+	t.Helper()
+	x := photoSearchFixtureWithStore(t, fixture)
 	request := store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
 	for range 2 {
 		ranked, err := x.service.SearchPhotos(t.Context(), request)

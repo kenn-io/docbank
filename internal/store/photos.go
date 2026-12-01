@@ -124,9 +124,15 @@ func (s *Store) PhotoAssetIDsForNodes(ctx context.Context, nodeIDs []int64, coll
 	if err != nil {
 		return nil, err
 	}
-	population := selectCompiledPopulation(compiledQueryFragment{sql: `n.id IN (SELECT value FROM json_each(?))`, args: []any{string(encoded)}}, collapseDuplicates)
+	postgres := s.postgresSchema != ""
+	membership := `n.id IN (SELECT value FROM json_each(?))`
+	if postgres {
+		membership = `n.id IN (SELECT CAST(value AS bigint) FROM jsonb_array_elements_text(?::jsonb))`
+	}
+	population := selectCompiledPopulation(compiledQueryFragment{sql: membership, args: []any{string(encoded)}}, collapseDuplicates)
 	err = s.withReadTx(ctx, func(tx *sql.Tx) (retErr error) {
-		rows, err := tx.QueryContext(ctx, `SELECT pf.node_id,pf.asset_id FROM photo_files pf JOIN (`+population.sql+`) accepted ON accepted.node_id=pf.node_id WHERE pf.asset_id IS NOT NULL`, population.args...)
+		statement := `SELECT pf.node_id,pf.asset_id FROM photo_files pf JOIN (` + population.sql + `) accepted ON accepted.node_id=pf.node_id WHERE pf.asset_id IS NOT NULL`
+		rows, err := tx.QueryContext(ctx, bindCompiledRead(statement, postgres), population.args...)
 		if err != nil {
 			return err
 		}

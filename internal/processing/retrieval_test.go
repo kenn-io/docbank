@@ -232,7 +232,12 @@ func (p *embeddingWorkerProvider) ResolveQueryEncoder(context.Context, document.
 
 func TestServiceSearchUsesReplacementVectorIndex(t *testing.T) {
 	t.Parallel()
-	f := newEmbeddingRecoveryFixture(t)
+	checkServiceSearchUsesReplacementVectorIndex(t, newPublicationFixture)
+}
+
+func checkServiceSearchUsesReplacementVectorIndex(t *testing.T, fixture publicationFixtureFactory) {
+	t.Helper()
+	f := embeddingRecoveryWithFixture(t, fixture)
 	service := f.service(t, f.provider.Descriptor(), f.provider)
 	f.grant(t, service, true)
 	require.NoError(t, service.rebuildVectorSpaces(t.Context(), []string{f.legacySpace}))

@@ -80,8 +80,12 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 	semanticRequest := request
 	semanticRequest.Query = scope
 	semanticRequest.Query.Filters.CollapseDuplicates = false
+	var lexicalQuery *query.Query
+	if request.Query.Mode == string(retrieval.ModeHybrid) {
+		lexicalQuery = &request.Query
+	}
 	floor := profile.embeddingSimilarityFloors[binding.Name]
-	report, err := searcher.Search(ctx, retrieval.Query{Text: semanticText, Mode: retrieval.Mode(request.Query.Mode), Limit: 1000, LexicalLimit: 1000, VectorLimit: 1000, MinVectorScore: &floor, ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: binding.Name, Authorization: authorization, Scope: store.SearchOptions{PhotoScope: &semanticRequest, PhotoLexicalQuery: &request.Query, VectorSpaceID: profile.vectorSpaces[binding.Name], EmbeddingDescriptor: &descriptor}})
+	report, err := searcher.Search(ctx, retrieval.Query{Text: semanticText, Mode: retrieval.Mode(request.Query.Mode), Limit: 1000, LexicalLimit: 1000, VectorLimit: 1000, MinVectorScore: &floor, ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: binding.Name, Authorization: authorization, Scope: store.SearchOptions{PhotoScope: &semanticRequest, PhotoLexicalQuery: lexicalQuery, VectorSpaceID: profile.vectorSpaces[binding.Name], EmbeddingDescriptor: &descriptor}})
 	fence.Close()
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {

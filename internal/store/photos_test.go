@@ -8,7 +8,12 @@ import (
 
 func TestPhotoAssetIDsForNodesKeepsDistinctMembership(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
+	checkPhotoAssetIDsForNodesKeepsDistinctMembership(t, newTestStore)
+}
+
+func checkPhotoAssetIDsForNodesKeepsDistinctMembership(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
 	first, err := s.CreateFile(t.Context(), s.RootID(), "first.jpg", browseHash("first"), 20, "image/jpeg")
 	require.NoError(t, err)
 	second, err := s.CreateFile(t.Context(), s.RootID(), "second.jpg", browseHash("second"), 20, "image/jpeg")

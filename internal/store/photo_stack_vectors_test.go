@@ -124,6 +124,70 @@ func TestPhotoStackPagesReuseOpenedGeneration(t *testing.T) {
 	require.Empty(t, f.s.photoStackVectors)
 }
 
+type pausedVectorGenerationTx struct {
+	*sql.Tx
+
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (q pausedVectorGenerationTx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	close(q.started)
+	select {
+	case <-q.resume:
+	case <-ctx.Done():
+	}
+	return q.Tx.QueryRowContext(ctx, query, args...)
+}
+
+func TestPhotoStackOldSnapshotDoesNotReplaceNewCacheEntry(t *testing.T) {
+	t.Parallel()
+	f := newImageEmbeddingCatalogFixture(t)
+	record, vector := f.publish(t)
+	index := newCursorIndexFixture(f)
+	index.add(record, vector)
+	index.generation(t, "snapshot-old")
+	tx, err := f.s.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	heads, err := vectorHeads(t.Context(), tx, "image")
+	require.NoError(t, err)
+	started, resume := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-resume:
+		default:
+			close(resume)
+		}
+	}()
+	type result struct {
+		reader *photoStackVectorReader
+		err    error
+	}
+	results := make(chan result, 1)
+	go func() {
+		reader, err := f.s.openVectorReader(t.Context(), pausedVectorGenerationTx{tx, started, resume}, heads)
+		results <- result{reader, err}
+	}()
+	<-started
+	index.generation(t, "snapshot-new")
+	source, err := f.s.CaptureVectorIndexSource(t.Context(), index.space)
+	require.NoError(t, err)
+	now := time.Now()
+	claim, found, err := f.s.ClaimVectorIndexBuild(t.Context(), index.space, source.ManifestChecksum, "builder", now, time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, browseHash("snapshot-new"), now))
+	current, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+	require.NoError(t, err)
+	close(resume)
+	old := <-results
+	require.NoError(t, old.err)
+	require.Len(t, old.reader.indexes, 1)
+	require.NotSame(t, current.indexes[0], old.reader.indexes[0])
+	require.Same(t, current.indexes[0], f.s.photoStackVectors[index.space].index)
+}
+
 func TestPhotoStackDecisionKeepsUnchangedStackAcrossIndexPublication(t *testing.T) {
 	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
