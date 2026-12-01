@@ -84,8 +84,8 @@ func newProcessingLocalCommand() *cobra.Command {
 			}
 			return nil
 		}}
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "report embedding lane moves")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output JSON")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "with --json, report which embedding lanes would move without changing the vault")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "with --dry-run, print the lane report as JSON")
 	cmd.Flags().StringVar(&server, "server", "auto", "embedding server: auto or local")
 	cmd.Flags().StringVar(&embeddingServer, "embedding-server", "", "embedding server URL")
 	cmd.Flags().StringVar(&embeddingModel, "embedding-model", "", "embedding model")

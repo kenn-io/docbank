@@ -1475,7 +1475,17 @@ the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
 
-Use `--dry-run --json` together to report each current embedding lane's profile, binding, input kind, provider, model, endpoint, dimensions, move decision, and reason. Endpoints omit credentials. If no running daemon is usable, the result is `{"available":false,"reason":"daemon_unavailable"}`. The report starts no daemon and makes no changes.
+Pass `--dry-run --json` together to preview setup without running it. The
+output is `{"available":true,"lanes":[...]}`, with one entry per current
+embedding lane: `profile`, `binding`, `input_kind`, `provider`, `model`,
+`endpoint` (without credentials), `dimensions`, `moves`, and `reason`. `moves`
+is `true` when setup would move the lane to the selected server; otherwise the
+lane stays on its saved provider and `reason` says why. A moving lane's reason
+names what its provider keeps, such as the GIFs Voyage keeps. When setup would
+refuse, every lane stays with the refusal as its reason. Without a running
+daemon this CLI can use, the output is
+`{"available":false,"reason":"daemon_unavailable"}`. The report starts no daemon
+and makes no changes.
 
 Not in the latest release yet.
 
