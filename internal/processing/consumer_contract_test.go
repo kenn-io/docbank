@@ -137,7 +137,7 @@ func newConsumerSource(t *testing.T, consumer externalConsumer, revoked retrieva
 					SourceManifestChecksum: strings.Repeat("c", 64),
 					IndexManifestChecksum:  generation.Metadata().Manifest.Checksum,
 					RowCount:               generation.Metadata().RowCount}},
-			BindingRequired: true},
+			BindingRequired: true, Opened: generation},
 	}
 }
 
