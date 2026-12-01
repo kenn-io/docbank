@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -125,4 +127,25 @@ func TestDaemonDiscoverySucceedsWhenStderrBlocked(t *testing.T) {
 	logged := bw.String()
 	assert.Contains(t, logged, `"msg":"docbank daemon listening"`)
 	assert.Contains(t, logged, `"msg":"docbank daemon shutting down"`)
+}
+
+func TestDaemonStartsWithRetainedBlobStagingFile(t *testing.T) {
+	vault := t.TempDir()
+	t.Setenv("DOCBANK_HOME", vault)
+	stuck := filepath.Join(vault, "blobs", "tmp", "stuck")
+	require.NoError(t, os.MkdirAll(stuck, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(stuck, "inner"), []byte("partial"), 0o600))
+
+	var logs bytes.Buffer
+	previous := serveStderr
+	serveStderr = &logs
+	t.Cleanup(func() { serveStderr = previous })
+	stop := startServe(t)
+	_, info, ok, err := daemonconn.Find(t.Context(), vault)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.True(t, info.OK)
+	stop()
+	assert.Contains(t, logs.String(), "stuck")
+	assert.Contains(t, logs.String(), "blob staging file retained")
 }

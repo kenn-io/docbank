@@ -527,9 +527,34 @@ func TestRemoveAndCleanTmp(t *testing.T) {
 	// CleanTmp clears stragglers from crashed writes.
 	stray := filepath.Join(bs.dir, "tmp", "blob-123456")
 	require.NoError(t, os.WriteFile(stray, []byte("partial"), 0o600))
-	require.NoError(t, bs.CleanTmp())
+	retained, err := bs.CleanTmp()
+	require.NoError(t, err)
+	require.NoError(t, retained)
 	_, err = os.Stat(stray)
 	assert.True(t, os.IsNotExist(err))
+}
+
+func TestCleanTmpKeepsGoingPastUnremovableEntry(t *testing.T) {
+	bs := newTestBlobStore(t)
+	stray := filepath.Join(bs.dir, "tmp", "blob-1")
+	stuck := filepath.Join(bs.dir, "tmp", "a-stuck")
+	require.NoError(t, os.WriteFile(stray, []byte("partial"), 0o600))
+	require.NoError(t, os.Mkdir(stuck, 0o700))
+	inner := filepath.Join(stuck, "inner")
+	require.NoError(t, os.WriteFile(inner, []byte("partial"), 0o600))
+
+	retained, err := bs.CleanTmp()
+	require.NoError(t, err)
+	require.ErrorContains(t, retained, "stuck")
+	_, err = os.Stat(stray)
+	require.True(t, os.IsNotExist(err))
+
+	require.NoError(t, os.Remove(inner))
+	retained, err = bs.CleanTmp()
+	require.NoError(t, err)
+	require.NoError(t, retained)
+	_, err = os.Stat(stuck)
+	require.True(t, os.IsNotExist(err))
 }
 
 func TestInvalidHashRejected(t *testing.T) {
@@ -610,8 +635,10 @@ func TestCleanTmpRefusesSymlinkedTmpDir(t *testing.T) {
 	require.NoError(t, os.RemoveAll(tmp))
 	require.NoError(t, os.Symlink(outside, tmp))
 
-	require.Error(t, bs.CleanTmp())
-	_, err := os.Stat(victim)
+	retained, err := bs.CleanTmp()
+	require.NoError(t, retained)
+	require.Error(t, err)
+	_, err = os.Stat(victim)
 	assert.NoError(t, err, "file behind the symlink must survive")
 }
 

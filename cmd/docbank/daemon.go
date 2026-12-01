@@ -266,8 +266,12 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			logger.Warn("email PDF staging retained; recovery will retry on the next start", "error", err)
 		}
 	}
-	if err := blobs.CleanTmp(); err != nil {
+	retained, err := blobs.CleanTmp()
+	if err != nil {
 		return err
+	}
+	if retained != nil {
+		logger.Warn("blob staging file retained; cleanup will retry on the next start", "error", retained)
 	}
 	telemetryReporter := telemetry.New(telemetry.Options{Dir: layout.Root, Version: version.Version, Commit: version.Commit, Logger: logger})
 	// Registered before the supervisor's drain defer so it runs after the heartbeat has finished.

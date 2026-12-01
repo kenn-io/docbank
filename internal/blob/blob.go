@@ -962,25 +962,26 @@ func (s *Store) List(ctx context.Context) (map[string]int64, error) {
 	return out, nil
 }
 
-// CleanTmp removes leftover loose staging files from interrupted writes.
-func (s *Store) CleanTmp() error {
+// CleanTmp removes leftover loose staging files from interrupted writes. It
+// returns removal failures separately from errors accessing the staging folder.
+func (s *Store) CleanTmp() (retained error, err error) {
 	info, err := os.Lstat(s.tmpDir())
 	if err != nil {
-		return fmt.Errorf("checking blob tmp dir: %w", err)
+		return nil, fmt.Errorf("checking blob tmp dir: %w", err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("blob tmp dir %s is a symlink; refusing to clean it", s.tmpDir())
+		return nil, fmt.Errorf("blob tmp dir %s is a symlink; refusing to clean it", s.tmpDir())
 	}
 	entries, err := os.ReadDir(s.tmpDir())
 	if err != nil {
-		return fmt.Errorf("reading blob tmp dir: %w", err)
+		return nil, fmt.Errorf("reading blob tmp dir: %w", err)
 	}
 	for _, entry := range entries {
 		if err := os.Remove(filepath.Join(s.tmpDir(), entry.Name())); err != nil {
-			return fmt.Errorf("removing stale temp file %s: %w", entry.Name(), err)
+			retained = errors.Join(retained, fmt.Errorf("removing stale temp file %s: %w", entry.Name(), err))
 		}
 	}
-	return nil
+	return retained, nil
 }
 
 // Close releases the daemon's cached pack readers.
