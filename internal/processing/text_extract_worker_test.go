@@ -348,6 +348,7 @@ func TestWorkerUsesBatchedStartupSeedingOutsideMutationGate(t *testing.T) {
 
 type failingTextCatalog struct {
 	*store.Store
+
 	failures int
 }
 
@@ -360,14 +361,15 @@ func (c *failingTextCatalog) PendingTextExtractions(ctx context.Context, limit i
 }
 
 func TestTextWorkerRecoversCatalogFailure(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
 		catalog, err := store.Open(t.Context(), filepath.Join(dir, "docbank.db"))
 		require.NoError(t, err)
-		defer catalog.Close()
+		defer func() { require.NoError(t, catalog.Close()) }()
 		blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(dir, "blobs"))
 		require.NoError(t, err)
-		defer blobs.Close()
+		defer func() { require.NoError(t, blobs.Close()) }()
 		broken := &failingTextCatalog{Store: catalog, failures: 3}
 		worker, err := NewTextExtractWorker(broken, blobs, nil)
 		require.NoError(t, err)

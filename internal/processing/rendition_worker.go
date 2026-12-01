@@ -225,6 +225,7 @@ type renditionWorkerCatalog interface {
 		store.RenditionJobPublication, error)
 	PublishPhotoDescription(ctx context.Context, claim store.RenditionJobClaim,
 		result *document.RenditionResult, at time.Time) (store.RenditionJobPublication, error)
+	RenditionJobErrorRetryable(err error) bool
 }
 
 type targetedRenditionWorkerCatalog interface {
@@ -274,10 +275,7 @@ func renditionWorkerFatal(err error) error {
 	if err == nil {
 		return nil
 	}
-	if _, ok := errors.AsType[*renditionWorkerFatalError](err); ok {
-		return err
-	}
-	return &renditionWorkerFatalError{cause: err}
+	return jobs.PermanentWorkerError(&renditionWorkerFatalError{cause: err})
 }
 
 func isRenditionWorkerFatal(err error) bool {
@@ -340,9 +338,6 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 			}
 			if errors.Is(err, store.ErrRenditionJobFenced) {
 				continue
-			}
-			if isRenditionWorkerFatal(err) {
-				return jobs.PermanentWorkerError(err)
 			}
 			return err
 		}
@@ -700,22 +695,6 @@ func (worker *RenditionWorker) mutate(ctx context.Context, operation func() erro
 	return worker.gate.MutateContext(ctx, operation)
 }
 
-func renditionCatalogTerminal(err error) bool {
-	for _, cause := range []error{
-		store.ErrInvalidRenditionJobRequest, store.ErrRenditionJobLeaseHeld,
-		store.ErrRenditionJobFenced, store.ErrRenditionJobOperatorRequired,
-		store.ErrRenditionJobTerminal, store.ErrRenditionJobStaleAuthority,
-		store.ErrRenditionJobWaiterReselected, store.ErrAuditMutationUnsupported,
-		store.ErrNotFound, store.ErrProcessingConsentRequired,
-		store.ErrProcessingConsentExpired, store.ErrProcessingConsentRevoked,
-	} {
-		if errors.Is(err, cause) {
-			return true
-		}
-	}
-	return store.RenditionJobCommitUnknown(err)
-}
-
 func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func() error) error {
 	delay := backoff.NewExponentialBackOff()
 	delay.InitialInterval = time.Second
@@ -730,8 +709,8 @@ func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func(
 		if ctx.Err() != nil {
 			return struct{}{}, backoff.Permanent(ctx.Err())
 		}
-		if renditionCatalogTerminal(err) {
-			return struct{}{}, backoff.Permanent(renditionWorkerFatal(err))
+		if !worker.catalog.RenditionJobErrorRetryable(err) {
+			return struct{}{}, backoff.Permanent(&renditionWorkerFatalError{cause: err})
 		}
 		return struct{}{}, err
 	}, backoff.WithBackOff(delay), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
@@ -753,8 +732,8 @@ func (worker *RenditionWorker) catalogOnce(ctx context.Context, operation func()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if renditionCatalogTerminal(err) {
-		return renditionWorkerFatal(err)
+	if !worker.catalog.RenditionJobErrorRetryable(err) {
+		return &renditionWorkerFatalError{cause: err}
 	}
 	return &renditionWorkerRetryableError{cause: err}
 }

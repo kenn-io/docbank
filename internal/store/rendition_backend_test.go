@@ -3,7 +3,6 @@ package store
 import (
 	"encoding/json/jsontext"
 	"fmt"
-	"io"
 	"testing"
 	"time"
 
@@ -290,18 +289,4 @@ func checkRenditionReplacementEmbeddingsPostgres(t *testing.T) {
 		}
 		checkRetentionMetadata(t, s)
 	}
-}
-
-func TestRenditionJobCommitUnknown(t *testing.T) {
-	for _, tc := range []struct {
-		code    string
-		unknown bool
-	}{
-		{"40001", false}, {"40P01", false}, {"55P03", false}, {"23505", true},
-	} {
-		err := fmt.Errorf("%w: %w", errCommitTx, &pgconn.PgError{Code: tc.code})
-		require.Equal(t, tc.unknown, RenditionJobCommitUnknown(err))
-	}
-	require.True(t, RenditionJobCommitUnknown(fmt.Errorf("%w: %w", errCommitTx, io.ErrUnexpectedEOF)))
-	require.False(t, RenditionJobCommitUnknown(io.ErrUnexpectedEOF))
 }

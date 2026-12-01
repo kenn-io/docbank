@@ -517,6 +517,7 @@ func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
 }
 
 func TestIndexWorkerRecoversCleanupDeadline(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		catalog, _ := newIndexCatalogFixture(t)
 		catalog.publishErr = store.ErrVectorIndexSourceStale
@@ -537,6 +538,7 @@ func TestIndexWorkerRecoversCleanupDeadline(t *testing.T) {
 }
 
 func TestIndexWorkerStopsOnCorruptOrFencedStore(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []error{packstore.ErrPhysicalCorrupt, packstore.ErrStoreFenced} {
 		synctest.Test(t, func(t *testing.T) {
 			catalog, _ := newIndexCatalogFixture(t)
