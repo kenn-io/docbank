@@ -323,14 +323,10 @@ func (client *Client) textEndpoint() string {
 // EmbeddingEndpoint reports the configured or running request base.
 func (client *Client) EmbeddingEndpoint(ctx context.Context) string {
 	if client.profile.ManagedService != "" {
-		return managedEmbeddingEndpoint(ctx)
+		endpoint, _ := embedlocal.Endpoint(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.TextModel})
+		return endpoint
 	}
 	return client.textEndpoint()
-}
-
-func managedEmbeddingEndpoint(ctx context.Context) string {
-	endpoint, _ := embedlocal.Endpoint(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.TextModel})
-	return endpoint
 }
 
 // Descriptor returns a defensive copy of the immutable provider contract.

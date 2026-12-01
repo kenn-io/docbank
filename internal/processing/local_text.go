@@ -329,10 +329,8 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 				defer candidate.service.Stop()
 			}
 		}
-		if errors.Is(err, ErrProfileNotConfigured) && (len(list) == 0 || candidateRefusal(list) == nil) {
-			return LocalTextLaneReport{}, err
-		}
-		if _, retained := errors.AsType[*LocalTextRetainedError](err); errors.Is(err, ErrRestartPending) || errors.Is(err, ErrProfileNotConfigured) || retained {
+		_, retained := errors.AsType[*LocalTextRetainedError](err)
+		if retained || errors.Is(err, ErrRestartPending) || (errors.Is(err, ErrProfileNotConfigured) && len(list) > 0 && candidateRefusal(list) != nil) {
 			refusal = err.Error()
 		} else if err != nil {
 			return LocalTextLaneReport{}, err
@@ -351,36 +349,41 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 	return LocalTextLaneReport{Lanes: setup.reportLaneRows(ctx, candidates), Reason: refusal}, nil
 }
 
+// reportLaneRows lists current lanes, plus the lanes of a profile setup would add.
 func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[string]targetCandidate) []LocalTextLane {
 	rows := make([]LocalTextLane, 0)
-	for name, candidate := range candidates {
-		if _, exists := setup.Service.profiles[name]; !exists && candidate.service != nil {
-			for _, binding := range candidate.service.profiles[name].portable.Embeddings {
-				profile := candidate.service.profiles[name]
-				rows = append(rows, LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: laneEndpoint(ctx, profile, binding.Name), Dimensions: binding.Dimensions, Moves: true})
-			}
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(setup.Service.profiles)) {
-		profile := setup.Service.profiles[name]
+	names := slices.AppendSeq(slices.Collect(maps.Keys(setup.Service.profiles)), maps.Keys(candidates))
+	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
 		candidate := candidates[name]
-		bindings := slices.Clone(profile.portable.Embeddings)
-		slices.SortFunc(bindings, func(a, b document.EmbeddingBindingV1) int { return strings.Compare(a.Name, b.Name) })
+		var nextBindings []document.EmbeddingBindingV1
+		if candidate.service != nil {
+			nextBindings = candidate.service.profiles[name].portable.Embeddings
+		}
+		profile, exists := setup.Service.profiles[name]
+		if !exists {
+			profile = candidate.service.profiles[name]
+		}
+		bindings := slices.SortedFunc(slices.Values(profile.portable.Embeddings), func(a, b document.EmbeddingBindingV1) int { return strings.Compare(a.Name, b.Name) })
 		for _, binding := range bindings {
-			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: laneEndpoint(ctx, profile, binding.Name), Dimensions: binding.Dimensions}
-			var fallback bool
-			if candidate.service != nil {
-				for _, next := range candidate.service.profiles[name].portable.Embeddings {
-					if next.Name == binding.Name && (next.Descriptor.Fingerprint != binding.Descriptor.Fingerprint || next.AuthorizationFingerprint != binding.AuthorizationFingerprint) {
-						row.Moves = true
-					}
-					if next.MediaFallbackBinding == binding.Name && !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool { return current.Name == next.Name }) {
-						fallback, row.Moves = true, true
+			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: laneEndpoint(ctx, profile, binding.Name), Dimensions: binding.Dimensions, Moves: !exists}
+			fallback, noteBindings := false, []string{binding.Name}
+			for _, next := range nextBindings {
+				if next.Name == binding.Name {
+					row.Moves = row.Moves || next.Descriptor.Fingerprint != binding.Descriptor.Fingerprint || next.AuthorizationFingerprint != binding.AuthorizationFingerprint
+					if next.MediaFallbackBinding != "" {
+						fallback, noteBindings = true, append(noteBindings, next.MediaFallbackBinding)
 					}
 				}
+				if next.MediaFallbackBinding == binding.Name && !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool { return current.Name == next.Name }) {
+					fallback, row.Moves = true, true
+				}
 			}
-			notes, hasFallback := laneNotes(candidate, name, binding.Name)
-			fallback = fallback || hasFallback
+			var notes []string
+			for _, note := range candidate.retained {
+				if slices.Contains(noteBindings, note.Binding) {
+					notes = append(notes, note.Reason)
+				}
+			}
 			switch {
 			case candidate.inactive:
 				row.Reason = "profile consent is not active"
@@ -392,12 +395,6 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 			rows = append(rows, row)
 		}
 	}
-	slices.SortFunc(rows, func(a, b LocalTextLane) int {
-		if c := strings.Compare(a.Profile, b.Profile); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Binding, b.Binding)
-	})
 	return rows
 }
 
@@ -410,24 +407,6 @@ func laneEndpoint(ctx context.Context, profile configuredProfile, binding string
 		}
 	}
 	return profile.embedDisclosures[binding].Endpoint
-}
-
-func laneNotes(candidate targetCandidate, profile, binding string) ([]string, bool) {
-	var notes []string
-	fallback := ""
-	if candidate.service != nil {
-		for _, next := range candidate.service.profiles[profile].portable.Embeddings {
-			if next.Name == binding {
-				fallback = next.MediaFallbackBinding
-			}
-		}
-	}
-	for _, note := range candidate.retained {
-		if note.Binding == binding || (fallback != "" && note.Binding == fallback) {
-			notes = append(notes, note.Reason)
-		}
-	}
-	return notes, fallback != ""
 }
 
 // PlanTarget previews an embedding server switch, or local text without one.
