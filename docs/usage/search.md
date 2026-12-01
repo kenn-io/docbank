@@ -29,6 +29,10 @@ binding stops the search at once. Automatic search covers the whole live
 population, subject to the vector generation size limit, and if every pair
 fails, the command reports the first failure reason.
 
+When a vector space exceeds its index size limit, `docbank jobs` names the
+space and its size while other spaces continue indexing. After the space shrinks
+below the limit, the worker indexes it on its next scan and clears the message.
+
 Some requests never try hybrid search and report no degradation:
 
 - No profile has a query embedding binding, or processing is unavailable.

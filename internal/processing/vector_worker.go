@@ -80,6 +80,7 @@ type IndexWorker struct {
 	mu              sync.Mutex
 	inflight        map[string]*indexBuildCall
 	pendingAbandons []store.VectorIndexBuildClaim
+	buildBounds     vectorindex.Options
 	// rebuilt records that a scan started an index rebuild since Run last
 	// waited between scans.
 	rebuilt atomic.Bool
@@ -162,6 +163,9 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string) (_
 	if err != nil {
 		return store.VectorIndexGenerationRecord{}, err
 	}
+	if err := worker.preflight(source); err != nil {
+		return store.VectorIndexGenerationRecord{}, err
+	}
 	if active, activeErr := worker.catalog.ActiveVectorIndexGeneration(ctx, vectorSpaceID); activeErr == nil &&
 		active.SourceManifestChecksum == source.ManifestChecksum {
 		if validateErr := validateStoredVectorIndex(active, source, nil); validateErr == nil {
@@ -225,7 +229,7 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string) (_
 	if err != nil {
 		return store.VectorIndexGenerationRecord{}, err
 	}
-	built, err := vectorindex.BuildGeneration(manifest, sets, vectorindex.Options{})
+	built, err := vectorindex.BuildGeneration(manifest, sets, worker.buildBounds)
 	if err != nil {
 		return store.VectorIndexGenerationRecord{}, err
 	}
@@ -469,8 +473,13 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 		return fmt.Errorf("listing vector index spaces: %w", err)
 	}
 	var unavailable []UnavailableVectorCoverage
+	var refusals []error
 	for _, space := range spaces {
 		err := worker.refresh(ctx, space)
+		if errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) || errors.Is(err, vectorindex.ErrGenerationTooManySets) {
+			refusals = append(refusals, fmt.Errorf("vector space %s: %w", space, err))
+			continue
+		}
 		if missing, ok := errors.AsType[*unavailableVectorSourceError](err); ok {
 			unavailable = append(unavailable, missing.coverage)
 			continue
@@ -490,6 +499,7 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reclaiming vector index generations: %w", err)
 	}
+	jobs.ReportErrors(ctx, refusals)
 	return nil
 }
 
@@ -509,10 +519,29 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 			return nil
 		}
 	}
+	if err == nil {
+		if err := worker.preflight(source); err != nil {
+			return err
+		}
+	}
 	jobs.ReportBusy(ctx, true)
 	defer jobs.ReportBusy(ctx, false)
 	worker.rebuilt.Store(true)
 	_, err = worker.Rebuild(ctx, space)
+	return err
+}
+
+func (worker *IndexWorker) preflight(source store.VectorIndexSource) error {
+	seen := make(map[string]struct{}, len(source.Members))
+	sets := make([]vectorindex.SourceSetSize, 0, len(source.Members))
+	for _, member := range source.Members {
+		if _, ok := seen[member.VectorSetID]; ok {
+			continue
+		}
+		seen[member.VectorSetID] = struct{}{}
+		sets = append(sets, vectorindex.SourceSetSize{Rows: member.RowCount, Dimensions: member.Dimensions, PayloadSize: member.PayloadSize})
+	}
+	_, err := vectorindex.PreflightSource(source.VectorSpaceID, source.Metric, source.Normalization, source.Dimensions, sets, worker.buildBounds)
 	return err
 }
 

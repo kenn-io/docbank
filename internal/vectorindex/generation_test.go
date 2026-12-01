@@ -191,3 +191,34 @@ func testManifest(tb testing.TB, sets []document.VectorSetV1) Manifest {
 	require.NoError(tb, err)
 	return manifest
 }
+
+func TestPreflightSourceMatchesGeneration(t *testing.T) {
+	for _, metric := range []string{document.VectorMetricDotProduct, document.VectorMetricCosine, document.VectorMetricL2} {
+		sets := []document.VectorSetV1{
+			testVectorSet(metric, document.VectorNormalizationNone, []string{"a"}, [][]float32{{1, 0}}),
+			testVectorSet(metric, document.VectorNormalizationNone, []string{"longer-key", "c"}, [][]float32{{0, 1}, {1, 0}}),
+		}
+		built, err := BuildGeneration(testManifest(t, sets), sets, Options{})
+		require.NoError(t, err)
+		var sizes []SourceSetSize
+		for _, set := range sets {
+			payload, _, err := document.EncodeVectorSetV1(set)
+			require.NoError(t, err)
+			sizes = append(sizes, SourceSetSize{Rows: len(set.Vectors), Dimensions: set.Dimension, PayloadSize: int64(len(payload))})
+		}
+		first := sets[0]
+		size, err := PreflightSource(first.VectorSpaceFingerprint, metric, first.Normalization, first.Dimension, sizes, Options{})
+		require.NoError(t, err)
+		require.Equal(t, uint64(len(built.Bytes())), size)
+		_, err = PreflightSource(first.VectorSpaceFingerprint, metric, first.Normalization, first.Dimension, sizes, Options{MaxBytes: int64(size)})
+		require.NoError(t, err)
+		_, err = PreflightSource(first.VectorSpaceFingerprint, metric, first.Normalization, first.Dimension, sizes, Options{MaxBytes: int64(size - 1)})
+		require.ErrorIs(t, err, ErrGenerationTooLarge)
+		_, err = PreflightSource(first.VectorSpaceFingerprint, metric, first.Normalization, first.Dimension, sizes, Options{MaxRows: 2})
+		require.ErrorIs(t, err, ErrGenerationTooManyRows)
+		sizes[0].PayloadSize = 1
+		_, err = PreflightSource(first.VectorSpaceFingerprint, metric, first.Normalization, first.Dimension, sizes, Options{})
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrGenerationTooLarge)
+	}
+}

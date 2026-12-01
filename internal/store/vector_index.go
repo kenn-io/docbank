@@ -33,11 +33,16 @@ type VectorIndexMember struct {
 	VectorSetID     string
 	PayloadBlobHash string
 	PayloadSize     int64
+	RowCount        int
+	Dimensions      int
 }
 
 type VectorIndexSource struct {
 	VectorSpaceID    string
 	ManifestChecksum string
+	Dimensions       int
+	Metric           string
+	Normalization    string
 	Members          []VectorIndexMember
 }
 
@@ -93,16 +98,17 @@ func (s *Store) CaptureVectorIndexSource(ctx context.Context, vectorSpaceID stri
 }
 
 func (s *Store) captureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vectorSpaceID string) (_ VectorIndexSource, retErr error) {
-	if _, err := loadVectorSpaceTx(ctx, tx, vectorSpaceID); err != nil {
+	space, err := loadVectorSpaceTx(ctx, tx, vectorSpaceID)
+	if err != nil {
 		return VectorIndexSource{}, err
 	}
 	fingerprints, err := document.CurrentPhotoQualityFingerprints()
 	if err != nil {
 		return VectorIndexSource{}, err
 	}
-	source := VectorIndexSource{VectorSpaceID: vectorSpaceID}
+	source := VectorIndexSource{VectorSpaceID: vectorSpaceID, Dimensions: space.Dimensions, Metric: space.Metric, Normalization: space.Normalization}
 	var faceMembers []VectorIndexMember
-	rows, err := tx.QueryContext(ctx, `SELECT es.embedding_set_id,vs.vector_set_id,vs.payload_blob_hash,vs.payload_size,
+	rows, err := tx.QueryContext(ctx, `SELECT es.embedding_set_id,vs.vector_set_id,vs.payload_blob_hash,vs.payload_size,vs.row_count,vs.dimensions,
 		es.input_kind,es.binding_id,g.generation_id,g.source_version_id,g.profile_fingerprint,g.evidence_fingerprint,g.chunk_policy_fingerprint,
 		(es.profile_fingerprint=h.profile_fingerprint AND es.vector_space_id=h.vector_space_id AND
 		CASE WHEN es.input_kind='image' THEN
@@ -125,7 +131,7 @@ func (s *Store) captureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vect
 		var binding string
 		var generation EmbeddingInputGenerationRecord
 		var eligible bool
-		if err := rows.Scan(&member.EmbeddingSetID, &member.VectorSetID, &member.PayloadBlobHash, &member.PayloadSize,
+		if err := rows.Scan(&member.EmbeddingSetID, &member.VectorSetID, &member.PayloadBlobHash, &member.PayloadSize, &member.RowCount, &member.Dimensions,
 			&kind, &binding, &generation.ID, &generation.SourceVersionID, &generation.ProcessingProfileFingerprint,
 			&generation.EvidenceFingerprint, &generation.ChunkPolicyFingerprint, &eligible); err != nil {
 			return VectorIndexSource{}, err
