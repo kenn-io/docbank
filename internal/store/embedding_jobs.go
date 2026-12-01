@@ -17,6 +17,7 @@ import (
 var ErrEmbeddingJobFenced = errors.New("embedding job claim is fenced")
 
 const embeddingJobMaxClaims = 3
+const embeddingJobRetryDelay = time.Minute
 
 type EmbeddingJobRequest struct {
 	RetryUnavailable bool
@@ -376,7 +377,15 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	var claim EmbeddingJobClaim
 	var work EmbeddingJobWork
 	found := false
+	started := time.Now()
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		cutoff := at.Add(time.Since(started) + embeddingJobRetryDelay).UTC().Format(timestampLayout)
+		if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs SET available_at=$1 WHERE state='queued' AND available_at>$1`, at.UTC().Format(timestampLayout)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs SET available_at=$1 WHERE state='retry_wait' AND available_at>$1`, cutoff); err != nil {
+			return err
+		}
 		var claimedID string
 		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(executable)}
 		for {
@@ -629,7 +638,7 @@ func (s *Store) FailEmbeddingWork(ctx context.Context, claim EmbeddingJobClaim, 
 		return err
 	}
 	if code == EmbeddingFailureProviderUnavailable && claims < embeddingJobMaxClaims {
-		state, available = "retry_wait", at.UTC().Add(time.Minute)
+		state, available = "retry_wait", at.UTC().Add(embeddingJobRetryDelay)
 	}
 	return s.finishEmbeddingWork(ctx, claim, work, state, code, receipt, at, available)
 }
