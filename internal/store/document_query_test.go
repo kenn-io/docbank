@@ -809,32 +809,11 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	_, err = s.CreateFile(ctx, s.RootID(), "middle", fakeHash("middle"), 1, "text/plain")
 	require.NoError(t, err)
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-	require.NoError(t, err)
-	_, rootChildren, eligible, err := documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
-	require.NoError(t, err)
-	require.True(t, eligible)
+	for _, size := range []int{50, 127, 250} {
+		requireCatalogPageMatches(t, s, size)
+	}
 	query, err := NormalizeDocumentCatalogQuery(DocumentCatalogQuery{PageSize: 50})
 	require.NoError(t, err)
-	want, err := s.queryDocumentCatalogPage(ctx, tx, query, nil, DocumentCatalogTraversalNext,
-		append(documentCatalogArgs(s.RootID(), "/"), false))
-	require.NoError(t, err)
-	got, served, err := s.queryBoundedTreePage(ctx, tx, query, s.RootID(), rootChildren)
-	require.NoError(t, err)
-	require.True(t, served)
-	require.Equal(t, want, got)
-	for _, size := range []int{127, 250} {
-		larger := query
-		larger.PageSize = size
-		want, err = s.queryDocumentCatalogPage(ctx, tx, larger, nil, DocumentCatalogTraversalNext,
-			append(documentCatalogArgs(s.RootID(), "/"), false))
-		require.NoError(t, err)
-		got, served, err = s.queryBoundedTreePage(ctx, tx, larger, s.RootID(), rootChildren)
-		require.NoError(t, err)
-		require.True(t, served)
-		require.Equal(t, want, got)
-	}
-	require.NoError(t, tx.Rollback())
 
 	// An invalid file outside the page still makes the first request fail.
 	long, err = s.CreateFile(ctx, lastDir.ID, strings.Repeat("界", 256), fakeHash("long-tree"), 1, "text/plain")
@@ -847,9 +826,9 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	// A fifth directory exhausts the fixed budget and uses the subtree query.
 	_, err = s.Mkdir(ctx, s.RootID(), "overflow")
 	require.NoError(t, err)
-	tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	require.NoError(t, err)
-	_, _, eligible, err = documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
+	_, _, eligible, err := documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
 	require.NoError(t, err)
 	require.False(t, eligible)
 	require.NoError(t, tx.Rollback())
@@ -857,23 +836,11 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 		_, _, err = s.TrashPath(ctx, path)
 		require.NoError(t, err)
 	}
-	sub, err := s.Mkdir(ctx, firstDir.ID, "sub")
+	sub, err := s.Mkdir(ctx, firstDir.ID, "0-sub")
 	require.NoError(t, err)
 	deep, err := s.Mkdir(ctx, sub.ID, "deep")
 	require.NoError(t, err)
 	_, err = s.CreateFile(ctx, deep.ID, "file", fakeHash("deep"), 1, "text/plain")
 	require.NoError(t, err)
-	tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-	require.NoError(t, err)
-	_, rootChildren, eligible, err = documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
-	require.NoError(t, err)
-	require.True(t, eligible)
-	want, err = s.queryDocumentCatalogPage(ctx, tx, query, nil, DocumentCatalogTraversalNext,
-		append(documentCatalogArgs(s.RootID(), "/"), false))
-	require.NoError(t, err)
-	got, served, err = s.queryBoundedTreePage(ctx, tx, query, s.RootID(), rootChildren)
-	require.NoError(t, err)
-	require.True(t, served)
-	require.Equal(t, want, got)
-	require.NoError(t, tx.Rollback())
+	requireCatalogPageMatches(t, s, 50)
 }
