@@ -201,13 +201,13 @@ exclude_patterns = ["*.swp"]
   empty, the daemon generates a key at startup and publishes it to same-user
   clients in the runtime record. Set a fixed key when a client cannot read that
   record, such as a client connecting over an SSH tunnel from another machine.
-- **`idle_timeout`.** How long an automatically started daemon waits without
-  requests or background jobs at work, such as a mailbox import, before exiting
-  on its own. Setting `"0"` disables idle shutdown. A
-  fresh `daemon start`, `daemon restart`, or foreground `daemon run` ignores
-  this setting and never idles out. Because `daemon start` reuses a compatible
-  automatic daemon with its existing idle policy, run `daemon restart` to keep
-  it running. A daemon hosting MCP HTTP also never idles out.
+- **`idle_timeout`.** How long an automatically started daemon waits with no
+  requests and no background work, such as a mailbox import, before exiting on
+  its own. Setting `"0"` disables idle shutdown. A fresh `daemon start`, `daemon
+  restart`, or foreground `daemon run` ignores this setting and never idles out.
+  Because `daemon start` reuses a compatible automatic daemon with its existing
+  idle policy, run `daemon restart` to keep it running. A daemon hosting MCP
+  HTTP also never idles out.
 - **`[web] enabled`.** Controls whether the daemon serves the embedded web
   application. Running `docbank web` starts or reconnects to the compatible
   daemon and opens an authenticated browser session on a fresh per-daemon

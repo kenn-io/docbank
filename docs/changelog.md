@@ -130,7 +130,9 @@ later are within the
 
 ### Bug fixes
 
-- Keep automatically started daemons running while background jobs, such as mailbox imports, are at work.
+- Keep an automatically started daemon running until its background work, such
+  as a mailbox import, finishes. Previously it exited after `idle_timeout` with
+  the import partway through.
 - Save Voyage embeddings when Voyage returns `"text": null` with a valid
   vector. Previously each retry paid for the same failed job.
 - Keep running PDF jobs on macOS after one large job. Previously every later

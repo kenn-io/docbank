@@ -184,10 +184,11 @@ challenge, proving it holds the API key without either side sending it. Only
 then does the key or any document byte cross that connection. The target must
 support the push routes, or an older daemon returns an error before any upload.
 
-An automatically started daemon exits after `[server] idle_timeout` (default 30
-minutes) with no requests or background jobs at work, so spawned daemons do not accumulate across
-sessions. Set `idle_timeout = "0"` to disable idle shutdown. A foreground
-`docbank daemon run` and any daemon hosting MCP HTTP never idle out; they run
+An automatically started daemon exits once `[server] idle_timeout` (default 30
+minutes) passes with no requests and no background work, such as a mailbox
+import, so spawned daemons do not accumulate across sessions. Set
+`idle_timeout = "0"` to disable idle shutdown. A foreground `docbank daemon run`
+and any daemon hosting MCP HTTP never idle out; they run
 until signaled or stopped. Daemons started with `daemon start` or `daemon
 restart`, along with their upgrade replacements, behave the same way. `daemon
 start` leaves a compatible automatic daemon unchanged, and `daemon restart`
