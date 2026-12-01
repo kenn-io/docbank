@@ -12,6 +12,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,7 +26,30 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/providerhttp"
+	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/embedlocal"
 )
+
+func TestManagedEmbeddingEndpointDiscovery(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".kenn", "embeddings")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	client := &Client{profile: Profile{ManagedService: embedlocal.Service, SelectionMode: "local"}}
+	require.Empty(t, client.EmbeddingEndpoint(t.Context()))
+	mux := http.NewServeMux()
+	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: embedlocal.Service, Version: embedlocal.Version}))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	endpoint, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+	require.NoError(t, err)
+	_, err = (daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(daemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
+	require.NoError(t, err)
+	require.Equal(t, server.URL+"/v1", client.EmbeddingEndpoint(t.Context()))
+	server.Close()
+	require.Empty(t, client.EmbeddingEndpoint(t.Context()))
+}
 
 //go:embed testdata/success-indexed.json
 var successIndexedResponse []byte
