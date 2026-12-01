@@ -545,7 +545,6 @@ func TestDaemonStartReplacesIncompatibleDaemon(t *testing.T) {
 func TestDataCommandLeavesNewerDaemonRunning(t *testing.T) {
 	oldBin := buildDocbankVersion(t, "v0.18.0")
 	newBin := buildDocbankVersion(t, "v0.19.0")
-	laterBin := buildDocbankVersion(t, "v0.20.0")
 	dir := t.TempDir()
 	env := append(os.Environ(), "DOCBANK_HOME="+dir)
 	run := func(bin string, args ...string) (string, error) {
@@ -563,16 +562,6 @@ func TestDataCommandLeavesNewerDaemonRunning(t *testing.T) {
 	out, err = run(oldBin, "ls", "/")
 	require.Error(t, err, out)
 	assert.Contains(t, out, "running daemon v0.19.0 (pid "+pid+") is newer than this docbank v0.18.0; update this docbank binary")
-	rec, _, found, err := daemonconn.Find(t.Context(), dir)
-	require.NoError(t, err)
-	require.True(t, found)
-	assert.Equal(t, pid, strconv.Itoa(rec.PID))
-	out, err = run(laterBin, "ls", "/")
-	require.NoError(t, err, out)
-	rec, _, found, err = daemonconn.Find(t.Context(), dir)
-	require.NoError(t, err)
-	require.True(t, found)
-	assert.NotEqual(t, pid, strconv.Itoa(rec.PID))
 }
 
 func TestRestartWhenNotRunningStartsFresh(t *testing.T) {

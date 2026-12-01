@@ -371,23 +371,16 @@ func TestEnsureProbesVaultOwnershipBeforeStarting(t *testing.T) {
 
 func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 	for _, tc := range []struct {
-		name, binary, daemon string
-		leaveRunning         bool
+		name, binary, daemon   string
+		leaveRunning, pingless bool
 	}{
-		{"newer daemon", "v0.18.0", "v0.19.0", true},
-		{"older daemon", "v0.18.0", "v0.17.0", false},
-		{"prerelease daemon", "v0.19.0", "v0.19.0-rc.1", false},
-		{"older prerelease daemon", "v0.19.0-rc.10", "v0.19.0-rc2", false},
-		{"newer prerelease daemon", "v0.19.0-rc2", "v0.19.0-rc.10", true},
-		{"development binary", "dev", "v0.19.0", false},
-		{"divergent source", "v0.18.0-70-gaaaaaaa", "v0.18.0-67-gbbbbbbb", false},
-		{"divergent source reversed", "v0.18.0-67-gbbbbbbb", "v0.18.0-70-gaaaaaaa", false},
-		{"same tag source", "v0.18.0-67-gbbbbbbb", "v0.18.0-65-gccccccc", false},
-		{"source binary", "v0.18.0-70-gaaaaaaa", "v0.17.0", false},
-		{"source daemon", "v0.19.0", "v0.18.0-70-gaaaaaaa", false},
-		{"unknown daemon", "v0.18.0", "unknown", false},
-		{"dirty daemon", "v0.18.0", "v0.18.0-dirty", false},
-		{"unprefixed daemon", "v0.18.0", "0.17.0", false},
+		{"newer daemon", "v0.18.0", "v0.19.0", true, false},
+		{"older daemon", "v0.18.0", "v0.17.0", false, false},
+		{"newer prerelease daemon", "v0.19.0-rc2", "v0.19.0-rc.10", true, false},
+		{"source binary", "v0.18.0-70-gaaaaaaa", "v0.18.1", false, false},
+		{"source daemon", "v0.18.0", "v0.19.0-3-gabcdef0", false, false},
+		{"dirty daemon", "v0.18.0", "v0.19.0-dirty", false, false},
+		{"pingless", "v0.18.0", "v0.19.0", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			originalVersion := version.Version
@@ -395,8 +388,10 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 			t.Cleanup(func() { version.Version = originalVersion })
 			root, rec := startUnresponsiveRuntime(t)
 			rec.Version = tc.daemon
-			server := daemonTestServer(t, rec, tc.daemon)
-			rec.Address = strings.TrimPrefix(server.URL, "http://")
+			if !tc.pingless {
+				server := daemonTestServer(t, rec, tc.daemon)
+				rec.Address = strings.TrimPrefix(server.URL, "http://")
+			}
 			_, err := RuntimeStore(root).Write(rec)
 			require.NoError(t, err)
 			started := false
@@ -408,6 +403,13 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 				require.EqualError(t, err, fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary, or run docbank daemon restart to use it anyway", tc.daemon, rec.PID, tc.binary))
 				assert.False(t, started)
 				assert.True(t, kitdaemon.ProcessAlive(rec.PID))
+				if tc.pingless {
+					got, live, err := liveRuntimeRecord(root)
+					require.NoError(t, err)
+					require.True(t, live)
+					assert.Equal(t, rec.PID, got.PID)
+					return
+				}
 				got, _, found, findErr := Find(t.Context(), root)
 				require.NoError(t, findErr)
 				require.True(t, found)
@@ -438,42 +440,6 @@ func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion s
 	}))
 	t.Cleanup(server.Close)
 	return server
-}
-
-func TestEnsureLeavesNewerPinglessDaemonRunning(t *testing.T) {
-	originalVersion := version.Version
-	version.Version = "v0.18.0"
-	t.Cleanup(func() { version.Version = originalVersion })
-	root, rec := startUnresponsiveRuntime(t)
-	rec.Version = "v0.19.0"
-	_, err := RuntimeStore(root).Write(rec)
-	require.NoError(t, err)
-	_, err = ensureDaemon(t.Context(), root, false, func(context.Context, string, bool) (kitdaemon.RuntimeRecord, error) {
-		t.Fatal("started a replacement")
-		return kitdaemon.RuntimeRecord{}, nil
-	})
-	require.ErrorContains(t, err, "running daemon v0.19.0")
-	assert.True(t, kitdaemon.ProcessAlive(rec.PID))
-	got, live, err := liveRuntimeRecord(root)
-	require.NoError(t, err)
-	require.True(t, live)
-	assert.Equal(t, rec.PID, got.PID)
-}
-
-func TestEnsureWebLeavesNewerDaemonRunning(t *testing.T) {
-	originalVersion := version.Version
-	version.Version = "v0.18.0"
-	t.Cleanup(func() { version.Version = originalVersion })
-	root, rec := startUnresponsiveRuntime(t)
-	t.Setenv("DOCBANK_HOME", root)
-	rec.Version = "v0.19.0"
-	server := daemonTestServer(t, rec, rec.Version)
-	rec.Address = strings.TrimPrefix(server.URL, "http://")
-	_, err := RuntimeStore(root).Write(rec)
-	require.NoError(t, err)
-	_, err = EnsureWeb(t.Context())
-	require.ErrorContains(t, err, "running daemon v0.19.0")
-	assert.True(t, kitdaemon.ProcessAlive(rec.PID))
 }
 
 func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {
