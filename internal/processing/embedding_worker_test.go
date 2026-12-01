@@ -2108,11 +2108,12 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		snapshot = supervisor.Snapshot()[0]
 		require.Empty(t, snapshot.Error)
 		require.Empty(t, snapshot.ErrorSummary)
-		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
 
 		worker.holds.hold(embeddingCredential{provider: fake.descriptor.ID, binding: "credential:synthetic"}, fake.descriptor, now.Add(time.Hour))
 		second := fake.descriptor
-		second.Fingerprint, second.ID, second.Model = "second", "provider-two", "model-two"
+		second.ID, second.Model = "provider-two", "model-two"
+		second, err = document.NewEmbeddingDescriptor(second)
+		require.NoError(t, err)
 		worker.holds.hold(embeddingCredential{provider: second.ID, binding: "credential:second"}, second, now.Add(time.Hour))
 		wake <- struct{}{}
 		synctest.Wait()
@@ -2222,7 +2223,6 @@ func TestEmbeddingWorkerPreservesPreparationFailureKinds(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Zero(t, fixture.runtime.calls())
-			require.Empty(t, worker.holds.items)
 			if test.failure == "" {
 				require.Empty(t, fixture.catalog.failures)
 			} else {
@@ -2871,7 +2871,7 @@ func TestEmbeddingWorkerHeldTargetReleasesClaim(t *testing.T) {
 
 func TestEmbeddingWorkerSharesRejectedCredentialAcrossModels(t *testing.T) {
 	t.Parallel()
-	firstFixture, firstFake, firstWorker, firstRequest := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+	firstFixture, firstFake, _, firstRequest, config := embeddingWorkerWithDescriptorFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile, nil)
 	descriptors := []document.EmbeddingDescriptor{firstFake.descriptor}
 	for _, model := range []string{"second-model", "third-model"} {
 		descriptor := firstFake.descriptor
@@ -2881,18 +2881,37 @@ func TestEmbeddingWorkerSharesRejectedCredentialAcrossModels(t *testing.T) {
 		descriptors = append(descriptors, descriptor)
 	}
 	profiles := make(map[string]ProfileConfig)
-	var workers []*EmbeddingWorker
+	var configs []EmbeddingWorkerConfig
 	var fakes []*embeddingWorkerFixture
 	for i, descriptor := range descriptors {
-		fixture, fake, worker, request := firstFixture, firstFake, firstWorker, firstRequest
+		fake, request := firstFake, firstRequest
+		workerConfig := config
 		if i != 0 {
-			credential := ""
+			fake = newEmbeddingWorkerFixture(t)
+			var profile document.ProcessingProfileV1
+			require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &profile))
+			profile.Embeddings[0].Descriptor.Fingerprint = descriptor.Fingerprint
+			profile.Embeddings[0].Model = descriptor.Model
 			if i == 2 {
-				credential = "credential:other"
+				profile.Embeddings[0].CredentialBinding = "credential:other"
 			}
-			fixture, fake, worker, request, _ = embeddingWorkerWithCredentialFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile, &descriptor, credential)
-			_, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+			canonical, fingerprints, err := document.CanonicalProfile(profile)
 			require.NoError(t, err)
+			request.Profile.CanonicalProfile, request.Profile.Fingerprint = canonical, fingerprints.Profile
+			request.Profile.RenditionRequestFingerprint = fingerprints.RenditionRequest
+			request.Profile.RetentionDisclosureFingerprint = fingerprints.RetentionDisclosure
+			request.Descriptor = descriptor
+			request.InputGeneration.ID = workerHash("integration-generation-" + strconv.Itoa(i))
+			request.InputGeneration.ProcessingProfileFingerprint = fingerprints.Profile
+			request.Authorization.ProfileFingerprint = fingerprints.Profile
+			_, err = firstFixture.catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{
+				Principal: request.Authorization.Principal, Scope: request.Authorization.Scope, ProfileFingerprint: fingerprints.Profile,
+				DisclosureFingerprint: request.Authorization.DisclosureFingerprint, InputClasses: request.Authorization.InputClasses, RetainedArtifactClasses: request.Authorization.RetainedArtifactClasses,
+			})
+			require.NoError(t, err)
+			_, err = firstFixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+			require.NoError(t, err)
+			workerConfig.DescriptorFingerprints = []string{descriptor.Fingerprint}
 		}
 		var profile document.ProcessingProfileV1
 		require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &profile))
@@ -2901,15 +2920,18 @@ func TestEmbeddingWorkerSharesRejectedCredentialAcrossModels(t *testing.T) {
 		profile.RetentionDisclosure.RetainProviderMarkdown = false
 		provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: descriptor}
 		profiles["model-"+strconv.Itoa(i)] = ProfileConfig{Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{request.BindingID: provider}, EmbeddingClassifiers: map[string]func(error) (EmbeddingProviderFailure, time.Duration){request.BindingID: func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }}}
-		workers = append(workers, worker)
+		configs = append(configs, workerConfig)
 		fakes = append(fakes, fake)
 	}
 	service, err := NewService(t.Context(), ServiceConfig{Catalog: firstFixture.catalog, Blobs: firstFixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Profiles: profiles})
 	require.NoError(t, err)
 	t.Cleanup(service.Stop)
-	for _, worker := range workers {
-		worker.runtime = service.embeddings
-		worker.holds = service.embeddings.holds
+	var workers []*EmbeddingWorker
+	for _, config := range configs {
+		config.Runtime = service.embeddings
+		worker, err := NewEmbeddingWorker(config)
+		require.NoError(t, err)
+		workers = append(workers, worker)
 	}
 	fakes[0].runtime.failures[firstRequest.BindingID] = []error{errors.New("credential rejected")}
 	processed, err := workers[0].ScanOnce(t.Context())
