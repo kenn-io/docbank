@@ -148,4 +148,9 @@ func TestDaemonStartsWithRetainedBlobStagingFile(t *testing.T) {
 	stop()
 	assert.Contains(t, logs.String(), "stuck")
 	assert.Contains(t, logs.String(), "blob staging file retained")
+	require.NoError(t, os.Remove(filepath.Join(stuck, "inner")))
+	stop = startServe(t)
+	stop()
+	_, err = os.Stat(stuck)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }
