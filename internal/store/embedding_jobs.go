@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"go.kenn.io/docbank/document"
@@ -17,6 +18,12 @@ import (
 var ErrEmbeddingJobFenced = errors.New("embedding job claim is fenced")
 
 const embeddingJobMaxClaims = 3
+
+// WatchRenditionChunkInputClass identifies the consent for unattended watch
+// chunk submissions. The embedding job still has input kind rendition_chunk.
+const WatchRenditionChunkInputClass = "watch_rendition_chunk"
+
+const watchRenditionChunkInputClassesJSON = `["` + WatchRenditionChunkInputClass + `"]`
 
 type EmbeddingJobRequest struct {
 	RetryUnavailable bool
@@ -107,6 +114,10 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 	authority, err := normalizeConsentAuthority(request.Authorization)
 	if err != nil || authority.profile != profile.Fingerprint || authority.disclosure != binding.DisclosureFingerprint {
 		return EmbeddingJob{}, errors.New("enqueueing embedding job: consent does not match binding")
+	}
+	if slices.Contains(authority.inputs, WatchRenditionChunkInputClass) &&
+		(binding.InputKind != document.EmbeddingInputRenditionChunk || authority.inputsJSON != watchRenditionChunkInputClassesJSON) {
+		return EmbeddingJob{}, errors.New("enqueueing embedding job: watch consent requires rendition chunks")
 	}
 	vectorID := request.VectorSpaceID
 	contract := EmbeddingVectorSpaceContractV1
@@ -715,13 +726,15 @@ func finishEmbeddingWorkTx(ctx context.Context, tx *sql.Tx, vaultID string, clai
 
 func loadEmbeddingJobWorkTx(ctx context.Context, tx *sql.Tx, vaultID, jobID string) (EmbeddingJobWork, error) {
 	var versionID, profileID, bindingID, generationID, spaceID, principal, scope string
-	var grantID, incarnationID string
+	var grantID, incarnationID, grantInputs string
 	var revocationFence int64
-	err := tx.QueryRowContext(ctx, `SELECT content_version_id,profile_fingerprint,binding_id,generation_id,
-		vector_space_id,principal,scope,authorization_grant_id,authorization_incarnation_id,
-		authorization_revocation_fence FROM embedding_jobs WHERE job_id=$1`, jobID).Scan(
+	err := tx.QueryRowContext(ctx, `SELECT j.content_version_id,j.profile_fingerprint,j.binding_id,j.generation_id,
+		j.vector_space_id,j.principal,j.scope,j.authorization_grant_id,j.authorization_incarnation_id,
+		j.authorization_revocation_fence,COALESCE(g.input_classes_json,'')
+		FROM embedding_jobs j LEFT JOIN processing_consent_grants g ON g.grant_id=j.authorization_grant_id
+		WHERE j.job_id=$1`, jobID).Scan(
 		&versionID, &profileID, &bindingID, &generationID, &spaceID, &principal, &scope,
-		&grantID, &incarnationID, &revocationFence)
+		&grantID, &incarnationID, &revocationFence, &grantInputs)
 	if err != nil {
 		return EmbeddingJobWork{}, err
 	}
@@ -748,13 +761,17 @@ func loadEmbeddingJobWorkTx(ctx context.Context, tx *sql.Tx, vaultID, jobID stri
 		Scan(&sourceHash, &sourceBytes, &filename, &mediaType); err != nil {
 		return EmbeddingJobWork{}, err
 	}
+	inputClass := string(binding.InputKind)
+	if binding.InputKind == document.EmbeddingInputRenditionChunk && grantInputs == watchRenditionChunkInputClassesJSON {
+		inputClass = WatchRenditionChunkInputClass
+	}
 	return EmbeddingJobWork{VaultID: vaultID, ContentVersionID: versionID, ProcessingProfile: profile,
 		Binding: binding, Descriptor: space.Descriptor, VectorSpaceID: spaceID,
 		EmbeddingInputFingerprint: fingerprints.EmbeddingInput[binding.Name], InputGeneration: generation,
 		SourceBlobHash: sourceHash, SourceBytes: sourceBytes, SourceFilename: filename, SourceMediaType: mediaType,
 		Consent: ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
 			ProfileFingerprint: profileID, DisclosureFingerprint: binding.DisclosureFingerprint,
-			InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
+			InputClasses: []string{inputClass}, RetainedArtifactClasses: []string{"embedding_vector_set"},
 			PriorAuthorization: &ProviderOperationAuthorization{GrantID: grantID,
 				ProcessingIncarnationID: incarnationID, RevocationFence: revocationFence}}}, nil
 }

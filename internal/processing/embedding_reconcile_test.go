@@ -60,6 +60,52 @@ func TestEmbeddingWorkerWakesForConsentAndExpiry(t *testing.T) {
 	checkEmbeddingWorkerWakesForConsentAndExpiry(t, newPublicationFixture)
 }
 
+func TestWatchEmbeddingJobCannotResumeWithBuildConsent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	descriptor := embeddingWorkerDescriptor(t)
+	fixture, fake, worker, ordinary, _ := embeddingWorkerWithDescriptorFixture(t, newPublicationFixture,
+		document.EmbeddingInputRenditionChunk, &descriptor)
+	watch := ordinary
+	watch.Authorization.InputClasses = []string{store.WatchRenditionChunkInputClass}
+	_, err := fixture.catalog.EnqueueEmbeddingJob(ctx, watch)
+	require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+	auth := watch.Authorization
+	_, err = fixture.catalog.GrantConsent(ctx, store.ProcessingConsentGrantRequest{
+		Principal: auth.Principal, Scope: auth.Scope, ProfileFingerprint: auth.ProfileFingerprint,
+		DisclosureFingerprint: auth.DisclosureFingerprint, InputClasses: auth.InputClasses,
+		RetainedArtifactClasses: auth.RetainedArtifactClasses,
+	})
+	require.NoError(t, err)
+	job, err := fixture.catalog.EnqueueEmbeddingJob(ctx, watch)
+	require.NoError(t, err)
+	_, err = fixture.catalog.RevokeConsent(ctx, store.ProcessingConsentRevocationRequest{Principal: auth.Principal, Scope: auth.Scope})
+	require.NoError(t, err)
+	_, err = fixture.catalog.GrantConsent(ctx, store.ProcessingConsentGrantRequest{
+		Principal: auth.Principal, Scope: auth.Scope, ProfileFingerprint: auth.ProfileFingerprint,
+		DisclosureFingerprint: auth.DisclosureFingerprint, InputClasses: ordinary.Authorization.InputClasses,
+		RetainedArtifactClasses: auth.RetainedArtifactClasses,
+	})
+	require.NoError(t, err)
+
+	_, err = worker.RunJob(ctx, job.ID)
+	require.NoError(t, err)
+	require.Zero(t, fake.runtime.calls(), "a worker must not submit a revoked watch job")
+	status, err := fixture.catalog.EmbeddingJobByID(ctx, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, store.EmbeddingFailureAuthorization, status.FailureCode)
+
+	catalog := &countedReconcileCatalog{Store: fixture.catalog, pauseClaims: true}
+	worker.catalog = catalog
+	_, err = worker.ScanOnce(ctx)
+	require.NoError(t, err)
+	require.Positive(t, catalog.examined)
+	require.Zero(t, catalog.enqueued, "the reconciler cannot replace watch authority with build consent")
+	manual, err := fixture.catalog.EnqueueEmbeddingJob(ctx, ordinary)
+	require.NoError(t, err)
+	require.NotEqual(t, job.ID, manual.ID, "explicit processing still works")
+}
+
 func checkEmbeddingWorkerWakesForConsentAndExpiry(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	f, _, worker, request, config := embeddingWorkerWithDescriptorFixture(t, makeFixture, document.EmbeddingInputOriginalFile, nil)

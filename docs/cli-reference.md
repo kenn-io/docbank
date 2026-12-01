@@ -1402,6 +1402,7 @@ docbank processing probe --profile <name> --seeds <dir> [--overwrite]
 docbank processing coverage <version-uuid> --profile <name> [--json]
 docbank processing plan <path-or-id> --profile <name> [--json]
 docbank processing build <path-or-id> --profile <name> --plan-fingerprint <sha256> --consent [--json | --ndjson]
+docbank processing consent-watch-embeddings <path-or-id> --profile <name> --plan-fingerprint <watch-sha256> --consent
 docbank processing status <job-id> [--json]
 ```
 
@@ -1465,6 +1466,11 @@ emits the job record, and `--ndjson` emits a job event followed by a terminal
 status event; these two output flags are mutually exclusive. A failed required
 operation exits nonzero and includes an accepted job ID when available, which
 you should keep after an interrupted response.
+
+`consent-watch-embeddings` grants permission to embed text chunks from
+published renditions of files routed to the profile by a watch. Use the watch
+embedding fingerprint from `processing plan`. See
+[Watched inboxes](configuration.md#watched-inboxes) for the backfill scope.
 
 `status` accepts a lowercase SHA-256 job ID and reports aggregate state, phase,
 completed embedding bindings, and any failure code without starting new work.

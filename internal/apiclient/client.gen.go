@@ -32873,6 +32873,8 @@ type VersionPruneRequest = api.VersionPruneRequest
 
 type VolumeLimits = bundle.VolumeLimits
 
+type WatchEmbeddingConsentPlan = api.WatchEmbeddingConsentPlan
+
 type WatchProcessingStatus = api.WatchProcessingStatus
 
 type WatchedInbox = api.WatchedInbox

@@ -202,6 +202,15 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 				if err == nil && suppression.active {
 					continue
 				}
+				if binding.InputKind == document.EmbeddingInputRenditionChunk {
+					eligible, err := canReconcileChunkGeneration(ctx, tx, generation, binding)
+					if err != nil {
+						return err
+					}
+					if !eligible {
+						continue
+					}
+				}
 				consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint,
 					binding.DisclosureFingerprint, binding.InputKind, request.At.UTC(), &result.ConsentExpiresAt, s.postgresSchema != "")
 				if err != nil {
@@ -307,6 +316,32 @@ func exactEmbeddingHeadExistsTx(ctx context.Context, tx *sql.Tx, versionID, prof
 		AND s.profile_fingerprint=$4 AND s.input_generation_id=$5 AND s.vector_space_id=$6)`,
 		versionID, binding.Name, binding.InputKind, profile, generationID, spaceID).Scan(&exists)
 	return exists, err
+}
+
+// The watch lane owns recovery of its generations. A watch job identifies
+// that authority in a live catalog. After restore, the source cursor and
+// historical grants still identify watched generations that could have used
+// watch consent. A prior ordinary job preserves ordinary recovery.
+func canReconcileChunkGeneration(ctx context.Context, tx *sql.Tx, generation EmbeddingInputGenerationRecord,
+	binding document.EmbeddingBindingV1,
+) (bool, error) {
+	var eligible bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM embedding_jobs j JOIN processing_consent_grants g ON g.grant_id=j.authorization_grant_id
+		WHERE j.generation_id=$1 AND j.binding_id=$2 AND g.input_classes_json=$3
+	) OR NOT EXISTS (
+		SELECT 1 FROM processing_consent_grants g
+		WHERE g.profile_fingerprint=$4 AND g.disclosure_fingerprint=$5 AND g.input_classes_json=$6
+		AND (EXISTS (
+			SELECT 1 FROM embedding_jobs j
+			WHERE j.generation_id=$1 AND j.binding_id=$2 AND j.authorization_grant_id=g.grant_id
+		) OR EXISTS (
+			SELECT 1 FROM content_versions v JOIN watch_sources w ON w.node_id=v.node_id
+			WHERE v.version_id=$7
+		))
+	)`, generation.ID, binding.Name, `["rendition_chunk"]`, generation.ProcessingProfileFingerprint,
+		binding.DisclosureFingerprint, watchRenditionChunkInputClassesJSON, generation.SourceVersionID).Scan(&eligible)
+	return eligible, err
 }
 
 func embeddingReconcileConsentTx(ctx context.Context, tx *sql.Tx, vaultID, profile, disclosure string,
