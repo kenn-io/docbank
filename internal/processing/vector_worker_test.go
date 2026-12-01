@@ -587,3 +587,35 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 		require.NoError(t, supervisor.Shutdown(t.Context()))
 	})
 }
+
+type changingVectorSourceCatalog struct {
+	VectorIndexCatalog
+	captures int
+	updated  store.VectorIndexSource
+}
+
+func (c *changingVectorSourceCatalog) CaptureVectorIndexSource(ctx context.Context, space string) (store.VectorIndexSource, error) {
+	c.captures++
+	if c.captures == 2 {
+		return c.updated, nil
+	}
+	return c.VectorIndexCatalog.CaptureVectorIndexSource(ctx, space)
+}
+
+func TestIndexWorkerChecksSourceAgainBeforeClaim(t *testing.T) {
+	catalog, _ := newIndexCatalogFixture(t)
+	worker := newIndexWorkerForTest(t, catalog)
+	worker.buildBounds = vectorindex.Options{MaxRows: 2}
+	updated := catalog.source
+	updated.Members = append([]store.VectorIndexMember(nil), updated.Members...)
+	updated.Members[0].RowCount = 3
+	updated.Members[0].PayloadSize += 100
+	updated.ManifestChecksum = indexWorkerHash("changed-source")
+	changing := &changingVectorSourceCatalog{VectorIndexCatalog: catalog, updated: updated}
+	worker.catalog = changing
+	require.NoError(t, worker.scan(t.Context()))
+	require.Equal(t, 2, changing.captures)
+	require.Zero(t, catalog.readCalls)
+	require.Empty(t, catalog.claim.VectorSpaceID)
+	require.Zero(t, catalog.publishCalls)
+}
