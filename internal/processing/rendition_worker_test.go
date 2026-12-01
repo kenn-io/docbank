@@ -464,9 +464,9 @@ func TestRenditionWorkerStopsOnUnsupportedPhase(t *testing.T) {
 	fixture.profile = profile
 	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
 	grantWorkerConsent(t, fixture.catalog, request)
-	_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
 	synctest.Test(t, func(t *testing.T) {
+		_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
 		catalog := &transientRenditionCatalog{Store: fixture.catalog, mutateWork: func(work *store.RenditionJobWork) {
 			work.Job.Phase = "unsupported"
 		}}
