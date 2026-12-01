@@ -478,6 +478,7 @@ func TestWatcherDoesNotCountTraversalTimeTowardSettle(t *testing.T) {
 func TestWatcherFutureMtimeMinimumAge(t *testing.T) {
 	interrupt := func(observationErr error) func(*testing.T, *Watcher, *watchRoot, time.Time) {
 		return func(t *testing.T, watcher *Watcher, root *watchRoot, t0 time.Time) {
+			t.Helper()
 			watcher.observeFile = func(watchSource, bool) (watchFileState, error) {
 				return watchFileState{}, observationErr
 			}
