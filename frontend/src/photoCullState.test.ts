@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, expect, it, vi } from "vite-plus/test";
 import { snapshotEnvelope } from "./snapshot-test-fixtures.js";
-import { PhotoCull } from "./photoCull.svelte.js";
+import { PhotoCull } from "./photoCullState.svelte.js";
 import { APIError } from "./api-transport.js";
 import { CullFormatError, photoCullStorage, type CullRun } from "./photoCullStorage.js";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";

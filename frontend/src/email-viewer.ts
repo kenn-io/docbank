@@ -594,7 +594,7 @@ export function validFrameEscape(
   frame: Window | null | undefined,
   nonce: string,
 ): boolean {
-  const data = event.data;
+  const data: unknown = event.data;
   return (
     !!frame &&
     event.source === frame &&
@@ -603,8 +603,11 @@ export function validFrameEscape(
     typeof data === "object" &&
     !Array.isArray(data) &&
     Object.keys(data).sort().join(",") === "action,channel,nonce" &&
+    "channel" in data &&
     data.channel === "docbank-email" &&
+    "nonce" in data &&
     data.nonce === nonce &&
+    "action" in data &&
     data.action === "escape"
   );
 }

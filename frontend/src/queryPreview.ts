@@ -1,5 +1,11 @@
 import * as generated from "./generated/docbank.js";
-import { canonicalQuery, parseQuery, queryFingerprint, type Query } from "./query.js";
+import {
+  canonicalQuery,
+  canonicalQueryBody,
+  parseQuery,
+  queryFingerprint,
+  type Query,
+} from "./query.js";
 
 export interface QueryPreview {
   query: Query;
@@ -43,7 +49,7 @@ export async function previewQuery(
   signal: AbortSignal,
 ): Promise<QueryPreview> {
   const canonical = canonicalQuery(query);
-  const raw = await generated.parseQuery(JSON.parse(canonical), { session, signal });
+  const raw = await generated.parseQuery(canonicalQueryBody(query), { session, signal });
 
   const receipt = object(raw, "receipt");
   const receiptKeys = Object.hasOwn(receipt, "$schema")

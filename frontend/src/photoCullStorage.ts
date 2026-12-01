@@ -30,6 +30,56 @@ export class CullFormatError extends Error {
 function checkFormat(saved: StoredHeader | undefined) {
   if (saved && saved.formatVersion !== formatVersion) throw new CullFormatError(saved);
 }
+const cullScopes: readonly unknown[] = [
+  "unflagged",
+  "picks",
+  "rejects",
+  "all",
+] satisfies CullScope[];
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+function isStoredHeader(value: unknown): value is StoredHeader {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "formatVersion" in value &&
+    typeof value.formatVersion === "number" &&
+    "runID" in value &&
+    typeof value.runID === "string" &&
+    "revision" in value &&
+    typeof value.revision === "number" &&
+    "position" in value &&
+    typeof value.position === "number" &&
+    "scope" in value &&
+    cullScopes.includes(value.scope) &&
+    "autoAdvance" in value &&
+    typeof value.autoAdvance === "boolean"
+  );
+}
+// Another tab or another Docbank version may have written these records.
+function storedHeader(value: unknown): StoredHeader | undefined {
+  if (value === undefined) return undefined;
+  if (!isStoredHeader(value)) throw new Error("Saved cull progress is unreadable.");
+  return value;
+}
+function storedMembership(value: unknown): { ids: string[]; pass: string[] } | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("ids" in value) ||
+    !isStringArray(value.ids) ||
+    !("pass" in value) ||
+    !isStringArray(value.pass)
+  )
+    throw new Error("Saved cull membership is unreadable.");
+  return { ids: value.ids, pass: value.pass };
+}
+function storedMarkers(value: unknown): string[] {
+  if (!isStringArray(value)) throw new Error("Saved cull markers are unreadable.");
+  return value;
+}
 export interface CullProgress {
   runID: string;
   revision: number;
@@ -98,9 +148,7 @@ export function photoCullStorage(vaultID: string): CullStorage {
       try {
         const tx = db.transaction("checkpoints", "readonly"),
           done = settled(tx);
-        const saved = await idbRequest<StoredHeader | undefined>(
-          tx.objectStore("checkpoints").get(vaultID),
-        );
+        const saved = storedHeader(await idbRequest(tx.objectStore("checkpoints").get(vaultID)));
         await done;
         checkFormat(saved);
         return saved;
@@ -114,12 +162,10 @@ export function photoCullStorage(vaultID: string): CullStorage {
         const tx = db.transaction(stores, "readonly"),
           done = settled(tx);
         const [membership, saved, keys, values] = await Promise.all([
-          idbRequest<{ ids: string[]; pass: string[] } | undefined>(
-            tx.objectStore("members").get(vaultID),
-          ),
-          idbRequest<StoredHeader | undefined>(tx.objectStore("checkpoints").get(vaultID)),
+          idbRequest(tx.objectStore("members").get(vaultID)).then(storedMembership),
+          idbRequest(tx.objectStore("checkpoints").get(vaultID)).then(storedHeader),
           idbRequest(tx.objectStore("markers").getAllKeys(markerRange())),
-          idbRequest<string[]>(tx.objectStore("markers").getAll(markerRange())),
+          idbRequest(tx.objectStore("markers").getAll(markerRange())).then(storedMarkers),
         ]);
         await done;
         checkFormat(saved);
@@ -149,8 +195,8 @@ export function photoCullStorage(vaultID: string): CullStorage {
         signal?.addEventListener("abort", cancel, { once: true });
         try {
           signal?.throwIfAborted();
-          const current = await idbRequest<StoredHeader | undefined>(
-            tx.objectStore("checkpoints").get(vaultID),
+          const current = storedHeader(
+            await idbRequest(tx.objectStore("checkpoints").get(vaultID)),
           );
           if (
             current
@@ -179,7 +225,7 @@ export function photoCullStorage(vaultID: string): CullStorage {
         const tx = db.transaction(value.pass ? stores : ["checkpoints", "markers"], "readwrite"),
           done = settled(tx);
         const store = tx.objectStore("checkpoints");
-        const current = await idbRequest<StoredHeader | undefined>(store.get(vaultID));
+        const current = storedHeader(await idbRequest(store.get(vaultID)));
         if (
           !current ||
           current.formatVersion !== formatVersion ||
@@ -191,9 +237,7 @@ export function photoCullStorage(vaultID: string): CullStorage {
         }
         if (value.pass) {
           const members = tx.objectStore("members");
-          const membership = await idbRequest<{ ids: string[]; pass: string[] }>(
-            members.get(vaultID),
-          );
+          const membership = storedMembership(await idbRequest(members.get(vaultID)));
           members.put({ ...membership, pass: value.pass.pass }, vaultID);
           savePass(tx, { ...value.pass, revision: current.revision + 1 });
         } else {

@@ -91,6 +91,13 @@ function persistedFrom(header: StoredHeader, batches: StoredBatch[]): PersistedA
   };
 }
 
+export interface ActionRecoveryJournal extends ActionJournalAccess {
+  confirmResume(actionID: string): Promise<void>;
+  pause(): Promise<void>;
+  abandon(): Promise<void>;
+  discardUnsent(actionID: string): Promise<void>;
+}
+
 export class ActionJournal implements ActionJournalAccess {
   readonly vaultID: string;
   readonly #database: IDBDatabase;

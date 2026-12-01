@@ -27,7 +27,7 @@
   import XIcon from "@lucide/svelte/icons/x";
   import ZoomInIcon from "@lucide/svelte/icons/zoom-in";
   import { APIError } from "./api-transport.js";
-  import type { PhotoCull } from "./photoCull.svelte.js";
+  import type { PhotoCull } from "./photoCullState.svelte.js";
   import type { Photos } from "./photos.svelte.js";
   import type { PhotoPreviewCache } from "./photoPreviewCache.js";
   import type {

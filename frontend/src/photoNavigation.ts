@@ -8,27 +8,40 @@ interface PhotoNavigation extends EventTarget {
   traverseTo(key: string): { finished: Promise<unknown> };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
 export function photoNavigationGuard(shouldBlock: (url: URL) => boolean, browser: Window = window) {
   const navigation = (browser as unknown as { navigation?: PhotoNavigation }).navigation;
   const markerKey = "docbankPhotoHistory";
-  const initial = browser.history.state?.[markerKey];
-  const validInitial =
-    typeof initial?.owner === "string" &&
-    initial.owner.length > 0 &&
-    Number.isSafeInteger(initial.position);
-  const owner = validInitial ? (initial.owner as string) : randomUUID();
-  const ownedPosition = () => {
-    const marker = browser.history.state?.[markerKey];
-    return marker?.owner === owner && Number.isSafeInteger(marker.position)
-      ? (marker.position as number)
+  const historyState = (): Record<string, unknown> | null => {
+    const state: unknown = browser.history.state;
+    return isRecord(state) ? state : null;
+  };
+  const historyMarker = () => {
+    const marker = historyState()?.[markerKey];
+    return isRecord(marker) &&
+      typeof marker.owner === "string" &&
+      marker.owner.length > 0 &&
+      typeof marker.position === "number" &&
+      Number.isSafeInteger(marker.position)
+      ? { owner: marker.owner, position: marker.position }
       : undefined;
+  };
+  const initial = historyMarker();
+  const validInitial = initial !== undefined;
+  const owner = initial?.owner ?? randomUUID();
+  const ownedPosition = () => {
+    const marker = historyMarker();
+    return marker?.owner === owner ? marker.position : undefined;
   };
   const markedState = (state: Record<string, unknown> | null, position: number | undefined) => ({
     ...state,
     [markerKey]: position === undefined ? undefined : { owner, position },
   });
   if (!navigation && !validInitial)
-    browser.history.replaceState(markedState(browser.history.state, 0), "", browser.location.href);
+    browser.history.replaceState(markedState(historyState(), 0), "", browser.location.href);
   let restoring = false;
   const current = () => ({
     url: browser.location.href,
@@ -71,7 +84,7 @@ export function photoNavigationGuard(shouldBlock: (url: URL) => boolean, browser
     },
     replace(state: Record<string, unknown> | null, url: string) {
       browser.history.replaceState(
-        navigation ? state : { ...state, [markerKey]: browser.history.state?.[markerKey] },
+        navigation ? state : { ...state, [markerKey]: historyState()?.[markerKey] },
         "",
         url,
       );
@@ -105,7 +118,7 @@ export function photoNavigationGuard(shouldBlock: (url: URL) => boolean, browser
             restoring = true;
             browser.history.go(delta);
           }
-        } else if (!navigation && browser.history.state?.[markerKey] === undefined) {
+        } else if (!navigation && historyState()?.[markerKey] === undefined) {
           // Typed hashes and fragment links add an unmarked entry right after the accepted one; nothing owned leads back, so restore it in place.
           // The restored entry is a copy, not the accepted entry, so it carries none of that entry's app state.
           browser.history.replaceState(

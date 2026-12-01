@@ -69,7 +69,7 @@
   import PhotoAlbumPicker from "./PhotoAlbumPicker.svelte";
   import PhotoAlbumPending from "./PhotoAlbumPending.svelte";
   import { missingAlbum, type PhotoAlbums, type PhotoAlbumItem } from "./photoAlbums.svelte.js";
-  import { PhotoCull as CullRun } from "./photoCull.svelte.js";
+  import { PhotoCull as CullRun } from "./photoCullState.svelte.js";
   import { photoCullStorage } from "./photoCullStorage.js";
   import PhotoCull from "./PhotoCull.svelte";
   import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";

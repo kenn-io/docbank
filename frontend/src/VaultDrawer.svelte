@@ -1,14 +1,3 @@
-<script module lang="ts">
-  import type { LocalTextStatus } from "./generated/docbank.js";
-
-  export type SearchByMeaningSetup = {
-    status?: LocalTextStatus;
-    readError: string;
-    pending: boolean;
-    error: string;
-  };
-</script>
-
 <script lang="ts">
   import { setContext, untrack } from "svelte";
   import {
@@ -25,6 +14,8 @@
   import AuditEvidenceDrawer from "./AuditEvidenceDrawer.svelte";
   import TabStrip from "./TabStrip.svelte";
   import { drawerNavigation } from "./drawerNavigation.js";
+  import type { SearchByMeaningSetup } from "./searchByMeaning.js";
+  import type { LocalTextStatus } from "./generated/docbank.js";
 
   let {
     session,

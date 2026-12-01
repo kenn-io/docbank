@@ -29,11 +29,11 @@ import {
   personMergeReceipt,
 } from "./people-test-fixtures.js";
 import { Photos } from "./photos.svelte.js";
-import { People } from "./people.svelte.js";
+import { People } from "./peopleState.svelte.js";
 import { VerifiedUploadChannel } from "./upload.js";
 import { parseQuery, queryFingerprint, type Query } from "./query.js";
 import { PhotoAuthoredEditor } from "./photoAuthored.svelte.js";
-import { PhotoCull } from "./photoCull.svelte.js";
+import { PhotoCull } from "./photoCullState.svelte.js";
 import { photoCullStorage } from "./photoCullStorage.js";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import * as snapshots from "./snapshots.js";

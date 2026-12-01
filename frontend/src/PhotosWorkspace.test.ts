@@ -7,7 +7,7 @@ import PhotosWorkspace from "./PhotosWorkspace.svelte";
 import HiddenSetupModal from "./HiddenSetupModal.svelte";
 import { HiddenAccess } from "./hiddenAccess.svelte.js";
 import { snapshotEnvelope } from "./snapshot-test-fixtures.js";
-import { PhotoCull } from "./photoCull.svelte.js";
+import { PhotoCull } from "./photoCullState.svelte.js";
 import { photoCullStorage } from "./photoCullStorage.js";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { idbRequest, transactionDone } from "./indexedDB.js";
