@@ -107,3 +107,48 @@ func TestSupervisorShutdownHonorsDeadline(t *testing.T) {
 func discardLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
+
+func TestSupervisorReportsErrorSummary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		step := make(chan int)
+		require.NoError(t, s.Start("watch:inbox", func(ctx context.Context) error {
+			for range step {
+				switch <-step {
+				case 1:
+					ReportErrorSummary(ctx, errors.New("detail"), "summary")
+				case 2:
+					ReportError(ctx, errors.New("ordinary"))
+				case 3:
+					ReportErrorSummary(ctx, nil, "ignored")
+				case 4:
+					ReportErrorSummary(ctx, errors.New("detail"), "summary")
+					return errors.New("terminal")
+				}
+			}
+			return nil
+		}))
+		for _, n := range []int{1, 2, 3, 4} {
+			step <- 0
+			step <- n
+			synctest.Wait()
+			job := s.Snapshot()[0]
+			switch n {
+			case 1:
+				assert.Equal(t, "detail", job.Error)
+				assert.Equal(t, "summary", job.ErrorSummary)
+			case 2:
+				assert.Equal(t, "ordinary", job.Error)
+				assert.Empty(t, job.ErrorSummary)
+			case 3:
+				assert.Empty(t, job.Error)
+				assert.Empty(t, job.ErrorSummary)
+			case 4:
+				assert.Equal(t, "terminal", job.Error)
+				assert.Empty(t, job.ErrorSummary)
+			}
+		}
+		close(step)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}

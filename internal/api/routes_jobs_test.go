@@ -114,7 +114,28 @@ func TestListJobsWithoutSupervisorReturnsEmptyObject(t *testing.T) {
 
 func TestBrowserJobListRedactsPrivateBackendErrors(t *testing.T) {
 	t.Parallel()
-	ts, live := newTestServer(t, nil)
+	supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { require.NoError(t, supervisor.Shutdown(context.Background())) })
+	readyWatch := make(chan struct{})
+	require.NoError(t, supervisor.Start("watch:inbox", func(ctx context.Context) error {
+		jobs.ReportErrorSummary(ctx, errors.New("synthetic detailed cause"), "Processing couldn't be queued; retrying automatically.")
+		close(readyWatch)
+		<-ctx.Done()
+		return ctx.Err()
+	}))
+	ready := make(chan struct{})
+	require.NoError(t, supervisor.Start("other", func(ctx context.Context) error {
+		jobs.ReportError(ctx, errors.New("unrelated synthetic failure"))
+		close(ready)
+		<-ctx.Done()
+		return ctx.Err()
+	}))
+	<-ready
+	<-readyWatch
+	ts, live := newTestServer(t, func(d *api.Deps) {
+		d.Jobs = supervisor
+		d.Cfg.Watches = []config.WatchConfig{{Name: "inbox", Source: t.TempDir(), Destination: "/inbox"}}
+	})
 	privateFailure := `opening /Users/example/private/archive: s3 endpoint https://private.example.invalid`
 	operation, err := live.CreateStorageOperation(t.Context(), store.StorageOperationCreate{
 		Kind: "place", RequestDigest: testHash("private operation"),
@@ -129,6 +150,7 @@ func TestBrowserJobListRedactsPrivateBackendErrors(t *testing.T) {
 	resp, body := get(t, ts, "/api/v1/jobs", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	assert.Contains(t, body, privateFailure)
+	assert.Contains(t, body, "synthetic detailed cause")
 
 	resp, body = do(t, ts, http.MethodPost, "/api/daemon/web-session", nil, nil)
 	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
@@ -146,10 +168,17 @@ func TestBrowserJobListRedactsPrivateBackendErrors(t *testing.T) {
 	defer func() { require.NoError(t, resp.Body.Close()) }()
 	var got api.JobList
 	require.NoError(t, json.UnmarshalRead(resp.Body, &got))
-	require.Len(t, got.Items, 1)
-	assert.NotEmpty(t, got.Items[0].Error)
-	assert.NotContains(t, got.Items[0].Error, "/Users/example")
-	assert.NotContains(t, got.Items[0].Error, "private.example.invalid")
+	require.Len(t, got.Items, 3)
+	byName := make(map[string]api.Job, len(got.Items))
+	for _, item := range got.Items {
+		byName[item.Name] = item
+	}
+	require.Contains(t, byName, "other")
+	require.Contains(t, byName, "watch:inbox")
+	require.Contains(t, byName, "storage:"+operation.ID)
+	assert.Equal(t, "background job failed; inspect with the Docbank CLI for details", byName["other"].Error)
+	assert.Equal(t, "Processing couldn't be queued; retrying automatically.", byName["watch:inbox"].Error)
+	assert.Equal(t, "storage operation failed; inspect with the Docbank CLI for details", byName["storage:"+operation.ID].Error)
 }
 
 func TestBrowserJobListWatchTags(t *testing.T) {

@@ -506,10 +506,12 @@ configured rendition stays unprocessed.
 [Grant consent with `docbank processing build --consent`](usage/document-processing.md)
 for the configured profile to process subsequent imports. `docbank watch list`
 and the web app's **All workers** table show each family's profile and whether
-consent is required, expired, or revoked, while scanner errors remain separate.
-Unsupported files are skipped, and an unexpected admission failure is logged
-once. The document stays imported and available for manual processing with
-`docbank processing build`. A newer save can supersede older queued work.
+consent is required, expired, or revoked. Unsupported files are skipped. When
+admission fails, docbank retries it automatically. Repeated failures retry at
+increasing intervals, up to ten minutes. `docbank watch list` shows
+the detailed error, and Jobs shows "Processing couldn't be queued; retrying
+automatically." Both clear after recovery.
+A newer save can supersede older queued work.
 Consent skips and missing or stale document authority end admission quietly, and
 imports stay accepted. A daemon stop between import and queue admission can
 leave a version unprocessed; run explicit processing for that version.

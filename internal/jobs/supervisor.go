@@ -32,12 +32,13 @@ const (
 
 // Snapshot is a stable copy of one job's observable state.
 type Snapshot struct {
-	Name       string
-	Status     Status
-	Busy       bool
-	StartedAt  time.Time
-	FinishedAt *time.Time
-	Error      string
+	Name         string
+	Status       Status
+	Busy         bool
+	StartedAt    time.Time
+	FinishedAt   *time.Time
+	Error        string
+	ErrorSummary string
 }
 
 type state struct {
@@ -125,8 +126,13 @@ func ReportBusy(ctx context.Context, busy bool) {
 // ReportError updates a running job's observable error. A nil error clears it.
 // Calls outside a supervised job have no effect.
 func ReportError(ctx context.Context, err error) {
-	if report, ok := ctx.Value(reportErrorKey{}).(func(error)); ok {
-		report(err)
+	ReportErrorSummary(ctx, err, "")
+}
+
+// ReportErrorSummary records a detailed error and a browser-safe summary.
+func ReportErrorSummary(ctx context.Context, err error, summary string) {
+	if report, ok := ctx.Value(reportErrorKey{}).(func(error, string)); ok {
+		report(err, summary)
 	}
 }
 
@@ -217,12 +223,13 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 		}
 		s.finish(job, runErr)
 	}()
-	ctx := context.WithValue(s.ctx, reportErrorKey{}, func(err error) {
+	ctx := context.WithValue(s.ctx, reportErrorKey{}, func(err error, summary string) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		job.Error = ""
+		job.Error, job.ErrorSummary = "", ""
 		if err != nil {
 			job.Error = boundedError(err)
+			job.ErrorSummary = summary
 		}
 	})
 	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy bool) {
@@ -374,6 +381,7 @@ func (s *Supervisor) finish(job *state, runErr error) {
 	default:
 		job.Status = StatusFailed
 		job.Error = boundedError(runErr)
+		job.ErrorSummary = ""
 		s.logger.Error("background job failed", "job", job.Name, "error", runErr)
 	}
 	if job.transient {

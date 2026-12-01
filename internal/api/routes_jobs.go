@@ -146,7 +146,10 @@ func registerJobRoutes(api huma.API, d Deps) {
 				}
 				applyControl(&job, controls, snapshot.Name, snapshot.Status == jobs.StatusRunning)
 				if redactErrors && job.Error != "" {
-					job.Error = "background job failed; inspect with the Docbank CLI for details"
+					job.Error = snapshot.ErrorSummary
+					if job.Error == "" {
+						job.Error = "background job failed; inspect with the Docbank CLI for details"
+					}
 				}
 				out.Body.Items = append(out.Body.Items, job)
 			}
