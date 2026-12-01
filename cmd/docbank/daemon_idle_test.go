@@ -67,6 +67,15 @@ func TestIdleWatchWaitsWhileActivityIsHeld(t *testing.T) {
 }
 
 func TestIdleWatchOutlastsMailboxImport(t *testing.T) {
+	testIdleWatchMailboxImport(t, 5*time.Minute)
+}
+
+func TestIdleWatchWaitsAfterShortMailboxImport(t *testing.T) {
+	testIdleWatchMailboxImport(t, 54*time.Second)
+}
+
+func testIdleWatchMailboxImport(t *testing.T, duration time.Duration) {
+	t.Helper()
 	now := time.Now()
 	synctest.Test(t, func(t *testing.T) {
 		time.Sleep(time.Until(now))
@@ -117,7 +126,7 @@ func TestIdleWatchOutlastsMailboxImport(t *testing.T) {
 			defer close(done)
 			idleWatch(t.Context(), tracker, time.Minute, logger, noPendingLocalText, supervisor.Working, func() { stops.Add(1) })
 		}()
-		time.Sleep(5 * time.Minute)
+		time.Sleep(duration)
 		synctest.Wait()
 		require.Zero(t, stops.Load())
 		close(release)

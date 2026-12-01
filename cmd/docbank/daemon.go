@@ -1518,11 +1518,16 @@ func idleWatch(ctx context.Context, t *api.ActivityTracker, timeout time.Duratio
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if held {
-				if !working() {
-					t.End()
-					held = false
+			if working() {
+				if !held {
+					t.Begin()
+					held = true
 				}
+				continue
+			}
+			if held {
+				t.End()
+				held = false
 				continue
 			}
 			if t.IdleFor() >= timeout && localTextIdle(ctx, t, timeout, pending, logger) {
