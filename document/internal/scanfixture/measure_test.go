@@ -27,7 +27,7 @@ func TestMeasureUsesTheSourceBoundForStreamLimits(t *testing.T) {
 	require.Empty(t, withRoom.InspectError)
 }
 
-func TestMeasureRecordsOpaqueStreamsWithoutCallingThemScans(t *testing.T) {
+func TestMeasureBoundsJPEGStreamsWithoutCallingThemScans(t *testing.T) {
 	var input Fixture
 	for _, fixture := range Corpus() {
 		if fixture.Name == "image-only" {
@@ -37,6 +37,9 @@ func TestMeasureRecordsOpaqueStreamsWithoutCallingThemScans(t *testing.T) {
 	require.NotEmpty(t, input.Bytes)
 	got := Measure(t.Context(), input, 128<<20)
 	require.Equal(t, int64(3), got.Pages)
-	require.True(t, got.Unbounded)
-	require.NotEmpty(t, got.InspectError)
+	require.False(t, got.Unbounded)
+	require.Empty(t, got.InspectError)
+	// Three 8×8 RGB JPEGs: each 597-byte codestream exceeds its 192-byte raster.
+	require.Equal(t, int64(597), got.Inspect.MaxEntryBytes)
+	require.Equal(t, int64(576), got.Inspect.ImageRasterBytes)
 }

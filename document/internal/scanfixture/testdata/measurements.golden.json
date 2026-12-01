@@ -51,30 +51,32 @@
       "Pages": 3,
       "PageError": "",
       "Inspect": {
-        "Pages": 0,
-        "CompressedBytes": 0,
-        "ExpandedBytes": 0,
-        "Entries": 0,
-        "MaxEntryBytes": 0
+        "Pages": 3,
+        "CompressedBytes": 1881,
+        "ExpandedBytes": 1881,
+        "Entries": 6,
+        "MaxEntryBytes": 597,
+        "ImageRasterBytes": 576
       },
-      "InspectError": "measure PDF stream 5: PDF stream cannot be bounded locally",
+      "InspectError": "",
       "MetadataError": "",
-      "Unbounded": true
+      "Unbounded": false
     },
     {
       "Name": "low-quality",
       "Pages": 1,
       "PageError": "",
       "Inspect": {
-        "Pages": 0,
-        "CompressedBytes": 0,
-        "ExpandedBytes": 0,
-        "Entries": 0,
-        "MaxEntryBytes": 0
+        "Pages": 1,
+        "CompressedBytes": 626,
+        "ExpandedBytes": 626,
+        "Entries": 2,
+        "MaxEntryBytes": 596,
+        "ImageRasterBytes": 192
       },
-      "InspectError": "measure PDF stream 5: PDF stream cannot be bounded locally",
+      "InspectError": "",
       "MetadataError": "",
-      "Unbounded": true
+      "Unbounded": false
     },
     {
       "Name": "malformed",
@@ -96,30 +98,32 @@
       "Pages": 10,
       "PageError": "",
       "Inspect": {
-        "Pages": 0,
-        "CompressedBytes": 0,
-        "ExpandedBytes": 0,
-        "Entries": 0,
-        "MaxEntryBytes": 0
+        "Pages": 10,
+        "CompressedBytes": 1854,
+        "ExpandedBytes": 1854,
+        "Entries": 12,
+        "MaxEntryBytes": 597,
+        "ImageRasterBytes": 384
       },
-      "InspectError": "measure PDF stream 21: PDF stream cannot be bounded locally",
+      "InspectError": "",
       "MetadataError": "",
-      "Unbounded": true
+      "Unbounded": false
     },
     {
       "Name": "mixed-below-ratio",
       "Pages": 2,
       "PageError": "",
       "Inspect": {
-        "Pages": 0,
-        "CompressedBytes": 0,
-        "ExpandedBytes": 0,
-        "Entries": 0,
-        "MaxEntryBytes": 0
+        "Pages": 2,
+        "CompressedBytes": 702,
+        "ExpandedBytes": 702,
+        "Entries": 3,
+        "MaxEntryBytes": 597,
+        "ImageRasterBytes": 192
       },
-      "InspectError": "measure PDF stream 7: PDF stream cannot be bounded locally",
+      "InspectError": "",
       "MetadataError": "",
-      "Unbounded": true
+      "Unbounded": false
     },
     {
       "Name": "oversized",
@@ -142,15 +146,16 @@
       "Pages": 1,
       "PageError": "",
       "Inspect": {
-        "Pages": 0,
-        "CompressedBytes": 0,
-        "ExpandedBytes": 0,
-        "Entries": 0,
-        "MaxEntryBytes": 0
+        "Pages": 1,
+        "CompressedBytes": 627,
+        "ExpandedBytes": 627,
+        "Entries": 2,
+        "MaxEntryBytes": 597,
+        "ImageRasterBytes": 192
       },
-      "InspectError": "measure PDF stream 5: PDF stream cannot be bounded locally",
+      "InspectError": "",
       "MetadataError": "",
-      "Unbounded": true
+      "Unbounded": false
     },
     {
       "Name": "single-image-jpeg",

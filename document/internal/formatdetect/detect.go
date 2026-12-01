@@ -402,6 +402,9 @@ var (
 	ErrPDFEntryCount        = errors.New("PDF stream count exceeds the entry bound")
 	ErrPDFUnbounded         = errors.New("PDF stream cannot be bounded locally")
 	ErrPDFExternalReference = errors.New("PDF contains an external reference")
+	// ErrPDFImageRasterBytes reports that the declared rasters of the
+	// document's distinct images exceed its page-based allowance.
+	ErrPDFImageRasterBytes = errors.New("PDF image rasters exceed the document bound")
 )
 
 // PDFLimits binds parser allocations and decoded stream measurements to one
@@ -415,13 +418,17 @@ type PDFLimits struct {
 }
 
 // PDFMeasurements contains the finite PDF measurements established while
-// resolving the authoritative cross-reference table.
+// resolving the authoritative cross-reference table. ExpandedBytes sums the
+// bytes Docbank decodes locally. MaxEntryBytes is the largest stream's
+// decoded length or, for an admitted JPEG image, its declared raster, so it
+// can exceed ExpandedBytes. ImageRasterBytes sums those declared rasters.
 type PDFMeasurements struct {
-	Pages           int64
-	CompressedBytes int64
-	ExpandedBytes   int64
-	Entries         int64
-	MaxEntryBytes   int64
+	Pages            int64
+	CompressedBytes  int64
+	ExpandedBytes    int64
+	Entries          int64
+	MaxEntryBytes    int64
+	ImageRasterBytes int64 `json:",omitzero"`
 }
 
 // PDFMetadata contains optional metadata resolved after the authoritative core
@@ -446,8 +453,10 @@ type PDFInfoMetadata struct {
 }
 
 // InspectPDF validates the authoritative PDF object graph and measures every
-// supported stream under the supplied limits. Text-only inspection admits
-// opaque image streams without decoding pixels; other inspection rejects them.
+// supported stream under the supplied limits. Text-only and image-stream
+// inspection admit opaque image streams without decoding pixels. Default
+// inspection bounds a JPEG image from its frame header and rejects other
+// opaque image codecs.
 func InspectPDF(ctx context.Context, data []byte, limits PDFLimits) (PDFMeasurements, error) {
 	context, err := validatePDFObjectGraph(ctx, data, limits, false)
 	if err != nil {
@@ -455,12 +464,16 @@ func InspectPDF(ctx context.Context, data []byte, limits PDFLimits) (PDFMeasurem
 	}
 
 	measurements := PDFMeasurements{Pages: int64(context.PageCount)}
+	rasterAllowance := pdfImageRasterAllowance(measurements.Pages)
 	objectNumbers := make([]int, 0, len(context.Table))
 	for number := range context.Table {
 		objectNumbers = append(objectNumbers, number)
 	}
 	slices.Sort(objectNumbers)
 	for _, number := range objectNumbers {
+		if err := ctx.Err(); err != nil {
+			return PDFMeasurements{}, err
+		}
 		entry := context.Table[number]
 		if entry == nil || entry.Free {
 			continue
@@ -482,14 +495,35 @@ func InspectPDF(ctx context.Context, data []byte, limits PDFLimits) (PDFMeasurem
 		}
 		measurements.CompressedBytes += encodedBytes
 
-		decodedBytes, err := boundedPDFStreamBytes(context, stream, limits, measurements.ExpandedBytes)
+		measure, err := boundedPDFStream(ctx, context, stream, limits, measurements.ExpandedBytes)
 		if err != nil {
 			return PDFMeasurements{}, fmt.Errorf("measure PDF stream %d: %w", number, err)
 		}
-		measurements.ExpandedBytes += decodedBytes
-		measurements.MaxEntryBytes = max(measurements.MaxEntryBytes, decodedBytes)
+		if measure.raster > 0 && measurements.Pages <= 0 {
+			// Callers report an empty page tree as malformed; keep that
+			// reason rather than calling the image too large.
+			return PDFMeasurements{}, fmt.Errorf("measure PDF stream %d: image in a PDF without pages", number)
+		}
+		if measure.raster > rasterAllowance-measurements.ImageRasterBytes {
+			return PDFMeasurements{}, fmt.Errorf("measure PDF stream %d: %w", number, ErrPDFImageRasterBytes)
+		}
+		measurements.ExpandedBytes += measure.decoded
+		measurements.MaxEntryBytes = max(measurements.MaxEntryBytes, measure.entry)
+		measurements.ImageRasterBytes += measure.raster
 	}
 	return measurements, nil
+}
+
+// pdfImageRasterAllowance returns the declared image raster a document of
+// the given page count may carry.
+func pdfImageRasterAllowance(pages int64) int64 {
+	if pages <= 0 {
+		return 0
+	}
+	if pages > maxPDFImageRasterBytes/pdfImageRasterBytesPerPage {
+		return maxPDFImageRasterBytes
+	}
+	return min(maxPDFImageRasterBytes, pages*pdfImageRasterBytesPerPage)
 }
 
 // CountPDFPages returns the authoritative page-tree count without decoding
@@ -874,14 +908,14 @@ func pdfStreamDictionary(object types.Object) (*types.StreamDict, bool) {
 	}
 }
 
-func boundedPDFStreamBytes(context *model.Context, stream *types.StreamDict, limits PDFLimits, expanded int64) (int64, error) {
+func boundedPDFStream(ctx context.Context, context *model.Context, stream *types.StreamDict, limits PDFLimits, expanded int64) (pdfStreamMeasure, error) {
 	if limits.ImageStreams {
 		subtype, err := pdfDictName(context, stream.Dict, "Subtype")
 		if err != nil {
-			return 0, err
+			return pdfStreamMeasure{}, err
 		}
 		if subtype == "Image" {
-			return 0, nil
+			return pdfStreamMeasure{}, nil
 		}
 	}
 	for _, pipeline := range stream.FilterPipeline {
@@ -890,41 +924,56 @@ func boundedPDFStreamBytes(context *model.Context, stream *types.StreamDict, lim
 			if limits.TextOnly {
 				subtype, err := pdfDictName(context, stream.Dict, "Subtype")
 				if err != nil {
-					return 0, err
+					return pdfStreamMeasure{}, err
 				}
 				if subtype == "Image" {
-					return 0, nil
+					return pdfStreamMeasure{}, nil
 				}
 			}
-			return 0, ErrPDFUnbounded
+			if limits.TextOnly || limits.ImageStreams {
+				return pdfStreamMeasure{}, ErrPDFUnbounded
+			}
+			return boundedPDFImage(ctx, context, stream, limits, expanded)
 		}
 	}
+	decoded, err := decodePDFStreamWithinBudget(stream, limits, expanded)
+	if err != nil {
+		return pdfStreamMeasure{}, err
+	}
+	decodedBytes := int64(len(decoded))
+	return pdfStreamMeasure{decoded: decodedBytes, entry: decodedBytes}, nil
+}
+
+// decodePDFStreamWithinBudget decodes a stream's filters under the per-entry
+// limit and the remaining cumulative budget. Both limits are checked again
+// after decoding because pdfcpu returns preserved raw data unchecked.
+func decodePDFStreamWithinBudget(stream *types.StreamDict, limits PDFLimits, expanded int64) ([]byte, error) {
 	remaining := limits.MaxExpandedBytes - expanded
 	if remaining <= 0 && len(stream.Raw) != 0 {
-		return 0, ErrPDFExpandedBytes
+		return nil, ErrPDFExpandedBytes
 	}
 	decodeLimit := min(limits.MaxEntryBytes, max(remaining, int64(1)))
 	decoded, err := stream.DecodeLengthWithLimit(-1, decodeLimit)
 	if errors.Is(err, filter.ErrDecodeLimitExceeded) {
 		if limits.MaxEntryBytes <= remaining {
-			return 0, ErrPDFEntryBytes
+			return nil, ErrPDFEntryBytes
 		}
-		return 0, ErrPDFExpandedBytes
+		return nil, ErrPDFExpandedBytes
 	}
 	if errors.Is(err, filter.ErrUnsupportedFilter) {
-		return 0, ErrPDFUnbounded
+		return nil, ErrPDFUnbounded
 	}
 	if err != nil {
-		return 0, fmt.Errorf("decode PDF stream: %w", err)
+		return nil, fmt.Errorf("decode PDF stream: %w", err)
 	}
 	decodedBytes := int64(len(decoded))
 	if decodedBytes > limits.MaxEntryBytes {
-		return 0, ErrPDFEntryBytes
+		return nil, ErrPDFEntryBytes
 	}
 	if decodedBytes > remaining {
-		return 0, ErrPDFExpandedBytes
+		return nil, ErrPDFExpandedBytes
 	}
-	return decodedBytes, nil
+	return decoded, nil
 }
 
 func validPDFVersion(version []byte) bool {

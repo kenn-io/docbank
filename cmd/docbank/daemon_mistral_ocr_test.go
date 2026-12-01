@@ -225,10 +225,33 @@ func TestMistralPasswordFileProcessing(t *testing.T) {
 	_, err = file.WriteString("wrong\nopen\n")
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
-	t.Setenv("DOCBANK_TEST_MISTRAL_OCR_KEY", "synthetic-key")
 	source, err := mediatest.EncryptedPDF(t.Context(), "open", "owner", 256)
 	require.NoError(t, err)
-	transport := &passwordOCRTransport{}
+	transport := processMistralOCRSource(t, cfg, "statement.pdf", source)
+	transport.mu.Lock()
+	requests := transport.requests
+	transport.mu.Unlock()
+	require.Equal(t, 1, requests)
+}
+
+// A scanned PDF holds JPEG page images and no text. Local inspection bounds
+// the images and sends the original bytes to Mistral unchanged.
+func TestMistralOCRProcessesScannedJPEGPDF(t *testing.T) {
+	cfg, _ := mistralOCRProcessingConfig(t)
+	source := mediatest.PDFTextPages([]string{""}, false)
+	transport := processMistralOCRSource(t, cfg, "scan.pdf", source)
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	require.Equal(t, 1, transport.requests)
+	require.Equal(t, source, transport.uploaded)
+}
+
+// processMistralOCRSource plans and runs one PDF through the daemon API with
+// a recording Mistral transport. It requires an eligible plan and a completed run.
+func processMistralOCRSource(t *testing.T, cfg config.Config, filename string, source []byte) *recordingOCRTransport {
+	t.Helper()
+	t.Setenv("DOCBANK_TEST_MISTRAL_OCR_KEY", "synthetic-key")
+	transport := &recordingOCRTransport{}
 	profiles, err := executableProcessingProfiles(cfg, embeddingRuntimeBundle{})
 	require.NoError(t, err)
 	bound, ok := profiles["documents"].RenditionProvider.(*configuredRenditionProvider)
@@ -248,7 +271,7 @@ func TestMistralPasswordFileProcessing(t *testing.T) {
 	require.NoError(t, err)
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
-	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "statement.pdf", written.Hash, written.Size, "application/pdf", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), filename, written.Hash, written.Size, "application/pdf", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
 	require.NoError(t, err)
 	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: profiles, SpoolDirectory: t.TempDir(), Lifecycle: t.Context()})
 	require.NoError(t, err)
@@ -273,19 +296,16 @@ func TestMistralPasswordFileProcessing(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, terminal.Status)
 	require.Equal(t, "completed", terminal.Status.State)
-	transport.mu.Lock()
-	requests := transport.requests
-	transport.mu.Unlock()
-	require.Equal(t, 1, requests)
+	return transport
 }
 
-type passwordOCRTransport struct {
+type recordingOCRTransport struct {
 	mu       sync.Mutex
 	requests int
 	uploaded []byte
 }
 
-func (transport *passwordOCRTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+func (transport *recordingOCRTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	var wire struct {
 		Document struct {
 			URL string `json:"document_url"`

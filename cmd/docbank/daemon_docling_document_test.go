@@ -263,6 +263,7 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 		{name: "filename withheld"},
 		{name: "plain text", filename: "report.txt", source: []byte("Synthetic source text\n")},
 		{name: "PNG image", filename: "report.png", source: mediatest.PNG(2, 2, color.White)},
+		{name: "scanned JPEG PDF", filename: "scan.pdf", source: mediatest.PDFTextPages([]string{""}, false)},
 		{name: "filename disclosed", disclose: true},
 		{name: "large response limit", maxResponseBytes: docling.MaxResponseBytes},
 		{name: "PDF pages exceed max units", filename: "report.pdf", source: doclingTestPDFPages(2), disclose: true, maxUnits: 1, failure: "max-units"},

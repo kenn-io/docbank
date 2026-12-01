@@ -130,8 +130,10 @@ results.
 
 Text-only admission accepts DCT, JBIG2, and JPX image streams without decoding
 pixels and permits external references, though extraction opens no external
-resource. Other adapters keep their existing admission rules, and encrypted
-PDFs retain the `encrypted_container` refusal. Source bytes, encoded streams,
+resource. Other adapters use default inspection, which bounds JPEG images by
+their frame headers and refuses JBIG2 and JPX images; see
+[OCR](usage/document-processing.md#ocr). Encrypted PDFs retain the
+`encrypted_container` refusal. Source bytes, encoded streams,
 ordinary decoded streams, page counts, text, and result bytes remain bounded.
 
 You can set page limits from 1 through 100,000. Parser, limit, and cancellation

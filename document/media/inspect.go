@@ -1353,6 +1353,8 @@ func inspectPDF(ctx context.Context, data []byte, policy *InspectionPolicy) Capa
 			record.Reason = CapabilityReasonUnboundedFamily
 		case errors.Is(err, formatdetect.ErrPDFExternalReference):
 			record.Reason = CapabilityReasonExternalReference
+		case errors.Is(err, formatdetect.ErrPDFImageRasterBytes):
+			record.Reason = CapabilityReasonVisualBounds
 		default:
 			record.Reason = CapabilityReasonMalformed
 		}
