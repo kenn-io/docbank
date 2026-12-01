@@ -25,14 +25,14 @@ import (
 // after a fresh settle window. A one-shot scan stops with it instead.
 var ErrRetryLater = errors.New("folder file was not processed")
 
-// RetryAtError asks a watch scan to retry an unchanged file at the given time.
-type RetryAtError struct {
-	At  time.Time
-	Err error
+// RetryAfterError asks a watch scan to retry an unchanged file after a delay.
+type RetryAfterError struct {
+	After time.Duration
+	Err   error
 }
 
-func (e *RetryAtError) Error() string { return e.Err.Error() }
-func (e *RetryAtError) Unwrap() error { return e.Err }
+func (e *RetryAfterError) Error() string { return e.Err.Error() }
+func (e *RetryAfterError) Unwrap() error { return e.Err }
 
 // SourceAccessError marks a failure to open, read, or recheck the source file
 // itself, as opposed to any other error from the file processor. A processor
@@ -126,8 +126,10 @@ type FolderScanner struct {
 	// Excluded observes paths skipped by policy, symlinks or filesystem boundaries.
 	// Returning an error aborts the pass.
 	Excluded func(context.Context, string) error
-	watcher  *Watcher
-	scans    uint64
+	// Removed observes a file that disappeared or changed during processing.
+	Removed func(string)
+	watcher *Watcher
+	scans   uint64
 }
 
 // NewFolderScanner creates a read-only client-side scanner. ScanOnce admits
@@ -177,6 +179,11 @@ func NewFolderScanner(
 			return scanner.Excluded(ctx, ref)
 		}
 		return nil
+	}
+	w.removed = func(ref string) {
+		if scanner.Removed != nil {
+			scanner.Removed(ref)
+		}
 	}
 	w.process = func(ctx context.Context, ref string, observation *watchObservation, open localFileOpener) error {
 		expected := observation.fingerprint

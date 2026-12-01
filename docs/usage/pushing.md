@@ -113,8 +113,8 @@ same bytes. The vault deduplicates stored bytes anyway, and the
 content. Deleting a local file leaves its archived node and history untouched,
 while renaming a local path creates a new identity rather than moving the
 archived document. Changing `--dest` affects new identities only. If a mapped
-node is in trash, push reports an error; restore that node before pushing the
-identity again. A new identity also fails if an unrelated entry already occupies
+node is in trash, push reports an error. Restore the node and run a one-shot
+push again, or let watch mode retry it. A new identity also fails if an unrelated entry already occupies
 its exact destination name. Push does not overwrite that entry or add a
 collision suffix.
 

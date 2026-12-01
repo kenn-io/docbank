@@ -1053,6 +1053,37 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 	}
 }
 
+func TestPushWatchClearsTrashFailureWhenSourceIsRemoved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.txt")
+		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+		_, err := executePush(t.Context(), f.connection, options(dir))
+		require.NoError(t, err)
+		node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
+		require.NoError(t, err)
+		_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
+		require.NoError(t, err)
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(100 * time.Millisecond)
+		failures := make(chan string, 1)
+		opts.Failure = func(ref string, _ error) error { failures <- ref; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan pushReport, 1)
+		go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
+		require.Equal(t, "a.txt", next(t, failures, "trash refusal"))
+		synctest.Wait()
+		require.NoError(t, os.Remove(file))
+		time.Sleep(2 * opts.Folder.ScanInterval.Std())
+		synctest.Wait()
+		cancel()
+		assert.Zero(t, (<-done).Failed)
+	})
+}
+
 func TestPushWatchRetriesTrashRefusedDuringUpload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)

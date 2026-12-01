@@ -64,6 +64,7 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 	if err != nil {
 		return report, err
 	}
+	scanner.Removed = p.clearTrashFailure
 	p.cursors, err = connection.PushCursors(ctx, opts.Folder.Name)
 	if err != nil && (!opts.Watch || stopsRun(err) || !retryable(err)) {
 		return report, err
@@ -131,12 +132,9 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	if err != nil {
 		return p.fail(ctx, file, err)
 	}
+	p.clearTrashFailure(file.Ref)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.trashFailures[file.Ref] {
-		delete(p.trashFailures, file.Ref)
-		p.report.Failed--
-	}
 	switch outcome {
 	case "added":
 		p.report.Added++
@@ -149,6 +147,15 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 		return p.opts.Progress(file.Ref, outcome)
 	}
 	return nil
+}
+
+func (p *pusher) clearTrashFailure(ref string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.trashFailures[ref] {
+		delete(p.trashFailures, ref)
+		p.report.Failed--
+	}
 }
 
 // fail decides whether one file's error stops the run, asks the scanner to
@@ -178,7 +185,7 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 				return rejectErr
 			}
 		}
-		return &ingest.RetryAtError{At: time.Now().Add(max(p.opts.Folder.SettleTime.Std(), time.Second)), Err: err}
+		return &ingest.RetryAfterError{After: max(p.opts.Folder.SettleTime.Std(), time.Second), Err: err}
 	}
 	if retryable(err) {
 		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, err)
