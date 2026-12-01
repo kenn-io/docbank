@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -109,11 +110,11 @@ func TestWorkerRecoversFromCatalogErrors(t *testing.T) {
 		worker, err := NewTextExtractWorker(catalog, blobs, nil)
 		require.NoError(t, err)
 		worker.interval = time.Second
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { done <- worker.Run(ctx) }()
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("text", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
 		synctest.Wait()
+		assert.Contains(t, supervisor.Snapshot()[0].Error, "disk full")
 		hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("recoverable nebula"))
 		require.NoError(t, err)
 		_, err = s.CreateFile(t.Context(), s.RootID(), "notes.txt", hash, size, "text/plain")
@@ -128,8 +129,7 @@ func TestWorkerRecoversFromCatalogErrors(t *testing.T) {
 		hits, _, err := s.SearchPage(t.Context(), "nebula", 10)
 		require.NoError(t, err)
 		require.Len(t, hits, 1)
-		cancel()
-		require.NoError(t, <-done)
+		assert.Empty(t, supervisor.Snapshot()[0].Error)
 	})
 }
 

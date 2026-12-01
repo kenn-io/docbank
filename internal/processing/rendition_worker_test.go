@@ -443,6 +443,7 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 		require.NoError(t, supervisor.StartWorker("process:renditions", worker.Run))
 		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
 		synctest.Wait()
+		assert.Contains(t, supervisor.Snapshot()[0].Error, catalog.claimError.Error())
 		job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
 		require.NoError(t, err)
 		time.Sleep(3750 * time.Millisecond)
@@ -451,6 +452,37 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, store.RenditionJobCompleted, current.State, "failure: %s", current.FailureCode)
 		require.Equal(t, jobs.StatusRunning, supervisor.Snapshot()[0].Status)
+		assert.Empty(t, supervisor.Snapshot()[0].Error)
+	})
+}
+
+func TestRenditionWorkerStopsOnUnsupportedPhase(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	profile := workerProcessingProfile(t, provider.Descriptor())
+	fixture.profile = profile
+	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, request)
+	_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+	require.NoError(t, err)
+	synctest.Test(t, func(t *testing.T) {
+		catalog := &transientRenditionCatalog{Store: fixture.catalog, mutateWork: func(work *store.RenditionJobWork) {
+			work.Job.Phase = "unsupported"
+		}}
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: newTestOperationGate(), Owner: "rendition-fatal", LeaseDuration: time.Minute,
+			IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("rendition", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		synctest.Wait()
+		job := supervisor.Snapshot()[0]
+		assert.Equal(t, jobs.StatusFailed, job.Status)
+		assert.Contains(t, job.Error, "unsupported phase")
 	})
 }
 
