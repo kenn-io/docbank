@@ -42,7 +42,7 @@ type VectorIndexCatalog interface {
 	AcquireVectorIndexGeneration(ctx context.Context, vectorSpaceID, owner string, at time.Time, lease time.Duration) (store.VectorIndexReaderLease, error)
 	ReleaseVectorIndexGeneration(ctx context.Context, leaseID string, fencingToken int64, at time.Time) error
 	ReclaimVectorIndexGenerations(ctx context.Context, at time.Time) (int, error)
-	ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []store.VectorIndexUnavailableCoverage) error
+	ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []store.VectorIndexUnavailableCoverage, skipped ...string) error
 }
 
 type IndexWorkerConfig struct {
@@ -455,10 +455,12 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 	}
 	var unavailable []UnavailableVectorCoverage
 	var refusals []error
+	var skipped []string
 	for _, space := range spaces {
 		err := worker.refresh(ctx, space)
 		if errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) || errors.Is(err, vectorindex.ErrGenerationTooManySets) {
 			refusals = append(refusals, fmt.Errorf("vector space %s: %w", space, err))
+			skipped = append(skipped, space)
 			continue
 		}
 		if missing, ok := errors.AsType[*unavailableVectorSourceError](err); ok {
@@ -471,7 +473,7 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 		}
 	}
 	err = worker.mutate(ctx, func() error {
-		if err := worker.catalog.ReplaceVectorIndexUnavailableCoverage(ctx, unavailable); err != nil {
+		if err := worker.catalog.ReplaceVectorIndexUnavailableCoverage(ctx, unavailable, skipped...); err != nil {
 			return err
 		}
 		_, err := worker.catalog.ReclaimVectorIndexGenerations(ctx, worker.clock().UTC())
@@ -513,17 +515,7 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 }
 
 func (worker *IndexWorker) preflight(source store.VectorIndexSource) error {
-	seen := make(map[string]struct{}, len(source.Members))
-	sets := make([]vectorindex.SourceSetSize, 0, len(source.Members))
-	for _, member := range source.Members {
-		if _, ok := seen[member.VectorSetID]; ok {
-			continue
-		}
-		seen[member.VectorSetID] = struct{}{}
-		sets = append(sets, vectorindex.SourceSetSize{Rows: member.RowCount, Dimensions: member.Dimensions, PayloadSize: member.PayloadSize})
-	}
-	_, err := vectorindex.PreflightSource(source.VectorSpaceID, source.Metric, source.Normalization, source.Dimensions, sets, worker.buildBounds)
-	return err
+	return source.Preflight(worker.buildBounds)
 }
 
 func indexGenerationID(sourceChecksum string, data []byte) string {
