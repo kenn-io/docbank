@@ -106,6 +106,7 @@ var storeErrCodes = []struct {
 	{store.ErrSearchQueryRequired, http.StatusUnprocessableEntity, "search_query_required"},
 	{store.ErrNotFound, http.StatusNotFound, "not_found"},
 	{store.ErrExists, http.StatusConflict, "exists"},
+	{store.ErrPushSourceTrashed, http.StatusConflict, "push_source_trashed"},
 	{store.ErrCycle, http.StatusConflict, "cycle"},
 	{store.ErrPersonCandidateDecided, http.StatusConflict, "person_candidate_decided"},
 	{store.ErrStaleRevision, http.StatusPreconditionFailed, "stale_revision"},

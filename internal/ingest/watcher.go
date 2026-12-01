@@ -139,6 +139,7 @@ type watchFingerprint = localFileFingerprint
 type watchObservation struct {
 	fingerprint         watchFingerprint
 	stableSince         time.Time
+	retryAt             time.Time
 	processed           bool
 	digest              string
 	accepted            *watchAcceptedSource
@@ -1626,7 +1627,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 	var result WatchResult
 	if err == nil {
 		minimumAge := w.config.MinimumAge.Std()
-		if observation.processed {
+		if observation.processed || observedAt.Before(observation.retryAt) {
 			return nil
 		}
 		if (!w.immediate && !w.config.CaptureOnChange && observedAt.Sub(observation.stableSince) < w.config.SettleTime.Std()) ||
@@ -1663,6 +1664,12 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 		}
 		return nil
 	}
+	if retry, ok := errors.AsType[*RetryAtError](err); ok && !w.immediate {
+		observation.retryAt = retry.At
+		observation.processed = false
+		w.observations[rel] = observation
+		return nil
+	}
 	if errors.Is(err, ErrSourceChanged) || errors.Is(err, ErrRetryLater) ||
 		transientWatchObservationError(err) {
 		if w.immediate {
@@ -1693,6 +1700,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 	}
 	delete(w.rejected, rel)
 	observation.processed = true
+	observation.retryAt = time.Time{}
 	if w.process == nil {
 		observation.accepted = &watchAcceptedSource{nodeID: result.Node.ID, identity: state.identity, info: state.info}
 	}

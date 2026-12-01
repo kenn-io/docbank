@@ -25,6 +25,15 @@ import (
 // after a fresh settle window. A one-shot scan stops with it instead.
 var ErrRetryLater = errors.New("folder file was not processed")
 
+// RetryAtError asks a watch scan to retry an unchanged file at the given time.
+type RetryAtError struct {
+	At  time.Time
+	Err error
+}
+
+func (e *RetryAtError) Error() string { return e.Err.Error() }
+func (e *RetryAtError) Unwrap() error { return e.Err }
+
 // SourceAccessError marks a failure to open, read, or recheck the source file
 // itself, as opposed to any other error from the file processor. A processor
 // returns it for read failures, and the scanner applies one policy to all of

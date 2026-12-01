@@ -397,6 +397,7 @@ var codeToTypedErr = map[string]error{
 	"search_query_required":           store.ErrSearchQueryRequired,
 	"not_found":                       store.ErrNotFound,
 	"exists":                          store.ErrExists,
+	"push_source_trashed":             store.ErrPushSourceTrashed,
 	"cycle":                           store.ErrCycle,
 	"stale_revision":                  store.ErrStaleRevision,
 	"redaction_selection_changed":     store.ErrStaleRevision,

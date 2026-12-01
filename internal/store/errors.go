@@ -15,6 +15,8 @@ var (
 	ErrDocumentCursorExpired = errors.New("document cursor expired")
 	// ErrNotFound is returned when a node, path, or blob does not exist.
 	ErrNotFound = errors.New("not found")
+	// ErrPushSourceTrashed is returned when a push source maps to a trashed node.
+	ErrPushSourceTrashed = errors.New("push source document is in trash")
 	// ErrExists is returned when a live sibling with the same name exists.
 	ErrExists = errors.New("name already exists")
 	// ErrNotDir is returned when a directory operation targets a file.

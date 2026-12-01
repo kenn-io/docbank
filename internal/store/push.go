@@ -120,7 +120,7 @@ func pushStateTx(ctx context.Context, tx *sql.Tx, name, ref string, postgres boo
 		return pushState{}, err
 	}
 	if state.Node.TrashedAt != nil {
-		return pushState{}, fmt.Errorf("push source %q/%q maps to trashed node %d: %w", name, ref, state.Node.ID, ErrExists)
+		return pushState{}, fmt.Errorf("push source %q/%q maps to trashed node %d: %w", name, ref, state.Node.ID, ErrPushSourceTrashed)
 	}
 	if _, err := requirePhysicalAuthorityTx(ctx, tx, state.Node.BlobHash); err != nil {
 		return pushState{}, err

@@ -85,16 +85,17 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 // push: an upload whose response was lost, a trashed or purged document, or
 // another producer can change the daemon's cursors between scans.
 type pusher struct {
-	mu         sync.Mutex // Serialize client state and callbacks while uploads overlap.
-	connection *daemonconn.Connection
-	opts       pushOptions
-	report     *pushReport
-	cursors    map[string]api.PushSourceCursor
-	cursorScan uint64
-	cursorErr  error
-	runScan    uint64
-	runID      string
-	uploads    map[string]chan struct{} // First digest byte bounds this to 256 slots.
+	mu            sync.Mutex // Serialize client state and callbacks while uploads overlap.
+	connection    *daemonconn.Connection
+	opts          pushOptions
+	report        *pushReport
+	cursors       map[string]api.PushSourceCursor
+	cursorScan    uint64
+	cursorErr     error
+	runScan       uint64
+	runID         string
+	trashFailures map[string]bool
+	uploads       map[string]chan struct{} // First digest byte bounds this to 256 slots.
 }
 
 // reject reports a file or subdirectory the scanner could not read. The
@@ -132,6 +133,10 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.trashFailures[file.Ref] {
+		delete(p.trashFailures, file.Ref)
+		p.report.Failed--
+	}
 	switch outcome {
 	case "added":
 		p.report.Added++
@@ -156,6 +161,24 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 	}
 	if _, local := errors.AsType[*ingest.SourceAccessError](err); local {
 		return err
+	}
+	if p.opts.Watch && errors.Is(err, store.ErrPushSourceTrashed) {
+		if changed := file.Unchanged(); changed != nil {
+			return changed
+		}
+		p.mu.Lock()
+		if p.trashFailures == nil {
+			p.trashFailures = make(map[string]bool)
+		}
+		first := !p.trashFailures[file.Ref]
+		p.trashFailures[file.Ref] = true
+		p.mu.Unlock()
+		if first {
+			if rejectErr := p.reject(ctx, file.Ref, err); rejectErr != nil {
+				return rejectErr
+			}
+		}
+		return &ingest.RetryAtError{At: time.Now().Add(max(p.opts.Folder.SettleTime.Std(), time.Second)), Err: err}
 	}
 	if retryable(err) {
 		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, err)
@@ -198,15 +221,15 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 			return "", err
 		}
 	}
-	digest, err := file.Digest(ctx)
-	if err != nil {
-		return "", err
-	}
 	p.mu.Lock()
 	cursor, known := p.cursors[file.Ref]
 	p.mu.Unlock()
 	if known && cursor.Trashed {
-		return "", fmt.Errorf("archived document %d is in trash; restore it to push this file", cursor.NodeID)
+		return "", fmt.Errorf("archived document %d is in trash; restore it to push this file: %w", cursor.NodeID, store.ErrPushSourceTrashed)
+	}
+	digest, err := file.Digest(ctx)
+	if err != nil {
+		return "", err
 	}
 	if known && cursor.Hash == digest && cursor.Size == file.Info.Size() {
 		return "skipped", nil

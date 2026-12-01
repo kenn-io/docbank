@@ -224,7 +224,7 @@ func TestPushWatchTakeoverRefusesTrash(t *testing.T) {
 	source := PushSource{Name: "laptop", Ref: "file.txt"}
 	assert.True(t, requirePushCursor(t, s, source).Trashed)
 	_, _, err = s.AcceptPush(t.Context(), source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, ErrPushSourceTrashed)
 }
 
 func TestPushMappedTrashIsAnErrorAndNotAnUnknownSource(t *testing.T) {
@@ -237,7 +237,7 @@ func TestPushMappedTrashIsAnErrorAndNotAnUnknownSource(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, requirePushCursor(t, s, source).Trashed)
 	_, _, err = s.AcceptPush(t.Context(), source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, ErrPushSourceTrashed)
 }
 
 func TestPushConcurrentRetriesResolveOneNode(t *testing.T) {
