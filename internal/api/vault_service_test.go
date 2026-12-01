@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -53,4 +54,18 @@ func TestVaultServiceRefusesARouteOfADisabledCapability(t *testing.T) {
 	deps := vaultServiceDeps(t, VaultRead)
 	_, err := newVaultService(deps, registerUploadOpenAPI)
 	require.ErrorContains(t, err, `POST /api/v1/uploads needs capability "upload"`)
+}
+
+// The daemon asks a provider for the access a vault route needs. Its answer
+// must agree with the capability every served route is classified under, so a
+// new upload route cannot be forwarded with read access.
+func TestHostedForwardingAsksForTheAccessEachVaultRouteNeeds(t *testing.T) {
+	t.Parallel()
+	service, err := NewVaultService(vaultServiceDeps(t, VaultRead, VaultUpload))
+	require.NoError(t, err)
+	require.NotEmpty(t, service.Routes())
+	for _, route := range service.Routes() {
+		require.Equal(t, route.Capability == VaultUpload, hostedvault.NeedsUpload(route.Method, route.Path),
+			"%s %s", route.Method, route.Path)
+	}
 }

@@ -34,8 +34,6 @@ type hostingService struct {
 	// now is the clock the service and the forwarder share.
 	now      time.Time
 	approved bool
-	// served is the vault ID the mount's handshake reports.
-	served uuid.UUID
 	// opens maps an open's request ID to its latest credential.
 	opens    map[uuid.UUID]grant
 	asked    []provider.Request
@@ -45,6 +43,17 @@ type hostingService struct {
 	// ended makes the mount refuse every request the way a service does
 	// after the owner withdraws access.
 	ended bool
+	// helper is the configured helper, and helpers the one each exchange ran.
+	helper  []string
+	helpers [][]string
+	// mountVault is the vault whose address the helper names.
+	mountVault uuid.UUID
+	// conflict answers the next open or renewal as one already answered.
+	conflict bool
+	// redirect makes the vault answer document requests with a redirect.
+	redirect bool
+	// refuseHandshakes answers that many handshakes with 401.
+	refuseHandshakes int
 }
 
 type grant struct {
@@ -59,7 +68,7 @@ func newHostingService(t *testing.T) *hostingService {
 		t: t, vault: provider.Vault{ID: uuid.New(), Name: "Studio documents", VaultUUID: uuid.New()},
 		now: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC), opens: map[uuid.UUID]grant{},
 	}
-	service.served = service.vault.ID
+	service.mountVault, service.helper = service.vault.ID, []string{"/usr/local/bin/example-helper"}
 	service.server = httptest.NewTLSServer(http.HandlerFunc(service.serveMount))
 	t.Cleanup(service.server.Close)
 	return service
@@ -78,22 +87,25 @@ func (s *hostingService) advance(d time.Duration) {
 }
 
 func (s *hostingService) providers() (config.HostedProvidersFile, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return config.HostedProvidersFile{
 		InstallationID: uuid.MustParse("11111111-1111-4111-8111-111111111111"),
 		Providers: map[string]config.HostedProvider{"work": {
 			Origin: s.server.URL, MountPrefix: "/documents", BrowserOrigin: "https://app.example.test",
-			Helper: []string{"/usr/local/bin/example-helper"},
+			Helper: s.helper,
 		}},
 	}, nil
 }
 
-func (s *hostingService) mount() string { return s.server.URL + "/documents/" + s.vault.ID.String() }
+func (s *hostingService) mount() string { return s.server.URL + "/documents/" + s.mountVault.String() }
 
 // exchange answers the helper side.
-func (s *hostingService) exchange(_ context.Context, _ []string, request provider.Request) (provider.Response, error) {
+func (s *hostingService) exchange(_ context.Context, helper []string, request provider.Request) (provider.Response, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked = append(s.asked, request)
+	s.helpers = append(s.helpers, helper)
 	response := provider.Response{Version: provider.Version, Operation: request.Operation, RequestID: request.RequestID}
 	issue := func(open uuid.UUID, generation int64) *provider.Access {
 		s.next++
@@ -108,6 +120,17 @@ func (s *hostingService) exchange(_ context.Context, _ []string, request provide
 		response.Status = provider.StatusReady
 		response.Discovery = &provider.Discovery{Enabled: true, Vaults: []provider.Vault{s.vault}}
 	case provider.OperationOpen:
+		if s.conflict {
+			s.conflict = false
+			// The service granted the open; its answer never arrived.
+			issue(request.RequestID, 1)
+			response.Status = provider.StatusConflict
+			response.Access = &provider.Access{
+				Actions: request.Actions, Mount: s.mount(), Generation: 1,
+				ExpiresAt: s.now.Add(credentialLife), ApprovalExpiresAt: s.now.Add(90 * 24 * time.Hour),
+			}
+			break
+		}
 		if !s.approved {
 			response.Status = provider.StatusApprovalRequired
 			response.ApprovalURL = "https://app.example.test/approve/" + request.RequestID.String()
@@ -135,7 +158,11 @@ func (s *hostingService) serveMount(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_, _ = fmt.Fprintf(w, `{"status":%d,"code":%q}`, status, code)
 	}
-	rest, ok := strings.CutPrefix(r.URL.Path, "/documents/"+s.vault.ID.String())
+	// The address names the vault it serves.
+	below, ok := strings.CutPrefix(r.URL.Path, "/documents/")
+	id, rest, _ := strings.Cut(below, "/")
+	served, err := uuid.Parse(id)
+	ok, rest = ok && err == nil, "/"+rest
 	admitted := false
 	for _, open := range s.opens {
 		admitted = admitted || r.Header.Get("Authorization") == "Bearer "+open.credential
@@ -145,9 +172,15 @@ func (s *hostingService) serveMount(w http.ResponseWriter, r *http.Request) {
 		problem(http.StatusUnauthorized, "credential_invalid")
 	case s.ended:
 		problem(http.StatusForbidden, "access_ended")
+	case rest == "/vault" && s.refuseHandshakes > 0:
+		s.refuseHandshakes--
+		problem(http.StatusUnauthorized, "credential_invalid")
 	case rest == "/vault":
 		w.Header().Set("Set-Cookie", "service=1")
-		_, _ = fmt.Fprintf(w, `{"vault_id":%q,"vault_uuid":%q}`, s.served, s.vault.VaultUUID)
+		assert.NoError(s.t, json.MarshalWrite(w, map[string]uuid.UUID{"vault_id": served, "vault_uuid": s.vault.VaultUUID}))
+	case s.redirect:
+		w.Header().Set("Location", "https://elsewhere.example.test/collect")
+		w.WriteHeader(http.StatusFound)
 	default:
 		s.received = append(s.received, r)
 		s.bodies = append(s.bodies, string(body))
@@ -286,12 +319,19 @@ func TestForwarderAsksForUploadOnlyWhenAddingDocuments(t *testing.T) {
 	forwarder := service.forwarder(t)
 
 	require.Equal(t, http.StatusOK, serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "").Code)
+	// Verifying stored bytes is a POST that writes nothing, so it reads.
+	require.Equal(t, http.StatusOK, serve(t, forwarder, http.MethodPost, service.path("/api/v1/nodes/7/verify"), "").Code)
+	require.Equal(t, []provider.Operation{"discover", "open"}, service.operations())
+	require.Equal(t, []provider.Action{provider.ActionRead}, service.asked[1].Actions)
+
 	added := serve(t, forwarder, http.MethodPost, service.path("/api/v1/uploads?parent_path=/inbox&name=a.txt"), "hello")
 	require.Equal(t, http.StatusOK, added.Code, added.Body.String())
-	require.Equal(t, "hello", service.bodies[1])
-	require.Equal(t, []provider.Action{provider.ActionRead}, service.asked[1].Actions)
-	require.Equal(t, []provider.Action{provider.ActionRead, provider.ActionUpload}, service.asked[3].Actions)
-	require.NotEqual(t, service.received[0].Header.Get("Authorization"), service.received[1].Header.Get("Authorization"))
+	require.Equal(t, "hello", service.bodies[2])
+	require.Equal(t, []provider.Action{provider.ActionUpload}, service.asked[3].Actions)
+	require.NotEqual(t, service.received[0].Header.Get("Authorization"), service.received[2].Header.Get("Authorization"))
+	// Reading keeps its own open after an upload.
+	require.Equal(t, http.StatusOK, serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "").Code)
+	require.Equal(t, service.received[0].Header.Get("Authorization"), service.received[3].Header.Get("Authorization"))
 
 	require.NoError(t, forwarder.Close())
 	require.Empty(t, service.opens, "stopping ends every open")
@@ -322,11 +362,96 @@ func TestForwarderSendsNoDocumentRequestToAnAddressServingAnotherVault(t *testin
 	t.Parallel()
 	service := newHostingService(t)
 	service.approved = true
-	service.served = uuid.New()
+	other := uuid.New()
+	service.mountVault = other
 	forwarder := service.forwarder(t)
-	requireRefused(t, serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), ""),
-		http.StatusBadGateway, "vault_mismatch")
+	get := func() *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	}
+	requireRefused(t, get(), http.StatusBadGateway, "vault_mismatch")
 	require.Empty(t, service.received)
+
+	// A renewal that names another vault's address is checked the same way.
+	service.mountVault = service.vault.ID
+	service.advance(credentialLife)
+	require.Equal(t, http.StatusOK, get().Code)
+	service.mountVault = other
+	service.advance(credentialLife)
+	requireRefused(t, get(), http.StatusBadGateway, "vault_mismatch")
+	require.Len(t, service.received, 1)
+}
+
+// A caller that follows redirects would carry its daemon key to wherever the
+// service pointed.
+func TestForwarderPassesNoRedirectToTheCaller(t *testing.T) {
+	t.Parallel()
+	service := newHostingService(t)
+	service.approved, service.redirect = true, true
+	response := serve(t, service.forwarder(t), http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	requireRefused(t, response, http.StatusBadGateway, "vault_redirect")
+	require.Empty(t, response.Header().Get("Location"))
+}
+
+func TestForwarderRenewsACredentialTheVaultRefusesAtFirstContact(t *testing.T) {
+	t.Parallel()
+	service := newHostingService(t)
+	service.approved, service.refuseHandshakes = true, 1
+	forwarder := service.forwarder(t)
+	get := func() *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	}
+	requireRefused(t, get(), http.StatusServiceUnavailable, "credential_refused")
+	require.Equal(t, http.StatusOK, get().Code)
+	require.Equal(t, []provider.Operation{"discover", "open", "renew"}, service.operations())
+
+	// Access that ended before first contact is reported as ended, and the
+	// next request starts a new open.
+	ended := newHostingService(t)
+	ended.approved, ended.ended = true, true
+	forwarder = ended.forwarder(t)
+	first := "/hosted/work/" + ended.vault.ID.String() + "/api/v1/path"
+	requireRefused(t, serve(t, forwarder, http.MethodGet, first, ""), http.StatusForbidden, "access_ended")
+	requireRefused(t, serve(t, forwarder, http.MethodGet, first, ""), http.StatusForbidden, "access_ended")
+	require.Equal(t, []provider.Operation{"discover", "open", "discover", "open"}, ended.operations())
+	require.NotEqual(t, ended.asked[1].RequestID, ended.asked[3].RequestID)
+}
+
+func TestForwarderEndsAnOpenThroughTheHelperThatMadeIt(t *testing.T) {
+	t.Parallel()
+	service := newHostingService(t)
+	service.approved = true
+	forwarder := service.forwarder(t)
+	get := func() *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	}
+	require.Equal(t, http.StatusOK, get().Code)
+
+	// The person replaces the connection's helper while the vault is open.
+	service.mu.Lock()
+	first, replacement := service.helper, []string{"/usr/local/bin/replacement-helper"}
+	service.helper = replacement
+	service.mu.Unlock()
+	require.Equal(t, http.StatusOK, get().Code)
+	require.Equal(t, []provider.Operation{"discover", "open", "release", "discover", "open"}, service.operations())
+	require.Equal(t, [][]string{first, first, first, replacement, replacement}, service.helpers)
+	require.Equal(t, service.asked[1].RequestID, service.asked[2].OpenRequestID)
+	require.Len(t, service.opens, 1, "the first open's credential no longer works")
+}
+
+// The service answered an open whose reply never reached Docbank. Docbank
+// ends that open, so its credential does not outlive a daemon that never held it.
+func TestForwarderEndsAnOpenWhoseAnswerWasLost(t *testing.T) {
+	t.Parallel()
+	service := newHostingService(t)
+	service.approved, service.conflict = true, true
+	forwarder := service.forwarder(t)
+	get := func() *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	}
+	requireRefused(t, get(), http.StatusServiceUnavailable, "open_replaced")
+	require.Empty(t, service.opens)
+	require.Equal(t, http.StatusOK, get().Code)
+	require.Equal(t, []provider.Operation{"discover", "open", "release", "discover", "open"}, service.operations())
 }
 
 func TestForwarderRefusesAddressesThatNameNoHostedVault(t *testing.T) {

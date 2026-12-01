@@ -90,9 +90,8 @@ never sees or sends the hosted vault's credential. A browser session of the web
 application cannot use these addresses.
 
 On the first request for a vault, the daemon asks the provider's helper to open
-it. Reading with `GET` or `HEAD` asks for `read`. Any other request asks for
-`read` and `upload`. After you approve `read` and `upload`, reads use that same
-approval.
+it. The upload `POST .../api/v1/uploads` asks for `upload`. Every other request
+asks for `read`. The provider can ask you to approve each one.
 
 The daemon keeps the credential in memory only and replaces it through the
 helper before it expires. When the daemon stops, it ends every open so those
@@ -115,6 +114,7 @@ Refusals from the daemon are JSON problem documents with `status`, `code`, and
 | `provider_unavailable`, `credential_refused`, `open_replaced` | 503 | Temporary problem. Send the request again. |
 | `vault_unreachable` | 502 | The daemon could not reach the vault's address. |
 | `vault_mismatch` | 502 | The address the provider named does not serve this vault. |
+| `vault_redirect` | 502 | The vault answered with a redirect, which Docbank does not follow. |
 
 ## Add or replace a connection
 
@@ -367,7 +367,8 @@ A hosting service serves each vault at the `mount` address its helper returns,
 under the connection's `mount_prefix`.
 
 - Docbank sends the credential only as `Authorization: Bearer <credential>`, on
-  every request, and only to that mount address. It follows no redirects.
+  every request, and only to that mount address. It follows no redirects, and
+  answers its caller with `vault_redirect` instead of passing one on.
 - `GET <mount>/vault` must answer 200 with JSON holding `vault_id`, the
   service's ID for the vault, and `vault_uuid`, the Docbank vault UUID. Docbank
   refuses to use the mount when either differs from the vault it opened.

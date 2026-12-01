@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -82,19 +81,21 @@ type vaultOpen struct {
 	// stale is set when the service refused the credential, so the next
 	// request replaces it before its usual time.
 	stale bool
+	// name and entry are the connection the open was made through. The open
+	// is renewed and ended through that same helper, even after the person
+	// reconfigures the connection.
+	name  string
+	entry config.HostedProvider
 	// waiting is the provider's last "waiting for approval" answer, repeated
 	// until askAfter.
 	waiting  *refusal
 	askAfter time.Time
-	// granted mirrors access != nil for readers that do not hold mu.
-	granted atomic.Bool
 }
 
 // end forgets the open's credential and, with it, the open. The caller holds
 // open.mu.
 func (open *vaultOpen) end() {
 	open.request, open.access, open.verified, open.waiting = nil, nil, false, nil
-	open.granted.Store(false)
 }
 
 // New returns a Forwarder that has opened nothing.
@@ -121,6 +122,13 @@ func New(options Options) *Forwarder {
 func TransferRequest(r *http.Request) bool {
 	_, _, rest, ok := splitPath(r.URL.Path)
 	return ok && (rest == "/api/v1/uploads" || strings.HasSuffix(rest, "/content"))
+}
+
+// NeedsUpload reports whether a vault request adds documents, so it needs
+// upload access. Every other vault request only reads. method and rest are
+// the request's method and its path from /api/v1 on.
+func NeedsUpload(method, rest string) bool {
+	return method == http.MethodPost && rest == "/api/v1/uploads"
 }
 
 // splitPath reads Prefix/<provider>/<vault ID>/api/v1/... into its parts.
@@ -162,9 +170,8 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, refuse(http.StatusNotFound, "not_found", "There is no hosted vault route at this address"))
 		return
 	}
-	// Reading needs only read access. Anything else adds documents.
-	upload := r.Method != http.MethodGet && r.Method != http.MethodHead
-	open, access, err := f.access(r.Context(), name, vault, upload)
+	key := openKey{name, vault, NeedsUpload(r.Method, rest)}
+	open, access, err := f.access(r.Context(), key)
 	if err != nil {
 		var refused *refusal
 		if !errors.As(err, &refused) {
@@ -200,17 +207,22 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ModifyResponse: func(response *http.Response) error {
 			response.Header.Del("Set-Cookie")
 			response.Header.Del("WWW-Authenticate")
-			switch response.StatusCode {
-			case http.StatusUnauthorized:
+			switch {
+			case response.StatusCode >= 300 && response.StatusCode < 400:
+				// A caller that follows redirects would send its daemon key
+				// wherever the service pointed.
+				_ = response.Body.Close()
+				return refuse(http.StatusBadGateway, "vault_redirect", "The vault answered with a redirect, which Docbank does not follow")
+			case response.StatusCode == http.StatusUnauthorized:
 				// The credential was replaced or expired early. The caller's
 				// own sign-in to the daemon is fine, so this is not a 401.
 				open.markStale(access.Generation)
 				_ = response.Body.Close()
 				return refuse(http.StatusServiceUnavailable, "credential_refused",
 					"The vault refused Docbank's credential; try again")
-			case http.StatusForbidden:
+			case response.StatusCode == http.StatusForbidden:
 				if problemCode(response) == "access_ended" {
-					f.forget(openKey{name, vault, upload}, open)
+					f.forget(key, open)
 				}
 			}
 			return nil
@@ -265,18 +277,12 @@ func writeRefusal(w http.ResponseWriter, refused *refusal) {
 	_, _ = w.Write(body)
 }
 
-// access returns a current credential for the vault. A read uses an open
-// that can also upload when there is one, so a person who approved both is
-// not asked again for reading alone.
-func (f *Forwarder) access(ctx context.Context, name string, vault uuid.UUID, upload bool) (*vaultOpen, provider.Access, error) {
+// access returns a current credential for the vault and actions key names.
+func (f *Forwarder) access(ctx context.Context, key openKey) (*vaultOpen, provider.Access, error) {
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()
 		return nil, provider.Access{}, refuse(http.StatusServiceUnavailable, "stopping", "Docbank is stopping")
-	}
-	key := openKey{name, vault, upload}
-	if wider, ok := f.opens[openKey{name, vault, true}]; ok && !upload && wider.granted.Load() {
-		key.upload = true
 	}
 	open, ok := f.opens[key]
 	if !ok {
@@ -287,7 +293,7 @@ func (f *Forwarder) access(ctx context.Context, name string, vault uuid.UUID, up
 
 	open.mu.Lock()
 	defer open.mu.Unlock()
-	access, err := f.current(ctx, open, name, vault, key.upload)
+	access, err := f.current(ctx, open, key)
 	if err != nil {
 		if open.request == nil {
 			f.forget(key, open)
@@ -317,23 +323,32 @@ func (f *Forwarder) forget(key openKey, open *vaultOpen) {
 
 // current opens the vault, or replaces the open's credential when it is due.
 // The caller holds open.mu.
-func (f *Forwarder) current(ctx context.Context, open *vaultOpen, name string, vault uuid.UUID, upload bool) (provider.Access, error) {
+func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey) (provider.Access, error) {
 	file, err := f.options.Providers()
 	if err != nil {
 		return provider.Access{}, err
 	}
-	entry, ok := file.Providers[name]
-	if !ok {
-		return provider.Access{}, refuse(http.StatusNotFound, "provider_unknown", "No provider is named %s; run docbank provider list", name)
+	entry, configured := file.Providers[key.provider]
+	connection := config.HostedProviderConnection(file, entry)
+	if open.request != nil && (!configured || !sameProvider(open.entry, entry) || open.request.Connection != connection) {
+		// The connection was replaced or removed. The open belongs to the old
+		// one, so it ends there and the vault is opened through the new one.
+		f.abandon(ctx, open)
 	}
-	asker := asker{forwarder: f, name: name, entry: entry}
+	if !configured {
+		return provider.Access{}, refuse(http.StatusNotFound, "provider_unknown", "No provider is named %s; run docbank provider list", key.provider)
+	}
 	now := f.options.Now()
 	if open.access != nil && !now.Before(open.access.ApprovalExpiresAt) {
 		// The person's approval ran out. They decide again.
 		open.end()
 	}
+	if open.request == nil {
+		open.name, open.entry = key.provider, entry
+	}
+	asker := asker{forwarder: f, name: open.name, entry: open.entry}
 	if open.access == nil {
-		if err := asker.open(ctx, open, config.HostedProviderConnection(file, entry), vault, upload); err != nil {
+		if err := asker.open(ctx, open, connection, key); err != nil {
 			return provider.Access{}, err
 		}
 	} else if open.stale || !now.Before(open.renewAt) {
@@ -342,12 +357,43 @@ func (f *Forwarder) current(ctx context.Context, open *vaultOpen, name string, v
 		}
 	}
 	if !open.verified {
-		if err := f.handshake(ctx, *open.request, *open.access); err != nil {
+		if err := f.handshake(ctx, open); err != nil {
 			return provider.Access{}, err
 		}
 		open.verified = true
 	}
 	return *open.access, nil
+}
+
+func sameProvider(a, b config.HostedProvider) bool {
+	return a.Origin == b.Origin && a.MountPrefix == b.MountPrefix && a.BrowserOrigin == b.BrowserOrigin &&
+		slices.Equal(a.Helper, b.Helper)
+}
+
+// release asks the service to end the open through the helper that made it.
+// The caller holds open.mu.
+func (f *Forwarder) release(ctx context.Context, open *vaultOpen) error {
+	request, err := provider.NewReleaseRequest(*open.request)
+	if err != nil {
+		return err
+	}
+	response, err := asker{forwarder: f, name: open.name, entry: open.entry}.ask(ctx, request)
+	if err != nil {
+		return err
+	}
+	if response.Status != provider.StatusReleased {
+		return fmt.Errorf("provider %s answered %s to a release", open.name, response.Status)
+	}
+	return nil
+}
+
+// abandon ends an open Docbank stops using while the service may still honor
+// its credential, then forgets it. The caller holds open.mu.
+func (f *Forwarder) abandon(ctx context.Context, open *vaultOpen) {
+	if err := f.release(ctx, open); err != nil {
+		f.options.Logger.WarnContext(ctx, "hosted vault open was not ended", "provider", open.name, "error", err)
+	}
+	open.end()
 }
 
 // asker speaks to one provider's helper.
@@ -379,7 +425,8 @@ func (a asker) refused(response provider.Response) *refusal {
 	}
 }
 
-func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Connection, vault uuid.UUID, upload bool) error {
+func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Connection, key openKey) error {
+	vault := key.vault
 	if open.request == nil {
 		discover, err := provider.NewDiscoverRequest(connection)
 		if err != nil {
@@ -397,8 +444,8 @@ func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Co
 			return refuse(http.StatusNotFound, "vault_unknown", "Provider %s lists no vault with this ID", a.name)
 		}
 		actions := []provider.Action{provider.ActionRead}
-		if upload {
-			actions = append(actions, provider.ActionUpload)
+		if key.upload {
+			actions = []provider.Action{provider.ActionUpload}
 		}
 		request, err := provider.NewOpenRequest(connection, provider.VaultAccess{
 			VaultID: vault, VaultUUID: listed.Discovery.Vaults[index].VaultUUID, Actions: actions,
@@ -430,9 +477,9 @@ func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Co
 		open.waiting, open.askAfter = refused, a.forwarder.options.Now().Add(approvalPoll)
 		return refused
 	case provider.StatusConflict:
-		// The service granted this open to a daemon that no longer holds its
-		// credential. A new open replaces it.
-		open.request = nil
+		// The service granted this open, and its answer with the credential
+		// was lost. End it, so that credential stops working, and open again.
+		a.forwarder.abandon(ctx, open)
 		return refuse(http.StatusServiceUnavailable, "open_replaced", "Docbank is opening the vault again; try again")
 	default:
 		open.request = nil
@@ -463,10 +510,12 @@ func (a asker) renew(ctx context.Context, open *vaultOpen) error {
 		return nil
 	}
 	// The open is over. The next request starts a new one.
-	open.end()
 	if response.Status == provider.StatusConflict {
+		// The service issued a newer credential whose answer was lost.
+		a.forwarder.abandon(ctx, open)
 		return refuse(http.StatusServiceUnavailable, "open_replaced", "Docbank is opening the vault again; try again")
 	}
+	open.end()
 	return a.refused(response)
 }
 
@@ -474,32 +523,46 @@ func (a asker) renew(ctx context.Context, open *vaultOpen) error {
 // through its life, which leaves time to try again before it stops working.
 func (f *Forwarder) grant(open *vaultOpen, access provider.Access) {
 	now := f.options.Now()
+	if open.access == nil || open.access.Mount != access.Mount {
+		// A new address is checked before any document request goes there.
+		open.verified = false
+	}
 	open.access, open.stale = &access, false
-	open.granted.Store(true)
 	open.renewAt = now.Add(access.ExpiresAt.Sub(now) * 2 / 3)
 }
 
 // handshake confirms that the address the service named serves the vault
-// Docbank opened, before any document request goes there.
-func (f *Forwarder) handshake(ctx context.Context, open provider.Request, access provider.Access) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, access.Mount+"/vault", nil)
+// Docbank opened, before any document request goes there. The caller holds
+// open.mu.
+func (f *Forwarder) handshake(ctx context.Context, open *vaultOpen) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, open.access.Mount+"/vault", nil)
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Authorization", "Bearer "+access.Credential)
+	request.Header.Set("Authorization", "Bearer "+open.access.Credential)
 	response, err := f.options.Client.Do(request)
 	if err != nil {
 		f.options.Logger.ErrorContext(ctx, "hosted vault handshake failed", "error", err)
 		return refuse(http.StatusBadGateway, "vault_unreachable", "Docbank could not reach the vault")
 	}
 	defer func() { _ = response.Body.Close() }()
+	switch response.StatusCode {
+	case http.StatusUnauthorized:
+		open.stale = true
+		return refuse(http.StatusServiceUnavailable, "credential_refused", "The vault refused Docbank's credential; try again")
+	case http.StatusForbidden:
+		if problemCode(response) == "access_ended" {
+			open.end()
+			return refuse(http.StatusForbidden, "access_ended", "Access to this vault has ended")
+		}
+	}
 	var reached struct {
 		VaultID   uuid.UUID `json:"vault_id"`
 		VaultUUID uuid.UUID `json:"vault_uuid"`
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, handshakeLimit))
 	if err != nil || response.StatusCode != http.StatusOK || json.Unmarshal(body, &reached) != nil ||
-		reached.VaultID != open.VaultID || reached.VaultUUID != open.VaultUUID {
+		reached.VaultID != open.request.VaultID || reached.VaultUUID != open.request.VaultUUID {
 		return refuse(http.StatusBadGateway, "vault_mismatch", "The address the provider named does not serve this vault")
 	}
 	return nil
@@ -516,33 +579,16 @@ func (f *Forwarder) Close() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
 	defer cancel()
-	file, loadErr := f.options.Providers()
 	var failures []error
-	for key, open := range opens {
+	for _, open := range opens {
 		open.mu.Lock()
-		request := open.request
-		open.end()
+		if open.request != nil {
+			if err := f.release(ctx, open); err != nil {
+				failures = append(failures, err)
+			}
+			open.end()
+		}
 		open.mu.Unlock()
-		if request == nil {
-			continue
-		}
-		entry, ok := file.Providers[key.provider]
-		if loadErr != nil || !ok {
-			failures = append(failures, fmt.Errorf("provider %s is no longer configured", key.provider))
-			continue
-		}
-		release, err := provider.NewReleaseRequest(*request)
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		response, err := asker{forwarder: f, name: key.provider, entry: entry}.ask(ctx, release)
-		if err == nil && response.Status != provider.StatusReleased {
-			err = fmt.Errorf("provider %s answered %s to a release", key.provider, response.Status)
-		}
-		if err != nil {
-			failures = append(failures, err)
-		}
 	}
 	return errors.Join(failures...)
 }
