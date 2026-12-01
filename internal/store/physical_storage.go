@@ -224,7 +224,12 @@ func (s *Store) HasContentSize(ctx context.Context, size int64) (bool, error) {
 
 // HeldPhysical returns a receipt for content already authorized by the catalog.
 func (s *Store) HeldPhysical(ctx context.Context, hash string) (BlobPhysical, error) {
-	current, err := s.PhysicalContent(ctx, hash)
+	var current PhysicalContent
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		current, err = authorizedPhysicalContentTx(ctx, tx, hash)
+		return err
+	})
 	if err != nil {
 		return BlobPhysical{}, err
 	}
