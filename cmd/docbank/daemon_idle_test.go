@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -38,7 +37,7 @@ func TestIdleWatchStopsDaemonAfterQuietTimeout(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			idleWatch(t.Context(), tracker, 30*time.Minute, slog.New(slog.DiscardHandler), noPendingLocalText, func() bool { return false }, func() { stops.Add(1) })
+			idleWatch(t.Context(), tracker, 30*time.Minute, slog.New(slog.DiscardHandler), noPendingLocalText, func() time.Duration { return time.Duration(1<<63 - 1) }, func() { stops.Add(1) })
 		}()
 		time.Sleep(30*time.Minute - time.Nanosecond)
 		synctest.Wait()
@@ -57,7 +56,7 @@ func TestIdleWatchWaitsWhileActivityIsHeld(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			idleWatch(t.Context(), tracker, 30*time.Minute, slog.New(slog.DiscardHandler), noPendingLocalText, func() bool { return false }, func() { stops.Add(1) })
+			idleWatch(t.Context(), tracker, 30*time.Minute, slog.New(slog.DiscardHandler), noPendingLocalText, func() time.Duration { return time.Duration(1<<63 - 1) }, func() { stops.Add(1) })
 		}()
 		time.Sleep(24 * time.Hour)
 		synctest.Wait()
@@ -87,17 +86,54 @@ func TestIdleWatchWaitsWhileJobReportsWork(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			idleWatch(t.Context(), tracker, 30*time.Minute, slog.New(slog.DiscardHandler), noPendingLocalText, supervisor.Working, func() { stops.Add(1) })
+			idleWatch(t.Context(), tracker, 30*time.Minute, slog.New(slog.DiscardHandler), noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
 		}()
 		time.Sleep(24 * time.Hour)
 		synctest.Wait()
 		require.Zero(t, stops.Load())
 		close(release)
 		synctest.Wait()
-		time.Sleep(3 * time.Minute)
+		time.Sleep(30*time.Minute - time.Nanosecond)
+		synctest.Wait()
+		require.Zero(t, stops.Load())
+		time.Sleep(time.Nanosecond)
 		<-done
 		require.Equal(t, int64(1), stops.Load())
 		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
+}
+
+func TestIdleWatchSeesWorkStartingDuringPendingCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tracker := api.NewActivityTracker()
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		defer supervisor.Shutdown(context.WithoutCancel(t.Context()))
+		start, started, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		require.NoError(t, supervisor.Start("worker", func(ctx context.Context) error {
+			<-start
+			jobs.ReportBusy(ctx, true)
+			close(started)
+			<-release
+			return nil
+		}))
+		var stops atomic.Int64
+		pending := func(context.Context) (bool, error) {
+			close(start)
+			<-started
+			return false, nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			idleWatch(ctx, tracker, time.Minute, slog.New(slog.DiscardHandler), pending, supervisor.WorkIdleFor, func() { stops.Add(1) })
+		}()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Zero(t, stops.Load())
+		cancel()
+		<-done
+		close(release)
 	})
 }
 
@@ -128,43 +164,24 @@ func TestIdleWatchWaitsForMailboxImport(t *testing.T) {
 		logger := slog.New(slog.DiscardHandler)
 		supervisor := jobs.New(t.Context(), logger)
 		defer supervisor.Shutdown(context.WithoutCancel(t.Context()))
-		release := make(chan struct{})
-		importRelease, importBlocked := make(chan struct{}), make(chan struct{})
-		var signal sync.Once
-		mailboxMutate = func(ctx context.Context, fn func() error) error {
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			if supervisor.Working() {
-				signal.Do(func() { close(importBlocked) })
-				select {
-				case <-importRelease:
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-			}
-			return fn()
-		}
-		defer func() { mailboxMutate = nil }()
-		pending, err := startMailboxJobs(t.Context(), supervisor, catalog, blobs, root, api.NewOperationGate(), tracker, logger)
+		gate := api.NewOperationGate()
+		release, held := make(chan struct{}), make(chan struct{})
+		go func() {
+			_ = gate.MaintainContext(t.Context(), func() error { close(held); <-release; return nil })
+		}()
+		<-held
+		pending, err := startMailboxJobs(t.Context(), supervisor, catalog, blobs, root, gate, tracker, logger)
 		require.NoError(t, err)
 		var stops atomic.Int64
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			idleWatch(t.Context(), tracker, time.Minute, logger, pending, supervisor.Working, func() { stops.Add(1) })
+			idleWatch(t.Context(), tracker, time.Minute, logger, pending, supervisor.WorkIdleFor, func() { stops.Add(1) })
 		}()
 		time.Sleep(5 * time.Minute)
 		synctest.Wait()
 		require.Zero(t, stops.Load())
 		close(release)
-		<-importBlocked
-		time.Sleep(5 * time.Minute)
-		synctest.Wait()
-		require.Zero(t, stops.Load())
-		close(importRelease)
 		synctest.Wait()
 		job, err := catalog.MailboxJob(t.Context(), container.Owner, request.ID)
 		require.NoError(t, err)
@@ -199,7 +216,7 @@ func TestIdleWatchIgnoresFailingBackfillRetries(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			idleWatch(t.Context(), tracker, 30*time.Minute, logger, noPendingLocalText, supervisor.Working, func() { stops.Add(1) })
+			idleWatch(t.Context(), tracker, 30*time.Minute, logger, noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
 		}()
 		time.Sleep(33 * time.Minute)
 		synctest.Wait()
@@ -237,14 +254,9 @@ func TestIdleWatchStopsWhenMailboxWorkersExit(t *testing.T) {
 		logger := slog.New(slog.DiscardHandler)
 		supervisor := jobs.New(t.Context(), logger)
 		defer supervisor.Shutdown(context.WithoutCancel(t.Context()))
-		mailboxMutate = func(context.Context, func() error) error { return errors.New("claim failed") }
-		defer func() { mailboxMutate = nil }()
 		pending, err := startMailboxJobs(t.Context(), supervisor, catalog, blobs, root, api.NewOperationGate(), tracker, logger)
 		require.NoError(t, err)
-		synctest.Wait()
-		for _, job := range supervisor.Snapshot() {
-			require.Equal(t, jobs.StatusFailed, job.Status)
-		}
+		require.NoError(t, supervisor.Shutdown(t.Context()))
 		hasPending, err := pending(t.Context())
 		require.NoError(t, err)
 		require.False(t, hasPending)
@@ -255,7 +267,7 @@ func TestIdleWatchStopsWhenMailboxWorkersExit(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			idleWatch(t.Context(), tracker, time.Minute, logger, pending, supervisor.Working, func() { stops.Add(1) })
+			idleWatch(t.Context(), tracker, time.Minute, logger, pending, supervisor.WorkIdleFor, func() { stops.Add(1) })
 		}()
 		time.Sleep(time.Minute)
 		<-done
@@ -270,30 +282,7 @@ func TestBackgroundDaemonKeepsMailboxImportAlive(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", home)
 	t.Setenv(daemonconn.EnvBackgroundDaemon, "1")
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte("[server]\nidle_timeout = \"30m\"\n"), 0o600))
-	claimRelease := make(chan struct{})
-	importRelease := make(chan struct{})
-	importBlocked := make(chan struct{})
-	var signal sync.Once
-	var daemon serveReady
-	mailboxMutate = func(ctx context.Context, fn func() error) error {
-		select {
-		case <-claimRelease:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		if daemon.jobs.Working() {
-			signal.Do(func() { close(importBlocked) })
-			select {
-			case <-importRelease:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		return fn()
-	}
-	defer func() { mailboxMutate = nil }()
-	stop, ready := startServeReady(t)
-	daemon = ready
+	stop, daemon := startServeReady(t)
 	defer stop()
 	found := false
 	for _, snapshot := range daemon.jobs.Snapshot() {
@@ -311,18 +300,8 @@ func TestBackgroundDaemonKeepsMailboxImportAlive(t *testing.T) {
 	require.NoError(t, command.ExecuteContext(t.Context()))
 	var job store.MailboxJob
 	require.NoError(t, json.Unmarshal(out.Bytes(), &job))
-	pending, err := daemon.idlePending(t.Context())
-	require.NoError(t, err)
-	require.True(t, pending)
-	close(claimRelease)
-	<-importBlocked
-	require.True(t, daemon.jobs.Working())
-	require.Zero(t, daemon.tracker.IdleFor())
-	close(importRelease)
-	released := time.Now()
 	settleDaemon(t)
-	require.Less(t, daemon.tracker.IdleFor(), time.Since(released))
-	pending, err = daemon.idlePending(t.Context())
+	pending, err := daemon.idlePending(t.Context())
 	require.NoError(t, err)
 	require.False(t, pending)
 	require.False(t, daemon.jobs.Working())

@@ -148,6 +148,7 @@ type Supervisor struct {
 	mu       sync.Mutex
 	jobs     map[string]*state
 	active   int
+	lastWork time.Time
 	stopping bool
 	done     chan struct{}
 	doneOnce sync.Once
@@ -238,6 +239,9 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 		defer s.mu.Unlock()
 		if job.FinishedAt == nil {
 			job.Busy = busy
+			if job.working && !busy && !job.retryPending {
+				s.lastWork = time.Now()
+			}
 			job.working = busy
 		}
 	})
@@ -377,6 +381,9 @@ func (s *Supervisor) finish(job *state, runErr error) {
 	defer s.mu.Unlock()
 	job.FinishedAt = &now
 	job.Busy = false
+	if job.working && !job.retryPending {
+		s.lastWork = time.Now()
+	}
 	job.working = false
 	switch {
 	case runErr == nil && s.ctx.Err() == nil:
@@ -437,6 +444,21 @@ func (s *Supervisor) Working() bool {
 		}
 	}
 	return false
+}
+
+// WorkIdleFor reports how long supervised jobs have been free of work.
+func (s *Supervisor) WorkIdleFor() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, job := range s.jobs {
+		if job.working {
+			return 0
+		}
+	}
+	if s.lastWork.IsZero() {
+		return time.Duration(1<<63 - 1)
+	}
+	return time.Since(s.lastWork)
 }
 
 // Snapshot returns every registered job sorted by stable name.

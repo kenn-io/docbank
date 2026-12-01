@@ -12,9 +12,6 @@ import (
 	"strings"
 )
 
-// mailboxMutate overrides the operation gate in tests.
-var mailboxMutate func(context.Context, func() error) error
-
 func startMailboxJobs(ctx context.Context, supervisor *jobs.Supervisor, s *store.Store, b *blob.Store, spool string, gate *api.OperationGate, tracker *api.ActivityTracker, logger *slog.Logger) (func(context.Context) (bool, error), error) {
 	if err := s.CleanupMailboxContainers(ctx); err != nil {
 		return nil, err
@@ -22,11 +19,7 @@ func startMailboxJobs(ctx context.Context, supervisor *jobs.Supervisor, s *store
 	if err := s.ResetMailboxClaims(ctx); err != nil {
 		return nil, err
 	}
-	mutate := gate.MutateContext
-	if mailboxMutate != nil {
-		mutate = mailboxMutate
-	}
-	service := &mailbox.Service{Store: s, Blobs: b, Spool: spool, Mutate: mutate, Logger: logger, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End}
+	service := &mailbox.Service{Store: s, Blobs: b, Spool: spool, Mutate: gate.MutateContext, Logger: logger, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End}
 	for i := range 2 {
 		if err := supervisor.StartWorker(fmt.Sprintf("import:mailbox:%d", i+1), service.RunWorker); err != nil {
 			return nil, err
