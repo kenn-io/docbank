@@ -19,7 +19,6 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
-	"go.kenn.io/kit/embedconfig"
 )
 
 const localTextSkipLimit = 262_144
@@ -28,8 +27,6 @@ type localTextSkipKey struct{ version, name string }
 type localTextSkip struct{ seen bool }
 
 type LocalTextRetainedError struct{ Reasons []string }
-
-var ErrInvalidEmbeddingServer = errors.New("embedding server URL is invalid; use an http or https URL without credentials")
 
 func (e *LocalTextRetainedError) Error() string { return strings.Join(e.Reasons, "; ") }
 
@@ -45,11 +42,6 @@ type LocalTextRetained struct {
 	Reason  string
 }
 
-type LocalTextMove struct {
-	Moves  bool   `json:"moves"`
-	Reason string `json:"reason"`
-}
-
 type LocalTextLane struct {
 	Profile    string                      `json:"profile"`
 	Binding    string                      `json:"binding"`
@@ -58,7 +50,8 @@ type LocalTextLane struct {
 	Model      string                      `json:"model"`
 	Endpoint   string                      `json:"endpoint"`
 	Dimensions int                         `json:"dimensions"`
-	LocalTextMove
+	Moves      bool                        `json:"moves"`
+	Reason     string                      `json:"reason"`
 }
 
 type LocalTextProfilePlan struct {
@@ -218,9 +211,6 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 	if target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.CandidateTarget == nil {
 		return candidates, ErrProfileNotConfigured
 	}
-	if _, err := embedconfig.CanonicalEndpoint(target.EmbeddingServer, true); err != nil {
-		return candidates, ErrInvalidEmbeddingServer
-	}
 	for _, name := range slices.Sorted(maps.Keys(setup.Service.profiles)) {
 		active, err := setup.Service.ProfileConsentActive(ctx, name)
 		if err != nil {
@@ -374,12 +364,11 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 						row.Moves = true
 					}
 					if next.MediaFallbackBinding == binding.Name && !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool { return current.Name == next.Name }) {
-						fallback = true
-						row.Moves = row.Moves || fallback
+						fallback, row.Moves = true, true
 					}
 				}
 			}
-			notes := make([]string, 0, len(candidate.retained))
+			var notes []string
 			for _, note := range candidate.retained {
 				if note.Binding == binding.Name {
 					notes = append(notes, note.Reason)
@@ -390,8 +379,6 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 				row.Reason = refusal
 			case candidate.inactive:
 				row.Reason = "profile consent is not active"
-			case fallback && len(notes) == 0:
-				row.Reason = "kept as fallback for media the server cannot embed"
 			case len(notes) > 0 && (!row.Moves || fallback):
 				row.Reason = strings.Join(notes, "; ")
 			case !row.Moves:
