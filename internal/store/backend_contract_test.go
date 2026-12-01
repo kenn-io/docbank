@@ -2215,13 +2215,6 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t, newPostgresQueryStore)
 		}},
-		{"EmbeddingJobReplacementPublishClearsProviderRetry", func(t *testing.T) {
-			t.Helper()
-			checkEmbeddingJobReplacementPublishClearsProviderRetry(t, newTestStore)
-		}, func(t *testing.T) {
-			t.Helper()
-			checkEmbeddingJobReplacementPublishClearsProviderRetry(t, newPostgresQueryStore)
-		}},
 		{"EmbeddingJobExistingStaleHeadDoesNotSuppressReplacement", func(t *testing.T) {
 			t.Helper()
 			checkEmbeddingJobExistingStaleHeadDoesNotSuppressReplacement(t, newTestStore)

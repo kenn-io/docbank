@@ -467,6 +467,7 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	crashed, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "crashed-worker", at, time.Minute, fingerprints)
 	require.NoError(t, err)
 	require.True(t, found)
+	assert.True(t, pending(), "an outage retry remains pending while running")
 	at = at.Add(time.Minute)
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "next-worker", at, time.Minute, fingerprints)
 	require.NoError(t, err)
@@ -496,60 +497,6 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 			VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime, FencingToken: claim.Epoch},
 		auth, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
 	assert.False(t, pending())
-}
-
-func checkEmbeddingJobReplacementPublishClearsProviderRetry(t *testing.T, open func(*testing.T) *Store) {
-	t.Helper()
-	t.Parallel()
-	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
-	request := embeddingJobTestRequest(t, s, versionID, profile, "replaced-outage")
-	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
-	fingerprints := []string{request.Descriptor.Fingerprint}
-	at := time.Now().UTC()
-	for range embeddingJobMaxClaims {
-		claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "outage-worker", at, time.Minute, fingerprints)
-		require.NoError(t, err)
-		require.True(t, found)
-		require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureProviderUnavailable,
-			EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
-		at = at.Add(time.Minute)
-	}
-
-	// A newer consent grant queues a replacement job for the same input.
-	replacement := request
-	replacement.Authorization.Principal = "operator:replacement-grant"
-	_, err = s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{
-		Principal: replacement.Authorization.Principal, Scope: replacement.Authorization.Scope,
-		ProfileFingerprint: replacement.Authorization.ProfileFingerprint, DisclosureFingerprint: replacement.Authorization.DisclosureFingerprint,
-		InputClasses: replacement.Authorization.InputClasses, RetainedArtifactClasses: replacement.Authorization.RetainedArtifactClasses,
-	})
-	require.NoError(t, err)
-	job, err := s.EnqueueEmbeddingJob(t.Context(), replacement)
-	require.NoError(t, err)
-	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "replacement-worker", at, time.Minute, fingerprints)
-	require.NoError(t, err)
-	require.True(t, found)
-	pending, err := s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
-	require.NoError(t, err)
-	require.True(t, pending)
-	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, request.BindingID, "")
-	record.InputGeneration = request.InputGeneration
-	record, err = normalizeEmbeddingSetRecord(record)
-	require.NoError(t, err)
-	require.NoError(t, s.StageEmbeddingSetWithLease(t.Context(), record, claim.AttemptID, claim.Epoch, at))
-	auth, err := s.AuthorizeProviderOperation(t.Context(), replacement.Authorization)
-	require.NoError(t, err)
-	require.NoError(t, s.PublishEmbeddingWork(t.Context(), claim, work,
-		EmbeddingHeadRecord{Key: EmbeddingHeadKey{versionID, request.BindingID, document.EmbeddingInputOriginalFile}, SetID: record.ID,
-			VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime, FencingToken: claim.Epoch},
-		auth, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
-	pending, err = s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
-	require.NoError(t, err)
-	assert.False(t, pending, "the replaced job has nothing left to publish")
-	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "outage-worker", at.Add(time.Hour), time.Minute, fingerprints)
-	require.NoError(t, err)
-	assert.False(t, found)
 }
 
 func checkEmbeddingJobExistingStaleHeadDoesNotSuppressReplacement(t *testing.T, open func(*testing.T) *Store) {

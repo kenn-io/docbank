@@ -532,7 +532,7 @@ func (s *Store) embeddingJobEligibleSQL(arg string) string {
 }
 
 // EmbeddingProviderRetryPending reports whether an executable job is waiting
-// to retry after the embedding provider was unavailable.
+// or running a retry after the embedding provider was unavailable.
 func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints []string) (bool, error) {
 	executable, err := json.Marshal(fingerprints)
 	if err != nil {
@@ -540,7 +540,7 @@ func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints 
 	}
 	var pending bool
 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM embedding_jobs j
-		WHERE j.failure_code='provider_unavailable' AND j.state IN ('failed','retry_wait')
+		WHERE j.failure_code='provider_unavailable' AND j.state IN ('failed','retry_wait','running')
 		AND `+s.embeddingJobEligibleSQL("$1")+`)`, string(executable)).Scan(&pending)
 	return pending, err
 }
