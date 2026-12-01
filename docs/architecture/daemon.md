@@ -237,8 +237,9 @@ Its presence in `docbank jobs` means the daemon can process renditions.
 When a catalog error ends a worker's step, `extract:plain-text`,
 `process:vector-indexes`, and `process:renditions` retry at a doubling interval
 up to two minutes. A running conversion retries its own catalog writes every
-250 ms while it holds its claim. A corrupt or fenced pack store still stops
-`process:vector-indexes` as failed.
+250 ms while it holds its claim. `process:vector-indexes` retries every other
+error too, including a missing vector payload; only a corrupt or fenced pack
+store stops it as failed.
 Configured watched inboxes add one `watch:<name>` runner each.
 
 All derived-data writes take the ordinary mutation side of the daemon operation
