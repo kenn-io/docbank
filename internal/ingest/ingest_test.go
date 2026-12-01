@@ -1426,6 +1426,16 @@ func TestUnchangedIngestReportsUnrepairedCorruptContent(t *testing.T) {
 	assert.Zero(t, report.Skipped)
 	assert.Empty(t, report.IngestID)
 	assert.Equal(t, before, vaultState(t, ing))
+	file := filepath.Join(source, "note.txt")
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	changedTime := info.ModTime().Add(time.Hour)
+	require.NoError(t, os.Chtimes(file, changedTime, changedTime))
+	report, err = ing.AddPaths(t.Context(), []string{source}, "/inbox")
+	require.NoError(t, err)
+	require.Len(t, report.Failed, 1)
+	assert.Empty(t, report.IngestID)
+	assert.Equal(t, before, vaultState(t, ing))
 }
 
 func checkPackedDuplicateIngestRemovesLooseCopy(t *testing.T, open ingesterFixtureFactory) {
