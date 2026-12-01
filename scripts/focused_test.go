@@ -54,7 +54,7 @@ func TestFocusedMakeTest(t *testing.T) {
 				env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 					return strings.HasPrefix(entry, "TEST_RUN=") || strings.HasPrefix(entry, "GOFLAGS=")
 				})
-				cmd.Env = append(env, "TMPDIR="+tmp, "DOCBANK_FOCUSED_TEST_MARKER="+marker, "GOFLAGS=-run=^TestFocusedMakeTest$/^Other$")
+				cmd.Env = append(env, "TMPDIR="+tmp, "DOCBANK_FOCUSED_TEST_MARKER="+marker, "GOFLAGS=-run=^TestFocusedMakeTest/^Other")
 				output, err := cmd.CombinedOutput()
 				if err != nil {
 					t.Fatalf("make %s: %v\n%s", target, err, output)
