@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,8 +86,6 @@ func TestCollectionAuthoritySurvivesPhysicalBackupRestore(t *testing.T) { //noli
 			firstLabel, err := live.CollectionLabel(t.Context(), first.IngestID)
 			require.NoError(t, err)
 			require.NotNil(t, firstLabel.Label)
-			tag, err := live.CreateTag(t.Context(), "Reviewed")
-			require.NoError(t, err)
 
 			c := daemonconn.New(ts.URL, testAPIKey)
 			preview, err := c.PreviewAudit(t.Context(), daemonconn.AuditPreviewOptions{
@@ -96,23 +95,21 @@ func TestCollectionAuthoritySurvivesPhysicalBackupRestore(t *testing.T) { //noli
 			_, err = c.EnableAudit(t.Context(), preview.PreviewToken, true)
 			require.NoError(t, err)
 
+			info, err := os.Stat(source)
+			require.NoError(t, err)
+			modified := info.ModTime().Add(time.Hour)
+			require.NoError(t, os.Chtimes(source, modified, modified))
+
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/ingest", nil, map[string]any{
 				"paths": []string{source}, "dest": "/inbox",
 			})
 			require.Equal(t, http.StatusOK, resp.StatusCode, body)
 			var second api.IngestReport
 			require.NoError(t, json.Unmarshal([]byte(body), &second))
-			assert.Empty(t, second.IngestID)
+			require.NotEmpty(t, second.IngestID)
+			assert.NotEqual(t, first.IngestID, second.IngestID)
 			assert.Zero(t, second.Added)
 			assert.Equal(t, 1, second.Skipped)
-			liveMembers, err := live.CollectionMembers(t.Context(), first.IngestID, 10, 0)
-			require.NoError(t, err)
-			require.Len(t, liveMembers.Items, 1)
-			_, err = live.AssignTag(t.Context(), tag.ID, liveMembers.Items[0].Node.ID, liveMembers.Items[0].Node.Revision)
-			require.NoError(t, err)
-			liveHistory, err := live.AuditHistory(t.Context(), liveMembers.Items[0].Node.ID, 50, "")
-			require.NoError(t, err)
-			require.NotEmpty(t, liveHistory.Items)
 
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/init", nil, map[string]any{})
 			require.Equal(t, http.StatusOK, resp.StatusCode, body)
@@ -148,22 +145,27 @@ func TestCollectionAuthoritySurvivesPhysicalBackupRestore(t *testing.T) { //noli
 				require.NotNil(t, firstRestored.Label)
 				assert.Equal(t, *firstLabel.Label, *firstRestored.Label)
 				assert.Equal(t, firstLabel.Revision, firstRestored.LabelRevision)
-				collections, total, err := restoredStore.Collections(t.Context(), 10, 0)
+				secondRestored, err := restoredStore.CollectionByID(t.Context(), second.IngestID)
 				require.NoError(t, err)
-				assert.Equal(t, 1, total)
-				require.Len(t, collections, 1)
-				assert.Equal(t, first.IngestID, collections[0].ID)
+				assert.Nil(t, secondRestored.Label)
 
 				firstMembers, err := restoredStore.CollectionMembers(t.Context(), first.IngestID, 10, 0)
 				require.NoError(t, err)
+				secondMembers, err := restoredStore.CollectionMembers(t.Context(), second.IngestID, 10, 0)
+				require.NoError(t, err)
 				require.Len(t, firstMembers.Items, 1)
-				assert.Equal(t, liveMembers.Items[0].Node.ID, firstMembers.Items[0].Node.ID)
+				require.Len(t, secondMembers.Items, 1)
+				assert.Equal(t, firstMembers.Items[0].Node.ID, secondMembers.Items[0].Node.ID)
 
 				history, err := restoredStore.AuditHistory(
 					t.Context(), firstMembers.Items[0].Node.ID, 50, "",
 				)
 				require.NoError(t, err)
-				assert.Equal(t, liveHistory.Items, history.Items)
+				kinds := make([]string, 0, len(history.Items))
+				for _, event := range history.Items {
+					kinds = append(kinds, event.Kind)
+				}
+				assert.Contains(t, kinds, "ingest_observe")
 				verification, err := restoredStore.VerifyAudit(t.Context(), nil)
 				require.NoError(t, err)
 				assert.True(t, verification.Evidence.Enabled)

@@ -2536,6 +2536,7 @@ var backendSuites = []backendSuite{
 	{name: "imports", postgres: "native operations", scope: "Native document ingest, plans and watch/push observations; excludes grouped photo import.", scenarios: []backendScenario{
 		{"FindUploadedFile", func(t *testing.T) { t.Helper(); checkFindUploadedFile(t, newTestStore(t)) }, func(t *testing.T) { t.Helper(); checkFindUploadedFile(t, newPostgresQueryStore(t)) }},
 		{"IngestOperations", nil, checkIngestOperationsPostgres},
+		{"IngestObservationCurrentVersionAndLabel", func(t *testing.T) { t.Helper(); checkIngestObservationCurrentVersionAndLabel(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkIngestObservationCurrentVersionAndLabel(t, newPostgresQueryStore) }},
 		{"OverlappingIngestSource", func(t *testing.T) { t.Helper(); checkOverlappingIngestUsesLastRecordedSource(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkOverlappingIngestUsesLastRecordedSource(t, newPostgresQueryStore) }},
 		{"PlannedIngest", nil, checkPlannedIngestPostgres},
 		{"WatchAndPush", nil, checkWatchAndPushPostgres},
