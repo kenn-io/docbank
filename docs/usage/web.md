@@ -1084,7 +1084,7 @@ rewrite eligible sparse packs and retire their old files.
 
 ## Change settings
 
-Choose **Settings → Watched folders** to add or edit local import folders. Restart Docbank after saving a change. Removing a folder leaves its archived documents in place. Destination and tag changes apply to new imports.
+Choose **Settings → Watched folders** to add or edit local import folders. Restart Docbank after saving a change. Removing a folder leaves its archived documents in place. Destination and tag changes apply to new imports. A watch name and relative path retain their archived document: if you move an archived `report.pdf` and change the source folder, the next `report.pdf` at that relative path adds a version to the moved document. Removing and recreating the same name keeps this match. Choose a new name for independent imports. Settings shows current job and tag errors while changes wait for restart.
 
 Choose the gear in the header to open **Settings**, or link to a section at
 `/settings#backups`, `/settings#date-search`, or `/settings#photos`. Each change

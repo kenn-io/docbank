@@ -472,7 +472,10 @@ Other permission or native observation failures stop the watch with a job error.
 Docbank identifies each watched source by `(name, relative source path)`. If you
 move the local `source` root, keep the watch name. Later content changes then
 continue adding versions to the same Docbank node, even if someone moved that
-node in the virtual tree.
+node in the virtual tree. For example, after you move the archived `report.pdf`,
+a `report.pdf` at the same relative path under the new source adds a version
+to that moved document. Removing and recreating the same watch name keeps this
+match. Choose a new name for independent imports.
 
 A live, unambiguous source rename can move that watch cursor to the current
 relative path while keeping its original provenance and archived virtual

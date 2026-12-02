@@ -79,6 +79,8 @@ func registerStorageRegistryRoutes(api huma.API, d Deps, g *gate) {
 		if err != nil {
 			return nil, NewError(http.StatusConflict, "storage_preview_stale", err.Error())
 		}
+		d.Settings.writeMu.Lock()
+		defer d.Settings.writeMu.Unlock()
 		paths, err := storageProtectionPaths(ctx, d, plan.binding)
 		if err != nil {
 			return nil, err
@@ -437,8 +439,12 @@ func validateStorageNamespace(
 			if overlap {
 				return NewError(http.StatusConflict, "storage_namespace_overlap", fmt.Sprintf("binding %q overlaps reserved checkout %s", bindingName, checkoutID))
 			}
+			watches, err := storageProtectedWatches(d)
+			if err != nil {
+				return err
+			}
 			watchName, watchOverlap, err := ingest.WatchBindingOverlap(
-				ctx, d.Cfg.Watches, binding,
+				ctx, watches, binding,
 			)
 			if err != nil {
 				return NewError(
@@ -639,12 +645,25 @@ func blobStoreSpec(item store.BlobStore) blob.StoreSpec {
 	}
 }
 
+func storageProtectedWatches(d Deps) ([]config.WatchConfig, error) {
+	saved, err := config.Load(d.VaultRoot)
+	if err != nil {
+		return nil, NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
+	}
+	watches := append([]config.WatchConfig{}, d.Cfg.Watches...)
+	return append(watches, saved.Watches...), nil
+}
+
 func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBindingConfig) ([]string, error) {
 	if binding.Kind != "filesystem" {
 		return nil, nil
 	}
 	paths := []string{d.VaultRoot, binding.Path}
-	for _, watch := range d.Cfg.Watches {
+	watches, err := storageProtectedWatches(d)
+	if err != nil {
+		return nil, err
+	}
+	for _, watch := range watches {
 		paths = append(paths, watch.Source)
 	}
 	stores, err := d.Store.BlobStores(ctx)

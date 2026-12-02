@@ -41,6 +41,27 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 	if err != nil {
 		return nil, Config{}, err
 	}
+	watchIndex := -1
+	for i, watch := range original.Watches {
+		if watch.Name == name {
+			watchIndex = i
+			break
+		}
+	}
+	if action == "add" && watchIndex >= 0 {
+		return nil, Config{}, fmt.Errorf("watch %q already exists", name)
+	}
+	if action != "add" && watchIndex < 0 {
+		return nil, Config{}, fmt.Errorf("watch %q does not exist", name)
+	}
+	var arrayKV *parser.KeyValue
+	if doc.Global != nil {
+		for _, item := range doc.Global.Items {
+			if kv, ok := item.(*parser.KeyValue); ok && kv.Name.Equals(parser.Key{"watch"}) {
+				arrayKV = kv
+			}
+		}
+	}
 	index, found := -1, -1
 	for i, section := range doc.Sections {
 		if section.Heading.IsArray && section.TableName().Equals(parser.Key{"watch"}) {
@@ -51,13 +72,19 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 			}
 		}
 	}
-	if action == "add" && found >= 0 {
-		return nil, Config{}, fmt.Errorf("watch %q already exists", name)
-	}
-	if action != "add" && found < 0 {
-		return nil, Config{}, fmt.Errorf("watch %q does not exist", name)
-	}
-	if action == "remove" {
+	if action == "remove" && arrayKV != nil {
+		array := arrayKV.Value.X.(parser.Array)
+		index := 0
+		for i, item := range array {
+			if _, ok := item.(parser.Value); ok {
+				if index == watchIndex {
+					arrayKV.Value.X = append(array[:i], array[i+1:]...)
+					break
+				}
+				index++
+			}
+		}
+	} else if action == "remove" {
 		end := found + 1
 		for end < len(doc.Sections) && len(doc.Sections[end].TableName()) > 1 && doc.Sections[end].TableName()[0] == "watch" {
 			end++
@@ -82,7 +109,47 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 		if err != nil {
 			return nil, Config{}, err
 		}
-		if action == "add" {
+		if arrayKV != nil {
+			array := arrayKV.Value.X.(parser.Array)
+			fields := parser.Inline{}
+			for _, item := range encoded.Sections[0].Items {
+				if kv, ok := item.(*parser.KeyValue); ok {
+					fields = append(fields, kv)
+				}
+			}
+			if action == "add" {
+				arrayKV.Value.X = append(array, parser.Value{X: fields})
+			} else {
+				index := 0
+				for i, item := range array {
+					v, ok := item.(parser.Value)
+					if !ok {
+						continue
+					}
+					if index == watchIndex {
+						old := v.X.(parser.Inline)
+						for _, field := range fields {
+							matched := false
+							for _, existing := range old {
+								if existing.Name.Equals(field.Name) {
+									existing.Value.X = field.Value.X
+									matched = true
+									break
+								}
+							}
+							if !matched {
+								old = append(old, field)
+							}
+						}
+						v.X = old
+						array[i] = v
+						break
+					}
+					index++
+				}
+				arrayKV.Value.X = array
+			}
+		} else if action == "add" {
 			doc.Sections = append(doc.Sections, encoded.Sections[0])
 		} else {
 			section := doc.Sections[found]

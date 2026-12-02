@@ -633,3 +633,58 @@ it("reveals the active category on a narrow screen", async () => {
     expect(category.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" }),
   );
 });
+
+it("shows current watch errors alongside pending changes", async () => {
+  const folder = {
+    name: "inbox",
+    source: "/imports",
+    destination: "/Inbox",
+    tags: [],
+    exclude: [],
+    exclude_patterns: [],
+    default_excludes: true,
+  };
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [folder], restart_required: true, pending_names: ["inbox"] }),
+    "GET /api/v1/watches": () =>
+      Response.json({
+        items: [
+          {
+            name: "inbox",
+            job: { status: "running", error: "Scan failed" },
+            tag_error: "Tag missing",
+          },
+        ],
+      }),
+    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
+  });
+  open("watched-folders");
+  expect(await screen.findByText("Changes pending")).toBeTruthy();
+  expect(screen.getByText("Current watch: running")).toBeTruthy();
+  expect(screen.getByText("Current watch error: Scan failed")).toBeTruthy();
+  expect(screen.getByText("Current watch tag error: Tag missing")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(screen.getByText(/Matching relative paths continue/)).toBeTruthy();
+});
+
+it("shows a tag error without a running job", async () => {
+  const folder = {
+    name: "inbox",
+    source: "/imports",
+    destination: "/Inbox",
+    tags: [],
+    exclude: [],
+    exclude_patterns: [],
+    default_excludes: true,
+  };
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [folder], restart_required: false, pending_names: [] }),
+    "GET /api/v1/watches": () =>
+      Response.json({ items: [{ name: "inbox", tag_error: "Tag missing" }] }),
+    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
+  });
+  open("watched-folders");
+  expect(await screen.findByText("Current watch tag error: Tag missing")).toBeTruthy();
+});

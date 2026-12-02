@@ -114,7 +114,12 @@
           void save();
         }}
       >
-        <SettingsField label="Name" id="watch-name" hint="The name cannot be changed later."
+        <SettingsField
+          label="Name"
+          id="watch-name"
+          hint={adding
+            ? "A reused name updates existing documents at matching relative paths. Choose a new name for independent imports."
+            : "The name cannot be changed later."}
           ><TextInput
             id="watch-name"
             bind:value={form.name}
@@ -122,7 +127,12 @@
             required
           /></SettingsField
         >
-        <SettingsField label="Source" id="watch-source" hint="A folder on the Docbank computer."
+        <SettingsField
+          label="Source"
+          id="watch-source"
+          hint={adding
+            ? "A folder on the Docbank computer."
+            : "Matching relative paths continue updating existing documents when the source changes."}
           ><TextInput id="watch-source" bind:value={form.source} required block /></SettingsField
         >
         <SettingsField
@@ -195,17 +205,21 @@
     {:else}
       {#if saved.items.length === 0}<p>No watched folders</p>{/if}
       {#each saved.items as watch (watch.name)}
+        {@const current = running.find((item) => item.name === watch.name)}
         <div class="watch">
-          <strong>{watch.name}</strong><span
-            ><span>{watch.source}</span> → {watch.destination}</span
+          <strong>{watch.name}</strong><span><span>{watch.source}</span> → {watch.destination}</span
           ><span>{watch.tags.join(", ")}</span><span
             >{[...watch.exclude, ...watch.exclude_patterns].join(", ")}</span
-          ><span
-            >{saved.pending_names.includes(watch.name)
-              ? "Changes pending"
-              : (running.find((item) => item.name === watch.name)?.job?.status ??
-                "Not running")}</span
-          ><Button size="sm" onclick={() => edit(watch)}>Edit</Button>
+          >
+          {#if saved.pending_names.includes(watch.name)}<span>Changes pending</span>{/if}
+          <span>Current watch: {current?.job?.status ?? "Not running"}</span>
+          {#if current?.job?.error}<span class="error"
+              >Current watch error: {current.job.error}</span
+            >{/if}
+          {#if current?.tag_error}<span class="error"
+              >Current watch tag error: {current.tag_error}</span
+            >{/if}
+          <Button size="sm" onclick={() => edit(watch)}>Edit</Button>
         </div>
       {/each}
       <Button size="sm" onclick={() => edit(blank(), true)}>Add folder</Button>
