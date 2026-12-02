@@ -756,6 +756,14 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 		if code == "" {
 			return ErrEmbeddingPersistence
 		}
+		if code == store.EmbeddingFailureAuthorization {
+			if err := stopLease(); err != nil {
+				return err
+			}
+			writeCtx, cancel := context.WithTimeout(ctx, worker.attemptLifetime)
+			defer cancel()
+			return worker.failClaim(writeCtx, claim, work, code, &receipt, started)
+		}
 		return worker.failClaim(attemptCtx, claim, work, code, &receipt, started)
 	}
 	if err := worker.catalog.ValidateEmbeddingWork(attemptCtx, claim, work, worker.clock().UTC()); err != nil {

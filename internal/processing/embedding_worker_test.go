@@ -1738,6 +1738,39 @@ type unavailableEmbeddingStore struct {
 	failedReleaseID                   string
 }
 
+type delayedFailedEmbeddingStore struct{ *store.Store }
+
+type concurrentEmbeddingGate struct{}
+
+func (concurrentEmbeddingGate) MutateContext(_ context.Context, fn func() error) error { return fn() }
+
+func (s *delayedFailedEmbeddingStore) FailEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, code store.EmbeddingFailureCode, receipt EmbeddingAttemptReceipt, at time.Time) error {
+	err := s.Store.FailEmbeddingWork(ctx, claim, work, code, receipt, at)
+	// Allow a lease renewal to run after the terminal write and before it returns.
+	time.Sleep(2 * time.Second)
+	return err
+}
+
+func TestEmbeddingWorkerHeldFailureDoesNotFenceRun(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+		job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+		require.NoError(t, err)
+		worker.leaseDuration = 3 * time.Second
+		worker.catalog = &delayedFailedEmbeddingStore{Store: fixture.catalog}
+		worker.gate = concurrentEmbeddingGate{}
+		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, worker.clock().Add(time.Hour))
+		processed, err := worker.RunJob(t.Context(), job.ID)
+		require.True(t, processed)
+		require.NoError(t, err)
+		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
+		require.NoError(t, err)
+		require.Equal(t, "failed", status.State)
+		require.Equal(t, store.EmbeddingFailureAuthorization, status.FailureCode)
+	})
+}
+
 func (s *unavailableEmbeddingStore) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time,
 	lease time.Duration, fingerprints []string,
 ) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
