@@ -1713,8 +1713,7 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		require.NoError(t, supervisor.StartWorker("embedding", worker.Run))
 
 		// Queue a healthy document before the first claim finishes, so it starts
-		// before the worker can report an idle queue. Hold its scan open while
-		// checking the outage summary.
+		// before the worker can report an idle queue.
 		<-firstClaim
 		data := mediatest.PNG(3, 3, color.Black)
 		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
@@ -1731,7 +1730,6 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		require.NoError(t, err)
 		close(finishFirstClaim)
 		<-siblingStarted
-		snapshot := supervisor.Snapshot()[0]
 		close(finishSibling)
 		time.Sleep(2*time.Minute + 10*time.Second)
 		synctest.Wait()
@@ -1740,7 +1738,7 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		require.Len(t, status, 1)
 		require.Equal(t, "failed", status[0].State)
 		require.Equal(t, store.EmbeddingFailureProviderUnavailable, status[0].FailureCode)
-		snapshot = supervisor.Snapshot()[0]
+		snapshot := supervisor.Snapshot()[0]
 		require.Equal(t, "Waiting on the embedding provider; retrying automatically.", snapshot.ErrorSummary)
 		siblingStatus, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), sibling.ContentVersionID, sibling.Profile.Fingerprint)
 		require.NoError(t, err)
