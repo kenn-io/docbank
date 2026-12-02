@@ -200,6 +200,16 @@ func TestRuntimeCannotChangeSchema(t *testing.T) {
 		}
 		_, err := admin.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET schema_version=$1`, SchemaVersion)
 		require.NoError(t, err)
+		// Schema 4 predates declarations; pin it to catch a missing migration.
+		for _, version := range []int{4, len(migrations) + 1} {
+			t.Run(fmt.Sprintf("schema version %d", version), func(t *testing.T) {
+				_, err := admin.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET schema_version=$1`, version)
+				require.NoError(t, err)
+				checkRefused(t, "migration history differs")
+			})
+		}
+		_, err = admin.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET schema_version=$1`, len(migrations))
+		require.NoError(t, err)
 		actual, err := Validate(t.Context(), runtime, cfg)
 		require.NoError(t, err)
 		require.Equal(t, id, actual)
