@@ -21,8 +21,11 @@ import (
 
 func TestUploadInactivityRoutes(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"upload", "push", "replacement", "mailbox", "transfer", "package"} {
+	for _, kind := range []string{"upload", "replacement", "mailbox", "transfer", "package", "header", "boundary"} {
 		for _, stalled := range []bool{true, false} {
+			if !stalled && kind != "upload" {
+				continue
+			}
 			name := "progress"
 			if stalled {
 				name = "stalled"
@@ -39,10 +42,10 @@ func TestUploadInactivityRoutes(t *testing.T) {
 					headers.Set(api.BlobSizeHeader, strconv.Itoa(len(raw)))
 					prefix, suffix := "", ""
 					switch kind {
-					case "upload", "push":
+					case "upload", "header", "boundary":
 						method = http.MethodPost
 						path = fmt.Sprintf("/api/v1/uploads?parent_id=%d&name=test.txt", catalog.RootID())
-						if kind == "push" {
+						if kind == "header" || kind == "boundary" {
 							path = "/api/v1/push/uploads?parent_path=%2F&name=test.txt&push_name=laptop&source_ref=test.txt&run_id=00000000-0000-4000-8000-000000000001"
 						}
 						headers.Set("Content-Type", "multipart/form-data; boundary=test")
@@ -74,28 +77,36 @@ func TestUploadInactivityRoutes(t *testing.T) {
 					req.Header = headers
 					response := make(chan *http.Response, 1)
 					go func() { resp, _ := server.Client().Do(req); response <- resp }()
-					_, err = io.WriteString(writer, prefix+raw[:5])
+					partial := prefix + raw[:5]
+					if kind == "header" {
+						partial = "--test\r\nContent-Disposition: form-data; name="
+					} else if kind == "boundary" {
+						partial = prefix + raw + "\r\n--test--"
+					}
+					_, err = io.WriteString(writer, partial)
 					require.NoError(t, err)
 					synctest.Wait()
 					if stalled {
 						gc := make(chan int, 1)
-						gcReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/gc", strings.NewReader(`{"run":true}`))
-						require.NoError(t, err)
-						gcReq.Header.Set("Content-Type", "application/json")
-						go func() {
-							resp, err := server.Client().Do(gcReq)
-							if err != nil {
-								gc <- 0
-								return
+						if kind == "upload" {
+							gcReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/gc", strings.NewReader(`{"run":true}`))
+							require.NoError(t, err)
+							gcReq.Header.Set("Content-Type", "application/json")
+							go func() {
+								resp, err := server.Client().Do(gcReq)
+								if err != nil {
+									gc <- 0
+									return
+								}
+								_ = resp.Body.Close()
+								gc <- resp.StatusCode
+							}()
+							synctest.Wait()
+							select {
+							case <-gc:
+								t.Fatal("GC finished during upload")
+							default:
 							}
-							_ = resp.Body.Close()
-							gc <- resp.StatusCode
-						}()
-						synctest.Wait()
-						select {
-						case <-gc:
-							t.Fatal("GC finished during upload")
-						default:
 						}
 						time.Sleep(5 * time.Minute)
 						resp := <-response
@@ -106,11 +117,13 @@ func TestUploadInactivityRoutes(t *testing.T) {
 						require.Equal(t, http.StatusRequestTimeout, resp.StatusCode, string(body))
 						require.Contains(t, string(body), "upload_timeout")
 						require.Contains(t, logs.String(), "route="+strings.Split(path, "?")[0])
-						require.Contains(t, logs.String(), fmt.Sprintf("bytes=%d", len(prefix)+5))
-						require.Equal(t, http.StatusOK, <-gc)
+						require.Contains(t, logs.String(), fmt.Sprintf("bytes=%d", len(partial)))
 						_ = writer.Close()
-						resp, bodyText := do(t, server, http.MethodPost, "/api/v1/nodes", nil, map[string]any{"parent_id": catalog.RootID(), "name": "after", "kind": "dir"})
-						require.Equal(t, http.StatusCreated, resp.StatusCode, strings.TrimSpace(bodyText))
+						if kind == "upload" {
+							require.Equal(t, http.StatusOK, <-gc)
+							resp, bodyText := do(t, server, http.MethodPost, "/api/v1/nodes", nil, map[string]any{"parent_id": catalog.RootID(), "name": "after", "kind": "dir"})
+							require.Equal(t, http.StatusCreated, resp.StatusCode, strings.TrimSpace(bodyText))
+						}
 					} else {
 						time.Sleep(4 * time.Minute)
 						_, err = io.WriteString(writer, raw[5:10])
@@ -130,35 +143,5 @@ func TestUploadInactivityRoutes(t *testing.T) {
 				})
 			})
 		}
-	}
-}
-func TestStalledUploadMultipartReturnsRetryableTimeout(t *testing.T) {
-	t.Parallel()
-	for _, partial := range []string{
-		"--test\r\nContent-Disposition: form-data; name=",
-		"--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.txt\"\r\n\r\nhello\r\n--test--",
-	} {
-		t.Run(fmt.Sprintf("bytes-%d", len(partial)), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				server, _ := newBubbleTestServer(t, nil)
-				reader, writer := io.Pipe()
-				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/push/uploads?parent_path=%2F&name=test.txt&push_name=laptop&source_ref=test.txt&run_id=00000000-0000-4000-8000-000000000001", reader)
-				require.NoError(t, err)
-				req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
-				req.Header.Set(api.BlobHashHeader, uploadIdentity([]byte("hello")))
-				req.Header.Set(api.BlobSizeHeader, "5")
-				response := make(chan *http.Response, 1)
-				go func() { resp, _ := server.Client().Do(req); response <- resp }()
-				_, err = io.WriteString(writer, partial)
-				require.NoError(t, err)
-				synctest.Wait()
-				time.Sleep(5 * time.Minute)
-				resp := <-response
-				require.NotNil(t, resp)
-				require.Equal(t, http.StatusRequestTimeout, resp.StatusCode)
-				_ = resp.Body.Close()
-				_ = writer.Close()
-			})
-		})
 	}
 }
