@@ -477,6 +477,14 @@ func checkEmbeddingProviderRetryPendingPlan(t *testing.T, open func(*testing.T) 
 	require.NoError(t, err)
 	require.True(t, pending)
 
+	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=$1 WHERE id=(SELECT node_id FROM content_versions WHERE version_id=$2)`, time.Now().UTC().Format(timestampLayout), version)
+	require.NoError(t, err)
+	pending, err = s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
+	require.NoError(t, err)
+	require.False(t, pending, "trashed work must not keep the daemon running")
+	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=NULL WHERE id=(SELECT node_id FROM content_versions WHERE version_id=$1)`, version)
+	require.NoError(t, err)
+
 	err = s.withReadTx(t.Context(), func(tx *sql.Tx) error {
 		prefix := "EXPLAIN QUERY PLAN "
 		if s.postgresSchema != "" {

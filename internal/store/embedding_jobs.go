@@ -542,7 +542,7 @@ func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints 
 
 func (s *Store) embeddingProviderRetryPendingSQL() string {
 	return `SELECT EXISTS(SELECT 1 FROM embedding_jobs j
-		WHERE j.state IN ('failed','retry_wait','running') AND j.failure_code='provider_unavailable'
+		WHERE j.state IN ('failed','retry_wait','running') AND j.failure_code='provider_unavailable' AND EXISTS(SELECT 1 FROM content_versions v JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id AND n.trashed_at IS NULL WHERE v.version_id=j.content_version_id)
 		AND ` + s.embeddingJobEligibleSQL("$1") + `)`
 }
 
