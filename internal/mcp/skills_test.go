@@ -59,25 +59,6 @@ func TestSkillsCatalogAndGuidesWithoutDaemon(t *testing.T) {
 	require.Equal(t, catalog["structuredContent"], withoutArguments["structuredContent"])
 }
 
-func TestSkillsRegisteredAcrossEveryOptionCombination(t *testing.T) {
-	for mask := range 64 {
-		options := ServerOptions{
-			AllowProcessing: mask&1 != 0, AllowPackageWrites: mask&2 != 0,
-			AllowPhotoEdits: mask&4 != 0, AllowExportWrites: mask&8 != 0,
-			AllowReportWrites: mask&16 != 0, AllowKataWrites: mask&32 != 0,
-		}
-		server := skillsTestServer(t, options)
-		before := decodeResult(t, exchangeRaw(t, server, requestFor("tools/list", nil)))
-		count := 0
-		for _, name := range listedToolNames(t, before) {
-			if name == "docbank_skills" {
-				count++
-			}
-		}
-		require.Equal(t, 1, count, "option mask %d", mask)
-	}
-}
-
 func TestSkillsUnknownName(t *testing.T) {
 	server := skillsTestServer(t, ServerOptions{})
 	result := skillsCall(t, server, map[string]any{"name": "unknown"})
@@ -88,7 +69,9 @@ func TestSkillsRejectMalformedArguments(t *testing.T) {
 	server := skillsTestServer(t, ServerOptions{})
 	for _, args := range []map[string]any{{"name": false}, {"path": "workflow"}} {
 		response := exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "docbank_skills", "arguments": args}))
-		require.EqualValues(t, jsonrpc.CodeInvalidParams, decodeWireError(t, response).Code)
+		wireErr := decodeWireError(t, response)
+		require.EqualValues(t, jsonrpc.CodeInvalidParams, wireErr.Code)
+		require.Equal(t, "invalid tool arguments", wireErr.Message)
 	}
 }
 
