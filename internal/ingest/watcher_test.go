@@ -653,14 +653,10 @@ func TestWatchBindingOverlapSourcePaths(t *testing.T) {
 				}
 				target := prefix + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "packs" + string(os.PathSeparator) + "shard"
 				source = filepath.Join(root, "source")
+				shard := filepath.Join(binding, "packs", "shard")
+				require.NoError(t, os.Mkdir(shard, 0o700))
 				require.NoError(t, os.Symlink(target, source))
-				storedTarget, err := os.Readlink(source)
-				require.NoError(t, err)
-				if !strings.Contains(storedTarget, string(os.PathSeparator)+".."+string(os.PathSeparator)) {
-					// Windows may clean absolute link targets before storing them.
-					require.Equal(t, filepath.Clean(target), storedTarget)
-					tc.overlaps = false
-				}
+				require.NoError(t, os.Remove(shard))
 			}
 			name, overlaps, err := WatchBindingOverlap(t.Context(), []config.WatchConfig{{Name: "inbox", Source: source}}, config.StoreBindingConfig{Kind: "filesystem", Path: binding})
 			require.NoError(t, err)
