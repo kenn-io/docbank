@@ -95,3 +95,31 @@ enabled = true
 	require.Empty(t, cfg.Watches)
 	require.Contains(t, string(candidate), "[web]")
 }
+
+func TestWatchSettingsInlineArray(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	path := filepath.Join(root, "config.toml")
+	original := "watch = [\n  # keep sibling\n  {name = \"one\", source = \"/tmp/one\", destination = \"/One\", settle_time = \"2m\", profiles = {}},\n  {name = \"two\", source = \"/tmp/two\", destination = \"/Two\"},\n]\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	edit := WatchSettings{Source: "/tmp/one", Destination: "/Changed", DefaultExcludes: true}
+	candidate, cfg, err := PrepareWatchSettings(root, "update", "one", edit)
+	require.NoError(t, err)
+	require.Equal(t, "/Changed", cfg.Watches[0].Destination)
+	require.Contains(t, string(candidate), "settle_time")
+	require.Contains(t, string(candidate), "profiles")
+	require.Contains(t, string(candidate), "# keep sibling")
+	require.NoError(t, PublishWindowSettings(root, candidate))
+	_, _, err = PrepareWatchSettings(root, "add", "one", edit)
+	require.Error(t, err)
+	candidate, _, err = PrepareWatchSettings(root, "remove", "one", edit)
+	require.NoError(t, err)
+	require.NoError(t, PublishWindowSettings(root, candidate))
+	candidate, _, err = PrepareWatchSettings(root, "remove", "two", edit)
+	require.NoError(t, err)
+	require.NoError(t, PublishWindowSettings(root, candidate))
+	candidate, cfg, err = PrepareWatchSettings(root, "add", "three", edit)
+	require.NoError(t, err)
+	require.Equal(t, "three", cfg.Watches[0].Name)
+	require.Contains(t, string(candidate), "watch = [")
+}
