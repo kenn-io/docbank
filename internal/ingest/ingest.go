@@ -162,8 +162,8 @@ func (p *progressTracker) report(rep Report, final bool) {
 	p.event.Excluded = rep.Excluded
 	p.event.Failed = len(rep.Failed)
 	if p.lastNotifiedAt.IsZero() || final ||
-		p.event.FilesDone-p.lastNotifiedFiles >= progressFileInterval ||
-		p.event.Excluded-p.lastNotifiedExcluded >= progressFileInterval ||
+		p.event.FilesDone/progressFileInterval > p.lastNotifiedFiles/progressFileInterval ||
+		p.event.Excluded/progressFileInterval > p.lastNotifiedExcluded/progressFileInterval ||
 		p.event.Failed > p.lastNotifiedFailed ||
 		time.Since(p.lastNotifiedAt) >= progressTimeInterval {
 		p.emit(final)
