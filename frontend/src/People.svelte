@@ -309,7 +309,7 @@
         </p>
         <p>{people.faceSetup.plan.scope}</p>
         {#if people.faceSetup.restartNeeded}
-          <p>Embedding helper: {people.faceSetup.restartNeeded}</p>
+          <p>The embedding helper needs a restart before face suggestions can turn on.</p>
           {#if people.faceSetup.restartHint}
             <p role="status">{people.faceSetup.restartHint}</p>
           {:else}

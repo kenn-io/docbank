@@ -77,23 +77,20 @@ it("reviews the scope and download before turning on face suggestions", async ()
   await cache.dispose();
 });
 
-it("keeps setup visible while refreshing after turning it on", async () => {
+it("shows face suggestions on when the refresh after turning on fails", async () => {
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  let finish!: (plan: api.LocalTextPlan) => void;
   vi.mocked(api.planFaces)
     .mockResolvedValueOnce(facePlan)
-    .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    .mockRejectedValue(new Error("Status unavailable"));
   vi.spyOn(api, "applyFaces").mockResolvedValue(facePlan);
   const people = new People("session", vi.fn());
   const cache = new PhotoPreviewCache("session", vi.fn());
   render(PeopleView, { people, cache, onperson: vi.fn() });
   await act(() => people.load());
   await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-  await waitFor(() => expect(api.planFaces).toHaveBeenCalledTimes(2));
-  expect(screen.getByRole("heading", { name: "Face suggestions" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: /Turning on…/ }).hasAttribute("disabled")).toBe(true);
-  await act(() => finish({ ...facePlan, enabled: true }));
   await screen.findByText(/Face suggestions are on/);
+  expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
   people.dispose();
   await cache.dispose();
 });
@@ -119,7 +116,8 @@ it("offers a helper restart", async () => {
   render(PeopleView, { people, cache, onperson: vi.fn() });
   await act(() => people.load());
   await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-  expect(await screen.findByText(/^Embedding helper: .*PID 123/)).toBeTruthy();
+  expect(await screen.findByText(/embedding helper needs a restart/)).toBeTruthy();
+  expect(screen.queryByText(/PID|kennembed/)).toBeNull();
   expect(await screen.findByText(/interrupt requests from other apps/)).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Restart and turn on" }));
   expect(apply.mock.calls[1]![0]).toEqual({

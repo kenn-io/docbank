@@ -414,7 +414,7 @@ export class FaceSetup {
   plan = $state.raw<LocalTextPlan>();
   error = $state("");
   busy = $state(false);
-  restartNeeded = $state("");
+  restartNeeded = $state(false);
   restartHint = $state("");
   private controller = new AbortController();
   private epoch = 0;
@@ -425,13 +425,11 @@ export class FaceSetup {
     this.epoch++;
     this.plan = undefined;
     this.error = "";
-    this.restartNeeded = "";
+    this.restartNeeded = false;
     this.restartHint = "";
   }
-  async load(keepPlan = false) {
-    const previousPlan = this.plan;
+  async load() {
     this.conceal();
-    if (keepPlan) this.plan = previousPlan;
     this.visible = true;
     const epoch = this.epoch;
     try {
@@ -459,13 +457,14 @@ export class FaceSetup {
         },
         { session: this.people.session, signal: this.controller.signal },
       );
-      if (!this.controller.signal.aborted && this.visible) await this.load(true);
+      if (!this.controller.signal.aborted && this.visible && this.plan)
+        this.plan = { ...this.plan, enabled: true };
     } catch (cause) {
       if (!this.controller.signal.aborted && this.visible) {
         if (cause instanceof APIError && cause.code === "processing_plan_changed") {
           await this.load();
         } else if (cause instanceof APIError && cause.code === "embedding_restart_required") {
-          this.restartNeeded = this.people.failure(cause);
+          this.restartNeeded = true;
         } else if (cause instanceof APIError && cause.code === "loopback_only") {
           this.restartHint = this.people.failure(cause);
         } else this.error ||= this.people.failure(cause);

@@ -68,12 +68,12 @@ it("refreshes a changed face plan and clears stale restart details", async () =>
   const people = new People("session", vi.fn());
   await people.faceSetup.load();
   await people.faceSetup.turnOn();
-  expect(people.faceSetup.restartNeeded).toContain("PID 123");
+  expect(people.faceSetup.restartNeeded).toBe(true);
   await people.faceSetup.turnOn(true);
   expect(people.faceSetup.restartHint).toBeTruthy();
   await people.faceSetup.load();
   expect(people.faceSetup.restartHint).toBe("");
-  expect(people.faceSetup.restartNeeded).toBe("");
+  expect(people.faceSetup.restartNeeded).toBe(false);
   expect(people.faceSetup.plan).toEqual(reread);
   await people.faceSetup.turnOn();
   expect(people.faceSetup.plan).toEqual(next);
