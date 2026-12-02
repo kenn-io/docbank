@@ -135,6 +135,9 @@ func newVaultService(d VaultServiceDeps, extra func(huma.API)) (*VaultService, e
 		registerUploadOpenAPI(api)
 		gate := NewOperationGate()
 		mux.HandleFunc("POST /api/v1/uploads", func(w http.ResponseWriter, r *http.Request) {
+			if limitUploadInactivity(w, r, d.Logger) == nil {
+				return
+			}
 			err := d.Mutate(r.Context(), func() error {
 				handleUpload(w, r, deps, gate)
 				return nil

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,6 +23,10 @@ import (
 	"go.kenn.io/docbank/internal/pgstoretest"
 	"go.kenn.io/docbank/internal/pgtest"
 )
+
+type deadlineRecorder struct{ *httptest.ResponseRecorder }
+
+func (w deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
 
 func TestHTTPServiceUploadDecisionSQLite(t *testing.T) {
 	t.Parallel()
@@ -89,7 +94,7 @@ func checkHTTPServiceUploadDecision(t *testing.T, vault *Vault) {
 		request.Header.Set("X-Docbank-Blob-Hash", hash)
 		request.Header.Set("X-Docbank-Blob-Size", strconv.Itoa(len(content)))
 		response := httptest.NewRecorder()
-		service.ServeHTTP(response, request)
+		service.ServeHTTP(deadlineRecorder{response}, request)
 		return response, hash
 	}
 	requireNothingStored := func(name, hash string) {

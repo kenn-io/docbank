@@ -70,6 +70,10 @@ func TestMailboxUploadBodyLimits(t *testing.T) {
 	}
 }
 
+type mailboxDeadlineRecorder struct{ *httptest.ResponseRecorder }
+
+func (w mailboxDeadlineRecorder) SetReadDeadline(time.Time) error { return nil }
+
 func TestMailboxUploadsOutliveRequestTimeout(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"chunk", "transfer"} {
@@ -110,7 +114,7 @@ func TestMailboxUploadsOutliveRequestTimeout(t *testing.T) {
 				request := httptest.NewRequestWithContext(t.Context(), method, "http://localhost"+endpoint, reader)
 				request.Header = headers
 				response := httptest.NewRecorder()
-				catalog.Server.Handler().ServeHTTP(response, request)
+				catalog.Server.Handler().ServeHTTP(mailboxDeadlineRecorder{response}, request)
 				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			})
 		})

@@ -88,7 +88,9 @@ func handleContentWrite(w http.ResponseWriter, r *http.Request, d Deps, g *gate)
 		return
 	}
 
-	limitUploadInactivity(w, r, d.Logger)
+	if limitUploadInactivity(w, r, d.Logger) == nil {
+		return
+	}
 	var result ingest.ReplacementResult
 	opErr := g.mutate(r.Context(), func() error {
 		return d.Blobs.WithMutation(r.Context(), func() error {

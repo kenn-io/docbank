@@ -139,6 +139,9 @@ type uploadPayload struct {
 // mutation gate. It writes any error response and reports whether commit ran.
 func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payload uploadPayload) bool {
 	upload := limitUploadInactivity(w, r, d.Logger)
+	if upload == nil {
+		return false
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, payload.expectedSize+uploadMultipartOverhead)
 	multipartReader, readErr := r.MultipartReader()
 	if readErr != nil {

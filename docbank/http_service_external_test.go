@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -31,6 +32,10 @@ func newHTTPServiceVault(t *testing.T) *docbank.Vault {
 	return vault
 }
 
+type deadlineRecorder struct{ *httptest.ResponseRecorder }
+
+func (w deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
+
 func serveVault(t *testing.T, service *docbank.HTTPService, method, target string, body *bytes.Buffer, header http.Header) *httptest.ResponseRecorder {
 	t.Helper()
 	if body == nil {
@@ -39,7 +44,7 @@ func serveVault(t *testing.T, service *docbank.HTTPService, method, target strin
 	request := httptest.NewRequestWithContext(t.Context(), method, target, body)
 	maps.Copy(request.Header, header)
 	response := httptest.NewRecorder()
-	service.ServeHTTP(response, request)
+	service.ServeHTTP(deadlineRecorder{response}, request)
 	return response
 }
 
@@ -200,4 +205,26 @@ func TestHTTPServiceIsUnavailableAfterItsVaultCloses(t *testing.T) {
 
 	response := serveVault(t, service, http.MethodGet, "/api/v1/path?path=/", nil, nil)
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
+}
+
+func TestHTTPServiceRejectsUninterruptibleUploadBeforeLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vault := newHTTPServiceVault(t)
+		service, err := vault.NewHTTPService(docbank.HTTPServiceOptions{Capabilities: []docbank.HTTPCapability{docbank.HTTPUpload}})
+		require.NoError(t, err)
+		reader, writer := io.Pipe()
+		defer func() { _ = writer.Close(); _ = reader.Close() }()
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/uploads?parent_path=%2F&name=test.txt", reader)
+		request.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+		digest := sha256.Sum256([]byte("hello"))
+		request.Header.Set("X-Docbank-Blob-Hash", hex.EncodeToString(digest[:]))
+		request.Header.Set("X-Docbank-Blob-Size", "5")
+		response := httptest.NewRecorder()
+		service.ServeHTTP(struct{ http.ResponseWriter }{response}, request)
+		require.Equal(t, http.StatusServiceUnavailable, response.Code)
+		_, err = vault.GarbageCollect(t.Context(), docbank.GCOptions{})
+		require.NoError(t, err)
+		_, err = vault.MkdirPath(t.Context(), "/after")
+		require.NoError(t, err)
+	})
 }

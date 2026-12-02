@@ -36,7 +36,8 @@ func TestVaultServiceUploadWithoutDeadlineSupport(t *testing.T) {
 	req.Header.Set(BlobSizeHeader, "5")
 	recorder := httptest.NewRecorder()
 	service.Handler().ServeHTTP(opaqueResponseWriter{recorder}, req)
-	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+	require.Contains(t, recorder.Body.String(), "upload inactivity limit unavailable")
 	require.Contains(t, logs.String(), "upload inactivity limit unavailable")
 	require.Contains(t, logs.String(), "route=/api/v1/uploads")
 }
