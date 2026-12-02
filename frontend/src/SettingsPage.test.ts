@@ -302,7 +302,9 @@ it("keeps 14 scheduled backups when turning on a schedule with none set", async 
   expect(keep.value).toBe("");
   expect(keep.placeholder).toBe("14");
   expect(
-    screen.getByText("Used while a schedule is on. Manual backups stay until you delete them."),
+    screen.getByText(
+      "A schedule keeps 14 unless you set another number. Manual backups stay until you delete them.",
+    ),
   ).toBeTruthy();
   await choose("Schedule", "Every day");
   await waitFor(() =>
@@ -431,4 +433,91 @@ it("keeps other sections usable when one fails to load", async () => {
   failing = false;
   await fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("button", { name: "Back up now" })).toBeTruthy();
+});
+
+it("puts the folder hint between the folder path and Set up folder", async () => {
+  serve({
+    "GET /api/v1/settings": () => Response.json({ backup_folder: "", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+  });
+  open();
+  const input = await screen.findByLabelText("Folder");
+  const hint = screen.getByText("On the computer running Docbank");
+  const button = screen.getByRole("button", { name: "Set up folder" });
+  expect(input.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(hint.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // The hint takes a whole line of the row, so the button wraps below it at any width.
+  expect(hint.parentElement).toBe(input.closest("form"));
+});
+
+it("fades only a clipped category at the scrolled strip's start edge", async () => {
+  serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
+  open("protected-folders");
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  const rects: Record<string, [number, number]> = {
+    Backups: [-150, -44],
+    "Date search": [-40, 50],
+    Photos: [54, 140],
+    "Search by meaning": [144, 300],
+    "Protected folders": [304, 460],
+  };
+  const rect = (left: number, right: number) =>
+    ({ left, right, x: left, width: right - left }) as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this === nav) return rect(0, 360);
+    const [left, right] = rects[this.textContent?.trim() ?? ""] ?? [0, 0];
+    return rect(left, right);
+  });
+  nav.dispatchEvent(new Event("scroll"));
+  const fadeStart = () => parseFloat(nav.style.getPropertyValue("--fade-start"));
+  // The fade reaches past the cut "Date search" label but stops before "Photos".
+  await waitFor(() => expect(fadeStart()).toBeGreaterThanOrEqual(50));
+  expect(fadeStart()).toBeLessThanOrEqual(54);
+
+  // With "Photos" whole at the edge, nothing past the edge is faded.
+  Object.assign(rects, { "Date search": [-90, -4], Photos: [0, 86] });
+  nav.dispatchEvent(new Event("scroll"));
+  await waitFor(() => expect(nav.style.getPropertyValue("--fade-start")).toBe(""));
+});
+
+it("keeps a whole category beside the scrolled strip's start edge at full contrast", async () => {
+  serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
+  open("protected-folders");
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  // The narrow strip's start padding, which jsdom doesn't take from the stylesheet.
+  nav.style.paddingLeft = "12px";
+  const rects: Record<string, [number, number]> = {
+    "Date search": [-82, 3],
+    Photos: [5, 59],
+    "Search by meaning": [61, 190],
+    "Protected folders": [192, 316],
+  };
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const [left, right] =
+      this === nav ? [0, 390] : (rects[this.textContent?.trim() ?? ""] ?? [0, 0]);
+    return { left, right, x: left, width: right - left } as DOMRect;
+  });
+  nav.dispatchEvent(new Event("scroll"));
+  // Only the sliver of "Date search" past the edge fades; "Photos" starts after it.
+  await waitFor(() => expect(nav.style.getPropertyValue("--fade-start")).toBe("3px"));
+});
+
+it("drops the end fade once the strip is scrolled to its end", async () => {
+  serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
+  open("protected-folders");
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  let scrollLeft = 105;
+  Object.defineProperties(nav, {
+    scrollLeft: { configurable: true, get: () => scrollLeft },
+    scrollWidth: { configurable: true, get: () => 495 },
+    clientWidth: { configurable: true, get: () => 390 },
+  });
+  nav.dispatchEvent(new Event("scroll"));
+  // Nothing follows the last category, so it keeps full contrast at the end.
+  await waitFor(() => expect(nav.style.getPropertyValue("--fade-end")).toBe("0px"));
+
+  // With categories still to the right, the default end fade hints at them.
+  scrollLeft = 0;
+  nav.dispatchEvent(new Event("scroll"));
+  await waitFor(() => expect(nav.style.getPropertyValue("--fade-end")).toBe(""));
 });

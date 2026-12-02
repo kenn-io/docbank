@@ -158,7 +158,6 @@
       <SettingsField
         label="Folder"
         id="settings-backup-folder"
-        hint="On the computer running Docbank"
         status={folderSaved ? "Ready for backups" : ""}
         error={folderError}
       >
@@ -178,6 +177,7 @@
             autocomplete="off"
             oninput={() => (folderSaved = false)}
           />
+          <p class="hint">On the computer running Docbank</p>
           <Button type="submit" disabled={!draft.trim()} busy={folderSaving}>Set up folder</Button>
         </form>
       </SettingsField>
@@ -209,7 +209,7 @@
       <SettingsField
         label="Scheduled backups kept"
         id="settings-backup-keep"
-        hint="Used while a schedule is on. Manual backups stay until you delete them."
+        hint="A schedule keeps 14 unless you set another number. Manual backups stay until you delete them."
         error={keepError}
       >
         <NumberInput
@@ -263,6 +263,16 @@
 
   .row :global(.kit-text-input) {
     flex: 1 1 16rem;
+  }
+
+  /* A whole line, so the hint sits under the path and above the button at any
+     width. Matches SettingsField's hint. */
+  .row .hint {
+    flex-basis: 100%;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    line-height: 1.45;
   }
 
   /* The button's padding grows it past the input beside it. */

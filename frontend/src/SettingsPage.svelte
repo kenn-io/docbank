@@ -66,15 +66,31 @@
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
 
-  // A scrolled strip fades its start edge too, so a cut label reads as more to scroll.
-  let navScrolled = $state(false);
+  // Edge state for the narrow strip's fades. A category cut by the start edge
+  // fades up to its own end, so a whole category after it keeps full contrast.
+  // The end fade drops once nothing follows, so the last category shows whole.
   $effect(() => {
     const nav = page?.querySelector<HTMLElement>(".kit-settings__nav");
     if (!nav) return;
-    const update = () => (navScrolled = nav.scrollLeft > 0);
+    const update = () => {
+      const edge = nav.getBoundingClientRect().left;
+      const cut = [...nav.querySelectorAll(".kit-settings__nav-item")]
+        .map((item) => item.getBoundingClientRect())
+        .find((item) => item.left < edge && item.right > edge);
+      if (cut) nav.style.setProperty("--fade-start", `${cut.right - edge}px`);
+      else nav.style.removeProperty("--fade-start");
+      if (nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 1)
+        nav.style.setProperty("--fade-end", "0px");
+      else nav.style.removeProperty("--fade-end");
+    };
     update();
+    const resize = new ResizeObserver(update);
+    resize.observe(nav);
     nav.addEventListener("scroll", update, { passive: true });
-    return () => nav.removeEventListener("scroll", update);
+    return () => {
+      resize.disconnect();
+      nav.removeEventListener("scroll", update);
+    };
   });
 
   const meaning = $derived(searchByMeaning.status);
@@ -123,7 +139,7 @@
   }
 </script>
 
-<div class="settings-page" class:nav-scrolled={navScrolled} bind:this={page}>
+<div class="settings-page" bind:this={page}>
   <SettingsLayout {categories} bind:active>
     {#snippet panel(id)}
       {#if id === "backups"}
@@ -251,32 +267,32 @@
       overflow-x: hidden;
     }
 
-    /* The strip runs to the sidebar's edges and fades out at both ends, so a
-       label cut by either edge dissolves instead of stopping short. Each fade is
-       wide enough that a cut category visibly trails off, and the scroll padding
-       keeps a selected category clear of both. Nothing shows in the outer gutter,
-       so a sliver of a cut letter can't sit alone at either edge. Unscrolled,
-       the start fade only covers the padding, so the first label shows whole. */
+    /* The strip runs to the sidebar's edges and fades out where more
+       categories are cut off, so a cut label trails off instead of stopping
+       short. At the start, a cut category fades in over its last stretch up to
+       its own end (script sets --fade-start), so a sliver of it cues the scroll
+       and the next category shows whole. At the end, the fade covers the last
+       stretch and outer gutter while more categories follow (script sets
+       --fade-end to 0 once none do). The scroll padding keeps a selected
+       category clear of both fades, and the end padding leaves the last
+       category at the usual margin. */
     .settings-page :global(.kit-settings__nav) {
       --fade: calc(2 * var(--space-8));
-      --fade-start: var(--space-5);
+      --fade-start: 0px;
+      --fade-end: var(--fade);
       gap: var(--space-1);
       margin-inline: calc(-1 * var(--space-5));
-      padding-inline: var(--space-5) var(--fade);
+      padding-inline: var(--space-5) calc(var(--space-5) + var(--space-4));
       scroll-padding-inline: var(--fade);
       overflow-x: auto;
       scrollbar-width: none;
       mask-image: linear-gradient(
         to right,
-        transparent var(--space-5),
+        transparent calc(var(--fade-start) - var(--fade) + var(--space-5)),
         #000 var(--fade-start),
-        #000 calc(100% - var(--fade)),
+        #000 calc(100% - var(--fade-end)),
         transparent calc(100% - var(--space-5))
       );
-    }
-
-    .nav-scrolled :global(.kit-settings__nav) {
-      --fade-start: var(--fade);
     }
 
     .settings-page :global(.kit-settings__nav-item) {
