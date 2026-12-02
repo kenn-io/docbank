@@ -428,8 +428,10 @@ export class FaceSetup {
     this.restartNeeded = "";
     this.restartHint = "";
   }
-  async load() {
+  async load(keepPlan = false) {
+    const previousPlan = this.plan;
     this.conceal();
+    if (keepPlan) this.plan = previousPlan;
     this.visible = true;
     const epoch = this.epoch;
     try {
@@ -457,7 +459,7 @@ export class FaceSetup {
         },
         { session: this.people.session, signal: this.controller.signal },
       );
-      if (!this.controller.signal.aborted && this.visible) await this.load();
+      if (!this.controller.signal.aborted && this.visible) await this.load(true);
     } catch (cause) {
       if (!this.controller.signal.aborted && this.visible) {
         if (cause instanceof APIError && cause.code === "processing_plan_changed") {

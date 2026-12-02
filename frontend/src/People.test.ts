@@ -77,6 +77,27 @@ it("reviews the scope and download before turning on face suggestions", async ()
   await cache.dispose();
 });
 
+it("keeps setup visible while refreshing after turning it on", async () => {
+  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
+  let finish!: (plan: api.LocalTextPlan) => void;
+  vi.mocked(api.planFaces)
+    .mockResolvedValueOnce(facePlan)
+    .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  vi.spyOn(api, "applyFaces").mockResolvedValue(facePlan);
+  const people = new People("session", vi.fn());
+  const cache = new PhotoPreviewCache("session", vi.fn());
+  render(PeopleView, { people, cache, onperson: vi.fn() });
+  await act(() => people.load());
+  await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(api.planFaces).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("heading", { name: "Face suggestions" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Turning on…/ }).hasAttribute("disabled")).toBe(true);
+  await act(() => finish({ ...facePlan, enabled: true }));
+  await screen.findByText(/Face suggestions are on/);
+  people.dispose();
+  await cache.dispose();
+});
+
 it("offers a helper restart", async () => {
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
   const plan = facePlan;
