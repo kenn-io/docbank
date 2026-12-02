@@ -176,6 +176,17 @@ func TestEmbeddingJobCatalogClaimsRetriesAndResumesDurably(t *testing.T) {
 	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "unconfigured-worker", at, 5*time.Minute, []string{fakeHash("different-runtime")})
 	require.NoError(t, err)
 	require.False(t, found, "unconfigured runtimes must leave queued jobs untouched")
+	fingerprints := []string{record.VectorSpace.Descriptor.Fingerprint}
+	credential := EmbeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}
+	_, _, found, err = s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker-a", at, 5*time.Minute, fingerprints, []string{job.ID}, credential)
+	require.NoError(t, err)
+	require.False(t, found)
+	_, _, found, err = s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker-a", at, 5*time.Minute, fingerprints, nil, credential)
+	require.NoError(t, err)
+	require.False(t, found)
+	_, _, found, err = s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker-a", at, 5*time.Minute, fingerprints, []string{job.ID})
+	require.NoError(t, err)
+	require.False(t, found)
 	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-a", at, 5*time.Minute, []string{record.VectorSpace.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)

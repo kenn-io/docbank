@@ -488,7 +488,7 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 			continue
 		}
 		storageFailures = 0
-		jobs.ReportError(ctx, nil)
+		worker.holds.report(ctx, worker.clock().UTC())
 		if processed > 0 {
 			found = true
 			continue
@@ -624,9 +624,6 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		jobs.ReportBusy(ctx, true)
 		err := worker.processClaim(ctx, claim, work)
 		jobs.ReportBusy(ctx, false)
-		if err == nil && len(worker.pendingReleases) == 0 {
-			jobs.ReportError(ctx, nil)
-		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return processed, err
