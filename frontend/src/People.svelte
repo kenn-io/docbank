@@ -297,7 +297,10 @@
     <section class="suggestions face-setup" aria-labelledby="face-setup-title">
       <h2 id="face-setup-title">Face suggestions</h2>
       {#if people.faceSetup.plan?.enabled}
-        <p>Face suggestions are on. Suggestions appear below as photos are processed.</p>
+        <p>
+          Face suggestions are on. Open an imported photo, choose Add face, and draw a box around
+          each face. Similar faces appear in Suggestions after processing.
+        </p>
       {:else if people.faceSetup.plan}
         <p>
           {people.faceSetup.plan.download_bytes
@@ -305,9 +308,23 @@
             : "The model is already on this computer."}
         </p>
         <p>{people.faceSetup.plan.scope}</p>
-        <Button disabled={people.faceSetup.busy} onclick={() => void people.faceSetup.turnOn()}>
-          {#if people.faceSetup.busy}<Spinner size={14} />Turning on…{:else}Turn on{/if}
-        </Button>
+        {#if people.faceSetup.restartNeeded}
+          {#if people.faceSetup.restartHint}
+            <p role="status">{people.faceSetup.restartHint}</p>
+          {:else}
+            <p>Restarting the shared embedding helper can interrupt requests from other apps.</p>
+            <Button
+              disabled={people.faceSetup.busy}
+              onclick={() => void people.faceSetup.turnOn(true)}
+            >
+              {#if people.faceSetup.busy}<Spinner size={14} />Restarting…{:else}Restart and turn on{/if}
+            </Button>
+          {/if}
+        {:else}
+          <Button disabled={people.faceSetup.busy} onclick={() => void people.faceSetup.turnOn()}>
+            {#if people.faceSetup.busy}<Spinner size={14} />Turning on…{:else}Turn on{/if}
+          </Button>
+        {/if}
       {/if}
       {#if people.faceSetup.error}<p role="alert">
           {people.faceSetup.error}{#if !people.faceSetup.plan}

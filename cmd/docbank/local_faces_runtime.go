@@ -7,7 +7,9 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
+	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
 )
 
@@ -47,4 +49,54 @@ func faceDownloadBytesInDir(ctx context.Context, dir string) (int64, error) {
 		return 0, fmt.Errorf("inspect face download: %w", err)
 	}
 	return 0, nil
+}
+
+// faceSetupStartup approves the download after the reviewed plan is accepted.
+func faceSetupStartup(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool) error {
+	return func(ctx context.Context, restart bool) error {
+		confirm := func(context.Context, int64) (bool, error) { return true, nil }
+		_, err := origin(ctx, embedlocal.FaceModel, confirm)
+		var old *embedlocal.RestartRequiredError
+		if !restart || !errors.As(err, &old) {
+			return err
+		}
+		if err := stop(ctx, old.PID); err != nil {
+			return err
+		}
+		_, err = origin(ctx, embedlocal.FaceModel, confirm)
+		return err
+	}
+}
+
+func stopOldEmbeddingServer(ctx context.Context, pid int) error {
+	dir, err := embedlocal.DefaultDir()
+	if err != nil {
+		return err
+	}
+	return stopOldEmbeddingServerInDir(ctx, dir, pid)
+}
+
+func stopOldEmbeddingServerInDir(ctx context.Context, dir string, pid int) error {
+	store := kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}
+	release, err := store.AcquireStartLock(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = embedlocal.Endpoint(ctx, embedlocal.Options{DataDir: dir, Model: embedlocal.FaceModel, SkipOllama: true})
+	var old *embedlocal.RestartRequiredError
+	if !errors.As(err, &old) || old.PID != pid {
+		return fmt.Errorf("embeddings helper changed; retry setup")
+	}
+	manager := kitdaemon.Manager{Store: store, Discover: kitdaemon.DiscoverOptions{RequirePIDAlive: true, Probe: kitdaemon.ProbeOptions{ExpectedService: embedlocal.Service}}, Compatible: func(_ kitdaemon.RuntimeRecord, info kitdaemon.PingInfo) bool {
+		return info.Version == embedlocal.Version
+	}}
+	rec, _, ok, err := manager.Find(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok || rec.Service != embedlocal.Service || rec.PID != pid || kitdaemon.CompareRuntimeProcessIdentity(rec) != kitdaemon.ProcessIdentityMatch {
+		return fmt.Errorf("embeddings helper changed; retry setup")
+	}
+	return daemonconn.StopRuntimeRecord(ctx, rec)
 }

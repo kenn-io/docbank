@@ -3410,6 +3410,7 @@ export interface FaceSetupApplyRequest {
   consent: boolean;
   /** @pattern ^[0-9a-f]{64}$ */
   plan_fingerprint: string;
+  restart_server?: boolean;
 }
 
 export interface GPSBounds {

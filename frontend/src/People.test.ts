@@ -54,11 +54,51 @@ it("reviews the scope and download before turning on face suggestions", async ()
   expect(apply).not.toHaveBeenCalled();
   await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
   await screen.findByText(/Face suggestions are on/);
+  expect(screen.getByText(/choose Add face, and draw a box/)).toBeTruthy();
+  expect(screen.getByText(/Similar faces appear in Suggestions after processing/)).toBeTruthy();
   expect(apply.mock.calls[0]![0]).toEqual({
     plan_fingerprint: plan.fingerprint,
     consent: true,
   });
   expect(api.listFaceCandidates).toHaveBeenCalledTimes(1);
+  people.dispose();
+  await cache.dispose();
+});
+
+it.each([false, true])("offers a helper restart and handles remote access: %s", async (remote) => {
+  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
+  const plan = { fingerprint: "a".repeat(64), scope: "Reviewed scope" } as api.LocalTextPlan;
+  vi.mocked(api.planFaces)
+    .mockResolvedValueOnce(plan)
+    .mockResolvedValue({ ...plan, enabled: true });
+  const apply = vi
+    .spyOn(api, "applyFaces")
+    .mockRejectedValueOnce(new APIError("PID 123", 409, "embedding_restart_required"));
+  if (remote)
+    apply.mockRejectedValueOnce(
+      new APIError(
+        "Open Docbank on the computer running it to restart the helper and turn on face suggestions.",
+        403,
+        "loopback_only",
+      ),
+    );
+  else apply.mockResolvedValueOnce(plan);
+  const people = new People("session", vi.fn());
+  const cache = new PhotoPreviewCache("session", vi.fn());
+  render(PeopleView, { people, cache, onperson: vi.fn() });
+  await act(() => people.load());
+  await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
+  expect(screen.queryByText(/PID 123/)).toBeNull();
+  expect(await screen.findByText(/interrupt requests from other apps/)).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Restart and turn on" }));
+  expect(apply.mock.calls[1]![0]).toEqual({
+    plan_fingerprint: plan.fingerprint,
+    consent: true,
+    restart_server: true,
+  });
+  if (remote)
+    expect(await screen.findByText(/Open Docbank on the computer running it/)).toBeTruthy();
+  else await screen.findByText(/Face suggestions are on/);
   people.dispose();
   await cache.dispose();
 });

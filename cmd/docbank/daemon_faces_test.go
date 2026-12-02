@@ -232,3 +232,37 @@ func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T)
 	require.NoError(t, client.Close())
 	stop()
 }
+func TestFaceSetupRestartsOnlyOnRequest(t *testing.T) {
+	var stopped int
+	old := true
+	origin := func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error) {
+		if old {
+			return "", &embedlocal.RestartRequiredError{PID: 123}
+		}
+		return "http://localhost", nil
+	}
+	stop := func(_ context.Context, pid int) error { require.Equal(t, 123, pid); stopped++; old = false; return nil }
+	startup := faceSetupStartup(origin, stop)
+	require.Error(t, startup(t.Context(), false))
+	require.Zero(t, stopped)
+	require.NoError(t, startup(t.Context(), true))
+	require.Equal(t, 1, stopped)
+}
+
+func TestStopOldEmbeddingServerRejectsChangedProcess(t *testing.T) {
+	dir := t.TempDir()
+	mux := http.NewServeMux()
+	mux.Handle(kitdaemon.DefaultPingPath, kitdaemon.NewPingHandler(kitdaemon.PingHandlerOptions{Service: embedlocal.Service, Version: embedlocal.Version}))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	rec := kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, kitdaemon.Endpoint{Network: kitdaemon.NetworkTCP, Address: server.Listener.Addr().String()})
+	store := kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}
+	_, err := store.Write(rec)
+	require.NoError(t, err)
+	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID+1), "changed")
+	// An unknown identity cannot authorize signaling even when the PID matches.
+	rec.ProcessIdentity, rec.ProcessIdentityV2 = "", ""
+	_, err = store.Write(rec)
+	require.NoError(t, err)
+	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID), "changed")
+}

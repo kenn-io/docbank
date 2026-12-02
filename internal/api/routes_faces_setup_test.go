@@ -1,11 +1,13 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
@@ -17,9 +19,23 @@ import (
 	"go.kenn.io/kit/embedlocal"
 )
 
+func TestFaceSetupRestartRequiresHost(t *testing.T) {
+	t.Parallel()
+	ts, live := newTestServer(t, func(d *api.Deps) { d.Faces = &processing.FaceSetup{} })
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/processing/faces/setup", bytes.NewBufferString(`{"plan_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","consent":true,"restart_server":true}`))
+	request.Header.Set("X-Api-Key", testAPIKey)
+	request.Header.Set("Content-Type", "application/json")
+	request.RemoteAddr = "192.0.2.47:12345"
+	response := httptest.NewRecorder()
+	live.Server.Handler().ServeHTTP(response, request)
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), "Open Docbank on the computer running it")
+}
+
 func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	t.Parallel()
 	var starts atomic.Int32
+	var restartRequested atomic.Bool
 	var startupErr error
 	ts, _ := newTestServer(t, func(deps *api.Deps) {
 		profile, descriptor, err := config.LocalFaces()
@@ -40,7 +56,11 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 		t.Cleanup(service.Stop)
 		deps.Processing = service
 		deps.FaceDownloadBytes = func(context.Context) (int64, error) { return 90000000, nil }
-		deps.Faces = &processing.FaceSetup{Service: service, Startup: func(context.Context) error { starts.Add(1); return startupErr }}
+		deps.Faces = &processing.FaceSetup{Service: service, Startup: func(_ context.Context, restart bool) error {
+			starts.Add(1)
+			restartRequested.Store(restart)
+			return startupErr
+		}}
 	})
 	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/faces/plans", nil, nil)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
@@ -70,9 +90,10 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	require.Contains(t, body, "restart kennembed PID 1234 to enable face embeddings")
 	startupErr = nil
 	starts.Store(0)
-	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true})
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, RestartServer: true})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.EqualValues(t, 1, starts.Load())
+	require.True(t, restartRequested.Load())
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/plans", nil, nil)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.NoError(t, json.Unmarshal([]byte(body), &plan))

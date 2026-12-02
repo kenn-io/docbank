@@ -10,6 +10,7 @@ import (
 type FaceSetupApplyRequest struct {
 	PlanFingerprint string `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Consent         bool   `json:"consent"`
+	RestartServer   bool   `json:"restart_server,omitempty"`
 }
 
 func registerFaceSetupRoutes(api huma.API, d Deps) {
@@ -47,7 +48,12 @@ func registerFaceSetupRoutes(api huma.API, d Deps) {
 		if !in.Body.Consent {
 			return nil, NewError(422, "consent_required", "consent is required")
 		}
-		plan, err := d.Faces.Apply(ctx, in.Body.PlanFingerprint)
+		if in.Body.RestartServer {
+			if err := requireLoopbackPeer(ctx, "Open Docbank on the computer running it, then retry turning on face suggestions in People."); err != nil {
+				return nil, err
+			}
+		}
+		plan, err := d.Faces.Apply(ctx, in.Body.PlanFingerprint, in.Body.RestartServer)
 		if err != nil {
 			return nil, fromProcessingError(err)
 		}
