@@ -617,8 +617,31 @@ it("adds a watched folder and offers a restart", async () => {
   expect(screen.getByText(/Matching relative paths continue/)).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Remove folder" }));
   expect(screen.getByText("Remove inbox? Archived documents stay in Docbank.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   await fireEvent.click(screen.getByRole("button", { name: /^Remove$/ }));
   expect(await screen.findByText("No watched folders")).toBeTruthy();
+});
+
+it("shows a destination error beside the field", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], restart_required: false, pending_names: [] }),
+    "GET /api/v1/watches": () => Response.json({ items: [] }),
+    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
+  const destination = screen.getByLabelText("Destination");
+  await fireEvent.input(destination, { target: { value: "Inbox" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Start the destination with / in your archive.",
+  );
+  expect(destination.getAttribute("aria-invalid")).toBe("true");
+  await fireEvent.input(destination, { target: { value: "/Inbox" } });
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("refreshes watched folders when a restart is no longer required", async () => {
