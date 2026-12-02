@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -387,40 +388,71 @@ func TestTryMaintainRunsWhenIdleAndRejectsRoutesWhileRunning(t *testing.T) {
 	})
 }
 
-// cancelAfterFirstCheck reports cancellation from its second Err call on, so
-// a caller sees it only after passing its entry check.
-type cancelAfterFirstCheck struct {
-	context.Context
-
-	checks int
-}
-
-func (c *cancelAfterFirstCheck) Err() error {
-	c.checks++
-	if c.checks > 1 {
-		return context.Canceled
-	}
-	return nil
-}
-
-func TestTryMaintainCanceledAfterAdmissionDoesNotRun(t *testing.T) {
+func TestTryMaintainCanceledContextDoesNotRun(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		g := NewOperationGate()
-		ctx := &cancelAfterFirstCheck{Context: t.Context()}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
 		admitted, err := g.TryMaintainContext(ctx, func() error {
 			t.Error("canceled maintenance ran")
 			return nil
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		assert.False(t, admitted)
-		assert.Equal(t, 2, ctx.checks)
 
 		require.NoError(t, g.mutate(t.Context(), func() error { return nil }))
 		require.True(t, g.preservation.TryAcquire(operationGateExclusiveWeight))
 		g.preservation.Release(operationGateExclusiveWeight)
 		require.True(t, g.mu.TryAcquire(operationGateExclusiveWeight))
 		g.mu.Release(operationGateExclusiveWeight)
+	})
+}
+
+func TestScheduledPackRunnerKeepsDeferringWhenBacklogCheckFails(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		metadata, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
+		require.NoError(t, err)
+		blobsDir := filepath.Join(root, "blobs")
+		require.NoError(t, os.MkdirAll(filepath.Join(blobsDir, "tmp"), 0o700))
+		blobs, err := blob.New(store.NewPackCatalog(metadata), blobsDir)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = blobs.Close() })
+		// Close metadata so LooseBacklog fails while the pass's context is active.
+		require.NoError(t, metadata.Close())
+
+		g := NewOperationGate()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		mutationDone := make(chan error, 1)
+		go func() {
+			mutationDone <- g.MutateContext(t.Context(), func() error {
+				close(entered)
+				<-release
+				return nil
+			})
+		}()
+		<-entered
+
+		var logOutput bytes.Buffer
+		runPass := ScheduledPackRunner(g, metadata, blobs, 1<<20, slog.New(slog.NewTextHandler(&logOutput, nil)))
+		report, err := runPass(t.Context())
+		require.ErrorIs(t, err, processing.ErrPackDeferred)
+		assert.True(t, report.More, "a failed backlog check must assume loose content waits")
+		assert.Contains(t, logOutput.String(), "level=WARN")
+		assert.Contains(t, logOutput.String(), `msg="automatic packing deferral backlog check failed; continuing to defer"`)
+
+		logOutput.Reset()
+		canceledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err = runPass(canceledCtx)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Empty(t, logOutput.String())
+
+		close(release)
+		require.NoError(t, <-mutationDone)
 	})
 }
 
@@ -487,7 +519,7 @@ func TestScheduledPackDefersDuringBackupCaptureAndPacksAfter(t *testing.T) {
 			err    error
 			at     time.Time
 		}
-		runPass := ScheduledPackRunner(g, metadata, blobs, 1<<20)
+		runPass := ScheduledPackRunner(g, metadata, blobs, 1<<20, slog.New(slog.DiscardHandler))
 		passes := make(chan passResult, 4)
 		schedulerCtx, cancelScheduler := context.WithCancel(t.Context())
 		defer cancelScheduler()

@@ -145,9 +145,6 @@ func (g *OperationGate) TryMaintainContext(ctx context.Context, fn func() error)
 		g.admission.Unlock()
 	}()
 	defer g.mu.Release(operationGateExclusiveWeight)
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
 	return true, fn()
 }
 

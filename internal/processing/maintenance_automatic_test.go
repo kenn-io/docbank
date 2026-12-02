@@ -371,10 +371,48 @@ func TestRunPackScheduleRetriesDeferredPassAfterShortDelay(t *testing.T) {
 				assert.Equal(t, 1, strings.Count(logOutput.String(), `msg="automatic packing deferred; vault busy"`),
 					"one log line per run of deferrals")
 				assert.Contains(t, logOutput.String(), "retry="+tt.retry.String())
+				if tt.retry >= tt.interval {
+					assert.Equal(t, 1, strings.Count(logOutput.String(), `msg="automatic packing still deferred; vault busy"`))
+				} else {
+					assert.NotContains(t, logOutput.String(), `msg="automatic packing still deferred; vault busy"`)
+				}
 				assert.Contains(t, logOutput.String(), `msg="automatic packing completed" elapsed=5s`)
+				assert.Contains(t, logOutput.String(), "deferrals=2 deferred_for="+(2*tt.retry).String())
 			})
 		})
 	}
+}
+
+func TestRunPackScheduleWarnsOnceOnLongDeferralAndLogsEmptyRecovery(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var logOutput bytes.Buffer
+		done := make(chan error, 1)
+		go func() {
+			var n int
+			done <- RunPackSchedule(ctx, 3*time.Minute, func(context.Context) (PackReport, error) {
+				n++
+				if n <= 5 {
+					return PackReport{}, ErrPackDeferred
+				}
+				if n == 7 {
+					cancel()
+				}
+				return PackReport{}, nil
+			}, slog.New(slog.NewTextHandler(&logOutput, nil)))
+		}()
+
+		require.ErrorIs(t, <-done, context.Canceled)
+		logs := logOutput.String()
+		assert.Equal(t, 1, strings.Count(logs, `msg="automatic packing deferred; vault busy"`))
+		assert.Equal(t, 1, strings.Count(logs, `msg="automatic packing still deferred; vault busy"`))
+		assert.Contains(t, logs, `level=WARN msg="automatic packing still deferred; vault busy" deferrals=4 deferred_for=3m0s retry=1m0s`)
+		assert.Equal(t, 1, strings.Count(logs, `msg="automatic packing completed"`),
+			"empty recovery logs once to close the deferral streak; later empty passes stay quiet")
+		assert.Contains(t, logs, "blobs=0 raw_bytes=0 packs=0 more=false deferrals=5 deferred_for=5m0s")
+	})
 }
 
 func TestRunPackScheduleDeferralLetsSettleReturn(t *testing.T) {

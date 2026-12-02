@@ -44,7 +44,11 @@ func RunPackSchedule(
 		return err
 	}
 
-	deferring := false
+	var (
+		deferrals      int
+		deferredSince  time.Time
+		warnedDeferral bool
+	)
 	for {
 		// found records whether this run packed anything or left more to pack.
 		var found bool
@@ -58,9 +62,19 @@ func RunPackSchedule(
 		cancelRun()
 		if errors.Is(err, ErrPackDeferred) {
 			retry := min(interval, packDeferralRetry)
-			if !deferring {
-				deferring = true
+			if deferrals == 0 {
+				deferredSince = started
 				logger.Info("automatic packing deferred; vault busy", "retry", retry)
+			}
+			deferrals++
+			deferredFor := started.Sub(deferredSince)
+			if !warnedDeferral && deferredFor >= interval {
+				warnedDeferral = true
+				logger.Warn("automatic packing still deferred; vault busy",
+					"deferrals", deferrals,
+					"deferred_for", deferredFor,
+					"retry", retry,
+				)
 			}
 			// Settle polls again only while loose content waits, so a pass
 			// deferred behind another worker's brief poll still runs.
@@ -69,30 +83,45 @@ func RunPackSchedule(
 			}
 			continue
 		}
-		deferring = false
+		streakDeferrals := deferrals
+		var streakDuration time.Duration
+		if streakDeferrals > 0 {
+			streakDuration = started.Sub(deferredSince)
+			deferrals = 0
+			deferredSince = time.Time{}
+			warnedDeferral = false
+		}
 		if err != nil && ctx.Err() == nil && deadlineExceeded && isCancellationOnly(err) {
 			found = true
-			logger.Warn("automatic packing canceled at interval; retrying",
+			attrs := []any{
 				"interval", interval,
 				"elapsed", elapsed,
 				"blobs", report.Stats.BlobsPacked,
 				"raw_bytes", report.Stats.BytesPacked,
 				"packs", report.Stats.PacksSealed,
 				"error", err,
-			)
+			}
+			if streakDeferrals > 0 {
+				attrs = append(attrs, "deferrals", streakDeferrals, "deferred_for", streakDuration)
+			}
+			logger.Warn("automatic packing canceled at interval; retrying", attrs...)
 		} else if err != nil {
 			return fmt.Errorf("automatic packing: %w", err)
 		} else {
 			stats := report.Stats
 			found = stats.BlobsPacked > 0 || stats.PacksSealed > 0 || report.More
-			if found {
-				logger.Info("automatic packing completed",
+			if found || streakDeferrals > 0 {
+				attrs := []any{
 					"elapsed", elapsed,
 					"blobs", stats.BlobsPacked,
 					"raw_bytes", stats.BytesPacked,
 					"packs", stats.PacksSealed,
 					"more", report.More,
-				)
+				}
+				if streakDeferrals > 0 {
+					attrs = append(attrs, "deferrals", streakDeferrals, "deferred_for", streakDuration)
+				}
+				logger.Info("automatic packing completed", attrs...)
 			}
 		}
 		if err := jobs.Idle(ctx, interval, found); err != nil {
