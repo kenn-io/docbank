@@ -1534,6 +1534,6 @@ func TestWatcherStartsWhenSourceAppears(t *testing.T) {
 		_, err = ing.Store.NodeByPath(ctx, "/archive/report.txt")
 		require.NoError(t, err)
 		cancel()
-		<-result
+		require.ErrorIs(t, <-result, context.Canceled)
 	})
 }
