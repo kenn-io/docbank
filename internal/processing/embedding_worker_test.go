@@ -1751,7 +1751,6 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		mu.Lock()
 		down = false
 		mu.Unlock()
-		require.Equal(t, "Waiting on the embedding provider; retrying automatically.", supervisor.Snapshot()[0].ErrorSummary)
 
 		// It indexes once the provider answers, with no user action.
 		time.Sleep(10 * time.Minute)

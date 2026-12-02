@@ -1291,9 +1291,6 @@ func (worker *EmbeddingWorker) failClaim(ctx context.Context, claim EmbeddingWor
 		}
 		return ErrEmbeddingPersistence
 	}
-	if code == store.EmbeddingFailureProviderUnavailable {
-		worker.reportProviderRetry(ctx, true)
-	}
 	return nil
 }
 

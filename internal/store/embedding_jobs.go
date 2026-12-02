@@ -446,10 +446,13 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			if state != "running" || count < embeddingJobMaxClaims {
 				break
 			}
+			// No live attempt remains to report a result. Retire only the
+			// disposable job; an expired lease cannot publish catalog failure
+			// authority or fabricate a receipt for an interrupted provider call.
 			if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs
-				SET state='failed',failure_code='provider_unavailable',available_at=$1,claim_owner=NULL,lease_expires_at=NULL,updated_at=$2
-				WHERE job_id=$3 AND state='running' AND claim_epoch=$4`,
-				providerRetryAt(at, count).Format(timestampLayout), at.UTC().Format(timestampLayout), claimedID, expiredEpoch); err != nil {
+				SET state='failed',failure_code=$1,available_at=$2,claim_owner=NULL,lease_expires_at=NULL,updated_at=$3
+				WHERE job_id=$4 AND state='running' AND claim_epoch=$5`,
+				EmbeddingFailureProviderUnavailable, providerRetryAt(at, count).Format(timestampLayout), at.UTC().Format(timestampLayout), claimedID, expiredEpoch); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE current_rendition_roots SET active=0,released_at=$1
