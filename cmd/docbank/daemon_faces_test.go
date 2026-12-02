@@ -91,7 +91,6 @@ func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
 	reviewed, err := faceDownloadBytesInDir(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, advisory.DownloadBytes+232589, reviewed)
-
 }
 
 func TestServeFaceSuggestionsFollowSetupAndRestart(t *testing.T) {
