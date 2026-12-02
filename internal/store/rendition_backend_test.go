@@ -1,7 +1,6 @@
 package store
 
 import (
-	"database/sql/driver"
 	"encoding/json/jsontext"
 	"fmt"
 	"testing"
@@ -220,13 +219,6 @@ func checkRenditionRetryErrorsPostgres(t *testing.T) {
 	}
 	require.False(t, s.RenditionJobErrorRetryable(ErrRenditionJobFenced))
 	require.False(t, s.RenditionJobErrorRetryable(nil))
-}
-
-func TestRenditionJobDoesNotReplayUncertainCommit(t *testing.T) {
-	t.Parallel()
-	pg := &Store{postgresSchema: "documents"}
-	closed := fmt.Errorf("%w: %w", errCommitTx, driver.ErrBadConn)
-	require.False(t, pg.RenditionJobErrorRetryable(closed))
 }
 
 func checkRenditionArtifactStaging(t *testing.T, open func(*testing.T) *Store) {

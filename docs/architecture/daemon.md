@@ -237,8 +237,7 @@ Its presence in `docbank jobs` means the daemon can process renditions.
 When a scan or a rendition claim fails, such as on a full disk,
 `extract:plain-text`, `process:vector-indexes`, and `process:renditions` retry
 at a doubling interval up to two minutes.
-A PostgreSQL commit with an unknown outcome stops the rendition worker,
-and a corrupt or fenced pack store stops `process:vector-indexes`.
+A corrupt or fenced pack store stops `process:vector-indexes`.
 Configured watched inboxes add one `watch:<name>` runner each.
 
 All derived-data writes take the ordinary mutation side of the daemon operation

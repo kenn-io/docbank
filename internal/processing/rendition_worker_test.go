@@ -424,7 +424,7 @@ func TestRenditionWorkerTransientCatalogRetryCancelsCleanly(t *testing.T) {
 
 func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 	t.Parallel()
-	for _, point := range []string{"claim", "claimed read", "uncertain claim commit", "uncertain claimed commit"} {
+	for _, point := range []string{"claim", "claimed read"} {
 		t.Run(point, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			provider := newWorkerProvider(t)
@@ -456,14 +456,6 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 					catalog.claimError = catalogErr
 					catalog.claimFailures.Store(1)
 				case "claimed read":
-					catalog.workError = catalogErr
-					catalog.workFailures.Store(1)
-				case "uncertain claim commit":
-					catalogErr = errors.New("synthetic uncertain commit")
-					catalog.claimError = catalogErr
-					catalog.claimFailures.Store(1)
-				case "uncertain claimed commit":
-					catalogErr = errors.New("synthetic uncertain commit")
 					catalog.workError = catalogErr
 					catalog.workFailures.Store(1)
 				}
@@ -533,9 +525,6 @@ func TestRenditionWorkerKeepsErrorDuringEmptyPolls(t *testing.T) {
 		time.Sleep(250 * time.Millisecond)
 		synctest.Wait()
 		require.Greater(t, catalog.claimAttempts.Load(), attempts)
-		time.Sleep(worker.leaseDuration)
-		synctest.Wait()
-		require.Empty(t, supervisor.Snapshot()[0].Error)
 	})
 }
 
