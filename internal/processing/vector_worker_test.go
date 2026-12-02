@@ -479,7 +479,6 @@ func TestIndexWorkerRestoresAndSearchesLargeDimensionVectors(t *testing.T) {
 type retryAbandonIndexCatalog struct {
 	*fakeIndexCatalog
 	reserved  bool
-	outage    bool
 	abandoned int
 }
 
@@ -492,16 +491,9 @@ func (c *retryAbandonIndexCatalog) ClaimVectorIndexBuild(ctx context.Context, sp
 	return claim, claimed, err
 }
 
-func (c *retryAbandonIndexCatalog) PublishVectorIndexGeneration(ctx context.Context, claim store.VectorIndexBuildClaim, id string, at time.Time) error {
-	if c.outage {
-		return errIndexOutage
-	}
-	return c.fakeIndexCatalog.PublishVectorIndexGeneration(ctx, claim, id, at)
-}
-
 func (c *retryAbandonIndexCatalog) AbandonVectorIndexBuild(_ context.Context, claim store.VectorIndexBuildClaim, _ time.Time) error {
-	if c.outage {
-		return errIndexOutage
+	if c.abandonErr != nil {
+		return c.abandonErr
 	}
 	if claim == c.claim {
 		c.reserved = false
@@ -510,27 +502,27 @@ func (c *retryAbandonIndexCatalog) AbandonVectorIndexBuild(_ context.Context, cl
 	return nil
 }
 
-var errIndexOutage = errors.New("synthetic index storage outage")
-
 func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fixture, space := newIndexCatalogFixture(t)
-		catalog := &retryAbandonIndexCatalog{fakeIndexCatalog: fixture, outage: true}
+		outage := errors.New("synthetic index storage outage")
+		fixture.publishErr, fixture.abandonErr = outage, outage
+		catalog := &retryAbandonIndexCatalog{fakeIndexCatalog: fixture}
 		worker := newIndexWorkerForTest(t, fixture)
 		worker.catalog = catalog
-		worker.retryable = func(err error) bool { return errors.Is(err, errIndexOutage) }
+		worker.retryable = func(err error) bool { return errors.Is(err, outage) }
 		ctx := t.Context()
 		supervisor := jobs.New(ctx, nil)
 		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
 		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
 		synctest.Wait()
 		require.True(t, catalog.reserved)
-		assert.Contains(t, supervisor.Snapshot()[0].Error, errIndexOutage.Error())
+		assert.Contains(t, supervisor.Snapshot()[0].Error, outage.Error())
 		time.Sleep(time.Millisecond)
 		synctest.Wait()
-		assert.Contains(t, supervisor.Snapshot()[0].Error, errIndexOutage.Error())
-		catalog.outage = false
+		assert.Contains(t, supervisor.Snapshot()[0].Error, outage.Error())
+		fixture.publishErr, fixture.abandonErr = nil, nil
 		time.Sleep(2 * time.Millisecond)
 		synctest.Wait()
 		assert.Equal(t, 1, catalog.abandoned)
