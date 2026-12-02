@@ -162,6 +162,15 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 	if _, local := errors.AsType[*ingest.SourceAccessError](err); local {
 		return err
 	}
+	if retryable(err) {
+		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, err)
+	}
+	if changed := file.Unchanged(); changed != nil {
+		if errors.Is(changed, ingest.ErrSourceChanged) {
+			return changed
+		}
+		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, changed)
+	}
 	if p.opts.Watch && errors.Is(err, store.ErrPushSourceTrashed) {
 		p.mu.Lock()
 		_, reported := p.trashed[file.Ref]
@@ -173,15 +182,6 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 			}
 		}
 		return &ingest.RetryAfterError{After: max(p.opts.Folder.SettleTime.Std(), time.Second), Err: err}
-	}
-	if retryable(err) {
-		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, err)
-	}
-	if changed := file.Unchanged(); changed != nil {
-		if errors.Is(changed, ingest.ErrSourceChanged) {
-			return changed
-		}
-		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, changed)
 	}
 	return p.reject(ctx, file.Ref, err)
 }
