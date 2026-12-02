@@ -7,7 +7,6 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -251,9 +250,8 @@ func requireUploadEnvelopeEnd(multipartReader *multipart.Reader) error {
 }
 
 func uploadMultipartReadError(err error, detail string) *Error {
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return NewError(http.StatusRequestTimeout, "upload_timeout", "upload stopped after inactivity")
+	if problem := uploadTimeoutError(err); problem != nil {
+		return problem
 	}
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return NewError(http.StatusRequestEntityTooLarge, "too_large", detail+": "+err.Error())
@@ -313,10 +311,10 @@ func uploadMediaType(value string) (string, error) {
 func uploadError(err error) *Error {
 	var maxBytesErr *http.MaxBytesError
 	var apiErr *Error
-	var netErr net.Error
+	if problem := uploadTimeoutError(err); problem != nil {
+		return problem
+	}
 	switch {
-	case errors.As(err, &netErr) && netErr.Timeout():
-		return NewError(http.StatusRequestTimeout, "upload_timeout", "upload stopped after inactivity")
 	case errors.As(err, &apiErr):
 		return apiErr
 	case errors.Is(err, ingest.ErrUploadDigestMismatch):

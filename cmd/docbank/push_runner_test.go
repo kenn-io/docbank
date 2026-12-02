@@ -749,53 +749,32 @@ func TestPushContinuesPastARejectedFile(t *testing.T) {
 
 func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		f.unavailable.Store(1)
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
-		opts := options(dir)
-		opts.Watch = true
-		opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
-		opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
-		events := make(chan string, 4)
-		opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
-		assert.Equal(t, "added", next(t, events, "an upload"))
-		assert.EqualValues(t, 2, f.uploads.Load(), "the refused upload is retried")
-		assert.Empty(t, done, "an unavailable daemon does not end watch mode")
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
-	})
-}
-
-func TestPushWatchRetriesAfterUploadTimeout(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		f.unavailable.Store(1)
-		f.uploadFailureStatus.Store(http.StatusRequestTimeout)
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
-		opts := options(dir)
-		opts.Watch = true
-		opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
-		opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
-		events := make(chan string, 4)
-		opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
-		assert.Equal(t, "added", next(t, events, "an upload"))
-		assert.EqualValues(t, 2, f.uploads.Load(), "the refused upload is retried")
-		assert.Empty(t, done, "an upload timeout does not end watch mode")
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
-	})
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusRequestTimeout} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				f.unavailable.Store(1)
+				f.uploadFailureStatus.Store(int64(status))
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+				opts := options(dir)
+				opts.Watch = true
+				opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
+				opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
+				events := make(chan string, 4)
+				opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+				assert.Equal(t, "added", next(t, events, "an upload"))
+				assert.EqualValues(t, 2, f.uploads.Load(), "the refused upload is retried")
+				assert.Empty(t, done, "an unavailable daemon does not end watch mode")
+				cancel()
+				require.ErrorIs(t, <-done, context.Canceled)
+			})
+		})
+	}
 }
 
 func TestPushRefusesTheNameOfAConfiguredDaemonWatch(t *testing.T) {

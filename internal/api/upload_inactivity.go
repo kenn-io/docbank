@@ -11,6 +11,14 @@ import (
 
 const uploadInactivity = 5 * time.Minute
 
+func uploadTimeoutError(err error) *Error {
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return NewError(http.StatusRequestTimeout, "upload_timeout", "upload stopped after inactivity")
+	}
+	return nil
+}
+
 // uploadBody limits time spent waiting for the next bytes, excluding work
 // performed by the consumer between reads.
 type uploadBody struct {

@@ -1,9 +1,12 @@
 package api_test
 
 import (
+	"encoding/base64"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -11,46 +14,106 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/store"
 )
 
-func TestStalledUploadReleasesMaintenance(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		gate := api.NewOperationGate()
-		server, store := newBubbleTestServer(t, func(d *api.Deps) { d.Gate = gate })
-		reader, writer := io.Pipe()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("%s/api/v1/uploads?parent_id=%d&name=test.txt", server.URL, store.RootID()), reader)
-		require.NoError(t, err)
-		req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
-		req.Header.Set(api.BlobHashHeader, uploadIdentity([]byte("hello world")))
-		req.Header.Set(api.BlobSizeHeader, "11")
-		uploadDone := make(chan struct{})
-		go func() {
-			resp, _ := server.Client().Do(req)
-			if resp != nil {
-				_ = resp.Body.Close()
+func TestUploadInactivityRoutes(t *testing.T) {
+	for _, kind := range []string{"upload", "push", "replacement", "mailbox", "transfer", "package"} {
+		for _, stalled := range []bool{true, false} {
+			name := "progress"
+			if stalled {
+				name = "stalled"
 			}
-			close(uploadDone)
-		}()
-		_, err = io.WriteString(writer, "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.txt\"\r\n\r\nhello")
-		require.NoError(t, err)
-		synctest.Wait()
-		maintenance := make(chan error, 1)
-		go func() { maintenance <- gate.MaintainContext(t.Context(), func() error { return nil }) }()
-		synctest.Wait()
-		select {
-		case <-maintenance:
-			t.Fatal("maintenance started during upload")
-		default:
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					server, catalog := newBubbleTestServer(t, nil)
+					raw := "Subject: Synthetic\r\n\r\nBody\r\n"
+					hash := testHash(raw)
+					method, path := http.MethodPut, ""
+					headers := make(http.Header)
+					headers.Set(api.BlobHashHeader, hash)
+					headers.Set(api.BlobSizeHeader, strconv.Itoa(len(raw)))
+					prefix, suffix := "", ""
+					switch kind {
+					case "upload", "push":
+						method = http.MethodPost
+						path = fmt.Sprintf("/api/v1/uploads?parent_id=%d&name=test.txt", catalog.RootID())
+						if kind == "push" {
+							path = "/api/v1/push/uploads?parent_path=%2F&name=test.txt&push_name=laptop&source_ref=test.txt&run_id=00000000-0000-4000-8000-000000000001"
+						}
+						headers.Set("Content-Type", "multipart/form-data; boundary=test")
+						prefix = "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.txt\"\r\n\r\n"
+						suffix = "\r\n--test--\r\n"
+					case "replacement":
+						node := createFileWithContent(t, server, catalog, "/test.txt", "old")
+						path = fmt.Sprintf("/api/v1/nodes/%d/content", node.ID)
+						headers.Set("If-Match", fmt.Sprint(node.Revision))
+					case "mailbox", "package":
+						format := "mbox"
+						path = "/api/v1/mailbox/containers/synthetic/chunks/0"
+						if kind == "package" {
+							format = "zip"
+							path = "/api/v1/packages/containers/synthetic/chunks/0"
+						}
+						_, err := catalog.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: "synthetic", Owner: "vault:" + catalog.VaultID(), SHA256: hash, Size: int64(len(raw)), Format: format})
+						require.NoError(t, err)
+					case "transfer":
+						method, path = http.MethodPost, "/api/v1/mailbox/transfers"
+						require.NoError(t, catalog.RegisterMailboxArchive(t.Context(), store.MailboxArchive{ID: "synthetic", Owner: "vault:" + catalog.VaultID(), Description: "Synthetic"}))
+						declaration, err := json.Marshal(store.MailboxTransferRequest{ArchiveID: "synthetic", Reference: "one", SHA256: hash, Size: int64(len(raw)), Settings: "synthetic", DestinationID: catalog.RootID(), Name: "one.eml"})
+						require.NoError(t, err)
+						headers.Set("X-Docbank-Transfer", base64.RawURLEncoding.EncodeToString(declaration))
+					}
+					reader, writer := io.Pipe()
+					req, err := http.NewRequestWithContext(t.Context(), method, server.URL+path, reader)
+					require.NoError(t, err)
+					req.Header = headers
+					response := make(chan *http.Response, 1)
+					go func() { resp, _ := server.Client().Do(req); response <- resp }()
+					_, err = io.WriteString(writer, prefix+raw[:5])
+					require.NoError(t, err)
+					synctest.Wait()
+					if stalled {
+						gc := make(chan int, 1)
+						go func() {
+							resp, _ := do(t, server, http.MethodPost, "/api/v1/gc", nil, map[string]any{"run": true})
+							gc <- resp.StatusCode
+						}()
+						synctest.Wait()
+						select {
+						case <-gc:
+							t.Fatal("GC finished during upload")
+						default:
+						}
+						time.Sleep(5 * time.Minute)
+						resp := <-response
+						require.NotNil(t, resp)
+						body, err := io.ReadAll(resp.Body)
+						require.NoError(t, err)
+						require.NoError(t, resp.Body.Close())
+						require.Equal(t, http.StatusRequestTimeout, resp.StatusCode, string(body))
+						require.Contains(t, string(body), "upload_timeout")
+						require.Equal(t, http.StatusOK, <-gc)
+						_ = writer.Close()
+						resp, bodyText := do(t, server, http.MethodPost, "/api/v1/nodes", nil, map[string]any{"parent_id": catalog.RootID(), "name": "after", "kind": "dir"})
+						require.Equal(t, http.StatusCreated, resp.StatusCode, strings.TrimSpace(bodyText))
+					} else {
+						time.Sleep(4 * time.Minute)
+						_, err = io.WriteString(writer, raw[5:]+suffix)
+						require.NoError(t, err)
+						require.NoError(t, writer.Close())
+						resp := <-response
+						require.NotNil(t, resp)
+						body, err := io.ReadAll(resp.Body)
+						require.NoError(t, err)
+						require.NoError(t, resp.Body.Close())
+						require.True(t, resp.StatusCode >= 200 && resp.StatusCode < 300, "%d: %s", resp.StatusCode, body)
+					}
+				})
+			})
 		}
-		time.Sleep(5 * time.Minute)
-		require.NoError(t, <-maintenance)
-		_ = writer.Close()
-		<-uploadDone
-		resp, body := do(t, server, http.MethodPost, "/api/v1/nodes", nil, map[string]any{"parent_id": store.RootID(), "name": "after", "kind": "dir"})
-		require.Equal(t, http.StatusCreated, resp.StatusCode, strings.TrimSpace(body))
-	})
+	}
 }
-
 func TestStalledUploadHeaderReturnsRetryableTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, _ := newBubbleTestServer(t, nil)
@@ -74,44 +137,5 @@ func TestStalledUploadHeaderReturnsRetryableTimeout(t *testing.T) {
 		require.Equal(t, http.StatusRequestTimeout, resp.StatusCode)
 		_ = resp.Body.Close()
 		_ = writer.Close()
-	})
-}
-
-func TestStalledContentReplacementReleasesMaintenance(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		gate := api.NewOperationGate()
-		server, store := newBubbleTestServer(t, func(d *api.Deps) { d.Gate = gate })
-		node := createFileWithContent(t, server, store, "/test.txt", "old")
-		reader, writer := io.Pipe()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, fmt.Sprintf("%s/api/v1/nodes/%d/content", server.URL, node.ID), reader)
-		require.NoError(t, err)
-		req.Header.Set("If-Match", fmt.Sprint(node.Revision))
-		req.Header.Set(api.BlobHashHeader, uploadIdentity([]byte("hello world")))
-		req.Header.Set(api.BlobSizeHeader, "11")
-		uploadDone := make(chan struct{})
-		go func() {
-			resp, _ := server.Client().Do(req)
-			if resp != nil {
-				_ = resp.Body.Close()
-			}
-			close(uploadDone)
-		}()
-		_, err = io.WriteString(writer, "hello")
-		require.NoError(t, err)
-		synctest.Wait()
-		maintenance := make(chan error, 1)
-		go func() { maintenance <- gate.MaintainContext(t.Context(), func() error { return nil }) }()
-		synctest.Wait()
-		select {
-		case <-maintenance:
-			t.Fatal("maintenance started during replacement")
-		default:
-		}
-		time.Sleep(5 * time.Minute)
-		require.NoError(t, <-maintenance)
-		_ = writer.Close()
-		<-uploadDone
-		resp, body := do(t, server, http.MethodPost, "/api/v1/nodes", nil, map[string]any{"parent_id": store.RootID(), "name": "after", "kind": "dir"})
-		require.Equal(t, http.StatusCreated, resp.StatusCode, strings.TrimSpace(body))
 	})
 }

@@ -80,6 +80,9 @@ func writeMailboxError(w http.ResponseWriter, err error) {
 }
 
 func mailboxError(err error) *Error {
+	if problem := uploadTimeoutError(err); problem != nil {
+		return problem
+	}
 	if problem, ok := errors.AsType[*Error](err); ok {
 		return problem
 	}
