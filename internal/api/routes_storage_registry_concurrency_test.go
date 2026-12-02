@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
@@ -97,5 +98,126 @@ func TestStorageRegistrationSerializesConcurrentWatchSave(t *testing.T) {
 		stores, err := catalog.BlobStores(t.Context())
 		require.NoError(t, err)
 		require.Len(t, stores, 2)
+	})
+}
+
+func TestSavedWatchReservesCheckoutDestination(t *testing.T) {
+	s := checkoutService(t)
+	s.creationLock = nil
+	asset := checkoutPhoto(t, s, "photo.jpg", "photo")
+	selection := store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}
+	checkout, _ := completedCheckout(t, s, selection)
+	var snapshot bytes.Buffer
+	require.NoError(t, s.Store.ExportMetadata(t.Context(), &snapshot))
+	s = checkoutService(t)
+	s.creationLock = nil
+	require.NoError(t, s.Store.ImportMetadata(t.Context(), bytes.NewReader(snapshot.Bytes())))
+	source := t.TempDir()
+	cfg := s.Config
+	cfg.Server.APIKey = "test-key"
+	server := NewServer(Deps{Store: s.Store, Blobs: s.Blobs, VaultRoot: s.VaultRoot, Cfg: cfg, Settings: NewLiveSettings(cfg), Gate: NewOperationGate()})
+	t.Cleanup(server.Close)
+	data, err := json.Marshal(config.WatchSettings{Name: "inbox", Source: source, Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true})
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1/api/v1/settings/watches", bytes.NewReader(data))
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("X-Api-Key", cfg.Server.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, req)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	_, _, _, root, err := s.Prepare(t.Context(), selection, source, 0)
+	require.ErrorContains(t, err, "destination overlaps")
+	require.Nil(t, root)
+	_, _, err = s.PrepareOperation(t.Context(), checkout.ID, store.StorageOperationKindPhotoCheckoutRebind, source)
+	require.ErrorContains(t, err, "destination overlaps")
+}
+
+func TestWatchSaveWaitsForCheckoutCreation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := checkoutService(t)
+		s.creationLock = nil
+		asset := checkoutPhoto(t, s, "photo.jpg", "photo")
+		selection := store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}
+		source := t.TempDir()
+		cfg := s.Config
+		cfg.Server.APIKey = "test-key"
+		server := NewServer(Deps{Store: s.Store, Blobs: s.Blobs, VaultRoot: s.VaultRoot, Cfg: cfg, Settings: NewLiveSettings(cfg), Gate: NewOperationGate()})
+		t.Cleanup(server.Close)
+		data, err := json.Marshal(config.WatchSettings{Name: "inbox", Source: source, Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true})
+		require.NoError(t, err)
+		result := make(chan *httptest.ResponseRecorder, 1)
+		s.Mutate = func(ctx context.Context, fn func() error) error {
+			go func() {
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1/api/v1/settings/watches", bytes.NewReader(data))
+				req.RemoteAddr = "127.0.0.1:1234"
+				req.Header.Set("X-Api-Key", cfg.Server.APIKey)
+				req.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				server.Handler().ServeHTTP(response, req)
+				result <- response
+			}()
+			synctest.Wait()
+			select {
+			case <-result:
+				t.Fatal("watch save completed before checkout creation")
+			default:
+			}
+			return fn()
+		}
+		_, _, _, root, err := s.Prepare(t.Context(), selection, source, 0)
+		require.NoError(t, err)
+		require.NoError(t, root.Close())
+		response := <-result
+		require.Equal(t, http.StatusUnprocessableEntity, response.Code, response.Body.String())
+	})
+}
+
+func TestWatchSaveWaitsForCheckoutRebind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := checkoutService(t)
+		asset := checkoutPhoto(t, s, "photo.jpg", "photo")
+		checkout, _ := completedCheckout(t, s, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
+		var snapshot bytes.Buffer
+		require.NoError(t, s.Store.ExportMetadata(t.Context(), &snapshot))
+		s = checkoutService(t)
+		s.creationLock = nil
+		require.NoError(t, s.Store.ImportMetadata(t.Context(), bytes.NewReader(snapshot.Bytes())))
+		source := checkout.Destination
+		cfg := s.Config
+		cfg.Server.APIKey = "test-key"
+		server := NewServer(Deps{Store: s.Store, Blobs: s.Blobs, VaultRoot: s.VaultRoot, Cfg: cfg, Settings: NewLiveSettings(cfg), Gate: NewOperationGate()})
+		t.Cleanup(server.Close)
+		data, err := json.Marshal(config.WatchSettings{Name: "inbox", Source: source, Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true})
+		require.NoError(t, err)
+		prepared, _, err := s.PrepareOperation(t.Context(), checkout.ID, store.StorageOperationKindPhotoCheckoutRebind, source)
+		require.NoError(t, err)
+		result := make(chan *httptest.ResponseRecorder, 1)
+		s.Mutate = func(ctx context.Context, fn func() error) error {
+			if creationMu.TryAcquire(1) {
+				creationMu.Release(1)
+				return fn()
+			}
+			go func() {
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1/api/v1/settings/watches", bytes.NewReader(data))
+				req.RemoteAddr = "127.0.0.1:1234"
+				req.Header.Set("X-Api-Key", cfg.Server.APIKey)
+				req.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				server.Handler().ServeHTTP(response, req)
+				result <- response
+			}()
+			synctest.Wait()
+			select {
+			case <-result:
+				t.Fatal("watch save completed before checkout rebind")
+			default:
+			}
+			return fn()
+		}
+		err = s.RunInspection(t.Context(), prepared)
+		require.NoError(t, err)
+		response := <-result
+		require.Equal(t, http.StatusUnprocessableEntity, response.Code, response.Body.String())
 	})
 }

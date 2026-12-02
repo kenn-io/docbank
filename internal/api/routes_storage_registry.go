@@ -439,9 +439,9 @@ func validateStorageNamespace(
 			if overlap {
 				return NewError(http.StatusConflict, "storage_namespace_overlap", fmt.Sprintf("binding %q overlaps reserved checkout %s", bindingName, checkoutID))
 			}
-			watches, err := storageProtectedWatches(d)
+			watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches)
 			if err != nil {
-				return err
+				return NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
 			}
 			watchName, watchOverlap, err := ingest.WatchBindingOverlap(
 				ctx, watches, binding,
@@ -645,12 +645,12 @@ func blobStoreSpec(item store.BlobStore) blob.StoreSpec {
 	}
 }
 
-func storageProtectedWatches(d Deps) ([]config.WatchConfig, error) {
-	saved, err := config.Load(d.VaultRoot)
+func protectedWatches(vaultRoot string, startup []config.WatchConfig) ([]config.WatchConfig, error) {
+	saved, err := config.Load(vaultRoot)
 	if err != nil {
-		return nil, NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
+		return nil, err
 	}
-	watches := append([]config.WatchConfig{}, d.Cfg.Watches...)
+	watches := append([]config.WatchConfig{}, startup...)
 	return append(watches, saved.Watches...), nil
 }
 
@@ -659,9 +659,9 @@ func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBin
 		return nil, nil
 	}
 	paths := []string{d.VaultRoot, binding.Path}
-	watches, err := storageProtectedWatches(d)
+	watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches)
 	if err != nil {
-		return nil, err
+		return nil, NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
 	}
 	for _, watch := range watches {
 		paths = append(paths, watch.Source)
