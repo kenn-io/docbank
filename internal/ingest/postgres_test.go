@@ -20,13 +20,10 @@ func postgresStagingFixture(t *testing.T, options blob.Options) ingesterTestFixt
 	dir := t.TempDir()
 	s, err := store.OpenPostgres(t.Context(), connection, cfg, dir)
 	require.NoError(t, err)
-	fixture := ingesterFixtureWithStore(t, s, dir, options)
-	fixture.postgres = true
-	return fixture
+	return ingesterFixtureWithStore(t, s, dir, options)
 }
 
 func TestFilesystemImportPostgres(t *testing.T) {
-	t.Parallel()
 	for _, scenario := range []struct {
 		name  string
 		check func(*testing.T, ingesterFixtureFactory)
@@ -51,13 +48,11 @@ func TestFilesystemImportPostgres(t *testing.T) {
 			t.Helper()
 			checkRerunDoesNotStageHeldContent(t, postgresStagingFixture)
 		}},
-		{"RerunDoesNotStageCollisionOrRenamedFile", func(t *testing.T, _ ingesterFixtureFactory) {
-			t.Helper()
-			checkRerunDoesNotStageCollisionOrRenamedFile(t, postgresStagingFixture)
-		}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			t.Parallel()
+			if scenario.name != "RerunDoesNotStageHeldContent" {
+				t.Parallel()
+			}
 			scenario.check(t, postgresIngesterFixture)
 		})
 	}

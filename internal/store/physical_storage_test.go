@@ -132,7 +132,6 @@ func TestHeldPhysicalReceiptsMatchAuthority(t *testing.T) {
 		held, err := s.HeldPhysical(t.Context(), hash)
 		require.NoError(t, err)
 		assert.Equal(t, want, held)
-		require.NoError(t, s.RecordBlob(t.Context(), hash, sizes[hash], held))
 	}
 	_, err = s.HeldPhysical(t.Context(), orphaned)
 	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)

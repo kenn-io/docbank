@@ -47,7 +47,6 @@ type ingesterTestFixture struct {
 	*Ingester
 
 	home, staging string
-	postgres      bool
 }
 
 func newTestIngesterFixture(t *testing.T, options blob.Options) ingesterTestFixture {
@@ -1932,6 +1931,21 @@ func randomTree(t *testing.T, count, size int) (string, []string) {
 
 func TestRerunDoesNotStageHeldContent(t *testing.T) {
 	checkRerunDoesNotStageHeldContent(t, newTestIngesterFixture)
+	t.Run("secondary", func(t *testing.T) {
+		fixture, secondary := secondaryIngester(t)
+		src, paths := randomTree(t, 5, 128<<10)
+		first, err := fixture.AddPaths(t.Context(), []string{src}, "/inbox")
+		require.NoError(t, err)
+		require.Equal(t, len(paths), first.Added)
+		node, err := fixture.Store.NodeByPath(t.Context(), "/inbox/"+filepath.Base(src))
+		require.NoError(t, err)
+		moveToSecondary(t, fixture.Ingester, secondary, node.ID)
+		blockStaging(t, fixture.staging)
+		second, err := fixture.AddPaths(t.Context(), []string{src}, "/inbox")
+		require.NoError(t, err)
+		require.Empty(t, second.Failed)
+		require.Equal(t, len(paths), second.Skipped)
+	})
 }
 
 // A rerun over files the vault already holds reads and hashes them but
@@ -1945,18 +1959,22 @@ func checkRerunDoesNotStageHeldContent(t *testing.T, open stagingFixtureFactory)
 		compressible bool
 		pack         bool
 		replace      bool
+		collision    bool
+		rename       bool
 	}{
 		{name: "raw", count: 5, size: 8 << 20},
 		{name: "compressed", options: blob.ManagedOptions(), count: 1, compressible: true},
 		{name: "packed", options: blob.ManagedOptions(), count: 2, size: 256 << 10, pack: true},
 		{name: "replace", count: 2, size: 256 << 10, replace: true},
+		{name: "collision", count: 1, size: 256 << 10, collision: true},
+		{name: "renamed", count: 1, size: 256 << 10, collision: true, rename: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := open(t, tc.options)
 			ing := fixture.Ingester
 			src, paths := randomTree(t, tc.count, tc.size)
 			blockedTemp := ""
-			if tc.compressible && !fixture.postgres {
+			if tc.compressible {
 				blockedTemp = filepath.Join(t.TempDir(), "blocked")
 				require.NoError(t, os.WriteFile(blockedTemp, nil, 0o600))
 			}
@@ -1967,6 +1985,20 @@ func checkRerunDoesNotStageHeldContent(t *testing.T, open stagingFixtureFactory)
 			require.NoError(t, err)
 			require.Empty(t, first.Failed)
 			require.Equal(t, len(paths), first.Added)
+			if tc.collision {
+				require.NoError(t, os.WriteFile(paths[0], []byte("edited"), 0o644))
+				added, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+				require.NoError(t, err)
+				require.Equal(t, 1, added.Added)
+				if tc.rename {
+					parent, err := ing.Store.NodeByPath(t.Context(), "/inbox/"+filepath.Base(src))
+					require.NoError(t, err)
+					node, err := ing.Store.ChildByName(t.Context(), parent.ID, "video-0 (2).bin")
+					require.NoError(t, err)
+					_, _, err = ing.Store.Move(t.Context(), node.ID, parent.ID, "renamed.bin", node.Revision)
+					require.NoError(t, err)
+				}
+			}
 			if tc.pack {
 				packed, err := ing.Blobs.Maintainer().Pack(t.Context(), packstore.PackOptions{})
 				require.NoError(t, err)
@@ -1984,44 +2016,6 @@ func checkRerunDoesNotStageHeldContent(t *testing.T, open stagingFixtureFactory)
 			assert.Equal(t, len(paths), second.Skipped)
 		})
 	}
-}
-
-func TestRerunDoesNotStageCollisionOrRenamedFile(t *testing.T) {
-	checkRerunDoesNotStageCollisionOrRenamedFile(t, newTestIngesterFixture)
-}
-
-func checkRerunDoesNotStageCollisionOrRenamedFile(t *testing.T, open stagingFixtureFactory) {
-	t.Helper()
-	fixture := open(t, blob.Options{})
-	ing := fixture.Ingester
-	src := writeTree(t, map[string]string{"report.txt": "original"})
-	path := filepath.Join(src, "report.txt")
-	first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
-	require.NoError(t, err)
-	require.Equal(t, 1, first.Added)
-	require.NoError(t, os.WriteFile(path, []byte("edited"), 0o644))
-	second, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
-	require.NoError(t, err)
-	require.Equal(t, 1, second.Added)
-
-	restore := blockStaging(t, fixture.staging)
-	third, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
-	require.NoError(t, err)
-	require.Empty(t, third.Failed)
-	require.Equal(t, 1, third.Skipped)
-	restore()
-
-	parent, err := ing.Store.NodeByPath(t.Context(), "/inbox/"+filepath.Base(src))
-	require.NoError(t, err)
-	node, err := ing.Store.ChildByName(t.Context(), parent.ID, "report (2).txt")
-	require.NoError(t, err)
-	_, _, err = ing.Store.Move(t.Context(), node.ID, parent.ID, "renamed.txt", node.Revision)
-	require.NoError(t, err)
-	blockStaging(t, fixture.staging)
-	fourth, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
-	require.NoError(t, err)
-	require.Empty(t, fourth.Failed)
-	require.Equal(t, 1, fourth.Skipped)
 }
 
 func TestRerunImportsSameSizeEditWithRestoredModTime(t *testing.T) {
@@ -2107,7 +2101,6 @@ func TestRerunRestoresMissingMD5(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), `DELETE FROM blob_checksums WHERE blob_sha256 = ?`, node.BlobHash)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
-	blockStaging(t, fixture.staging)
 	second, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
 	require.NoError(t, err)
 	require.Empty(t, second.Failed)

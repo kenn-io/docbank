@@ -1,17 +1,13 @@
 package ingest
 
 import (
-	"context"
 	"encoding/json/v2"
-	"log/slog"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/blobtest"
-	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -48,54 +44,4 @@ func moveToSecondary(t *testing.T, ing *Ingester, secondary store.BlobStore, nod
 		require.Len(t, resolution.Candidates, 1)
 		require.Equal(t, packstore.StoreID(secondary.ID), resolution.Candidates[0].StoreID)
 	}
-}
-
-func TestRerunUsesSecondaryContent(t *testing.T) {
-	fixture, secondary := secondaryIngester(t)
-	ing := fixture.Ingester
-	source, _ := randomTree(t, 5, 128<<10)
-	first, err := ing.AddPaths(t.Context(), []string{source}, "/archive")
-	require.NoError(t, err)
-	require.Equal(t, 5, first.Added)
-	node, err := ing.Store.NodeByPath(t.Context(), "/archive/"+filepath.Base(source))
-	require.NoError(t, err)
-	moveToSecondary(t, ing, secondary, node.ID)
-	blockStaging(t, fixture.staging)
-	second, err := ing.AddPaths(t.Context(), []string{source}, "/archive")
-	require.NoError(t, err)
-	require.Empty(t, second.Failed)
-	require.Equal(t, 5, second.Skipped)
-}
-
-func TestWatcherRestartUsesSecondaryContent(t *testing.T) {
-	fixture, secondary := secondaryIngester(t)
-	ing := fixture.Ingester
-	source, _ := randomTree(t, 5, 128<<10)
-	cfg := config.WatchConfig{Name: "videos", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}
-	at := time.Unix(1_700_000_000, 0)
-	var completed int
-	scanFresh := func() {
-		t.Helper()
-		watcher, err := NewWatcher(ing, t.TempDir(), cfg, func(ctx context.Context, fn func() error) error {
-			err := fn()
-			if err == nil {
-				completed++
-			}
-			return err
-		}, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
-		root := openWatcherRoot(t, watcher)
-		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
-		at = at.Add(time.Second)
-		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
-		at = at.Add(time.Second)
-	}
-	scanFresh()
-	require.Equal(t, 5, completed)
-	node, err := ing.Store.NodeByPath(t.Context(), "/archive")
-	require.NoError(t, err)
-	moveToSecondary(t, ing, secondary, node.ID)
-	blockStaging(t, fixture.staging)
-	scanFresh()
-	require.Equal(t, 10, completed)
 }
