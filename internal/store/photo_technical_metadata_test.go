@@ -43,7 +43,7 @@ func photoTimestamp(raw, normalized string, precision document.SourceMetadataTim
 			Precision: precision, Timezone: timezone, Offset: offset}}
 }
 
-func photoCanonical(t *testing.T, fields ...document.SourceMetadataFieldV1) []byte {
+func photoCanonical(t testing.TB, fields ...document.SourceMetadataFieldV1) []byte {
 	t.Helper()
 	canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{
 		ContractVersion: document.SourceMetadataContractV1, Fields: fields,

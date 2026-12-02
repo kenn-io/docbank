@@ -1100,7 +1100,7 @@ func TestV090CutoverPublicationFailureRestoresReleasedDatabase(t *testing.T) { /
 	require.NoError(t, s.Close())
 }
 
-func createV090Fixture(t *testing.T, path string, driver docsqlite.Driver) v090Fixture {
+func createV090Fixture(t testing.TB, path string, driver docsqlite.Driver) v090Fixture {
 	t.Helper()
 	db, err := driver.Open(path, docsqlite.OpenOptions{
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,

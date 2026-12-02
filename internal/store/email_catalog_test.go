@@ -27,12 +27,12 @@ type emailFixture struct {
 	bytes       map[string][]byte
 }
 
-func newEmailFixture(t *testing.T, s *Store, name string) emailFixture {
+func newEmailFixture(t testing.TB, s *Store, name string) emailFixture {
 	t.Helper()
 	return newEmailSourceFixture(t, s, name, catalogEmailSource)
 }
 
-func newEmailSourceFixture(t *testing.T, s *Store, name, raw string) emailFixture {
+func newEmailSourceFixture(t testing.TB, s *Store, name, raw string) emailFixture {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)

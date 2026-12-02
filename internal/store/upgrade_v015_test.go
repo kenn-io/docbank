@@ -49,7 +49,7 @@ const releasedFixtureVaultID = "10000000-0000-4000-8000-000000000028"
 // newReleasedFixtureStore creates a vault with an exact released schema and
 // returns a Store bound to it. Seeding through current code is limited to
 // tables whose layout matches the released one.
-func newReleasedFixtureStore(t *testing.T, path string, driver docsqlite.Driver, schema string, version int) (*sql.DB, *Store) {
+func newReleasedFixtureStore(t testing.TB, path string, driver docsqlite.Driver, schema string, version int) (*sql.DB, *Store) {
 	t.Helper()
 	db, err := driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.Create, TransactionMode: docsqlite.Immediate})
 	require.NoError(t, err)

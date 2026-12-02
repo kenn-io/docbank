@@ -368,8 +368,7 @@ func importBlobRecord(ctx context.Context, tx *sql.Tx, v metadataBlob, postgres 
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO blob_locations(
+	_, err = execMetadataInsert(ctx, tx, `INSERT INTO blob_locations(
 			blob_hash, store_id, generation, kind, encoding, stored_size, pack_eligible
 		)
 		SELECT $1, store_id, $2, $3, $4, CAST($5 AS BIGINT), CASE WHEN $5 <= $6 THEN 1 ELSE 0 END
@@ -1190,6 +1189,9 @@ func requirePristineMetadataTarget(ctx context.Context, tx *sql.Tx, postgres boo
 func (s *Store) importMetadataLines(
 	ctx context.Context, tx *sql.Tx, r io.Reader,
 ) (metadataHeader, error) {
+	statements := &metadataInsertStatements{tx: tx, statements: make(map[string]*sql.Stmt)}
+	defer statements.close()
+	ctx = context.WithValue(ctx, metadataInsertStatementsKey{}, statements)
 	dec := jsontext.NewDecoder(bufio.NewReader(r))
 	rawHeader, err := dec.ReadValue()
 	if err != nil {

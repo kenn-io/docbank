@@ -1233,6 +1233,10 @@ func TestImportMetadataRejectsUnknownVersionAndFields(t *testing.T) {
 		`{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n" +
 			`{"type":"blob","hash":"` + metadataHashCurrent + `","size":null,"created_at":"2026-01-01T00:00:00.000000000Z"}` + "\n": "",
 		`{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n" +
+			`{"type":"blob","hash":"` + metadataHashCurrent + `","size":12,"size":12,"created_at":"2026-01-01T00:00:00.000000000Z"}` + "\n": "",
+		`{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n" +
+			`{"type":"blob","type":"blob","hash":"` + metadataHashCurrent + `","size":12,"created_at":"2026-01-01T00:00:00.000000000Z"}` + "\n": "",
+		`{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n" +
 			`{"type":"blob","hash":"` + metadataHashCurrent + `","Size":12,"created_at":"2026-01-01T00:00:00.000000000Z"}` + "\n": "",
 		`{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n" +
 			`{"type":"blob","hash":"` + metadataHashCurrent + `","size":12,"created_at":"2026-01-01T00:00:00.000000000+00:00"}` + "\n": "",
@@ -1917,4 +1921,44 @@ func TestProcessingMetadataAppendedGenerationRoundTrip(t *testing.T) {
 	after, err := restored.ActiveLexicalGeneration(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, len(members)+1, after.BuildCount)
+}
+
+func TestImportMetadataWriteFailureRollsBack(t *testing.T) {
+	t.Parallel()
+	for _, driver := range v090UpgradeDrivers() {
+		t.Run(driver.name, func(t *testing.T) {
+			ctx := t.Context()
+			source, err := Open(ctx, filepath.Join(t.TempDir(), "source.db"), driver.driver)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, source.Close()) })
+			_, err = source.CreateFile(ctx, source.RootID(), "synthetic.txt", fakeHash("a1"), 1, "text/plain")
+			require.NoError(t, err)
+			var backup bytes.Buffer
+			require.NoError(t, source.ExportMetadata(ctx, &backup))
+
+			target, err := Open(ctx, filepath.Join(t.TempDir(), "target.db"), driver.driver)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, target.Close()) })
+			originalVault := target.VaultID()
+			_, err = target.db.ExecContext(ctx, `CREATE TRIGGER fail_blob_insert AFTER INSERT ON blobs BEGIN SELECT RAISE(FAIL,'synthetic write failure'); END`)
+			require.NoError(t, err)
+			err = target.ImportMetadata(ctx, bytes.NewReader(backup.Bytes()))
+			require.ErrorContains(t, err, "synthetic write failure")
+			require.Equal(t, originalVault, target.VaultID())
+			var nodes, blobs, versions, locations int
+			require.NoError(t, target.db.QueryRowContext(ctx, `SELECT
+				(SELECT COUNT(*) FROM nodes), (SELECT COUNT(*) FROM blobs),
+				(SELECT COUNT(*) FROM content_versions), (SELECT COUNT(*) FROM blob_locations)`).Scan(&nodes, &blobs, &versions, &locations))
+			require.Equal(t, 1, nodes)
+			require.Zero(t, blobs)
+			require.Zero(t, versions)
+			require.Zero(t, locations)
+			_, err = target.db.ExecContext(ctx, `DROP TRIGGER fail_blob_insert`)
+			require.NoError(t, err)
+			require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(backup.Bytes())))
+			var restored bytes.Buffer
+			require.NoError(t, target.ExportMetadata(ctx, &restored))
+			require.Equal(t, backup.String(), restored.String())
+		})
+	}
 }
