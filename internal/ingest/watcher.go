@@ -911,7 +911,8 @@ func PathsOverlap(ctx context.Context, left, right string) (bool, error) {
 }
 
 // resolveExistingPathPrefix resolves aliases in the nearest existing prefix
-// while retaining any missing suffix for containment comparisons.
+// while retaining any missing suffix for containment comparisons. A dangling
+// symlink is followed to its target, so its destination keeps the alias.
 func resolveExistingPathPrefixContext(ctx context.Context, pathname string) (string, error) {
 	absolute, err := filepath.Abs(pathname)
 	if err != nil {
@@ -919,47 +920,58 @@ func resolveExistingPathPrefixContext(ctx context.Context, pathname string) (str
 	}
 	current := filepath.Clean(absolute)
 	var missing []string
-	links := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		resolved, resolveErr := filepath.EvalSymlinks(current)
 		if resolveErr == nil {
-			for _, v := range slices.Backward(missing) {
-				resolved = filepath.Join(resolved, v)
-			}
-			return filepath.Clean(resolved), nil
+			return joinMissingSuffix(resolved, missing), nil
 		}
-		if !CheckoutPathMissing(resolveErr) {
-			return "", resolveErr
+		next, name, stepErr := missingPathStep(current, resolveErr)
+		if stepErr != nil {
+			return "", stepErr
 		}
-		info, statErr := os.Lstat(current)
-		if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-			links++
-			if links > 255 {
-				return "", fmt.Errorf("too many symlinks resolving %q", pathname)
-			}
-			target, err := os.Readlink(current)
-			if err != nil {
-				return "", err
-			}
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(current), target)
-			}
-			current = filepath.Clean(target)
-			continue
+		if name != "" {
+			missing = append(missing, name)
 		}
-		if statErr != nil && !CheckoutPathMissing(statErr) {
-			return "", statErr
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return "", resolveErr
-		}
-		missing = append(missing, filepath.Base(current))
-		current = parent
+		current = next
 	}
+}
+
+// missingPathStep moves from a path that does not resolve to the next path to
+// try. A dangling symlink yields its target and an empty name; a missing entry
+// yields its parent and its own name.
+func missingPathStep(current string, resolveErr error) (next, name string, err error) {
+	if !CheckoutPathMissing(resolveErr) {
+		return "", "", resolveErr
+	}
+	info, err := os.Lstat(current)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(current)
+		if err != nil {
+			return "", "", err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(current), target)
+		}
+		return filepath.Clean(target), "", nil
+	}
+	if err != nil && !CheckoutPathMissing(err) {
+		return "", "", err
+	}
+	parent := filepath.Dir(current)
+	if parent == current {
+		return "", "", resolveErr
+	}
+	return parent, filepath.Base(current), nil
+}
+
+func joinMissingSuffix(resolved string, missing []string) string {
+	for _, v := range slices.Backward(missing) {
+		resolved = filepath.Join(resolved, v)
+	}
+	return filepath.Clean(resolved)
 }
 
 // WatchBindingOverlap reports whether one filesystem store binding can expose
