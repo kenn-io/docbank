@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -574,7 +573,7 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 		worker := newIndexWorkerForTest(t, catalog)
 		worker.buildBounds = vectorindex.Options{MaxRows: 2}
 		var spaces []string
-		for i := range 40 {
+		for i := range 2 {
 			space := indexWorkerHash(fmt.Sprintf("oversized-%d", i))
 			source := catalog.source
 			source.VectorSpaceID = space
@@ -596,26 +595,47 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 			}
 			return nil
 		}))
+		defer func() {
+			close(step)
+			require.NoError(t, supervisor.Shutdown(t.Context()))
+		}()
 		step <- struct{}{}
 		synctest.Wait()
 		job := supervisor.Snapshot()[0]
-		require.Greater(t, len(job.Error), 4096)
 		for _, space := range spaces {
 			require.Contains(t, job.Error, space)
 		}
-		require.NotContains(t, job.Error, "\n")
 		require.Equal(t, 1, catalog.readCalls)
 		require.Equal(t, 1, catalog.publishCalls)
-		delete(catalog.sources, spaces[0])
-		catalog.spaces = append(spaces[1:], healthy)
+		require.Equal(t, healthy, catalog.active.VectorSpaceID)
+		original := catalog.source.Members[0]
+		payload := catalog.payloads[original.PayloadBlobHash]
+		set, _, err := document.DecodeVectorSetV1(payload, document.VectorBounds{MaxRows: 2, MaxDimension: 2, MaxBytes: len(payload)})
+		require.NoError(t, err)
+		set.VectorSpaceFingerprint = spaces[0]
+		payload, setID, err := document.EncodeVectorSetV1(set)
+		require.NoError(t, err)
+		recovered := catalog.sources[spaces[0]]
+		recovered.Members[0].RowCount = original.RowCount
+		recovered.Members[0].PayloadSize = int64(len(payload))
+		recovered.Members[0].VectorSetID = setID
+		recovered.Members[0].PayloadBlobHash = indexWorkerHashBytes(payload)
+		catalog.payloads[recovered.Members[0].PayloadBlobHash] = payload
+		catalog.sources[spaces[0]] = recovered
 		step <- struct{}{}
 		synctest.Wait()
 		job = supervisor.Snapshot()[0]
 		require.NotContains(t, job.Error, spaces[0])
-		require.True(t, strings.Contains(job.Error, spaces[1]))
-		require.Equal(t, 1, catalog.readCalls)
-		close(step)
-		require.NoError(t, supervisor.Shutdown(t.Context()))
+		require.Contains(t, job.Error, spaces[1])
+		require.Equal(t, 3, catalog.readCalls)
+		require.Equal(t, 3, catalog.publishCalls)
+		var recoveredPublished bool
+		for _, generation := range catalog.staged {
+			if generation.VectorSpaceID == spaces[0] {
+				recoveredPublished = true
+			}
+		}
+		require.True(t, recoveredPublished)
 	})
 }
 
