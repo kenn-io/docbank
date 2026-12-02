@@ -2021,7 +2021,8 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 					heldErr = ErrEmbeddingAuthorizationHeld
 				}
 			}
-			if status.State == "completed" || status.State == "failed" {
+			if status.State == "completed" || status.State == "failed" ||
+				(status.State == "retry_wait" && status.FailureCode == store.EmbeddingFailureProviderUnavailable && status.ClaimCount >= store.EmbeddingJobMaxClaims) {
 				if status.State == "completed" {
 					vectorSpaces = append(vectorSpaces, profile.vectorSpaces[binding.Name])
 				}

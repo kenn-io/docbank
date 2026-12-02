@@ -325,6 +325,40 @@ func TestProcessingServiceWaitsForEmbeddingRetryAndHonorsCancellation(t *testing
 	})
 }
 
+func TestProcessingServiceReturnsAfterEmbeddingRetryBudget(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, fake, _, request := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
+		fake.runtime.failures[request.BindingID] = []error{
+			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
+			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
+			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
+		}
+		provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: request.Descriptor}
+		runtime, err := NewProviderEmbeddingRuntime(provider, fixture.blobs, t.TempDir(), fake.runtime.Classify)
+		require.NoError(t, err)
+		var portable document.ProcessingProfileV1
+		require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &portable))
+		_, fingerprints, err := document.CanonicalProfile(portable)
+		require.NoError(t, err)
+		profile := configuredProfile{vectorSpaces: fingerprints.VectorSpace, portable: portable, record: request.Profile,
+			embedders:         map[string]document.EmbeddingProvider{request.BindingID: provider},
+			embeddingRuntimes: map[string]*ProviderEmbeddingRuntime{request.BindingID: runtime}}
+		service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: fake.gate,
+			clock: func() time.Time { return time.Now().UTC().Add(time.Second) }, embeddings: NewEmbeddingRuntimeRegistry()}
+		version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
+		require.NoError(t, err)
+		jobIDs, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
+		require.NoError(t, err)
+		require.Len(t, jobIDs, 1)
+		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), jobIDs[0])
+		require.NoError(t, err)
+		require.Equal(t, "retry_wait", status.State)
+		require.Equal(t, store.EmbeddingJobMaxClaims, status.ClaimCount)
+		require.Equal(t, store.EmbeddingFailureProviderUnavailable, status.FailureCode)
+	})
+}
+
 func TestProcessingServiceCompletesEmbeddingAfterWorkerStops(t *testing.T) {
 	t.Parallel()
 	checkProcessingServiceCompletesEmbeddingAfterWorkerStops(t, newPublicationFixture)

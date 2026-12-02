@@ -427,7 +427,7 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	}
 	pending := func() bool {
 		t.Helper()
-		waiting, err := s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
+		waiting, err := s.EmbeddingProviderRetryPending(t.Context())
 		require.NoError(t, err)
 		return waiting
 	}
@@ -442,7 +442,7 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	}
 	var state, code string
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT state,failure_code FROM embedding_jobs`).Scan(&state, &code))
-	assert.Equal(t, "failed", state, "job fails after the initial claim budget")
+	assert.Equal(t, "retry_wait", state)
 	assert.Equal(t, string(EmbeddingFailureProviderUnavailable), code)
 	assert.True(t, pending())
 	failedAt := at.Add(-time.Minute)
@@ -2048,7 +2048,15 @@ func checkEmbeddingJobExpiredClaimsPastBudgetAreReclaimed(t *testing.T, open fun
 	}
 	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "fourth-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
-	require.True(t, found, "expired work is immediately retried")
+	require.False(t, found, "expired work waits before retrying")
+	status, err := s.EmbeddingJobByID(t.Context(), last.AttemptID)
+	require.NoError(t, err)
+	require.Equal(t, "retry_wait", status.State)
+	require.Equal(t, EmbeddingFailureProviderUnavailable, status.FailureCode)
+	require.Equal(t, embeddingJobMaxClaims, status.ClaimCount)
+	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "fourth-worker", at.Add(10*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found)
 	var count int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT claim_count FROM embedding_jobs WHERE job_id=$1`, last.AttemptID).Scan(&count))
 	require.Equal(t, 4, count)
@@ -2092,15 +2100,15 @@ func TestEmbeddingJobRetryUnavailableByFailure(t *testing.T) {
 				require.Equal(t, "failed", status.State)
 				return
 			}
-			require.Equal(t, "queued", status.State)
-			claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "retry-test", at, time.Minute, []string{request.Descriptor.Fingerprint})
+			require.Equal(t, "retry_wait", status.State)
+			claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "retry-test", at.Add(10*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
 			require.NoError(t, err)
 			require.True(t, found)
 			require.Equal(t, int64(4), claim.Epoch)
-			require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, failure, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
+			require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, failure, EmbeddingAttemptReceipt{AttemptID: job.ID}, at.Add(10*time.Minute)))
 			status, err = s.EmbeddingJobByID(t.Context(), job.ID)
 			require.NoError(t, err)
-			require.Equal(t, "failed", status.State, "reopening allows one bounded claim without resetting its budget")
+			require.Equal(t, "retry_wait", status.State)
 		})
 	}
 }
