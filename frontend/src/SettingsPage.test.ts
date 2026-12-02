@@ -763,7 +763,9 @@ it("keeps exclusions that hold line breaks when the folder changes", async () =>
   });
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-  expect(save.mock.calls[1]?.[0]).toMatchObject({ exclude: ["cache", "added", "private\nletters"] });
+  expect(save.mock.calls[1]?.[0]).toMatchObject({
+    exclude: ["cache", "added", "private\nletters"],
+  });
 });
 
 it.each([
