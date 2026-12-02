@@ -8,6 +8,7 @@ export const settingsSections = [
   "photos",
   "search-by-meaning",
   "protected-folders",
+  "watched-folders",
 ] as const;
 export type SettingsSectionID = (typeof settingsSections)[number];
 

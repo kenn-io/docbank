@@ -580,3 +580,39 @@ it("keeps other sections usable when one fails to load", async () => {
   await fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("button", { name: "Back up now" })).toBeTruthy();
 });
+it("adds a watched folder and offers a restart", async () => {
+  const folder = {
+    name: "inbox",
+    source: "/imports",
+    destination: "/Inbox",
+    tags: [],
+    exclude: [],
+    exclude_patterns: [],
+    default_excludes: true,
+  };
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], restart_required: false, pending_names: [] }),
+    "GET /api/v1/watches": () => Response.json({ items: [] }),
+    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
+    "DELETE /api/v1/settings/watches": () =>
+      Response.json({ items: [], restart_required: false, pending_names: [] }),
+    "POST /api/v1/settings/watches": (body) => {
+      expect(body).toEqual(folder);
+      return Response.json({ items: [folder], restart_required: true, pending_names: ["inbox"] });
+    },
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Inbox" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect((await screen.findAllByText("Restart required")).length).toBe(2);
+  expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Remove folder" }));
+  expect(screen.getByText("Remove inbox? Archived documents stay in Docbank.")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: /^Remove$/ }));
+  expect(await screen.findByText("No watched folders")).toBeTruthy();
+});

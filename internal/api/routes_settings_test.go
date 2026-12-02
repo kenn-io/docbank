@@ -248,3 +248,30 @@ func TestSettingsFolderWakesBackupSchedule(t *testing.T) {
 		require.Len(t, snapshots.Items, 1)
 	})
 }
+
+func TestSettingsWatchedFolders(t *testing.T) {
+	t.Parallel()
+	source := t.TempDir()
+	ts, live := newTestServer(t, func(d *api.Deps) {
+		d.RestartForSettings = func(context.Context) (string, error) { return "http://127.0.0.1:1234/capability/", nil }
+	})
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{"cache"}, "exclude_patterns": []string{"*.tmp"}, "default_excludes": true}
+	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	require.Contains(t, body, `"restart_required":true`)
+	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+	watch["destination"] = "/New"
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	require.Contains(t, body, `"destination":"/New"`)
+	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
+	require.Equal(t, http.StatusAccepted, res.StatusCode, body)
+	res, body = do(t, ts, http.MethodDelete, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	require.Contains(t, body, `"restart_required":false`)
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "[[watch]]")
+}

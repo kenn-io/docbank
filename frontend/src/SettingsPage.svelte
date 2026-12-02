@@ -13,11 +13,13 @@
   import CalendarIcon from "@lucide/svelte/icons/calendar";
   import ImageIcon from "@lucide/svelte/icons/image";
   import ScanSearchIcon from "@lucide/svelte/icons/scan-search";
+  import FolderIcon from "@lucide/svelte/icons/folder";
   import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
   import * as generated from "./generated/docbank.js";
   import { APIError } from "./api-transport.js";
   import SettingsBackups from "./SettingsBackups.svelte";
   import SettingsDefaults from "./SettingsDefaults.svelte";
+  import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
     errorText,
@@ -47,6 +49,7 @@
     { id: "date-search", label: "Date search", icon: CalendarIcon },
     { id: "photos", label: "Photos", icon: ImageIcon },
     { id: "search-by-meaning", label: "Search by meaning", icon: ScanSearchIcon },
+    { id: "watched-folders", label: "Watched folders", icon: FolderIcon },
     { id: "protected-folders", label: "Protected folders", icon: ShieldCheckIcon },
   ];
   $effect(() => {
@@ -122,6 +125,15 @@
         <SettingsBackups {session} {onauthfailure} />
       {:else if id === "search-by-meaning"}
         {@render searchByMeaningSection()}
+      {:else if id === "watched-folders"}
+        <SettingsWatchedFolders
+          {session}
+          {onauthfailure}
+          {restarting}
+          {restartStarted}
+          onrestart={restart}
+        />
+        {#if restartError}<p class="error" role="alert">{restartError}</p>{/if}
       {:else if id === "protected-folders"}
         <SettingsProtectedFolders {session} {onauthfailure} />
       {:else}

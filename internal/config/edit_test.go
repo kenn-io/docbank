@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	_ "time/tzdata"
 
@@ -52,4 +53,45 @@ func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, folder, parsed.Backup.Repo)
 	require.Equal(t, zone, parsed.Web.TimelineTimezone)
+}
+
+func TestWatchSettingsPreserveOtherConfiguration(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	original := `[[watch]]
+name = "inbox"
+source = "/tmp/inbox"
+destination = "/Inbox"
+settle_time = "2m"
+# keep this rule
+exclude = ["cache"]
+[watch.profiles]
+image = "photo"
+
+[web]
+enabled = true
+`
+	// Profile resolution requires the configured profile; this test keeps the
+	// nested table empty while checking its comments and section survive.
+	original = strings.Replace(original, "image = \"photo\"", "# profile route", 1)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
+	edit := WatchSettings{Name: "inbox", Source: "/tmp/inbox", Destination: "/New", Exclude: []string{"cache"}, DefaultExcludes: true}
+	candidate, cfg, err := PrepareWatchSettings(root, "update", "inbox", edit)
+	require.NoError(t, err)
+	require.Contains(t, string(candidate), "# keep this rule")
+	require.Contains(t, string(candidate), "# profile route")
+	require.Equal(t, "/New", cfg.Watches[0].Destination)
+	require.Equal(t, "2m0s", cfg.Watches[0].SettleTime.Std().String())
+	require.NoError(t, PublishWindowSettings(root, candidate))
+	edit.Exclude = nil
+	candidate, cfg, err = PrepareWatchSettings(root, "update", "inbox", edit)
+	require.NoError(t, err)
+	require.Empty(t, cfg.Watches[0].Exclude)
+	require.NoError(t, PublishWindowSettings(root, candidate))
+	_, _, err = PrepareWatchSettings(root, "add", "inbox", edit)
+	require.Error(t, err)
+	candidate, cfg, err = PrepareWatchSettings(root, "remove", "inbox", edit)
+	require.NoError(t, err)
+	require.Empty(t, cfg.Watches)
+	require.Contains(t, string(candidate), "[web]")
 }

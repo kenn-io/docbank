@@ -375,7 +375,7 @@ func NewWatcher(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if err := validateVirtualDestination(cfg.Destination); err != nil {
+	if err := ValidateWatchSettings(cfg); err != nil {
 		return nil, err
 	}
 	excludes, err := compileExclusions(cfg.Exclude, cfg.EffectiveExcludePatterns())
@@ -386,6 +386,15 @@ func NewWatcher(
 		ing: ing, vaultRoot: vaultRoot, config: cfg, excludes: excludes, mutate: mutate,
 		logger: logger, now: time.Now, observations: make(map[string]watchObservation),
 	}, nil
+}
+
+// ValidateWatchSettings checks the destination and exclusion rules used by a watcher.
+func ValidateWatchSettings(cfg config.WatchConfig) error {
+	if err := validateVirtualDestination(cfg.Destination); err != nil {
+		return err
+	}
+	_, err := compileExclusions(cfg.Exclude, cfg.EffectiveExcludePatterns())
+	return err
 }
 
 // Run scans immediately, then at the configured interval until cancellation.
