@@ -706,7 +706,11 @@ func (worker *RenditionWorker) mutate(ctx context.Context, operation func() erro
 }
 
 func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func() error) error {
-	delay := min(worker.idleDelay, 250*time.Millisecond)
+	delay := &backoff.ExponentialBackOff{
+		InitialInterval: min(worker.idleDelay, 250*time.Millisecond),
+		Multiplier:      2,
+		MaxInterval:     min(workerRetryMaxDelay, worker.leaseDuration/3),
+	}
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		err := operation()
 		if err == nil {
@@ -719,7 +723,7 @@ func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func(
 			return struct{}{}, backoff.Permanent(renditionWorkerFatal(err))
 		}
 		return struct{}{}, err
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(delay)), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
+	}, backoff.WithBackOff(delay), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
 	if err != nil {
 		retryErr := backoff.AsRetryError(err)
 		if !errors.Is(retryErr.Cause, backoff.ErrPermanent) && ctx.Err() != nil {

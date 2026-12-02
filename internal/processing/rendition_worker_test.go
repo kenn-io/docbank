@@ -496,6 +496,46 @@ func TestRenditionWorkerRecoversFromClaimedWorkError(t *testing.T) {
 	})
 }
 
+func TestRenditionWorkerBacksOffClaimedCatalogErrors(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	profile := workerProcessingProfile(t, provider.Descriptor())
+	fixture.profile = profile
+	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, request)
+	now := time.Now().UTC()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now))
+		job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
+		catalog := &transientRenditionCatalog{Store: fixture.catalog}
+		catalog.recordFailures.Store(4)
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: newTestOperationGate(), Owner: "rendition-backoff", LeaseDuration: 3 * time.Second,
+			IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		done := make(chan error, 1)
+		go func() { _, err := worker.RunOne(t.Context()); done <- err }()
+		synctest.Wait()
+		for _, delay := range []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, time.Second} {
+			time.Sleep(delay)
+			synctest.Wait()
+		}
+		require.NoError(t, <-done)
+		require.GreaterOrEqual(t, len(catalog.recordTimes), 5)
+		for i, delay := range []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, time.Second} {
+			assert.Equal(t, delay, catalog.recordTimes[i+1].Sub(catalog.recordTimes[i]))
+		}
+		current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.RenditionJobCompleted, current.State)
+		assert.Equal(t, 1, provider.calls)
+	})
+}
+
 func TestRenditionWorkerStopsLeaseWhileRenewalRetries(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
@@ -561,7 +601,7 @@ func TestRenditionWorkerPostEgressCatalogRetryCancelsWithoutTombstone(t *testing
 			done <- runErr
 		}()
 		synctest.Wait()
-		time.Sleep(3 * worker.idleDelay)
+		time.Sleep(7 * worker.idleDelay)
 		synctest.Wait()
 		require.Greater(t, catalog.recordAttempts.Load(), int32(3))
 		cancel()
@@ -1527,6 +1567,7 @@ type transientRenditionCatalog struct {
 	recordFailures      atomic.Int32
 	claimAttempts       atomic.Int32
 	recordAttempts      atomic.Int32
+	recordTimes         []time.Time
 	renewalAttempts     atomic.Int32
 	beforeBeginOnce     sync.Once
 	beforeBegin         func(context.Context) error
@@ -1595,6 +1636,7 @@ func (catalog *transientRenditionCatalog) RecordRenditionBlob(
 	ctx context.Context, hash string, size int64, physical store.BlobPhysical,
 ) error {
 	catalog.recordAttempts.Add(1)
+	catalog.recordTimes = append(catalog.recordTimes, time.Now())
 	if catalog.failRecordsForever || catalog.recordFailures.Add(-1) >= 0 {
 		return errSyntheticTransientCatalog
 	}
