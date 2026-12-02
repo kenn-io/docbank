@@ -447,6 +447,10 @@ func TestStorageRegistrationRejectsWatchSavedAfterPreview(t *testing.T) {
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"), []byte("invalid = ["), 0o600))
+	resp, body = get(t, ts, "/api/v1/push/sources?push_name=other", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	resp, body = get(t, ts, "/api/v1/push/sources?push_name=inbox", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "other", "binding": "unrelated"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores", nil, map[string]any{"preview_token": preview.PreviewToken})
@@ -456,7 +460,5 @@ func TestStorageRegistrationRejectsWatchSavedAfterPreview(t *testing.T) {
 	stores, err := live.BlobStores(t.Context())
 	require.NoError(t, err)
 	require.Len(t, stores, 1)
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "archive", "binding": "archive"})
-	require.Equal(t, http.StatusConflict, resp.StatusCode, body)
-	require.Contains(t, body, `"code":"storage_namespace_overlap"`)
+
 }

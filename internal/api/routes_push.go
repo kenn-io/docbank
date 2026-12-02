@@ -89,11 +89,7 @@ func checkPushName(d Deps, name string) *Error {
 	if err := store.ValidatePushName(name); err != nil {
 		return NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 	}
-	watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches, d.Settings)
-	if err != nil {
-		return NewError(http.StatusUnprocessableEntity, "push_configuration_stale", err.Error())
-	}
-	for _, watch := range watches {
+	for _, watch := range protectedWatches(d.VaultRoot, d.Cfg.Watches, d.Settings) {
 		if watch.Name == name {
 			return NewError(http.StatusConflict, "push_name_in_use", fmt.Sprintf(
 				"watched folder %q is saved or running; remove it from the configuration "+

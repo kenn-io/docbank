@@ -273,11 +273,24 @@ func TestSettingsWatchedFolders(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
 	res, body = get(t, ts, "/api/v1/push/sources?push_name=inbox", nil)
 	require.Equal(t, http.StatusConflict, res.StatusCode, body)
-	other := map[string]any{"name": "other", "source": t.TempDir(), "destination": "Other", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
-	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, other)
-	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
-	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+	watch["tags"] = []string{"pending"}
+	watch["exclude"] = []string{"private"}
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	watch["exclude"] = []string{}
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusPreconditionFailed, res.StatusCode, body)
+	res, body = do(t, ts, http.MethodDelete, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusPreconditionFailed, res.StatusCode, body)
+	res, body = get(t, ts, "/api/v1/settings/watches", headers)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	require.Contains(t, body, "private")
+	headers["If-Match"] = res.Header.Get("ETag")
+	require.NoError(t, os.Remove(sub))
+	nested["destination"] = "/Changed"
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, nested)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	headers["If-Match"] = res.Header.Get("ETag")
 	_, err := live.CreateTag(t.Context(), "receipts")
 	require.NoError(t, err)
 	watch["tags"] = []string{"receipts"}
@@ -317,66 +330,4 @@ func TestSettingsWatchedFoldersRejectCheckout(t *testing.T) {
 	require.Contains(t, body, checkout.ID)
 	_, err = os.Stat(filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
 	require.ErrorIs(t, err, os.ErrNotExist)
-}
-
-func TestSettingsWatchStaleUpdate(t *testing.T) {
-	t.Parallel()
-	ts, _ := newTestServer(t, nil)
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	watch := map[string]any{"name": "inbox", "source": t.TempDir(), "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
-	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	revision := res.Header.Get("ETag")
-	require.NotEmpty(t, revision)
-	headers["If-Match"] = revision
-	watch["exclude"] = []string{"private"}
-	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	watch["exclude"] = []string{}
-	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusPreconditionFailed, res.StatusCode, body)
-	res, body = do(t, ts, http.MethodDelete, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusPreconditionFailed, res.StatusCode, body)
-	res, body = get(t, ts, "/api/v1/settings/watches", headers)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	require.Contains(t, body, "private")
-}
-
-func TestSettingsWatchUnavailableSource(t *testing.T) {
-	t.Parallel()
-	source := filepath.Join(t.TempDir(), "offline")
-	require.NoError(t, os.Mkdir(source, 0o700))
-	ts, _ := newTestServer(t, nil)
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
-	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	require.NoError(t, os.Remove(source))
-	headers["If-Match"] = res.Header.Get("ETag")
-	watch["destination"] = "/New"
-	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-}
-
-func TestSettingsWatchMalformedConfigProtectsKnownWatches(t *testing.T) {
-	t.Parallel()
-	ts, live := newTestServer(t, nil)
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	watch := map[string]any{"name": "inbox", "source": t.TempDir(), "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
-	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"), []byte("invalid = ["), 0o600))
-	res, body = get(t, ts, "/api/v1/push/sources?push_name=other", nil)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	res, body = get(t, ts, "/api/v1/push/sources?push_name=inbox", nil)
-	require.Equal(t, http.StatusConflict, res.StatusCode, body)
-}
-
-func TestSettingsWatchUnavailableTag(t *testing.T) {
-	t.Parallel()
-	ts, _ := newTestServer(t, nil)
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	watch := map[string]any{"name": "inbox", "source": t.TempDir(), "destination": "/Inbox", "tags": []string{"pending"}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
-	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
 }

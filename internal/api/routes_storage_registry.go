@@ -440,12 +440,8 @@ func validateStorageNamespace(
 			if overlap {
 				return NewError(http.StatusConflict, "storage_namespace_overlap", fmt.Sprintf("binding %q overlaps reserved checkout %s", bindingName, checkoutID))
 			}
-			watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches, d.Settings)
-			if err != nil {
-				return NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
-			}
 			watchName, watchOverlap, err := ingest.WatchBindingOverlap(
-				ctx, watches, binding,
+				ctx, protectedWatches(d.VaultRoot, d.Cfg.Watches, d.Settings), binding,
 			)
 			if err != nil {
 				return NewError(
@@ -646,10 +642,10 @@ func blobStoreSpec(item store.BlobStore) blob.StoreSpec {
 	}
 }
 
-func protectedWatches(vaultRoot string, startup []config.WatchConfig, settings *LiveSettings) ([]config.WatchConfig, error) {
+func protectedWatches(vaultRoot string, startup []config.WatchConfig, settings *LiveSettings) []config.WatchConfig {
 	saved, err := config.Load(vaultRoot)
 	if err != nil {
-		saved.Watches = settings.knownWatches(startup)
+		saved.Watches = settings.knownWatches()
 	}
 	watches := make([]config.WatchConfig, 0, len(startup)+len(saved.Watches))
 	seen := make(map[[2]string]bool)
@@ -660,7 +656,7 @@ func protectedWatches(vaultRoot string, startup []config.WatchConfig, settings *
 			watches = append(watches, watch)
 		}
 	}
-	return watches, nil
+	return watches
 }
 
 func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBindingConfig) ([]string, error) {
@@ -668,11 +664,7 @@ func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBin
 		return nil, nil
 	}
 	paths := []string{d.VaultRoot, binding.Path}
-	watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches, d.Settings)
-	if err != nil {
-		return nil, NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
-	}
-	for _, watch := range watches {
+	for _, watch := range protectedWatches(d.VaultRoot, d.Cfg.Watches, d.Settings) {
 		paths = append(paths, watch.Source)
 	}
 	stores, err := d.Store.BlobStores(ctx)
