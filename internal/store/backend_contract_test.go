@@ -2189,8 +2189,8 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEmbeddingCatalogLeasedStageAndPublishAreAtomicallyFenced(t, newPostgresQueryStore)
 		}},
-		{"EmbeddingJobClockStep", func(t *testing.T) { checkEmbeddingJobClockStep(t, newTestStore) }, func(t *testing.T) { checkEmbeddingJobClockStep(t, newPostgresQueryStore) }},
-		{"EmbeddingJobClockStepBounded", func(t *testing.T) { checkEmbeddingJobClockStepBounded(t, newTestStore) }, func(t *testing.T) { checkEmbeddingJobClockStepBounded(t, newPostgresQueryStore) }},
+		{"EmbeddingJobClockStep", func(t *testing.T) { t.Helper(); checkEmbeddingJobClockStep(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobClockStep(t, newPostgresQueryStore) }},
+		{"EmbeddingJobClockStepBounded", func(t *testing.T) { t.Helper(); checkEmbeddingJobClockStepBounded(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobClockStepBounded(t, newPostgresQueryStore) }},
 		{"EmbeddingJobCatalogClaimsExactRequestedJob", func(t *testing.T) { t.Helper(); checkEmbeddingJobCatalogClaimsExactRequestedJob(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkEmbeddingJobCatalogClaimsExactRequestedJob(t, newPostgresQueryStore)

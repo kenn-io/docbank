@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -324,7 +325,7 @@ func TestEmbeddingJobClockStepRetryCapIncludesWriterWait(t *testing.T) {
 		go func() {
 			_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, 5*time.Minute, []string{request.Descriptor.Fingerprint})
 			if err == nil && found {
-				err = fmt.Errorf("claimed before retry deadline")
+				err = errors.New("claimed before retry deadline")
 			}
 			claimDone <- err
 		}()
@@ -332,7 +333,7 @@ func TestEmbeddingJobClockStepRetryCapIncludesWriterWait(t *testing.T) {
 		select {
 		case err := <-claimDone:
 			close(release)
-			<-writerDone
+			require.NoError(t, <-writerDone)
 			t.Fatalf("claim returned while writer held: %v", err)
 		default:
 		}
