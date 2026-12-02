@@ -552,9 +552,6 @@ func TestIndexWorkerSkipsOversizedSourceBeforeReading(t *testing.T) {
 	catalog, space := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
 	worker.buildBounds = vectorindex.Options{MaxRows: 1}
-	duplicate := catalog.source.Members[0]
-	catalog.source.Members = append(catalog.source.Members, duplicate)
-	catalog.sources[space] = catalog.source
 	err := worker.scan(t.Context())
 	require.NoError(t, err)
 	require.Zero(t, catalog.readCalls)
