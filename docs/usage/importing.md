@@ -380,6 +380,9 @@ source file, Docbank checks the destination directory and its candidate names
 Repeating the same source import does not create extra copies of its entries.
 Two differently named source files with identical bytes still import as two
 file entries that share stored content and have distinct version UUIDs.
+Docbank reads each source file but writes no new copy when a stored file
+version already has its bytes. A new file whose size matches a stored version
+is read twice.
 
 An unlabeled rerun with unchanged content and source details creates no
 collection and leaves node revisions unchanged, including with `--replace`.
@@ -604,12 +607,13 @@ content version.
 
 Docbank remembers the last content accepted from the source independently of
 the node's selected version. An unchanged source does not overwrite a manual
-edit or revert after restart. Deleting a source leaves the archived node and
-history intact. A rename made while the daemon is stopped, a copy, a hard-link
-alias, an ambiguous replacement, or a filesystem without usable native birth
-evidence does not carry rename continuity. A newly seen path then follows the
-ordinary exact-destination rule, reporting a collision instead of silently
-joining documents.
+edit or revert after restart. After restart, Docbank reads watched files but
+writes no new copy for bytes already held in a stored file version. Deleting a
+source leaves the archived node and history intact. A rename made while the daemon is stopped,
+a copy, a hard-link alias, an ambiguous replacement, or a filesystem without
+usable native birth evidence does not carry rename continuity. A newly seen
+path then follows the ordinary exact-destination rule, reporting a collision
+instead of silently joining documents.
 
 For an agent-session archive, use the source tree itself for the organization
 you want to retain. With the configuration above, for example,

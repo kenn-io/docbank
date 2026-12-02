@@ -11,6 +11,11 @@ import (
 
 func postgresIngesterFixture(t *testing.T, options blob.Options) *Ingester {
 	t.Helper()
+	return postgresStagingFixture(t, options).Ingester
+}
+
+func postgresStagingFixture(t *testing.T, options blob.Options) ingesterTestFixture {
+	t.Helper()
 	_, cfg, connection := pgstoretest.NewDatabase(t)
 	dir := t.TempDir()
 	s, err := store.OpenPostgres(t.Context(), connection, cfg, dir)
@@ -38,12 +43,18 @@ func TestFilesystemImportPostgres(t *testing.T) {
 		{"AddTreeStaleDestinationDefaultSelectionDoesNotResurrect", checkAddTreeStaleDestinationDefaultSelectionDoesNotResurrect},
 		{"AddRecordsCompressedLooseAuthority", checkAddRecordsCompressedLooseAuthority},
 		{"PackedDuplicateIngestRemovesLooseCopy", checkPackedDuplicateIngestRemovesLooseCopy},
+		{"RerunRestagesMissingHeldContent", checkRerunRestagesMissingHeldContent},
+		{"RerunImportsSameSizeEditWithRestoredModTime", checkRerunImportsSameSizeEditWithRestoredModTime},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
 			scenario.check(t, postgresIngesterFixture)
 		})
 	}
+}
+
+func TestRerunDoesNotStageHeldContentPostgres(t *testing.T) {
+	checkRerunDoesNotStageHeldContent(t, postgresStagingFixture)
 }
 
 func TestPhotoFilesystemImportPostgres(t *testing.T) {

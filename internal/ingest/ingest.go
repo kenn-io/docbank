@@ -1188,14 +1188,41 @@ func (ing *Ingester) prepareLocalFileWith(
 	if progress != nil {
 		content = progressReader{Reader: f, ctx: ctx, tracker: progress}
 	}
-	written, err := ing.Blobs.WriteDetailedContext(ctx, content)
-	if err != nil {
-		return result, fmt.Errorf("storing content of %s: %w", sourcePath, err)
+	if exists, lookupErr := ing.Store.HasContentSize(ctx, info.Size()); lookupErr == nil && exists {
+		digest := blob.NewContentDigest()
+		reader := progressReader{Reader: f, ctx: ctx, tracker: progress}
+		size, hashErr := io.Copy(digest, reader)
+		if hashErr != nil {
+			return result, fmt.Errorf("reading %s: %w", sourcePath, hashErr)
+		}
+		hash := digest.SHA256()
+		physical, heldErr := ing.Store.HeldPhysical(ctx, hash)
+		if heldErr == nil {
+			stream, _, openErr := ing.Blobs.OpenStreamContext(ctx, hash)
+			if openErr == nil {
+				// Early close reports incomplete verification; this only probes availability.
+				_ = stream.Close()
+				physical.MD5 = digest.MD5()
+				result.hash, result.size, result.physical = hash, size, physical
+			}
+		}
+		if result.hash == "" {
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return result, fmt.Errorf("rewinding %s: %w", sourcePath, err)
+			}
+			content = f // The hash pass already counted progress.
+		}
 	}
-	result.hash, result.size = written.Hash, written.Size
-	result.physical, err = physicalReceipt(written)
-	if err != nil {
-		return result, fmt.Errorf("recording physical content of %s: %w", sourcePath, err)
+	if result.hash == "" {
+		written, writeErr := ing.Blobs.WriteDetailedContext(ctx, content)
+		if writeErr != nil {
+			return result, fmt.Errorf("storing content of %s: %w", sourcePath, writeErr)
+		}
+		result.hash, result.size = written.Hash, written.Size
+		result.physical, err = physicalReceipt(written)
+		if err != nil {
+			return result, fmt.Errorf("recording physical content of %s: %w", sourcePath, err)
+		}
 	}
 	after, err := f.Stat()
 	if err != nil {

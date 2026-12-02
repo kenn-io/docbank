@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 
-	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/blobtest"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -1443,33 +1443,14 @@ func placementTestVaultWithSecondaries(
 	metadata, err := store.Open(t.Context(), filepath.Join(root, "metadata.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
-	bindings := make(map[string]config.StoreBindingConfig, len(names))
-	specs := make([]StoreSpec, 0, len(names))
-	secondaries := make([]store.BlobStore, 0, len(names))
-	for index, name := range names {
-		destination, err := metadata.PrepareSecondaryBlobStore(
-			name, storeKindFilesystem, name,
-		)
-		require.NoError(t, err)
-		destinationPath := filepath.Join(root, name)
-		require.NoError(t, EnsureFilesystemNamespace(destinationPath))
-		backend, err := NewFilesystemBackend(destinationPath, nil)
-		require.NoError(t, err)
-		require.NoError(t, backend.ReplaceOwnership(t.Context(), packstore.Ownership{
-			Format: packstore.OwnershipFormatV1, Vault: metadata.VaultID(),
-			Store: packstore.StoreID(destination.ID), Epoch: destination.OwnershipEpoch,
-		}, nil))
-		require.NoError(t, backend.Close())
-		require.NoError(t, metadata.RegisterBlobStore(t.Context(), destination))
-		bindings[name] = config.StoreBindingConfig{
-			Kind: storeKindFilesystem, Path: destinationPath, Priority: 20 + index,
-		}
+	secondaries, bindings := blobtest.Secondaries(t, metadata, root, EnsureFilesystemNamespace, NewFilesystemBackend, names...)
+	specs := make([]StoreSpec, 0, len(secondaries))
+	for _, secondary := range secondaries {
 		specs = append(specs, StoreSpec{
-			ID: destination.ID, Kind: destination.Kind, Role: destination.Role,
-			Lifecycle: destination.Lifecycle, Binding: destination.Binding,
-			OwnershipEpoch: destination.OwnershipEpoch,
+			ID: secondary.ID, Kind: secondary.Kind, Role: secondary.Role,
+			Lifecycle: secondary.Lifecycle, Binding: secondary.Binding,
+			OwnershipEpoch: secondary.OwnershipEpoch,
 		})
-		secondaries = append(secondaries, destination)
 	}
 	registry := NewRegistry(t.Context(), metadata.VaultID(), bindings, specs)
 	options := Options{Registry: registry}

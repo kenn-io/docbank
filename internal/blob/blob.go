@@ -5,8 +5,6 @@ package blob
 import (
 	"bufio"
 	"context"
-	"crypto/md5" //nolint:gosec // Auxiliary MD5 is interoperability metadata; SHA-256 remains authoritative.
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -644,20 +642,19 @@ func (s *Store) WriteDetailedContext(ctx context.Context, r io.Reader) (WriteRec
 			return WriteReceipt{}, fmt.Errorf("writing blob: %w", err)
 		}
 		receipt := writeReceipt(result)
-		sum := md5.Sum(head) //nolint:gosec // Auxiliary interoperability digest.
-		receipt.MD5 = hex.EncodeToString(sum[:])
+		receipt.MD5 = md5Bytes(head)
 		return receipt, nil
 	default:
 		return WriteReceipt{}, fmt.Errorf("reading blob prefix: %w", err)
 	}
 
-	auxiliary := md5.New() //nolint:gosec // Interoperability-only digest; SHA-256 remains authoritative.
+	auxiliary := NewMD5Digest()
 	result, err := s.loose.Write(ctx, io.TeeReader(r, auxiliary), opts)
 	if err != nil {
 		return WriteReceipt{}, fmt.Errorf("writing blob: %w", err)
 	}
 	receipt := writeReceipt(result)
-	receipt.MD5 = hex.EncodeToString(auxiliary.Sum(nil))
+	receipt.MD5 = auxiliary.MD5()
 	return receipt, nil
 }
 
@@ -716,7 +713,7 @@ func (s *Store) repairContext(
 	if err != nil {
 		return WriteReceipt{}, fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
 	}
-	auxiliary := md5.New() //nolint:gosec // Interoperability-only digest; SHA-256 remains authoritative.
+	auxiliary := NewMD5Digest()
 	result, err := s.loose.Repair(ctx, io.TeeReader(trusted, auxiliary), packstore.LooseIdentity{
 		Hash: parsed, Size: size,
 	}, packstore.RepairOptions{
@@ -728,7 +725,7 @@ func (s *Store) repairContext(
 		return WriteReceipt{}, fmt.Errorf("repairing blob %s: %w", hash, err)
 	}
 	receipt := writeReceipt(result)
-	receipt.MD5 = hex.EncodeToString(auxiliary.Sum(nil))
+	receipt.MD5 = auxiliary.MD5()
 	return receipt, nil
 }
 

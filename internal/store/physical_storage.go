@@ -211,6 +211,35 @@ func (s *Store) PhysicalContent(ctx context.Context, hash string) (PhysicalConte
 	return scanPhysicalContent(s.db.QueryRowContext(ctx, physicalContentSQL, hash), hash)
 }
 
+// HasContentSize reports whether a stored version has the given size.
+func (s *Store) HasContentSize(ctx context.Context, size int64) (bool, error) {
+	query := `SELECT EXISTS(SELECT 1 FROM content_versions WHERE printf('%020d', size) = printf('%020d', $1))`
+	if s.postgresSchema != "" {
+		query = `SELECT EXISTS(SELECT 1 FROM content_versions WHERE size = $1)`
+	}
+	var exists bool
+	err := s.db.QueryRowContext(ctx, query, size).Scan(&exists)
+	return exists, err
+}
+
+// HeldPhysical returns a receipt for content already authorized by the catalog.
+func (s *Store) HeldPhysical(ctx context.Context, hash string) (BlobPhysical, error) {
+	var current PhysicalContent
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		current, err = authorizedPhysicalContentTx(ctx, tx, hash)
+		return err
+	})
+	if err != nil {
+		return BlobPhysical{}, err
+	}
+	if current.Kind == "packed" {
+		// EnsureBlobTx keeps the existing packed location instead of using this receipt.
+		return BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: current.LogicalBytes, PackEligible: current.LogicalBytes <= maxPackEligibleBytes}, nil
+	}
+	return BlobPhysical{Encoding: current.Encoding, StoredBytes: current.StoredBytes, PackEligible: current.PackEligible}, nil
+}
+
 // LooseBacklog returns indexed packing work without walking blob directories.
 func (s *Store) LooseBacklog(ctx context.Context) (LooseBacklog, error) {
 	var backlog LooseBacklog
