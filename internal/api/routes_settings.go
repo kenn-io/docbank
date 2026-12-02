@@ -33,17 +33,18 @@ func (s *LiveSettings) rememberWatches(watches []config.WatchConfig) {
 	s.watches = slices.Clone(watches)
 }
 
-func (s *LiveSettings) loadProtectedWatches(root string) []config.WatchConfig {
+func (s *LiveSettings) loadProtectedWatches(root string) ([]config.WatchConfig, error) {
 	if s == nil {
-		cfg, _ := config.Load(root)
-		return cfg.Watches
+		cfg, err := config.Load(root)
+		return cfg.Watches, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cfg, err := config.Load(root); err == nil {
+	cfg, err := config.Load(root)
+	if err == nil {
 		s.watches = cfg.Watches
 	}
-	return slices.Clone(s.watches)
+	return slices.Clone(s.watches), err
 }
 
 func (s *LiveSettings) values(cfg config.Config) (string, string) {

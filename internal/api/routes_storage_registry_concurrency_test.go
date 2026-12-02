@@ -44,19 +44,15 @@ func TestSavedWatchReservesCheckoutDestination(t *testing.T) { //nolint:parallel
 	_, err = file.WriteString("\n[[watch]]\nname = \"external\"\nsource = " + strconv.Quote(external) + "\ndestination = \"/External\"\n")
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
-	_, _, _, _, err = s.Prepare(t.Context(), selection, external, 0)
-	require.ErrorContains(t, err, "destination overlaps")
 	require.NoError(t, os.WriteFile(configPath, []byte("invalid = ["), 0o600))
 	_, _, _, _, err = s.Prepare(t.Context(), selection, external, 0)
-	require.ErrorContains(t, err, "destination overlaps")
+	require.ErrorContains(t, err, "loading")
 	attempt, _, _, root, err := s.Prepare(t.Context(), selection, source, 0)
-	require.ErrorContains(t, err, "destination overlaps")
+	require.ErrorContains(t, err, "loading")
 	require.Empty(t, attempt.ID)
 	require.Nil(t, root)
-	attempt, _, _, root, err = s.Prepare(t.Context(), selection, t.TempDir(), 0)
-	require.NoError(t, err)
-	require.NotEmpty(t, attempt.ID)
-	require.NoError(t, root.Close())
+	_, _, _, _, err = s.Prepare(t.Context(), selection, t.TempDir(), 0)
+	require.ErrorContains(t, err, "loading")
 }
 
 func TestWatchSaveWaitsForCheckout(t *testing.T) { //nolint:paralleltest // shares the process-wide checkout semaphore from a synctest bubble

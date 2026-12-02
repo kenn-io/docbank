@@ -122,7 +122,11 @@ func (s PhotoCheckoutService) protectedRoots(ctx context.Context, destination, e
 			roots = append(roots, b.Path)
 		}
 	}
-	for _, w := range protectedWatches(s.VaultRoot, s.Config.Watches, s.Settings) {
+	watches, err := protectedWatches(s.VaultRoot, s.Config.Watches, s.Settings)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range watches {
 		roots = append(roots, w.Source)
 	}
 	checkouts, err := s.Store.ListPhotoCheckouts(ctx)

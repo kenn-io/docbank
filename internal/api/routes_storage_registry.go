@@ -440,9 +440,11 @@ func validateStorageNamespace(
 			if overlap {
 				return NewError(http.StatusConflict, "storage_namespace_overlap", fmt.Sprintf("binding %q overlaps reserved checkout %s", bindingName, checkoutID))
 			}
-			watchName, watchOverlap, err := ingest.WatchBindingOverlap(
-				ctx, protectedWatches(d.VaultRoot, d.Cfg.Watches, d.Settings), binding,
-			)
+			watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches, d.Settings)
+			if err != nil {
+				return NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
+			}
+			watchName, watchOverlap, err := ingest.WatchBindingOverlap(ctx, watches, binding)
 			if err != nil {
 				return NewError(
 					http.StatusUnprocessableEntity, "storage_binding_invalid", err.Error(),
@@ -642,8 +644,8 @@ func blobStoreSpec(item store.BlobStore) blob.StoreSpec {
 	}
 }
 
-func protectedWatches(vaultRoot string, startup []config.WatchConfig, settings *LiveSettings) []config.WatchConfig {
-	saved := settings.loadProtectedWatches(vaultRoot)
+func protectedWatches(vaultRoot string, startup []config.WatchConfig, settings *LiveSettings) ([]config.WatchConfig, error) {
+	saved, err := settings.loadProtectedWatches(vaultRoot)
 	watches := make([]config.WatchConfig, 0, len(startup)+len(saved))
 	seen := make(map[[2]string]bool)
 	for _, watch := range append(slices.Clone(startup), saved...) {
@@ -653,7 +655,7 @@ func protectedWatches(vaultRoot string, startup []config.WatchConfig, settings *
 			watches = append(watches, watch)
 		}
 	}
-	return watches
+	return watches, err
 }
 
 func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBindingConfig) ([]string, error) {
@@ -661,7 +663,11 @@ func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBin
 		return nil, nil
 	}
 	paths := []string{d.VaultRoot, binding.Path}
-	for _, watch := range protectedWatches(d.VaultRoot, d.Cfg.Watches, d.Settings) {
+	watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches, d.Settings)
+	if err != nil {
+		return nil, NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
+	}
+	for _, watch := range watches {
 		paths = append(paths, watch.Source)
 	}
 	stores, err := d.Store.BlobStores(ctx)

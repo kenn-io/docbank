@@ -331,3 +331,23 @@ func TestSettingsWatchedFoldersRejectCheckout(t *testing.T) {
 	_, err = os.Stat(filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
+
+func TestSettingsWatchRejectsSameDirectoryAlias(t *testing.T) {
+	t.Parallel()
+	source := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(source, alias); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		require.NoError(t, err)
+	}
+	ts, _ := newTestServer(t, nil)
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	watch := map[string]any{"name": "first", "source": source, "destination": "/First", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
+	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	watch["name"], watch["source"] = "second", alias
+	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+}
