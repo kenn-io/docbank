@@ -2035,22 +2035,23 @@ func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
 		defer cancel()
 		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
 		waits := 0
+		var lookupErr error
 		worker.injectedWait = true
 		worker.wait = func(ctx context.Context, _ time.Duration) error {
 			waits++
 			if waits <= 5 {
 				assert.NotEmpty(t, supervisor.Snapshot()[0].ErrorSummary)
 				if waits >= 2 {
-					require.Contains(t, []string{first.ID, second.ID}, catalog.failedReleaseID)
+					assert.Contains(t, []string{first.ID, second.ID}, catalog.failedReleaseID)
 					failed, err := fixture.catalog.EmbeddingJobByID(t.Context(), catalog.failedReleaseID)
-					require.NoError(t, err)
+					lookupErr = errors.Join(lookupErr, err)
 					assert.Equal(t, "running", failed.State)
 					siblingID := first.ID
 					if siblingID == catalog.failedReleaseID {
 						siblingID = second.ID
 					}
 					sibling, err := fixture.catalog.EmbeddingJobByID(t.Context(), siblingID)
-					require.NoError(t, err)
+					lookupErr = errors.Join(lookupErr, err)
 					assert.Equal(t, "completed", sibling.State)
 					now = now.Add(worker.leaseDuration + time.Second)
 				}
@@ -2066,6 +2067,7 @@ func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
 		require.NoError(t, supervisor.Start("process:embeddings", worker.Run))
 		synctest.Wait()
 		require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
+		require.NoError(t, lookupErr)
 		for _, id := range []string{first.ID, second.ID} {
 			status, err := fixture.catalog.EmbeddingJobByID(t.Context(), id)
 			require.NoError(t, err)
