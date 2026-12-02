@@ -66,7 +66,7 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		if err != nil {
 			return nil, NewError(http.StatusBadGateway, "restart_launch_failed", err.Error())
 		}
-		return nil, nil
+		return &struct{}{}, nil
 	})
 	type output struct{ Body windowSettings }
 	read := func() *output {

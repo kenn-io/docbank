@@ -34,6 +34,7 @@ func TestBrowserRestart(t *testing.T) {
 				require.Equal(t, http.StatusConflict, res.StatusCode, body)
 			} else {
 				require.Equal(t, http.StatusAccepted, res.StatusCode, body)
+				require.Empty(t, body)
 			}
 			require.Equal(t, pending, called)
 		})
