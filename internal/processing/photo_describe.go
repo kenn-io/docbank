@@ -38,7 +38,7 @@ func profileRenditionInput(profile configuredProfile) document.RenditionInputKin
 // photoDiscoveryScope discloses vault-wide photo processing and Hidden face inputs.
 func photoDiscoveryScope(profile configuredProfile) string {
 	if profile.hasFaces() {
-		return "Automatically queues eligible photos throughout this vault, including faces in Hidden photos."
+		return "Turning on face suggestions queues all eligible photos throughout this vault, including faces in Hidden photos."
 	}
 	images := slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
 		return binding.InputKind == document.EmbeddingInputImage
