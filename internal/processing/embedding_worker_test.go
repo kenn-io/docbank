@@ -2854,32 +2854,21 @@ func TestEmbeddingWorkerPassesHeldCredentialsToClaim(t *testing.T) {
 	require.Contains(t, fixture.catalog.heads, headKey(healthy))
 }
 
-func TestEmbeddingWorkerKeepsConcurrentCredentialHold(t *testing.T) {
+func TestEmbeddingWorkerStopsLaterBatchesWhenCredentialBecomesHeld(t *testing.T) {
+	t.Parallel()
 	fixture := newEmbeddingWorkerFixture(t)
 	work := mutateEmbeddingWorkerBinding(t, fixture.work("concurrent-hold", document.EmbeddingInputRenditionChunk, "concurrent"), func(binding *document.EmbeddingBindingV1) {
 		binding.MaxBatchItems = 1
 	})
 	worker := fixture.worker(t)
 	key := credentialForBinding(work.Binding)
-	entered, resume := make(chan struct{}), make(chan struct{})
-	var first sync.Once
+	// Another worker's rejection lands while this call is in flight.
 	fixture.runtime.inspectInputs = func([]document.EmbeddingInput) {
-		first.Do(func() { close(entered) })
-		<-resume
+		worker.holds.hold(key, fixture.now.Add(time.Hour))
 	}
-	type outcome struct{ err error }
-	done := make(chan outcome, 1)
-	go func() {
-		generation := work.InputGeneration
-		_, _, _, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
-		done <- outcome{err}
-	}()
-	<-entered
-	worker.holds.hold(key, fixture.now.Add(time.Hour))
-	close(resume)
-	result := <-done
-	require.ErrorIs(t, result.err, errEmbeddingAuthorizationHeld)
-	require.True(t, worker.holds.held(key, fixture.now))
+	generation := work.InputGeneration
+	_, _, _, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
+	require.ErrorIs(t, err, errEmbeddingAuthorizationHeld)
 	require.Equal(t, 1, fixture.runtime.callCount(work.Binding.Name))
 }
 

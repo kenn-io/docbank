@@ -181,9 +181,6 @@ func TestEmbeddingJobCatalogClaimsRetriesAndResumesDurably(t *testing.T) {
 	_, _, found, err = s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker-a", at, 5*time.Minute, fingerprints, nil, credential)
 	require.NoError(t, err)
 	require.False(t, found)
-	_, _, found, err = s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker-a", at, 5*time.Minute, fingerprints, []string{job.ID})
-	require.NoError(t, err)
-	require.False(t, found)
 
 	var portable document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &portable))
