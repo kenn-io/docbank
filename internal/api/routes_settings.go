@@ -87,7 +87,9 @@ func registerSettingsRoutes(api huma.API, d Deps, _ *gate) {
 			DateSearchTimezone *string `json:"date_search_timezone,omitzero"`
 		}
 	}) (*output, error) {
-		if in.Body.BackupFolder != nil {
+		if in.Body.BackupFolder == nil && in.Body.DateSearchTimezone == nil {
+			return read(), nil
+		} else if in.Body.BackupFolder != nil {
 			if err := requireLoopbackPeer(ctx, "backup folders can only be changed on Docbank's computer"); err != nil {
 				return nil, err
 			}
@@ -133,14 +135,12 @@ func registerSettingsRoutes(api huma.API, d Deps, _ *gate) {
 		if in.Body.DateSearchTimezone != nil {
 			d.Settings.timezone = *in.Body.DateSearchTimezone
 		}
-
-		result := &output{Body: windowSettings{BackupFolder: d.Settings.backupFolder, DateSearchTimezone: d.Settings.timezone}}
 		d.Settings.mu.Unlock()
 		select {
 		case d.BackupScheduleWake <- struct{}{}:
 		default:
 		}
-		return result, nil
+		return read(), nil
 	})
 }
 

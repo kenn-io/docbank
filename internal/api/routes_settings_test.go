@@ -110,6 +110,29 @@ func TestSettingsRejectsBackupFolders(t *testing.T) {
 	}
 }
 
+func TestEmptySettingsUpdateLeavesConfigUnchanged(t *testing.T) {
+	t.Parallel()
+	for _, exists := range []bool{false, true} {
+		t.Run(strconv.FormatBool(exists), func(t *testing.T) {
+			ts, live := newTestServer(t, nil)
+			path := filepath.Join(filepath.Dir(live.DBPath), "config.toml")
+			original := []byte("# User settings\n[web]\nenabled = true\n")
+			if exists {
+				require.NoError(t, os.WriteFile(path, original, 0o600))
+			}
+			res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{})
+			require.Equal(t, http.StatusOK, res.StatusCode, body)
+			if !exists {
+				require.NoFileExists(t, path)
+				return
+			}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, original, data)
+		})
+	}
+}
+
 func TestBackupMissingFolderPreservesCLIError(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)
