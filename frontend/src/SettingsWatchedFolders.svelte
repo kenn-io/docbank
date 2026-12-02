@@ -1,15 +1,61 @@
+<script lang="ts" module>
+  import type { Tag } from "./generated/docbank.js";
+
+  /** The App's tag catalog, which loads one page at a time. */
+  export interface TagChoices {
+    items: readonly Tag[];
+    listed: number;
+    total: number;
+    loading: boolean;
+    error: string;
+    onload: () => Promise<void>;
+    onloadmore: () => Promise<void>;
+    oncreated: () => void;
+  }
+
+  /** One exclusion list: a rule holding a line break gets its own escaped field. */
+  interface RuleText {
+    lines: string;
+    escaped: string[];
+  }
+  const escapes: Record<string, string> = { "\\": "\\\\", "\n": "\\n", "\r": "\\r" };
+  const unescapes: Record<string, string> = { "\\": "\\", n: "\n", r: "\r" };
+
+  function ruleText(rules: string[]): RuleText {
+    const breaks = (rule: string) => /[\r\n]/.test(rule);
+    return {
+      lines: rules.filter((rule) => !breaks(rule)).join("\n"),
+      escaped: rules
+        .filter(breaks)
+        .map((rule) => rule.replace(/[\\\r\n]/g, (char) => escapes[char]!)),
+    };
+  }
+
+  /** Returns the saved rules themselves, order included, unless their text changed. */
+  function editedRules(saved: string[], text: RuleText): string[] {
+    if (JSON.stringify(text) === JSON.stringify(ruleText(saved))) return saved;
+    return [
+      ...text.lines.split(/\r?\n/),
+      ...text.escaped.map((rule) =>
+        rule.replace(/\\([\\nr])/g, (_match, char: string) => unescapes[char]!),
+      ),
+    ].filter(Boolean);
+  }
+</script>
+
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { Button, Checkbox, Chip, SettingsSection, Spinner, TextInput } from "@kenn-io/kit-ui";
   import XIcon from "@lucide/svelte/icons/x";
   import * as api from "./generated/docbank.js";
   import { APIError } from "./api-transport.js";
   import SettingsField from "./SettingsField.svelte";
   import TagPicker from "./TagPicker.svelte";
-  import { errorText } from "./settingsOptions.js";
+  import { errorText, isStale, staleWrite } from "./settingsOptions.js";
 
   let {
     session,
+    tags,
     onauthfailure,
     onrestart,
     restarting,
@@ -17,6 +63,7 @@
     watchRefresh,
   }: {
     session: string;
+    tags: TagChoices;
     onauthfailure: (cause: unknown) => void;
     onrestart: () => Promise<void>;
     restarting: boolean;
@@ -24,15 +71,17 @@
     watchRefresh: number;
   } = $props();
   let saved = $state<api.SavedWatches>();
-  let tags = $state<api.Tag[]>([]);
   let form = $state<api.WatchSettings>();
+  // The revision the form was opened from, so a later reload cannot hide a conflict.
+  let revision = "";
   let adding = $state(false);
   let loading = $state(true);
   let busy = $state(false);
   let error = $state("");
+  let notice = $state("");
   let destinationError = $state("");
-  let exclusions = $state("");
-  let patterns = $state("");
+  let exclusions = $state(ruleText([]));
+  let patterns = $state(ruleText([]));
   const blank = (): api.WatchSettings => ({
     name: "",
     source: "",
@@ -52,19 +101,16 @@
   $effect(() => {
     if (watchRefresh) void load();
   });
+  // The picker searches every tag, so the remaining catalog pages load too.
+  $effect(() => {
+    if (!tags.loading && !tags.error && tags.listed < tags.total)
+      untrack(() => void tags.onloadmore());
+  });
   async function load() {
     loading = true;
     error = "";
     try {
-      const next = await api.getSettingsWatches({ session });
-      const catalog: api.Tag[] = [];
-      for (let offset = 0; ; offset += 1000) {
-        const page = await api.listTags({ limit: 1000, offset }, { session });
-        catalog.push(...page.items);
-        if (catalog.length >= page.total || page.items.length === 0) break;
-      }
-      saved = next;
-      tags = catalog;
+      saved = await api.getSettingsWatches({ session });
     } catch (cause) {
       failure(cause);
     } finally {
@@ -73,10 +119,11 @@
   }
   function edit(watch: api.WatchSettings, isNew = false) {
     form = { ...watch, tags: [...watch.tags] };
+    revision = saved?.revision ?? "";
     adding = isNew;
-    exclusions = watch.exclude.join("\n");
-    patterns = watch.exclude_patterns.join("\n");
-    error = destinationError = "";
+    exclusions = ruleText(watch.exclude);
+    patterns = ruleText(watch.exclude_patterns);
+    error = destinationError = notice = "";
   }
   function destinationFailure(cause: unknown, destination: string): string {
     if (!(cause instanceof APIError) || cause.status !== 422) return "";
@@ -92,16 +139,24 @@
     try {
       const value = {
         ...form,
-        exclude: exclusions.split(/\r?\n/).filter(Boolean),
-        exclude_patterns: patterns.split(/\r?\n/).filter(Boolean),
+        exclude: editedRules(form.exclude, exclusions),
+        exclude_patterns: editedRules(form.exclude_patterns, patterns),
       };
+      const match = { "If-Match": `"${revision}"` };
       saved = remove
-        ? await api.removeSettingsWatch(value, { session })
+        ? await api.removeSettingsWatch(value, match, { session })
         : adding
-          ? await api.addSettingsWatch(value, { session })
-          : await api.updateSettingsWatch(value, { session });
+          ? await api.addSettingsWatch(value, {}, { session })
+          : await api.updateSettingsWatch(value, match, { session });
       form = undefined;
     } catch (cause) {
+      if (isStale(cause)) {
+        form = undefined;
+        saved = undefined;
+        notice = staleWrite;
+        await load();
+        return;
+      }
       if (!remove && form) destinationError = destinationFailure(cause, form.destination);
       if (!destinationError) failure(cause);
     } finally {
@@ -109,6 +164,19 @@
     }
   }
 </script>
+
+{#snippet escapedRules(label: string, text: RuleText)}
+  {#if text.escaped.length}
+    <SettingsField
+      {label}
+      hint={"\\n is a line break, \\r a carriage return, \\\\ a backslash. Leave blank to remove."}
+    >
+      {#each text.escaped as _, index}
+        <TextInput bind:value={text.escaped[index]} ariaLabel={`${label} ${index + 1}`} block />
+      {/each}
+    </SettingsField>
+  {/if}
+{/snippet}
 
 <SettingsSection title="Watched folders">
   <div class="watches">
@@ -154,25 +222,32 @@
             value=""
             {session}
             {onauthfailure}
-            {tags}
-            excludedTagIDs={tags
+            tags={tags.items}
+            disabled={tags.loading || (!!tags.error && tags.items.length === 0)}
+            excludedTagIDs={tags.items
               .filter((tag) => form?.tags.includes(tag.name))
               .map((tag) => tag.id)}
             title="Add tag"
             placeholder="Add tag"
             onchange={() => {}}
             onpick={(tag, created) => {
-              if (created) tags = [...tags, tag];
+              if (created) tags.oncreated();
               if (form && !form.tags.includes(tag.name)) form.tags = [...form.tags, tag.name];
             }}
           />
+          {#if tags.error}<div class="tags-error">
+              <p role="status">Couldn't load tags</p>
+              <Button size="sm" type="button" onclick={() => void tags.onload()}>Try again</Button>
+            </div>{/if}
         </SettingsField>
         <SettingsField label="Literal exclusions" id="watch-exclude" hint="One path per line."
-          ><textarea id="watch-exclude" bind:value={exclusions}></textarea></SettingsField
+          ><textarea id="watch-exclude" bind:value={exclusions.lines}></textarea></SettingsField
         >
+        {@render escapedRules("Literal exclusions with line breaks", exclusions)}
         <SettingsField label="Glob exclusions" id="watch-patterns" hint="One pattern per line."
-          ><textarea id="watch-patterns" bind:value={patterns}></textarea></SettingsField
+          ><textarea id="watch-patterns" bind:value={patterns.lines}></textarea></SettingsField
         >
+        {@render escapedRules("Glob exclusions with line breaks", patterns)}
         <SettingsField label="Built-in exclusions"
           ><Checkbox
             bind:checked={form.default_excludes}
@@ -197,6 +272,7 @@
           </div>{/if}
       </form>
     {:else}
+      {#if notice}<p class="secondary" role="status">{notice}</p>{/if}
       {#if saved.items.length === 0}<p>No watched folders</p>{/if}
       {#each saved.items as watch (watch.name)}
         <div class="watch">
@@ -271,6 +347,7 @@
     gap: var(--space-2);
   }
   .actions,
+  .tags-error,
   .remove {
     display: flex;
     flex-wrap: wrap;

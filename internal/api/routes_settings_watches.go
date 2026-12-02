@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,10 +17,14 @@ import (
 
 type savedWatches struct {
 	Items           []config.WatchSettings `json:"items"`
+	Revision        string                 `json:"revision"`
 	RestartRequired bool                   `json:"restart_required"`
 }
 
-type savedWatchesOutput struct{ Body savedWatches }
+type savedWatchesOutput struct {
+	ETag string `header:"ETag"`
+	Body savedWatches
+}
 
 func watchSettingsResult(cfg, running config.Config) savedWatches {
 	out := savedWatches{Items: make([]config.WatchSettings, 0, len(cfg.Watches))}
@@ -29,6 +35,8 @@ func watchSettingsResult(cfg, running config.Config) savedWatches {
 	for _, w := range running.Watches {
 		startup = append(startup, config.EditableWatch(w))
 	}
+	encoded, _ := json.Marshal(out.Items)
+	out.Revision = fmt.Sprintf("%x", sha256.Sum256(encoded))
 	out.RestartRequired = !reflect.DeepEqual(out.Items, startup)
 	return out
 }
@@ -47,9 +55,12 @@ func registerSettingsWatches(api huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
-		return &savedWatchesOutput{Body: result}, nil
+		return &savedWatchesOutput{ETag: `"` + result.Revision + `"`, Body: result}, nil
 	})
-	type input struct{ Body config.WatchSettings }
+	type input struct {
+		IfMatch string `header:"If-Match"`
+		Body    config.WatchSettings
+	}
 	for _, operation := range []struct{ method, id, action string }{{http.MethodPost, "addSettingsWatch", "add"}, {http.MethodPut, "updateSettingsWatch", "update"}, {http.MethodDelete, "removeSettingsWatch", "remove"}} {
 		op := operation
 		huma.Register(api, huma.Operation{OperationID: op.id, Method: op.method, Path: "/api/v1/settings/watches", Summary: op.action + " a watched folder"}, func(ctx context.Context, in *input) (*savedWatchesOutput, error) {
@@ -62,6 +73,18 @@ func registerSettingsWatches(api huma.API, d Deps) {
 				return nil, fmt.Errorf("waiting to save watch settings: %w", err)
 			}
 			defer creationMu.Release(1)
+			if op.action != "add" {
+				if in.IfMatch == "" {
+					return nil, NewError(http.StatusPreconditionRequired, "precondition_required", "If-Match is required")
+				}
+				current, err := d.readSavedWatches()
+				if err != nil {
+					return nil, err
+				}
+				if in.IfMatch != `"`+current.Revision+`"` {
+					return nil, NewError(http.StatusPreconditionFailed, "stale_revision", "Watched folders changed. Reload and try again.")
+				}
+			}
 			candidate, cfg, err := config.PrepareWatchSettings(d.VaultRoot, op.action, in.Body.Name, in.Body)
 			if err != nil {
 				return nil, huma.Error422UnprocessableEntity(err.Error())
@@ -79,7 +102,9 @@ func registerSettingsWatches(api huma.API, d Deps) {
 			if err := config.PublishWindowSettings(d.VaultRoot, candidate); err != nil {
 				return nil, err
 			}
-			return &savedWatchesOutput{Body: watchSettingsResult(cfg, d.Cfg)}, nil
+			d.Settings.rememberWatches(cfg.Watches)
+			result := watchSettingsResult(cfg, d.Cfg)
+			return &savedWatchesOutput{ETag: `"` + result.Revision + `"`, Body: result}, nil
 		})
 	}
 }
@@ -89,30 +114,27 @@ func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) 
 		return err
 	}
 	info, err := os.Stat(watch.Source)
-	if err != nil {
+	if err != nil && !ingest.CheckoutPathMissing(err) {
 		return err
 	}
-	if !info.IsDir() {
-		return errors.New("source must be a directory")
-	}
-	root, err := os.OpenRoot(watch.Source)
-	if err != nil {
-		return err
-	}
-	if err := root.Close(); err != nil {
-		return err
+	if err == nil {
+		if !info.IsDir() {
+			return errors.New("source must be a directory")
+		}
+		root, err := os.OpenRoot(watch.Source)
+		if err != nil {
+			return err
+		}
+		if err := root.Close(); err != nil {
+			return err
+		}
 	}
 	overlap, err := ingest.PathsOverlap(ctx, watch.Source, d.VaultRoot)
-	if err != nil {
+	if err != nil && !ingest.CheckoutPathMissing(err) {
 		return err
 	}
 	if overlap {
 		return errors.New("source must be outside the vault")
-	}
-	for _, name := range watch.Tags {
-		if _, err := d.Store.TagByName(ctx, name); err != nil {
-			return fmt.Errorf("tag %q: %w", name, err)
-		}
 	}
 	checkouts, err := d.Store.ListPhotoCheckouts(ctx)
 	if err != nil {

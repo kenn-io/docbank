@@ -8584,6 +8584,7 @@ export interface SavedWatches {
   readonly $schema?: string;
   items: WatchSettings[];
   restart_required: boolean;
+  revision: string;
 }
 
 export interface SealExportSourceRequest {
@@ -10674,6 +10675,18 @@ modified_since?: string;
  * @maxLength 64
  */
 modified_before?: string;
+};
+
+export type RemoveSettingsWatchHeaders = {
+'If-Match'?: string;
+};
+
+export type AddSettingsWatchHeaders = {
+'If-Match'?: string;
+};
+
+export type UpdateSettingsWatchHeaders = {
+'If-Match'?: string;
 };
 
 export type StorageStatusParams = {
@@ -21556,7 +21569,8 @@ export const getRemoveSettingsWatchUrl = () => {
 /**
  * @summary remove a watched folder
  */
-export const removeSettingsWatch = async (watchSettings: NonReadonly<WatchSettings>, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
+export const removeSettingsWatch = async (watchSettings: NonReadonly<WatchSettings>,
+    headers?: RemoveSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21576,7 +21590,7 @@ return sessionJSON<SavedWatches>(getRemoveSettingsWatchUrl(),
   {
     ...options,
     method: 'DELETE',
-    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
     body: JSON.stringify(watchSettings)
   }
 );}
@@ -21618,7 +21632,8 @@ export const getAddSettingsWatchUrl = () => {
 /**
  * @summary add a watched folder
  */
-export const addSettingsWatch = async (watchSettings: NonReadonly<WatchSettings>, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
+export const addSettingsWatch = async (watchSettings: NonReadonly<WatchSettings>,
+    headers?: AddSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21638,7 +21653,7 @@ return sessionJSON<SavedWatches>(getAddSettingsWatchUrl(),
   {
     ...options,
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
     body: JSON.stringify(watchSettings)
   }
 );}
@@ -21656,7 +21671,8 @@ export const getUpdateSettingsWatchUrl = () => {
 /**
  * @summary update a watched folder
  */
-export const updateSettingsWatch = async (watchSettings: NonReadonly<WatchSettings>, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
+export const updateSettingsWatch = async (watchSettings: NonReadonly<WatchSettings>,
+    headers?: UpdateSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21676,7 +21692,7 @@ return sessionJSON<SavedWatches>(getUpdateSettingsWatchUrl(),
   {
     ...options,
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
     body: JSON.stringify(watchSettings)
   }
 );}

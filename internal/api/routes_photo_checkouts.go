@@ -30,7 +30,7 @@ type PhotoCheckoutRebindRequest struct {
 }
 
 func NewPhotoCheckoutService(d Deps) PhotoCheckoutService {
-	s := PhotoCheckoutService{Store: d.Store, Blobs: d.Blobs, VaultRoot: d.VaultRoot, Config: d.Cfg}
+	s := PhotoCheckoutService{Store: d.Store, Blobs: d.Blobs, VaultRoot: d.VaultRoot, Config: d.Cfg, Settings: d.Settings}
 	if d.Gate != nil {
 		s.Mutate = d.Gate.MutateContext
 	}

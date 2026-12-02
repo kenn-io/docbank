@@ -26631,7 +26631,8 @@ func (o *SetSettingsRequestOptions) GetHeader() (map[string]string, error) {
 
 // RemoveSettingsWatchRequestOptions is the options needed to make a request to RemoveSettingsWatch.
 type RemoveSettingsWatchRequestOptions struct {
-	Body *RemoveSettingsWatchBody
+	Body   *RemoveSettingsWatchBody
+	Header *RemoveSettingsWatchHeaders
 }
 
 // GetPathParams returns the path params as a map.
@@ -26654,12 +26655,19 @@ func (o *RemoveSettingsWatchRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *RemoveSettingsWatchRequestOptions) GetHeader() (map[string]string, error) {
-	return nil, nil
+	encoded, err := json.Marshal(o.Header, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var headers map[string]string
+	err = json.Unmarshal(encoded, &headers)
+	return headers, err
 }
 
 // AddSettingsWatchRequestOptions is the options needed to make a request to AddSettingsWatch.
 type AddSettingsWatchRequestOptions struct {
-	Body *AddSettingsWatchBody
+	Body   *AddSettingsWatchBody
+	Header *AddSettingsWatchHeaders
 }
 
 // GetPathParams returns the path params as a map.
@@ -26682,12 +26690,19 @@ func (o *AddSettingsWatchRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *AddSettingsWatchRequestOptions) GetHeader() (map[string]string, error) {
-	return nil, nil
+	encoded, err := json.Marshal(o.Header, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var headers map[string]string
+	err = json.Unmarshal(encoded, &headers)
+	return headers, err
 }
 
 // UpdateSettingsWatchRequestOptions is the options needed to make a request to UpdateSettingsWatch.
 type UpdateSettingsWatchRequestOptions struct {
-	Body *UpdateSettingsWatchBody
+	Body   *UpdateSettingsWatchBody
+	Header *UpdateSettingsWatchHeaders
 }
 
 // GetPathParams returns the path params as a map.
@@ -26710,7 +26725,13 @@ func (o *UpdateSettingsWatchRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *UpdateSettingsWatchRequestOptions) GetHeader() (map[string]string, error) {
-	return nil, nil
+	encoded, err := json.Marshal(o.Header, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var headers map[string]string
+	err = json.Unmarshal(encoded, &headers)
+	return headers, err
 }
 
 // StorageStatusRequestOptions is the options needed to make a request to StorageStatus.
@@ -28384,6 +28405,18 @@ type UpdateSavedQueryHeaders struct {
 
 type RunSavedQueryHeaders struct {
 	IfMatch string `json:"If-Match"`
+}
+
+type RemoveSettingsWatchHeaders struct {
+	IfMatch *string `json:"If-Match,omitempty"`
+}
+
+type AddSettingsWatchHeaders struct {
+	IfMatch *string `json:"If-Match,omitempty"`
+}
+
+type UpdateSettingsWatchHeaders struct {
+	IfMatch *string `json:"If-Match,omitempty"`
 }
 
 type DeleteTagHeaders struct {
@@ -33169,6 +33202,7 @@ type SavedWatches struct {
 	Schema          *string         `json:"$schema,omitempty"`
 	Items           []WatchSettings `json:"items"`
 	RestartRequired bool            `json:"restart_required"`
+	Revision        string          `json:"revision"`
 }
 
 type SealExportSourceRequest struct {

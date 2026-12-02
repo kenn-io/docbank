@@ -19,7 +19,7 @@
   import { APIError } from "./api-transport.js";
   import SettingsBackups from "./SettingsBackups.svelte";
   import SettingsDefaults from "./SettingsDefaults.svelte";
-  import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
+  import SettingsWatchedFolders, { type TagChoices } from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
     errorText,
@@ -30,6 +30,7 @@
   let {
     section = $bindable(),
     session,
+    tags,
     searchByMeaning,
     onauthfailure,
     onreadsearchbymeaning,
@@ -38,6 +39,7 @@
     /** The App owns the selection, so a link into Settings can change it. */
     section: SettingsSectionID;
     session: string;
+    tags: TagChoices;
     searchByMeaning: SearchByMeaningSetup;
     onauthfailure: (cause: unknown) => void;
     onreadsearchbymeaning: () => () => void;
@@ -157,6 +159,7 @@
       {:else if id === "watched-folders"}
         <SettingsWatchedFolders
           {session}
+          {tags}
           {onauthfailure}
           {restarting}
           {restartStarted}

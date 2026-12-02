@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 import SettingsPage from "./SettingsPage.svelte";
+import type { TagChoices } from "./SettingsWatchedFolders.svelte";
 import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
 
 type Handler = (body: Record<string, unknown>, init?: RequestInit) => Response | Promise<Response>;
@@ -42,7 +43,11 @@ const localOff = {
 } as const;
 const restartPending = { ...localOff, download_bytes: 0, restart_required: true } as const;
 
-function open(section = "backups", searchByMeaning: Partial<SearchByMeaningSetup> = {}) {
+function open(
+  section = "backups",
+  searchByMeaning: Partial<SearchByMeaningSetup> = {},
+  tags: Partial<TagChoices> = {},
+) {
   // The kit's dropdowns observe resizes and scroll their selected option into view.
   vi.stubGlobal(
     "ResizeObserver",
@@ -60,6 +65,17 @@ function open(section = "backups", searchByMeaning: Partial<SearchByMeaningSetup
   const props = {
     section: settingsSectionFromHash(`#${section}`),
     session: "synthetic",
+    tags: {
+      items: [],
+      listed: 0,
+      total: 0,
+      loading: false,
+      error: "",
+      onload: vi.fn(async () => {}),
+      onloadmore: vi.fn(async () => {}),
+      oncreated: vi.fn(),
+      ...tags,
+    },
     searchByMeaning: { readError: "", pending: false, error: "", ...searchByMeaning },
     onauthfailure: vi.fn(),
     onreadsearchbymeaning: vi.fn(() => vi.fn()),
@@ -596,11 +612,13 @@ it("adds a watched folder and offers a restart", async () => {
   };
   serve({
     "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
-    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
-    "DELETE /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
+    "DELETE /api/v1/settings/watches": (_body, init) => {
+      expect(new Headers(init?.headers).get("If-Match")).toBe('"added"');
+      return Response.json({ items: [], revision: "empty", restart_required: false });
+    },
     "POST /api/v1/settings/watches": (body) => {
       expect(body).toEqual(folder);
-      return Response.json({ items: [folder], restart_required: true });
+      return Response.json({ items: [folder], revision: "added", restart_required: true });
     },
   });
   open("watched-folders");
@@ -622,13 +640,78 @@ it("adds a watched folder and offers a restart", async () => {
   expect(await screen.findByText("No watched folders")).toBeTruthy();
 });
 
+it("preserves literal exclusions with newlines when changing the destination", async () => {
+  const folder = {
+    name: "inbox",
+    source: "/imports",
+    destination: "/Inbox",
+    tags: [],
+    exclude: ["private\nnotes"],
+    exclude_patterns: [],
+    default_excludes: true,
+  };
+  const save = vi.fn((body: Record<string, unknown>) =>
+    Response.json({ items: [body], revision: "new", restart_required: true }),
+  );
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [folder], revision: "old", restart_required: false }),
+    "PUT /api/v1/settings/watches": save,
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Changed" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save.mock.calls[0]?.[0]).toMatchObject({
+    destination: "/Changed",
+    exclude: ["private\nnotes"],
+  });
+});
+
+it("edits exclusions with line breaks apart from one-line exclusions", async () => {
+  const folder = {
+    name: "inbox",
+    source: "/imports",
+    destination: "/Inbox",
+    tags: [],
+    exclude: ["private\nnotes", "a\\new", "Icon\r", "back\\new\nline", "old\nrule"],
+    exclude_patterns: ["*.tmp", "draft\n*"],
+    default_excludes: true,
+  };
+  const save = vi.fn((body: Record<string, unknown>) =>
+    Response.json({ items: [body], revision: "new", restart_required: true }),
+  );
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [folder], revision: "old", restart_required: false }),
+    "PUT /api/v1/settings/watches": save,
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  const lines = screen.getByLabelText("Literal exclusions");
+  expect(lines).toHaveProperty("value", "a\\new");
+  await fireEvent.input(lines, { target: { value: "a\\new\nadded" } });
+  const first = screen.getByLabelText("Literal exclusions with line breaks 1");
+  expect(first).toHaveProperty("value", "private\\nnotes");
+  await fireEvent.input(first, { target: { value: "private\\nletters" } });
+  await fireEvent.input(screen.getByLabelText("Literal exclusions with line breaks 4"), {
+    target: { value: "" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save.mock.calls[0]?.[0]).toMatchObject({
+    exclude: ["a\\new", "added", "private\nletters", "Icon\r", "back\\new\nline"],
+    exclude_patterns: ["*.tmp", "draft\n*"],
+  });
+});
+
 it("adds a watched folder without the built-in exclusions", async () => {
   const save = vi.fn((_body: Record<string, unknown>) =>
     Response.json({ items: [], restart_required: true }),
   );
   serve({
     "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
-    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
     "POST /api/v1/settings/watches": save,
   });
   open("watched-folders");
@@ -658,7 +741,6 @@ it.each([
 ])("shows the error for destination %s beside its field", async (destination, detail, message) => {
   serve({
     "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
-    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
     "POST /api/v1/settings/watches": () => Response.json({ detail }, { status: 422 }),
   });
   open("watched-folders");
@@ -678,7 +760,6 @@ it("refreshes watched folders when a restart is no longer required", async () =>
   let pending = true;
   serve({
     "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: pending }),
-    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
     "POST /api/v1/settings/restart": () => {
       pending = false;
       return Response.json(
@@ -696,7 +777,6 @@ it("shows restart instructions for watched folders on a remote connection", asyn
   const detail = "Run docbank daemon restart on the computer running Docbank, then sign in again.";
   serve({
     "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: true }),
-    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
     "POST /api/v1/settings/restart": () =>
       Response.json({ code: "loopback_only", detail }, { status: 403 }),
   });
@@ -705,38 +785,52 @@ it("shows restart instructions for watched folders on a remote connection", asyn
   expect(await screen.findByText(detail)).toBeTruthy();
 });
 
-it("searches existing tags when adding a watched folder", async () => {
+const inbox = {
+  name: "inbox",
+  source: "/imports",
+  destination: "/Inbox",
+  tags: ["Receipts"],
+  exclude: [],
+  exclude_patterns: [],
+  default_excludes: true,
+};
+
+it("keeps saved watched folders removable when tags cannot load", async () => {
+  const remove = vi.fn((_body: Record<string, unknown>, _init?: RequestInit) =>
+    Response.json({ items: [], revision: "empty", restart_required: true }),
+  );
   serve({
-    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
-    "POST /api/v1/tags": (body) =>
-      Response.json({ id: "tag-c", name: body.name, revision: 1, assignment_count: 0 }),
-    "GET /api/v1/tags?limit=1000&offset=0": () =>
-      Response.json({
-        items: [
-          { id: "tag-a", name: "Receipts", revision: 1, assignment_count: 0 },
-          { id: "tag-b", name: "Travel", revision: 1, assignment_count: 0 },
-        ],
-        total: 2,
-      }),
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
+    "DELETE /api/v1/settings/watches": remove,
+  });
+  const { tags } = open("watched-folders", {}, { error: "tags failed", total: 2 });
+  expect(await screen.findByText("/imports")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(screen.getByText("Couldn't load tags")).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Add tag" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "Remove Receipts" })).toBeTruthy();
+  expect(tags.onloadmore).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(tags.onload).toHaveBeenCalledOnce();
+  await fireEvent.click(screen.getByRole("button", { name: "Remove folder" }));
+  expect(await screen.findByText("No watched folders")).toBeTruthy();
+  expect(new Headers(remove.mock.calls[0]?.[1]?.headers).get("If-Match")).toBe('"one"');
+});
+
+it("reloads watched folders changed in another window", async () => {
+  let current = { items: [inbox], revision: "one", restart_required: false };
+  serve({
+    "GET /api/v1/settings/watches": () => Response.json(current),
+    "PUT /api/v1/settings/watches": (_body, init) => {
+      expect(new Headers(init?.headers).get("If-Match")).toBe('"one"');
+      current = { ...current, items: [{ ...inbox, source: "/moved" }], revision: "two" };
+      return Response.json({ code: "stale_revision", detail: "stale" }, { status: 412 });
+    },
   });
   open("watched-folders");
-  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
-  await fireEvent.input(screen.getByRole("combobox", { name: "Add tag" }), {
-    target: { value: "rece" },
-  });
-  expect(await screen.findByRole("option", { name: /Receipts/ })).toBeTruthy();
-  expect(screen.queryByRole("option", { name: /Travel/ })).toBeNull();
-  await fireEvent.click(screen.getByRole("option", { name: /Receipts/ }));
-  expect(screen.getByRole("button", { name: "Remove Receipts" })).toBeTruthy();
-  await fireEvent.input(screen.getByRole("combobox", { name: "Add tag" }), {
-    target: { value: "Projects" },
-  });
-  await fireEvent.click(await screen.findByRole("option", { name: "Create “Projects”" }));
-  expect(await screen.findByRole("button", { name: "Remove Projects" })).toBeTruthy();
-  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
-  await fireEvent.input(screen.getByRole("combobox", { name: "Add tag" }), {
-    target: { value: "Projects" },
-  });
-  expect(await screen.findByRole("option", { name: "Projects (0)" })).toBeTruthy();
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Changed in another window.")).toBeTruthy();
+  expect(screen.getByText("/moved")).toBeTruthy();
 });

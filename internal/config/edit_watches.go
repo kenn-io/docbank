@@ -103,10 +103,15 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 		}
 	} else if action == "remove" {
 		end := found + 1
-		for end < len(doc.Sections) && len(doc.Sections[end].TableName()) > 1 && strings.EqualFold(doc.Sections[end].TableName()[0], "watch") {
+		for end < len(doc.Sections) && !(doc.Sections[end].IsArray && watchKey(doc.Sections[end].TableName())) {
 			end++
 		}
-		doc.Sections = append(doc.Sections[:found], doc.Sections[end:]...)
+		for i := end - 1; i >= found; i-- {
+			key := doc.Sections[i].TableName()
+			if i == found || len(key) > 1 && strings.EqualFold(key[0], "watch") {
+				doc.Sections = append(doc.Sections[:i], doc.Sections[i+1:]...)
+			}
+		}
 	} else {
 		value.Name = name
 		if value.Tags == nil {
