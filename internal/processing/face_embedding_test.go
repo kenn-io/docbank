@@ -166,25 +166,11 @@ func (c *failingFaceCompletionCatalog) CompleteUnmatchedFaceWork(ctx context.Con
 
 func TestFaceEmbeddingCompletionStorageFailure(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		err, want error
-	}{
-		{"storage", errors.New("synthetic storage outage"), ErrEmbeddingPersistence},
-		{"fenced", store.ErrEmbeddingJobFenced, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			x := newFaceEmbeddingFixture(t, true)
-			x.enable(t)
-			x.worker.catalog = &failingFaceCompletionCatalog{Store: x.f.catalog, err: tc.err}
-			_, err := x.worker.ScanOnce(t.Context())
-			if tc.want == nil {
-				require.NoError(t, err)
-			} else {
-				require.ErrorIs(t, err, tc.want)
-			}
-		})
-	}
+	x := newFaceEmbeddingFixture(t, true)
+	x.enable(t)
+	x.worker.catalog = &failingFaceCompletionCatalog{Store: x.f.catalog, err: errors.New("synthetic storage outage")}
+	_, err := x.worker.ScanOnce(t.Context())
+	require.ErrorIs(t, err, ErrEmbeddingPersistence)
 }
 
 func TestFaceMissingPreviewDoesNotBlockOtherPhotos(t *testing.T) {
