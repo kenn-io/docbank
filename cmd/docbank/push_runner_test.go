@@ -774,12 +774,14 @@ type stalledPushConn struct {
 	claimed   *atomic.Bool
 	started   chan struct{}
 	release   <-chan struct{}
+	sibling   <-chan struct{}
 	stalled   bool
 	remaining int
 }
 
 func (c *stalledPushConn) Write(p []byte) (int, error) {
 	if !c.stalled && bytes.Contains(p, []byte("POST /api/v1/push/uploads?")) && bytes.Contains(p, []byte("source_ref=a.txt")) && c.claimed.CompareAndSwap(false, true) {
+		<-c.sibling
 		c.stalled = true
 		c.remaining = bytes.Index(p, []byte("\r\n\r\n")) + 4 + 300
 	}
@@ -820,6 +822,12 @@ func TestPushRetriesAfterStalledUpload(t *testing.T) {
 					require.NoError(t, os.WriteFile(filepath.Join(dir, name), bytes.Repeat([]byte("new "+name), 1024), 0600))
 				}
 				started, release := make(chan struct{}), make(chan struct{})
+				sibling := make(chan struct{})
+				var siblingOnce sync.Once
+				t.Cleanup(func() { siblingOnce.Do(func() { close(sibling) }) })
+				if watch {
+					siblingOnce.Do(func() { close(sibling) })
+				}
 				var releaseOnce sync.Once
 				t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
 				var claimed atomic.Bool
@@ -828,7 +836,7 @@ func TestPushRetriesAfterStalledUpload(t *testing.T) {
 					if err != nil {
 						return nil, err
 					}
-					return &stalledPushConn{Conn: conn, claimed: &claimed, started: started, release: release}, nil
+					return &stalledPushConn{Conn: conn, claimed: &claimed, started: started, release: release, sibling: sibling}, nil
 				}
 				connection, err := daemonconn.NewPushConnectionWithDialer(f.baseURL, "synthetic-key", dial)
 				require.NoError(t, err)
@@ -837,13 +845,28 @@ func TestPushRetriesAfterStalledUpload(t *testing.T) {
 				opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
 				opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
 				events := make(chan string, 16)
-				opts.Progress = func(ref, outcome string) error { events <- ref + ":" + outcome; return nil }
+				opts.Progress = func(ref, outcome string) error {
+					events <- ref + ":" + outcome
+					if ref == "b.txt" && outcome == "added" {
+						siblingOnce.Do(func() { close(sibling) })
+					}
+					return nil
+				}
 				opts.Failure = func(ref string, err error) error { events <- ref + ":failure:" + err.Error(); return nil }
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				done := make(chan error, 1)
 				go func() { _, err := executePush(ctx, connection, opts); done <- err }()
-				<-started
+				select {
+				case <-started:
+				case err := <-done:
+					t.Fatalf("push stopped before the upload stalled: %v", err)
+				case <-time.After(30 * time.Second):
+					t.Fatal("upload did not stall")
+				}
+				if !watch {
+					require.Equal(t, "b.txt:added", <-events)
+				}
 				synctest.Wait()
 				for _, name := range []string{"existing-one.txt", "existing-two.txt"} {
 					node, err := f.store.NodeByPath(t.Context(), "/archive/"+name)
@@ -883,8 +906,13 @@ func TestPushRetriesAfterStalledUpload(t *testing.T) {
 					code, ok := daemonconn.ProblemCode(err)
 					require.True(t, ok, "%v", err)
 					require.Equal(t, "upload_timeout", code)
-					_, err = executePush(t.Context(), connection, opts)
+					before := f.uploads.Load()
+					report, err := executePush(t.Context(), connection, opts)
 					require.NoError(t, err)
+					require.Equal(t, pushReport{Added: 1, Skipped: 1}, report)
+					require.EqualValues(t, 1, f.uploads.Load()-before)
+					seen := map[string]bool{<-events: true, <-events: true}
+					require.Equal(t, map[string]bool{"a.txt:added": true, "b.txt:skipped": true}, seen)
 				}
 				for _, name := range []string{"a.txt", "b.txt"} {
 					_, err := f.store.NodeByPath(t.Context(), "/archive/"+name)
