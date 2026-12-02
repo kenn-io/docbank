@@ -145,7 +145,14 @@ func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, spa
 			if errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, context.DeadlineExceeded) {
 				continue
 			}
-			return result.Val.(photoStackOpenedGeneration), result.Err
+			if result.Err != nil {
+				return photoStackOpenedGeneration{}, result.Err
+			}
+			opened, ok := result.Val.(photoStackOpenedGeneration)
+			if !ok {
+				return photoStackOpenedGeneration{}, errors.New("invalid opened vector generation")
+			}
+			return opened, nil
 		}
 	}
 }
