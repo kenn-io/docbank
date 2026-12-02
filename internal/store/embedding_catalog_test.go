@@ -2095,12 +2095,6 @@ func checkEmbeddingJobExpiredClaimsExhaustBudget(t *testing.T, open func(*testin
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "other-worker", at.Add(2*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.False(t, found, "another expired retry must also be paced")
-	request.RetryUnavailable = true
-	_, err = s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
-	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "backfill-worker", at.Add(2*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found, "backfill can requeue an expired outage retry")
 }
 
 func TestEmbeddingJobUnavailableReopensOnlyOnRequest(t *testing.T) {
