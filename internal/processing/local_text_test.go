@@ -450,7 +450,9 @@ func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 			require.FailNow(t, "embedding job never settled")
 			return store.EmbeddingJobStatus{}
 		}
-		job := settledJob(func(job store.EmbeddingJobStatus) bool { return job.State == "failed" })
+		job := settledJob(func(job store.EmbeddingJobStatus) bool {
+			return job.State == "retry_wait" && job.FailureCode == store.EmbeddingFailureProviderUnavailable
+		})
 		require.Equal(t, store.EmbeddingFailureProviderUnavailable, job.FailureCode)
 		time.Sleep(time.Minute)
 		synctest.Wait()
