@@ -51,7 +51,6 @@ type Store struct {
 	vectorSourceMemos      map[string]vectorSourceMemo
 	photoStackVectorsMu    sync.Mutex
 	vectorCacheVersion     map[string]uint64
-	vectorCacheClosed      bool
 	photoStackVectors      map[string]photoStackOpenedGeneration
 	photoHiddenNow         func() time.Time
 	photoHiddenAuthMu      sync.Mutex // Serialize session creation and revocation across database commits.
@@ -361,7 +360,6 @@ func (s *Store) Close() error {
 	}
 	s.photoStackVectorsMu.Lock()
 	s.photoStackVectors = nil
-	s.vectorCacheClosed = true
 	s.photoStackVectorsMu.Unlock()
 	return err
 }

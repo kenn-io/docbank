@@ -935,7 +935,7 @@ owners retain accepted NUL and backslash characters. Lease bookkeeping does not
 advance the Store write revision or wake embedding discovery.
 
 The Store shares opened, validated generations between semantic and photo
-readers. Concurrent cold reads share one load and open; later reads reuse the
+readers. Concurrent first reads may each open the index; later reads reuse the
 opened index while acquiring their own leases and checking current membership.
 A committed publication or retirement releases the replaced cache entry, while
 in-flight readers can finish with their existing reference. The Store retains

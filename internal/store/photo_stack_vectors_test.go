@@ -4,9 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
-	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -175,53 +173,6 @@ func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
 			require.Equal(t, 1, loads)
 		})
 	}
-}
-
-func TestConcurrentColdVectorReadersReuseCachedIndex(t *testing.T) {
-	t.Parallel()
-	f := newImageEmbeddingCatalogFixture(t)
-	record, vector := f.publish(t)
-	index := newCursorIndexFixture(f)
-	index.add(record, vector)
-	index.generation(t, "concurrent-cold")
-	synctest.Test(t, func(t *testing.T) {
-		started, resume := make(chan struct{}), make(chan struct{})
-		defer func() {
-			select {
-			case <-resume:
-			default:
-				close(resume)
-			}
-		}()
-		var once sync.Once
-		q := photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() {
-			once.Do(func() { close(started) })
-			<-resume
-		}}
-		type result struct {
-			opened photoStackOpenedGeneration
-			err    error
-		}
-		results := make(chan result, 8)
-		read := func() {
-			opened, err := f.s.openVectorGeneration(f.s.snapshotVectorCache(t.Context()), q, index.space, browseHash("concurrent-cold"))
-			results <- result{opened, err}
-		}
-		go read()
-		<-started
-		for range 7 {
-			go read()
-		}
-		synctest.Wait()
-		close(resume)
-		first := <-results
-		require.NoError(t, first.err)
-		for range 7 {
-			other := <-results
-			require.NoError(t, other.err)
-			require.Same(t, first.opened.index, other.opened.index)
-		}
-	})
 }
 
 func TestPhotoStackDecisionKeepsUnchangedStackAcrossIndexPublication(t *testing.T) {

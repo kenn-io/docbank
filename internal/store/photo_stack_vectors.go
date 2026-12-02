@@ -93,9 +93,6 @@ func (s *Store) snapshotVectorCache(ctx context.Context) context.Context {
 
 // openVectorGeneration reuses an opened generation without holding the cache lock during I/O.
 func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, space, id string) (photoStackOpenedGeneration, error) {
-	if q == s.db && ctx.Value(vectorCacheSnapshotKey{}) == nil {
-		ctx = s.snapshotVectorCache(ctx)
-	}
 	if err := ctx.Err(); err != nil {
 		return photoStackOpenedGeneration{}, err
 	}
@@ -121,10 +118,7 @@ func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, spa
 	opened := photoStackOpenedGeneration{id: id, record: record, index: index}
 	s.photoStackVectorsMu.Lock()
 	defer s.photoStackVectorsMu.Unlock()
-	if hasSnapshot && !s.vectorCacheClosed && versions[space] == s.vectorCacheVersion[space] {
-		if cached := s.photoStackVectors[space]; cached.id == id {
-			return cached, nil
-		}
+	if hasSnapshot && versions[space] == s.vectorCacheVersion[space] {
 		if s.photoStackVectors == nil {
 			s.photoStackVectors = make(map[string]photoStackOpenedGeneration)
 		}
