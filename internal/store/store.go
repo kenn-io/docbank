@@ -16,7 +16,6 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/singleflight"
 
 	"go.kenn.io/docbank/internal/store/pgschema"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -53,7 +52,6 @@ type Store struct {
 	photoStackVectorsMu    sync.Mutex
 	vectorCacheVersion     map[string]uint64
 	vectorCacheClosed      bool
-	vectorOpenCalls        singleflight.Group
 	photoStackVectors      map[string]photoStackOpenedGeneration
 	photoHiddenNow         func() time.Time
 	photoHiddenAuthMu      sync.Mutex // Serialize session creation and revocation across database commits.

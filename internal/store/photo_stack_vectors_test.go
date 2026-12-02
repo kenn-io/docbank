@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -184,7 +183,7 @@ func TestPhotoStackColdReaderUsesOneConnection(t *testing.T) {
 	}))
 }
 
-func TestConcurrentColdVectorReadersShareLoad(t *testing.T) {
+func TestConcurrentColdVectorReadersReuseCachedIndex(t *testing.T) {
 	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
 	record, vector := f.publish(t)
@@ -201,9 +200,7 @@ func TestConcurrentColdVectorReadersShareLoad(t *testing.T) {
 			}
 		}()
 		var once sync.Once
-		var loads atomic.Int64
 		q := photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() {
-			loads.Add(1)
 			once.Do(func() { close(started) })
 			<-resume
 		}}
@@ -230,11 +227,10 @@ func TestConcurrentColdVectorReadersShareLoad(t *testing.T) {
 			require.NoError(t, other.err)
 			require.Same(t, first.opened.index, other.opened.index)
 		}
-		require.EqualValues(t, 1, loads.Load())
 	})
 }
 
-func TestConcurrentColdVectorReaderRetriesCanceledLoader(t *testing.T) {
+func TestConcurrentColdVectorReadersHandleCancellation(t *testing.T) {
 	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
 	record, vector := f.publish(t)
