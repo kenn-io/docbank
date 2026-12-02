@@ -383,6 +383,65 @@ func (p localTextEmbeddingProvider) Embed(ctx context.Context, inputs []document
 	return result, nil
 }
 
+func TestLocalTextBackfillPreservesProviderRetryWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var ready atomic.Bool
+		var calls atomic.Int64
+		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error {
+			calls.Add(1)
+			if !ready.Load() {
+				return errors.New("synthetic provider unavailable")
+			}
+			return nil
+		}}
+		fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
+		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
+		require.NoError(t, err)
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "retry.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.Backfill(ctx, nil) }()
+		defer func() {
+			cancel()
+			if done != nil {
+				<-done
+			}
+		}()
+		profile := setup.Service.profiles["pdf"]
+		for range 180 {
+			synctest.Wait()
+			statuses, err := fixture.catalog.EmbeddingJobsForVersionProfile(ctx, node.CurrentVersionID, profile.record.Fingerprint)
+			require.NoError(t, err)
+			if len(statuses) > 0 {
+				status, err := fixture.catalog.EmbeddingJobByID(ctx, statuses[0].ID)
+				require.NoError(t, err)
+				if status.State == "retry_wait" && status.ClaimCount >= store.EmbeddingJobMaxClaims {
+					break
+				}
+			}
+			time.Sleep(time.Second)
+		}
+		statuses, err := fixture.catalog.EmbeddingJobsForVersionProfile(ctx, node.CurrentVersionID, profile.record.Fingerprint)
+		require.NoError(t, err)
+		require.Len(t, statuses, 1)
+		status, err := fixture.catalog.EmbeddingJobByID(ctx, statuses[0].ID)
+		require.NoError(t, err)
+		require.Equal(t, store.EmbeddingJobMaxClaims, status.ClaimCount)
+		before := calls.Load()
+		time.Sleep(9 * time.Minute)
+		synctest.Wait()
+		require.Equal(t, before, calls.Load(), "backfill must honor the scheduled retry")
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		done = nil
+		ready.Store(true)
+		require.NoError(t, setup.rebuildTarget(t.Context(), setup.Service, "pdf"))
+		require.Greater(t, calls.Load(), before, "an explicit move retries immediately")
+	})
+}
+
 func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 	t.Parallel()
 	// The backfill's retry delays run on the bubble's clock.
