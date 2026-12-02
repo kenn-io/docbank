@@ -48,7 +48,7 @@ type embeddingWorkerCatalog interface {
 	FindReusableEmbeddingSet(ctx context.Context, work store.EmbeddingJobWork, after, semanticID string) (store.EmbeddingSetRecord, error)
 	WriteRevision() uint64
 	ReconcileEmbeddingJobs(ctx context.Context, request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error)
-	ClaimNextEmbeddingWork(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error)
+	ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error)
 	RenewEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time, lease time.Duration) (EmbeddingWorkClaim, error)
 	ReleaseEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time) error
 	ValidateEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, at time.Time) error
@@ -428,9 +428,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return processed, err
 		}
-		if err := worker.retryReleases(ctx); err != nil {
-			return processed, err
-		}
+		worker.retryReleases(ctx)
 		var claim EmbeddingWorkClaim
 		var work EmbeddingWork
 		found := false
@@ -503,8 +501,8 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		}
 		if err := worker.gate.MutateContext(ctx, func() error {
 			var err error
-			claim, work, found, err = worker.catalog.ClaimNextEmbeddingWork(
-				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, worker.descriptorFingerprints)
+			claim, work, found, err = worker.catalog.ClaimNextEmbeddingWorkExcluding(
+				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, worker.descriptorFingerprints, worker.releaseIDs())
 			if err != nil {
 				return ErrEmbeddingPersistence
 			}
@@ -534,7 +532,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			}
 			if errors.Is(err, ErrEmbeddingPersistence) {
 				worker.pendingReleases = append(worker.pendingReleases, claim)
-				_ = worker.retryReleases(ctx)
+				worker.retryReleases(ctx)
 				return processed, err
 			}
 			if !isEmbeddingWorkFence(err) {
@@ -550,24 +548,26 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 }
 
 // retryReleases keeps failed publications out of the provider retry budget.
-// Other work may proceed while a pending claim is still leased.
-func (worker *EmbeddingWorker) retryReleases(ctx context.Context) error {
+// Other work may proceed even after a pending claim's lease expires.
+func (worker *EmbeddingWorker) retryReleases(ctx context.Context) {
 	pending := worker.pendingReleases[:0]
-	expired := false
 	for _, claim := range worker.pendingReleases {
 		err := worker.gate.MutateContext(ctx, func() error {
 			return worker.catalog.ReleaseEmbeddingWork(ctx, claim, worker.clock().UTC())
 		})
 		if err != nil {
 			pending = append(pending, claim)
-			expired = expired || !worker.clock().Before(claim.LeaseExpiresAt)
 		}
 	}
 	worker.pendingReleases = pending
-	if expired {
-		return ErrEmbeddingPersistence
+}
+
+func (worker *EmbeddingWorker) releaseIDs() []string {
+	ids := make([]string, 0, len(worker.pendingReleases))
+	for _, claim := range worker.pendingReleases {
+		ids = append(ids, claim.AttemptID)
 	}
-	return nil
+	return ids
 }
 
 // RunJob processes one exact ready embedding job without consuming unrelated

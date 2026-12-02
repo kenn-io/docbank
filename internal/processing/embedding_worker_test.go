@@ -735,7 +735,7 @@ func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, r
 	}
 	return store.EmbeddingReconcileResult{}, nil
 }
-func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWork(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
+func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, "claim")
@@ -743,7 +743,7 @@ func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWork(_ context.Context, o
 		work := c.queue[0]
 		c.queue = c.queue[1:]
 		key := headKey(work)
-		if _, done := c.heads[key]; done {
+		if _, done := c.heads[key]; done || slices.Contains(excluded, workerHash(key)) {
 			continue
 		}
 		c.nextEpoch++
@@ -2074,6 +2074,33 @@ func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
 		assert.Equal(t, "completed", status.State)
 		assert.Empty(t, status.FailureCode)
 		status, err = fixture.catalog.EmbeddingJobByID(t.Context(), second.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "completed", status.State)
+	})
+}
+
+func TestEmbeddingWorkerExpiredFailedReleaseDoesNotBlockSibling(t *testing.T) {
+	t.Parallel()
+	checkEmbeddingWorkerExpiredFailedReleaseDoesNotBlockSibling(t, newPublicationFixture)
+}
+
+func checkEmbeddingWorkerExpiredFailedReleaseDoesNotBlockSibling(t *testing.T, makeFixture publicationFixtureFactory) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, _, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
+		_, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+		require.NoError(t, err)
+		catalog := &unavailableEmbeddingStore{Store: fixture.catalog, publishFailures: 1, releaseErr: errors.New("synthetic storage outage")}
+		worker.catalog, worker.authority = catalog, catalog
+		now := time.Now()
+		worker.clock = func() time.Time { return now }
+		_, err = worker.ScanOnce(t.Context())
+		require.ErrorIs(t, err, ErrEmbeddingPersistence)
+		_, second, _ := enqueueTwoImageJobs(t, fixture, request)
+		now = now.Add(worker.leaseDuration + time.Second)
+		_, err = worker.ScanOnce(t.Context())
+		require.ErrorIs(t, err, ErrEmbeddingPersistence)
+		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), second.ID)
 		require.NoError(t, err)
 		assert.Equal(t, "completed", status.State)
 	})
