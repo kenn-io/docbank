@@ -953,18 +953,23 @@ func missingPathStep(current string, resolveErr error) (next, name string, err e
 			return "", "", err
 		}
 		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(current), target)
+			dir, _ := filepath.Split(current)
+			target = dir + target
 		}
-		return filepath.Clean(target), "", nil
+		return target, "", nil
 	}
 	if err != nil && !CheckoutPathMissing(err) {
 		return "", "", err
 	}
-	parent := filepath.Dir(current)
+	parent, name := filepath.Split(current)
+	rootLen := len(filepath.VolumeName(parent)) + 1
+	for len(parent) > rootLen && os.IsPathSeparator(parent[len(parent)-1]) {
+		parent = parent[:len(parent)-1]
+	}
 	if parent == current {
 		return "", "", resolveErr
 	}
-	return parent, filepath.Base(current), nil
+	return parent, name, nil
 }
 
 func joinMissingSuffix(resolved string, missing []string) string {
