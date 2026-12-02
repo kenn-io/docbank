@@ -588,17 +588,23 @@ func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after
 		}
 		return items, items[len(items)-1].ContentVersionID, len(items) < missingTargetPage, nil
 	}
-	watched, err := setup.Service.catalog.MissingWatchedRenditionTargetsAfter(ctx, fingerprint, after, bindings, missingTargetPage, slices.Sorted(maps.Keys(setup.watches)))
-	if err != nil || len(watched) == 0 {
-		return nil, "", true, err
-	}
-	for _, item := range watched {
-		// A watch names the file by its source name, which a later vault rename keeps.
-		if setup.watches[item.WatchName].ProcessingProfileFor(item.MediaType, path.Base(item.SourceRef)) == setup.Selected {
-			items = append(items, item.DocumentSummary)
+	for {
+		watched, err := setup.Service.catalog.MissingWatchedRenditionTargetsAfter(ctx, fingerprint, after, bindings, missingTargetPage, slices.Sorted(maps.Keys(setup.watches)))
+		if err != nil || len(watched) == 0 {
+			return nil, "", true, err
 		}
+		for _, item := range watched {
+			// A watch names the file by its source name, which a later vault rename keeps.
+			if setup.watches[item.WatchName].ProcessingProfileFor(item.MediaType, path.Base(item.SourceRef)) == setup.Selected {
+				items = append(items, item.DocumentSummary)
+			}
+		}
+		next = watched[len(watched)-1].ContentVersionID
+		if len(items) != 0 || len(watched) < missingTargetPage {
+			return items, next, len(watched) < missingTargetPage, nil
+		}
+		after = next
 	}
-	return items, watched[len(watched)-1].ContentVersionID, len(watched) < missingTargetPage, nil
 }
 
 func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSummary) error {

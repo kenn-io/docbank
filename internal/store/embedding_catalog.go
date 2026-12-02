@@ -1427,24 +1427,20 @@ func loadInputGenerationsTx(ctx context.Context, tx metadataQuerier, ids []strin
 }
 
 // Released SQLite layouts before v0.17.0 have no admission_origin column.
-// PostgreSQL has no pragma table info; a failed probe there means the current
-// catalog is in use.
+// Probe the column directly so this helper remains valid on PostgreSQL, whose
+// transaction paths do not expose SQLite's pragma_table_info table function.
 func embeddingInputGenerationHasAdmissionOrigin(ctx context.Context, query metadataQuerier) (bool, error) {
-	rows, err := query.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, "embedding_input_generations")
-	if err != nil {
+	rows, err := query.QueryContext(ctx, `SELECT admission_origin FROM embedding_input_generations LIMIT 0`)
+	if err == nil {
+		_ = rows.Close()
 		return true, nil
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return false, err
-		}
-		if name == "admission_origin" {
-			return true, nil
-		}
+	message := strings.ToLower(err.Error())
+	if strings.Contains(message, "admission_origin") &&
+		(strings.Contains(message, "no such column") || strings.Contains(message, "does not exist")) {
+		return false, nil
 	}
-	return false, rows.Err()
+	return false, err
 }
 
 func loadVectorSetTx(ctx context.Context, tx metadataQuerier, id string) (EmbeddingVectorSetRecord, error) {

@@ -91,11 +91,12 @@ func TestAutomaticWatchReconciliationRejectsRevokedWatchConsent(t *testing.T) {
 		InputClasses: []string{WatchRenditionChunkInputClass}, RetainedArtifactClasses: []string{"embedding_vector_set"},
 	}
 	var nodeID int64
+	var sourceSize int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(),
-		`SELECT node_id FROM content_versions WHERE version_id=$1`, versionID).Scan(&nodeID))
+		`SELECT node_id,size FROM content_versions WHERE version_id=$1`, versionID).Scan(&nodeID, &sourceSize))
 	_, err := s.db.ExecContext(t.Context(),
 		`INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size) VALUES($1,$2,$3,$4,$5)`,
-		"watch", "file.txt", nodeID, catalogSourceHash, int64(len("synthetic source")))
+		"watch", "file.txt", nodeID, catalogSourceHash, sourceSize)
 	require.NoError(t, err)
 	_, err = s.GrantConsent(t.Context(), grantRequestForAuthorization(request, nil))
 	require.NoError(t, err)
@@ -1857,7 +1858,7 @@ func TestEmbeddingPublicationAndJobCompletionAreAtomic(t *testing.T) {
 
 func embeddingTestMutation(_ context.Context, fn func() error) error { return fn() }
 
-func TestEmbeddingSatisfiedHeadSkipsWork(t *testing.T) {
+func TestEmbeddingSatisfiedHeadDoesNotMutateQueuedWork(t *testing.T) {
 	t.Parallel()
 	s, versionID, profile, attachmentID := newEmbeddingCatalogFixture(t)
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
@@ -1907,7 +1908,8 @@ func TestEmbeddingSatisfiedHeadSkipsWork(t *testing.T) {
 	require.Len(t, jobs, 2)
 	require.NotEqual(t, jobs[0].AuthorizationGrantID, jobs[1].AuthorizationGrantID)
 	for _, job := range jobs {
-		require.Equal(t, "completed", job.State)
+		require.Equal(t, "queued", job.State,
+			"claiming must not mutate a queued duplicate merely because its exact head exists")
 	}
 	t.Run("reconcile", func(t *testing.T) {
 		result, err := s.ReconcileEmbeddingJobs(t.Context(), request)
@@ -1923,7 +1925,8 @@ func TestEmbeddingSatisfiedHeadSkipsWork(t *testing.T) {
 		require.NoError(t, err)
 		status, err := s.EmbeddingJobByID(t.Context(), job.ID)
 		require.NoError(t, err)
-		require.Equal(t, "completed", status.State)
+		require.Equal(t, "queued", status.State,
+			"a queued duplicate remains queued until its own work is explicitly completed")
 	})
 }
 
