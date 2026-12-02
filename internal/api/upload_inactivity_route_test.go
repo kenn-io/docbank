@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +20,42 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/store"
 )
+
+type failingDeadlineWriter struct {
+	http.ResponseWriter
+	fail  string
+	zeros int
+}
+
+func (w *failingDeadlineWriter) SetReadDeadline(deadline time.Time) error {
+	if deadline.IsZero() {
+		w.zeros++
+	}
+	if w.fail == "install" && !deadline.IsZero() || w.fail == "probe" && w.zeros == 1 || w.fail == "clear" && w.zeros > 1 {
+		return errors.New("deadline rejected")
+	}
+	return nil
+}
+
+func TestUploadInactivityDeadlineFailure(t *testing.T) {
+	for _, failure := range []string{"probe", "install", "clear"} {
+		t.Run(failure, func(t *testing.T) {
+			var logs bytes.Buffer
+			server, key := newTestAPIServer(t, func(d *api.Deps) { d.Logger = slog.New(slog.NewTextHandler(&logs, nil)) })
+			body := "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.txt\"\r\n\r\nhello\r\n--test--\r\n"
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("http://127.0.0.1/api/v1/uploads?parent_id=%d&name=test.txt", server.RootID()), strings.NewReader(body))
+			req.Header.Set("X-Api-Key", key)
+			req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+			req.Header.Set(api.BlobHashHeader, testHash("hello"))
+			req.Header.Set(api.BlobSizeHeader, "5")
+			recorder := httptest.NewRecorder()
+			server.Server.Handler().ServeHTTP(&failingDeadlineWriter{ResponseWriter: recorder, fail: failure}, req)
+			require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
+			require.Contains(t, logs.String(), "upload inactivity limit unavailable")
+			require.Contains(t, logs.String(), "route=/api/v1/uploads")
+		})
+	}
+}
 
 func TestUploadInactivityRoutes(t *testing.T) {
 	t.Parallel()

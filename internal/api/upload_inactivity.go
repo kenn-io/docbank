@@ -25,7 +25,7 @@ type uploadBody struct {
 
 func limitUploadInactivity(w http.ResponseWriter, r *http.Request, logger *slog.Logger) {
 	controller := http.NewResponseController(w)
-	if errors.Is(controller.SetReadDeadline(time.Time{}), http.ErrNotSupported) {
+	if err := controller.SetReadDeadline(time.Time{}); err != nil {
 		logger.Warn("upload inactivity limit unavailable", "route", r.URL.Path)
 		return
 	}
@@ -33,7 +33,7 @@ func limitUploadInactivity(w http.ResponseWriter, r *http.Request, logger *slog.
 }
 
 func (b *uploadBody) Read(p []byte) (int, error) {
-	_ = b.controller.SetReadDeadline(time.Now().Add(uploadInactivity))
+	b.setReadDeadline(time.Now().Add(uploadInactivity))
 	n, err := b.ReadCloser.Read(p)
 	b.bytes += int64(n)
 	var netErr net.Error
@@ -41,6 +41,12 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 		b.logger.Warn("upload stopped after inactivity", "route", b.route, "bytes", b.bytes)
 		return n, fmt.Errorf("%w: %w", NewError(http.StatusRequestTimeout, "upload_timeout", "upload stopped after inactivity"), err)
 	}
-	_ = b.controller.SetReadDeadline(time.Time{})
+	b.setReadDeadline(time.Time{})
 	return n, err
+}
+
+func (b *uploadBody) setReadDeadline(deadline time.Time) {
+	if err := b.controller.SetReadDeadline(deadline); err != nil {
+		b.logger.Warn("upload inactivity limit unavailable", "route", b.route, "error", err)
+	}
 }
