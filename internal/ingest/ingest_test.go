@@ -1972,15 +1972,17 @@ func checkRerunDoesNotStageHeldContent(t *testing.T, open stagingFixtureFactory)
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := open(t, tc.options)
 			ing := fixture.Ingester
-			src, paths := randomTree(t, tc.count, tc.size)
+			var src string
+			var paths []string
 			blockedTemp := ""
 			if tc.compressible {
+				src = writeTree(t, map[string]string{"video-0.bin": strings.Repeat("compressible line\n", 64<<10)})
+				paths = []string{filepath.Join(src, "video-0.bin")}
 				// A seekable compressed-content probe would spill into TMPDIR.
 				blockedTemp = filepath.Join(t.TempDir(), "blocked")
 				require.NoError(t, os.WriteFile(blockedTemp, nil, 0o600))
-			}
-			if tc.compressible {
-				require.NoError(t, os.WriteFile(paths[0], []byte(strings.Repeat("compressible line\n", 64<<10)), 0o644))
+			} else {
+				src, paths = randomTree(t, tc.count, tc.size)
 			}
 			first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
 			require.NoError(t, err)
@@ -2050,16 +2052,15 @@ func checkRerunImportsSameSizeEditWithRestoredModTime(t *testing.T, open ingeste
 	require.NoError(t, err)
 	children, err := ing.Store.Children(t.Context(), parent.ID)
 	require.NoError(t, err)
-	var found bool
-	for _, child := range children {
-		reader, err := ing.Blobs.OpenContext(t.Context(), child.BlobHash)
-		require.NoError(t, err)
-		data, err := io.ReadAll(reader)
-		require.NoError(t, err)
-		require.NoError(t, reader.Close())
-		found = found || string(data) == edited
-	}
-	assert.True(t, found)
+	require.Len(t, children, 2)
+	node, err := ing.Store.ChildByName(t.Context(), parent.ID, "report (2).txt")
+	require.NoError(t, err)
+	reader, err := ing.Blobs.OpenContext(t.Context(), node.BlobHash)
+	require.NoError(t, err)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	assert.Equal(t, edited, string(data))
 }
 
 func TestRerunRestagesMissingHeldContent(t *testing.T) {
