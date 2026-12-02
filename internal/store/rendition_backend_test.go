@@ -221,6 +221,18 @@ func checkRenditionRetryErrorsPostgres(t *testing.T) {
 	require.False(t, s.RenditionJobErrorRetryable(nil))
 }
 
+func TestRenditionJobCommitUncertain(t *testing.T) {
+	t.Parallel()
+	pg := &Store{postgresSchema: "documents"}
+	sqlite := &Store{}
+	closed := fmt.Errorf("%w: connection closed", errCommitTx)
+	full := &pgconn.PgError{Code: "53100"}
+	require.True(t, pg.RenditionJobCommitUncertain(closed))
+	require.False(t, pg.RenditionJobCommitUncertain(fmt.Errorf("%w: %w", errCommitTx, full)))
+	require.False(t, pg.RenditionJobCommitUncertain(full))
+	require.False(t, sqlite.RenditionJobCommitUncertain(closed))
+}
+
 func checkRenditionArtifactStaging(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)

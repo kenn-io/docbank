@@ -93,11 +93,10 @@ func (s *Store) RenditionJobErrorRetryable(err error) bool {
 	return pgconn.SafeToRetry(err) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn)
 }
 
-// RenditionCatalogFull reports a full SQLite catalog. It is separate from
-// RenditionJobErrorRetryable because an export that retried it would keep the
-// temporary archive that filled the disk.
-func (s *Store) RenditionCatalogFull(err error) bool {
-	return s != nil && s.postgresSchema == "" && sqliteFull(err)
+// RenditionJobCommitUncertain reports a PostgreSQL commit without a server response.
+func (s *Store) RenditionJobCommitUncertain(err error) bool {
+	var state interface{ SQLState() string }
+	return s != nil && s.postgresSchema != "" && errors.Is(err, errCommitTx) && !errors.As(err, &state)
 }
 
 // RenditionJobRequest joins one authorized version/profile waiter to the
