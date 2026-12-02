@@ -2129,6 +2129,39 @@ func TestEmbeddingWorkerSpacesReconciliationWithoutDelayingQueuedWork(t *testing
 	})
 }
 
+func TestEmbeddingWorkerReadsPastEmptyDiscoveryPages(t *testing.T) {
+	t.Parallel()
+	fixture := newEmbeddingWorkerFixture(t)
+	worker := fixture.worker(t)
+	worker.idleDelay = time.Second
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	work := fixture.work("late-discovery", document.EmbeddingInputOriginalFile, "direct")
+	pages := 0
+	var discoveryWait time.Duration
+	fixture.catalog.reconcilePage = func(_ store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error) {
+		pages++
+		if pages <= 500 {
+			return store.EmbeddingReconcileResult{Next: strconv.Itoa(pages)}, nil
+		}
+		discoveryWait = fixture.totalWait
+		fixture.catalog.queue = append(fixture.catalog.queue, work)
+		return store.EmbeddingReconcileResult{}, nil
+	}
+	wait := worker.wait
+	worker.wait = func(ctx context.Context, delay time.Duration) error {
+		if len(fixture.catalog.heads) > 0 {
+			cancel()
+		}
+		return wait(ctx, delay)
+	}
+	err := worker.Run(ctx)
+	t.Logf("idle wait before page 501: %s", discoveryWait)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Len(t, fixture.catalog.heads, 1)
+	require.Equal(t, time.Duration(0), discoveryWait)
+}
+
 func TestImageEmbeddingRuntimePreviewValidation(t *testing.T) {
 	t.Parallel()
 	checkImageEmbeddingRuntimePreviewValidation(t, newPhotoDescriptionFixture)

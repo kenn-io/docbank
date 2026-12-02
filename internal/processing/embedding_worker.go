@@ -397,6 +397,10 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 			found = true
 			continue
 		}
+		// A discovery page that queued nothing leaves later pages unread.
+		if worker.reconcile.sweeping && !worker.clock().Before(worker.reconcileAt) {
+			continue
+		}
 		if err := worker.idle(ctx, found); err != nil {
 			return err
 		}
