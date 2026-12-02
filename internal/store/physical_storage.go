@@ -234,6 +234,7 @@ func (s *Store) HeldPhysical(ctx context.Context, hash string) (BlobPhysical, er
 		return BlobPhysical{}, err
 	}
 	if current.Kind == "packed" {
+		// EnsureBlobTx keeps the existing packed location instead of using this receipt.
 		return BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: current.LogicalBytes, PackEligible: current.LogicalBytes <= maxPackEligibleBytes}, nil
 	}
 	return BlobPhysical{Encoding: current.Encoding, StoredBytes: current.StoredBytes, PackEligible: current.PackEligible}, nil

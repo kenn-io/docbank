@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -1445,11 +1446,12 @@ func TestWatcherMissingTagKeepsTrashedTargetFailure(t *testing.T) {
 	require.ErrorContains(t, err, "maps to trashed node")
 }
 
-// After a restart, the watcher processes an unchanged file without staging it.
+// After a restart, unchanged watched files write no staging copy, and a file
+// edited while the daemon was down still imports its new bytes.
 func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 	fixture := newTestIngesterFixture(t, blob.Options{})
 	ing := fixture.Ingester
-	_, paths := randomTree(t, 1, 128)
+	_, paths := randomTree(t, 5, 8<<20)
 	source := filepath.Dir(paths[0])
 	cfg := config.WatchConfig{
 		Name: "videos", Source: source, Destination: "/archive",
@@ -1474,8 +1476,35 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 		at = at.Add(time.Second)
 	}
 	scanFresh()
-	require.Equal(t, 1, completed)
-	blockStaging(t, fixture.staging)
+	require.Equal(t, 5, completed)
+	edited := paths[0]
+	destination := "/archive/" + filepath.Base(edited)
+	before, err := ing.Store.NodeByPath(t.Context(), destination)
+	require.NoError(t, err)
+
+	restore := blockStaging(t, fixture.staging)
 	scanFresh()
-	require.Equal(t, 2, completed)
+	require.Equal(t, 10, completed)
+	unchanged, err := ing.Store.NodeByPath(t.Context(), destination)
+	require.NoError(t, err)
+	assert.Equal(t, before, unchanged)
+	restore()
+
+	info, err := os.Stat(edited)
+	require.NoError(t, err)
+	replacement := make([]byte, info.Size())
+	_, err = rand.Read(replacement)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(edited, replacement, 0o644))
+	require.NoError(t, os.Chtimes(edited, info.ModTime(), info.ModTime()))
+	scanFresh()
+	after, err := ing.Store.NodeByPath(t.Context(), destination)
+	require.NoError(t, err)
+	assert.Equal(t, before.Revision+1, after.Revision)
+	reader, err := ing.Blobs.OpenContext(t.Context(), after.BlobHash)
+	require.NoError(t, err)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	assert.Equal(t, replacement, data)
 }

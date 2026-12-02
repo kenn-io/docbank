@@ -24,6 +24,7 @@ func postgresStagingFixture(t *testing.T, options blob.Options) ingesterTestFixt
 }
 
 func TestFilesystemImportPostgres(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name  string
 		check func(*testing.T, ingesterFixtureFactory)
@@ -44,18 +45,16 @@ func TestFilesystemImportPostgres(t *testing.T) {
 		{"PackedDuplicateIngestRemovesLooseCopy", checkPackedDuplicateIngestRemovesLooseCopy},
 		{"RerunRestagesMissingHeldContent", checkRerunRestagesMissingHeldContent},
 		{"RerunImportsSameSizeEditWithRestoredModTime", checkRerunImportsSameSizeEditWithRestoredModTime},
-		{"RerunDoesNotStageHeldContent", func(t *testing.T, _ ingesterFixtureFactory) {
-			t.Helper()
-			checkRerunDoesNotStageHeldContent(t, postgresStagingFixture)
-		}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			if scenario.name != "RerunDoesNotStageHeldContent" {
-				t.Parallel()
-			}
+			t.Parallel()
 			scenario.check(t, postgresIngesterFixture)
 		})
 	}
+}
+
+func TestRerunDoesNotStageHeldContentPostgres(t *testing.T) {
+	checkRerunDoesNotStageHeldContent(t, postgresStagingFixture)
 }
 
 func TestPhotoFilesystemImportPostgres(t *testing.T) {
