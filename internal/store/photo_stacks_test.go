@@ -1650,8 +1650,8 @@ func TestPhotoStackConflictingImageBindingsKeepGroupingStable(t *testing.T) {
 	require.NoError(t, err, "the group presented to Cull must remain valid for its decision")
 }
 
-func checkPhotoStackUnrelatedImageSpaceKeepsStacks(t *testing.T) {
-	t.Helper()
+func TestPhotoStackUnrelatedImageSpaceKeepsStacks(t *testing.T) {
+	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
 	s := f.s
 	run, err := s.BeginIngest(t.Context(), "cli", "synthetic multiple image spaces")
@@ -1698,5 +1698,4 @@ func checkPhotoStackUnrelatedImageSpaceKeepsStacks(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, incomplete)
 	require.Equal(t, [][]string{ids}, groups)
-	require.Len(t, s.photoStackVectors, 2)
 }

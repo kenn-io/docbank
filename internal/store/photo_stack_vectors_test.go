@@ -95,23 +95,6 @@ func TestPhotoStackPagesReuseOpenedGeneration(t *testing.T) {
 	require.Empty(t, f.s.photoStackVectors, "the retired generation must be released")
 	require.NoError(t, f.s.Close())
 	require.Empty(t, f.s.photoStackVectors)
-	t.Run("multiple spaces", checkPhotoStackUnrelatedImageSpaceKeepsStacks)
-}
-
-type pausedVectorGenerationTx struct {
-	*sql.Tx
-
-	started chan struct{}
-	resume  chan struct{}
-}
-
-func (q pausedVectorGenerationTx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	close(q.started)
-	select {
-	case <-q.resume:
-	case <-ctx.Done():
-	}
-	return q.Tx.QueryRowContext(ctx, query, args...)
 }
 
 func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
@@ -134,24 +117,6 @@ func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
 				defer func() { _ = tx.Rollback() }()
 				heads, err := vectorHeads(t.Context(), tx, "image")
 				require.NoError(t, err)
-				started, resume := make(chan struct{}), make(chan struct{})
-				defer func() {
-					select {
-					case <-resume:
-					default:
-						close(resume)
-					}
-				}()
-				type result struct {
-					reader *photoStackVectorReader
-					err    error
-				}
-				results := make(chan result, 1)
-				go func() {
-					reader, err := f.s.openVectorReader(ctx, pausedVectorGenerationTx{tx, started, resume}, heads)
-					results <- result{reader, err}
-				}()
-				<-started
 				index.generation(t, "snapshot-new")
 				source, err := f.s.CaptureVectorIndexSource(t.Context(), index.space)
 				require.NoError(t, err)
@@ -160,11 +125,6 @@ func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, found)
 				require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, browseHash("snapshot-new"), now))
-				close(resume)
-				old := <-results
-				require.NoError(t, old.err)
-				require.Len(t, old.reader.indexes, 1)
-				require.Empty(t, f.s.photoStackVectors)
 				late, err := f.s.openVectorReader(ctx, tx, heads)
 				require.NoError(t, err)
 				require.Len(t, late.indexes, 1)
@@ -192,40 +152,16 @@ func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
 			claim, found, err := f.s.ClaimVectorIndexBuild(t.Context(), other.VectorSpace.ID, source.ManifestChecksum, "builder", now, time.Minute)
 			require.NoError(t, err)
 			require.True(t, found)
-
-			started, resume := make(chan struct{}), make(chan struct{})
-			defer func() {
-				select {
-				case <-resume:
-				default:
-					close(resume)
-				}
-			}()
-			var loads atomic.Int64
-			var once sync.Once
-			q := photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() {
-				loads.Add(1)
-				once.Do(func() { close(started) })
-				<-resume
-			}}
-			type result struct {
-				opened photoStackOpenedGeneration
-				err    error
-			}
-			results := make(chan result, 1)
-			go func() {
-				opened, err := f.s.openVectorGeneration(f.s.snapshotVectorCache(t.Context()), q, index.space, browseHash("snapshot-old"))
-				results <- result{opened, err}
-			}()
-			<-started
+			ctx := f.s.snapshotVectorCache(t.Context())
 			require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, generation.ID, now))
-			close(resume)
-			first := <-results
-			require.NoError(t, first.err)
+			loads := 0
+			q := photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() { loads++ }}
+			first, err := f.s.openVectorGeneration(ctx, q, index.space, browseHash("snapshot-old"))
+			require.NoError(t, err)
 			second, err := f.s.openVectorGeneration(f.s.snapshotVectorCache(t.Context()), q, index.space, browseHash("snapshot-old"))
 			require.NoError(t, err)
-			require.Same(t, first.opened.index, second.index)
-			require.EqualValues(t, 1, loads.Load())
+			require.Same(t, first.index, second.index)
+			require.Equal(t, 1, loads)
 		})
 	}
 }

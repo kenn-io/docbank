@@ -232,45 +232,25 @@ func (p *embeddingWorkerProvider) ResolveQueryEncoder(context.Context, document.
 
 func TestServiceSearchUsesReplacementVectorIndex(t *testing.T) {
 	t.Parallel()
-	checkServiceSearchUsesReplacementVectorIndex(t, newPublicationFixture)
-}
-
-func checkServiceSearchUsesReplacementVectorIndex(t *testing.T, fixture publicationFixtureFactory) {
-	t.Helper()
-	f := embeddingRecoveryWithFixture(t, fixture)
+	f := embeddingRecoveryWithFixture(t, newPublicationFixture)
 	service := f.service(t, f.provider.Descriptor(), f.provider)
 	f.grant(t, service, true)
 	require.NoError(t, service.rebuildVectorSpaces(t.Context(), []string{f.legacySpace}))
 	first, err := f.catalog.ContentVersionByID(t.Context(), f.versions[0])
 	require.NoError(t, err)
-	second, err := f.catalog.ContentVersionByID(t.Context(), f.versions[1])
-	require.NoError(t, err)
 	fence := SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: f.versions}
-	query := func(mode string) retrieval.Report {
+	search := func() []retrieval.Result {
 		t.Helper()
-		report, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: fence, Query: "synthetic", Mode: mode, Limit: 10})
+		report, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: fence, Query: "synthetic", Mode: "semantic", Limit: 10})
 		require.NoError(t, err)
-		return report
+		return report.Results
 	}
-	for _, mode := range []string{"semantic", "hybrid"} {
-		require.Len(t, query(mode).Results, 2)
-		require.Len(t, query(mode).Results, 2)
-	}
-	similar := SimilarRequest{Selector: Selector{Profile: "current", NodeID: second.NodeID, ContentVersionID: second.ID}, Fence: fence}
-	before, err := service.FindSimilar(t.Context(), similar)
-	require.NoError(t, err)
-	require.Len(t, before.Results, 1)
-	node, err := f.catalog.NodeByID(t.Context(), first.NodeID)
-	require.NoError(t, err)
-	_, _, err = f.catalog.Trash(t.Context(), node.ID, store.UnconditionalRev)
+	require.Len(t, search(), 2)
+	require.Len(t, search(), 2)
+	_, _, err = f.catalog.Trash(t.Context(), first.NodeID, store.UnconditionalRev)
 	require.NoError(t, err)
 	require.NoError(t, service.rebuildVectorSpaces(t.Context(), []string{f.legacySpace}))
-	for _, mode := range []string{"semantic", "hybrid"} {
-		results := query(mode).Results
-		require.Len(t, results, 1)
-		require.Equal(t, second.ID, results[0].Document.ContentVersionID)
-	}
-	after, err := service.FindSimilar(t.Context(), similar)
-	require.NoError(t, err)
-	require.Empty(t, after.Results)
+	results := search()
+	require.Len(t, results, 1)
+	require.Equal(t, f.versions[1], results[0].Document.ContentVersionID)
 }

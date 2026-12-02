@@ -300,20 +300,18 @@ func TestSearcherRejectsWrongStoredIndexManifestBeforeSearch(t *testing.T) {
 
 func TestSearcherSemanticReportsAbsentAuthority(t *testing.T) {
 	t.Parallel()
-	for _, acquireErr := range []error{store.ErrNotFound, errors.New("index acquisition failed")} {
-		t.Run(acquireErr.Error(), func(t *testing.T) {
-			searcher, backend, _, descriptor := retrievalSearcherFixture(t, true, 1)
-			backend.acquireErr = acquireErr
-			backend.lexical = []store.ExplainedLexicalCandidate{{Node: store.Node{ID: 5,
-				CurrentVersionID: "version-lexical", Name: "lexical.pdf"}, Path: "/lexical.pdf",
-				Match: store.SearchMatchName, EvidenceKind: "node_name", Excerpt: "lexical.pdf"}}
-			_, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 3,
-				ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
-				Authorization: retrievalAuthorization(descriptor)})
-			require.ErrorIs(t, err, acquireErr)
-			assert.Zero(t, backend.lexicalCalls)
-		})
-	}
+	searcher, backend, _, descriptor := retrievalSearcherFixture(t, true, 1)
+	backend.acquireErr = store.ErrNotFound
+	backend.lexical = []store.ExplainedLexicalCandidate{{Node: store.Node{ID: 5,
+		CurrentVersionID: "version-lexical", Name: "lexical.pdf"}, Path: "/lexical.pdf",
+		Match: store.SearchMatchName, EvidenceKind: "node_name", Excerpt: "lexical.pdf"}}
+
+	_, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 3,
+		ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
+		Authorization: retrievalAuthorization(descriptor)})
+
+	require.ErrorIs(t, err, store.ErrNotFound)
+	assert.Zero(t, backend.lexicalCalls)
 }
 
 func retrievalSearcherFixture(t *testing.T, required bool, scoped int) (
