@@ -443,7 +443,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			var expiredEpoch int64
 			err := tx.QueryRowContext(ctx, `SELECT j.job_id,j.state,j.claim_count,j.claim_epoch FROM embedding_jobs j
 			WHERE ($1='' OR j.job_id=$2)
-			AND j.state IN ('queued','retry_wait','running') AND j.available_at<=$3
+			AND (j.state IN ('queued','retry_wait','running') OR (j.state='failed' AND j.failure_code='provider_unavailable')) AND j.available_at<=$3
 			AND (j.state<>'running' OR j.lease_expires_at<=$4)
 			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=`+storedStringSQL(s.postgresSchema != "", "j.job_id")+`
 			    AND r.active=1 AND r.expires_at>$5)
@@ -537,7 +537,7 @@ func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints 
 	}
 	var pending bool
 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM embedding_jobs j
-		WHERE j.state IN ('retry_wait','running') AND j.failure_code='provider_unavailable'
+		WHERE j.state IN ('failed','retry_wait','running') AND j.failure_code='provider_unavailable'
 		AND `+s.embeddingJobEligibleSQL("$1")+`)`, string(executable)).Scan(&pending)
 	return pending, err
 }
@@ -920,14 +920,13 @@ func embeddingJobID(vaultID, versionID, profileID, bindingID string, inputKind d
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-// Requeue retains the cumulative claim budget and fencing epoch. A queued
-// job can take one new claim; another unavailable result ends that claim.
+// Requeue retains the cumulative claim count, fencing epoch, and provider warning.
 func (s *Store) requeueUnavailableEmbeddingJob(ctx context.Context, tx *sql.Tx, jobID, now string) error {
-	query := `UPDATE embedding_jobs SET state='queued',claim_owner=NULL,lease_expires_at=NULL,
-	available_at=?,failure_code=NULL,updated_at=? WHERE job_id=? AND state='failed' AND failure_code='provider_unavailable'`
+	query := `UPDATE embedding_jobs SET state='retry_wait',claim_owner=NULL,lease_expires_at=NULL,
+	available_at=?,updated_at=? WHERE job_id=? AND state IN ('failed','retry_wait') AND failure_code='provider_unavailable'`
 	if s.postgresSchema != "" {
-		query = `UPDATE embedding_jobs SET state='queued',claim_owner=NULL,lease_expires_at=NULL,
-		available_at=$1,failure_code=NULL,updated_at=$2 WHERE job_id=$3 AND state='failed' AND failure_code='provider_unavailable'`
+		query = `UPDATE embedding_jobs SET state='retry_wait',claim_owner=NULL,lease_expires_at=NULL,
+		available_at=$1,updated_at=$2 WHERE job_id=$3 AND state IN ('failed','retry_wait') AND failure_code='provider_unavailable'`
 	}
 	_, err := tx.ExecContext(ctx, query, now, now, jobID)
 	return err

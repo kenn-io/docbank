@@ -407,6 +407,41 @@ func checkEmbeddingJobLeaseCannotRenewAfterExpiry(t *testing.T, open func(*testi
 	assert.Greater(t, resumed.Epoch, claim.Epoch)
 }
 
+func checkEmbeddingJobUnavailableRecovery(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
+			request := embeddingJobTestRequest(t, s, version, profile, "unavailable-recovery")
+			job, err := s.EnqueueEmbeddingJob(t.Context(), request)
+			require.NoError(t, err)
+			at := time.Now().UTC()
+			fingerprints := []string{request.Descriptor.Fingerprint}
+			claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at, time.Minute, fingerprints)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureProviderUnavailable, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
+			if legacy {
+				_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET state='failed',available_at=$1 WHERE job_id=$2`, at.Format(timestampLayout), job.ID)
+				require.NoError(t, err)
+			} else {
+				_, _, found, err = s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at.Add(time.Second), time.Minute, fingerprints)
+				require.NoError(t, err)
+				require.False(t, found)
+				request.RetryUnavailable = true
+				_, err = s.EnqueueEmbeddingJob(t.Context(), request)
+				require.NoError(t, err)
+			}
+			pending, err := s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
+			require.NoError(t, err)
+			require.True(t, pending)
+			_, _, found, err = s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", time.Now().UTC().Add(time.Second), time.Minute, fingerprints)
+			require.NoError(t, err)
+			require.True(t, found)
+		})
+	}
+}
+
 func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
@@ -2107,11 +2142,11 @@ func TestEmbeddingJobRetryUnavailableByFailure(t *testing.T) {
 				return
 			}
 			require.Equal(t, "retry_wait", status.State)
-			claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "retry-test", at.Add(10*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
+			claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "retry-test", at, time.Minute, []string{request.Descriptor.Fingerprint})
 			require.NoError(t, err)
 			require.True(t, found)
 			require.Equal(t, int64(4), claim.Epoch)
-			require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, failure, EmbeddingAttemptReceipt{AttemptID: job.ID}, at.Add(10*time.Minute)))
+			require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, failure, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
 			status, err = s.EmbeddingJobByID(t.Context(), job.ID)
 			require.NoError(t, err)
 			require.Equal(t, "retry_wait", status.State)
@@ -2276,6 +2311,9 @@ func TestEmbeddingJobUnavailableRequeuePostgres(t *testing.T) {
 	require.Equal(t, "retry_wait", state)
 	require.False(t, owner.Valid || lease.Valid)
 	require.Equal(t, string(EmbeddingFailureProviderUnavailable), code.String)
+	_, _, found, err := target.ClaimEmbeddingWork(t.Context(), job.ID, "recovered-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found)
 }
 
 func TestEnqueueEmbeddingJobMissingImagePreview(t *testing.T) {
