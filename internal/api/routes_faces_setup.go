@@ -58,8 +58,7 @@ func registerFaceSetupRoutes(api huma.API, d Deps) {
 		}
 		plan, err := d.Faces.Apply(ctx, in.Body.PlanFingerprint, in.Body.RestartServer, in.Body.DownloadBytes)
 		if err != nil {
-			var changed *processing.FaceDownloadChangedError
-			if errors.As(err, &changed) {
+			if changed, ok := errors.AsType[*processing.FaceDownloadChangedError](err); ok {
 				problem := NewError(http.StatusConflict, "face_download_changed", "The download size changed. Review it before turning on face suggestions.")
 				problem.DownloadBytes = &changed.Bytes
 				return nil, problem
