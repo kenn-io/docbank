@@ -26,7 +26,6 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
-	"go.kenn.io/docbank/sqlite/modernc"
 )
 
 func TestRenditionWorkerPublishesNormalizedBuildAndAllAuthorizedWaiters(t *testing.T) {
@@ -452,56 +451,46 @@ func TestRenditionWorkerTransientCatalogRetryCancelsCleanly(t *testing.T) {
 
 func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 	t.Parallel()
-	for _, point := range []string{"claim", "claimed work"} {
-		t.Run(point, func(t *testing.T) {
-			fixture := newPublicationFixture(t)
-			provider := newWorkerProvider(t)
-			profile := workerProcessingProfile(t, provider.Descriptor())
-			fixture.profile = profile
-			request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
-			grantWorkerConsent(t, fixture.catalog, request)
-			now := time.Now().UTC()
-			synctest.Test(t, func(t *testing.T) {
-				time.Sleep(time.Until(now))
-				job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
-				require.NoError(t, err)
-				catalogErr := errors.New("database or disk is full")
-				catalog := &transientRenditionCatalog{Store: fixture.catalog, claimError: catalogErr, workError: catalogErr}
-				if point == "claim" {
-					catalog.claimFailures.Store(1)
-				} else {
-					catalogErr = errSyntheticTransientCatalog
-					catalog.workError = catalogErr
-					catalog.workFailures.Store(1)
-				}
-				worker, err := NewRenditionWorker(RenditionWorkerConfig{
-					Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
-					Gate: newTestOperationGate(), Owner: "rendition-recovery", LeaseDuration: time.Minute, IdleDelay: time.Second,
-				})
-				require.NoError(t, err)
-				supervisor := jobs.New(t.Context(), nil)
-				require.NoError(t, supervisor.StartWorker("process:renditions", worker.Run))
-				defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
-				synctest.Wait()
-				state := supervisor.Snapshot()[0]
-				assert.Equal(t, jobs.StatusRunning, state.Status)
-				assert.Contains(t, state.Error, catalogErr.Error())
-				assert.Equal(t, "Last attempt failed; retrying automatically.", state.ErrorSummary)
-				time.Sleep(worker.leaseDuration + 2*worker.idleDelay)
-				synctest.Wait()
-				current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
-				require.NoError(t, err)
-				require.Equal(t, store.RenditionJobCompleted, current.State)
-				assert.Equal(t, 1, provider.calls)
-				assert.Empty(t, supervisor.Snapshot()[0].Error)
-			})
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	profile := workerProcessingProfile(t, provider.Descriptor())
+	fixture.profile = profile
+	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, request)
+	now := time.Now().UTC()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now))
+		job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
+		catalogErr := errors.New("database or disk is full")
+		catalog := &transientRenditionCatalog{Store: fixture.catalog, claimError: catalogErr}
+		catalog.claimFailures.Store(1)
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: newTestOperationGate(), Owner: "rendition-recovery", LeaseDuration: time.Minute, IdleDelay: time.Second,
 		})
-	}
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("process:renditions", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		synctest.Wait()
+		state := supervisor.Snapshot()[0]
+		assert.Equal(t, jobs.StatusRunning, state.Status)
+		assert.Contains(t, state.Error, catalogErr.Error())
+		assert.Equal(t, "Last attempt failed; retrying automatically.", state.ErrorSummary)
+		time.Sleep(worker.leaseDuration + 2*worker.idleDelay)
+		synctest.Wait()
+		current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.RenditionJobCompleted, current.State)
+		assert.Equal(t, 1, provider.calls)
+		assert.Empty(t, supervisor.Snapshot()[0].Error)
+	})
 }
 
 func TestRenditionWorkerRecoversFromFullCatalogDuringClaimedRead(t *testing.T) {
 	t.Parallel()
-	db, err := (modernc.Driver{}).Open(filepath.Join(t.TempDir(), "full.db"), sqlite.OpenOptions{Access: sqlite.Create})
+	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(t.TempDir(), "full.db"), sqlite.OpenOptions{Access: sqlite.Create})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.ExecContext(t.Context(), "CREATE TABLE data (value BLOB)")
@@ -550,6 +539,7 @@ func TestRenditionWorkerRecoversFromFullCatalogDuringClaimedRead(t *testing.T) {
 		state := supervisor.Snapshot()[0]
 		require.Equal(t, jobs.StatusRunning, state.Status)
 		require.Contains(t, state.Error, fullErr.Error())
+		require.Equal(t, "Last attempt failed; retrying automatically.", state.ErrorSummary)
 		firstState, err := fixture.catalog.RenditionJobByID(t.Context(), first.ID)
 		require.NoError(t, err)
 		secondState, err := fixture.catalog.RenditionJobByID(t.Context(), second.ID)

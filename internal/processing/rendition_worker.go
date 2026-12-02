@@ -226,6 +226,7 @@ type renditionWorkerCatalog interface {
 	PublishPhotoDescription(ctx context.Context, claim store.RenditionJobClaim,
 		result *document.RenditionResult, at time.Time) (store.RenditionJobPublication, error)
 	RenditionJobErrorRetryable(err error) bool
+	RenditionCatalogFull(err error) bool
 }
 
 type targetedRenditionWorkerCatalog interface {
@@ -719,22 +720,18 @@ func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func(
 		Multiplier:      2,
 		MaxInterval:     min(workerRetryMaxDelay, worker.leaseDuration/3),
 	}
-	failed := false
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		err := operation()
 		if err == nil {
-			if failed {
-				reportRenditionRetry(ctx, nil)
-			}
+			reportRenditionRetry(ctx, nil)
 			return struct{}{}, nil
 		}
 		if ctx.Err() != nil {
 			return struct{}{}, backoff.Permanent(ctx.Err())
 		}
-		if !worker.catalog.RenditionJobErrorRetryable(err) {
+		if !worker.catalog.RenditionJobErrorRetryable(err) && !worker.catalog.RenditionCatalogFull(err) {
 			return struct{}{}, backoff.Permanent(renditionWorkerFatal(err))
 		}
-		failed = true
 		reportRenditionRetry(ctx, err)
 		return struct{}{}, err
 	}, backoff.WithBackOff(delay), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
