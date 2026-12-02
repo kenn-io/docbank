@@ -2873,10 +2873,17 @@ func streamUpload(
 		if mimeType == "" {
 			var head [512]byte
 			var n int
-			n, err = io.ReadFull(content, head[:])
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				err = nil
-				eof = true
+			for n < len(head) {
+				readN, readErr := content.Read(head[n:])
+				n += readN
+				if errors.Is(readErr, io.EOF) {
+					eof = true
+					break
+				}
+				if readErr != nil {
+					err = readErr
+					break
+				}
 			}
 			if err == nil {
 				prefix = head[:n]

@@ -115,7 +115,7 @@ func TestUploadOmittedMediaTypeDoesNotHangOnBlockingReader(t *testing.T) {
 		c := New("http://daemon.invalid", "synthetic-key")
 		c.hc.Transport = failingRoundTripper(func(_ *http.Request) (*http.Response, error) {
 			t.Fatal("transport should not run for an already-canceled context")
-			return nil, nil
+			return nil, errors.New("unexpected transport call")
 		})
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -233,5 +233,85 @@ func TestUploadOmittedMediaTypeDoesNotHangOnBlockingReader(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("Upload hung on early server rejection while sniffing blocked on source reader")
 		}
+	})
+}
+
+type scriptedReadStep struct {
+	data string
+	err  error
+}
+
+type scriptedReader struct {
+	steps []scriptedReadStep
+	index int
+}
+
+func (r *scriptedReader) Read(p []byte) (int, error) {
+	if r.index >= len(r.steps) {
+		return 0, io.EOF
+	}
+	step := r.steps[r.index]
+	r.index++
+	n := copy(p, step.data)
+	return n, step.err
+}
+
+func TestUploadOmittedMediaTypePreservesUnexpectedEOF(t *testing.T) {
+	t.Parallel()
+	const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+	for _, tc := range []struct {
+		name  string
+		steps []scriptedReadStep
+	}{
+		{
+			name:  "bytes and unexpected EOF together",
+			steps: []scriptedReadStep{{data: "abc", err: io.ErrUnexpectedEOF}},
+		},
+		{
+			name: "bytes then unexpected EOF",
+			steps: []scriptedReadStep{
+				{data: "abc", err: nil},
+				{data: "", err: io.ErrUnexpectedEOF},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New("http://daemon.invalid", "synthetic-key")
+			c.hc.Transport = failingRoundTripper(func(request *http.Request) (*http.Response, error) {
+				defer func() { _ = request.Body.Close() }()
+				_, readErr := io.Copy(io.Discard, request.Body)
+				require.ErrorIs(t, readErr, io.ErrUnexpectedEOF)
+				return nil, readErr
+			})
+
+			_, err := c.Upload(t.Context(), 1, "notes.md", "", hash, 3, &scriptedReader{steps: tc.steps})
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		})
+	}
+
+	t.Run("short file returning bytes with normal EOF succeeds", func(t *testing.T) {
+		c := New("http://daemon.invalid", "synthetic-key")
+		c.hc.Transport = failingRoundTripper(func(request *http.Request) (*http.Response, error) {
+			defer func() { _ = request.Body.Close() }()
+			body, readErr := io.ReadAll(request.Body)
+			require.NoError(t, readErr)
+			assert.Contains(t, string(body), "Content-Type: text/markdown")
+			assert.Contains(t, string(body), "abc")
+			return &http.Response{
+				StatusCode: http.StatusCreated,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(
+					`{"status":"added","ingest_id":"11111111-1111-4111-8111-111111111111","computed_hash":"` + hash + `","computed_size":3,"node":{"id":9,"parent_id":1,"name":"notes.md","kind":"file","current_version_id":"12345678-1234-4123-8123-123456789abc","blob_hash":"` + hash + `","size":3,"mime_type":"text/markdown","revision":1}}`,
+				)),
+			}, nil
+		})
+
+		receipt, err := c.Upload(t.Context(), 1, "notes.md", "", hash, 3, &scriptedReader{
+			steps: []scriptedReadStep{{data: "abc", err: io.EOF}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "added", receipt.Status)
+		assert.Equal(t, "text/markdown", receipt.Node.MimeType)
 	})
 }
