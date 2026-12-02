@@ -54,6 +54,8 @@ type EmbeddingReconcileRequest struct {
 	DescriptorFingerprints []string
 	VectorSpaces           map[string]EmbeddingVectorSpaceRecord
 	HydrateGeneration      func(context.Context, EmbeddingInputGenerationRecord) (EmbeddingInputGenerationRecord, error)
+	// ObserveEligibleBinding runs inside the discovery transaction.
+	ObserveEligibleBinding func(document.EmbeddingBindingV1)
 	// Mutate guards catalog writes; discovery and blob reads run outside it.
 	Mutate func(context.Context, func() error) error
 }
@@ -209,6 +211,9 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 				}
 				if !found {
 					continue
+				}
+				if request.ObserveEligibleBinding != nil {
+					request.ObserveEligibleBinding(binding)
 				}
 				prior := consent.PriorAuthorization
 				if prior == nil {
@@ -455,6 +460,9 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 					return err
 				}
 				if found {
+					if request.ObserveEligibleBinding != nil {
+						request.ObserveEligibleBinding(binding)
+					}
 					targets = append(targets, target{version: p.version, profile: profile, binding: binding, checksum: preview.Checksum, consent: consent})
 				}
 			}

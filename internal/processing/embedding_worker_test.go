@@ -1745,10 +1745,6 @@ type delayedFailedEmbeddingStore struct {
 	afterFail func()
 }
 
-type concurrentEmbeddingGate struct{}
-
-func (concurrentEmbeddingGate) MutateContext(_ context.Context, fn func() error) error { return fn() }
-
 func (s *delayedFailedEmbeddingStore) FailEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, code store.EmbeddingFailureCode, receipt EmbeddingAttemptReceipt, at time.Time) error {
 	err := s.Store.FailEmbeddingWork(ctx, claim, work, code, receipt, at)
 	s.afterFail()
@@ -1766,7 +1762,7 @@ func TestEmbeddingWorkerHeldFailureDoesNotFenceRun(t *testing.T) {
 			// Allow a lease renewal to run after the terminal write and before it returns.
 			time.Sleep(2 * time.Second)
 		}}
-		worker.gate = concurrentEmbeddingGate{}
+		worker.gate = newTestOperationGate()
 		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, worker.clock().Add(time.Hour))
 		processed, err := worker.RunJob(t.Context(), job.ID)
 		require.True(t, processed)
@@ -2049,9 +2045,8 @@ func TestEmbeddingWorkerRecoversProviderAuthorization(t *testing.T) {
 	checkEmbeddingWorkerRecoversProviderAuthorization(t, newPublicationFixture)
 }
 
-func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture publicationFixtureFactory) {
+func enqueueEmbeddingSiblings(t *testing.T, fixture publicationFixture, request store.EmbeddingJobRequest) {
 	t.Helper()
-	fixture, fake, _, request, config := embeddingWorkerWithDescriptorFixture(t, makeFixture, document.EmbeddingInputOriginalFile, nil)
 	for i := range 2 {
 		data := mediatest.PNG(3+i, 3+i, color.Black)
 		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
@@ -2067,6 +2062,12 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 		_, err = fixture.catalog.EnqueueEmbeddingJob(t.Context(), sibling)
 		require.NoError(t, err)
 	}
+}
+
+func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture publicationFixtureFactory) {
+	t.Helper()
+	fixture, fake, _, request, config := embeddingWorkerWithDescriptorFixture(t, makeFixture, document.EmbeddingInputOriginalFile, nil)
+	enqueueEmbeddingSiblings(t, fixture, request)
 	fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic credential unavailable"), errors.New("synthetic credential unavailable")}
 	runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: fake.descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
 	require.NoError(t, err)

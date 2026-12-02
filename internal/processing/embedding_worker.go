@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -304,7 +305,6 @@ type EmbeddingWorker struct {
 	reconcile                                      embeddingReconcileState
 	imageRejections                                map[store.ImagePreparationRejectionKey]struct{}
 	pendingReleases                                []EmbeddingWorkClaim
-	recoveredHolds                                 map[embeddingCredential]time.Time
 
 	// injectedWait makes wait replace the idle wait between scans too.
 	injectedWait bool
@@ -407,6 +407,52 @@ type embeddingReconcileState struct {
 	sweeping, settled, retry bool
 	revision                 uint64
 	expiry                   time.Time
+	holds                    map[embeddingCredential]time.Time
+	eligible                 map[embeddingCredential]bool
+}
+
+func (state *embeddingReconcileState) observe(binding document.EmbeddingBindingV1) {
+	key := credentialForBinding(binding)
+	if _, ok := state.holds[key]; ok {
+		state.eligible[key] = true
+	}
+	key.Descriptor = ""
+	if _, ok := state.holds[key]; ok {
+		state.eligible[key] = true
+	}
+}
+
+func (worker *EmbeddingWorker) beginHoldReconciliation() {
+	// A partial runtime scan cannot rule out work on another model sharing the key.
+	registry, ok := worker.runtime.(*EmbeddingRuntimeRegistry)
+	if !ok {
+		return
+	}
+	fingerprints := slices.Clone(worker.descriptorFingerprints)
+	slices.Sort(fingerprints)
+	if !slices.Equal(fingerprints, registry.Fingerprints()) {
+		return
+	}
+	worker.holds.mu.Lock()
+	worker.reconcile.holds = maps.Clone(worker.holds.items)
+	worker.holds.mu.Unlock()
+	worker.reconcile.eligible = make(map[embeddingCredential]bool)
+}
+
+func (worker *EmbeddingWorker) clearUnusedHolds(ctx context.Context) {
+	state := &worker.reconcile
+	// A write during the paged scan can introduce work on an already scanned page.
+	if state.retry || worker.catalog.WriteRevision() != state.revision {
+		return
+	}
+	worker.holds.mu.Lock()
+	for key, deadline := range state.holds {
+		if !state.eligible[key] && worker.holds.items[key].Equal(deadline) {
+			delete(worker.holds.items, key)
+		}
+	}
+	worker.holds.mu.Unlock()
+	worker.holds.report(ctx)
 }
 
 // Input failures that can recover without a catalog write need another sweep.
@@ -517,7 +563,7 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 		worker.holds.storageErr = nil
 		worker.holds.mu.Unlock()
 		worker.holds.report(ctx)
-		if processed > 0 || worker.reconcile.sweeping {
+		if processed > 0 {
 			found = true
 			continue
 		}
@@ -531,18 +577,10 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 // idle waits for the next scan. found reports whether a scan since the last
 // wait processed work.
 func (worker *EmbeddingWorker) idle(ctx context.Context, found bool) error {
-	delay := worker.idleDelay
-	worker.holds.mu.Lock()
-	for _, deadline := range worker.holds.items {
-		if remaining := deadline.Sub(worker.clock()); remaining > 0 && remaining < delay {
-			delay = remaining
-		}
-	}
-	worker.holds.mu.Unlock()
 	if worker.injectedWait {
-		return worker.wait(ctx, delay)
+		return worker.wait(ctx, worker.idleDelay)
 	}
-	return jobs.Idle(ctx, delay, found)
+	return jobs.Idle(ctx, worker.idleDelay, found)
 }
 
 // ScanOnce drains the currently eligible queue snapshot. Each claim is a
@@ -563,22 +601,6 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		found := false
 
 		now := worker.clock()
-		if !reconciled {
-			worker.holds.mu.Lock()
-			for key, deadline := range worker.holds.items {
-				if !now.Before(deadline) && worker.recoveredHolds[key] != deadline {
-					if worker.recoveredHolds == nil {
-						worker.recoveredHolds = make(map[embeddingCredential]time.Time)
-					}
-					worker.recoveredHolds[key] = deadline
-					worker.reconcile = embeddingReconcileState{}
-					worker.reconcileAfter, worker.imageAfter = "", store.ImageReconcilePosition{}
-					worker.reconcileTextDone, worker.reconcileImageDone = false, false
-					worker.reconcileAt = now
-				}
-			}
-			worker.holds.mu.Unlock()
-		}
 		if !reconciled && !now.Before(worker.reconcileAt) && worker.reconcile.settled &&
 			worker.catalog.WriteRevision() == worker.reconcile.revision && (worker.reconcile.expiry.IsZero() || now.Before(worker.reconcile.expiry)) {
 			worker.reconcileAt = now.Add(time.Minute)
@@ -586,6 +608,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		if !reconciled && !now.Before(worker.reconcileAt) {
 			if !worker.reconcile.sweeping {
 				worker.reconcile = embeddingReconcileState{sweeping: true, revision: worker.catalog.WriteRevision()}
+				worker.beginHoldReconciliation()
 			}
 			var spaces map[string]store.EmbeddingVectorSpaceRecord
 			if runtime, ok := worker.runtime.(interface {
@@ -617,6 +640,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 				SkipGenerations: worker.reconcileTextDone, SkipImages: worker.reconcileImageDone,
 				ImageRejections:        worker.imageRejections,
 				DescriptorFingerprints: worker.descriptorFingerprints, VectorSpaces: spaces,
+				ObserveEligibleBinding: worker.reconcile.observe,
 				HydrateGeneration: func(ctx context.Context, generation store.EmbeddingInputGenerationRecord) (store.EmbeddingInputGenerationRecord, error) {
 					hydrated, err := hydrateEmbeddingGeneration(ctx, worker.generationBlobs, generation)
 					worker.reconcile.inputError(err)
@@ -637,6 +661,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			worker.reconcileTextDone = result.Next == ""
 			worker.reconcileImageDone = result.ImageNext == (store.ImageReconcilePosition{})
 			if worker.reconcileTextDone && worker.reconcileImageDone {
+				worker.clearUnusedHolds(ctx)
 				worker.reconcileTextDone, worker.reconcileImageDone = false, false
 				worker.reconcileAt = worker.clock().Add(time.Minute)
 				worker.reconcile.sweeping = false

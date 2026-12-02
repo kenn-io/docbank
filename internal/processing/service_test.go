@@ -1006,7 +1006,9 @@ func TestProcessingServiceContinuesAfterHeldBinding(t *testing.T) {
 		clock: func() time.Time { return time.Now().UTC().Add(time.Second) }, embeddings: NewEmbeddingRuntimeRegistry()}
 	version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
 	require.NoError(t, err)
-	_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{deferIndex: true})
+	_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 	require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
 	require.Equal(t, 1, fake.runtime.callCount("later"))
+	_, err = fixture.catalog.ActiveVectorIndexGeneration(t.Context(), fingerprints.VectorSpace["later"])
+	require.NoError(t, err)
 }
