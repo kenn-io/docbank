@@ -144,6 +144,10 @@ it and push keeps up to 32 uploads in flight, a busy or slow daemon can take a
 while to answer. Push waits up to five minutes for each acknowledgment before
 treating the answer as lost.
 
+Push also stops waiting for a list of stored files if it has not arrived within
+five minutes or the connection drops partway through. A one-shot push stops
+with an error; `--watch` tries again on a later scan.
+
 Pressing Ctrl+C stops the run and still prints the final count. To resume from
 server state, run the same command again. Push keeps no local cursor database,
 and files that already committed do not upload again.

@@ -133,6 +133,8 @@ later are within the
 
 ### Bug fixes
 
+- Retry a stalled or interrupted cursor answer during `docbank push --watch`. A one-shot push now reports the interruption.
+
 - Save Voyage embeddings when Voyage returns `"text": null` with a valid
   vector. Previously each retry paid for the same failed job.
 - Keep running PDF jobs on macOS after one large job. Previously every later
