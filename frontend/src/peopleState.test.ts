@@ -53,6 +53,32 @@ const facePlan: api.LocalTextPlan = {
   download_bytes: 0,
 };
 
+it("asks again when the installer finds a larger download", async () => {
+  vi.spyOn(api, "planFaces").mockResolvedValue(facePlan);
+  const apply = vi
+    .spyOn(api, "applyFaces")
+    .mockRejectedValueOnce(
+      new APIError(
+        "Download changed",
+        409,
+        "face_download_changed",
+        undefined,
+        [],
+        undefined,
+        1234,
+      ),
+    )
+    .mockResolvedValueOnce(facePlan);
+  const people = new People("session", vi.fn());
+  await people.faceSetup.load();
+  await people.faceSetup.turnOn();
+  expect(people.faceSetup.plan?.download_bytes).toBe(1234);
+  expect(apply).toHaveBeenCalledTimes(1);
+  await people.faceSetup.turnOn();
+  expect(apply.mock.calls[1]![0].download_bytes).toBe(1234);
+  people.dispose();
+});
+
 it("refreshes a changed face plan and clears stale restart details", async () => {
   const plan = facePlan;
   const reread = { ...plan, fingerprint: "d".repeat(64) };

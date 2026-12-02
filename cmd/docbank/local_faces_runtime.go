@@ -25,7 +25,7 @@ func localFaceProfile() (processing.ProfileConfig, error) {
 	return processing.ProfileConfig{Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{config.LocalFacesProfile: provider}}, nil
 }
 
-// faceDownloadBytes asks the installer to verify its cache without approving network access.
+// faceDownloadBytes reports the installer's nonblocking estimate.
 func faceDownloadBytes(ctx context.Context) (int64, error) {
 	dir, err := embedlocal.DefaultDir()
 	if err != nil {
@@ -34,21 +34,12 @@ func faceDownloadBytes(ctx context.Context) (int64, error) {
 	return faceDownloadBytesInDir(ctx, dir)
 }
 
-type faceDownloadSizeError struct{ bytes int64 }
-
-func (e *faceDownloadSizeError) Error() string { return "face download size" }
-
 func faceDownloadBytesInDir(ctx context.Context, dir string) (int64, error) {
-	_, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.FaceModel, Confirm: func(_ context.Context, bytes int64) (bool, error) {
-		return false, &faceDownloadSizeError{bytes: bytes}
-	}})
-	if size, ok := errors.AsType[*faceDownloadSizeError](err); ok {
-		return size.bytes, nil
-	}
+	status, err := embedlocal.Inspect(ctx, embedlocal.Options{DataDir: dir, Model: embedlocal.FaceModel, SkipOllama: true})
 	if err != nil {
 		return 0, fmt.Errorf("inspect face download: %w", err)
 	}
-	return 0, nil
+	return status.DownloadBytes, nil
 }
 
 // faceSetupStartup approves a download no larger than the size the person reviewed.
@@ -56,7 +47,7 @@ func faceSetupStartup(origin func(context.Context, string, func(context.Context,
 	return func(ctx context.Context, restart bool, reviewed int64) error {
 		confirm := func(_ context.Context, bytes int64) (bool, error) {
 			if bytes > reviewed {
-				return false, processing.ErrPlanChanged
+				return false, &processing.FaceDownloadChangedError{Bytes: bytes}
 			}
 			return true, nil
 		}

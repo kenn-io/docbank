@@ -462,7 +462,17 @@ export class FaceSetup {
         this.plan = { ...this.plan, enabled: true };
     } catch (cause) {
       if (!this.controller.signal.aborted && this.visible) {
-        if (cause instanceof APIError && cause.code === "processing_plan_changed") {
+        if (
+          cause instanceof APIError &&
+          cause.code === "face_download_changed" &&
+          typeof cause.downloadBytes === "number" &&
+          Number.isSafeInteger(cause.downloadBytes) &&
+          cause.downloadBytes >= 0 &&
+          this.plan
+        ) {
+          this.plan = { ...this.plan, download_bytes: cause.downloadBytes };
+          this.error = cause.message;
+        } else if (cause instanceof APIError && cause.code === "processing_plan_changed") {
           await this.load();
         } else if (cause instanceof APIError && cause.code === "embedding_restart_required") {
           this.restartNeeded = true;

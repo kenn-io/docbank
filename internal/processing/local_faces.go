@@ -9,6 +9,11 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+// FaceDownloadChangedError reports the installer size that needs review.
+type FaceDownloadChangedError struct{ Bytes int64 }
+
+func (e *FaceDownloadChangedError) Error() string { return "face download size changed" }
+
 // FaceSetup reviews and grants the existing processing consent for local faces.
 // Its runtime callback runs only after the reviewed plan is accepted.
 type FaceSetup struct {

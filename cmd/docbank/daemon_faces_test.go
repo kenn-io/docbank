@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -56,47 +55,23 @@ func TestFaceSetupApprovesMissingModelDownload(t *testing.T) {
 	}
 	startup := faceSetupStartup(origin, nil)
 	err := startup(t.Context(), false, 0)
-	require.ErrorIs(t, err, processing.ErrPlanChanged)
+	var changed *processing.FaceDownloadChangedError
+	require.ErrorAs(t, err, &changed)
+	require.EqualValues(t, 1234, changed.Bytes)
 	require.False(t, installed)
 	err = startup(t.Context(), false, 1234)
 	require.NoError(t, err)
 	require.True(t, installed)
 }
 
-// Kit's pinned version keeps the bundle tag and platform file list internal.
-func seedFaceBundle(t *testing.T, dir string) string {
-	t.Helper()
-	bundle := filepath.Join(dir, "bin", "v0.48.2-face.7")
-	require.NoError(t, os.MkdirAll(bundle, 0700))
-	files := []string{"kennembed", "libonnxruntime.so.1.23.2"}
-	if runtime.GOOS == "darwin" {
-		files = []string{"kennembed", "libonnxruntime.1.23.2.dylib"}
-	}
-	if runtime.GOOS == "windows" {
-		files = []string{"kennembed.exe", "onnxruntime.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
-	}
-	for _, name := range files {
-		require.NoError(t, os.WriteFile(filepath.Join(bundle, name), []byte("synthetic"), 0700))
-	}
-	return filepath.Join(bundle, files[0])
-}
-
-func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
+func TestFaceDownloadReviewDoesNotRemoveInstallStage(t *testing.T) {
 	dir := t.TempDir()
-	seedFaceBundle(t, dir)
-	modelDir := filepath.Join(dir, embedlocal.FaceModel, embedclient.FaceRevision)
-	// Kit's pinned version keeps the model asset name and size internal.
-	const yunetModelBytes = 232589
-	require.NoError(t, os.MkdirAll(modelDir, 0700))
-	corrupt, err := os.Create(filepath.Join(modelDir, "yunet.onnx"))
-	require.NoError(t, err)
-	require.NoError(t, corrupt.Truncate(yunetModelBytes))
-	require.NoError(t, corrupt.Close())
-	advisory, err := embedlocal.Inspect(t.Context(), embedlocal.Options{DataDir: dir, Model: embedlocal.FaceModel, SkipOllama: true})
-	require.NoError(t, err)
+	stage := filepath.Join(dir, ".install-stage-synthetic")
+	require.NoError(t, os.Mkdir(stage, 0700))
 	reviewed, err := faceDownloadBytesInDir(t.Context(), dir)
 	require.NoError(t, err)
-	require.Equal(t, advisory.DownloadBytes+yunetModelBytes, reviewed)
+	require.Positive(t, reviewed)
+	require.DirExists(t, stage)
 }
 
 func TestServeFaceSuggestionsFollowSetupAndRestart(t *testing.T) {

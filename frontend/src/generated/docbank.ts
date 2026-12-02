@@ -611,6 +611,7 @@ export interface Error {
   code?: string;
   cursor?: string;
   detail?: string;
+  download_bytes?: number;
   errors?: string[];
   /** @maxItems 20 */
   face_ids?: string[];
@@ -9858,6 +9859,7 @@ export type GetExportJobEventsDefault = {
   code?: string;
   cursor?: string;
   detail?: string;
+  download_bytes?: number;
   errors?: string[];
   /** @maxItems 20 */
   face_ids?: string[];

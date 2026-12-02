@@ -6911,6 +6911,9 @@ components:
           type: string
         detail:
           type: string
+        download_bytes:
+          format: int64
+          type: integer
         errors:
           items:
             type: string
@@ -25548,6 +25551,9 @@ paths:
                     type: string
                   detail:
                     type: string
+                  download_bytes:
+                    format: int64
+                    type: integer
                   errors:
                     items:
                       type: string

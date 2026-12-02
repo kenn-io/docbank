@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/docbank/internal/processing"
 )
 
 type FaceSetupApplyRequest struct {
@@ -56,6 +58,12 @@ func registerFaceSetupRoutes(api huma.API, d Deps) {
 		}
 		plan, err := d.Faces.Apply(ctx, in.Body.PlanFingerprint, in.Body.RestartServer, in.Body.DownloadBytes)
 		if err != nil {
+			var changed *processing.FaceDownloadChangedError
+			if errors.As(err, &changed) {
+				problem := NewError(http.StatusConflict, "face_download_changed", "The download size changed. Review it before turning on face suggestions.")
+				problem.DownloadBytes = &changed.Bytes
+				return nil, problem
+			}
 			return nil, fromProcessingError(err)
 		}
 		return &output{Body: fromLocalTextPlan(plan)}, nil

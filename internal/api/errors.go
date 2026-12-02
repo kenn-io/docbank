@@ -35,6 +35,7 @@ type Error struct {
 	InaccessibleFaceConflict bool                `json:"inaccessible_face_conflict,omitzero"`
 	HiddenFaceConflict       bool                `json:"hidden_face_conflict,omitzero"`
 	Position                 *ErrorPosition      `json:"position,omitempty"`
+	DownloadBytes            *int64              `json:"download_bytes,omitempty"`
 }
 
 // ErrorPosition is a half-open UTF-8 byte span in the submitted query text.

@@ -90,10 +90,11 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	require.Equal(t, http.StatusConflict, response.StatusCode, body)
 	require.Contains(t, body, `"code":"embedding_restart_required"`)
 	require.Contains(t, body, "restart kennembed PID 1234 to enable face embeddings")
-	startupErr = fmt.Errorf("install: %w", processing.ErrPlanChanged)
+	startupErr = fmt.Errorf("install: %w", &processing.FaceDownloadChangedError{Bytes: 1234})
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: 1})
 	require.Equal(t, http.StatusConflict, response.StatusCode, body)
-	require.Contains(t, body, `"code":"processing_plan_changed"`)
+	require.Contains(t, body, `"code":"face_download_changed"`)
+	require.Contains(t, body, `"download_bytes":1234`)
 	require.EqualValues(t, 1, reviewed.Load())
 	startupErr = nil
 	starts.Store(0)
