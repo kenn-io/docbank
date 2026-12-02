@@ -2214,6 +2214,7 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEmbeddingJobReconciliationRequiresExactChunkBindingPolicy(t, newPostgresQueryStore)
 		}},
+		{"EmbeddingWatchReconciliationRespectsCurrentRoutingAndConsent", nil, checkEmbeddingWatchReconciliationRespectsCurrentRoutingAndConsentPostgres},
 		{"EmbeddingJobLeaseCannotRenewAfterExpiry", func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newPostgresQueryStore) }},
 		{"EmbeddingJobProviderUnavailableRetryBudgetIsDurable", func(t *testing.T) {
 			t.Helper()
