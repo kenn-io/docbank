@@ -1565,3 +1565,18 @@ func TestWatcherStartsWhenSourceAppears(t *testing.T) {
 		require.ErrorIs(t, <-result, context.Canceled)
 	})
 }
+
+func TestWatchBindingOverlapRejectsDanglingSourceAliasInsideBinding(t *testing.T) {
+	binding := t.TempDir()
+	target := filepath.Join(binding, "packs", "shard")
+	source := filepath.Join(t.TempDir(), "source")
+	if err := os.Symlink(target, source); err != nil {
+		t.Skipf("creating a directory alias: %v", err)
+	}
+	for _, path := range []string{source, filepath.Join(source, "child")} {
+		watchName, overlaps, err := WatchBindingOverlap(t.Context(), []config.WatchConfig{{Name: "inbox", Source: path}}, config.StoreBindingConfig{Kind: "filesystem", Path: binding})
+		require.NoError(t, err)
+		assert.Equal(t, "inbox", watchName)
+		assert.True(t, overlaps)
+	}
+}

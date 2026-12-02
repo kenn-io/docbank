@@ -919,6 +919,7 @@ func resolveExistingPathPrefixContext(ctx context.Context, pathname string) (str
 	}
 	current := filepath.Clean(absolute)
 	var missing []string
+	links := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -932,6 +933,25 @@ func resolveExistingPathPrefixContext(ctx context.Context, pathname string) (str
 		}
 		if !CheckoutPathMissing(resolveErr) {
 			return "", resolveErr
+		}
+		info, statErr := os.Lstat(current)
+		if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			links++
+			if links > 255 {
+				return "", fmt.Errorf("too many symlinks resolving %q", pathname)
+			}
+			target, err := os.Readlink(current)
+			if err != nil {
+				return "", err
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(current), target)
+			}
+			current = filepath.Clean(target)
+			continue
+		}
+		if statErr != nil && !CheckoutPathMissing(statErr) {
+			return "", statErr
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
