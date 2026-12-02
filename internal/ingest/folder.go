@@ -126,10 +126,8 @@ type FolderScanner struct {
 	// Excluded observes paths skipped by policy, symlinks or filesystem boundaries.
 	// Returning an error aborts the pass.
 	Excluded func(context.Context, string) error
-	// Removed observes a file that disappeared or changed during processing.
-	Removed func(string)
-	watcher *Watcher
-	scans   uint64
+	watcher  *Watcher
+	scans    uint64
 }
 
 // NewFolderScanner creates a read-only client-side scanner. ScanOnce admits
@@ -179,11 +177,6 @@ func NewFolderScanner(
 			return scanner.Excluded(ctx, ref)
 		}
 		return nil
-	}
-	w.removed = func(ref string) {
-		if scanner.Removed != nil {
-			scanner.Removed(ref)
-		}
 	}
 	w.process = func(ctx context.Context, ref string, observation *watchObservation, open localFileOpener) error {
 		expected := observation.fingerprint

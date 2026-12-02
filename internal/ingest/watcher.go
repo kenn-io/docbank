@@ -300,7 +300,6 @@ type Watcher struct {
 	process          func(context.Context, string, *watchObservation, localFileOpener) error
 	reject           func(context.Context, string, error) error
 	excluded         func(context.Context, string) error
-	removed          func(string)
 	sourceChanged    func(context.Context, string, error) error
 	beforeFile       func(context.Context, string) error
 	rejected         map[string]struct{}
@@ -1183,9 +1182,6 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 		if _, exists := seen[rel]; !exists {
 			if _, keep := retained[rel]; !keep {
 				delete(w.observations, rel)
-				if w.removed != nil {
-					w.removed(rel)
-				}
 			}
 		}
 	}
@@ -1670,7 +1666,6 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 	}
 	if retry, ok := errors.AsType[*RetryAfterError](err); ok && !w.immediate {
 		observation.retryAt = w.now().Add(retry.After)
-		observation.processed = false
 		w.observations[rel] = observation
 		return nil
 	}
@@ -1681,9 +1676,6 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 		}
 		if observation.digest == "" && observation.accepted == nil {
 			delete(w.observations, rel)
-			if errors.Is(err, ErrSourceChanged) && w.removed != nil {
-				w.removed(rel)
-			}
 		} else {
 			observation.processed = false
 			observation.stableSince = w.now()
@@ -1707,7 +1699,6 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 	}
 	delete(w.rejected, rel)
 	observation.processed = true
-	observation.retryAt = time.Time{}
 	if w.process == nil {
 		observation.accepted = &watchAcceptedSource{nodeID: result.Node.ID, identity: state.identity, info: state.info}
 	}

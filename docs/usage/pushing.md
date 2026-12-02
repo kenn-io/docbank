@@ -113,8 +113,8 @@ same bytes. The vault deduplicates stored bytes anyway, and the
 content. Deleting a local file leaves its archived node and history untouched,
 while renaming a local path creates a new identity rather than moving the
 archived document. Changing `--dest` affects new identities only. If a mapped
-node is in trash, push reports an error. Restore the node and run a one-shot
-push again, or let watch mode retry it. A new identity also fails if an unrelated entry already occupies
+node is in trash, push reports an error; restore that node before pushing the
+identity again. A new identity also fails if an unrelated entry already occupies
 its exact destination name. Push does not overwrite that entry or add a
 collision suffix.
 
@@ -255,7 +255,7 @@ name still used by a configured daemon watch still fails immediately.
 
 To stop a watch, press Ctrl+C. Push prints the final count and exits
 successfully unless some files failed. When the daemon rejects a file, push
-reports the failure and retries the file when it changes or when push restarts. If the document is in trash, watch mode retries after at least the settle time. The retry delay starts at one second and doubles up to one minute. Once the document is restored, push uploads the pending file at the next retry and clears that failure.
+reports the failure and retries the file when it changes or when push restarts. If the document is in trash, watch mode retries after the longer of the settle time and one second. Once the document is restored, push uploads the pending file and clears that failure.
 If the daemon is unreachable, returns a server error, or loses the connection
 partway through an upload receipt, push tries the file again on a later scan,
 after a fresh settle window in settled mode, so a restarted tunnel or daemon

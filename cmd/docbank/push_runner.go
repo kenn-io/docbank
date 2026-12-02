@@ -59,12 +59,11 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 	if connection == nil {
 		return report, errors.New("push requires a daemon connection")
 	}
-	p := &pusher{connection: connection, opts: opts, report: &report}
+	p := &pusher{connection: connection, opts: opts, report: &report, trashed: map[string]struct{}{}}
 	scanner, err := ingest.NewFolderScanner(opts.Folder, p.process, p.reject)
 	if err != nil {
 		return report, err
 	}
-	scanner.Removed = p.clearTrashFailure
 	p.cursors, err = connection.PushCursors(ctx, opts.Folder.Name)
 	if err != nil && (!opts.Watch || stopsRun(err) || !retryable(err)) {
 		return report, err
@@ -86,17 +85,17 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 // push: an upload whose response was lost, a trashed or purged document, or
 // another producer can change the daemon's cursors between scans.
 type pusher struct {
-	mu            sync.Mutex // Serialize client state and callbacks while uploads overlap.
-	connection    *daemonconn.Connection
-	opts          pushOptions
-	report        *pushReport
-	cursors       map[string]api.PushSourceCursor
-	cursorScan    uint64
-	cursorErr     error
-	runScan       uint64
-	runID         string
-	trashFailures map[string]time.Duration
-	uploads       map[string]chan struct{} // First digest byte bounds this to 256 slots.
+	mu         sync.Mutex // Serialize client state and callbacks while uploads overlap.
+	connection *daemonconn.Connection
+	opts       pushOptions
+	report     *pushReport
+	cursors    map[string]api.PushSourceCursor
+	cursorScan uint64
+	cursorErr  error
+	runScan    uint64
+	runID      string
+	trashed    map[string]struct{}
+	uploads    map[string]chan struct{} // First digest byte bounds this to 256 slots.
 }
 
 // reject reports a file or subdirectory the scanner could not read. The
@@ -132,9 +131,12 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	if err != nil {
 		return p.fail(ctx, file, err)
 	}
-	p.clearTrashFailure(file.Ref)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if _, reported := p.trashed[file.Ref]; reported {
+		delete(p.trashed, file.Ref)
+		p.report.Failed--
+	}
 	switch outcome {
 	case "added":
 		p.report.Added++
@@ -149,15 +151,6 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	return nil
 }
 
-func (p *pusher) clearTrashFailure(ref string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.trashFailures[ref] != 0 {
-		delete(p.trashFailures, ref)
-		p.report.Failed--
-	}
-}
-
 // fail decides whether one file's error stops the run, asks the scanner to
 // observe the file again later, or is reported while the run continues. A
 // rejection counts as a failure only when the file still matches what was
@@ -170,24 +163,16 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 		return err
 	}
 	if p.opts.Watch && errors.Is(err, store.ErrPushSourceTrashed) {
-		if changed := file.Unchanged(); changed != nil {
-			return changed
-		}
 		p.mu.Lock()
-		if p.trashFailures == nil {
-			p.trashFailures = make(map[string]time.Duration)
-		}
-		delay := p.trashFailures[file.Ref]
-		first := delay == 0
-		delay = min(max(time.Second, delay*2), 60*time.Second)
-		p.trashFailures[file.Ref] = delay
+		_, reported := p.trashed[file.Ref]
+		p.trashed[file.Ref] = struct{}{}
 		p.mu.Unlock()
-		if first {
+		if !reported {
 			if rejectErr := p.reject(ctx, file.Ref, err); rejectErr != nil {
 				return rejectErr
 			}
 		}
-		return &ingest.RetryAfterError{After: max(p.opts.Folder.SettleTime.Std(), delay), Err: err}
+		return &ingest.RetryAfterError{After: max(p.opts.Folder.SettleTime.Std(), time.Second), Err: err}
 	}
 	if retryable(err) {
 		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, err)

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -981,7 +982,7 @@ func TestPushReportsAFileWhoseDocumentIsInTrash(t *testing.T) {
 	var failed []string
 	opts.Failure = func(ref string, err error) error {
 		failed = append(failed, ref)
-		assert.ErrorContains(t, err, "in trash")
+		assert.ErrorIs(t, err, store.ErrPushSourceTrashed)
 		return nil
 	}
 	before := f.uploads.Load()
@@ -993,18 +994,36 @@ func TestPushReportsAFileWhoseDocumentIsInTrash(t *testing.T) {
 }
 
 func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
-	file, err := os.CreateTemp(t.TempDir(), "source")
+	f := newFixture(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.txt")
+	require.NoError(t, os.WriteFile(path, []byte("content"), 0600))
+	_, err := executePush(t.Context(), f.connection, options(dir))
 	require.NoError(t, err)
+	node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
+	require.NoError(t, err)
+	_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
+	require.NoError(t, err)
+	cursors, err := f.connection.PushCursors(t.Context(), options(dir).Folder.Name)
+	require.NoError(t, err)
+	file, err := os.Open(path)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, file.Close()) }()
 	info, err := file.Stat()
 	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	p := &pusher{cursors: map[string]api.PushSourceCursor{"a.txt": {NodeID: 1, Trashed: true}}}
-	_, err = p.push(t.Context(), ingest.FolderFile{Ref: "a.txt", File: file, Info: info})
+	read := false
+	progress := func(int64) error {
+		read = true
+		return errors.New("unexpected source read")
+	}
+	p := &pusher{connection: f.connection, opts: options(dir), report: &pushReport{}, trashed: map[string]struct{}{}, cursors: cursors}
+	_, err = p.push(t.Context(), ingest.FolderFile{Ref: "a.txt", File: file, Info: info, Progress: progress})
 	require.ErrorIs(t, err, store.ErrPushSourceTrashed)
+	require.False(t, read, "the trash refusal must precede hashing")
 }
 
 func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
-	for _, timing := range []struct{ settle, scan time.Duration }{{100 * time.Millisecond, 20 * time.Millisecond}, {600 * time.Millisecond, 400 * time.Millisecond}} {
+	for _, timing := range []struct{ settle, scan time.Duration }{{100 * time.Millisecond, 20 * time.Millisecond}, {1500 * time.Millisecond, 100 * time.Millisecond}} {
 		t.Run(fmt.Sprint(timing), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newFixture(t)
@@ -1030,9 +1049,15 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 				done := make(chan pushReport, 1)
 				go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
 				require.Equal(t, "a.txt", next(t, failures, "the trashed document's rejection"))
-				before := f.uploads.Load()
-				time.Sleep(2 * time.Second)
 				synctest.Wait()
+				before, listings := f.uploads.Load(), f.listings.Load()
+				delay := max(timing.settle, time.Second)
+				time.Sleep(delay - time.Millisecond)
+				synctest.Wait()
+				assert.Equal(t, listings, f.listings.Load(), "retry must wait for the full delay")
+				time.Sleep(timing.scan + time.Millisecond)
+				synctest.Wait()
+				require.Greater(t, f.listings.Load(), listings, "retry after the delay")
 				assert.Empty(t, failures)
 				assert.Equal(t, before, f.uploads.Load())
 				trashed, err := f.store.NodeByID(t.Context(), node.ID)
@@ -1042,7 +1067,7 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 				select {
 				case outcome := <-events:
 					assert.Equal(t, "updated", outcome)
-				case <-time.After(max(timing.settle, 2*time.Second) + timing.scan):
+				case <-time.After(max(timing.settle, time.Second) + timing.scan):
 					t.Fatal("restored document was not updated")
 				}
 				assert.Equal(t, "second", readNode(t, f, node.ID))
@@ -1051,98 +1076,6 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestPushWatchTrashRetryBackoff(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		dir := t.TempDir()
-		file := filepath.Join(dir, "a.txt")
-		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
-		_, err := executePush(t.Context(), f.connection, options(dir))
-		require.NoError(t, err)
-		node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
-		require.NoError(t, err)
-		_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(file, []byte("second"), 0600))
-		opts := options(dir)
-		opts.Watch = true
-		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
-		opts.Folder.ScanInterval = config.Duration(time.Second)
-		failures := make(chan string, 2)
-		opts.Failure = func(ref string, _ error) error { failures <- ref; return nil }
-		events := make(chan string, 2)
-		opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan pushReport, 1)
-		go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
-		require.Equal(t, "a.txt", next(t, failures, "trash refusal"))
-		synctest.Wait()
-		listings := f.listings.Load()
-		for _, delay := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 60 * time.Second, 60 * time.Second} {
-			time.Sleep(delay - time.Millisecond)
-			synctest.Wait()
-			assert.Equal(t, listings, f.listings.Load(), "retry before %s", delay)
-			time.Sleep(time.Millisecond)
-			synctest.Wait()
-			listings++
-			require.Equal(t, listings, f.listings.Load(), "retry after %s", delay)
-		}
-		assert.Empty(t, failures)
-		trashed, err := f.store.NodeByID(t.Context(), node.ID)
-		require.NoError(t, err)
-		_, _, err = f.store.Restore(t.Context(), node.ID, trashed.Revision)
-		require.NoError(t, err)
-		time.Sleep(60 * time.Second)
-		synctest.Wait()
-		require.Equal(t, "updated", next(t, events, "restored document"))
-		assert.Equal(t, "second", readNode(t, f, node.ID))
-		updated, err := f.store.NodeByID(t.Context(), node.ID)
-		require.NoError(t, err)
-		_, _, err = f.store.Trash(t.Context(), node.ID, updated.Revision)
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(file, []byte("third"), 0600))
-		require.Equal(t, "a.txt", next(t, failures, "new trash refusal"))
-		synctest.Wait()
-		listings = f.listings.Load()
-		time.Sleep(time.Second)
-		synctest.Wait()
-		assert.Equal(t, listings+1, f.listings.Load(), "a new refusal starts at one second")
-		cancel()
-		assert.Equal(t, 1, (<-done).Failed)
-	})
-}
-
-func TestPushWatchClearsTrashFailureWhenSourceIsRemoved(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		dir := t.TempDir()
-		file := filepath.Join(dir, "a.txt")
-		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
-		_, err := executePush(t.Context(), f.connection, options(dir))
-		require.NoError(t, err)
-		node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
-		require.NoError(t, err)
-		_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
-		require.NoError(t, err)
-		opts := options(dir)
-		opts.Watch = true
-		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
-		opts.Folder.ScanInterval = config.Duration(100 * time.Millisecond)
-		failures := make(chan string, 1)
-		opts.Failure = func(ref string, _ error) error { failures <- ref; return nil }
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan pushReport, 1)
-		go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
-		require.Equal(t, "a.txt", next(t, failures, "trash refusal"))
-		synctest.Wait()
-		require.NoError(t, os.Remove(file))
-		time.Sleep(2 * opts.Folder.ScanInterval.Std())
-		synctest.Wait()
-		cancel()
-		assert.Zero(t, (<-done).Failed)
-	})
 }
 
 func TestPushWatchRetriesTrashRefusedDuringUpload(t *testing.T) {
