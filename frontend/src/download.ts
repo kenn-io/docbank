@@ -346,7 +346,10 @@ export function previewEligibility(
   const text =
     (mediaType.startsWith("text/") && mediaType !== "text/html") ||
     mediaType === "application/json" ||
-    mediaType === "application/x-ndjson";
+    mediaType === "application/jsonl" ||
+    mediaType === "application/x-ndjson" ||
+    mediaType === "application/yaml" ||
+    mediaType === "application/x-tex";
   if (text) {
     if (charset && charset !== "utf-8" && charset !== "us-ascii") {
       throw new Error("The selected text version uses an unsupported character set.");

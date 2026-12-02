@@ -1,12 +1,15 @@
 package daemonconn
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,6 +25,7 @@ func TestUploadPreservesSourceReadFailure(t *testing.T) {
 		{name: "transport error", response: false, mimeType: "text/plain"},
 		{name: "server rejection", response: true, mimeType: "text/plain"},
 		{name: "detected media type transport error", response: false, mimeType: ""},
+		{name: "detected media type server rejection", response: true, mimeType: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "notes.txt")
@@ -84,4 +88,150 @@ func TestUploadTreatsUnusableSuccessReceiptAsUnknownOutcome(t *testing.T) {
 			assert.Empty(t, receipt, "malformed success receipts must return no partial receipt")
 		})
 	}
+}
+
+type notifyReadReader struct {
+	r      io.Reader
+	onRead func()
+}
+
+func (n *notifyReadReader) Read(p []byte) (int, error) {
+	if n.onRead != nil {
+		n.onRead()
+	}
+	return n.r.Read(p)
+}
+
+func TestUploadOmittedMediaTypeDoesNotHangOnBlockingReader(t *testing.T) {
+	t.Parallel()
+	const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+	t.Run("already canceled context", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		t.Cleanup(func() { _ = pw.Close(); _ = pr.Close() })
+		source := &notifyReadReader{r: pr, onRead: func() {
+			t.Error("source reader should not be read for an already-canceled context")
+		}}
+		c := New("http://daemon.invalid", "synthetic-key")
+		c.hc.Transport = failingRoundTripper(func(_ *http.Request) (*http.Response, error) {
+			t.Fatal("transport should not run for an already-canceled context")
+			return nil, nil
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Upload(ctx, 1, "notes.md", "", hash, 3, source)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Upload hung on already-canceled context with blocking source reader")
+		}
+	})
+
+	t.Run("transport failure before reading body", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		t.Cleanup(func() { _ = pw.Close(); _ = pr.Close() })
+		source := &notifyReadReader{r: pr, onRead: func() {
+			t.Error("source reader should not be read when transport fails before reading body")
+		}}
+		dialErr := errors.New("connection refused")
+		c := New("http://daemon.invalid", "synthetic-key")
+		c.hc.Transport = failingRoundTripper(func(_ *http.Request) (*http.Response, error) {
+			return nil, dialErr
+		})
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Upload(t.Context(), 1, "notes.md", "", hash, 3, source)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, dialErr)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Upload hung on pre-body transport failure with blocking source reader")
+		}
+	})
+
+	t.Run("cancellation while sniffing blocks on source", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		t.Cleanup(func() { _ = pw.Close(); _ = pr.Close() })
+		reading := make(chan struct{})
+		source := &notifyReadReader{r: pr, onRead: func() {
+			select {
+			case <-reading:
+			default:
+				close(reading)
+			}
+		}}
+		ctx, cancel := context.WithCancel(t.Context())
+		c := New("http://daemon.invalid", "synthetic-key")
+		c.hc.Transport = failingRoundTripper(func(request *http.Request) (*http.Response, error) {
+			go func() {
+				var buf [1]byte
+				_, _ = request.Body.Read(buf[:])
+			}()
+			<-reading
+			cancel()
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Upload(ctx, 1, "notes.md", "", hash, 3, source)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Upload hung when canceled while sniffing blocked on source reader")
+		}
+	})
+
+	t.Run("early server rejection while sniffing blocks on source", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		t.Cleanup(func() { _ = pw.Close(); _ = pr.Close() })
+		reading := make(chan struct{})
+		source := &notifyReadReader{r: pr, onRead: func() {
+			select {
+			case <-reading:
+			default:
+				close(reading)
+			}
+		}}
+		c := New("http://daemon.invalid", "synthetic-key")
+		c.hc.Transport = failingRoundTripper(func(request *http.Request) (*http.Response, error) {
+			go func() {
+				var buf [1]byte
+				_, _ = request.Body.Read(buf[:])
+			}()
+			<-reading
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"status":401,"code":"unauthorized","detail":"rejected"}`)),
+			}, nil
+		})
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Upload(t.Context(), 1, "notes.md", "", hash, 3, source)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			status, ok := ResponseStatus(err)
+			require.True(t, ok)
+			assert.Equal(t, http.StatusUnauthorized, status)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Upload hung on early server rejection while sniffing blocked on source reader")
+		}
+	})
 }

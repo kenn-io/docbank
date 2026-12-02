@@ -277,6 +277,67 @@ func TestWebPreviewRejectsIneligibleAndOversizedSourcesBeforeStaging(t *testing.
 	})
 }
 
+func TestWebPreviewDetectedTextMediaTypes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		fileName string
+		mimeType string
+		content  string
+	}{
+		{name: "jsonl", fileName: "events.jsonl", mimeType: "application/jsonl", content: "{\"seq\":1}\n"},
+		{name: "yaml", fileName: "config.yaml", mimeType: "application/yaml", content: "name: studio\n"},
+		{name: "tex", fileName: "paper.tex", mimeType: "application/x-tex", content: "\\documentclass{article}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, s := newTestServer(t, nil)
+			hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader(tc.content))
+			require.NoError(t, err)
+			document, err := s.CreateFile(t.Context(), s.RootID(), tc.fileName, hash, size, tc.mimeType)
+			require.NoError(t, err)
+
+			response := prepareWebDownload(t, ts, "", map[string]any{
+				"node_id": document.ID, "revision": document.Revision,
+				"version_id": document.CurrentVersionID, "blob_hash": document.BlobHash,
+				"size": document.Size, "purpose": "preview",
+			})
+			require.Equal(t, http.StatusOK, response.StatusCode)
+			previewURL := readyWebDownloadURL(t, response)
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+previewURL, nil)
+			require.NoError(t, err)
+			preview, err := ts.Client().Do(request)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, preview.Body.Close()) }()
+			require.Equal(t, http.StatusOK, preview.StatusCode)
+			assert.Equal(t, tc.mimeType, preview.Header.Get("Content-Type"))
+			data, err := io.ReadAll(preview.Body)
+			require.NoError(t, err)
+			assert.Equal(t, tc.content, string(data))
+		})
+	}
+
+	t.Run("unsupported charset on detected text media type", func(t *testing.T) {
+		ts, s := newTestServer(t, nil)
+		hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("name: studio\n"))
+		require.NoError(t, err)
+		document, err := s.CreateFile(t.Context(), s.RootID(), "config.yaml", hash, size, "application/yaml; charset=latin1")
+		require.NoError(t, err)
+
+		response := prepareWebDownload(t, ts, "", map[string]any{
+			"node_id": document.ID, "revision": document.Revision,
+			"version_id": document.CurrentVersionID, "blob_hash": document.BlobHash,
+			"size": document.Size, "purpose": "preview",
+		})
+		assert.Equal(t, http.StatusUnprocessableEntity, response.StatusCode)
+		var problem struct {
+			Code string `json:"code"`
+		}
+		require.NoError(t, json.UnmarshalRead(response.Body, &problem))
+		require.NoError(t, response.Body.Close())
+		assert.Equal(t, "preview_unsupported", problem.Code)
+	})
+}
+
 func TestWebPreviewPDF(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
