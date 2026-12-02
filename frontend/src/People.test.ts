@@ -102,6 +102,7 @@ it("offers a helper restart", async () => {
     );
   apply.mockResolvedValueOnce(plan);
   const people = new People("session", vi.fn());
+  const turnOn = vi.spyOn(people.faceSetup, "turnOn");
   const cache = new PhotoPreviewCache("session", vi.fn());
   render(PeopleView, { people, cache, onperson: vi.fn() });
   await act(() => people.load());
@@ -111,7 +112,7 @@ it("offers a helper restart", async () => {
   expect(await screen.findByText(/interrupt requests from other apps/)).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Restart and turn on" }));
   expect(apply).toHaveBeenCalledTimes(2);
-  expect(apply.mock.calls[1]![0]).toMatchObject({ restart_server: true });
+  expect(turnOn).toHaveBeenLastCalledWith(true);
   await screen.findByText(/Face suggestions are on/);
   people.dispose();
   await cache.dispose();
