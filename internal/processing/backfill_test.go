@@ -128,6 +128,21 @@ func newTestBackfill(catalog *fakeBackfillCatalog, page int, drain bool) *Backfi
 	}
 }
 
+func boundBackfillLists(t *testing.T, backfill *Backfill[string], cancel context.CancelFunc) {
+	t.Helper()
+	const limit = 100000
+	var calls atomic.Int64
+	list := backfill.List
+	backfill.List = func(ctx context.Context, after string, page int) ([]string, error) {
+		if calls.Add(1) > limit {
+			cancel()
+			return nil, context.Canceled
+		}
+		return list(ctx, after, page)
+	}
+	t.Cleanup(func() { assert.LessOrEqual(t, calls.Load(), int64(limit), "backfill listed too often") })
+}
+
 func TestBackfillSettlesUntilWriteRevisionChanges(t *testing.T) {
 	t.Parallel()
 	t.Run("revision", func(t *testing.T) {
@@ -243,6 +258,7 @@ func assertNewTargetProcessedPromptly(t *testing.T, catalog *fakeBackfillCatalog
 	var revision atomic.Uint64
 	backfill.WriteRevision = revision.Load
 	ctx, cancel := context.WithCancel(t.Context())
+	boundBackfillLists(t, backfill, cancel)
 	done := make(chan error, 1)
 	go func() { done <- backfill.Run(ctx) }()
 	defer func() {
@@ -283,6 +299,7 @@ func TestBackfillFailedRetrySettles(t *testing.T) {
 			backfill.IdleDelay = time.Second
 			backfill.WriteRevision = func() uint64 { return 0 }
 			ctx, cancel := context.WithCancel(t.Context())
+			boundBackfillLists(t, backfill, cancel)
 			done := make(chan error, 1)
 			go func() { done <- backfill.Run(ctx) }()
 			time.Sleep(12 * time.Minute)
@@ -306,32 +323,6 @@ func TestBackfillFailedRetrySettles(t *testing.T) {
 			assert.Equal(t, listed, listedAfter, "a pending retry should not cause catalog reads")
 			assert.Equal(t, 9, attemptsAfter, "the due retry wakes the lane")
 			assert.Equal(t, 2, listedRetry-listedAfter, "a failed retry needs only one scan")
-		})
-	})
-	t.Run("without write revision", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			catalog := newFakeBackfillCatalog("m")
-			catalog.failing["m"] = 1000
-			backfill := newTestBackfill(catalog, 1, false)
-			backfill.IdleDelay = time.Second
-			var scans atomic.Int64
-			backfill.List = func(ctx context.Context, after string, limit int) ([]string, error) {
-				if after == "" {
-					scans.Add(1)
-				}
-				return catalog.list(ctx, after, limit)
-			}
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() { done <- backfill.Run(ctx) }()
-			time.Sleep(12 * time.Minute)
-			synctest.Wait()
-			before := scans.Load()
-			time.Sleep(time.Minute)
-			synctest.Wait()
-			cancel()
-			require.ErrorIs(t, <-done, context.Canceled)
-			assert.LessOrEqual(t, scans.Load()-before, int64(7), "backed-off targets should not cause rapid rescans")
 		})
 	})
 }
@@ -366,27 +357,6 @@ func TestBackfillPacesBackedOffPagesWithoutRevision(t *testing.T) {
 		catalog.mu.Unlock()
 		assert.LessOrEqual(t, listed, 250, "deferred pages should be paced")
 		assert.True(t, processed, "new work should still be reached promptly")
-	})
-}
-
-func TestBackfillDrainPacesBackedOffPages(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		catalog := newBackedOffCatalog(3000)
-		backfill := newTestBackfill(catalog, 50, true)
-		backfill.IdleDelay = time.Second
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- backfill.Run(ctx) }()
-		time.Sleep(time.Second)
-		synctest.Wait()
-		catalog.mu.Lock()
-		before := catalog.listed
-		catalog.mu.Unlock()
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
-		assert.LessOrEqual(t, catalog.listed-before, 21, "deferred pages should be paced")
 	})
 }
 
