@@ -52,7 +52,10 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 		b.timeout = fmt.Errorf("%w: %w", NewError(http.StatusRequestTimeout, "upload_timeout", "upload stopped after inactivity"), err)
 		return n, b.timeout
 	}
-	_ = b.setReadDeadline(time.Time{})
+	if clearErr := b.setReadDeadline(time.Time{}); clearErr != nil {
+		b.timeout = clearErr
+		return n, clearErr
+	}
 	return n, err
 }
 

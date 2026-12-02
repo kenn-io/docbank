@@ -50,11 +50,7 @@ func TestUploadInactivityDeadlineFailure(t *testing.T) {
 			req.Header.Set(api.BlobSizeHeader, "5")
 			recorder := httptest.NewRecorder()
 			server.Server.Handler().ServeHTTP(&failingDeadlineWriter{ResponseWriter: recorder, fail: failure}, req)
-			status := http.StatusServiceUnavailable
-			if failure == "clear" {
-				status = http.StatusCreated
-			}
-			require.Equal(t, status, recorder.Code, recorder.Body.String())
+			require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
 			require.Contains(t, logs.String(), "upload inactivity limit unavailable")
 			require.Contains(t, logs.String(), "route=/api/v1/uploads")
 		})

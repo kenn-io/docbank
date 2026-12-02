@@ -150,8 +150,8 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 		return false
 	}
 	part, readErr := multipartReader.NextPart()
-	if readErr != nil {
-		writeError(w, uploadMultipartReadError(upload.readError(readErr), "upload requires exactly one file part"))
+	if readErr = upload.readError(readErr); readErr != nil {
+		writeError(w, uploadMultipartReadError(readErr, "upload requires exactly one file part"))
 		return false
 	}
 	defer func() { _ = part.Close() }()
@@ -179,7 +179,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 			if prepareErr != nil {
 				return prepareErr
 			}
-			if err := requireUploadEnvelopeEnd(multipartReader); err != nil {
+			if err := upload.readError(requireUploadEnvelopeEnd(multipartReader)); err != nil {
 				return errors.Join(err, prepared.Discard(r.Context()))
 			}
 			return commitUpload(r.Context(), d, prepared, payload.commit)
