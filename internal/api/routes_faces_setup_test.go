@@ -23,8 +23,10 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	var starts atomic.Int32
 	var needsRestart atomic.Bool
 	var installFails atomic.Bool
+	var sizeChanged atomic.Bool
 	var restarted atomic.Bool
-	ts, live := newTestServer(t, func(deps *api.Deps) {
+	var faces *processing.FaceSetup
+	ts, _ := newTestServer(t, func(deps *api.Deps) {
 		profile, descriptor, err := config.LocalFaces()
 		require.NoError(t, err)
 		provider, err := document.NewLocalFaceProvider(descriptor, func(context.Context) (string, error) {
@@ -43,9 +45,12 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 		t.Cleanup(service.Stop)
 		deps.Processing = service
 		deps.FaceDownloadBytes = func(context.Context) (int64, error) { return 90000000, nil }
-		deps.Faces = &processing.FaceSetup{Service: service, Startup: func(_ context.Context, restart bool) error {
+		faces = &processing.FaceSetup{Service: service, Startup: func(_ context.Context, restart bool, _ int64) error {
 			starts.Add(1)
 			restarted.Store(restart)
+			if sizeChanged.Load() {
+				return processing.ErrPlanChanged
+			}
 			if installFails.Load() {
 				return errors.New("download failed")
 			}
@@ -54,6 +59,7 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 			}
 			return nil
 		}}
+		deps.Faces = faces
 	})
 	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/faces/plans", nil, nil)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
@@ -62,10 +68,11 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	require.Equal(t, config.LocalFacesProfile, plan.Profile)
 	require.NotNil(t, plan.Enabled)
 	require.False(t, *plan.Enabled)
+	require.True(t, *plan.RestartAvailable)
 	require.EqualValues(t, 90000000, *plan.DownloadBytes)
 	for _, request := range []api.FaceSetupApplyRequest{
 		{PlanFingerprint: plan.Fingerprint},
-		{PlanFingerprint: processingTestHash("stale"), Consent: true},
+		{PlanFingerprint: processingTestHash("stale"), Consent: true, DownloadBytes: *plan.DownloadBytes},
 	} {
 		response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, request)
 		if request.Consent {
@@ -77,18 +84,47 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 			require.Zero(t, starts.Load(), "refusing HTTP consent must precede runtime startup")
 		}
 	}
-	remoteBody, err := json.Marshal(api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, RestartServer: true})
-	require.NoError(t, err)
-	remote := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/processing/faces/setup", bytes.NewReader(remoteBody))
-	remote.RemoteAddr = "192.0.2.1:1234"
-	remote.Header.Set("X-Api-Key", testAPIKey)
-	remote.Header.Set("Content-Type", "application/json")
-	denied := httptest.NewRecorder()
-	live.Server.Handler().ServeHTTP(denied, remote)
-	require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
-	require.Zero(t, starts.Load())
+	_, remoteLive := newTestServer(t, func(deps *api.Deps) {
+		deps.WebLoginEnabled = true
+		deps.Cfg.Web.PublicOrigin = signInOrigin
+		deps.Faces = faces
+		deps.FaceDownloadBytes = func(context.Context) (int64, error) { return 90000000, nil }
+	})
+	status, cookie := loginBrowser(t, remoteLive.Server)
+	remoteCall := func(body any, path string) *httptest.ResponseRecorder {
+		var data []byte
+		if body != nil {
+			var err error
+			data, err = json.Marshal(body)
+			require.NoError(t, err)
+		}
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, signInOrigin+path, bytes.NewReader(data))
+		r.RemoteAddr = "192.0.2.1:1234"
+		r.Header.Set("Origin", signInOrigin)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(api.WebSessionHeader, status.Session.Token)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		remoteLive.Server.Handler().ServeHTTP(w, r)
+		return w
+	}
+	remotePlanResponse := remoteCall(nil, "/api/v1/processing/faces/plans")
+	require.Equal(t, http.StatusOK, remotePlanResponse.Code, remotePlanResponse.Body.String())
+	var remoteResult api.LocalTextPlan
+	require.NoError(t, json.Unmarshal(remotePlanResponse.Body.Bytes(), &remoteResult))
+	require.NotNil(t, remoteResult.RestartAvailable)
+	require.False(t, *remoteResult.RestartAvailable)
 	needsRestart.Store(true)
-	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true})
+	remoteApply := api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes}
+	remoteResultResponse := remoteCall(remoteApply, "/api/v1/processing/faces/setup")
+	require.Equal(t, http.StatusConflict, remoteResultResponse.Code, remoteResultResponse.Body.String())
+	require.Contains(t, remoteResultResponse.Body.String(), "embedding_restart_required")
+	remoteApply.RestartServer = true
+	denied := remoteCall(remoteApply, "/api/v1/processing/faces/setup")
+	require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+	require.EqualValues(t, 1, starts.Load())
+	needsRestart.Store(true)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes})
 	require.Equal(t, http.StatusConflict, response.StatusCode, body)
 	require.Contains(t, body, `"code":"embedding_restart_required"`)
 	require.NotContains(t, body, "12345")
@@ -97,8 +133,13 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(body), &plan))
 	require.False(t, *plan.Enabled)
 	needsRestart.Store(false)
+	sizeChanged.Store(true)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes})
+	require.Equal(t, http.StatusConflict, response.StatusCode, body)
+	require.Contains(t, body, `"code":"processing_plan_changed"`)
+	sizeChanged.Store(false)
 	installFails.Store(true)
-	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true})
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes})
 	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
 	require.Contains(t, body, "download failed")
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/plans", nil, nil)
@@ -107,7 +148,7 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	require.False(t, *plan.Enabled)
 	installFails.Store(false)
 	starts.Store(0)
-	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, RestartServer: true})
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, RestartServer: true, DownloadBytes: *plan.DownloadBytes})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.EqualValues(t, 1, starts.Load())
 	require.True(t, restarted.Load())

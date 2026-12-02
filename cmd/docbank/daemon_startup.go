@@ -546,10 +546,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
 		Settings:           liveSettings,
 		RestartForSettings: restartForSettings,
-		FaceDownloadBytes: func(ctx context.Context) (int64, error) {
-			files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.FaceModel})
-			return files.DownloadBytes, err
-		},
+		FaceDownloadBytes:  faceDownloadBytes,
 		EmailPDFStatus:     emailPDF.status,
 		StartedAt:          p.startedAt,
 		ShutdownToken:      p.shutdownToken,

@@ -310,15 +310,22 @@
             on{/if}
         </Button>
         {#if people.faceSetup.restartNeeded}
-          <p>
-            Another app is using an older embeddings helper. Restarting it can interrupt embedding
-            requests in other apps.
-          </p>
-          <Button
-            disabled={people.faceSetup.busy}
-            onclick={() => void people.faceSetup.turnOn(true)}
-            >{#if people.faceSetup.restarting}<Spinner />Restarting…{:else}Restart and turn on{/if}</Button
-          >
+          {#if people.faceSetup.plan.restart_available}
+            <p>
+              Another app is using an older embeddings helper. Restarting it can interrupt embedding
+              requests in other apps.
+            </p>
+            <Button
+              disabled={people.faceSetup.busy}
+              onclick={() => void people.faceSetup.turnOn(true)}
+              >{#if people.faceSetup.restarting}<Spinner />Restarting…{:else}Restart and turn on{/if}</Button
+            >
+          {:else}
+            <p>
+              Open Docbank on the computer running it to restart the embeddings helper and turn on
+              face suggestions.
+            </p>
+          {/if}
         {/if}
       {/if}
       {#if people.faceSetup.error}<p role="alert">

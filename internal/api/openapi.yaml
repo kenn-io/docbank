@@ -7410,6 +7410,10 @@ components:
           type: string
         consent:
           type: boolean
+        download_bytes:
+          format: int64
+          minimum: 0
+          type: integer
         plan_fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
@@ -7418,6 +7422,7 @@ components:
       required:
         - plan_fingerprint
         - consent
+        - download_bytes
       type: object
       x-go-type: api.FaceSetupApplyRequest
       x-go-type-import:
@@ -8718,6 +8723,8 @@ components:
           items:
             $ref: "#/components/schemas/LocalTextProfilePlan"
           type: array
+        restart_available:
+          type: boolean
         retained:
           items:
             type: string

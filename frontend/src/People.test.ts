@@ -54,7 +54,11 @@ it("reviews the scope and download before turning on face suggestions", async ()
   expect(apply).not.toHaveBeenCalled();
   await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
   await screen.findByText(/Face suggestions are on/);
-  expect(apply.mock.calls[0]![0]).toEqual({ plan_fingerprint: plan.fingerprint, consent: true });
+  expect(apply.mock.calls[0]![0]).toEqual({
+    plan_fingerprint: plan.fingerprint,
+    consent: true,
+    download_bytes: 90000000,
+  });
   expect(api.listFaceCandidates).toHaveBeenCalledTimes(2);
   people.dispose();
   await cache.dispose();
@@ -212,7 +216,11 @@ it.each(["success", "failure"])(
 
 it("shows how to resume when the shared face server needs restarting", async () => {
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  const plan = { fingerprint: "a".repeat(64), scope: "Reviewed scope" } as api.LocalTextPlan;
+  const plan = {
+    fingerprint: "a".repeat(64),
+    scope: "Reviewed scope",
+    restart_available: true,
+  } as api.LocalTextPlan;
   vi.mocked(api.planFaces).mockResolvedValue(plan);
   const apply = vi
     .spyOn(api, "applyFaces")
@@ -237,6 +245,28 @@ it("shows how to resume when the shared face server needs restarting", async () 
   await fireEvent.click(screen.getByRole("button", { name: "Restart and turn on" }));
   await screen.findByText(/Face suggestions are on/);
   expect(apply.mock.calls[1]![0].restart_server).toBe(true);
+  people.dispose();
+  await cache.dispose();
+});
+
+it("directs remote users to the computer running Docbank when restart is needed", async () => {
+  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
+  const plan = {
+    fingerprint: "a".repeat(64),
+    scope: "Reviewed scope",
+    restart_available: false,
+  } as api.LocalTextPlan;
+  vi.mocked(api.planFaces).mockResolvedValue(plan);
+  vi.spyOn(api, "applyFaces").mockRejectedValue(
+    new APIError("Restart required", 409, "embedding_restart_required"),
+  );
+  const people = new People("session", vi.fn());
+  const cache = new PhotoPreviewCache("session", vi.fn());
+  render(PeopleView, { people, cache, onperson: vi.fn() });
+  await act(() => people.load());
+  await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
+  await screen.findByText(/Open Docbank on the computer running it/);
+  expect(screen.queryByRole("button", { name: "Restart and turn on" })).toBeNull();
   people.dispose();
   await cache.dispose();
 });

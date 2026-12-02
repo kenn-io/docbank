@@ -807,6 +807,9 @@ func fromProcessingPlan(plan processing.Plan) ProcessingPlan {
 }
 
 func fromProcessingError(err error) error {
+	if failure, ok := errors.AsType[*processing.FaceSetupStartupError](err); ok && errors.Is(failure, processing.ErrPlanChanged) {
+		return NewError(http.StatusConflict, "processing_plan_changed", "Download size changed. Review it and try again.")
+	}
 	if failure, ok := errors.AsType[*processing.FaceSetupStartupError](err); ok {
 		return NewError(http.StatusServiceUnavailable, "face_setup_failed", failure.Error())
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/processing"
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
@@ -54,7 +56,7 @@ func TestFaceSetupApprovesMissingModelDownload(t *testing.T) {
 	_, err := origin(t.Context(), embedlocal.FaceModel, nil)
 	require.ErrorContains(t, err, "download needs approval")
 	require.False(t, installed)
-	require.NoError(t, faceSetupStartup(origin, nil)(t.Context(), false))
+	require.NoError(t, faceSetupStartup(origin, nil)(t.Context(), false, 1234))
 	require.True(t, installed)
 }
 
@@ -69,10 +71,48 @@ func TestFaceSetupRestartsOnlyOnRequest(t *testing.T) {
 	}
 	stop := func(_ context.Context, pid int) error { require.Equal(t, 123, pid); stopped++; old = false; return nil }
 	startup := faceSetupStartup(origin, stop)
-	require.Error(t, startup(t.Context(), false))
+	require.Error(t, startup(t.Context(), false, 0))
 	require.Zero(t, stopped)
-	require.NoError(t, startup(t.Context(), true))
+	require.NoError(t, startup(t.Context(), true, 0))
 	require.Equal(t, 1, stopped)
+}
+
+func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "bin", "v0.48.2-face.7")
+	require.NoError(t, os.MkdirAll(bundle, 0700))
+	files := []string{"kennembed", "libonnxruntime.so.1.23.2"}
+	if runtime.GOOS == "darwin" {
+		files = []string{"kennembed", "libonnxruntime.1.23.2.dylib"}
+	}
+	if runtime.GOOS == "windows" {
+		files = []string{"kennembed.exe", "onnxruntime.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
+	}
+	for _, name := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(bundle, name), []byte("synthetic"), 0700))
+	}
+	modelDir := filepath.Join(dir, embedlocal.FaceModel, "af6d057c9b0ec4071d4c49c80e3539258798b609")
+	require.NoError(t, os.MkdirAll(modelDir, 0700))
+	corrupt, err := os.Create(filepath.Join(modelDir, "yunet.onnx"))
+	require.NoError(t, err)
+	require.NoError(t, corrupt.Truncate(232589))
+	require.NoError(t, corrupt.Close())
+	advisory, err := embedlocal.Inspect(t.Context(), embedlocal.Options{DataDir: dir, Model: embedlocal.FaceModel, SkipOllama: true})
+	require.NoError(t, err)
+	reviewed, err := faceDownloadBytesInDir(t.Context(), dir)
+	require.NoError(t, err)
+	require.Equal(t, advisory.DownloadBytes+232589, reviewed)
+	// The helper bundle disappears after review; the installer must stop before downloading.
+	require.NoError(t, os.Remove(filepath.Join(bundle, files[0])))
+	origin := func(ctx context.Context, _ string, confirm func(context.Context, int64) (bool, error)) (string, error) {
+		_, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.FaceModel, Confirm: confirm})
+		return "", err
+	}
+	err = faceSetupStartup(origin, nil)(t.Context(), false, reviewed)
+	require.ErrorIs(t, err, processing.ErrPlanChanged)
+	updated, err := faceDownloadBytesInDir(t.Context(), dir)
+	require.NoError(t, err)
+	require.Greater(t, updated, reviewed)
 }
 
 func TestStopOldEmbeddingServerRejectsChangedProcess(t *testing.T) {
@@ -121,7 +161,7 @@ func TestServeFaceSuggestionsFollowSetupAndRestart(t *testing.T) {
 	require.NoError(t, err)
 	// Repeated setup must succeed when the worker is already registered.
 	for range 2 {
-		_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+		_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes}})
 		require.NoError(t, err)
 	}
 	list, err = client.API().ListJobs(t.Context())
@@ -180,7 +220,7 @@ func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T)
 	plan, err := client.API().PlanFaces(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "local-faces", plan.Profile)
-	_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+	_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes}})
 	require.NoError(t, err)
 	require.NoError(t, client.Close())
 	stop()

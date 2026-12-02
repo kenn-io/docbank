@@ -453,6 +453,7 @@ export class FaceSetup {
         {
           plan_fingerprint: this.plan.fingerprint,
           consent: true,
+          download_bytes: this.plan.download_bytes ?? 0,
           ...(restart ? { restart_server: true } : {}),
         },
         { session: this.people.session, signal: this.controller.signal },

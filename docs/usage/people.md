@@ -85,7 +85,7 @@ assertion times.
 In **Photos → People**, review the download and processing scope, then choose
 **Turn on**. You can also run `docbank processing faces` in a terminal. Registration
 and ordinary daemon startup only reuse installed files and do not approve
-downloads. If an older shared embeddings helper is running, choose **Restart and turn on**. This can interrupt embedding requests in other apps.
+downloads. If an older shared embeddings helper is running, choose **Restart and turn on**. This can interrupt embedding requests in other apps. If you use Docbank from another computer, open it on the computer running Docbank to restart the helper. If the download size changes, review it and choose **Turn on** again.
 
 The background job embeds detected faces and boxes you draw on current image and
 RAW files, including Hidden photos. When JPEG is the display image, a paired RAW

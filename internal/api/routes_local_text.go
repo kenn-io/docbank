@@ -34,6 +34,7 @@ type LocalTextApplyRequest struct {
 }
 
 type LocalTextPlan struct {
+	RestartAvailable   *bool               `json:"restart_available,omitempty"`
 	Enabled            *bool               `json:"enabled,omitempty"`
 	DownloadBytes      *int64              `json:"download_bytes,omitempty"`
 	Fingerprint        string              `json:"fingerprint"`

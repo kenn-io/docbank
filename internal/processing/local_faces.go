@@ -20,7 +20,7 @@ func (err *FaceSetupStartupError) Unwrap() error { return err.Cause }
 // Its runtime callback runs only after the reviewed plan is accepted.
 type FaceSetup struct {
 	Service   *Service
-	Startup   func(context.Context, bool) error
+	Startup   func(context.Context, bool, int64) error
 	OnEnabled func() error
 	mu        sync.Mutex
 }
@@ -42,7 +42,7 @@ func (setup *FaceSetup) Plan(ctx context.Context) (LocalTextPlan, error) {
 	plan.Fingerprint = workerHashBytes(data)
 	return plan, nil
 }
-func (setup *FaceSetup) Apply(ctx context.Context, fingerprint string, restart bool) (LocalTextPlan, error) {
+func (setup *FaceSetup) Apply(ctx context.Context, fingerprint string, restart bool, downloadBytes int64) (LocalTextPlan, error) {
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
 	plan, err := setup.Plan(ctx)
@@ -52,7 +52,7 @@ func (setup *FaceSetup) Apply(ctx context.Context, fingerprint string, restart b
 	if fingerprint == "" || fingerprint != plan.Fingerprint {
 		return plan, ErrPlanChanged
 	}
-	if err := setup.Startup(ctx, restart); err != nil {
+	if err := setup.Startup(ctx, restart, downloadBytes); err != nil {
 		return plan, &FaceSetupStartupError{Cause: err}
 	}
 	if err := setup.Service.grantProfileConsent(ctx, setup.Service.profiles[config.LocalFacesProfile], nil); err != nil {

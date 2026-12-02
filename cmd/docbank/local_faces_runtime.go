@@ -26,9 +26,14 @@ func localFaceProfile() (processing.ProfileConfig, error) {
 }
 
 // faceSetupStartup approves the download after the reviewed plan is accepted.
-func faceSetupStartup(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool) error {
-	return func(ctx context.Context, restart bool) error {
-		confirm := func(context.Context, int64) (bool, error) { return true, nil }
+func faceSetupStartup(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool, int64) error {
+	return func(ctx context.Context, restart bool, reviewedBytes int64) error {
+		confirm := func(_ context.Context, bytes int64) (bool, error) {
+			if bytes != reviewedBytes {
+				return false, processing.ErrPlanChanged
+			}
+			return true, nil
+		}
 		_, err := origin(ctx, embedlocal.FaceModel, confirm)
 		var old *embedlocal.RestartRequiredError
 		if !restart || !errors.As(err, &old) {
@@ -40,6 +45,30 @@ func faceSetupStartup(origin func(context.Context, string, func(context.Context,
 		_, err = origin(ctx, embedlocal.FaceModel, confirm)
 		return err
 	}
+}
+
+// faceDownloadBytes asks the installer to verify its cache without approving network access.
+func faceDownloadBytes(ctx context.Context) (int64, error) {
+	dir, err := embedlocal.DefaultDir()
+	if err != nil {
+		return 0, err
+	}
+	return faceDownloadBytesInDir(ctx, dir)
+}
+
+type faceDownloadSize struct{ bytes int64 }
+
+func (e *faceDownloadSize) Error() string { return "face download size" }
+
+func faceDownloadBytesInDir(ctx context.Context, dir string) (int64, error) {
+	_, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.FaceModel, Confirm: func(_ context.Context, bytes int64) (bool, error) {
+		return false, &faceDownloadSize{bytes: bytes}
+	}})
+	var size *faceDownloadSize
+	if errors.As(err, &size) {
+		return size.bytes, nil
+	}
+	return 0, err
 }
 
 func stopOldEmbeddingServer(ctx context.Context, pid int) error {

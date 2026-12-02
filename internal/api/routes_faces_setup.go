@@ -13,6 +13,7 @@ type FaceSetupApplyRequest struct {
 	PlanFingerprint string `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Consent         bool   `json:"consent"`
 	RestartServer   bool   `json:"restart_server,omitempty"`
+	DownloadBytes   int64  `json:"download_bytes" minimum:"0"`
 }
 
 func registerFaceSetupRoutes(api huma.API, d Deps) {
@@ -41,6 +42,8 @@ func registerFaceSetupRoutes(api huma.API, d Deps) {
 		}
 		result := fromLocalTextPlan(plan)
 		result.Enabled, result.DownloadBytes = &active, &bytes
+		loopback := isLoopbackContext(ctx)
+		result.RestartAvailable = &loopback
 		return &output{Body: result}, nil
 	})
 	huma.Register(api, huma.Operation{OperationID: "applyFaces", Method: http.MethodPost, Path: "/api/v1/processing/faces/setup", Summary: "Enable local face suggestions"}, func(ctx context.Context, in *struct{ Body FaceSetupApplyRequest }) (*output, error) {
@@ -55,7 +58,17 @@ func registerFaceSetupRoutes(api huma.API, d Deps) {
 				return nil, err
 			}
 		}
-		plan, err := d.Faces.Apply(ctx, in.Body.PlanFingerprint, in.Body.RestartServer)
+		if d.FaceDownloadBytes == nil {
+			return nil, processingUnavailable()
+		}
+		bytes, err := d.FaceDownloadBytes(ctx)
+		if err != nil {
+			return nil, fromProcessingError(err)
+		}
+		if bytes != in.Body.DownloadBytes {
+			return nil, NewError(http.StatusConflict, "processing_plan_changed", "Download size changed. Review it and try again.")
+		}
+		plan, err := d.Faces.Apply(ctx, in.Body.PlanFingerprint, in.Body.RestartServer, in.Body.DownloadBytes)
 		if err != nil {
 			var restart *embedlocal.RestartRequiredError
 			if errors.As(err, &restart) {

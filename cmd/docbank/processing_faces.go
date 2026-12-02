@@ -37,7 +37,11 @@ func newProcessingFacesCommand() *cobra.Command {
 			return err
 		}
 		defer func() { _ = c.Close() }()
-		_, err = c.API().ApplyFaces(cmd.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+		plan, err = c.API().PlanFaces(cmd.Context())
+		if err != nil {
+			return err
+		}
+		_, err = c.API().ApplyFaces(cmd.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes}})
 		if err != nil {
 			return err
 		}
