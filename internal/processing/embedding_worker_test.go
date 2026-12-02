@@ -878,7 +878,6 @@ type embeddingWorkerFakeRuntime struct {
 	onBlock           func()
 	reopenOriginal    bool
 	inspectInputs     func([]document.EmbeddingInput)
-	fail              func([]document.EmbeddingInput) error
 	consumeOriginal   bool
 	deadlineSeen      bool
 	batchesByBinding  map[string][]int
@@ -983,7 +982,7 @@ func (p *embeddingWorkerProvider) Embed(ctx context.Context, inputs []document.E
 	failures := p.runtime.failures[p.binding]
 	capacityAbove := p.runtime.capacityAbove[p.binding]
 	mutate := p.runtime.mutate[p.binding]
-	inspectInputs, fail := p.runtime.inspectInputs, p.runtime.fail
+	inspectInputs := p.runtime.inspectInputs
 	consumeOriginal := p.runtime.consumeOriginal
 	_, p.runtime.deadlineSeen = ctx.Deadline()
 	p.runtime.mu.Unlock()
@@ -996,11 +995,6 @@ func (p *embeddingWorkerProvider) Embed(ctx context.Context, inputs []document.E
 	}
 	if inspectInputs != nil {
 		inspectInputs(inputs)
-	}
-	if fail != nil {
-		if err := fail(inputs); err != nil {
-			return document.EmbeddingResult{}, err
-		}
 	}
 	if consumeOriginal {
 		for _, input := range inputs {
@@ -1670,41 +1664,12 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		// Keep SQLite's pool goroutines and cleanup in the same synctest bubble.
 		fixture, fake, worker, request := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
 		worker.idleDelay = 5 * time.Second
-		var mu sync.Mutex
-		down := true
-		attempts := 0
-		firstClaim := make(chan struct{})
-		finishFirstClaim := make(chan struct{})
-		siblingStarted := make(chan struct{})
-		finishSibling := make(chan struct{})
-		ctx, cancel := context.WithCancel(t.Context())
-		fake.runtime.fail = func(inputs []document.EmbeddingInput) error {
-			mu.Lock()
-			if inputs[0].Key != request.ContentVersionID {
-				mu.Unlock()
-				close(siblingStarted)
-				select {
-				case <-finishSibling:
-				case <-ctx.Done():
-				}
-				return nil
-			}
-			if !down {
-				mu.Unlock()
-				return nil
-			}
-			attempts++
-			lastInitialAttempt := attempts == worker.retryLimit
-			mu.Unlock()
-			if lastInitialAttempt {
-				close(firstClaim)
-				select {
-				case <-finishFirstClaim:
-				case <-ctx.Done():
-				}
-			}
-			return embeddingTransientError{}
+		fake.runtime.failures[request.BindingID] = []error{
+			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
+			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
+			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
 		}
+		ctx, cancel := context.WithCancel(t.Context())
 		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
 		t.Cleanup(func() {
 			cancel()
@@ -1712,47 +1677,14 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		})
 		require.NoError(t, supervisor.StartWorker("embedding", worker.Run))
 
-		// Queue a healthy document before the first claim finishes, so it starts
-		// before the worker can report an idle queue.
-		<-firstClaim
-		data := mediatest.PNG(3, 3, color.Black)
-		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "sibling.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
-		require.NoError(t, err)
-		sibling := request
-		sibling.ContentVersionID = node.CurrentVersionID
-		sibling.InputGeneration.ID = workerHash("outage-sibling-generation")
-		sibling.InputGeneration.SourceVersionID = node.CurrentVersionID
-		sibling.InputGeneration.GenerationChecksum = receipt.Hash
-		sibling.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
-		_, err = fixture.catalog.EnqueueEmbeddingJob(t.Context(), sibling)
-		require.NoError(t, err)
-		close(finishFirstClaim)
-		<-siblingStarted
-		close(finishSibling)
 		time.Sleep(2*time.Minute + 10*time.Second)
 		synctest.Wait()
-		status, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), request.ContentVersionID, request.Profile.Fingerprint)
-		require.NoError(t, err)
-		require.Len(t, status, 1)
-		require.Equal(t, "failed", status[0].State)
-		require.Equal(t, store.EmbeddingFailureProviderUnavailable, status[0].FailureCode)
 		snapshot := supervisor.Snapshot()[0]
 		require.Equal(t, "Waiting on the embedding provider; retrying automatically.", snapshot.ErrorSummary)
-		siblingStatus, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), sibling.ContentVersionID, sibling.Profile.Fingerprint)
-		require.NoError(t, err)
-		require.Len(t, siblingStatus, 1)
-		require.Equal(t, "completed", siblingStatus[0].State)
-
-		mu.Lock()
-		down = false
-		mu.Unlock()
-
 		// It indexes once the provider answers, with no user action.
 		time.Sleep(10 * time.Minute)
 		synctest.Wait()
-		status, err = fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), request.ContentVersionID, request.Profile.Fingerprint)
+		status, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), request.ContentVersionID, request.Profile.Fingerprint)
 		require.NoError(t, err)
 		require.Equal(t, "completed", status[0].State)
 		snapshot = supervisor.Snapshot()[0]

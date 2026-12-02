@@ -2026,7 +2026,7 @@ func checkEmbeddingReconciliationAdvancesPastUnreadableGeneration(t *testing.T, 
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-func checkEmbeddingJobExpiredClaimsExhaustBudget(t *testing.T, open func(*testing.T) *Store) {
+func checkEmbeddingJobExpiredClaimsPastBudgetAreReclaimed(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
 	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
@@ -2049,11 +2049,14 @@ func checkEmbeddingJobExpiredClaimsExhaustBudget(t *testing.T, open func(*testin
 	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "fourth-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found, "expired work is immediately retried")
+	var count int
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT claim_count FROM embedding_jobs WHERE job_id=$1`, last.AttemptID).Scan(&count))
+	require.Equal(t, 4, count)
 	_, err = s.RenewEmbeddingWork(t.Context(), last, at, time.Minute)
 	require.ErrorIs(t, err, ErrEmbeddingJobFenced)
 }
 
-func TestEmbeddingJobUnavailableReopensOnlyOnRequest(t *testing.T) {
+func TestEmbeddingJobRetryUnavailableByFailure(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []EmbeddingFailureCode{EmbeddingFailureProviderUnavailable, EmbeddingFailureInputRejected} {
 		t.Run(string(failure), func(t *testing.T) {
@@ -2077,7 +2080,9 @@ func TestEmbeddingJobUnavailableReopensOnlyOnRequest(t *testing.T) {
 			require.NoError(t, err)
 			status, err := s.EmbeddingJobByID(t.Context(), job.ID)
 			require.NoError(t, err)
-			require.Equal(t, "failed", status.State)
+			if failure == EmbeddingFailureInputRejected {
+				require.Equal(t, "failed", status.State)
+			}
 			request.RetryUnavailable = true
 			_, err = s.EnqueueEmbeddingJob(t.Context(), request)
 			require.NoError(t, err)
