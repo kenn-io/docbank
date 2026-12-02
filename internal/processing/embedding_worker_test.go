@@ -750,6 +750,8 @@ func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, r
 	return store.EmbeddingReconcileResult{}, nil
 }
 func (c *embeddingWorkerFakeCatalog) RepairEmbeddingWork(context.Context, time.Time) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.repairPage == nil {
 		return false, nil
 	}
