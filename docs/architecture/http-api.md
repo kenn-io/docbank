@@ -1915,7 +1915,7 @@ faces, create boxed faces, mark an existing person or create a person by name
 in a whole photo, and name, clear, reject, or remove a face through
 revision-fenced `name`, `retract`, `reject`, or `dismiss` decisions; they can
 also review and enable face suggestions through `POST /api/v1/processing/faces/plans`
-and `POST /api/v1/processing/faces/setup`. The plan includes consent state, a verified download size, and whether the request can restart the helper. Setup checks the reviewed download size before approving a download.
+and `POST /api/v1/processing/faces/setup`. The plan includes consent state, a verified download size, and whether the request can restart the helper. Setup checks the reviewed download size before approving a download. Omit `download_bytes` only when no download is needed.
 An explicit `restart_server` choice on setup can restart an older shared helper from a loopback connection.
 They can clear an existing whole-photo mark with `retract`, its `assertion_id`, and
 its assertion `revision`. `withdraw_rejection` and `key` require the API key,

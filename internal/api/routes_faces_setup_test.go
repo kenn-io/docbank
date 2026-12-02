@@ -25,6 +25,8 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	var installFails atomic.Bool
 	var sizeChanged atomic.Bool
 	var restarted atomic.Bool
+	var requiredBytes atomic.Int64
+	requiredBytes.Store(90000000)
 	var faces *processing.FaceSetup
 	ts, _ := newTestServer(t, func(deps *api.Deps) {
 		profile, descriptor, err := config.LocalFaces()
@@ -44,7 +46,7 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(service.Stop)
 		deps.Processing = service
-		deps.FaceDownloadBytes = func(context.Context) (int64, error) { return 90000000, nil }
+		deps.FaceDownloadBytes = func(context.Context) (int64, error) { return requiredBytes.Load(), nil }
 		faces = &processing.FaceSetup{Service: service, Startup: func(_ context.Context, restart bool, _ int64) error {
 			starts.Add(1)
 			restarted.Store(restart)
@@ -70,6 +72,15 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	require.False(t, *plan.Enabled)
 	require.True(t, *plan.RestartAvailable)
 	require.EqualValues(t, 90000000, *plan.DownloadBytes)
+	for _, request := range []map[string]any{
+		{"plan_fingerprint": plan.Fingerprint, "consent": true},
+		{"plan_fingerprint": plan.Fingerprint, "consent": true, "download_bytes": 0},
+	} {
+		response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, request)
+		require.Equal(t, http.StatusConflict, response.StatusCode, body)
+		require.Contains(t, body, `"code":"processing_plan_changed"`)
+		require.Zero(t, starts.Load())
+	}
 	for _, request := range []api.FaceSetupApplyRequest{
 		{PlanFingerprint: plan.Fingerprint},
 		{PlanFingerprint: processingTestHash("stale"), Consent: true, DownloadBytes: *plan.DownloadBytes},
@@ -157,4 +168,12 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(body), &plan))
 	require.True(t, *plan.Enabled)
 	require.Zero(t, *plan.DownloadBytes)
+	requiredBytes.Store(0)
+	for _, request := range []map[string]any{
+		{"plan_fingerprint": plan.Fingerprint, "consent": true},
+		{"plan_fingerprint": plan.Fingerprint, "consent": true, "download_bytes": 0},
+	} {
+		response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, request)
+		require.Equal(t, http.StatusOK, response.StatusCode, body)
+	}
 }

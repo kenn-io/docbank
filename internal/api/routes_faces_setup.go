@@ -13,7 +13,7 @@ type FaceSetupApplyRequest struct {
 	PlanFingerprint string `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Consent         bool   `json:"consent"`
 	RestartServer   bool   `json:"restart_server,omitempty"`
-	DownloadBytes   int64  `json:"download_bytes" minimum:"0"`
+	DownloadBytes   int64  `json:"download_bytes,omitempty" minimum:"0"`
 }
 
 func registerFaceSetupRoutes(api huma.API, d Deps) {

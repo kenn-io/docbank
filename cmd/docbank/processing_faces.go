@@ -23,6 +23,7 @@ func newProcessingFacesCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		reviewedFingerprint := plan.Fingerprint
 		if err := writeLocalTextPlan(cmd, *plan); err != nil {
 			return err
 		}
@@ -41,7 +42,7 @@ func newProcessingFacesCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		_, err = c.API().ApplyFaces(cmd.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes}})
+		_, err = c.API().ApplyFaces(cmd.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: reviewedFingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes}})
 		if err != nil {
 			return err
 		}

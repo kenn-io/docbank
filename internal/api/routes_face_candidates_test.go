@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedclient"
@@ -179,18 +180,21 @@ func TestFaceSetupBrowserProcessesPhotosIntoSuggestions(t *testing.T) {
 	matching, err := db.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
 	require.Len(t, matching.Sets, 2)
-	backfillCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- service.FaceSuggestionBackfill(backfillCtx, slog.Default()) }()
-	defer func() { cancel(); <-done }()
-	require.Eventually(t, func() bool {
-		response, body = get(t, ts, "/api/v1/people/face-candidates", browser)
-		if response.StatusCode != http.StatusOK {
-			return false
-		}
-		var page api.FaceCandidatePage
-		return json.Unmarshal([]byte(body), &page) == nil && len(page.Items) > 0
-	}, 5*time.Second, 50*time.Millisecond)
+	supervisor := jobs.New(ctx, slog.Default())
+	t.Cleanup(func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, supervisor.Shutdown(shutdown))
+	})
+	require.NoError(t, supervisor.StartWorker("face-suggestions", func(ctx context.Context) error { return service.FaceSuggestionBackfill(ctx, slog.Default()) }))
+	settleCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, supervisor.Settle(settleCtx))
+	response, body = get(t, ts, "/api/v1/people/face-candidates", browser)
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	var page api.FaceCandidatePage
+	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	require.NotEmpty(t, page.Items)
 }
 
 func TestFaceCandidateBrowserWithholdsUnreadableReferenceMatch(t *testing.T) {

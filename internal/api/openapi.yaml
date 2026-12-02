@@ -7422,7 +7422,6 @@ components:
       required:
         - plan_fingerprint
         - consent
-        - download_bytes
       type: object
       x-go-type: api.FaceSetupApplyRequest
       x-go-type-import:

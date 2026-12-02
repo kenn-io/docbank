@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"uuid"
 
@@ -148,6 +149,44 @@ func TestFaceSetupRouteRefreshesChangedDownload(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, *updated.Enabled)
 	require.Greater(t, *updated.DownloadBytes, *plan.DownloadBytes)
+}
+
+func TestFacesCLIKeepsReviewedFingerprint(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	first, changed := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	plans := 0
+	var applied api.FaceSetupApplyRequest
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/processing/faces/plans":
+			plans++
+			fingerprint := first
+			if plans > 1 {
+				fingerprint = changed
+			}
+			require.NoError(t, json.MarshalWrite(w, api.LocalTextPlan{Fingerprint: fingerprint, DownloadBytes: new(int64)}))
+		case "POST /api/v1/processing/faces/setup":
+			require.NoError(t, json.UnmarshalRead(r.Body, &applied))
+			w.WriteHeader(http.StatusConflict)
+			require.NoError(t, json.MarshalWrite(w, api.Error{Status: http.StatusConflict, Code: "processing_plan_changed", Detail: "processing plan changed"}))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	server := httptest.NewServer(localTextDiscoveryHandler(embedlocal.FaceModel))
+	t.Cleanup(server.Close)
+	dir, err := embedlocal.DefaultDir()
+	require.NoError(t, err)
+	endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
+	require.NoError(t, err)
+	_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
+	require.NoError(t, err)
+	_, err = runCLI(t, "processing", "faces")
+	require.Error(t, err)
+	require.Equal(t, 2, plans)
+	require.Equal(t, first, applied.PlanFingerprint)
 }
 
 func TestStopOldEmbeddingServerRejectsChangedProcess(t *testing.T) {
