@@ -57,7 +57,7 @@ type metadataEmbeddingGeneration struct {
 	AttachmentID                 *string `json:"attachment_id"`
 	InputCount                   int     `json:"input_count"`
 	CreatedAt                    string  `json:"created_at"`
-	AdmissionOrigin              *string `json:"admission_origin,omitempty"`
+	AdmissionOrigin              *string `json:"admission_origin,omitzero"`
 }
 
 type metadataEmbeddingInput struct {
