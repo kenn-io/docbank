@@ -417,15 +417,24 @@ func checkEmbeddingJobUnavailableRecovery(t *testing.T, open func(*testing.T) *S
 			require.NoError(t, err)
 			at := time.Now().UTC()
 			fingerprints := []string{request.Descriptor.Fingerprint}
-			claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at, time.Minute, fingerprints)
-			require.NoError(t, err)
-			require.True(t, found)
-			require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureProviderUnavailable, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
+			attempts := 1
+			if legacy {
+				attempts = embeddingJobMaxClaims
+			}
+			for attempt := 0; attempt < attempts; attempt++ {
+				claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at, time.Minute, fingerprints)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureProviderUnavailable, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
+				if attempt+1 < attempts {
+					at = at.Add(time.Duration(1<<attempt) * time.Minute)
+				}
+			}
 			if legacy {
 				_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET state='failed',available_at=$1 WHERE job_id=$2`, at.Format(timestampLayout), job.ID)
 				require.NoError(t, err)
 			} else {
-				_, _, found, err = s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at.Add(time.Second), time.Minute, fingerprints)
+				_, _, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at.Add(time.Second), time.Minute, fingerprints)
 				require.NoError(t, err)
 				require.False(t, found)
 				request.RetryUnavailable = true
@@ -435,7 +444,7 @@ func checkEmbeddingJobUnavailableRecovery(t *testing.T, open func(*testing.T) *S
 			pending, err := s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
 			require.NoError(t, err)
 			require.True(t, pending)
-			_, _, found, err = s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", time.Now().UTC().Add(time.Second), time.Minute, fingerprints)
+			_, _, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at.Add(time.Second), time.Minute, fingerprints)
 			require.NoError(t, err)
 			require.True(t, found)
 		})
@@ -532,23 +541,19 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 		return waiting
 	}
 	at := time.Now().UTC()
-	for attempt := 1; attempt <= embeddingJobMaxClaims; attempt++ {
+	for attempt, delay := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute} {
 		claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-budget", at, time.Minute, fingerprints)
 		require.NoError(t, err)
 		require.True(t, found)
-		require.Equal(t, int64(attempt), claim.Epoch)
+		require.Equal(t, int64(attempt+1), claim.Epoch)
 		unavailable(claim, work, at)
 		assert.True(t, pending())
-		at = at.Add(time.Minute)
+		_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "worker-budget", at.Add(delay-time.Second), time.Minute, fingerprints)
+		require.NoError(t, err)
+		require.False(t, found)
+		at = at.Add(delay)
 	}
-	var state string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT state FROM embedding_jobs`).Scan(&state))
-	assert.Equal(t, "retry_wait", state)
-	failedAt := at.Add(-time.Minute)
-	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-budget", failedAt.Add(10*time.Minute-time.Second), time.Minute, fingerprints)
-	require.NoError(t, err)
-	require.False(t, found)
-	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "recovered-worker", failedAt.Add(10*time.Minute), time.Minute, fingerprints)
+	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "recovered-worker", at, time.Minute, fingerprints)
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.True(t, pending(), "the warning stays while the retry runs")
@@ -2163,7 +2168,10 @@ func checkEmbeddingJobExpiredClaimsPastBudgetAreReclaimed(t *testing.T, open fun
 	require.Equal(t, "retry_wait", status.State)
 	require.Equal(t, EmbeddingFailureProviderUnavailable, status.FailureCode)
 	require.Equal(t, embeddingJobMaxClaims, status.ClaimCount)
-	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "fourth-worker", at.Add(10*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
+	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "fourth-worker", at.Add(4*time.Minute-time.Second), time.Minute, []string{request.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.False(t, found)
+	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "fourth-worker", at.Add(4*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
 	_, err = s.RenewEmbeddingWork(t.Context(), last, at, time.Minute)

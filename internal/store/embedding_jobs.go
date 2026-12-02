@@ -468,7 +468,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs
 				SET state='retry_wait',failure_code=$1,claim_owner=NULL,lease_expires_at=NULL,updated_at=$2,available_at=$3
 				WHERE job_id=$4 AND state='running' AND claim_epoch=$5`,
-				EmbeddingFailureProviderUnavailable, at.UTC().Format(timestampLayout), at.UTC().Add(10*time.Minute).Format(timestampLayout), claimedID, expiredEpoch); err != nil {
+				EmbeddingFailureProviderUnavailable, at.UTC().Format(timestampLayout), at.UTC().Add(embeddingRetryDelay(count)).Format(timestampLayout), claimedID, expiredEpoch); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE current_rendition_roots SET active=0,released_at=$1
@@ -720,12 +720,17 @@ func (s *Store) FailEmbeddingWork(ctx context.Context, claim EmbeddingJobClaim, 
 		}
 		return err
 	}
-	if code == EmbeddingFailureProviderUnavailable && claims < embeddingJobMaxClaims {
-		state, available = "retry_wait", at.UTC().Add(time.Minute)
-	} else if code == EmbeddingFailureProviderUnavailable {
-		state, available = "retry_wait", at.UTC().Add(10*time.Minute)
+	if code == EmbeddingFailureProviderUnavailable {
+		state, available = "retry_wait", at.UTC().Add(embeddingRetryDelay(claims))
 	}
 	return s.finishEmbeddingWork(ctx, claim, work, state, code, receipt, at, available)
+}
+
+func embeddingRetryDelay(claims int) time.Duration {
+	if claims >= 5 {
+		return 10 * time.Minute
+	}
+	return time.Minute * time.Duration(1<<max(claims-1, 0))
 }
 
 // PublishEmbeddingWork publishes the exact claimed set and completes its job in
