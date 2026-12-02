@@ -749,12 +749,12 @@ func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, r
 	}
 	return store.EmbeddingReconcileResult{}, nil
 }
-func (c *embeddingWorkerFakeCatalog) RepairEmbeddingWork(_ context.Context, _ time.Time, _ []string, _ store.EmbeddingRepairCursor) (store.EmbeddingRepairCursor, bool, error) {
-	if c.repairPage != nil {
-		c.events = append(c.events, "repair")
-		return store.EmbeddingRepairCursor{}, c.repairPage(), nil
+func (c *embeddingWorkerFakeCatalog) RepairEmbeddingWork(context.Context, time.Time) (bool, error) {
+	if c.repairPage == nil {
+		return false, nil
 	}
-	return store.EmbeddingRepairCursor{}, false, nil
+	c.events = append(c.events, "repair")
+	return c.repairPage(), nil
 }
 func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWork(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	c.mu.Lock()

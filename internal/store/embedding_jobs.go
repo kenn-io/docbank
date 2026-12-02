@@ -361,118 +361,66 @@ func (s *Store) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints)
 }
 
-func (s *Store) embeddingEligibleSQL() string {
-	d := metadataJSONDialect{s.postgresSchema != ""}
-	bindings := "json_each(CAST(p.canonical_profile AS TEXT),'$.embeddings') b"
-	if d.postgres {
-		bindings = "jsonb_array_elements(p.embedding_bindings_json::jsonb) AS b(value)"
-	}
-	return `NOT EXISTS(SELECT 1 FROM embedding_heads h
-		JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
-		WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
-		  AND h.binding_id=j.binding_id AND h.input_kind=j.input_kind AND s.profile_fingerprint=j.profile_fingerprint
-		  AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id)
-		AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=` + storedStringSQL(s.postgresSchema != "", "j.job_id") + `
-		  AND r.active=1 AND r.expires_at>$3)
-		AND EXISTS(SELECT 1 FROM processing_profiles p, ` + bindings + `
-		  WHERE p.profile_fingerprint=j.profile_fingerprint AND ` + d.text("b.value", "name") + `=j.binding_id
-		    AND ` + d.text("b.value", "input_kind") + `=j.input_kind
-		    AND ` + d.text("b.value", "descriptor.fingerprint") + ` IN (SELECT value FROM ` + d.arrayValues("$4") + `))`
-}
-
-// EmbeddingRepairCursor advances through future-dated queue entries.
-type EmbeddingRepairCursor struct {
-	State, AvailableAt, JobID string
-}
-
-// RepairEmbeddingWork corrects one page of future deadlines and returns the next page.
-func (s *Store) RepairEmbeddingWork(ctx context.Context, at time.Time, fingerprints []string, cursor EmbeddingRepairCursor) (EmbeddingRepairCursor, bool, error) {
-	encoded, err := json.Marshal(fingerprints)
-	if err != nil {
-		return cursor, false, err
-	}
+// RepairEmbeddingWork moves one page of deadlines written by a fast clock back
+// to at, reporting whether more pages may remain.
+func (s *Store) RepairEmbeddingWork(ctx context.Context, at time.Time) (bool, error) {
 	started := time.Now()
-	if cursor.State == "" {
-		cursor.State = "queued"
-	}
-	var next EmbeddingRepairCursor
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	more := false
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		next, err = s.repairEmbeddingPageTx(ctx, tx, "", at, started, string(encoded), cursor)
+		more, err = s.repairEmbeddingPageTx(ctx, tx, "", at, started)
 		return err
 	})
-	if err != nil {
-		return cursor, false, err
-	}
-	if next.JobID != "" {
-		return next, true, nil
-	}
-	if cursor.State == "queued" {
-		return EmbeddingRepairCursor{State: "retry_wait"}, true, nil
-	}
-	return EmbeddingRepairCursor{}, false, nil
+	return more, err
 }
 
-func (s *Store) repairEmbeddingPageTx(ctx context.Context, tx *sql.Tx, jobID string, at, started time.Time, fingerprints string, cursor EmbeddingRepairCursor) (EmbeddingRepairCursor, error) {
-	cutoff := at.UTC()
-	if cursor.State == "retry_wait" {
-		cutoff = cutoff.Add(time.Since(started) + embeddingJobRetryDelay)
-	}
-	threshold := cutoff.Format(timestampLayout)
-	position := cursor.AvailableAt
-	if position < threshold {
-		position = threshold
-		cursor.JobID = ""
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT available_at,job_id FROM embedding_jobs WHERE state=$1 AND available_at>$2 AND available_at >= $3 AND (available_at>$3 OR job_id>$4) AND ($5='' OR job_id=$5) ORDER BY available_at,job_id LIMIT 128`, cursor.State, threshold, position, cursor.JobID, jobID)
-	if err != nil {
-		return EmbeddingRepairCursor{}, err
-	}
-	var ids []string
-	for rows.Next() {
-		if err := rows.Scan(&cursor.AvailableAt, &cursor.JobID); err != nil {
-			_ = rows.Close()
-			return EmbeddingRepairCursor{}, err
+// repairEmbeddingPageTx caps up to one page of queued deadlines at at and of
+// retry deadlines at one retry delay after this transaction's writer admission.
+func (s *Store) repairEmbeddingPageTx(ctx context.Context, tx *sql.Tx, jobID string, at, started time.Time) (bool, error) {
+	more := false
+	for _, state := range []string{"queued", "retry_wait"} {
+		cutoff := at.UTC()
+		if state == "retry_wait" {
+			cutoff = cutoff.Add(time.Since(started) + embeddingJobRetryDelay)
 		}
-		ids = append(ids, cursor.JobID)
+		result, err := tx.ExecContext(ctx, `UPDATE embedding_jobs SET available_at=$1 WHERE job_id IN (SELECT job_id FROM embedding_jobs
+			WHERE state=$2 AND available_at>$1 AND ($3='' OR job_id=$4) ORDER BY available_at,job_id LIMIT 128)`,
+			cutoff.Format(timestampLayout), state, jobID, jobID)
+		if err != nil {
+			return false, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		more = more || n == 128
 	}
-	err = errors.Join(rows.Err(), rows.Close())
-	if err != nil || len(ids) == 0 {
-		return EmbeddingRepairCursor{}, err
-	}
-	encoded, err := json.Marshal(ids)
-	if err != nil {
-		return EmbeddingRepairCursor{}, err
-	}
-	d := metadataJSONDialect{s.postgresSchema != ""}
-	_, err = tx.ExecContext(ctx, `UPDATE embedding_jobs AS j SET available_at=$1 WHERE j.state=$2 AND j.available_at>$1 AND `+s.embeddingEligibleSQL()+` AND j.job_id IN (SELECT value FROM `+d.arrayValues("$5")+`)`, threshold, cursor.State, at.UTC().Format(timestampLayout), fingerprints, string(encoded))
-	if err != nil || len(ids) < 128 {
-		return EmbeddingRepairCursor{}, err
-	}
-	return cursor, nil
+	return more, nil
 }
 
 func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints []string) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
 	if !validRenditionWorkerOwner(owner) || at.IsZero() || lease <= 0 || len(fingerprints) == 0 {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, errors.New("embedding claim is invalid")
 	}
+	d := metadataJSONDialect{s.postgresSchema != ""}
+	bindings := "json_each(CAST(p.canonical_profile AS TEXT),'$.embeddings') b"
+	if d.postgres {
+		bindings = "jsonb_array_elements(p.embedding_bindings_json::jsonb) AS b(value)"
+	}
 	executable, err := json.Marshal(fingerprints)
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
-	eligible := s.embeddingEligibleSQL()
 	started := time.Now()
 	var claim EmbeddingJobClaim
 	var work EmbeddingJobWork
 	found := false
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		for _, state := range []string{"queued", "retry_wait"} {
-			if _, err := s.repairEmbeddingPageTx(ctx, tx, jobID, at, started, string(executable), EmbeddingRepairCursor{State: state}); err != nil {
-				return err
-			}
+		if _, err := s.repairEmbeddingPageTx(ctx, tx, jobID, at, started); err != nil {
+			return err
 		}
 		var claimedID string
-		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), string(executable)}
+		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(executable)}
 		for {
 			var state string
 			var count int
@@ -480,7 +428,19 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			err := tx.QueryRowContext(ctx, `SELECT j.job_id,j.state,j.claim_count,j.claim_epoch FROM embedding_jobs j
 			WHERE ($1='' OR j.job_id=$2)
 			AND j.state IN ('queued','retry_wait','running') AND j.available_at<=$3
-			AND (j.state<>'running' OR j.lease_expires_at<=$3) AND `+eligible+`
+			AND (j.state<>'running' OR j.lease_expires_at<=$4)
+			  AND NOT EXISTS(SELECT 1 FROM embedding_heads h
+			    JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
+			    WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
+			      AND h.binding_id=j.binding_id
+			      AND h.input_kind=j.input_kind AND s.profile_fingerprint=j.profile_fingerprint
+			      AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id)
+			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=`+storedStringSQL(s.postgresSchema != "", "j.job_id")+`
+			    AND r.active=1 AND r.expires_at>$5)
+			AND EXISTS(SELECT 1 FROM processing_profiles p, `+bindings+`
+			  WHERE p.profile_fingerprint=j.profile_fingerprint
+			    AND `+d.text("b.value", "name")+`=j.binding_id AND `+d.text("b.value", "input_kind")+`=j.input_kind
+			    AND `+d.text("b.value", "descriptor.fingerprint")+` IN (SELECT value FROM `+d.arrayValues("$6")+`))
 			ORDER BY j.available_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
