@@ -118,9 +118,6 @@ type buildProjection struct {
 
 // NewManifest constructs sorted logical membership and its complete checksum.
 func NewManifest(setIDs []string) (Manifest, error) {
-	if len(setIDs) > defaultMaxRows {
-		return Manifest{}, validateManifest(Manifest{SetIDs: setIDs})
-	}
 	canonical := append([]string(nil), setIDs...)
 	slices.Sort(canonical)
 	manifest := Manifest{SetIDs: canonical}
@@ -192,11 +189,8 @@ func preflightBuildProjection(manifest Manifest, sets []document.VectorSetV1, bo
 			return buildProjection{}, errors.New("vector index source allocation exceeds build bounds")
 		}
 		if len(set.Vectors) == 0 || len(set.InputKeys) != len(set.Vectors) ||
-			len(set.InputChecksums) != len(set.Vectors) {
+			len(set.InputChecksums) != len(set.Vectors) || len(set.Vectors) > bounds.MaxRows-projection.rowCount {
 			return buildProjection{}, errors.New("vector index source allocation exceeds build bounds")
-		}
-		if len(set.Vectors) > bounds.MaxRows-projection.rowCount {
-			return buildProjection{}, fmt.Errorf("%w: needs at least %d rows, over the %d row limit", ErrGenerationTooManyRows, projection.rowCount+len(set.Vectors), bounds.MaxRows)
 		}
 		if setIndex == 0 {
 			projection.space, projection.metric = set.VectorSpaceFingerprint, set.Metric
@@ -257,9 +251,6 @@ func PreflightSource(space, metric, normalization string, dimension int, sets []
 	if !validFingerprint(space) || !document.IsValidVectorMetric(metric) || !validNormalization(normalization) || dimension < 1 || dimension > bounds.MaxDimension {
 		return 0, errors.New("vector index source has an invalid descriptor")
 	}
-	if len(sets) == 0 {
-		return 0, errors.New("vector index requires at least one logical row")
-	}
 	var metadata, rows uint64
 	header := document.VectorSetV1HeaderLength(space, metric, normalization)
 	for _, set := range sets {
@@ -271,13 +262,8 @@ func PreflightSource(space, metric, normalization string, dimension int, sets []
 		if !ok || !ok2 || uint64(set.PayloadSize) < minimum {
 			return 0, errors.New("vector index source has inconsistent set size")
 		}
-		identities := uint64(set.PayloadSize) - minimum
-		minIdentities, ok := checkedProduct(uint64(set.Rows), 4+1+4+sha256.Size*2)
-		if !ok || identities < minIdentities {
-			return 0, errors.New("vector index source has inconsistent identity size")
-		}
 		setIDs, ok := checkedProduct(uint64(set.Rows), 4+sha256.Size*2)
-		metadata, ok2 = checkedAdd(metadata, identities)
+		metadata, ok2 = checkedAdd(metadata, uint64(set.PayloadSize)-minimum)
 		if !ok || !ok2 {
 			return 0, errors.New("vector index source metadata overflows")
 		}
@@ -589,11 +575,8 @@ func normalizeOptions(options Options) (Options, error) {
 }
 
 func validateManifest(manifest Manifest) error {
-	if len(manifest.SetIDs) == 0 {
+	if len(manifest.SetIDs) == 0 || len(manifest.SetIDs) > defaultMaxRows {
 		return errors.New("vector index manifest membership exceeds bounds")
-	}
-	if len(manifest.SetIDs) > defaultMaxRows {
-		return fmt.Errorf("%w: needs %d sets, over the %d set limit", ErrGenerationTooManySets, len(manifest.SetIDs), defaultMaxRows)
 	}
 	for index, setID := range manifest.SetIDs {
 		if !validFingerprint(setID) {

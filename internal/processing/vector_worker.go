@@ -162,7 +162,7 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string) (_
 	if err != nil {
 		return store.VectorIndexGenerationRecord{}, err
 	}
-	if err := worker.preflight(source); err != nil {
+	if err := source.Preflight(worker.buildBounds); err != nil {
 		return store.VectorIndexGenerationRecord{}, err
 	}
 	if active, activeErr := worker.catalog.ActiveVectorIndexGeneration(ctx, vectorSpaceID); activeErr == nil &&
@@ -537,7 +537,7 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 		}
 	}
 	if err == nil {
-		if err := worker.preflight(source); err != nil {
+		if err := source.Preflight(worker.buildBounds); err != nil {
 			return err
 		}
 	}
@@ -546,10 +546,6 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 	worker.rebuilt.Store(true)
 	_, err = worker.Rebuild(ctx, space)
 	return err
-}
-
-func (worker *IndexWorker) preflight(source store.VectorIndexSource) error {
-	return source.Preflight(worker.buildBounds)
 }
 
 func indexGenerationID(sourceChecksum string, data []byte) string {
