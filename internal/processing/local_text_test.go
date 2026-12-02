@@ -406,7 +406,7 @@ func TestLocalTextBackfillPreservesProviderRetryWait(t *testing.T) {
 		defer func() {
 			cancel()
 			if done != nil {
-				<-done
+				_ = <-done
 			}
 		}()
 		profile := setup.Service.profiles["pdf"]
