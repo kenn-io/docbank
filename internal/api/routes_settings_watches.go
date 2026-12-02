@@ -109,7 +109,7 @@ func registerSettingsWatches(api huma.API, d Deps) {
 			if op.action != "remove" {
 				for _, w := range cfg.Watches {
 					if w.Name == in.Body.Name {
-						if err := d.validateSavedWatch(ctx, w, append(slices.Clone(cfg.Watches), d.Cfg.Watches...)); err != nil {
+						if err := d.validateSavedWatch(ctx, w, cfg.Watches); err != nil {
 							return nil, huma.Error422UnprocessableEntity(err.Error())
 						}
 						break

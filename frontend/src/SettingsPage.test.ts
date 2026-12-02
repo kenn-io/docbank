@@ -688,7 +688,6 @@ it("adds a watched folder and offers a restart", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await screen.findByText("Restart required");
   expect(screen.getByText("Exclusions: private, *.tmp")).toBeTruthy();
-  expect(screen.getByText("Restart required")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
 });
 
@@ -755,27 +754,6 @@ it("keeps exclusions that hold line breaks when the folder changes", async () =>
     exclude: ["cache", "added", "private\nnotes", "Icon\r"],
     exclude_patterns: ["draft\n*", "*.tmp"],
   });
-});
-
-it("edits and removes exclusions with line breaks", async () => {
-  const folder = {
-    name: "inbox",
-    source: "/imports",
-    destination: "/Inbox",
-    tags: [],
-    exclude: ["private\nnotes", "Icon\r", "cache"],
-    exclude_patterns: [],
-    default_excludes: true,
-  };
-  const save = vi.fn((body: Record<string, unknown>) =>
-    Response.json({ items: [body], revision: "new", restart_required: true }),
-  );
-  serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [folder], revision: "old", restart_required: false }),
-    "PUT /api/v1/settings/watches": save,
-  });
-  open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
   await fireEvent.input(screen.getByLabelText("Literal exclusions with line breaks 1"), {
     target: { value: "private\\nletters" },
@@ -784,14 +762,14 @@ it("edits and removes exclusions with line breaks", async () => {
     target: { value: "" },
   });
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(save).toHaveBeenCalledOnce());
-  expect(save.mock.calls[0]?.[0]).toMatchObject({ exclude: ["cache", "private\nletters"] });
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(save.mock.calls[1]?.[0]).toMatchObject({ exclude: ["cache", "added", "private\nletters"] });
 });
 
 it.each([
   [
     "Inbox",
-    '[[watch]] "inbox" destination "Inbox" must be an absolute virtual path',
+    'validating settings: [[watch]] "inbox" destination "Inbox" must be an absolute virtual path',
     "Destination must start with /",
   ],
   [
@@ -908,14 +886,6 @@ it("shows saved watch tags as tags beside one Edit action", async () => {
       .map((button) => button.textContent?.trim()),
   ).toEqual(["Edit"]);
   expect(row.querySelector(".tag-label")?.textContent).toContain("Receipts");
-});
-
-it("removes a watched folder tag from inside its pill", async () => {
-  serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [inbox], revision: "one", restart_required: false }),
-  });
-  open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
   const remove = screen.getByRole("button", { name: "Remove Receipts" });
   expect(remove.closest(".assigned-tag")?.querySelector(".tag-label")?.textContent).toContain(

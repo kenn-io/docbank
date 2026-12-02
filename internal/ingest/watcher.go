@@ -926,7 +926,10 @@ func resolveExistingPathPrefixContext(ctx context.Context, pathname string) (str
 		}
 		resolved, resolveErr := filepath.EvalSymlinks(current)
 		if resolveErr == nil {
-			return joinMissingSuffix(resolved, missing), nil
+			for _, v := range slices.Backward(missing) {
+				resolved = filepath.Join(resolved, v)
+			}
+			return filepath.Clean(resolved), nil
 		}
 		next, name, stepErr := missingPathStep(current, resolveErr)
 		if stepErr != nil {
@@ -970,13 +973,6 @@ func missingPathStep(current string, resolveErr error) (next, name string, err e
 		return "", "", resolveErr
 	}
 	return parent, name, nil
-}
-
-func joinMissingSuffix(resolved string, missing []string) string {
-	for _, v := range slices.Backward(missing) {
-		resolved = filepath.Join(resolved, v)
-	}
-	return filepath.Clean(resolved)
 }
 
 // WatchBindingOverlap reports whether one filesystem store binding can expose

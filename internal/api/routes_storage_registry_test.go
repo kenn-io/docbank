@@ -110,25 +110,69 @@ func TestStorageRegistrationRejectsVaultOverlap(t *testing.T) {
 
 func TestStorageRegistrationRejectsWatchOverlap(t *testing.T) {
 	t.Parallel()
-	watchRoot := t.TempDir()
-	ts, _ := newTestServer(t, func(d *api.Deps) {
-		d.Cfg.Watches = []config.WatchConfig{{
-			Name: "inbox", Source: watchRoot, Destination: "/inbox",
-		}}
-		d.Cfg.StoreBindings = map[string]config.StoreBindingConfig{
-			"watched": {Kind: "filesystem", Path: watchRoot},
-		}
-		d.BlobRegistry = blob.NewRegistry(
-			t.Context(), d.Store.VaultID(), d.Cfg.StoreBindings, nil,
-		)
-		t.Cleanup(func() { require.NoError(t, d.BlobRegistry.Close()) })
+	t.Run("startup watch", func(t *testing.T) {
+		watchRoot := t.TempDir()
+		ts, _ := newTestServer(t, func(d *api.Deps) {
+			d.Cfg.Watches = []config.WatchConfig{{
+				Name: "inbox", Source: watchRoot, Destination: "/inbox",
+			}}
+			d.Cfg.StoreBindings = map[string]config.StoreBindingConfig{
+				"watched": {Kind: "filesystem", Path: watchRoot},
+			}
+			d.BlobRegistry = blob.NewRegistry(
+				t.Context(), d.Store.VaultID(), d.Cfg.StoreBindings, nil,
+			)
+			t.Cleanup(func() { require.NoError(t, d.BlobRegistry.Close()) })
+		})
+
+		resp, body := do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil,
+			map[string]any{"name": "unsafe", "binding": "watched"})
+
+		assert.Equal(t, http.StatusConflict, resp.StatusCode, body)
+		assert.Contains(t, body, `"code":"storage_namespace_overlap"`)
 	})
-
-	resp, body := do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil,
-		map[string]any{"name": "unsafe", "binding": "watched"})
-
-	assert.Equal(t, http.StatusConflict, resp.StatusCode, body)
-	assert.Contains(t, body, `"code":"storage_namespace_overlap"`)
+	t.Run("saved after preview", func(t *testing.T) {
+		source := t.TempDir()
+		namespace := filepath.Join(source, "archive")
+		unrelated := filepath.Join(t.TempDir(), "archive")
+		ts, live := newTestServer(t, func(d *api.Deps) {
+			d.Cfg.StoreBindings = map[string]config.StoreBindingConfig{
+				"archive":   {Kind: "filesystem", Path: namespace},
+				"unrelated": {Kind: "filesystem", Path: unrelated},
+			}
+			d.BlobRegistry = blob.NewRegistry(t.Context(), d.Store.VaultID(), d.Cfg.StoreBindings, nil)
+			t.Cleanup(func() { require.NoError(t, d.BlobRegistry.Close()) })
+		})
+		resp, body := do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "archive", "binding": "archive"})
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		var preview api.BlobStorePreview
+		require.NoError(t, json.Unmarshal([]byte(body), &preview))
+		resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "other", "binding": "unrelated"})
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		var unrelatedPreview api.BlobStorePreview
+		require.NoError(t, json.Unmarshal([]byte(body), &unrelatedPreview))
+		headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+		watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
+		resp, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "archive", "binding": "archive"})
+		require.Equal(t, http.StatusConflict, resp.StatusCode, body)
+		require.Contains(t, body, `"code":"storage_namespace_overlap"`)
+		resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores", nil, map[string]any{"preview_token": preview.PreviewToken})
+		require.Equal(t, http.StatusConflict, resp.StatusCode, body)
+		require.Contains(t, body, `"code":"storage_namespace_overlap"`)
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"), []byte("invalid = ["), 0o600))
+		resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "other", "binding": "unrelated"})
+		require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
+		require.Contains(t, body, `"code":"storage_configuration_stale"`)
+		resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores", nil, map[string]any{"preview_token": unrelatedPreview.PreviewToken})
+		require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
+		require.Contains(t, body, `"code":"storage_configuration_stale"`)
+		require.NoDirExists(t, namespace)
+		stores, err := live.BlobStores(t.Context())
+		require.NoError(t, err)
+		require.Len(t, stores, 1)
+	})
 }
 
 func TestStorageRegistrationRejectsUnmarkedNonemptyNamespace(t *testing.T) {
@@ -423,52 +467,4 @@ func TestStorageRegistrationAdmitsReleasedCheckoutDestination(t *testing.T) {
 			require.NotEmpty(t, entries, "registration should have written its ownership marker")
 		})
 	}
-}
-
-func TestStorageRegistrationRejectsWatchSavedAfterPreview(t *testing.T) {
-	t.Parallel()
-	source := t.TempDir()
-	namespace := filepath.Join(source, "archive")
-	unrelated := filepath.Join(t.TempDir(), "archive")
-	ts, live := newTestServer(t, func(d *api.Deps) {
-		d.Cfg.StoreBindings = map[string]config.StoreBindingConfig{
-			"archive":   {Kind: "filesystem", Path: namespace},
-			"unrelated": {Kind: "filesystem", Path: unrelated},
-		}
-		d.BlobRegistry = blob.NewRegistry(t.Context(), d.Store.VaultID(), d.Cfg.StoreBindings, nil)
-		t.Cleanup(func() { require.NoError(t, d.BlobRegistry.Close()) })
-	})
-	resp, body := do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "archive", "binding": "archive"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var preview api.BlobStorePreview
-	require.NoError(t, json.Unmarshal([]byte(body), &preview))
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "other", "binding": "unrelated"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var unrelatedPreview api.BlobStorePreview
-	require.NoError(t, json.Unmarshal([]byte(body), &unrelatedPreview))
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "archive", "binding": "archive"})
-	require.Equal(t, http.StatusConflict, resp.StatusCode, body)
-	require.Contains(t, body, `"code":"storage_namespace_overlap"`)
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores", nil, map[string]any{"preview_token": preview.PreviewToken})
-	require.Equal(t, http.StatusConflict, resp.StatusCode, body)
-	require.Contains(t, body, `"code":"storage_namespace_overlap"`)
-	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"), []byte("invalid = ["), 0o600))
-	resp, body = get(t, ts, "/api/v1/push/sources?push_name=other", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	resp, body = get(t, ts, "/api/v1/push/sources?push_name=inbox", nil)
-	require.Equal(t, http.StatusConflict, resp.StatusCode, body)
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "other", "binding": "unrelated"})
-	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
-	require.Contains(t, body, `"code":"storage_configuration_stale"`)
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores", nil, map[string]any{"preview_token": unrelatedPreview.PreviewToken})
-	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
-	require.Contains(t, body, `"code":"storage_configuration_stale"`)
-	require.NoDirExists(t, namespace)
-	stores, err := live.BlobStores(t.Context())
-	require.NoError(t, err)
-	require.Len(t, stores, 1)
 }

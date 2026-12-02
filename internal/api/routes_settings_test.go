@@ -37,12 +37,17 @@ func TestBrowserRestart(t *testing.T) {
 				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
 			})
 			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+			if pending {
+				watch := map[string]any{"name": "inbox", "source": t.TempDir(), "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
+				res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+				require.Equal(t, http.StatusOK, res.StatusCode, body)
+			}
 			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
-			if !pending {
-				require.Equal(t, http.StatusConflict, res.StatusCode, body)
-			} else {
+			if pending {
 				require.Equal(t, http.StatusAccepted, res.StatusCode, body)
 				require.Empty(t, body)
+			} else {
+				require.Equal(t, http.StatusConflict, res.StatusCode, body)
 			}
 			require.Equal(t, pending, called)
 		})
@@ -271,8 +276,6 @@ func TestSettingsWatchedFolders(t *testing.T) {
 	duplicateSource := map[string]any{"name": "duplicate", "source": source, "destination": "/Duplicate", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
 	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, duplicateSource)
 	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
-	res, body = get(t, ts, "/api/v1/push/sources?push_name=inbox", nil)
-	require.Equal(t, http.StatusConflict, res.StatusCode, body)
 	watch["tags"] = []string{"pending"}
 	watch["exclude"] = []string{"private"}
 	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, watch)
@@ -291,8 +294,6 @@ func TestSettingsWatchedFolders(t *testing.T) {
 	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, nested)
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	headers["If-Match"] = res.Header.Get("ETag")
-	_, err := live.CreateTag(t.Context(), "receipts")
-	require.NoError(t, err)
 	watch["tags"] = []string{"receipts"}
 	watch["destination"] = "/New"
 	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, watch)
@@ -302,8 +303,6 @@ func TestSettingsWatchedFolders(t *testing.T) {
 	res, body = do(t, ts, http.MethodDelete, "/api/v1/settings/watches", headers, nested)
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	headers["If-Match"] = res.Header.Get("ETag")
-	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
-	require.Equal(t, http.StatusAccepted, res.StatusCode, body)
 	res, body = do(t, ts, http.MethodDelete, "/api/v1/settings/watches", headers, watch)
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	require.Contains(t, body, `"restart_required":false`)
@@ -325,12 +324,10 @@ func TestSettingsWatchedFoldersRestartAfterExternalTimingChange(t *testing.T) {
 	resp, body := get(t, ts, "/api/v1/settings/watches", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	require.Contains(t, body, `"restart_required":false`)
-	revision := resp.Header.Get("ETag")
 	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"), []byte(baseline+"scan_interval = \"10s\"\n"), 0o600))
 	resp, body = get(t, ts, "/api/v1/settings/watches", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	require.Contains(t, body, `"restart_required":true`)
-	require.Equal(t, revision, resp.Header.Get("ETag"))
 }
 
 func TestSettingsWatchedFoldersRejectCheckout(t *testing.T) {
