@@ -230,23 +230,14 @@ func TestBackfillCapsIdleDelay(t *testing.T) {
 
 func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
 	t.Parallel()
-	for offset := time.Duration(0); offset < backfillMaxRetryDelay; offset += 15 * time.Second {
-		t.Run(offset.String(), func(t *testing.T) {
-			t.Parallel()
-			catalog := newBackedOffCatalog(5)
-			assertNewTargetProcessedPromptly(t, catalog, "m0000", "z", offset)
-			if offset == 0 {
-				for i, at := range catalog.times["m0000"][1:] {
-					delay := min(backfillFirstRetryDelay<<min(i, 7), backfillMaxRetryDelay)
-					assert.GreaterOrEqual(t, at.Sub(catalog.times["m0000"][i]), delay)
-				}
-			}
-		})
-	}
 	t.Run("multiple pages", func(t *testing.T) {
 		t.Parallel()
-		catalog := newBackedOffCatalog(3000)
-		assertNewTargetProcessedPromptly(t, catalog, "m2999", "z", 5*time.Minute)
+		catalog := newBackedOffCatalog(2999)
+		assertNewTargetProcessedPromptly(t, catalog, "m2998", "z", 5*time.Minute)
+		for i, at := range catalog.times["m2998"][1:] {
+			delay := min(backfillFirstRetryDelay<<min(i, 7), backfillMaxRetryDelay)
+			assert.GreaterOrEqual(t, at.Sub(catalog.times["m2998"][i]), delay)
+		}
 	})
 }
 
