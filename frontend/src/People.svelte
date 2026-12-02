@@ -306,7 +306,7 @@
         </p>
         <p>{people.faceSetup.plan.scope}</p>
         <Button disabled={people.faceSetup.busy} onclick={() => void people.faceSetup.turnOn()}>
-          {#if people.faceSetup.busy}<Spinner />Turning on…{:else}Turn on{/if}
+          {#if people.faceSetup.busy}<Spinner size={14} />Turning on…{:else}Turn on{/if}
         </Button>
       {/if}
       {#if people.faceSetup.error}<p role="alert">
@@ -654,6 +654,9 @@
     border: 1px solid var(--border-default);
     border-radius: var(--radius-md);
   }
+  .face-setup p:last-child {
+    margin-bottom: 0;
+  }
   .suggestion-row {
     list-style: none;
     margin: 0;
@@ -904,15 +907,19 @@
     padding: 12px;
   }
   .people-workspace > p {
-    padding: var(--space-4);
+    padding: var(--space-4) var(--space-7);
   }
   @media (max-width: 640px) {
     .people-grid {
       padding: var(--space-3);
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .people-header {
+    .people-header,
+    .people-workspace > p {
       padding-inline: var(--space-6);
+    }
+    .face-setup {
+      margin-inline: var(--space-6);
     }
   }
 </style>
