@@ -77,6 +77,9 @@ func TestSettingsRejectsBackupFolders(t *testing.T) {
 			}
 			res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": folder})
 			require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+			if name == "vault" || name == "blobs" || name == "parent" || name == "alias" {
+				require.Contains(t, body, "outside the vault")
+			}
 			if message != "" {
 				require.Contains(t, body, message)
 			}
@@ -109,6 +112,33 @@ func TestBrowserBackupRequestsUseSelectedRepository(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
 	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"force_unlock": true})
 	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
+}
+
+func TestBrowserBackupRejectsStaleFolder(t *testing.T) {
+	t.Parallel()
+	first := filepath.Join(t.TempDir(), "first")
+	second := filepath.Join(t.TempDir(), "second")
+	ts, _ := newTestServer(t, nil)
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	for _, folder := range []string{first, second} {
+		res, body := do(t, ts, http.MethodPut, "/api/v1/settings", headers, map[string]any{"backup_folder": folder})
+		require.Equal(t, http.StatusOK, res.StatusCode, body)
+	}
+	for _, tc := range []struct {
+		path    string
+		headers map[string]string
+	}{{"/api/v1/backup/snapshots", headers}, {"/api/v1/backup/snapshots/stream", nil}} {
+		res, body := do(t, ts, http.MethodPost, tc.path, tc.headers, map[string]any{"expected_backup_folder": first})
+		require.Equal(t, http.StatusConflict, res.StatusCode, body)
+		require.Contains(t, body, "backup_folder_changed")
+	}
+	res, body := do(t, ts, http.MethodGet, "/api/v1/backup/snapshots", headers, nil)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	var list api.BackupSnapshotList
+	require.NoError(t, json.Unmarshal([]byte(body), &list))
+	require.Empty(t, list.Items)
+	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"expected_backup_folder": second})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
 }
 
 func TestSettingsRejectsAnotherVaultsRepository(t *testing.T) {

@@ -696,6 +696,11 @@ export interface BackupCreateEvent {
 export interface BackupCreateRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /**
+     * Reject capture if the configured backup folder has changed.
+     * @nullable
+     */
+  expected_backup_folder?: string | null;
   force_unlock?: boolean;
   /** @minimum 0 */
   jobs?: number;

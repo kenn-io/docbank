@@ -31350,11 +31350,14 @@ type BackupCreateEvent = api.BackupCreateEvent
 
 type BackupCreateRequest struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema      *string `json:"$schema,omitempty"`
-	ForceUnlock *bool   `json:"force_unlock,omitempty"`
-	Jobs        *int64  `json:"jobs,omitempty"`
-	Repo        *string `json:"repo,omitempty"`
-	Tag         *string `json:"tag,omitempty"`
+	Schema *string `json:"$schema,omitempty"`
+
+	// ExpectedBackupFolder Reject capture if the configured backup folder has changed.
+	ExpectedBackupFolder *string `json:"expected_backup_folder,omitempty"`
+	ForceUnlock          *bool   `json:"force_unlock,omitempty"`
+	Jobs                 *int64  `json:"jobs,omitempty"`
+	Repo                 *string `json:"repo,omitempty"`
+	Tag                  *string `json:"tag,omitempty"`
 }
 
 type BackupForgetReport = backupapp.BackupForgetReport

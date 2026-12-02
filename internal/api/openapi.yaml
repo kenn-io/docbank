@@ -878,6 +878,11 @@ components:
           format: uri
           readOnly: true
           type: string
+        expected_backup_folder:
+          description: Reject capture if the configured backup folder has changed.
+          type:
+            - string
+            - "null"
         force_unlock:
           type: boolean
         jobs:

@@ -27,10 +27,11 @@ import (
 )
 
 type backupCreateRequest struct {
-	Repo        string `json:"repo,omitzero"`
-	Tag         string `json:"tag,omitzero" maxLength:"256"`
-	Jobs        int    `json:"jobs,omitzero" minimum:"0"`
-	ForceUnlock bool   `json:"force_unlock,omitzero"`
+	Repo                 string  `json:"repo,omitzero"`
+	ExpectedBackupFolder *string `json:"expected_backup_folder,omitzero" doc:"Reject capture if the configured backup folder has changed."`
+	Tag                  string  `json:"tag,omitzero" maxLength:"256"`
+	Jobs                 int     `json:"jobs,omitzero" minimum:"0"`
+	ForceUnlock          bool    `json:"force_unlock,omitzero"`
 }
 
 type backupVerifyRequest struct {
@@ -111,7 +112,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 	}, func(ctx context.Context, in *struct {
 		Body backupCreateRequest
 	}) (*createOutput, error) {
-		repo, err := openBackupRepository(ctx, d, in.Body.Repo)
+		repo, err := openBackupForCapture(ctx, d, in.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -141,7 +142,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 	}, func(ctx context.Context, in *struct {
 		Body backupCreateRequest
 	}) (*huma.StreamResponse, error) {
-		repo, err := openBackupRepository(ctx, d, in.Body.Repo)
+		repo, err := openBackupForCapture(ctx, d, in.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -349,6 +350,17 @@ func requireLoopbackPeer(ctx context.Context, message string) error {
 		return NewError(http.StatusForbidden, "loopback_only", message)
 	}
 	return nil
+}
+
+func openBackupForCapture(ctx context.Context, d Deps, request backupCreateRequest) (*backup.Repo, error) {
+	repo, err := openBackupRepository(ctx, d, request.Repo)
+	if err != nil {
+		return nil, err
+	}
+	if request.ExpectedBackupFolder != nil && filepath.Clean(*request.ExpectedBackupFolder) != filepath.Clean(repo.Root()) {
+		return nil, NewError(http.StatusConflict, "backup_folder_changed", "Backup folder changed. Refresh settings and try again.")
+	}
+	return repo, nil
 }
 
 func openBackupRepository(ctx context.Context, d Deps, requested string) (*backup.Repo, error) {
