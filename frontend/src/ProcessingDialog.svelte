@@ -427,7 +427,7 @@
           <ArchiveIcon size={15} aria-hidden="true" /><span>{keptSentence(plan, purpose)}</span>
         </li>
       </ul>
-      {#if plan.rendition_ineligible_reason}
+      {#if plan.rendition_ineligible_reason && (!passwordRequired || !done)}
         <p class="warning" data-kit-tone="warning">
           {ineligibleSentence(plan.rendition_ineligible_reason)}
         </p>

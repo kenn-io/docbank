@@ -242,6 +242,7 @@ describe("processing dialog", () => {
     await fireEvent.click(run);
     expect(await screen.findByText("Text extracted.")).toBeTruthy();
     expect(screen.queryByLabelText("PDF password")).toBeNull();
+    expect(screen.queryByText("This PDF is locked. Enter its password to continue.")).toBeNull();
     expect(jobRequests(view.fetchMock)).toMatchObject([
       { pdf_password: "wrong" },
       { pdf_password: "open" },
