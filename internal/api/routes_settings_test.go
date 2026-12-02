@@ -262,6 +262,12 @@ func TestSettingsWatchedFolders(t *testing.T) {
 	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	require.Contains(t, body, `"restart_required":true`)
+	res, body = get(t, ts, "/api/v1/push/sources?push_name=inbox", nil)
+	require.Equal(t, http.StatusConflict, res.StatusCode, body)
+	other := map[string]any{"name": "other", "source": t.TempDir(), "destination": "/Other", "tags": []string{"missing"}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
+	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, other)
+	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+	require.Contains(t, body, "missing")
 	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
 	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
 	watch["destination"] = "/New"

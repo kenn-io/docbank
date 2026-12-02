@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -650,8 +651,16 @@ func protectedWatches(vaultRoot string, startup []config.WatchConfig) ([]config.
 	if err != nil {
 		return nil, err
 	}
-	watches := append([]config.WatchConfig{}, startup...)
-	return append(watches, saved.Watches...), nil
+	watches := make([]config.WatchConfig, 0, len(startup)+len(saved.Watches))
+	seen := make(map[[2]string]bool)
+	for _, watch := range append(slices.Clone(startup), saved.Watches...) {
+		key := [2]string{watch.Name, watch.Source}
+		if !seen[key] {
+			seen[key] = true
+			watches = append(watches, watch)
+		}
+	}
+	return watches, nil
 }
 
 func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBindingConfig) ([]string, error) {
@@ -663,8 +672,12 @@ func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBin
 	if err != nil {
 		return nil, NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
 	}
+	seen := make(map[string]bool)
 	for _, watch := range watches {
-		paths = append(paths, watch.Source)
+		if !seen[watch.Source] {
+			seen[watch.Source] = true
+			paths = append(paths, watch.Source)
+		}
 	}
 	stores, err := d.Store.BlobStores(ctx)
 	if err != nil {

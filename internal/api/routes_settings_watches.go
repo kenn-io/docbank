@@ -135,6 +135,11 @@ func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) 
 	if overlap {
 		return fmt.Errorf("source must be outside the vault")
 	}
+	for _, name := range watch.Tags {
+		if _, err := d.Store.TagByName(ctx, name); err != nil {
+			return fmt.Errorf("tag %q: %w", name, err)
+		}
+	}
 	checkouts, err := d.Store.ListPhotoCheckouts(ctx)
 	if err != nil {
 		return err

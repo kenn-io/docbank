@@ -13,12 +13,14 @@
     onrestart,
     restarting,
     restartStarted,
+    watchRefresh,
   }: {
     session: string;
     onauthfailure: (cause: unknown) => void;
     onrestart: () => Promise<void>;
     restarting: boolean;
     restartStarted: boolean;
+    watchRefresh: number;
   } = $props();
   let saved = $state<api.SavedWatches>();
   let running = $state<api.WatchedInbox[]>([]);
@@ -46,6 +48,9 @@
   }
   onMount(() => {
     void load();
+  });
+  $effect(() => {
+    if (watchRefresh) void load();
   });
   async function load() {
     loading = true;
@@ -85,8 +90,8 @@
     try {
       const value = {
         ...form,
-        exclude: exclusions.split("\n").filter(Boolean),
-        exclude_patterns: patterns.split("\n").filter(Boolean),
+        exclude: exclusions.split(/\r?\n/).filter(Boolean),
+        exclude_patterns: patterns.split(/\r?\n/).filter(Boolean),
       };
       saved = remove
         ? await api.removeSettingsWatch(value, { session })

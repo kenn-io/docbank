@@ -375,12 +375,9 @@ func NewWatcher(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if err := ValidateWatchSettings(cfg); err != nil {
-		return nil, err
-	}
-	excludes, err := compileExclusions(cfg.Exclude, cfg.EffectiveExcludePatterns())
+	excludes, err := validateWatchSettings(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("watch %q exclusions: %w", cfg.Name, err)
+		return nil, err
 	}
 	return &Watcher{
 		ing: ing, vaultRoot: vaultRoot, config: cfg, excludes: excludes, mutate: mutate,
@@ -390,11 +387,19 @@ func NewWatcher(
 
 // ValidateWatchSettings checks the destination and exclusion rules used by a watcher.
 func ValidateWatchSettings(cfg config.WatchConfig) error {
-	if err := validateVirtualDestination(cfg.Destination); err != nil {
-		return err
-	}
-	_, err := compileExclusions(cfg.Exclude, cfg.EffectiveExcludePatterns())
+	_, err := validateWatchSettings(cfg)
 	return err
+}
+
+func validateWatchSettings(cfg config.WatchConfig) (exclusions, error) {
+	if err := validateVirtualDestination(cfg.Destination); err != nil {
+		return exclusions{}, err
+	}
+	excludes, err := compileExclusions(cfg.Exclude, cfg.EffectiveExcludePatterns())
+	if err != nil {
+		return exclusions{}, fmt.Errorf("watch %q exclusions: %w", cfg.Name, err)
+	}
+	return excludes, nil
 }
 
 // Run scans immediately, then at the configured interval until cancellation.
@@ -934,7 +939,12 @@ func WatchBindingOverlap(ctx context.Context, watches []config.WatchConfig, bind
 	if binding.Kind != "filesystem" {
 		return "", false, nil
 	}
+	seen := make(map[string]bool)
 	for _, watch := range watches {
+		if seen[watch.Source] {
+			continue
+		}
+		seen[watch.Source] = true
 		overlap, err := PathsOverlap(ctx, watch.Source, binding.Path)
 		if err != nil && !CheckoutPathMissing(err) {
 			return watch.Name, false, err
