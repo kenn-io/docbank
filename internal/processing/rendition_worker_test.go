@@ -593,7 +593,11 @@ func TestRenditionWorkerReleasesGateDuringCatalogRetry(t *testing.T) {
 				}
 				require.Less(t, failures.Load(), int32(100))
 				maintenanceDone := make(chan error, 1)
-				go func() { maintenanceDone <- gate.MaintainContext(ctx, func() error { return nil }) }()
+				go func() {
+					maintenanceDone <- gate.MaintainContext(ctx, func() error {
+						return fixture.blobs.WithMaintenance(ctx, func() error { return nil })
+					})
+				}()
 				synctest.Wait()
 				failures.Store(0)
 				synctest.Wait()
@@ -601,7 +605,11 @@ func TestRenditionWorkerReleasesGateDuringCatalogRetry(t *testing.T) {
 				case err := <-maintenanceDone:
 					require.NoError(t, err)
 					writeDone := make(chan error, 1)
-					go func() { writeDone <- gate.MutateContext(ctx, func() error { return nil }) }()
+					go func() {
+						writeDone <- gate.MutateContext(ctx, func() error {
+							return fixture.blobs.WithMutation(ctx, func() error { return nil })
+						})
+					}()
 					synctest.Wait()
 					select {
 					case err := <-writeDone:
