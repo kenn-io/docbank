@@ -416,6 +416,7 @@ export class FaceSetup {
   busy = $state(false);
   restartNeeded = $state(false);
   restartHint = $state("");
+  restartProcess = $state("");
   private controller = new AbortController();
   private epoch = 0;
   private visible = false;
@@ -427,6 +428,7 @@ export class FaceSetup {
     this.error = "";
     this.restartNeeded = false;
     this.restartHint = "";
+    this.restartProcess = "";
   }
   async load() {
     this.visible = true;
@@ -465,6 +467,7 @@ export class FaceSetup {
       if (!this.controller.signal.aborted && this.visible) {
         if (cause instanceof APIError && cause.code === "embedding_restart_required") {
           this.restartNeeded = true;
+          this.restartProcess = cause.message.match(/PID \d+/)?.[0] ?? "";
         } else if (cause instanceof APIError && cause.code === "loopback_only") {
           this.restartHint = this.people.failure(cause);
         } else this.error ||= this.people.failure(cause);

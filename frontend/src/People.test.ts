@@ -73,7 +73,13 @@ it.each([false, true])("offers a helper restart and handles remote access: %s", 
     .mockResolvedValue({ ...plan, enabled: true });
   const apply = vi
     .spyOn(api, "applyFaces")
-    .mockRejectedValueOnce(new APIError("PID 123", 409, "embedding_restart_required"));
+    .mockRejectedValueOnce(
+      new APIError(
+        "restart kennembed PID 123 to enable face embeddings",
+        409,
+        "embedding_restart_required",
+      ),
+    );
   if (remote)
     apply.mockRejectedValueOnce(
       new APIError(
@@ -88,7 +94,7 @@ it.each([false, true])("offers a helper restart and handles remote access: %s", 
   render(PeopleView, { people, cache, onperson: vi.fn() });
   await act(() => people.load());
   await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-  expect(screen.queryByText(/PID 123/)).toBeNull();
+  expect(await screen.findByText("Embedding helper: PID 123")).toBeTruthy();
   expect(await screen.findByText(/interrupt requests from other apps/)).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Restart and turn on" }));
   expect(apply.mock.calls[1]![0]).toEqual({

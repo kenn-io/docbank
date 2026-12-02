@@ -309,6 +309,9 @@
         </p>
         <p>{people.faceSetup.plan.scope}</p>
         {#if people.faceSetup.restartNeeded}
+          {#if people.faceSetup.restartProcess}<p>
+              Embedding helper: {people.faceSetup.restartProcess}
+            </p>{/if}
           {#if people.faceSetup.restartHint}
             <p role="status">{people.faceSetup.restartHint}</p>
           {:else}
