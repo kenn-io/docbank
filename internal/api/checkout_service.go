@@ -125,8 +125,12 @@ func (s PhotoCheckoutService) protectedRoots(ctx context.Context, destination, e
 	if err != nil {
 		return nil, err
 	}
+	seen := make(map[string]bool)
 	for _, w := range watches {
-		roots = append(roots, w.Source)
+		if !seen[w.Source] {
+			seen[w.Source] = true
+			roots = append(roots, w.Source)
+		}
 	}
 	checkouts, err := s.Store.ListPhotoCheckouts(ctx)
 	if err != nil {

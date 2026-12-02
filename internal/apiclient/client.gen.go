@@ -14784,7 +14784,7 @@ func (c *Client) SetSettings(ctx context.Context, options *SetSettingsRequestOpt
 	return responseParser(ctx, resp)
 }
 
-// RestartForSettings Restart Docbank after changing search by meaning
+// RestartForSettings Restart Docbank after changing search by meaning or watched folders
 func (c *Client) RestartForSettings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{

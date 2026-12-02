@@ -19937,7 +19937,7 @@ export const getListPushSourcesUrl = (params: ListPushSourcesParams,) => {
 }
 
 /**
- * Pages through one push name's cursors in source_ref byte order. Before a push accepts a source, the cursor of a daemon watch with the same name and source_ref stands in for it. A cursor can differ from its node's current version. A push name that matches a configured daemon watch is refused with push_name_in_use.
+ * Pages through one push name's cursors in source_ref byte order. Before a push accepts a source, the cursor of a daemon watch with the same name and source_ref stands in for it. A cursor can differ from its node's current version. A push name that matches a saved or running watch is refused with push_name_in_use.
  * @summary List the last accepted bytes of a push name's sources
  */
 export const listPushSources = async (params: ListPushSourcesParams, options?: Parameters<typeof sessionJSON>[1]): Promise<PushSourcePage> => {
@@ -21531,7 +21531,7 @@ export const getRestartForSettingsUrl = () => {
 }
 
 /**
- * @summary Restart Docbank after changing search by meaning
+ * @summary Restart Docbank after changing search by meaning or watched folders
  */
 export const restartForSettings = async ( options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
 

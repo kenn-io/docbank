@@ -619,6 +619,39 @@ it("adds a watched folder and offers a restart", async () => {
   expect(await screen.findByText("No watched folders")).toBeTruthy();
 });
 
+it("refreshes watched folders when a restart is no longer required", async () => {
+  let pending = true;
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], restart_required: pending, pending_names: [] }),
+    "GET /api/v1/watches": () => Response.json({ items: [] }),
+    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
+    "POST /api/v1/settings/restart": () => {
+      pending = false;
+      return Response.json(
+        { code: "restart_not_required", detail: "No restart is required." },
+        { status: 409 },
+      );
+    },
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull());
+});
+
+it("shows restart instructions for watched folders on a remote connection", async () => {
+  const detail = "Run docbank daemon restart on the computer running Docbank, then sign in again.";
+  serve({
+    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: true, pending_names: [] }),
+    "GET /api/v1/watches": () => Response.json({ items: [] }),
+    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
+    "POST /api/v1/settings/restart": () => Response.json({ code: "loopback_only", detail }, { status: 403 }),
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
+  expect(await screen.findByText(detail)).toBeTruthy();
+});
+
 it("reveals the active category on a narrow screen", async () => {
   vi.stubGlobal("innerWidth", 390);
   serve({

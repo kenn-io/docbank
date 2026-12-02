@@ -57,7 +57,7 @@ func registerPushRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 		Summary: "List the last accepted bytes of a push name's sources",
 		Description: "Pages through one push name's cursors in source_ref byte order. Before a push accepts a source, " +
 			"the cursor of a daemon watch with the same name and source_ref stands in for it. A cursor can differ from " +
-			"its node's current version. A push name that matches a configured daemon watch is refused with push_name_in_use.",
+			"its node's current version. A push name that matches a saved or running watch is refused with push_name_in_use.",
 	}, func(ctx context.Context, in *input) (*output, error) {
 		if apiErr := checkPushName(d, in.Name); apiErr != nil {
 			return nil, apiErr
@@ -89,11 +89,17 @@ func checkPushName(d Deps, name string) *Error {
 	if err := store.ValidatePushName(name); err != nil {
 		return NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 	}
-	for _, watch := range d.Cfg.Watches {
+	d.Settings.writeMu.Lock()
+	defer d.Settings.writeMu.Unlock()
+	watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches)
+	if err != nil {
+		return NewError(http.StatusUnprocessableEntity, "push_configuration_stale", err.Error())
+	}
+	for _, watch := range watches {
 		if watch.Name == name {
 			return NewError(http.StatusConflict, "push_name_in_use", fmt.Sprintf(
-				"daemon watch %q is still configured; remove it from the daemon configuration "+
-					"and restart the daemon before pushing with its name", name))
+				"watched folder %q is saved or running; remove it from the configuration "+
+					"and restart Docbank if it is still running before pushing with its name", name))
 		}
 	}
 	return nil

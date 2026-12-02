@@ -102,6 +102,7 @@
   let restartTimedOut = $state(false);
   // Set when the server only restarts for the computer running Docbank.
   let restartHint = $state("");
+  let watchRefresh = $state(0);
 
   $effect(() => {
     if (section === "search-by-meaning") return untrack(onreadsearchbymeaning);
@@ -135,9 +136,10 @@
       restartStarted = true;
     } catch (cause) {
       if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
-      else if (cause instanceof APIError && cause.code === "restart_not_required")
+      else if (cause instanceof APIError && cause.code === "restart_not_required") {
         onreadsearchbymeaning();
-      else if (cause instanceof APIError && cause.code === "loopback_only")
+        watchRefresh++;
+      } else if (cause instanceof APIError && cause.code === "loopback_only")
         restartHint = errorText(cause);
       else restartError = errorText(cause);
     } finally {
@@ -161,8 +163,10 @@
           {onauthfailure}
           {restarting}
           {restartStarted}
+          {watchRefresh}
           onrestart={restart}
         />
+        {#if restartHint}<p class="hint" role="status">{restartHint}</p>{/if}
         {#if restartError}<p class="error" role="alert">{restartError}</p>{/if}
       {:else if id === "protected-folders"}
         <SettingsProtectedFolders {session} {onauthfailure} />
