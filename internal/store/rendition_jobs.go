@@ -76,7 +76,7 @@ func (s *Store) RenditionJobErrorRetryable(err error) bool {
 		return false
 	}
 	if s.postgresSchema == "" {
-		return errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) || s.driver.IsBusy(err)
+		return errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) || s.driver.IsBusy(err) || sqliteFull(err)
 	}
 	var state interface{ SQLState() string }
 	if errors.As(err, &state) {

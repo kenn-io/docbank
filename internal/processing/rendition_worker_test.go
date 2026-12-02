@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,8 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/sqlite"
+	"go.kenn.io/docbank/sqlite/modernc"
 )
 
 func TestRenditionWorkerPublishesNormalizedBuildAndAllAuthorizedWaiters(t *testing.T) {
@@ -494,6 +497,75 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRenditionWorkerRecoversFromFullCatalogDuringClaimedRead(t *testing.T) {
+	t.Parallel()
+	db, err := (modernc.Driver{}).Open(filepath.Join(t.TempDir(), "full.db"), sqlite.OpenOptions{Access: sqlite.Create})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.ExecContext(t.Context(), "CREATE TABLE data (value BLOB)")
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), "PRAGMA max_page_count = 2")
+	require.NoError(t, err)
+	_, fullErr := db.ExecContext(t.Context(), "INSERT INTO data VALUES (zeroblob(1048576))")
+	require.Error(t, fullErr)
+
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	profile := workerProcessingProfile(t, provider.Descriptor())
+	fixture.profile = profile
+	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, request)
+	var alternate document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &alternate))
+	alternate.Rendition.UploadOptionsFingerprint = processingHash("alternate-upload")
+	canonical, fingerprints, err := document.CanonicalProfile(alternate)
+	require.NoError(t, err)
+	secondProfile := profile
+	secondProfile.CanonicalProfile = canonical
+	secondProfile.Fingerprint = fingerprints.Profile
+	secondProfile.RenditionRequestFingerprint = fingerprints.RenditionRequest
+	secondRequest := workerJobRequest(fixture.versionID, secondProfile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, secondRequest)
+	now := time.Now().UTC()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now))
+		first, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
+		second, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), secondRequest)
+		require.NoError(t, err)
+		require.NotEqual(t, first.ID, second.ID)
+		catalog := &transientRenditionCatalog{Store: fixture.catalog, workError: fullErr}
+		catalog.workFailures.Store(1)
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: newTestOperationGate(), Owner: "rendition-full", LeaseDuration: time.Minute, IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("process:renditions", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		synctest.Wait()
+		state := supervisor.Snapshot()[0]
+		require.Equal(t, jobs.StatusRunning, state.Status)
+		require.Contains(t, state.Error, fullErr.Error())
+		firstState, err := fixture.catalog.RenditionJobByID(t.Context(), first.ID)
+		require.NoError(t, err)
+		secondState, err := fixture.catalog.RenditionJobByID(t.Context(), second.ID)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []store.RenditionJobState{store.RenditionJobRunning, store.RenditionJobQueued},
+			[]store.RenditionJobState{firstState.State, secondState.State})
+		time.Sleep(2 * worker.idleDelay)
+		synctest.Wait()
+		for _, job := range []store.RenditionJob{first, second} {
+			current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+			require.NoError(t, err)
+			require.Equal(t, store.RenditionJobCompleted, current.State)
+		}
+		require.Equal(t, 2, provider.calls)
+		require.Empty(t, supervisor.Snapshot()[0].Error)
+	})
 }
 
 func TestRenditionWorkerStopsOnFatalClaimedWorkError(t *testing.T) {
