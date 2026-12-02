@@ -23,6 +23,7 @@ import (
 
 type failingDeadlineWriter struct {
 	http.ResponseWriter
+
 	fail  string
 	zeros int
 }
@@ -38,6 +39,7 @@ func (w *failingDeadlineWriter) SetReadDeadline(deadline time.Time) error {
 }
 
 func TestUploadInactivityDeadlineFailure(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"probe", "install", "clear"} {
 		t.Run(failure, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -121,11 +123,12 @@ func TestUploadInactivityRoutes(t *testing.T) {
 					response := make(chan *http.Response, 1)
 					go func() { resp, _ := server.Client().Do(req); response <- resp }()
 					partial := prefix + raw[:5]
-					if kind == "header" {
+					switch kind {
+					case "header":
 						partial = "--test\r\nContent-Disposition: form-data; name="
-					} else if kind == "header-key" {
+					case "header-key":
 						partial = "--test\r\nContent-Disp"
-					} else if kind == "boundary" {
+					case "boundary":
 						partial = prefix + raw + "\r\n--test--"
 					}
 					_, err = io.WriteString(writer, partial)

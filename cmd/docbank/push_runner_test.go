@@ -771,6 +771,7 @@ func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 // test releases it, leaving the daemon to time out its actual socket read.
 type stalledPushConn struct {
 	net.Conn
+
 	claimed   *atomic.Bool
 	started   chan struct{}
 	release   <-chan struct{}
@@ -786,14 +787,21 @@ func (c *stalledPushConn) Write(p []byte) (int, error) {
 		c.remaining = bytes.Index(p, []byte("\r\n\r\n")) + 4 + 300
 	}
 	if !c.stalled {
-		return c.Conn.Write(p)
+		n, err := c.Conn.Write(p)
+		if err != nil {
+			return n, fmt.Errorf("writing push bytes: %w", err)
+		}
+		return n, nil
 	}
 	if c.remaining > 0 {
 		limit := min(c.remaining, len(p))
 		n, err := c.Conn.Write(p[:limit])
 		c.remaining -= n
-		if err != nil || n < limit || limit == len(p) {
-			return n, err
+		if err != nil {
+			return n, fmt.Errorf("writing push bytes: %w", err)
+		}
+		if n < limit || limit == len(p) {
+			return n, nil
 		}
 		close(c.started)
 		<-c.release
@@ -803,7 +811,11 @@ func (c *stalledPushConn) Write(p []byte) (int, error) {
 	close(c.started)
 	<-c.release
 	c.stalled = false
-	return c.Conn.Write(p)
+	n, err := c.Conn.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("writing push bytes: %w", err)
+	}
+	return n, nil
 }
 
 func TestPushRetriesAfterStalledUpload(t *testing.T) {

@@ -208,6 +208,7 @@ func TestHTTPServiceIsUnavailableAfterItsVaultCloses(t *testing.T) {
 }
 
 func TestHTTPServiceRejectsUninterruptibleUploadBeforeLock(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		vault := newHTTPServiceVault(t)
 		service, err := vault.NewHTTPService(docbank.HTTPServiceOptions{Capabilities: []docbank.HTTPCapability{docbank.HTTPUpload}})
