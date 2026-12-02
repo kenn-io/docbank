@@ -69,26 +69,32 @@ func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string) ([
 			doc.Global.Items = append(doc.Global.Items, &parser.KeyValue{Name: parser.Key{edit.table, edit.key}, Value: value})
 		}
 	}
+	data, _, err = renderSettings(root, doc)
+	return data, err
+}
+
+// renderSettings formats an edited file and validates the configuration it holds.
+func renderSettings(root string, doc *tomledit.Document) ([]byte, Config, error) {
 	var out bytes.Buffer
 	if err := tomledit.Format(&out, doc); err != nil {
-		return nil, fmt.Errorf("formatting settings: %w", err)
+		return nil, Config{}, fmt.Errorf("formatting settings: %w", err)
 	}
 	candidate, err := parseBytes(root, out.Bytes())
 	if err != nil {
-		return nil, err
+		return nil, Config{}, err
 	}
 	candidate, err = resolveConfig(root, candidate)
 	if err != nil {
-		return nil, err
+		return nil, Config{}, err
 	}
 	candidate, err = applyEnvironment(candidate)
 	if err != nil {
-		return nil, err
+		return nil, Config{}, err
 	}
 	if err := candidate.Validate(); err != nil {
-		return nil, fmt.Errorf("validating settings: %w", err)
+		return nil, Config{}, fmt.Errorf("validating settings: %w", err)
 	}
-	return out.Bytes(), nil
+	return out.Bytes(), candidate, nil
 }
 
 // PublishWindowSettings atomically publishes a prepared settings file.

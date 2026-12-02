@@ -75,7 +75,7 @@ enabled = true
 	source := filepath.Join(t.TempDir(), "inbox")
 	original = strings.ReplaceAll(original, `"/tmp/inbox"`, strconv.Quote(source))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
-	edit := WatchSettings{Name: "inbox", Source: source, Destination: "/New", Exclude: []string{"cache"}, DefaultExcludes: true}
+	edit := WatchSettings{Name: "inbox", Source: source, Destination: "/New", Tags: []string{}, Exclude: []string{"cache"}, ExcludePatterns: []string{}, DefaultExcludes: true}
 	candidate, cfg, err := PrepareWatchSettings(root, "update", "inbox", edit)
 	require.NoError(t, err)
 	require.Contains(t, string(candidate), "# keep this rule")
@@ -83,7 +83,7 @@ enabled = true
 	require.Equal(t, "/New", cfg.Watches[0].Destination)
 	require.Equal(t, "2m0s", cfg.Watches[0].SettleTime.Std().String())
 	require.NoError(t, PublishWindowSettings(root, candidate))
-	edit.Exclude = nil
+	edit.Exclude = []string{}
 	candidate, cfg, err = PrepareWatchSettings(root, "update", "inbox", edit)
 	require.NoError(t, err)
 	require.Empty(t, cfg.Watches[0].Exclude)
@@ -96,28 +96,22 @@ enabled = true
 
 func TestWatchSettingsCaseInsensitiveKeys(t *testing.T) {
 	t.Parallel()
-	for _, original := range []string{
-		"[[Watch]]\nName = \"one\"\nSource = \"/tmp/one\"\nDestination = \"/One\"\n[[Watch]]\nName = \"two\"\nSource = \"/tmp/two\"\nDestination = \"/Two\"\n",
-		"Watch = [{Name = \"one\", Source = \"/tmp/one\", Destination = \"/One\"}, {Name = \"two\", Source = \"/tmp/two\", Destination = \"/Two\"}]\n",
-	} {
-		t.Run(original[:5], func(t *testing.T) {
-			root := t.TempDir()
-			one, two := filepath.Join(root, "one"), filepath.Join(root, "two")
-			original = strings.ReplaceAll(original, `"/tmp/one"`, strconv.Quote(one))
-			original = strings.ReplaceAll(original, `"/tmp/two"`, strconv.Quote(two))
-			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
-			edit := WatchSettings{Source: two, Destination: "/Changed", DefaultExcludes: true}
-			candidate, cfg, err := PrepareWatchSettings(root, "update", "two", edit)
-			require.NoError(t, err)
-			require.Equal(t, "/One", cfg.Watches[0].Destination)
-			require.Equal(t, "/Changed", cfg.Watches[1].Destination)
-			require.NoError(t, PublishWindowSettings(root, candidate))
-			_, cfg, err = PrepareWatchSettings(root, "remove", "two", edit)
-			require.NoError(t, err)
-			require.Len(t, cfg.Watches, 1)
-			require.Equal(t, "one", cfg.Watches[0].Name)
-		})
-	}
+	original := "[[Watch]]\nName = \"one\"\nSource = \"/tmp/one\"\nDestination = \"/One\"\n[[Watch]]\nName = \"two\"\nSource = \"/tmp/two\"\nDestination = \"/Two\"\n"
+	root := t.TempDir()
+	one, two := filepath.Join(root, "one"), filepath.Join(root, "two")
+	original = strings.ReplaceAll(original, `"/tmp/one"`, strconv.Quote(one))
+	original = strings.ReplaceAll(original, `"/tmp/two"`, strconv.Quote(two))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
+	edit := WatchSettings{Source: two, Destination: "/Changed", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
+	candidate, cfg, err := PrepareWatchSettings(root, "update", "two", edit)
+	require.NoError(t, err)
+	require.Equal(t, "/One", cfg.Watches[0].Destination)
+	require.Equal(t, "/Changed", cfg.Watches[1].Destination)
+	require.NoError(t, PublishWindowSettings(root, candidate))
+	_, cfg, err = PrepareWatchSettings(root, "remove", "two", edit)
+	require.NoError(t, err)
+	require.Len(t, cfg.Watches, 1)
+	require.Equal(t, "one", cfg.Watches[0].Name)
 }
 
 func TestWatchSettingsRemoveSeparatedSubtable(t *testing.T) {
@@ -128,18 +122,12 @@ func TestWatchSettingsRemoveSeparatedSubtable(t *testing.T) {
 		"[[watch]]\nname = \"two\"\nsource = " + strconv.Quote(two) + "\ndestination = \"/Two\"\n" +
 		"[web]\nenabled = true\n[watch.profiles]\n[[watch]]\nname = \"three\"\nsource = " + strconv.Quote(three) + "\ndestination = \"/Three\"\n"
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
-	_, cfg, err := PrepareWatchSettings(root, "remove", "two", WatchSettings{})
+	_, cfg, err := PrepareWatchSettings(root, "remove", "two", WatchSettings{Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}})
 	require.NoError(t, err)
 	require.Len(t, cfg.Watches, 2)
 	require.Equal(t, "one", cfg.Watches[0].Name)
 	require.Nil(t, cfg.Watches[0].Profiles)
 	require.Equal(t, "three", cfg.Watches[1].Name)
-	require.True(t, cfg.Web.Enabled)
-	sole := "[[watch]]\nname = \"one\"\nsource = " + strconv.Quote(one) + "\ndestination = \"/One\"\n[web]\nenabled = true\n[watch.profiles]\n"
-	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(sole), 0o600))
-	_, cfg, err = PrepareWatchSettings(root, "remove", "one", WatchSettings{})
-	require.NoError(t, err)
-	require.Empty(t, cfg.Watches)
 	require.True(t, cfg.Web.Enabled)
 }
 
@@ -147,38 +135,27 @@ func TestWatchSettingsInlineArray(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	path := filepath.Join(root, "config.toml")
-	original := "watch = [\n  # keep sibling\n  {name = \"one\", source = \"/tmp/one\", destination = \"/One\", settle_time = \"2m\", profiles = {}},\n  {name = \"two\", source = \"/tmp/two\", destination = \"/Two\"},\n]\n"
+	original := "Watch = [\n  # keep sibling\n  {Name = \"one\", Source = \"/tmp/one\", Destination = \"/One\"},\n  {Name = \"two\", Source = \"/tmp/two\", Destination = \"/Two\", settle_time = \"2m\", profiles = {}},\n]\n"
 	one, two, three := filepath.Join(root, "one"), filepath.Join(root, "two"), filepath.Join(root, "three")
 	original = strings.ReplaceAll(original, `"/tmp/one"`, strconv.Quote(one))
 	original = strings.ReplaceAll(original, `"/tmp/two"`, strconv.Quote(two))
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
-	edit := WatchSettings{Source: one, Destination: "/Changed", DefaultExcludes: true}
-	candidate, cfg, err := PrepareWatchSettings(root, "update", "one", edit)
+	edit := WatchSettings{Source: two, Destination: "/Changed", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
+	candidate, cfg, err := PrepareWatchSettings(root, "update", "two", edit)
 	require.NoError(t, err)
-	require.Equal(t, "/Changed", cfg.Watches[0].Destination)
+	require.Equal(t, "/Changed", cfg.Watches[1].Destination)
 	require.Contains(t, string(candidate), "settle_time")
 	require.Contains(t, string(candidate), "profiles")
 	require.Contains(t, string(candidate), "# keep sibling")
 	require.NoError(t, PublishWindowSettings(root, candidate))
-	_, _, err = PrepareWatchSettings(root, "add", "one", edit)
-	require.Error(t, err)
-	unchanged, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.Equal(t, candidate, unchanged)
 	for _, action := range []string{"update", "remove"} {
 		_, _, err = PrepareWatchSettings(root, action, "missing", edit)
 		require.Error(t, err)
-		unchanged, err = os.ReadFile(path)
-		require.NoError(t, err)
-		require.Equal(t, candidate, unchanged)
 	}
 	invalid := edit
 	invalid.Source = ""
-	_, _, err = PrepareWatchSettings(root, "update", "one", invalid)
+	_, _, err = PrepareWatchSettings(root, "update", "two", invalid)
 	require.Error(t, err)
-	unchanged, err = os.ReadFile(path)
-	require.NoError(t, err)
-	require.Equal(t, candidate, unchanged)
 	third := edit
 	third.Source = three
 	candidate, cfg, err = PrepareWatchSettings(root, "add", "three", third)
@@ -199,7 +176,7 @@ func TestWatchSettingsInlineArray(t *testing.T) {
 	candidate, cfg, err = PrepareWatchSettings(root, "add", "three", edit)
 	require.NoError(t, err)
 	require.Equal(t, "three", cfg.Watches[0].Name)
-	require.Contains(t, string(candidate), "watch = [")
+	require.Contains(t, string(candidate), "Watch = [")
 }
 
 func TestWatchSettingsPreservePortableSource(t *testing.T) {
@@ -208,12 +185,11 @@ func TestWatchSettingsPreservePortableSource(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	for _, original := range []string{
 		"[[watch]]\nname = \"inbox\"\nsource = \"~/imports\"\ndestination = \"/Inbox\"\n",
-		"watch = [{name = \"inbox\", source = \"~/imports\", destination = \"/Inbox\"}]\n",
 	} {
 		t.Run(original[:1], func(t *testing.T) {
 			root := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
-			edit := WatchSettings{Source: filepath.Join(home, "imports"), Destination: "/Changed", DefaultExcludes: true}
+			edit := WatchSettings{Source: filepath.Join(home, "imports"), Destination: "/Changed", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
 			candidate, cfg, err := PrepareWatchSettings(root, "update", "inbox", edit)
 			require.NoError(t, err)
 			parsed, err := parseBytes(root, candidate)

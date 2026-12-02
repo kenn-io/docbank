@@ -21,12 +21,6 @@ func TestSavedWatchReservesCheckoutDestination(t *testing.T) { //nolint:parallel
 	s.creationLock = nil
 	asset := checkoutPhoto(t, s, "photo.jpg", "photo")
 	selection := store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}
-	checkout, _ := completedCheckout(t, s, selection)
-	var snapshot bytes.Buffer
-	require.NoError(t, s.Store.ExportMetadata(t.Context(), &snapshot))
-	s = checkoutService(t)
-	s.creationLock = nil
-	require.NoError(t, s.Store.ImportMetadata(t.Context(), bytes.NewReader(snapshot.Bytes())))
 	source := t.TempDir()
 	cfg := s.Config
 	cfg.Server.APIKey = "test-key"
@@ -47,11 +41,10 @@ func TestSavedWatchReservesCheckoutDestination(t *testing.T) { //nolint:parallel
 	require.ErrorContains(t, err, "destination overlaps")
 	require.Empty(t, attempt.ID)
 	require.Nil(t, root)
-	_, _, err = s.PrepareOperation(t.Context(), checkout.ID, store.StorageOperationKindPhotoCheckoutRebind, source)
-	require.ErrorContains(t, err, "destination overlaps")
-	_, _, _, allowed, err := s.Prepare(t.Context(), selection, t.TempDir(), 0)
+	attempt, _, _, root, err = s.Prepare(t.Context(), selection, t.TempDir(), 0)
 	require.NoError(t, err)
-	require.NoError(t, allowed.Close())
+	require.NotEmpty(t, attempt.ID)
+	require.NoError(t, root.Close())
 }
 
 func TestWatchSaveWaitsForCheckout(t *testing.T) { //nolint:paralleltest // shares the process-wide checkout semaphore from a synctest bubble

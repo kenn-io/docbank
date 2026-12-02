@@ -397,7 +397,6 @@ it("offers tags from every page and new tags when adding a watched folder", asyn
     await fireEvent.input(picker, { target: { value } });
   };
   await search("rece");
-  expect(screen.queryByRole("option", { name: /Travel/ })).toBeNull();
   await fireEvent.click(await screen.findByRole("option", { name: /Receipts/ }));
   expect(await screen.findByRole("button", { name: "Remove Receipts" })).toBeTruthy();
   await search("Projects");

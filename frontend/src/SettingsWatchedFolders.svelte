@@ -13,33 +13,15 @@
     oncreated: () => void;
   }
 
-  /** One exclusion list: a rule holding a line break gets its own escaped field. */
-  interface RuleText {
-    lines: string;
-    escaped: string[];
-  }
-  const escapes: Record<string, string> = { "\\": "\\\\", "\n": "\\n", "\r": "\\r" };
-  const unescapes: Record<string, string> = { "\\": "\\", n: "\n", r: "\r" };
+  const hasBreak = (rule: string) => /[\r\n]/.test(rule);
 
-  function ruleText(rules: string[]): RuleText {
-    const breaks = (rule: string) => /[\r\n]/.test(rule);
-    return {
-      lines: rules.filter((rule) => !breaks(rule)).join("\n"),
-      escaped: rules
-        .filter(breaks)
-        .map((rule) => rule.replace(/[\\\r\n]/g, (char) => escapes[char]!)),
-    };
-  }
+  /** The form lists one rule per line, so it leaves out a rule that holds a line break. */
+  const ruleText = (rules: string[]) => rules.filter((rule) => !hasBreak(rule)).join("\n");
 
-  /** Returns the saved rules themselves, order included, unless their text changed. */
-  function editedRules(saved: string[], text: RuleText): string[] {
-    if (JSON.stringify(text) === JSON.stringify(ruleText(saved))) return saved;
-    return [
-      ...text.lines.split(/\r?\n/),
-      ...text.escaped.map((rule) =>
-        rule.replace(/\\([\\nr])/g, (_match, char: string) => unescapes[char]!),
-      ),
-    ].filter(Boolean);
+  /** Keeps rules the form leaves out, and the saved order when nothing changed. */
+  function editedRules(saved: string[], text: string): string[] {
+    if (text === ruleText(saved)) return saved;
+    return [...text.split("\n").filter(Boolean), ...saved.filter(hasBreak)];
   }
 </script>
 
@@ -80,8 +62,8 @@
   let error = $state("");
   let notice = $state("");
   let destinationError = $state("");
-  let exclusions = $state(ruleText([]));
-  let patterns = $state(ruleText([]));
+  let exclusions = $state("");
+  let patterns = $state("");
   const blank = (): api.WatchSettings => ({
     name: "",
     source: "",
@@ -165,19 +147,6 @@
   }
 </script>
 
-{#snippet escapedRules(label: string, text: RuleText)}
-  {#if text.escaped.length}
-    <SettingsField
-      {label}
-      hint={"\\n is a line break, \\r a carriage return, \\\\ a backslash. Leave blank to remove."}
-    >
-      {#each text.escaped as _, index}
-        <TextInput bind:value={text.escaped[index]} ariaLabel={`${label} ${index + 1}`} block />
-      {/each}
-    </SettingsField>
-  {/if}
-{/snippet}
-
 <SettingsSection title="Watched folders">
   <div class="watches">
     {#if loading}<p><Spinner size={16} /> Loading…</p>
@@ -241,13 +210,11 @@
             </div>{/if}
         </SettingsField>
         <SettingsField label="Literal exclusions" id="watch-exclude" hint="One path per line."
-          ><textarea id="watch-exclude" bind:value={exclusions.lines}></textarea></SettingsField
+          ><textarea id="watch-exclude" bind:value={exclusions}></textarea></SettingsField
         >
-        {@render escapedRules("Literal exclusions with line breaks", exclusions)}
         <SettingsField label="Glob exclusions" id="watch-patterns" hint="One pattern per line."
-          ><textarea id="watch-patterns" bind:value={patterns.lines}></textarea></SettingsField
+          ><textarea id="watch-patterns" bind:value={patterns}></textarea></SettingsField
         >
-        {@render escapedRules("Glob exclusions with line breaks", patterns)}
         <SettingsField label="Built-in exclusions"
           ><Checkbox
             bind:checked={form.default_excludes}
@@ -331,9 +298,6 @@
   .watch :global(button) {
     justify-self: start;
     margin-top: var(--space-2);
-  }
-  .watch span:empty {
-    display: none;
   }
   /* Name and the tag search share the width of a Settings select. */
   form :global(.tag-picker),

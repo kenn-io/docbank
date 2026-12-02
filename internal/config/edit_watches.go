@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -55,7 +56,11 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 	if action != "add" && watchIndex < 0 {
 		return nil, Config{}, fmt.Errorf("watch %q does not exist", name)
 	}
+	// A file holds either one inline array or [[watch]] sections. position is the
+	// edited watch's place among the array items, which include comments, or sections.
 	var arrayKV *parser.KeyValue
+	var array parser.Array
+	position, index := -1, -1
 	if doc.Global != nil {
 		for _, item := range doc.Global.Items {
 			if kv, ok := item.(*parser.KeyValue); ok && watchKey(kv.Name) {
@@ -63,21 +68,32 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 			}
 		}
 	}
-	index, found := -1, -1
+	if arrayKV != nil {
+		var ok bool
+		if array, ok = arrayKV.Value.X.(parser.Array); !ok {
+			return nil, Config{}, errors.New("watch must be an array")
+		}
+		for i, item := range array {
+			if _, ok := item.(parser.Value); ok {
+				index++
+				if index == watchIndex {
+					position = i
+				}
+			}
+		}
+	}
 	for i, section := range doc.Sections {
 		if section.IsArray && watchKey(section.TableName()) {
 			index++
-			if index < len(original.Watches) && original.Watches[index].Name == name {
-				found = i
-				break
+			if index == watchIndex {
+				position = i
 			}
 		}
 	}
 	if action == "update" {
 		// Settings displays resolved paths, but an unchanged source should keep
 		// the portable spelling from the file.
-		resolved := original.Watches[watchIndex]
-		cfg := Config{Watches: []WatchConfig{resolved}}
+		cfg := Config{Watches: []WatchConfig{original.Watches[watchIndex]}}
 		if err := resolveWatches(&cfg); err != nil {
 			return nil, Config{}, err
 		}
@@ -85,148 +101,84 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 			value.Source = original.Watches[watchIndex].Source
 		}
 	}
-	if action == "remove" && arrayKV != nil {
-		array, ok := arrayKV.Value.X.(parser.Array)
-		if !ok {
-			return nil, Config{}, errors.New("watch must be an array")
+	if action == "remove" {
+		if arrayKV != nil {
+			arrayKV.Value.X = slices.Delete(array, position, position+1)
+			return renderSettings(root, doc)
 		}
-		index := 0
-		for i, item := range array {
-			if _, ok := item.(parser.Value); ok {
-				if index == watchIndex {
-					array = append(array[:i], array[i+1:]...)
-					arrayKV.Value.X = array
-					break
-				}
-				index++
-			}
-		}
-	} else if action == "remove" {
-		end := found + 1
-		for end < len(doc.Sections) && !(doc.Sections[end].IsArray && watchKey(doc.Sections[end].TableName())) {
+		end := position + 1
+		for end < len(doc.Sections) && (!doc.Sections[end].IsArray || !watchKey(doc.Sections[end].TableName())) {
 			end++
 		}
-		for i := end - 1; i >= found; i-- {
+		for i := end - 1; i >= position; i-- {
 			key := doc.Sections[i].TableName()
-			if i == found || len(key) > 1 && strings.EqualFold(key[0], "watch") {
+			if i == position || len(key) > 1 && strings.EqualFold(key[0], "watch") {
 				doc.Sections = append(doc.Sections[:i], doc.Sections[i+1:]...)
 			}
 		}
-	} else {
-		value.Name = name
-		if value.Tags == nil {
-			value.Tags = []string{}
-		}
-		if value.Exclude == nil {
-			value.Exclude = []string{}
-		}
-		if value.ExcludePatterns == nil {
-			value.ExcludePatterns = []string{}
-		}
-		var buf bytes.Buffer
-		if err := toml.NewEncoder(&buf).Encode(map[string]any{"watch": []WatchSettings{value}}); err != nil {
-			return nil, Config{}, fmt.Errorf("encode watch settings: %w", err)
-		}
-		encoded, err := tomledit.Parse(&buf)
-		if err != nil {
-			return nil, Config{}, fmt.Errorf("parse encoded watch settings: %w", err)
-		}
-		if arrayKV != nil {
-			array, ok := arrayKV.Value.X.(parser.Array)
-			if !ok {
-				return nil, Config{}, errors.New("watch must be an array")
-			}
-			fields := parser.Inline{}
-			for _, item := range encoded.Sections[0].Items {
-				if kv, ok := item.(*parser.KeyValue); ok {
-					fields = append(fields, kv)
-				}
-			}
-			if action == "add" {
-				array = append(array, parser.Value{X: fields})
-				arrayKV.Value.X = array
-			} else {
-				index := 0
-				for i, item := range array {
-					v, ok := item.(parser.Value)
-					if !ok {
-						continue
-					}
-					if index == watchIndex {
-						old, ok := v.X.(parser.Inline)
-						if !ok {
-							return nil, Config{}, errors.New("watch entry must be an inline table")
-						}
-						for _, field := range fields {
-							matched := false
-							for _, existing := range old {
-								if sameWatchKey(existing.Name, field.Name) {
-									existing.Value.X = field.Value.X
-									matched = true
-									break
-								}
-							}
-							if !matched {
-								old = append(old, field)
-							}
-						}
-						v.X = old
-						array[i] = v
-						break
-					}
-					index++
-				}
-				arrayKV.Value.X = array
-			}
-		} else if action == "add" {
-			doc.Sections = append(doc.Sections, encoded.Sections[0])
-		} else {
-			section := doc.Sections[found]
-			for _, item := range encoded.Sections[0].Items {
-				kv, ok := item.(*parser.KeyValue)
-				if !ok {
-					continue
-				}
-				updated := false
-				for _, old := range section.Items {
-					if existing, ok := old.(*parser.KeyValue); ok && sameWatchKey(existing.Name, kv.Name) {
-						existing.Value.X = kv.Value.X
-						updated = true
-						break
-					}
-				}
-				if !updated {
-					section.Items = append(section.Items, kv)
-				}
-			}
-		}
+		return renderSettings(root, doc)
 	}
-	var out bytes.Buffer
-	if err := tomledit.Format(&out, doc); err != nil {
-		return nil, Config{}, fmt.Errorf("format config: %w", err)
+	value.Name = name
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(map[string]any{"watch": []WatchSettings{value}}); err != nil {
+		return nil, Config{}, fmt.Errorf("encode watch settings: %w", err)
 	}
-	candidate, err := parseBytes(root, out.Bytes())
+	encoded, err := tomledit.Parse(&buf)
 	if err != nil {
-		return nil, Config{}, err
+		return nil, Config{}, fmt.Errorf("parse encoded watch settings: %w", err)
 	}
-	candidate, err = resolveConfig(root, candidate)
-	if err != nil {
-		return nil, Config{}, err
+	fields := keyValues(encoded.Sections[0].Items)
+	switch {
+	case arrayKV != nil && action == "add":
+		array = append(array, parser.Value{X: parser.Inline(fields)})
+		arrayKV.Value.X = array
+	case arrayKV != nil:
+		entry, _ := array[position].(parser.Value)
+		old, ok := entry.X.(parser.Inline)
+		if !ok {
+			return nil, Config{}, errors.New("watch entry must be an inline table")
+		}
+		for _, field := range fields {
+			if !replaceField(old, field) {
+				old = append(old, field)
+			}
+		}
+		entry.X = old
+		array[position] = entry
+	case action == "add":
+		doc.Sections = append(doc.Sections, encoded.Sections[0])
+	default:
+		section := doc.Sections[position]
+		old := keyValues(section.Items)
+		for _, field := range fields {
+			if !replaceField(old, field) {
+				section.Items = append(section.Items, field)
+			}
+		}
 	}
-	candidate, err = applyEnvironment(candidate)
-	if err != nil {
-		return nil, Config{}, err
+	return renderSettings(root, doc)
+}
+
+func keyValues(items []parser.Item) []*parser.KeyValue {
+	var out []*parser.KeyValue
+	for _, item := range items {
+		if kv, ok := item.(*parser.KeyValue); ok {
+			out = append(out, kv)
+		}
 	}
-	if err = candidate.Validate(); err != nil {
-		return nil, Config{}, err
+	return out
+}
+
+func replaceField(old []*parser.KeyValue, field *parser.KeyValue) bool {
+	for _, kv := range old {
+		if len(kv.Name) == 1 && strings.EqualFold(kv.Name[0], field.Name[0]) {
+			kv.Value.X = field.Value.X
+			return true
+		}
 	}
-	return out.Bytes(), candidate, nil
+	return false
 }
 
 func watchKey(key parser.Key) bool {
 	return len(key) == 1 && strings.EqualFold(key[0], "watch")
-}
-
-func sameWatchKey(a, b parser.Key) bool {
-	return len(a) == 1 && len(b) == 1 && strings.EqualFold(a[0], b[0])
 }

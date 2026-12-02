@@ -173,6 +173,9 @@ it("renders Protected folders and scrolls its category into view", async () => {
   expect(selected.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(location.hash).toBe("#protected-folders");
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  const selected = within(nav).getByRole("button", { name: "Protected folders" });
+  expect(vi.mocked(selected.scrollIntoView).mock.contexts).toContain(selected);
 });
 
 it.each([
@@ -608,14 +611,11 @@ it("adds a watched folder and offers a restart", async () => {
     tags: [],
     exclude: ["private"],
     exclude_patterns: ["*.tmp"],
-    default_excludes: true,
+    default_excludes: false,
   };
   serve({
-    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
-    "DELETE /api/v1/settings/watches": (_body, init) => {
-      expect(new Headers(init?.headers).get("If-Match")).toBe('"added"');
-      return Response.json({ items: [], revision: "empty", restart_required: false });
-    },
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: false }),
     "POST /api/v1/settings/watches": (body) => {
       expect(body).toEqual(folder);
       return Response.json({ items: [folder], revision: "added", restart_required: true });
@@ -630,24 +630,24 @@ it("adds a watched folder and offers a restart", async () => {
     target: { value: "private" },
   });
   await fireEvent.input(screen.getByLabelText("Glob exclusions"), { target: { value: "*.tmp" } });
+  await fireEvent.click(
+    screen.getByRole("checkbox", { name: "Exclude partial and conflict files" }),
+  );
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await screen.findByText("Restart required");
   expect(screen.getByText("Exclusions: private, *.tmp")).toBeTruthy();
   expect(screen.getByText("Restart required")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
-  await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Remove folder" }));
-  expect(await screen.findByText("No watched folders")).toBeTruthy();
 });
 
-it("preserves literal exclusions with newlines when changing the destination", async () => {
+it("keeps exclusions that hold line breaks when the folder changes", async () => {
   const folder = {
     name: "inbox",
     source: "/imports",
     destination: "/Inbox",
     tags: [],
-    exclude: ["private\nnotes"],
-    exclude_patterns: [],
+    exclude: ["private\nnotes", "cache", "Icon\r"],
+    exclude_patterns: ["draft\n*", "*.tmp"],
     default_excludes: true,
   };
   const save = vi.fn((body: Record<string, unknown>) =>
@@ -661,70 +661,16 @@ it("preserves literal exclusions with newlines when changing the destination", a
   open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
   await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Changed" } });
+  const lines = screen.getByLabelText("Literal exclusions");
+  expect(lines).toHaveProperty("value", "cache");
+  await fireEvent.input(lines, { target: { value: "cache\nadded" } });
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   expect(save.mock.calls[0]?.[0]).toMatchObject({
     destination: "/Changed",
-    exclude: ["private\nnotes"],
+    exclude: ["cache", "added", "private\nnotes", "Icon\r"],
+    exclude_patterns: ["draft\n*", "*.tmp"],
   });
-});
-
-it("edits exclusions with line breaks apart from one-line exclusions", async () => {
-  const folder = {
-    name: "inbox",
-    source: "/imports",
-    destination: "/Inbox",
-    tags: [],
-    exclude: ["private\nnotes", "a\\new", "Icon\r", "back\\new\nline", "old\nrule"],
-    exclude_patterns: ["*.tmp", "draft\n*"],
-    default_excludes: true,
-  };
-  const save = vi.fn((body: Record<string, unknown>) =>
-    Response.json({ items: [body], revision: "new", restart_required: true }),
-  );
-  serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [folder], revision: "old", restart_required: false }),
-    "PUT /api/v1/settings/watches": save,
-  });
-  open("watched-folders");
-  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-  const lines = screen.getByLabelText("Literal exclusions");
-  expect(lines).toHaveProperty("value", "a\\new");
-  await fireEvent.input(lines, { target: { value: "a\\new\nadded" } });
-  const first = screen.getByLabelText("Literal exclusions with line breaks 1");
-  expect(first).toHaveProperty("value", "private\\nnotes");
-  await fireEvent.input(first, { target: { value: "private\\nletters" } });
-  await fireEvent.input(screen.getByLabelText("Literal exclusions with line breaks 4"), {
-    target: { value: "" },
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(save).toHaveBeenCalledOnce());
-  expect(save.mock.calls[0]?.[0]).toMatchObject({
-    exclude: ["a\\new", "added", "private\nletters", "Icon\r", "back\\new\nline"],
-    exclude_patterns: ["*.tmp", "draft\n*"],
-  });
-});
-
-it("adds a watched folder without the built-in exclusions", async () => {
-  const save = vi.fn((_body: Record<string, unknown>) =>
-    Response.json({ items: [], restart_required: true }),
-  );
-  serve({
-    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
-    "POST /api/v1/settings/watches": save,
-  });
-  open("watched-folders");
-  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
-  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
-  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
-  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Inbox" } });
-  await fireEvent.click(
-    screen.getByRole("checkbox", { name: "Exclude partial and conflict files" }),
-  );
-  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(save).toHaveBeenCalledOnce());
-  expect(save.mock.calls[0]?.[0]).toMatchObject({ default_excludes: false });
 });
 
 it.each([
@@ -735,12 +681,13 @@ it.each([
   ],
   [
     "/Inbox/..",
-    'watched destination "/Inbox/..": invalid name',
+    'watched destination "/Inbox/..": invalid name: ".."',
     "Destination has an invalid folder name",
   ],
 ])("shows the error for destination %s beside its field", async (destination, detail, message) => {
   serve({
-    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: false }),
     "POST /api/v1/settings/watches": () => Response.json({ detail }, { status: 422 }),
   });
   open("watched-folders");
@@ -756,33 +703,32 @@ it.each([
   expect(field.getAttribute("aria-invalid")).toBe("true");
 });
 
-it("refreshes watched folders when a restart is no longer required", async () => {
+it.each([
+  ["restart_not_required", 409, "No restart is required."],
+  [
+    "loopback_only",
+    403,
+    "Run docbank daemon restart on the computer running Docbank, then sign in again.",
+  ],
+])("handles %s when restarting watched folders", async (code, status, detail) => {
   let pending = true;
   serve({
-    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: pending }),
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: pending }),
     "POST /api/v1/settings/restart": () => {
-      pending = false;
-      return Response.json(
-        { code: "restart_not_required", detail: "No restart is required." },
-        { status: 409 },
-      );
+      if (code === "restart_not_required") pending = false;
+      return Response.json({ code, detail }, { status });
     },
   });
   open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull());
-});
-
-it("shows restart instructions for watched folders on a remote connection", async () => {
-  const detail = "Run docbank daemon restart on the computer running Docbank, then sign in again.";
-  serve({
-    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: true }),
-    "POST /api/v1/settings/restart": () =>
-      Response.json({ code: "loopback_only", detail }, { status: 403 }),
-  });
-  open("watched-folders");
-  await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
-  expect(await screen.findByText(detail)).toBeTruthy();
+  if (code === "restart_not_required") {
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull(),
+    );
+  } else {
+    expect(await screen.findByText(detail)).toBeTruthy();
+  }
 });
 
 const inbox = {
@@ -795,7 +741,17 @@ const inbox = {
   default_excludes: true,
 };
 
-it("keeps saved watched folders removable when tags cannot load", async () => {
+it.each([
+  ["first page", { items: [], listed: 0, total: 0 }],
+  [
+    "later page",
+    {
+      items: [{ id: "tag-one", name: "One", revision: 1, assignment_count: 0 }],
+      listed: 1,
+      total: 2,
+    },
+  ],
+])("keeps saved watched folders removable when the %s of tags fails", async (_page, tagPage) => {
   const remove = vi.fn((_body: Record<string, unknown>, _init?: RequestInit) =>
     Response.json({ items: [], revision: "empty", restart_required: true }),
   );
@@ -804,15 +760,20 @@ it("keeps saved watched folders removable when tags cannot load", async () => {
       Response.json({ items: [inbox], revision: "one", restart_required: false }),
     "DELETE /api/v1/settings/watches": remove,
   });
-  const { tags } = open("watched-folders", {}, { error: "tags failed", total: 2 });
+  const { tags } = open("watched-folders", {}, { error: "tags failed", ...tagPage });
   expect(await screen.findByText("/imports")).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
   expect(screen.getByText("Couldn't load tags")).toBeTruthy();
-  expect(screen.getByRole("combobox", { name: "Add tag" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("combobox", { name: "Add tag" })).toHaveProperty(
+    "disabled",
+    tagPage.total === 0,
+  );
   expect(screen.getByRole("button", { name: "Remove Receipts" })).toBeTruthy();
   expect(tags.onloadmore).not.toHaveBeenCalled();
-  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(tags.onload).toHaveBeenCalledOnce();
+  if (tagPage.total === 0) {
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(tags.onload).toHaveBeenCalledOnce();
+  }
   await fireEvent.click(screen.getByRole("button", { name: "Remove folder" }));
   expect(await screen.findByText("No watched folders")).toBeTruthy();
   expect(new Headers(remove.mock.calls[0]?.[1]?.headers).get("If-Match")).toBe('"one"');

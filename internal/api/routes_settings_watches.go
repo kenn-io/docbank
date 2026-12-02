@@ -117,17 +117,8 @@ func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) 
 	if err != nil && !ingest.CheckoutPathMissing(err) {
 		return err
 	}
-	if err == nil {
-		if !info.IsDir() {
-			return errors.New("source must be a directory")
-		}
-		root, err := os.OpenRoot(watch.Source)
-		if err != nil {
-			return err
-		}
-		if err := root.Close(); err != nil {
-			return err
-		}
+	if err == nil && !info.IsDir() {
+		return errors.New("source must be a directory")
 	}
 	overlap, err := ingest.PathsOverlap(ctx, watch.Source, d.VaultRoot)
 	if err != nil && !ingest.CheckoutPathMissing(err) {
@@ -154,9 +145,6 @@ func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) 
 	for _, store := range stores {
 		if store.Role == "primary" || store.Kind != "filesystem" || store.Lifecycle == "detached" {
 			continue
-		}
-		if d.BlobRegistry == nil {
-			return fmt.Errorf("storage binding %q is unavailable", store.Binding)
 		}
 		binding, ok := d.BlobRegistry.Binding(store.Binding)
 		if !ok {
