@@ -229,25 +229,24 @@ func TestBackfillCapsIdleDelay(t *testing.T) {
 }
 
 func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
+	t.Parallel()
 	for offset := time.Duration(0); offset < backfillMaxRetryDelay; offset += 15 * time.Second {
 		t.Run(offset.String(), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				catalog := newBackedOffCatalog(5)
-				assertNewTargetProcessedPromptly(t, catalog, "m0000", "z", offset)
-				if offset == 0 {
-					for i, at := range catalog.times["m0000"][1:] {
-						delay := min(backfillFirstRetryDelay<<min(i, 7), backfillMaxRetryDelay)
-						assert.GreaterOrEqual(t, at.Sub(catalog.times["m0000"][i]), delay)
-					}
+			t.Parallel()
+			catalog := newBackedOffCatalog(5)
+			assertNewTargetProcessedPromptly(t, catalog, "m0000", "z", offset)
+			if offset == 0 {
+				for i, at := range catalog.times["m0000"][1:] {
+					delay := min(backfillFirstRetryDelay<<min(i, 7), backfillMaxRetryDelay)
+					assert.GreaterOrEqual(t, at.Sub(catalog.times["m0000"][i]), delay)
 				}
-			})
+			}
 		})
 	}
 	t.Run("multiple pages", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			catalog := newBackedOffCatalog(3000)
-			assertNewTargetProcessedPromptly(t, catalog, "m2999", "z", 5*time.Minute)
-		})
+		t.Parallel()
+		catalog := newBackedOffCatalog(3000)
+		assertNewTargetProcessedPromptly(t, catalog, "m2999", "z", 5*time.Minute)
 	})
 }
 
@@ -265,43 +264,47 @@ func newBackedOffCatalog(n int) *fakeBackfillCatalog {
 // assertNewTargetProcessedPromptly runs a page-10 lane until failing has been
 // tried eight times, adds key offset later, and requires it within 30 seconds.
 func assertNewTargetProcessedPromptly(t *testing.T, catalog *fakeBackfillCatalog, failing, key string, offset time.Duration) {
-	backfill := newTestBackfill(catalog, 10, false)
-	backfill.IdleDelay = time.Second
-	var revision atomic.Uint64
-	backfill.WriteRevision = revision.Load
-	ctx, cancel := context.WithCancel(t.Context())
-	boundBackfillLists(t, backfill, cancel)
-	done := make(chan error, 1)
-	go func() { done <- backfill.Run(ctx) }()
-	defer func() {
-		cancel()
-		assert.ErrorIs(t, <-done, context.Canceled)
-	}()
-	attempts := func() int {
-		catalog.mu.Lock()
-		defer catalog.mu.Unlock()
-		return catalog.attempts[failing]
-	}
-	for seconds := 0; seconds < 1000 && attempts() < 8; seconds++ {
-		time.Sleep(time.Second)
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		backfill := newTestBackfill(catalog, 10, false)
+		backfill.IdleDelay = time.Second
+		var revision atomic.Uint64
+		backfill.WriteRevision = revision.Load
+		ctx, cancel := context.WithCancel(t.Context())
+		boundBackfillLists(t, backfill, cancel)
+		done := make(chan error, 1)
+		go func() { done <- backfill.Run(ctx) }()
+		defer func() {
+			cancel()
+			assert.ErrorIs(t, <-done, context.Canceled)
+		}()
+		attempts := func() int {
+			catalog.mu.Lock()
+			defer catalog.mu.Unlock()
+			return catalog.attempts[failing]
+		}
+		for seconds := 0; seconds < 1000 && attempts() < 8; seconds++ {
+			time.Sleep(time.Second)
+			synctest.Wait()
+		}
+		require.Equal(t, 8, attempts())
+		time.Sleep(offset)
 		synctest.Wait()
-	}
-	require.Equal(t, 8, attempts())
-	time.Sleep(offset)
-	synctest.Wait()
-	catalog.mu.Lock()
-	catalog.keys = append(catalog.keys, key)
-	catalog.mu.Unlock()
-	revision.Add(1)
-	time.Sleep(30 * time.Second)
-	synctest.Wait()
-	catalog.mu.Lock()
-	processed := catalog.done[key]
-	catalog.mu.Unlock()
-	assert.True(t, processed, "new target should be processed within 30 seconds")
+		catalog.mu.Lock()
+		catalog.keys = append(catalog.keys, key)
+		catalog.mu.Unlock()
+		revision.Add(1)
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		catalog.mu.Lock()
+		processed := catalog.done[key]
+		catalog.mu.Unlock()
+		assert.True(t, processed, "new target should be processed within 30 seconds")
+	})
 }
 
 func testBackfillFailedRetrySettles(t *testing.T) {
+	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		catalog := newFakeBackfillCatalog("m")
 		catalog.failing["m"] = 1000
@@ -337,6 +340,7 @@ func testBackfillFailedRetrySettles(t *testing.T) {
 }
 
 func TestBackfillPacesBackedOffPagesWithoutRevision(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		catalog := newBackedOffCatalog(3000)
 		backfill := newTestBackfill(catalog, 50, false)
