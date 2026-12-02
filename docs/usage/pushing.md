@@ -253,6 +253,13 @@ mode starts, push keeps running and reads those hashes on the first scan that
 has files to push. When the daemon does answer at startup, a wrong key or a push
 name still used by a configured daemon watch still fails immediately.
 
+Watch mode warns once when temporary failures begin and reports recovery when an
+upload receives a receipt or the daemon's file list confirms a failed upload's bytes.
+If only the file list failed, the next confirmed file reports recovery. The final
+`waiting` count includes attempted uploads without confirmation whose files the
+last completed scan saw. An upload interrupted by Ctrl+C can count as waiting
+even if the daemon saved it; a later push confirms it.
+
 To stop a watch, press Ctrl+C. Push prints the final count and exits
 successfully unless some files failed. When the daemon rejects a file, push
 reports the failure and retries the file when it changes or when push restarts. If the document is in trash, watch mode retries after the longer of the settle time and one second. Once the document is restored, push uploads the pending file and clears that failure.

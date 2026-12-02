@@ -294,6 +294,7 @@ func watchMountForRoot(root *os.Root) (watchMount, error) {
 // Watcher scans one configured local inbox. Settled observations are in memory,
 // so a restart begins a new settle window. Prompt mode skips that delay.
 type Watcher struct {
+	scanComplete func(map[string]struct{})
 	// AfterImport runs outside the mutation gate after a committed add or update.
 	// Failed admissions are retried on subsequent reconciliation scans.
 	AfterImport      func(context.Context, store.Node) error
@@ -1189,6 +1190,9 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 		if _, exists := seen[rel]; !exists {
 			delete(w.rejected, rel)
 		}
+	}
+	if w.scanComplete != nil {
+		w.scanComplete(seen)
 	}
 	return true, nil
 }

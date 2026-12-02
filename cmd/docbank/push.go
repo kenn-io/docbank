@@ -97,6 +97,10 @@ func readPushKey(keyFile string) (string, error) {
 func runPush(cmd *cobra.Command, connection *daemonconn.Connection, opts pushOptions) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return runPushWithContext(ctx, cmd, connection, opts)
+}
+
+func runPushWithContext(ctx context.Context, cmd *cobra.Command, connection *daemonconn.Connection, opts pushOptions) error {
 	opts.Progress = func(ref, outcome string) error {
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", outcome, strconv.QuoteToASCII(ref)); err != nil {
 			return fmt.Errorf("writing push progress: %w", err)
@@ -109,6 +113,18 @@ func runPush(cmd *cobra.Command, connection *daemonconn.Connection, opts pushOpt
 		}
 		return nil
 	}
+	opts.Outage = func(err error) error {
+		var writeErr error
+		if err != nil {
+			_, writeErr = fmt.Fprintf(cmd.ErrOrStderr(), "push temporarily unavailable: %v\n", err)
+		} else {
+			_, writeErr = fmt.Fprintln(cmd.ErrOrStderr(), "push recovered")
+		}
+		if writeErr != nil {
+			return fmt.Errorf("writing push outage: %w", writeErr)
+		}
+		return nil
+	}
 	report, runErr := executePush(ctx, connection, opts)
 	interrupted := ctx.Err() != nil && cmd.Context().Err() == nil
 	if interrupted && opts.Watch && errors.Is(runErr, context.Canceled) {
@@ -117,9 +133,13 @@ func runPush(cmd *cobra.Command, connection *daemonconn.Connection, opts pushOpt
 			runErr = fmt.Errorf("%w: %d failed", errPushFilesFailed, report.Failed)
 		}
 	}
+	waiting := ""
+	if opts.Watch {
+		waiting = fmt.Sprintf(", waiting %d", report.Waiting)
+	}
 	_, outputErr := fmt.Fprintf(cmd.OutOrStdout(),
-		"added %d, updated %d, unchanged %d, failed %d\n",
-		report.Added, report.Updated, report.Skipped, report.Failed)
+		"added %d, updated %d, unchanged %d, failed %d%s\n",
+		report.Added, report.Updated, report.Skipped, report.Failed, waiting)
 	if outputErr != nil {
 		outputErr = fmt.Errorf("writing push summary: %w", outputErr)
 	}
