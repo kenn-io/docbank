@@ -980,6 +980,7 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID,
 		authority.Lease.FencingToken, now))
 
+	s.invalidateVectorCache(record.VectorSpace.ID, "")
 	stored.ID = hashVectorIndexTest("corrupt-semantic-search-generation")
 	stored.Bytes = []byte("corrupt")
 	require.NoError(t, putVectorIndexGenerationForTest(t, s, stored))
