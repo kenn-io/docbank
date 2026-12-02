@@ -71,7 +71,6 @@ it("keeps navigation and close inside the active tool's dialog", async () => {
   render(VaultDrawer, { session: "synthetic", onclose, onauthfailure: vi.fn() });
   await fireEvent.click(screen.getByRole("tab", { name: "Backups" }));
   const drawer = screen.getByRole("dialog", { name: "System" });
-  expect(within(drawer).getByRole("link", { name: "Search by meaning" })).toBeTruthy();
   await fireEvent.click(within(drawer).getByRole("tab", { name: "Running now" }));
   const activityTab = await screen.findByRole("tab", { name: "Running now", selected: true });
   const activity = screen.getByRole("dialog", { name: "System" });

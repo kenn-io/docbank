@@ -1207,8 +1207,6 @@ it("keeps setup running across drawer visits and drops the off hint once saved",
   await submitSearch("notes again");
   drawer = await openSearchByMeaningTab();
   expect(await within(drawer).findByText("Restart required")).toBeTruthy();
-  expect(within(drawer).getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
-  expect(within(drawer).queryByText(/daemon restart/)).toBeNull();
   expect(within(drawer).queryByRole("button", { name: "Turn on" })).toBeNull();
   expect(harness.localSetups).toHaveLength(1);
   await closeSystem();

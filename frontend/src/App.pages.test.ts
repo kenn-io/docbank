@@ -298,11 +298,10 @@ it("opens Settings from the header gear", async () => {
   serveSettings(start());
   await screen.findByText("No documents yet");
   await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  const main = await screen.findByRole("main", { name: "Settings" });
+  await screen.findByRole("main", { name: "Settings" });
   expect(screen.getByRole("button", { name: "Documents" }).getAttribute("aria-current")).toBeNull();
   expect(location.pathname).toBe("/settings");
   expect(location.hash).toBe("#backups");
-  expect(await within(main).findByRole("button", { name: "Back up now" })).toBeTruthy();
   history.back();
   await screen.findByText("No documents yet");
 });

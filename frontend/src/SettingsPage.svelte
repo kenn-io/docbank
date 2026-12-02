@@ -98,8 +98,6 @@
   }
 </script>
 
-<svelte:window onhashchange={() => (active = fromHash())} />
-
 <div class="settings-page">
   <SettingsLayout {categories} bind:active>
     {#snippet panel(id)}

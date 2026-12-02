@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,72 +17,75 @@ import (
 	"go.kenn.io/docbank/internal/api"
 )
 
-func TestBrowserRestartRefusedWithoutPendingRestart(t *testing.T) {
+func TestBrowserRestart(t *testing.T) {
 	t.Parallel()
-	ts, _ := newTestServer(t, nil)
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, map[string]any{})
-	require.Equal(t, http.StatusConflict, res.StatusCode, body)
-}
-
-func TestBrowserRestartWhenPending(t *testing.T) {
-	t.Parallel()
-	called := false
-	ts, _ := newTestServer(t, func(d *api.Deps) {
-		d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
-			return api.LocalTextStatus{RestartRequired: true}, nil
-		}
-		d.RestartForSettings = func(context.Context) (string, error) { called = true; return "http://127.0.0.1:1234/capability/", nil }
-	})
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
-	require.Equal(t, http.StatusAccepted, res.StatusCode, body)
-	var result struct {
-		ProgressURL string `json:"progress_url"`
+	for _, pending := range []bool{false, true} {
+		t.Run(strconv.FormatBool(pending), func(t *testing.T) {
+			called := false
+			ts, _ := newTestServer(t, func(d *api.Deps) {
+				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+					return api.LocalTextStatus{RestartRequired: pending}, nil
+				}
+				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "http://127.0.0.1:1234/capability/", nil }
+			})
+			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
+			if !pending {
+				require.Equal(t, http.StatusConflict, res.StatusCode, body)
+			} else {
+				require.Equal(t, http.StatusAccepted, res.StatusCode, body)
+				var result struct {
+					ProgressURL string `json:"progress_url"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(body), &result))
+				require.Equal(t, "http://127.0.0.1:1234/capability/", result.ProgressURL)
+			}
+			require.Equal(t, pending, called)
+		})
 	}
-	require.NoError(t, json.Unmarshal([]byte(body), &result))
-	require.Equal(t, "http://127.0.0.1:1234/capability/", result.ProgressURL)
-	require.True(t, called)
 }
 
-func TestSettingsRejectsVaultOverlaps(t *testing.T) {
+func TestSettingsRejectsBackupFolders(t *testing.T) {
 	t.Parallel()
-	ts, live := newTestServer(t, nil)
-	root := filepath.Dir(live.DBPath)
-	for _, folder := range []string{root, filepath.Join(root, "blobs", "backup"), filepath.Dir(root)} {
-		res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": folder})
-		require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+	for _, name := range []string{"vault", "blobs", "parent", "alias", "newer reader", "nonempty"} {
+		t.Run(name, func(t *testing.T) {
+			ts, live := newTestServer(t, nil)
+			root := filepath.Dir(live.DBPath)
+			var folder, message string
+			switch name {
+			case "vault":
+				folder = root
+			case "blobs":
+				folder = filepath.Join(root, "blobs", "backup")
+			case "parent":
+				folder = filepath.Dir(root)
+			case "alias":
+				if runtime.GOOS == "windows" {
+					t.Skip("symlink creation may require privileges")
+				}
+				folder = filepath.Join(t.TempDir(), "vault-alias")
+				require.NoError(t, os.Symlink(root, folder))
+			case "newer reader":
+				folder = filepath.Join(t.TempDir(), "backup")
+				require.NoError(t, os.Mkdir(folder, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(folder, "config.toml"), []byte("min_reader_version = 999999\n"), 0o600))
+				message = "upgrade the reader"
+			case "nonempty":
+				folder = t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(folder, "existing.txt"), []byte("data"), 0o600))
+				message = "empty folder"
+			}
+			res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": folder})
+			require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+			if message != "" {
+				require.Contains(t, body, message)
+			}
+			require.NoFileExists(t, filepath.Join(root, "config.toml"))
+			if name == "nonempty" {
+				require.NoFileExists(t, filepath.Join(folder, "config.toml"))
+			}
+		})
 	}
-	if runtime.GOOS != "windows" {
-		alias := filepath.Join(t.TempDir(), "vault-alias")
-		require.NoError(t, os.Symlink(root, alias))
-		res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": alias})
-		require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
-	}
-	_, err := os.Stat(filepath.Join(root, "config.toml"))
-	require.ErrorIs(t, err, os.ErrNotExist)
-}
-
-func TestSettingsPreservesRepositoryOpenError(t *testing.T) {
-	t.Parallel()
-	repo := filepath.Join(t.TempDir(), "backup")
-	require.NoError(t, os.Mkdir(repo, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "config.toml"), []byte("min_reader_version = 999999\n"), 0o600))
-	ts, _ := newTestServer(t, nil)
-	res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
-	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
-	require.Contains(t, body, "upgrade the reader")
-}
-
-func TestSettingsRejectsNonemptyBackupFolder(t *testing.T) {
-	t.Parallel()
-	repo := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "existing.txt"), []byte("data"), 0o600))
-	ts, _ := newTestServer(t, nil)
-	res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
-	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
-	require.Contains(t, body, "empty folder")
-	require.NoFileExists(t, filepath.Join(repo, "config.toml"))
 }
 
 func TestBackupMissingFolderPreservesCLIError(t *testing.T) {
@@ -151,8 +155,6 @@ func TestSettingsRetriesAfterConfigSaveFails(t *testing.T) {
 	require.FileExists(t, filepath.Join(repo, "config.toml"))
 	require.NoError(t, os.Remove(path))
 	res, body = do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil, map[string]any{})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 }
 

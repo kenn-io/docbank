@@ -60,9 +60,9 @@ and Trash open full pages at `/searches`, `/productions`, `/imports`, and
 `/trash`. Browser Back and Forward keep you on the right page. Reloading also
 keeps the page when you sign in with an API key, while `docbank web` starts at
 the root. Under **Export**, you can choose **Download files…** or
-**Bates-numbered PDFs…**. **System** includes **Disk use** and **Running now**,
-and links to **Backups**, **Protected folders**, and **Search by meaning** in
-Settings. On a narrow screen, choose **Open navigation** to reveal the same menu.
+**Bates-numbered PDFs…**. **System** has **Disk use**, **Running now**, and
+**Backups** tabs, plus links to **Search by meaning** and **Protected folders**
+in Settings. On a narrow screen, choose **Open navigation** to reveal the same menu.
 
 Folder breadcrumbs let you jump straight to any parent folder. Each file shows
 an icon and a plain type name, so you do not need to recognize its media type.
@@ -1111,7 +1111,7 @@ reloads and shows **Changed in another window.**
 
 ## Inspect backup snapshots
 
-Choose **Settings → Backups** to inspect the recovery points in the repository
+Choose **System → Backups** to inspect the recovery points in the repository
 selected in [Settings](#change-settings) or by `[backup] repo` in
 `config.toml`. The section shows the repository
 path and repository ID so you can tell which repository you are inspecting.

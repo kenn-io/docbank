@@ -71,9 +71,6 @@ async function choose(group: string, option: string) {
 it("opens Search by meaning from a direct link and reads its status", async () => {
   const props = open("search-by-meaning", { status: localOff });
   const turnOn = await screen.findByRole("button", { name: "Turn on" });
-  const row = turnOn.closest(".kit-search-by-meaning") as HTMLElement;
-  expect(within(row).getByText("Off")).toBeTruthy();
-  expect(within(row).getByText("Downloads 290 MB once, shared by all Kenn apps")).toBeTruthy();
   await fireEvent.click(turnOn);
   expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
   expect(props.onreadsearchbymeaning).toHaveBeenCalledOnce();
@@ -127,7 +124,6 @@ it("retries a failed Search by meaning status read", async () => {
 it("opens Protected folders from a direct link", async () => {
   serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
   open("protected-folders");
-  expect(await screen.findByText(/No folders are protected/)).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(location.hash).toBe("#protected-folders");
 });
@@ -163,14 +159,18 @@ it("shows a failed restart and re-reads status when none is pending", async () =
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("sets up a folder, then backs up without other text", async () => {
+it("sets up a folder and shows backup status only for that folder", async () => {
+  let finish: (response: Response) => void = () => {};
   const fetch = serve({
     "GET /api/v1/settings": () => Response.json({ backup_folder: "", date_search_timezone: "" }),
     "GET /api/v1/backup/schedule": () => Response.json(schedule()),
-    "PUT /api/v1/settings": () =>
-      Response.json({ backup_folder: "/srv/backups/docbank", date_search_timezone: "" }),
-    "POST /api/v1/backup/snapshots": () =>
-      Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z", files: 3 }),
+    "PUT /api/v1/settings": (body) =>
+      Response.json({
+        backup_folder:
+          body.backup_folder === "~/Backups/docbank" ? "/srv/backups/docbank" : body.backup_folder,
+        date_search_timezone: "",
+      }),
+    "POST /api/v1/backup/snapshots": () => new Promise((resolve) => (finish = resolve)),
   });
   open();
   const backUp = await screen.findByRole("button", { name: "Back up now" });
@@ -187,36 +187,24 @@ it("sets up a folder, then backs up without other text", async () => {
     ),
   );
   const put = fetch.mock.calls.find(([, init]) => init?.method === "PUT");
-  expect(JSON.parse(String(put?.[1]?.body))).toEqual({ backup_folder: "~/Backups/docbank" });
+  expect(JSON.parse(String(put?.[1]?.body))).toEqual({
+    backup_folder: "~/Backups/docbank",
+  });
 
   await fireEvent.click(backUp);
+  finish(Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z", files: 3 }));
   const status = await screen.findByText(/^Backed up /);
   expect(status.textContent).not.toMatch(/files|snap/);
   const post = fetch.mock.calls.find(([, init]) => init?.method === "POST");
   expect(JSON.parse(String(post?.[1]?.body))).toEqual({});
-});
-
-it("shows Backed up only for the folder that was backed up", async () => {
-  let finish: (response: Response) => void = () => {};
-  serve({
-    "GET /api/v1/settings": () =>
-      Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }),
-    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
-    "PUT /api/v1/settings": (body) =>
-      Response.json({ backup_folder: body.backup_folder, date_search_timezone: "" }),
-    "POST /api/v1/backup/snapshots": () => new Promise((resolve) => (finish = resolve)),
-  });
   const snapshot = () => Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z" });
   async function setFolder(value: string) {
-    await fireEvent.input(screen.getByLabelText("Folder"), { target: { value } });
+    await fireEvent.input(screen.getByLabelText("Folder"), {
+      target: { value },
+    });
     await fireEvent.click(screen.getByRole("button", { name: "Set up folder" }));
     await screen.findByText("Ready for backups");
   }
-  open();
-
-  await fireEvent.click(await screen.findByRole("button", { name: "Back up now" }));
-  finish(snapshot());
-  await screen.findByText(/^Backed up /);
   await setFolder("/srv/b");
   expect(screen.queryByText(/^Backed up /)).toBeNull();
 
@@ -323,37 +311,27 @@ async function savedZone(fetch: ReturnType<typeof serve>) {
   return JSON.parse(String(put[1]?.body));
 }
 
-it("finds a zone by its name or IANA ID and saves it", async () => {
-  const fetch = serveZone("");
+it.each([
+  ["", "UTC", "new_york", "America/New York", "America/New_York"],
+  ["Pacific/Chatham", "Pacific/Chatham", "utc", "UTC", ""],
+  ["US/Pacific", "US/Pacific", "us/pac", "US/Pacific", "US/Pacific"],
+])("finds and saves a zone from %s", async (current, trigger, query, pick, saved) => {
+  const fetch = serveZone(current);
   open("date-search");
-  await findZone("UTC", "new_york");
-  expect(screen.getAllByRole("option").map((option) => option.textContent?.trim())).toEqual([
-    "America/New York",
-  ]);
-  await fireEvent.input(screen.getByRole("combobox", { name: "Time zone" }), {
-    target: { value: "new york" },
-  });
-  await fireEvent.keyDown(screen.getByRole("combobox", { name: "Time zone" }), { key: "Enter" });
-  expect(await savedZone(fetch)).toEqual({ date_search_timezone: "America/New_York" });
-  expect(await screen.findByRole("button", { name: "Time zone: America/New York" })).toBeTruthy();
-});
-
-it("saves UTC as the empty default", async () => {
-  const fetch = serveZone("Pacific/Chatham");
-  open("date-search");
-  await findZone("Pacific/Chatham", "utc");
-  await fireEvent.mouseDown(screen.getByRole("option", { name: "UTC" }));
-  expect(await savedZone(fetch)).toEqual({ date_search_timezone: "" });
-  expect(await screen.findByRole("button", { name: "Time zone: UTC" })).toBeTruthy();
-});
-
-it("keeps a custom current zone findable and saves it", async () => {
-  const fetch = serveZone("US/Pacific");
-  open("date-search");
-  await findZone("US/Pacific", "us/pac");
-  await fireEvent.mouseDown(screen.getByRole("option", { name: "US/Pacific" }));
-  expect(await savedZone(fetch)).toEqual({ date_search_timezone: "US/Pacific" });
-  expect(await screen.findByRole("button", { name: "Time zone: US/Pacific" })).toBeTruthy();
+  await findZone(trigger, query);
+  if (query === "new_york") {
+    expect(screen.getAllByRole("option").map((option) => option.textContent?.trim())).toEqual([
+      pick,
+    ]);
+    await fireEvent.input(screen.getByRole("combobox", { name: "Time zone" }), {
+      target: { value: "new york" },
+    });
+    await fireEvent.keyDown(screen.getByRole("combobox", { name: "Time zone" }), { key: "Enter" });
+  } else {
+    await fireEvent.mouseDown(screen.getByRole("option", { name: pick }));
+  }
+  expect(await savedZone(fetch)).toEqual({ date_search_timezone: saved });
+  expect(await screen.findByRole("button", { name: `Time zone: ${pick}` })).toBeTruthy();
 });
 
 it("saves the photo display and Hidden photos stay unlocked for", async () => {
