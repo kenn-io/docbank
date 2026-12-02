@@ -418,7 +418,6 @@ func TestWatcherWaitsForStabilityAndUpdatesTheSameMovedNode(t *testing.T) {
 	sourceBytes, err := os.ReadFile(sourcePath)
 	require.NoError(t, err)
 	assert.Equal(t, expectedUpdatedContent, sourceBytes)
-
 }
 
 func TestWatcherWildcardExclusionRemainsLiteral(t *testing.T) {
