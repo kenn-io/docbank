@@ -292,7 +292,7 @@
     gap: var(--space-2);
     width: 100%;
     overflow-wrap: anywhere;
-    border-bottom: 1px solid var(--border-subtle);
+    border-bottom: 1px solid var(--border-muted);
     padding-bottom: var(--space-4);
   }
   .watch :global(button) {
@@ -375,7 +375,7 @@
     justify-items: start;
     gap: var(--space-2);
     width: 100%;
-    border-top: 1px solid var(--border-subtle);
+    border-top: 1px solid var(--border-muted);
     padding-top: var(--space-4);
     font-weight: var(--font-weight-medium);
   }
