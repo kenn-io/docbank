@@ -112,6 +112,7 @@ func TestScreenClaimsAcrossInterfacesRestartsAndDays(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	require.Equal(t, 202, postEvent(t, handler, screenBody("settings", "web")).Code)
 	require.Equal(t, 202, postEvent(t, handler, screenBody("search", "tui")).Code)
 	require.NoError(t, reporter.Close())
 	reporter, handler = makeHandler()
@@ -133,31 +134,15 @@ func TestScreenClaimsAcrossInterfacesRestartsAndDays(t *testing.T) {
 	require.NoError(t, reporter.Close())
 	mu.Lock()
 	defer mu.Unlock()
-	require.Len(t, events, 6)
-	assert.Equal(t, "browse", events[5]["screen"])
-	assert.Equal(t, "web", events[5]["surface"])
+	require.Len(t, events, 7)
+	assert.Equal(t, "browse", events[6]["screen"])
+	assert.Equal(t, "web", events[6]["surface"])
 	assert.Equal(t, "browse", events[0]["screen"])
 	assert.Equal(t, "web", events[0]["surface"])
 	assert.Equal(t, "browse", events[1]["screen"])
 	assert.Equal(t, "tui", events[1]["surface"])
+	assert.Equal(t, "settings", events[2]["screen"])
 	for _, props := range events {
 		assert.NotContains(t, props, "query")
 	}
-}
-
-func TestSettingsScreenCapture(t *testing.T) {
-	enableTelemetryEnv(t)
-	var mu sync.Mutex
-	var events []map[string]any
-	collector := screenCollector(t, &mu, &events)
-	defer collector.Close()
-	dir := t.TempDir()
-	reporter := New(Options{Dir: dir, Version: "v1.2.3", apiKey: testAPIKey, endpoint: collector.URL, Logger: discardLogger()})
-	handler := CaptureHandler(reporter, dir)
-	require.Equal(t, http.StatusAccepted, postEvent(t, handler, screenBody("settings", "web")).Code)
-	require.NoError(t, reporter.Close())
-	mu.Lock()
-	defer mu.Unlock()
-	require.Len(t, events, 1)
-	require.Equal(t, "settings", events[0]["screen"])
 }

@@ -294,18 +294,6 @@ function serveSettings(fetch: ReturnType<typeof start>) {
   });
 }
 
-it("opens Settings from the header gear", async () => {
-  serveSettings(start());
-  await screen.findByText("No documents yet");
-  await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  await screen.findByRole("main", { name: "Settings" });
-  expect(screen.getByRole("button", { name: "Documents" }).getAttribute("aria-current")).toBeNull();
-  expect(location.pathname).toBe("/settings");
-  expect(location.hash).toBe("#backups");
-  history.back();
-  await screen.findByText("No documents yet");
-});
-
 it("opens Backups from the gear again and restores sections through browser history", async () => {
   serveSettings(start());
   await screen.findByText("No documents yet");
@@ -314,6 +302,9 @@ it("opens Backups from the gear again and restores sections through browser hist
   const settings = await screen.findByRole("main", { name: "Settings" });
   const current = () => within(settings).getByRole("button", { current: true }).textContent?.trim();
   expect(current()).toBe("Backups");
+  expect(screen.getByRole("button", { name: "Documents" }).getAttribute("aria-current")).toBeNull();
+  expect(location.pathname).toBe("/settings");
+  expect(location.hash).toBe("#backups");
   await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
   expect(current()).toBe("Photos");
   await fireEvent.click(gear);
@@ -326,6 +317,10 @@ it("opens Backups from the gear again and restores sections through browser hist
   history.forward();
   await waitFor(() => expect(current()).toBe("Backups"));
   expect(location.hash).toBe("#backups");
+  history.back();
+  await waitFor(() => expect(current()).toBe("Photos"));
+  history.back();
+  await screen.findByText("No documents yet");
 });
 
 it("reopens the section a System link names after another category is selected", async () => {

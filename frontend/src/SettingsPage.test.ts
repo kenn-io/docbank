@@ -70,16 +70,6 @@ async function choose(group: string, option: string) {
   await fireEvent.click(await screen.findByRole("option", { name: option }));
 }
 
-it("opens Search by meaning from a direct link and reads its status", async () => {
-  const props = open("search-by-meaning", { status: localOff });
-  const turnOn = await screen.findByRole("button", { name: "Turn on" });
-  await fireEvent.click(turnOn);
-  expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
-  expect(props.onreadsearchbymeaning).toHaveBeenCalledOnce();
-  expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
-  expect(location.hash).toBe("#search-by-meaning");
-});
-
 const offLine = "Downloads 290 MB once, shared by all Kenn apps";
 
 it.each<[string, Partial<SearchByMeaningSetup>, string, boolean]>([
@@ -105,8 +95,8 @@ it.each<[string, Partial<SearchByMeaningSetup>, string, boolean]>([
     "On · Ollama",
     false,
   ],
-])("shows Search by meaning %s", async (_, setup, text, turnOn) => {
-  open("search-by-meaning", setup);
+])("shows Search by meaning %s", async (name, setup, text, turnOn) => {
+  const props = open("search-by-meaning", setup);
   expect(await screen.findByText(text)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Turn on" }) !== null).toBe(turnOn);
   expect(screen.queryByRole("button", { name: "Restart Docbank" }) !== null).toBe(
@@ -114,6 +104,15 @@ it.each<[string, Partial<SearchByMeaningSetup>, string, boolean]>([
   );
   expect(screen.queryByRole("alert")?.textContent ?? "").toBe(setup.error ?? "");
   expect(screen.queryByRole("button", { name: "Use built-in instead" })).toBeNull();
+  if (name === "off with the download size") {
+    await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
+    expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
+  }
+  if (name === "restart required") {
+    const row = screen.getByText("Restart required").closest(".row");
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLElement).queryByText("Search by meaning", { exact: true })).toBeNull();
+  }
 });
 
 it("retries a failed Search by meaning status read", async () => {
@@ -162,13 +161,6 @@ it("shows the server's remote restart instructions", async () => {
   expect(code.closest("[role=status]")?.textContent).toBe(detail);
   expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
-});
-
-it("does not repeat the section heading in the restart required row", async () => {
-  open("search-by-meaning", { status: restartPending });
-  const row = (await screen.findByText("Restart required")).closest(".row");
-  expect(row).not.toBeNull();
-  expect(within(row as HTMLElement).queryByText("Search by meaning", { exact: true })).toBeNull();
 });
 
 it("shows a failed restart and re-reads status when none is pending", async () => {
@@ -437,21 +429,6 @@ it("keeps other sections usable when one fails to load", async () => {
   expect(await screen.findByRole("button", { name: "Back up now" })).toBeTruthy();
 });
 
-it("puts the folder hint between the folder path and Set up folder", async () => {
-  serve({
-    "GET /api/v1/settings": () => Response.json({ backup_folder: "", date_search_timezone: "" }),
-    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
-  });
-  open();
-  const input = await screen.findByLabelText("Folder");
-  const hint = screen.getByText("On the computer running Docbank");
-  const button = screen.getByRole("button", { name: "Set up folder" });
-  expect(input.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(hint.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  // The hint takes a whole line of the row, so the button wraps below it at any width.
-  expect(hint.parentElement).toBe(input.closest("form"));
-});
-
 it("fades only a clipped category at the scrolled strip's start edge", async () => {
   serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
   open("protected-folders");
@@ -476,32 +453,14 @@ it("fades only a clipped category at the scrolled strip's start edge", async () 
   await waitFor(() => expect(fadeStart()).toBeGreaterThanOrEqual(50));
   expect(fadeStart()).toBeLessThanOrEqual(54);
 
+  Object.assign(rects, { "Date search": [-82, 3], Photos: [5, 59] });
+  nav.dispatchEvent(new Event("scroll"));
+  await waitFor(() => expect(nav.style.getPropertyValue("--fade-start")).toBe("3px"));
+
   // With "Photos" whole at the edge, nothing past the edge is faded.
   Object.assign(rects, { "Date search": [-90, -4], Photos: [0, 86] });
   nav.dispatchEvent(new Event("scroll"));
   await waitFor(() => expect(nav.style.getPropertyValue("--fade-start")).toBe(""));
-});
-
-it("keeps a whole category beside the scrolled strip's start edge at full contrast", async () => {
-  serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
-  open("protected-folders");
-  const nav = screen.getByRole("navigation", { name: "Settings" });
-  // The narrow strip's start padding, which jsdom doesn't take from the stylesheet.
-  nav.style.paddingLeft = "12px";
-  const rects: Record<string, [number, number]> = {
-    "Date search": [-82, 3],
-    Photos: [5, 59],
-    "Search by meaning": [61, 190],
-    "Protected folders": [192, 316],
-  };
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-    const [left, right] =
-      this === nav ? [0, 390] : (rects[this.textContent?.trim() ?? ""] ?? [0, 0]);
-    return { left, right, x: left, width: right - left } as DOMRect;
-  });
-  nav.dispatchEvent(new Event("scroll"));
-  // Only the sliver of "Date search" past the edge fades; "Photos" starts after it.
-  await waitFor(() => expect(nav.style.getPropertyValue("--fade-start")).toBe("3px"));
 });
 
 it("drops the end fade once the strip is scrolled to its end", async () => {

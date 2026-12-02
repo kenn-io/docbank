@@ -1295,7 +1295,7 @@ it.each(["reading status", "turning on"])(
     if (step === "turning on")
       await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
     expect(await screen.findByText(/browser session expired or was rejected/)).toBeTruthy();
-    expect(screen.queryByText("Reading search status…")).toBeNull();
+    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
   },
 );
 
