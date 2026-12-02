@@ -1847,6 +1847,48 @@ func checkEmbeddingWorkerReportsCancellationAndCleanupFailure(t *testing.T, make
 	}
 }
 
+func TestEmbeddingWorkerShutdownReleasesClaim(t *testing.T) {
+	t.Parallel()
+	checkEmbeddingWorkerShutdownReleasesClaim(t, newPublicationFixture)
+}
+
+func checkEmbeddingWorkerShutdownReleasesClaim(t *testing.T, makeFixture publicationFixtureFactory) {
+	t.Helper()
+	for _, expired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expired=%t", expired), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fixture, fake, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
+				job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+				require.NoError(t, err)
+				now := time.Now()
+				worker.clock = func() time.Time { return now }
+				for range 2 {
+					ctx, cancel := context.WithCancel(t.Context())
+					fake.runtime.mutate[request.BindingID] = func(result document.EmbeddingResult) document.EmbeddingResult {
+						if expired {
+							now = now.Add(worker.leaseDuration + time.Second)
+						}
+						cancel()
+						return result
+					}
+					processed, err := worker.RunJob(ctx, job.ID)
+					cancel()
+					require.True(t, processed)
+					require.ErrorIs(t, err, context.Canceled)
+				}
+				claim, work, found, err := fixture.catalog.ClaimEmbeddingWork(t.Context(), job.ID, "next-worker", now, worker.leaseDuration, worker.descriptorFingerprints)
+				require.NoError(t, err)
+				require.True(t, found, "shutdown must release the claim immediately")
+				receipt := store.EmbeddingAttemptReceipt{AttemptID: claim.AttemptID, ProviderFingerprint: work.Descriptor.Fingerprint, ProfileFingerprint: work.ProcessingProfile.Fingerprint, BindingID: work.Binding.Name, InputKind: work.Binding.InputKind}
+				require.NoError(t, fixture.catalog.FailEmbeddingWork(t.Context(), claim, work, store.EmbeddingFailureProviderUnavailable, receipt, now))
+				status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
+				require.NoError(t, err)
+				require.Equal(t, "retry_wait", status.State, "shutdowns must not exhaust the provider retry budget")
+			})
+		})
+	}
+}
+
 func TestEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T) {
 	t.Parallel()
 	checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t, newPublicationFixture)
