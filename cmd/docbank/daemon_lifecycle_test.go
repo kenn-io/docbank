@@ -564,11 +564,13 @@ func TestDataCommandLeavesNewerDaemonRunning(t *testing.T) {
 	assert.Contains(t, out, "is newer than this docbank v0.18.0")
 	out, err = run(newBin, "daemon", "status", "--json")
 	require.NoError(t, err, out)
-	var status map[string]any
+	var status struct {
+		PID int `json:"pid"`
+	}
 	require.NoError(t, json.Unmarshal([]byte(out), &status))
 	pidNumber, err := strconv.Atoi(pid)
 	require.NoError(t, err)
-	assert.Equal(t, float64(pidNumber), status["pid"])
+	assert.Equal(t, pidNumber, status.PID)
 }
 
 func TestRestartWhenNotRunningStartsFresh(t *testing.T) {
