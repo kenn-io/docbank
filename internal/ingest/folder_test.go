@@ -84,6 +84,39 @@ func TestFolderWatchFutureMtimeInterruptedFileKeepsAge(t *testing.T) {
 	}
 }
 
+func TestFolderWatchFutureMtimeListingFailureKeepsAge(t *testing.T) {
+	source := writeTree(t, map[string]string{"nested/report.txt": "report"})
+	t0 := time.Now().Truncate(time.Second)
+	future := t0.Add(2 * time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(source, "nested", "report.txt"), future, future))
+	var processed []string
+	scanner, err := NewFolderScanner(config.WatchConfig{
+		Name: "future", Source: source, Destination: "/archive", SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
+	}, func(_ context.Context, file FolderFile) error {
+		processed = append(processed, file.Ref)
+		return nil
+	}, failOnReject(t))
+	require.NoError(t, err)
+	root, err := scanner.openRoot()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	w := scanner.watcher
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0))
+	w.readDirError = func(rel string) error {
+		if rel == "nested" {
+			return os.ErrNotExist
+		}
+		return nil
+	}
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(50*time.Minute)))
+	w.readDirError = nil
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(59*time.Minute)))
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(time.Hour)))
+	require.Empty(t, processed, "settling restarts after an interruption")
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(69*time.Minute)))
+	require.Equal(t, []string{"nested/report.txt"}, processed)
+}
+
 func TestFolderWatchFutureMtimeMissingDirectoryKeepsAgeUntilNextScan(t *testing.T) {
 	source := writeTree(t, map[string]string{"nested/report.txt": "report"})
 	t0 := time.Now().Truncate(time.Second)

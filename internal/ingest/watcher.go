@@ -314,6 +314,7 @@ type Watcher struct {
 	now              func() time.Time
 	beforeDescend    func(string)
 	beforeLstat      func(string)
+	readDirError     func(string) error
 	beforeObserve    func(string)
 	observeFile      func(watchSource, bool) (watchFileState, error)
 	beforeRebind     func(string)
@@ -1319,6 +1320,9 @@ func (w *Watcher) scanDirectory(
 		return failure
 	}
 	entries, readErr := f.ReadDir(-1)
+	if w.readDirError != nil {
+		readErr = errors.Join(readErr, w.readDirError(relDir))
+	}
 	closeErr := f.Close()
 	if readErr != nil || closeErr != nil {
 		failure := &unreadableDirectoryError{err: errors.Join(readErr, closeErr)}
@@ -1478,7 +1482,8 @@ func (w *Watcher) scanDirectory(
 					}
 					return fmt.Errorf("scanning directory %q: %w", rel, scanErr)
 				}
-				if errors.Is(scanErr, ErrSourceChanged) && !w.immediate {
+				if !w.immediate && retryableWatchCollectionError(scanErr) {
+					w.retainInterruptedTree(rel, seen)
 					continue
 				}
 				if unreadable, ok := errors.AsType[*unreadableDirectoryError](scanErr); ok && w.reject != nil {
