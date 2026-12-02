@@ -751,8 +751,6 @@ func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.C
 	return EmbeddingWorkClaim{}, EmbeddingWork{}, false, nil
 }
 func (c *embeddingWorkerFakeCatalog) EmbeddingProviderRetryPending(context.Context, []string) (bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	return false, nil
 }
 func (c *embeddingWorkerFakeCatalog) catalogEvents() []string {

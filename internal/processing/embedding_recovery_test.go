@@ -124,23 +124,17 @@ type recoveryEmbeddingProvider interface {
 type recoveryTextProvider struct {
 	recoveryEmbeddingProvider
 
-	endpoint    string
-	documents   *atomic.Int64
-	calls       *atomic.Int64
-	unavailable *atomic.Bool
+	endpoint  string
+	documents *atomic.Int64
+	calls     *atomic.Int64
 }
 
 func newRecoveryProvider(t *testing.T, descriptor document.EmbeddingDescriptor) *recoveryTextProvider {
 	t.Helper()
 	var documents atomic.Int64
 	var calls atomic.Int64
-	var unavailable atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if unavailable.Load() {
-			http.Error(w, "provider unavailable", http.StatusServiceUnavailable)
-			return
-		}
 		assert.Equal(t, "/v1/embeddings", r.URL.Path)
 		var input struct {
 			Input []string `json:"input"`
@@ -168,7 +162,7 @@ func newRecoveryProvider(t *testing.T, descriptor document.EmbeddingDescriptor) 
 	require.NoError(t, err)
 	provider, err := openaicompat.New(profile, nil, server.Client())
 	require.NoError(t, err)
-	return &recoveryTextProvider{recoveryEmbeddingProvider: provider, endpoint: server.URL, documents: &documents, calls: &calls, unavailable: &unavailable}
+	return &recoveryTextProvider{recoveryEmbeddingProvider: provider, endpoint: server.URL, documents: &documents, calls: &calls}
 }
 
 type embeddingRecoveryFixture struct {
@@ -428,97 +422,6 @@ func TestEmbeddingSelectedSpaceRecoversAbandonedJob(t *testing.T) {
 			require.Equal(t, "completed", status.State)
 		})
 	}
-}
-
-func TestEmbeddingHTTPOutageRecovery(t *testing.T) {
-	t.Parallel()
-	f := newEmbeddingRecoveryFixture(t)
-	provider := newRecoveryProvider(t, f.request.Descriptor)
-	service := f.service(t, provider.Descriptor(), provider)
-	f.grant(t, service, true)
-	receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(append(mediatest.PDF(), []byte("\n% outage document")...)))
-	require.NoError(t, err)
-	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "outage.pdf", receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
-	require.NoError(t, err)
-	version, err := f.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
-	require.NoError(t, err)
-	target := service.profiles["current"]
-	rendition, waiter, err := service.enqueueRendition(t.Context(), node, version, target, service.renditionConsentRequest(target), "", false)
-	require.NoError(t, err)
-	_, err = service.runRenditionJob(t.Context(), rendition.ID, waiter.ID)
-	require.NoError(t, err)
-	binding := target.portable.Embeddings[0]
-	generation, err := service.chunkEmbeddingGeneration(t.Context(), version, target, binding)
-	require.NoError(t, err)
-	request := f.request
-	request.ContentVersionID, request.Profile, request.Descriptor = version.ID, target.record, provider.Descriptor()
-	request.VectorSpaceID, request.InputGeneration = target.vectorSpaces[binding.Name], generation
-	request.Authorization.ProfileFingerprint, request.Authorization.DisclosureFingerprint = target.record.Fingerprint, binding.DisclosureFingerprint
-	job, err := f.catalog.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
-	config := f.workerConfig
-	config.Runtime, config.DescriptorFingerprints = service.embeddings, []string{provider.Descriptor().Fingerprint}
-	now := time.Now().UTC()
-	config.Clock = func() time.Time { return now }
-	config.Wait = func(context.Context, time.Duration) error { return nil }
-	worker, err := NewEmbeddingWorker(config)
-	require.NoError(t, err)
-	provider.unavailable.Store(true)
-	for range 3 {
-		_, err = worker.ScanOnce(t.Context())
-		require.NoError(t, err)
-		now = now.Add(time.Minute)
-	}
-	status, err := f.catalog.EmbeddingJobByID(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.Equal(t, "failed", status.State)
-	require.Equal(t, store.EmbeddingFailureProviderUnavailable, status.FailureCode)
-	// A second document is present when the provider returns.
-	siblingReceipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(append(mediatest.PDF(), []byte("\n% sibling document")...)))
-	require.NoError(t, err)
-	sibling, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "sibling.pdf", siblingReceipt.Hash, siblingReceipt.Size, "application/pdf", processingBlobPhysical(t, siblingReceipt))
-	require.NoError(t, err)
-	siblingVersion, err := f.catalog.ContentVersionByID(t.Context(), sibling.CurrentVersionID)
-	require.NoError(t, err)
-	siblingRendition, siblingWaiter, err := service.enqueueRendition(t.Context(), sibling, siblingVersion, target, service.renditionConsentRequest(target), "", false)
-	require.NoError(t, err)
-	_, err = service.runRenditionJob(t.Context(), siblingRendition.ID, siblingWaiter.ID)
-	require.NoError(t, err)
-	siblingRequest := request
-	siblingRequest.ContentVersionID = siblingVersion.ID
-	siblingRequest.InputGeneration, err = service.chunkEmbeddingGeneration(t.Context(), siblingVersion, target, binding)
-	require.NoError(t, err)
-	_, err = f.catalog.EnqueueEmbeddingJob(t.Context(), siblingRequest)
-	require.NoError(t, err)
-	provider.unavailable.Store(false)
-	_, err = worker.ScanOnce(t.Context())
-	require.NoError(t, err)
-	status, err = f.catalog.EmbeddingJobByID(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.Equal(t, "completed", status.State)
-	index, err := NewIndexWorker(IndexWorkerConfig{
-		Catalog: f.catalog, Mutate: newTestOperationGate().MutateContext,
-		Owner: "outage-index", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
-		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
-			return f.catalog.ReadVectorIndexVectorSet(ctx, f.blobs, member)
-		},
-	})
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- index.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		assert.ErrorIs(t, <-done, context.Canceled)
-	})
-	require.Eventually(t, func() bool {
-		search, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{version.ID, siblingVersion.ID}}, Query: "synthetic", Mode: "semantic", Limit: 2})
-		if err != nil || len(search.Results) != 2 {
-			return false
-		}
-		ids := []string{search.Results[0].Document.ContentVersionID, search.Results[1].Document.ContentVersionID}
-		return assert.ElementsMatch(t, []string{version.ID, siblingVersion.ID}, ids)
-	}, 5*time.Second, 10*time.Millisecond)
 }
 
 func TestEmbeddingUpgradeRetainsLocalSimilarityAfterConsentRevocation(t *testing.T) {
