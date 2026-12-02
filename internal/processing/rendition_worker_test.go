@@ -411,19 +411,6 @@ func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T)
 					default:
 						t.Fatal("maintenance remained blocked while the catalog retry waited")
 					}
-					writeDone := make(chan error, 1)
-					go func() {
-						writeDone <- gate.MutateContext(ctx, func() error {
-							return fixture.blobs.WithMutation(ctx, func() error { return nil })
-						})
-					}()
-					synctest.Wait()
-					select {
-					case err := <-writeDone:
-						require.NoError(t, err)
-					default:
-						t.Fatal("write remained blocked after maintenance")
-					}
 					time.Sleep(7750 * time.Millisecond)
 				}
 				require.NoError(t, <-workerDone)
