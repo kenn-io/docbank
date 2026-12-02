@@ -246,6 +246,9 @@ identity and membership. The vector-index worker builds disposable generations
 from those retained sets and publishes only against the source membership it
 read, while reader leases keep a selected generation available during a query.
 
+When an embedding provider is unavailable, the worker retries automatically.
+Jobs shows the provider warning while an eligible retry waits or runs.
+
 Coverage reads source visibility, serving heads, and replacement jobs in a
 single catalog snapshot. A replacement counts as `rebuilding`, and the separate
 `previous_generation_serving` count records whether a complete prior result

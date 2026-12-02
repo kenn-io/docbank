@@ -383,10 +383,6 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, errors.New("embedding claim is invalid")
 	}
 	d := metadataJSONDialect{s.postgresSchema != ""}
-	bindings := "json_each(CAST(p.canonical_profile AS TEXT),'$.embeddings') b"
-	if d.postgres {
-		bindings = "jsonb_array_elements(p.embedding_bindings_json::jsonb) AS b(value)"
-	}
 	executable, err := json.Marshal(fingerprints)
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
@@ -449,21 +445,12 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			WHERE ($1='' OR j.job_id=$2)
 			AND j.state IN ('queued','retry_wait','running') AND j.available_at<=$3
 			AND (j.state<>'running' OR j.lease_expires_at<=$4)
-			  AND NOT EXISTS(SELECT 1 FROM embedding_heads h
-			    JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
-			    WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
-			      AND h.binding_id=j.binding_id
-			      AND h.input_kind=j.input_kind AND s.profile_fingerprint=j.profile_fingerprint
-			      AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id)
 			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=`+storedStringSQL(s.postgresSchema != "", "j.job_id")+`
 			    AND r.active=1 AND r.expires_at>$5)
-			AND EXISTS(SELECT 1 FROM processing_profiles p, `+bindings+`
-			  WHERE p.profile_fingerprint=j.profile_fingerprint
-			    AND `+d.text("b.value", "name")+`=j.binding_id AND `+d.text("b.value", "input_kind")+`=j.input_kind
-			    AND `+d.text("b.value", "descriptor.fingerprint")+` IN (SELECT value FROM `+d.arrayValues("$6")+`)
-			    AND NOT EXISTS(SELECT 1 FROM `+d.arrayValues("$7")+`
+			AND `+s.embeddingJobEligibleSQL("$6")+`
+			AND NOT EXISTS(SELECT 1 FROM `+d.arrayValues("$7")+`
 			      WHERE `+d.text("value", "profile")+`=j.profile_fingerprint
-			        AND `+d.text("value", "name")+`=j.binding_id))
+			        AND `+d.text("value", "name")+`=j.binding_id)
 			AND j.job_id NOT IN (SELECT value FROM `+d.arrayValues("$8")+`)
 			ORDER BY j.available_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -521,11 +508,37 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	return claim, work, found, err
 }
 
-// EmbeddingProviderRetryPending reports whether an exhausted job awaits a provider retry.
-func (s *Store) EmbeddingProviderRetryPending(ctx context.Context) (bool, error) {
+// embeddingJobEligibleSQL selects jobs j whose head is not yet published and
+// whose binding has an executable descriptor among the JSON array in arg.
+func (s *Store) embeddingJobEligibleSQL(arg string) string {
+	d := metadataJSONDialect{s.postgresSchema != ""}
+	bindings := "json_each(CAST(p.canonical_profile AS TEXT),'$.embeddings') b"
+	if d.postgres {
+		bindings = "jsonb_array_elements(p.embedding_bindings_json::jsonb) AS b(value)"
+	}
+	return `NOT EXISTS(SELECT 1 FROM embedding_heads h
+		JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
+		WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
+		  AND h.binding_id=j.binding_id
+		  AND h.input_kind=j.input_kind AND s.profile_fingerprint=j.profile_fingerprint
+		  AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id)
+	AND EXISTS(SELECT 1 FROM processing_profiles p, ` + bindings + `
+	  WHERE p.profile_fingerprint=j.profile_fingerprint
+	    AND ` + d.text("b.value", "name") + `=j.binding_id AND ` + d.text("b.value", "input_kind") + `=j.input_kind
+	    AND ` + d.text("b.value", "descriptor.fingerprint") + ` IN (SELECT value FROM ` + d.arrayValues(arg) + `))`
+}
+
+// EmbeddingProviderRetryPending reports whether an executable job is waiting
+// for a retry after the embedding provider was unavailable.
+func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints []string) (bool, error) {
+	executable, err := json.Marshal(fingerprints)
+	if err != nil {
+		return false, err
+	}
 	var pending bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM embedding_jobs
-		WHERE state='retry_wait' AND failure_code='provider_unavailable' AND claim_count >= $1)`, embeddingJobMaxClaims).Scan(&pending)
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM embedding_jobs j
+		WHERE j.state IN ('retry_wait','running') AND j.failure_code='provider_unavailable'
+		AND `+s.embeddingJobEligibleSQL("$1")+`)`, string(executable)).Scan(&pending)
 	return pending, err
 }
 

@@ -427,7 +427,7 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	}
 	pending := func() bool {
 		t.Helper()
-		waiting, err := s.EmbeddingProviderRetryPending(t.Context())
+		waiting, err := s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
 		require.NoError(t, err)
 		return waiting
 	}
@@ -438,6 +438,7 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 		require.True(t, found)
 		require.Equal(t, int64(attempt), claim.Epoch)
 		unavailable(claim, work, at)
+		assert.True(t, pending())
 		at = at.Add(time.Minute)
 	}
 	var state, code string
@@ -452,7 +453,18 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "recovered-worker", failedAt.Add(10*time.Minute), time.Minute, fingerprints)
 	require.NoError(t, err)
 	require.True(t, found)
-	assert.False(t, pending())
+	assert.True(t, pending(), "the warning stays while the retry runs")
+	waiting, err := s.EmbeddingProviderRetryPending(t.Context(), []string{testSHA256([]byte("another descriptor"))})
+	require.NoError(t, err)
+	assert.False(t, waiting, "a worker without the descriptor cannot run this job")
+	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, request.BindingID, "")
+	record.InputGeneration = request.InputGeneration
+	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
+	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+		FencingToken: 10, Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: request.BindingID, InputKind: document.EmbeddingInputOriginalFile},
+		SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
+	}))
+	assert.False(t, pending(), "a published matching head satisfies the job")
 }
 
 func checkEmbeddingJobExistingStaleHeadDoesNotSuppressReplacement(t *testing.T, open func(*testing.T) *Store) {
