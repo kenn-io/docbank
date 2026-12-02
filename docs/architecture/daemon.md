@@ -214,9 +214,8 @@ document-people, media-continuations, and local-text backfills stop scanning
 after an empty full scan, then rescan after any committed vault write or a
 daemon restart. A write wakes a settled backfill within its existing idle wait,
 at most ten seconds. These backfills read past a failing target, then wait for
-a write or that target's retry. Other backfills periodically rescan their targets
-and pause after each page containing only deferred targets. Local text also
-polls while waiting for index publication to finish.
+a write or that target's retry. Local text also polls while waiting for index
+publication to finish.
 
 The daemon's content jobs include:
 

@@ -207,29 +207,32 @@ func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
 	for offset := time.Duration(0); offset < backfillMaxRetryDelay; offset += 15 * time.Second {
 		t.Run(offset.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				catalog := newFakeBackfillCatalog("m", "m1", "m2", "m3", "m4")
-				for _, key := range catalog.keys {
-					catalog.failing[key] = 1000
-				}
-				assertNewTargetProcessedPromptly(t, catalog, "m", "z", offset)
-				for i, at := range catalog.times["m"][1:] {
+				catalog := newBackedOffCatalog(5)
+				assertNewTargetProcessedPromptly(t, catalog, "m0000", "z", offset)
+				for i, at := range catalog.times["m0000"][1:] {
 					delay := min(backfillFirstRetryDelay<<min(i, 7), backfillMaxRetryDelay)
-					assert.GreaterOrEqual(t, at.Sub(catalog.times["m"][i]), delay)
+					assert.GreaterOrEqual(t, at.Sub(catalog.times["m0000"][i]), delay)
 				}
 			})
 		})
 	}
 	t.Run("multiple pages", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			catalog := newFakeBackfillCatalog()
-			for i := range 3000 {
-				key := fmt.Sprintf("m%04d", i)
-				catalog.keys = append(catalog.keys, key)
-				catalog.failing[key] = 1000
-			}
+			catalog := newBackedOffCatalog(3000)
 			assertNewTargetProcessedPromptly(t, catalog, "m2999", "z", 5*time.Minute)
 		})
 	})
+}
+
+// newBackedOffCatalog lists n targets that keep failing.
+func newBackedOffCatalog(n int) *fakeBackfillCatalog {
+	catalog := newFakeBackfillCatalog()
+	for i := range n {
+		key := fmt.Sprintf("m%04d", i)
+		catalog.keys = append(catalog.keys, key)
+		catalog.failing[key] = 1000
+	}
+	return catalog
 }
 
 // assertNewTargetProcessedPromptly runs a page-10 lane until failing has been
@@ -335,12 +338,7 @@ func TestBackfillFailedRetrySettles(t *testing.T) {
 
 func TestBackfillPacesBackedOffPagesWithoutRevision(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		catalog := newFakeBackfillCatalog()
-		for i := range 3000 {
-			key := fmt.Sprintf("m%04d", i)
-			catalog.keys = append(catalog.keys, key)
-			catalog.failing[key] = 1000
-		}
+		catalog := newBackedOffCatalog(3000)
 		backfill := newTestBackfill(catalog, 50, false)
 		backfill.IdleDelay = time.Second
 		ctx, cancel := context.WithCancel(t.Context())
@@ -373,12 +371,7 @@ func TestBackfillPacesBackedOffPagesWithoutRevision(t *testing.T) {
 
 func TestBackfillDrainPacesBackedOffPages(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		catalog := newFakeBackfillCatalog()
-		for i := range 3000 {
-			key := fmt.Sprintf("m%04d", i)
-			catalog.keys = append(catalog.keys, key)
-			catalog.failing[key] = 1000
-		}
+		catalog := newBackedOffCatalog(3000)
 		backfill := newTestBackfill(catalog, 50, true)
 		backfill.IdleDelay = time.Second
 		ctx, cancel := context.WithCancel(t.Context())
