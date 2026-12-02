@@ -1949,6 +1949,7 @@ func checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T, makeF
 			require.Contains(t, metadata.String(), `"type":"embedding_head"`)
 		})
 	}
+
 }
 func TestEmbeddingWorkerRecoversStorageRetries(t *testing.T) {
 	t.Parallel()
@@ -2021,7 +2022,7 @@ func enqueueTwoImageJobs(t *testing.T, fixture publicationFixture, request store
 	return first, second
 }
 
-func TestEmbeddingWorkerExcludesPendingRelease(t *testing.T) {
+func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fixture, _, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)

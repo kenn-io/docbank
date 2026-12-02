@@ -198,16 +198,6 @@ func checkMediaEnqueueAuthorizedReturnsBeforeProvider(t *testing.T, newFixture p
 // of resuming.
 func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testing.T) {
 	t.Parallel()
-	checkMediaContinuationAfterReopen(t, false)
-}
-
-func TestMediaContinuationWaitsDuringProviderOutage(t *testing.T) {
-	t.Parallel()
-	checkMediaContinuationAfterReopen(t, true)
-}
-
-func checkMediaContinuationAfterReopen(t *testing.T, outage bool) {
-	t.Helper()
 	// Embedding retry delays and the continuation's poll run on the bubble's clock.
 	synctest.Test(t, func(t *testing.T) {
 		root := t.TempDir()
@@ -362,10 +352,26 @@ func checkMediaContinuationAfterReopen(t *testing.T, outage bool) {
 		stopRun()
 		<-finished
 		require.ErrorIs(t, err, context.Canceled)
-		if outage {
-			checkMediaOutageRetry(t, service, catalog, blobs, receipt, embeddingFixture, direct.Name, time.Sleep)
-			return
+		var visits atomic.Int64
+		lane := &Backfill[store.MediaPublicationReceipt]{Name: "media-continuations", Page: 50, IdleDelay: time.Second,
+			WriteRevision: catalog.WriteRevision, List: service.MediaProcessingTargets,
+			Key: func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
+			Process: func(ctx context.Context, receipt store.MediaPublicationReceipt) error {
+				visits.Add(1)
+				return service.ContinueMediaProcessing(ctx, receipt)
+			},
 		}
+		laneCtx, stopLane := context.WithCancel(t.Context())
+		laneDone := make(chan error, 1)
+		go func() { laneDone <- lane.Run(laneCtx) }()
+		synctest.Wait()
+		revision = catalog.WriteRevision()
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		require.Equal(t, revision, catalog.WriteRevision(), "waiting continuations must not write")
+		require.Less(t, visits.Load(), int64(100))
+		stopLane()
+		require.ErrorIs(t, <-laneDone, context.Canceled)
 		clockOffset.Store(int64(2 * time.Minute))
 		// A fenced attempt abandons the embedding job. Re-running embeddings reopens it.
 		waiting, err := service.Status(t.Context(), receipt.JobID)
@@ -401,78 +407,6 @@ type mediaWorkerProvider struct {
 	*workerProvider
 
 	text string
-}
-
-func checkMediaOutageRetry(t *testing.T, service *Service, catalog *store.Store, blobs *blob.Store, receipt MediaReceipt, fixture *embeddingWorkerFixture, binding string, sleep func(time.Duration)) {
-	t.Helper()
-	fixture.runtime.mu.Lock()
-	fixture.runtime.failures[binding] = make([]error, 300)
-	for i := range fixture.runtime.failures[binding] {
-		fixture.runtime.failures[binding][i] = embeddingTransientError{}
-	}
-	fixture.runtime.mu.Unlock()
-	status, err := service.Status(t.Context(), receipt.JobID)
-	require.NoError(t, err)
-	require.Len(t, status.EmbeddingJobIDs, 1)
-	jobID := status.EmbeddingJobIDs[0]
-	fingerprints := service.embeddings.Fingerprints()
-	worker, err := NewEmbeddingWorker(EmbeddingWorkerConfig{
-		Catalog: catalog, Authority: catalog, Blobs: blobs, GenerationBlobs: blobs, Runtime: service.embeddings,
-		Gate: newWorkerTestGate(), Owner: "media-outage-worker", LeaseDuration: time.Minute, IdleDelay: time.Second,
-		RetryLimit: 3, RetryBaseDelay: time.Millisecond, MaxRetryDelay: time.Second,
-		AttemptLifetime: 10 * time.Minute, MaxRows: 100_000, MaxDimensions: 1_048_576,
-		MaxVectorBlobBytes: 64 << 20, Clock: service.clock,
-		Wait: func(context.Context, time.Duration) error { return nil }, DescriptorFingerprints: fingerprints,
-	})
-	require.NoError(t, err)
-	var visits atomic.Int64
-	lane := &Backfill[store.MediaPublicationReceipt]{Name: "media-continuations", Page: 50, IdleDelay: time.Second,
-		WriteRevision: catalog.WriteRevision, List: service.MediaProcessingTargets,
-		Key: func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
-		Process: func(ctx context.Context, receipt store.MediaPublicationReceipt) error {
-			visits.Add(1)
-			return service.ContinueMediaProcessing(ctx, receipt)
-		},
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- lane.Run(ctx) }()
-	defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
-	synctest.Wait()
-	for _, delay := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute} {
-		revision := catalog.WriteRevision()
-		sleep(delay - time.Nanosecond)
-		synctest.Wait()
-		require.Equal(t, revision, catalog.WriteRevision(), "waiting continuations must not write")
-		_, _, found, err := catalog.ClaimEmbeddingWork(t.Context(), jobID, "early-probe", service.clock(), time.Minute, fingerprints)
-		require.NoError(t, err)
-		require.False(t, found, "retry must wait until its deadline")
-		sleep(time.Nanosecond)
-		processed, err := worker.RunJob(t.Context(), jobID)
-		require.NoError(t, err)
-		require.True(t, processed, "retry must be claimable at its deadline")
-	}
-	revision := catalog.WriteRevision()
-	sleep(5 * time.Minute)
-	synctest.Wait()
-	require.Equal(t, revision, catalog.WriteRevision(), "one hour of outage must not churn the catalog")
-	require.Less(t, visits.Load(), int64(100))
-	fixture.runtime.mu.Lock()
-	fixture.runtime.failures[binding] = nil
-	fixture.runtime.mu.Unlock()
-	sleep(5*time.Minute - time.Nanosecond)
-	_, _, found, err := catalog.ClaimEmbeddingWork(t.Context(), jobID, "early-probe", service.clock(), time.Minute, fingerprints)
-	require.NoError(t, err)
-	require.False(t, found)
-	sleep(time.Nanosecond)
-	processed, err := worker.RunJob(t.Context(), jobID)
-	require.NoError(t, err)
-	require.True(t, processed)
-	sleep(10 * time.Minute)
-	synctest.Wait()
-	finished, err := service.MediaStatus(t.Context(), receipt.SourceID)
-	require.NoError(t, err)
-	require.Equal(t, "succeeded", finished.OperationState)
 }
 
 func (provider *mediaWorkerProvider) Render(

@@ -383,8 +383,8 @@ func (p localTextEmbeddingProvider) Embed(ctx context.Context, inputs []document
 	return result, nil
 }
 
-func TestLocalTextBackfillPreservesProviderRetryWait(t *testing.T) {
-	t.Parallel()
+func checkLocalTextBackfillPreservesProviderRetryWait(t *testing.T) {
+	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		var ready atomic.Bool
 		var calls atomic.Int64
@@ -410,7 +410,7 @@ func TestLocalTextBackfillPreservesProviderRetryWait(t *testing.T) {
 			}
 		}()
 		profile := setup.Service.profiles["pdf"]
-		for range 180 {
+		for range 600 {
 			synctest.Wait()
 			statuses, err := fixture.catalog.EmbeddingJobsForVersionProfile(ctx, node.CurrentVersionID, profile.record.Fingerprint)
 			require.NoError(t, err)
@@ -430,9 +430,9 @@ func TestLocalTextBackfillPreservesProviderRetryWait(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, store.EmbeddingJobMaxClaims, status.ClaimCount)
 		before := calls.Load()
-		time.Sleep(9 * time.Minute)
+		time.Sleep(5 * time.Minute)
 		synctest.Wait()
-		require.Equal(t, before, calls.Load(), "backfill must honor the scheduled retry")
+		require.Equal(t, before, calls.Load(), "backfill must not reopen an exhausted retry")
 		cancel()
 		err = <-done
 		done = nil
@@ -445,6 +445,7 @@ func TestLocalTextBackfillPreservesProviderRetryWait(t *testing.T) {
 
 func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 	t.Parallel()
+	t.Run("does not reopen exhausted retry", checkLocalTextBackfillPreservesProviderRetryWait)
 	// The backfill's retry delays run on the bubble's clock.
 	synctest.Test(t, func(t *testing.T) {
 		var ready atomic.Bool

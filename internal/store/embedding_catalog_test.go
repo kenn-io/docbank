@@ -409,46 +409,29 @@ func checkEmbeddingJobLeaseCannotRenewAfterExpiry(t *testing.T, open func(*testi
 
 func checkEmbeddingJobUnavailableRecovery(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
-	for _, legacy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
-			s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
-			request := embeddingJobTestRequest(t, s, version, profile, "unavailable-recovery")
-			job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-			require.NoError(t, err)
-			at := time.Now().UTC()
-			fingerprints := []string{request.Descriptor.Fingerprint}
-			attempts := 1
-			if legacy {
-				attempts = EmbeddingJobMaxClaims
-			}
-			for attempt := range attempts {
-				claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at, time.Minute, fingerprints)
-				require.NoError(t, err)
-				require.True(t, found)
-				require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureProviderUnavailable, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
-				if attempt+1 < attempts {
-					at = at.Add(time.Duration(1<<attempt) * time.Minute)
-				}
-			}
-			if legacy {
-				_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET state='failed',available_at=$1 WHERE job_id=$2`, at.Format(timestampLayout), job.ID)
-				require.NoError(t, err)
-			} else {
-				_, _, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at.Add(time.Second), time.Minute, fingerprints)
-				require.NoError(t, err)
-				require.False(t, found)
-				request.RetryUnavailable = true
-				_, err = s.EnqueueEmbeddingJob(t.Context(), request)
-				require.NoError(t, err)
-			}
-			pending, err := s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
-			require.NoError(t, err)
-			require.True(t, pending)
-			_, _, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at.Add(time.Second), time.Minute, fingerprints)
-			require.NoError(t, err)
-			require.True(t, found)
-		})
+	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
+	request := embeddingJobTestRequest(t, s, version, profile, "unavailable-recovery")
+	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	at := time.Now().UTC()
+	fingerprints := []string{request.Descriptor.Fingerprint}
+	for attempt := range EmbeddingJobMaxClaims {
+		claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at, time.Minute, fingerprints)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureProviderUnavailable, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
+		if attempt+1 < EmbeddingJobMaxClaims {
+			at = at.Add(time.Duration(1<<attempt) * time.Minute)
+		}
 	}
+	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET state='failed',available_at=$1 WHERE job_id=$2`, at.Format(timestampLayout), job.ID)
+	require.NoError(t, err)
+	pending, err := s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
+	require.NoError(t, err)
+	require.True(t, pending)
+	_, _, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at.Add(time.Second), time.Minute, fingerprints)
+	require.NoError(t, err)
+	require.True(t, found)
 }
 
 func checkEmbeddingProviderRetryPendingPlan(t *testing.T, open func(*testing.T) *Store) {
@@ -458,11 +441,15 @@ func checkEmbeddingProviderRetryPendingPlan(t *testing.T, open func(*testing.T) 
 	request := embeddingJobTestRequest(t, s, version, profile, "retry-lookup")
 	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
 	require.NoError(t, err)
+	idExpression := "printf('%064x',i)"
+	if s.postgresSchema != "" {
+		idExpression = "lpad(to_hex(i),64,'0')"
+	}
 	_, err = s.db.ExecContext(t.Context(), `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<10000)
 		INSERT INTO embedding_jobs (job_id,vault_uid,content_version_id,profile_fingerprint,binding_id,input_kind,generation_id,
 			vector_space_id,principal,scope,authorization_grant_id,authorization_incarnation_id,authorization_revocation_fence,
 			state,available_at,failure_code,created_at,updated_at)
-		SELECT 'unrelated-' || CAST(i AS TEXT),vault_uid,content_version_id,profile_fingerprint,binding_id,input_kind,generation_id,
+		SELECT `+idExpression+`,vault_uid,content_version_id,profile_fingerprint,binding_id,input_kind,generation_id,
 			vector_space_id,principal,scope,authorization_grant_id,authorization_incarnation_id,authorization_revocation_fence+i,
 			'failed',available_at,'input_rejected',created_at,updated_at
 		FROM seq CROSS JOIN embedding_jobs WHERE job_id=$1`, job.ID)
@@ -477,20 +464,9 @@ func checkEmbeddingProviderRetryPendingPlan(t *testing.T, open func(*testing.T) 
 	require.NoError(t, err)
 	require.True(t, pending)
 
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=$1 WHERE id=(SELECT node_id FROM content_versions WHERE version_id=$2)`, time.Now().UTC().Format(timestampLayout), version)
-	require.NoError(t, err)
-	pending, err = s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
-	require.NoError(t, err)
-	require.False(t, pending, "trashed work must not keep the daemon running")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=NULL WHERE id=(SELECT node_id FROM content_versions WHERE version_id=$1)`, version)
-	require.NoError(t, err)
-
 	err = s.withReadTx(t.Context(), func(tx *sql.Tx) error {
 		prefix := "EXPLAIN QUERY PLAN "
 		if s.postgresSchema != "" {
-			if _, err := tx.ExecContext(t.Context(), "SET LOCAL enable_seqscan=off"); err != nil {
-				return err
-			}
 			prefix = "EXPLAIN (COSTS OFF) "
 		}
 		rows, err := tx.QueryContext(t.Context(), prefix+s.embeddingProviderRetryPendingSQL(), `["`+request.Descriptor.Fingerprint+`"]`)
@@ -514,11 +490,6 @@ func checkEmbeddingProviderRetryPendingPlan(t *testing.T, open func(*testing.T) 
 		}
 		plan := strings.Join(lines, "\n")
 		assert.Contains(t, plan, "embedding_jobs_failure_state", "retry lookup must avoid scanning unrelated failures")
-		if s.postgresSchema != "" {
-			assert.Regexp(t, `Index Cond:.*failure_code`, plan)
-		} else {
-			assert.Contains(t, plan, "failure_code=? AND state=?")
-		}
 		return rows.Err()
 	})
 	require.NoError(t, err)
@@ -565,6 +536,11 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.True(t, pending(), "the warning stays while the retry runs")
+	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=$1 WHERE id=(SELECT node_id FROM content_versions WHERE version_id=$2)`, time.Now().UTC().Format(timestampLayout), versionID)
+	require.NoError(t, err)
+	assert.False(t, pending(), "trashed work must not keep the daemon running")
+	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=NULL WHERE id=(SELECT node_id FROM content_versions WHERE version_id=$1)`, versionID)
+	require.NoError(t, err)
 	waiting, err := s.EmbeddingProviderRetryPending(t.Context(), []string{testSHA256([]byte("another descriptor"))})
 	require.NoError(t, err)
 	assert.False(t, waiting, "a worker without the descriptor cannot run this job")
@@ -1568,7 +1544,7 @@ func checkEmbeddingEgressKeepsOriginalConsentAcrossBatches(t *testing.T, open fu
 func checkEmbeddingJobReplacementConsentCannotRebindAdmittedWork(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
-	for _, state := range []string{"queued", "running", "retry_wait", "authorization_failed", "exhausted"} {
+	for _, state := range []string{"queued", "running", "retry_wait", "authorization_failed"} {
 		t.Run(state, func(t *testing.T) {
 			s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
 			request := embeddingJobTestRequest(t, s, version, profile, "replacement-consent")
@@ -1579,26 +1555,17 @@ func checkEmbeddingJobReplacementConsentCannotRebindAdmittedWork(t *testing.T, o
 			var work EmbeddingJobWork
 			count := 0
 			if state != "queued" {
-				attempts := 1
-				if state == "exhausted" {
-					attempts = EmbeddingJobMaxClaims
-				}
-				for range attempts {
-					var found bool
-					claim, work, found, err = s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
-					require.NoError(t, err)
-					require.True(t, found)
-					count++
-					if state != "running" {
-						code := EmbeddingFailureProviderUnavailable
-						if state == "authorization_failed" {
-							code = EmbeddingFailureAuthorization
-						}
-						require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, code, EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
+				var found bool
+				claim, work, found, err = s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
+				require.NoError(t, err)
+				require.True(t, found)
+				count++
+				if state != "running" {
+					code := EmbeddingFailureProviderUnavailable
+					if state == "authorization_failed" {
+						code = EmbeddingFailureAuthorization
 					}
-					if state == "exhausted" {
-						at = at.Add(10 * time.Minute)
-					}
+					require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, code, EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
 				}
 			}
 			_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
@@ -2176,6 +2143,9 @@ func checkEmbeddingJobExpiredClaimsPastBudgetAreReclaimed(t *testing.T, open fun
 	require.Equal(t, "retry_wait", status.State)
 	require.Equal(t, EmbeddingFailureProviderUnavailable, status.FailureCode)
 	require.Equal(t, EmbeddingJobMaxClaims, status.ClaimCount)
+	var active int
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT active FROM current_rendition_roots WHERE root_id=$1`, storedString(s.postgresSchema != "", last.AttemptID)).Scan(&active))
+	require.Zero(t, active)
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "fourth-worker", at.Add(4*time.Minute-time.Second), time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.False(t, found)

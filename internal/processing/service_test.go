@@ -200,6 +200,23 @@ func frontmatterHashForService(value string) string {
 	return fmt.Sprintf("%064s", value)
 }
 
+func embeddingServiceFixture(t *testing.T, fixture publicationFixture, fake *embeddingWorkerFixture, request store.EmbeddingJobRequest, classify func(error) (EmbeddingProviderFailure, time.Duration)) (configuredProfile, *Service) {
+	t.Helper()
+	provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: request.Descriptor}
+	runtime, err := NewProviderEmbeddingRuntime(provider, fixture.blobs, t.TempDir(), classify)
+	require.NoError(t, err)
+	var portable document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &portable))
+	_, fingerprints, err := document.CanonicalProfile(portable)
+	require.NoError(t, err)
+	profile := configuredProfile{vectorSpaces: fingerprints.VectorSpace, portable: portable, record: request.Profile,
+		embedders:         map[string]document.EmbeddingProvider{request.BindingID: provider},
+		embeddingRuntimes: map[string]*ProviderEmbeddingRuntime{request.BindingID: runtime}}
+	service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: fake.gate,
+		clock: func() time.Time { return time.Now().UTC().Add(time.Second) }, embeddings: NewEmbeddingRuntimeRegistry()}
+	return profile, service
+}
+
 func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -273,20 +290,10 @@ func TestProcessingServiceWaitsForEmbeddingRetryAndHonorsCancellation(t *testing
 				close(exhausted)
 			}
 		}
-		provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: request.Descriptor}
-		runtime, err := NewProviderEmbeddingRuntime(provider, fixture.blobs, t.TempDir(), fake.runtime.Classify)
-		require.NoError(t, err)
-		var portable document.ProcessingProfileV1
-		require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &portable))
-		_, fingerprints, err := document.CanonicalProfile(portable)
-		require.NoError(t, err)
-		profile := configuredProfile{vectorSpaces: fingerprints.VectorSpace, portable: portable, record: request.Profile,
-			embedders:         map[string]document.EmbeddingProvider{request.BindingID: provider},
-			embeddingRuntimes: map[string]*ProviderEmbeddingRuntime{request.BindingID: runtime}}
+		profile, service := embeddingServiceFixture(t, fixture, fake, request, fake.runtime.Classify)
 		var clockOffset atomic.Int64
 		clockOffset.Store(int64(time.Second))
-		service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: fake.gate,
-			clock: func() time.Time { return time.Now().UTC().Add(time.Duration(clockOffset.Load())) }, embeddings: NewEmbeddingRuntimeRegistry()}
+		service.clock = func() time.Time { return time.Now().UTC().Add(time.Duration(clockOffset.Load())) }
 		version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
 		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
@@ -334,18 +341,7 @@ func TestProcessingServiceReturnsAfterEmbeddingRetryBudget(t *testing.T) {
 			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
 			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
 		}
-		provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: request.Descriptor}
-		runtime, err := NewProviderEmbeddingRuntime(provider, fixture.blobs, t.TempDir(), fake.runtime.Classify)
-		require.NoError(t, err)
-		var portable document.ProcessingProfileV1
-		require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &portable))
-		_, fingerprints, err := document.CanonicalProfile(portable)
-		require.NoError(t, err)
-		profile := configuredProfile{vectorSpaces: fingerprints.VectorSpace, portable: portable, record: request.Profile,
-			embedders:         map[string]document.EmbeddingProvider{request.BindingID: provider},
-			embeddingRuntimes: map[string]*ProviderEmbeddingRuntime{request.BindingID: runtime}}
-		service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: fake.gate,
-			clock: func() time.Time { return time.Now().UTC().Add(time.Second) }, embeddings: NewEmbeddingRuntimeRegistry()}
+		profile, service := embeddingServiceFixture(t, fixture, fake, request, fake.runtime.Classify)
 		version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
 		require.NoError(t, err)
 		jobIDs, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
