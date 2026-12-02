@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -354,12 +355,16 @@ func TestIndexWorkerRunRetriesTransientErrorsWithBoundedBackoff(t *testing.T) {
 		catalog.listErr = errors.New("synthetic transient discovery failure")
 		worker := newIndexWorkerForTest(t, catalog)
 		worker.retryable = func(err error) bool { return errors.Is(err, catalog.listErr) }
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
+		ctx := t.Context()
+		supervisor := jobs.New(ctx, nil)
+		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
 		started := time.Now()
-		done := make(chan error, 1)
-		go func() { done <- worker.Run(ctx) }()
+		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
 		synctest.Wait()
+		snapshot := supervisor.Snapshot()[0]
+		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
+		assert.Contains(t, snapshot.Error, catalog.listErr.Error())
+		assert.Equal(t, "Last attempt failed; retrying automatically.", snapshot.ErrorSummary)
 		catalog.spaces = []string{space}
 		time.Sleep(131071*time.Millisecond + 2*time.Minute)
 		synctest.Wait()
@@ -368,6 +373,10 @@ func TestIndexWorkerRunRetriesTransientErrorsWithBoundedBackoff(t *testing.T) {
 			require.Equal(t, time.Duration((1<<i)-1)*time.Millisecond, catalog.listTimes[i].Sub(started))
 		}
 		require.Equal(t, 2*time.Minute, catalog.listTimes[18].Sub(catalog.listTimes[17]))
+		snapshot = supervisor.Snapshot()[0]
+		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
+		assert.Empty(t, snapshot.Error)
+		assert.Empty(t, snapshot.ErrorSummary)
 		lease, err := worker.Acquire(ctx, space, "test-reader")
 		require.NoError(t, err)
 		neighbors, err := lease.Search([]float32{1, 0}, 1)
@@ -375,8 +384,6 @@ func TestIndexWorkerRunRetriesTransientErrorsWithBoundedBackoff(t *testing.T) {
 		require.Len(t, neighbors, 1)
 		assert.Equal(t, catalog.source.Members[0].VectorSetID, neighbors[0].SetID)
 		require.NoError(t, lease.Release(ctx))
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
 	})
 }
 
