@@ -450,13 +450,20 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 		job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
 		require.NoError(t, err)
 		catalog.recordFailures.Store(1000)
+		catalog.renewalFailures.Store(1)
 		time.Sleep(250 * time.Millisecond)
 		synctest.Wait()
 		assert.Contains(t, supervisor.Snapshot()[0].Error, errSyntheticTransientCatalog.Error())
 		time.Sleep(worker.leaseDuration / 3)
 		synctest.Wait()
-		require.Greater(t, catalog.renewalAttempts.Load(), int32(0))
+		require.Equal(t, int32(1), catalog.renewalAttempts.Load())
 		assert.Contains(t, supervisor.Snapshot()[0].Error, errSyntheticTransientCatalog.Error())
+		assert.NotContains(t, supervisor.Snapshot()[0].Error, errSyntheticTransientRenewal.Error())
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		require.Equal(t, int32(1), catalog.renewalSuccesses.Load())
+		assert.Contains(t, supervisor.Snapshot()[0].Error, errSyntheticTransientCatalog.Error())
+		assert.NotContains(t, supervisor.Snapshot()[0].Error, errSyntheticTransientRenewal.Error())
 		catalog.recordFailures.Store(0)
 		time.Sleep(worker.leaseDuration / 3)
 		synctest.Wait()
@@ -1647,6 +1654,7 @@ type failOnceRenditionBlobWriter struct {
 }
 
 var errSyntheticTransientCatalog = errors.New("synthetic transient catalog failure")
+var errSyntheticTransientRenewal = errors.New("synthetic transient renewal failure")
 
 type transientRenditionCatalog struct {
 	*store.Store
@@ -1655,10 +1663,12 @@ type transientRenditionCatalog struct {
 	workFailures        atomic.Int32
 	recordFailures      atomic.Int32
 	stageFailures       atomic.Int32
+	renewalFailures     atomic.Int32
 	claimAttempts       atomic.Int32
 	recordAttempts      atomic.Int32
 	recordTimes         []time.Time
 	renewalAttempts     atomic.Int32
+	renewalSuccesses    atomic.Int32
 	beforeBeginOnce     sync.Once
 	beforeBegin         func(context.Context) error
 	afterBeginOnce      sync.Once
@@ -1749,11 +1759,18 @@ func (catalog *transientRenditionCatalog) RenewRenditionJobClaim(
 	if catalog.failRenewalsForever {
 		return store.RenditionJobClaim{}, errSyntheticTransientCatalog
 	}
-	return catalog.Store.RenewRenditionJobClaim(ctx, claim, at, lease)
+	if catalog.renewalFailures.Add(-1) >= 0 {
+		return store.RenditionJobClaim{}, errSyntheticTransientRenewal
+	}
+	renewed, err := catalog.Store.RenewRenditionJobClaim(ctx, claim, at, lease)
+	if err == nil {
+		catalog.renewalSuccesses.Add(1)
+	}
+	return renewed, err
 }
 
 func (catalog *transientRenditionCatalog) RenditionJobErrorRetryable(err error) bool {
-	return errors.Is(err, errSyntheticTransientCatalog) ||
+	return errors.Is(err, errSyntheticTransientCatalog) || errors.Is(err, errSyntheticTransientRenewal) ||
 		catalog.Store.RenditionJobErrorRetryable(err)
 }
 
