@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 	"github.com/creachadair/tomledit"
@@ -57,14 +58,14 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 	var arrayKV *parser.KeyValue
 	if doc.Global != nil {
 		for _, item := range doc.Global.Items {
-			if kv, ok := item.(*parser.KeyValue); ok && kv.Name.Equals(parser.Key{"watch"}) {
+			if kv, ok := item.(*parser.KeyValue); ok && watchKey(kv.Name) {
 				arrayKV = kv
 			}
 		}
 	}
 	index, found := -1, -1
 	for i, section := range doc.Sections {
-		if section.IsArray && section.TableName().Equals(parser.Key{"watch"}) {
+		if section.IsArray && watchKey(section.TableName()) {
 			index++
 			if index < len(original.Watches) && original.Watches[index].Name == name {
 				found = i
@@ -102,7 +103,7 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 		}
 	} else if action == "remove" {
 		end := found + 1
-		for end < len(doc.Sections) && len(doc.Sections[end].TableName()) > 1 && doc.Sections[end].TableName()[0] == "watch" {
+		for end < len(doc.Sections) && len(doc.Sections[end].TableName()) > 1 && strings.EqualFold(doc.Sections[end].TableName()[0], "watch") {
 			end++
 		}
 		doc.Sections = append(doc.Sections[:found], doc.Sections[end:]...)
@@ -154,7 +155,7 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 						for _, field := range fields {
 							matched := false
 							for _, existing := range old {
-								if existing.Name.Equals(field.Name) {
+								if sameWatchKey(existing.Name, field.Name) {
 									existing.Value.X = field.Value.X
 									matched = true
 									break
@@ -183,7 +184,7 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 				}
 				updated := false
 				for _, old := range section.Items {
-					if existing, ok := old.(*parser.KeyValue); ok && existing.Name.Equals(kv.Name) {
+					if existing, ok := old.(*parser.KeyValue); ok && sameWatchKey(existing.Name, kv.Name) {
 						existing.Value.X = kv.Value.X
 						updated = true
 						break
@@ -215,4 +216,12 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 		return nil, Config{}, err
 	}
 	return out.Bytes(), candidate, nil
+}
+
+func watchKey(key parser.Key) bool {
+	return len(key) == 1 && strings.EqualFold(key[0], "watch")
+}
+
+func sameWatchKey(a, b parser.Key) bool {
+	return len(a) == 1 && len(b) == 1 && strings.EqualFold(a[0], b[0])
 }
