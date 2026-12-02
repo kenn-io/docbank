@@ -100,7 +100,16 @@ func releaseTagProblems(t *testing.T, tags []releaseTag, versions []int, fixture
 		for _, driver := range v090UpgradeDrivers() {
 			released := schemaContractDB(t, driver.driver, baseline)
 			candidate := schemaContractDB(t, driver.driver, tag.schema)
-			changes, _ := releasedSchemaChanges(t, released, candidate)
+			changes, after := releasedSchemaChanges(t, released, candidate)
+			oldIndex := [2]string{"index", "node_tags_tag"}
+			newIndex := [2]string{"index", "node_tags_tag_node"}
+			if version == 48 && semver.Compare(tag.name, "v0.19.0") >= 0 &&
+				releasedSchemaCatalog(t, released)[oldIndex] == [3]string{"index", "node_tags", "CREATE INDEX node_tags_tag ON node_tags(tag_id)"} &&
+				after[newIndex] == [3]string{"index", "node_tags", "CREATE INDEX node_tags_tag_node ON node_tags(tag_id, node_id)"} {
+				if _, exists := after[oldIndex]; !exists {
+					changes = slices.DeleteFunc(changes, func(change string) bool { return change == "changed or missing index node_tags_tag" })
+				}
+			}
 			for _, change := range changes {
 				problems = append(problems, fmt.Sprintf("%s storage schema %d (%s): %s", tag.name, version, driver.name, change))
 			}
@@ -160,6 +169,37 @@ func TestReleaseTagSchemasRules(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(problems, "differs from its exact fixture"))
 		assert.Contains(t, problems, "v0.11.0")
 		assert.NotContains(t, problems, "v0.10.1")
+	})
+	t.Run("version 48 index replacement", func(t *testing.T) {
+		const table = "CREATE TABLE node_tags (tag_id INTEGER, node_id INTEGER); "
+		const old = table + "CREATE INDEX node_tags_tag ON node_tags(tag_id);"
+		const replacement = table + "CREATE INDEX node_tags_tag_node ON node_tags(tag_id, node_id);"
+		fixtures := map[int]string{48: old, 49: old}
+		for _, tc := range []struct {
+			name, release, schema string
+			version               int
+			allowed               bool
+		}{
+			{"released replacement", "v0.19.0", replacement, 48, true},
+			{"later release", "v0.19.1", replacement, 48, true},
+			{"earlier release", "v0.18.1", replacement, 48, false},
+			{"other version", "v0.19.0", replacement, 49, false},
+			{"missing replacement", "v0.19.0", table, 48, false},
+			{"wrong columns", "v0.19.0", table + "CREATE INDEX node_tags_tag_node ON node_tags(node_id, tag_id);", 48, false},
+			{"changed old index", "v0.19.0", replacement + " CREATE INDEX node_tags_tag ON node_tags(node_id);", 48, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				problems := releaseTagProblems(t, []releaseTag{tag("v0.17.0", tc.version, old), tag(tc.release, tc.version, tc.schema)}, []int{48, 49}, fixtures)
+				if tc.allowed {
+					assert.Empty(t, problems)
+				} else {
+					assert.Contains(t, strings.Join(problems, "\n"), "changed or missing index node_tags_tag")
+				}
+			})
+		}
+		changedTable := strings.Replace(replacement, "tag_id INTEGER", "tag_id TEXT", 1)
+		problems := releaseTagProblems(t, []releaseTag{tag("v0.17.0", 48, old), tag("v0.19.0", 48, changedTable)}, []int{48}, fixtures)
+		assert.Contains(t, strings.Join(problems, "\n"), "changed or missing table node_tags")
 	})
 }
 
