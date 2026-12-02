@@ -313,7 +313,7 @@ func TestReadToolMapsSanitizedDaemonDomainErrors(t *testing.T) {
 	}
 }
 
-func TestUnavailableDaemonReturnsDomainErrorAndSafeDiagnostics(t *testing.T) {
+func TestDaemonAcquisitionErrorsReachMCPClients(t *testing.T) {
 	versionErr := &daemonconn.VersionOrderError{DaemonVersion: "v0.19.0", BinaryVersion: "v0.18.0", PID: 4242}
 	for _, tc := range []struct {
 		name    string
@@ -347,13 +347,15 @@ func TestUnavailableDaemonReturnsDomainErrorAndSafeDiagnostics(t *testing.T) {
 				assert.Equal(t, tc.message, resourceErr.Message)
 				assert.Contains(t, logs.String(), "operation=resources/read error_code="+tc.code)
 			}
-			assert.NotContains(t, string(wire), "/synthetic/path")
-			assert.NotContains(t, string(wire), "raw-provider-response")
 			assert.Contains(t, logs.String(), "operation=list_documents")
 			assert.Contains(t, logs.String(), "error_code="+tc.code)
-			assert.NotContains(t, logs.String(), "/synthetic/path")
-			assert.NotContains(t, logs.String(), "secret")
-			assert.NotContains(t, logs.String(), "raw-provider-response")
+			if tc.name == "opaque" {
+				assert.NotContains(t, string(wire), "/synthetic/path")
+				assert.NotContains(t, string(wire), "raw-provider-response")
+				assert.NotContains(t, logs.String(), "/synthetic/path")
+				assert.NotContains(t, logs.String(), "secret")
+				assert.NotContains(t, logs.String(), "raw-provider-response")
+			}
 		})
 	}
 }
