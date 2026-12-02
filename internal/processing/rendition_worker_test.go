@@ -351,7 +351,7 @@ func requireStillWaiting(t *testing.T, done <-chan error, crossed string) {
 
 func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T) {
 	t.Parallel()
-	for _, failurePoint := range []string{"claim", "post-egress record"} {
+	for _, failurePoint := range []string{"claim", "post-egress record", "post-egress stage"} {
 		t.Run(failurePoint, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			provider := newWorkerProvider(t)
@@ -364,8 +364,10 @@ func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T)
 			catalog := &transientRenditionCatalog{Store: fixture.catalog}
 			if failurePoint == "claim" {
 				catalog.claimFailures.Store(1)
-			} else {
+			} else if failurePoint == "post-egress record" {
 				catalog.recordFailures.Store(5)
+			} else {
+				catalog.stageFailures.Store(5)
 			}
 			worker, err := NewRenditionWorker(RenditionWorkerConfig{
 				Catalog: catalog, Blobs: fixture.blobs,
@@ -547,52 +549,72 @@ func TestRenditionWorkerBacksOffClaimedCatalogErrors(t *testing.T) {
 
 func TestRenditionWorkerReleasesGateDuringCatalogRetry(t *testing.T) {
 	t.Parallel()
-	fixture := newPublicationFixture(t)
-	provider := newWorkerProvider(t)
-	profile := workerProcessingProfile(t, provider.Descriptor())
-	fixture.profile = profile
-	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
-	grantWorkerConsent(t, fixture.catalog, request)
-	_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
-	now := time.Now()
-	synctest.Test(t, func(t *testing.T) {
-		time.Sleep(time.Until(now))
-		catalog := &transientRenditionCatalog{Store: fixture.catalog, workError: errSyntheticTransientCatalog}
-		catalog.workFailures.Store(100)
-		gate := newTestOperationGate()
-		worker, err := NewRenditionWorker(RenditionWorkerConfig{
-			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
-			Gate: gate, Owner: "rendition-retry-gate", LeaseDuration: time.Minute, IdleDelay: time.Second,
-		})
-		require.NoError(t, err)
-		ctx, cancel := context.WithCancel(t.Context())
-		workerDone := make(chan error, 1)
-		go func() { _, err := worker.RunOne(ctx); workerDone <- err }()
-		defer func() { cancel(); <-workerDone }()
-		synctest.Wait()
-		require.Less(t, catalog.workFailures.Load(), int32(100))
-		maintenanceDone := make(chan error, 1)
-		go func() { maintenanceDone <- gate.MaintainContext(ctx, func() error { return nil }) }()
-		synctest.Wait()
-		catalog.workFailures.Store(0)
-		synctest.Wait()
-		select {
-		case err := <-maintenanceDone:
+	for _, point := range []string{"work", "record", "stage"} {
+		t.Run(point, func(t *testing.T) {
+			fixture := newPublicationFixture(t)
+			provider := newWorkerProvider(t)
+			profile := workerProcessingProfile(t, provider.Descriptor())
+			fixture.profile = profile
+			request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+			grantWorkerConsent(t, fixture.catalog, request)
+			_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
 			require.NoError(t, err)
-			writeDone := make(chan error, 1)
-			go func() { writeDone <- gate.MutateContext(ctx, func() error { return nil }) }()
-			synctest.Wait()
-			select {
-			case err := <-writeDone:
+			now := time.Now()
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(now))
+				catalog := &transientRenditionCatalog{Store: fixture.catalog, workError: errSyntheticTransientCatalog}
+				switch point {
+				case "work":
+					catalog.workFailures.Store(100)
+				case "record":
+					catalog.recordFailures.Store(100)
+				case "stage":
+					catalog.stageFailures.Store(100)
+				}
+				gate := newTestOperationGate()
+				worker, err := NewRenditionWorker(RenditionWorkerConfig{
+					Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+					Gate: gate, Owner: "rendition-retry-gate", LeaseDuration: time.Minute, IdleDelay: time.Second,
+				})
 				require.NoError(t, err)
-			default:
-				t.Error("write remained blocked after maintenance")
-			}
-		default:
-			t.Error("maintenance remained blocked while the catalog retry waited")
-		}
-	})
+				ctx, cancel := context.WithCancel(t.Context())
+				workerDone := make(chan error, 1)
+				go func() { _, err := worker.RunOne(ctx); workerDone <- err }()
+				defer func() { cancel(); <-workerDone }()
+				synctest.Wait()
+				var failures *atomic.Int32
+				switch point {
+				case "work":
+					failures = &catalog.workFailures
+				case "record":
+					failures = &catalog.recordFailures
+				case "stage":
+					failures = &catalog.stageFailures
+				}
+				require.Less(t, failures.Load(), int32(100))
+				maintenanceDone := make(chan error, 1)
+				go func() { maintenanceDone <- gate.MaintainContext(ctx, func() error { return nil }) }()
+				synctest.Wait()
+				failures.Store(0)
+				synctest.Wait()
+				select {
+				case err := <-maintenanceDone:
+					require.NoError(t, err)
+					writeDone := make(chan error, 1)
+					go func() { writeDone <- gate.MutateContext(ctx, func() error { return nil }) }()
+					synctest.Wait()
+					select {
+					case err := <-writeDone:
+						require.NoError(t, err)
+					default:
+						t.Error("write remained blocked after maintenance")
+					}
+				default:
+					t.Error("maintenance remained blocked while the catalog retry waited")
+				}
+			})
+		})
+	}
 }
 
 func TestRenditionWorkerStopsLeaseWhileRenewalRetries(t *testing.T) {
@@ -1624,6 +1646,7 @@ type transientRenditionCatalog struct {
 	claimFailures       atomic.Int32
 	workFailures        atomic.Int32
 	recordFailures      atomic.Int32
+	stageFailures       atomic.Int32
 	claimAttempts       atomic.Int32
 	recordAttempts      atomic.Int32
 	recordTimes         []time.Time
@@ -1700,6 +1723,15 @@ func (catalog *transientRenditionCatalog) RecordRenditionBlob(
 		return errSyntheticTransientCatalog
 	}
 	return catalog.Store.RecordRenditionBlob(ctx, hash, size, physical)
+}
+
+func (catalog *transientRenditionCatalog) StageRenditionJobBuild(
+	ctx context.Context, claim store.RenditionJobClaim, build store.RenditionBuildRecord, at time.Time,
+) error {
+	if catalog.stageFailures.Add(-1) >= 0 {
+		return errSyntheticTransientCatalog
+	}
+	return catalog.Store.StageRenditionJobBuild(ctx, claim, build, at)
 }
 
 func (catalog *transientRenditionCatalog) RenewRenditionJobClaim(

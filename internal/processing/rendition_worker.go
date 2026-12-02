@@ -779,52 +779,72 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 	if err := validateStagedRendition(staged); err != nil {
 		return err
 	}
-	return worker.mutate(ctx, func() error {
+	var terminalErr error
+	unrecorded := make(map[string]bool)
+	err := worker.retryMutation(ctx, func() error {
 		return worker.blobs.WithMutation(ctx, func() error {
-			payloads := make(map[string]StagedArtifact, len(staged.Artifacts))
-			for _, artifact := range staged.Artifacts {
-				payloads[artifact.ID] = artifact
+			var catalogErr bool
+			terminalErr, catalogErr = worker.stageArtifactsAttempt(ctx, claim, staged, unrecorded)
+			if catalogErr {
+				return terminalErr
 			}
-			for index, record := range staged.Build.Artifacts {
-				candidate := payloads[record.ID]
-				receipt, writeErr := worker.blobs.WriteDetailedContext(
-					ctx, io.LimitReader(candidate.Payload, record.Size+1))
-				if receipt.Hash != "" {
-					encoding, encodingErr := receipt.EncodingName()
-					if encodingErr != nil {
-						return errors.Join(writeErr, encodingErr)
-					}
-					physical := store.BlobPhysical{
-						Encoding: encoding, StoredBytes: receipt.StoredSize,
-						PackEligible: receipt.PackEligible, Created: receipt.Created,
-					}
-					if record.Role == "sanitized_markdown" {
-						physical.MD5 = receipt.MD5
-						staged.Build.Artifacts[index].MD5 = receipt.MD5
-					}
-					if err := worker.retryCatalog(ctx, func() error {
-						return worker.catalog.RecordRenditionBlob(
-							ctx, receipt.Hash, receipt.Size, physical)
-					}); err != nil {
-						return errors.Join(writeErr, err)
-					}
-				}
-				if writeErr != nil {
-					return writeErr
-				}
-				if receipt.Hash != record.BlobHash || receipt.Size != record.Size {
-					return errors.New("verified rendition artifact receipt does not match its catalog identity")
-				}
-			}
-			if err := store.ValidateRenditionBuildRecord(staged.Build); err != nil {
-				return err
-			}
-			return worker.retryCatalog(ctx, func() error {
-				return worker.catalog.StageRenditionJobBuild(
-					ctx, claim, staged.Build, worker.clock().UTC())
-			})
+			return nil
 		})
 	})
+	if err != nil {
+		return err
+	}
+	return terminalErr
+}
+
+func (worker *RenditionWorker) stageArtifactsAttempt(
+	ctx context.Context, claim store.RenditionJobClaim, staged StagedRendition, unrecorded map[string]bool,
+) (error, bool) {
+	payloads := make(map[string]StagedArtifact, len(staged.Artifacts))
+	for _, artifact := range staged.Artifacts {
+		reader, ok := artifact.Payload.(io.Seeker)
+		if !ok {
+			return errors.New("rendition artifact payload cannot be rewound"), false
+		}
+		if _, err := reader.Seek(0, io.SeekStart); err != nil {
+			return err, false
+		}
+		payloads[artifact.ID] = artifact
+	}
+	for index, record := range staged.Build.Artifacts {
+		candidate := payloads[record.ID]
+		receipt, writeErr := worker.blobs.WriteDetailedContext(
+			ctx, io.LimitReader(candidate.Payload, record.Size+1))
+		if receipt.Hash != "" {
+			encoding, encodingErr := receipt.EncodingName()
+			if encodingErr != nil {
+				return errors.Join(writeErr, encodingErr), false
+			}
+			physical := store.BlobPhysical{
+				Encoding: encoding, StoredBytes: receipt.StoredSize,
+				PackEligible: receipt.PackEligible, Created: receipt.Created || unrecorded[receipt.Hash],
+			}
+			if record.Role == "sanitized_markdown" {
+				physical.MD5 = receipt.MD5
+				staged.Build.Artifacts[index].MD5 = receipt.MD5
+			}
+			if err := worker.catalog.RecordRenditionBlob(ctx, receipt.Hash, receipt.Size, physical); err != nil {
+				unrecorded[receipt.Hash] = physical.Created
+				return errors.Join(writeErr, err), writeErr == nil
+			}
+			delete(unrecorded, receipt.Hash)
+		}
+		if writeErr != nil {
+			return writeErr, false
+		}
+		if receipt.Hash != record.BlobHash || receipt.Size != record.Size {
+			return errors.New("verified rendition artifact receipt does not match its catalog identity"), false
+		}
+	}
+	if err := store.ValidateRenditionBuildRecord(staged.Build); err != nil {
+		return err, false
+	}
+	return worker.catalog.StageRenditionJobBuild(ctx, claim, staged.Build, worker.clock().UTC()), true
 }
 
 func (worker *RenditionWorker) stageGenerationAndPublish(
