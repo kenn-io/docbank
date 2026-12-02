@@ -149,7 +149,7 @@ func TestDaemonStartsWithRetainedBlobStagingFile(t *testing.T) {
 	assert.True(t, info.OK)
 	stop()
 	var warningFound bool
-	for _, line := range strings.Split(logs.String(), "\n") {
+	for line := range strings.SplitSeq(logs.String(), "\n") {
 		if strings.Contains(line, "blob staging file retained") {
 			warningFound = true
 			var record struct {
