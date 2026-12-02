@@ -16,7 +16,7 @@ import (
 	"go.kenn.io/kit/packstore"
 )
 
-func secondaryIngester(t *testing.T) (*Ingester, store.BlobStore) {
+func secondaryIngester(t *testing.T) (ingesterTestFixture, store.BlobStore) {
 	t.Helper()
 	home := t.TempDir()
 	s, err := store.Open(t.Context(), filepath.Join(home, "docbank.db"))
@@ -51,7 +51,8 @@ func moveToSecondary(t *testing.T, ing *Ingester, secondary store.BlobStore, nod
 }
 
 func TestRerunUsesSecondaryContent(t *testing.T) {
-	ing, secondary := secondaryIngester(t)
+	fixture, secondary := secondaryIngester(t)
+	ing := fixture.Ingester
 	source, _ := randomTree(t, 5, 128<<10)
 	first, err := ing.AddPaths(t.Context(), []string{source}, "/archive")
 	require.NoError(t, err)
@@ -59,7 +60,7 @@ func TestRerunUsesSecondaryContent(t *testing.T) {
 	node, err := ing.Store.NodeByPath(t.Context(), "/archive/"+filepath.Base(source))
 	require.NoError(t, err)
 	moveToSecondary(t, ing, secondary, node.ID)
-	blockStaging(t, ing)
+	blockStaging(t, fixture.staging)
 	second, err := ing.AddPaths(t.Context(), []string{source}, "/archive")
 	require.NoError(t, err)
 	require.Empty(t, second.Failed)
@@ -67,7 +68,8 @@ func TestRerunUsesSecondaryContent(t *testing.T) {
 }
 
 func TestWatcherRestartUsesSecondaryContent(t *testing.T) {
-	ing, secondary := secondaryIngester(t)
+	fixture, secondary := secondaryIngester(t)
+	ing := fixture.Ingester
 	source, _ := randomTree(t, 5, 128<<10)
 	cfg := config.WatchConfig{Name: "videos", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}
 	at := time.Unix(1_700_000_000, 0)
@@ -93,7 +95,7 @@ func TestWatcherRestartUsesSecondaryContent(t *testing.T) {
 	node, err := ing.Store.NodeByPath(t.Context(), "/archive")
 	require.NoError(t, err)
 	moveToSecondary(t, ing, secondary, node.ID)
-	blockStaging(t, ing)
+	blockStaging(t, fixture.staging)
 	scanFresh()
 	require.Equal(t, 10, completed)
 }

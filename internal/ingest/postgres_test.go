@@ -9,13 +9,15 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-func postgresIngesterFixture(t *testing.T, options blob.Options) *Ingester {
+func postgresIngesterFixture(t *testing.T, options blob.Options) ingesterTestFixture {
 	t.Helper()
 	_, cfg, connection := pgstoretest.NewDatabase(t)
 	dir := t.TempDir()
 	s, err := store.OpenPostgres(t.Context(), connection, cfg, dir)
 	require.NoError(t, err)
-	return ingesterFixtureWithStore(t, s, dir, options)
+	fixture := ingesterFixtureWithStore(t, s, dir, options)
+	fixture.postgres = true
+	return fixture
 }
 
 func TestFilesystemImportPostgres(t *testing.T) {
@@ -40,6 +42,7 @@ func TestFilesystemImportPostgres(t *testing.T) {
 		{"PackedDuplicateIngestRemovesLooseCopy", checkPackedDuplicateIngestRemovesLooseCopy},
 		{"RerunDoesNotStageHeldContent", checkRerunDoesNotStageHeldContent},
 		{"RerunDoesNotStageCollisionOrRenamedFile", checkRerunDoesNotStageCollisionOrRenamedFile},
+		{"RerunRestagesMissingHeldContent", checkRerunRestagesMissingHeldContent},
 		{"RerunImportsSameSizeEditWithRestoredModTime", checkRerunImportsSameSizeEditWithRestoredModTime},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {

@@ -17,7 +17,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -41,13 +40,24 @@ func newTestIngester(t *testing.T) *Ingester {
 
 func newTestIngesterWithOptions(t *testing.T, options blob.Options) *Ingester {
 	t.Helper()
+	return newTestIngesterFixture(t, options).Ingester
+}
+
+type ingesterTestFixture struct {
+	*Ingester
+	home, staging string
+	postgres      bool
+}
+
+func newTestIngesterFixture(t *testing.T, options blob.Options) ingesterTestFixture {
+	t.Helper()
 	home := t.TempDir()
 	s, err := store.Open(t.Context(), filepath.Join(home, "docbank.db"))
 	require.NoError(t, err)
 	return ingesterFixtureWithStore(t, s, home, options)
 }
 
-func ingesterFixtureWithStore(t *testing.T, s *store.Store, home string, options blob.Options) *Ingester {
+func ingesterFixtureWithStore(t *testing.T, s *store.Store, home string, options blob.Options) ingesterTestFixture {
 	t.Helper()
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	blobsDir := filepath.Join(home, "blobs")
@@ -55,22 +65,13 @@ func ingesterFixtureWithStore(t *testing.T, s *store.Store, home string, options
 	blobs, err := blob.NewWithOptions(store.NewPackCatalog(s), blobsDir, options)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = blobs.Close() })
-	ing := &Ingester{Store: s, Blobs: blobs}
-	fixtureStagingDirs.Store(ing, filepath.Join(blobsDir, "tmp"))
-	t.Cleanup(func() { fixtureStagingDirs.Delete(ing) })
-	return ing
+	return ingesterTestFixture{Ingester: &Ingester{Store: s, Blobs: blobs}, home: home, staging: filepath.Join(blobsDir, "tmp")}
 }
-
-// fixtureStagingDirs maps each fixture ingester to its blob staging directory.
-var fixtureStagingDirs sync.Map
 
 // blockStaging makes every blob staging write fail until the returned
 // function restores the directory.
-func blockStaging(t *testing.T, ing *Ingester) (restore func()) {
+func blockStaging(t *testing.T, staging string) (restore func()) {
 	t.Helper()
-	dir, _ := fixtureStagingDirs.Load(ing)
-	staging, ok := dir.(string)
-	require.True(t, ok)
 	require.NoError(t, os.RemoveAll(staging))
 	require.NoError(t, os.WriteFile(staging, []byte("not a directory"), 0o600))
 	return func() {
@@ -79,15 +80,15 @@ func blockStaging(t *testing.T, ing *Ingester) (restore func()) {
 	}
 }
 
-type ingesterFixtureFactory func(*testing.T, blob.Options) *Ingester
+type ingesterFixtureFactory func(*testing.T, blob.Options) ingesterTestFixture
 
 func TestAddRecordsCompressedLooseAuthority(t *testing.T) {
-	checkAddRecordsCompressedLooseAuthority(t, newTestIngesterWithOptions)
+	checkAddRecordsCompressedLooseAuthority(t, newTestIngesterFixture)
 }
 
 func checkAddRecordsCompressedLooseAuthority(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.ManagedOptions())
+	ing := open(t, blob.ManagedOptions()).Ingester
 	content := strings.Repeat("compressible local document\n", 512)
 	src := writeTree(t, map[string]string{"document.txt": content})
 
@@ -119,12 +120,12 @@ func writeTree(t *testing.T, files map[string]string) string {
 }
 
 func TestAddSingleFile(t *testing.T) {
-	checkAddSingleFile(t, newTestIngesterWithOptions)
+	checkAddSingleFile(t, newTestIngesterFixture)
 }
 
 func checkAddSingleFile(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	ing := open(t, blob.Options{}).Ingester
 	ctx := t.Context()
 	src := writeTree(t, map[string]string{"notes.txt": "hello"})
 
@@ -643,12 +644,12 @@ func fakeIngestHash(seed string) string {
 }
 
 func TestAddReplaceVersionsDestinationWithoutSuffix(t *testing.T) {
-	checkAddReplaceVersionsDestinationWithoutSuffix(t, newTestIngesterWithOptions)
+	checkAddReplaceVersionsDestinationWithoutSuffix(t, newTestIngesterFixture)
 }
 
 func checkAddReplaceVersionsDestinationWithoutSuffix(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	ing := open(t, blob.Options{}).Ingester
 	ctx := t.Context()
 	src := writeTree(t, map[string]string{"notes.txt": "first draft"})
 	path := filepath.Join(src, "notes.txt")
@@ -681,12 +682,12 @@ func checkAddReplaceVersionsDestinationWithoutSuffix(t *testing.T, open ingester
 }
 
 func TestAddWithoutReplaceStillSuffixesChangedContent(t *testing.T) {
-	checkAddWithoutReplaceStillSuffixesChangedContent(t, newTestIngesterWithOptions)
+	checkAddWithoutReplaceStillSuffixesChangedContent(t, newTestIngesterFixture)
 }
 
 func checkAddWithoutReplaceStillSuffixesChangedContent(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	ing := open(t, blob.Options{}).Ingester
 	ctx := t.Context()
 	src := writeTree(t, map[string]string{"notes.txt": "first draft"})
 	path := filepath.Join(src, "notes.txt")
@@ -702,12 +703,12 @@ func checkAddWithoutReplaceStillSuffixesChangedContent(t *testing.T, open ingest
 }
 
 func TestAddReplaceSkipsUnchangedBytesAndStoredMIME(t *testing.T) {
-	checkAddReplaceSkipsUnchangedBytesAndStoredMIME(t, newTestIngesterWithOptions)
+	checkAddReplaceSkipsUnchangedBytesAndStoredMIME(t, newTestIngesterFixture)
 }
 
 func checkAddReplaceSkipsUnchangedBytesAndStoredMIME(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	ing := open(t, blob.Options{}).Ingester
 	ctx := t.Context()
 	content := []byte("same bytes")
 	src := filepath.Join(t.TempDir(), "notes.txt")
@@ -1170,12 +1171,12 @@ func TestAddCancellationStopsExcludedDirectoryWalk(t *testing.T) {
 }
 
 func TestAddDirectoryPreservesStructure(t *testing.T) {
-	checkAddDirectoryPreservesStructure(t, newTestIngesterWithOptions)
+	checkAddDirectoryPreservesStructure(t, newTestIngesterFixture)
 }
 
 func checkAddDirectoryPreservesStructure(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	ing := open(t, blob.Options{}).Ingester
 	ctx := t.Context()
 	src := writeTree(t, map[string]string{
 		"taxes/2024/return.txt": "2024 return",
@@ -1198,7 +1199,7 @@ func checkAddDirectoryPreservesStructure(t *testing.T, open ingesterFixtureFacto
 }
 
 func TestAddRerunConverges(t *testing.T) {
-	checkAddRerunConverges(t, newTestIngesterWithOptions)
+	checkAddRerunConverges(t, newTestIngesterFixture)
 }
 
 func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
@@ -1206,7 +1207,7 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 	for _, replace := range []bool{false, true} {
 		for _, name := range []string{"", "a-new.txt", "z-new.txt"} {
 			t.Run(fmt.Sprintf("replace=%t/new=%s", replace, name), func(t *testing.T) {
-				ing := open(t, blob.Options{})
+				ing := open(t, blob.Options{}).Ingester
 				ctx := t.Context()
 				paths := map[string]string{}
 				for folder := range 5 {
@@ -1256,7 +1257,7 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 		}
 	}
 	t.Run("failure with and without new file", func(t *testing.T) {
-		ing := open(t, blob.Options{})
+		ing := open(t, blob.Options{}).Ingester
 		ctx := t.Context()
 		src := writeTree(t, map[string]string{"old.txt": "old"})
 		_, err := ing.AddPaths(ctx, []string{src}, "/archive")
@@ -1280,7 +1281,7 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 	})
 	for _, publish := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cancel after publish=%t", publish), func(t *testing.T) {
-			ing := open(t, blob.Options{})
+			ing := open(t, blob.Options{}).Ingester
 			paths := map[string]string{}
 			for i := range 70 {
 				paths[fmt.Sprintf("%03d.txt", i)] = fmt.Sprintf("content %d", i)
@@ -1315,12 +1316,12 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 }
 
 func TestPackedDuplicateIngestRemovesLooseCopy(t *testing.T) {
-	checkPackedDuplicateIngestRemovesLooseCopy(t, newTestIngesterWithOptions)
+	checkPackedDuplicateIngestRemovesLooseCopy(t, newTestIngesterFixture)
 }
 
 func checkPackedDuplicateIngestRemovesLooseCopy(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.ManagedOptions())
+	ing := open(t, blob.ManagedOptions()).Ingester
 	content := strings.Repeat("packed duplicate content\n", 512)
 	src := writeTree(t, map[string]string{"document.txt": content})
 	path := filepath.Join(src, "document.txt")
@@ -1491,12 +1492,12 @@ func TestAddContinuesPastFailures(t *testing.T) {
 // a WalkDir callback error must not abort the whole AddPaths batch. Only
 // the colliding subtree should be skipped; sibling sources still import.
 func TestAddContinuesPastDirCollision(t *testing.T) {
-	checkAddContinuesPastDirCollision(t, newTestIngesterWithOptions)
+	checkAddContinuesPastDirCollision(t, newTestIngesterFixture)
 }
 
 func checkAddContinuesPastDirCollision(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	ing := open(t, blob.Options{}).Ingester
 	ctx := t.Context()
 
 	srcB := writeTree(t, map[string]string{"sub/b.txt": "beta"})
@@ -1531,12 +1532,12 @@ func checkAddContinuesPastDirCollision(t *testing.T, open ingesterFixtureFactory
 // WalkDir hands the root back as given while children are Join-cleaned, so
 // without normalization the dirIDs lookup misses and the import aborts.
 func TestAddDirectoryTrailingSlash(t *testing.T) {
-	checkAddDirectoryTrailingSlash(t, newTestIngesterWithOptions)
+	checkAddDirectoryTrailingSlash(t, newTestIngesterFixture)
 }
 
 func checkAddDirectoryTrailingSlash(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	ing := open(t, blob.Options{}).Ingester
 	ctx := t.Context()
 	src := writeTree(t, map[string]string{"docs/notes.txt": "hello"})
 
@@ -1589,12 +1590,12 @@ func TestAddDotSourceUsesRealBasename(t *testing.T) {
 }
 
 func TestAddTreeStaleDestinationIsNotResurrected(t *testing.T) {
-	checkAddTreeStaleDestinationIsNotResurrected(t, newTestIngesterWithOptions)
+	checkAddTreeStaleDestinationIsNotResurrected(t, newTestIngesterFixture)
 }
 
 func checkAddTreeStaleDestinationIsNotResurrected(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	ing := open(t, blob.Options{}).Ingester
 	ctx := t.Context()
 	src := writeTree(t, map[string]string{"sub/a.txt": "x"})
 
@@ -1621,12 +1622,12 @@ func checkAddTreeStaleDestinationIsNotResurrected(t *testing.T, open ingesterFix
 }
 
 func TestAddTreeStaleDestinationDefaultSelectionDoesNotResurrect(t *testing.T) {
-	checkAddTreeStaleDestinationDefaultSelectionDoesNotResurrect(t, newTestIngesterWithOptions)
+	checkAddTreeStaleDestinationDefaultSelectionDoesNotResurrect(t, newTestIngesterFixture)
 }
 
 func checkAddTreeStaleDestinationDefaultSelectionDoesNotResurrect(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	ing := open(t, blob.Options{}).Ingester
 	ctx := t.Context()
 	src := writeTree(t, map[string]string{"sub/a.txt": "x"})
 
@@ -1754,12 +1755,12 @@ func TestPreflightCountsCloudPlaceholders(t *testing.T) {
 }
 
 func TestAddPathsHonorsPreflightExclusions(t *testing.T) {
-	checkAddPathsHonorsPreflightExclusions(t, newTestIngesterWithOptions)
+	checkAddPathsHonorsPreflightExclusions(t, newTestIngesterFixture)
 }
 
 func checkAddPathsHonorsPreflightExclusions(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	ing := open(t, blob.Options{}).Ingester
 	src := writeTree(t, map[string]string{
 		"keep.txt":               "keep",
 		".git/config":            "exclude",
@@ -1861,12 +1862,12 @@ func TestPreflightPreservesPathFormExclusions(t *testing.T) {
 }
 
 func TestAddMissingSourceIsReportedNotFatal(t *testing.T) {
-	checkAddMissingSourceIsReportedNotFatal(t, newTestIngesterWithOptions)
+	checkAddMissingSourceIsReportedNotFatal(t, newTestIngesterFixture)
 }
 
 func checkAddMissingSourceIsReportedNotFatal(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	ing := open(t, blob.Options{}).Ingester
 	ctx := t.Context()
 	src := writeTree(t, map[string]string{"good.txt": "hello"})
 
@@ -1907,6 +1908,7 @@ func TestUnchangedDuplicateRootsWriteNothing(t *testing.T) {
 		})
 	}
 }
+
 func randomTree(t *testing.T, count, size int) (string, []string) {
 	t.Helper()
 	files := make(map[string]string, count)
@@ -1925,7 +1927,7 @@ func randomTree(t *testing.T, count, size int) (string, []string) {
 }
 
 func TestRerunDoesNotStageHeldContent(t *testing.T) {
-	checkRerunDoesNotStageHeldContent(t, newTestIngesterWithOptions)
+	checkRerunDoesNotStageHeldContent(t, newTestIngesterFixture)
 }
 
 // A rerun over files the vault already holds reads and hashes them but
@@ -1946,8 +1948,14 @@ func checkRerunDoesNotStageHeldContent(t *testing.T, open ingesterFixtureFactory
 		{name: "replace", count: 2, size: 256 << 10, replace: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ing := open(t, tc.options)
+			fixture := open(t, tc.options)
+			ing := fixture.Ingester
 			src, paths := randomTree(t, tc.count, tc.size)
+			blockedTemp := ""
+			if tc.compressible && !fixture.postgres {
+				blockedTemp = filepath.Join(t.TempDir(), "blocked")
+				require.NoError(t, os.WriteFile(blockedTemp, nil, 0o600))
+			}
 			if tc.compressible {
 				require.NoError(t, os.WriteFile(paths[0], []byte(strings.Repeat("compressible line\n", 64<<10)), 0o644))
 			}
@@ -1961,7 +1969,10 @@ func checkRerunDoesNotStageHeldContent(t *testing.T, open ingesterFixtureFactory
 				require.Equal(t, len(paths), packed.BlobsPacked)
 			}
 
-			blockStaging(t, ing)
+			if blockedTemp != "" {
+				t.Setenv("TMPDIR", blockedTemp)
+			}
+			blockStaging(t, fixture.staging)
 			second, err := ing.AddPathsWithOptions(t.Context(), []string{src}, "/inbox", Options{Replace: tc.replace})
 			require.NoError(t, err)
 			require.Empty(t, second.Failed)
@@ -1971,29 +1982,14 @@ func checkRerunDoesNotStageHeldContent(t *testing.T, open ingesterFixtureFactory
 	}
 }
 
-func TestRerunCompressedDoesNotWriteTempCopy(t *testing.T) {
-	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
-	src := writeTree(t, map[string]string{"report.txt": strings.Repeat("compressible line\n", 64<<10)})
-	first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
-	require.NoError(t, err)
-	require.Equal(t, 1, first.Added)
-	blockedTemp := filepath.Join(t.TempDir(), "blocked")
-	require.NoError(t, os.WriteFile(blockedTemp, nil, 0o600))
-	t.Setenv("TMPDIR", blockedTemp)
-	blockStaging(t, ing)
-	second, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
-	require.NoError(t, err)
-	require.Empty(t, second.Failed)
-	require.Equal(t, 1, second.Skipped)
-}
-
 func TestRerunDoesNotStageCollisionOrRenamedFile(t *testing.T) {
-	checkRerunDoesNotStageCollisionOrRenamedFile(t, newTestIngesterWithOptions)
+	checkRerunDoesNotStageCollisionOrRenamedFile(t, newTestIngesterFixture)
 }
 
 func checkRerunDoesNotStageCollisionOrRenamedFile(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.Options{})
+	fixture := open(t, blob.Options{})
+	ing := fixture.Ingester
 	src := writeTree(t, map[string]string{"report.txt": "original"})
 	path := filepath.Join(src, "report.txt")
 	first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
@@ -2004,7 +2000,7 @@ func checkRerunDoesNotStageCollisionOrRenamedFile(t *testing.T, open ingesterFix
 	require.NoError(t, err)
 	require.Equal(t, 1, second.Added)
 
-	restore := blockStaging(t, ing)
+	restore := blockStaging(t, fixture.staging)
 	third, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
 	require.NoError(t, err)
 	require.Empty(t, third.Failed)
@@ -2017,7 +2013,7 @@ func checkRerunDoesNotStageCollisionOrRenamedFile(t *testing.T, open ingesterFix
 	require.NoError(t, err)
 	_, _, err = ing.Store.Move(t.Context(), node.ID, parent.ID, "renamed.txt", node.Revision)
 	require.NoError(t, err)
-	blockStaging(t, ing)
+	blockStaging(t, fixture.staging)
 	fourth, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
 	require.NoError(t, err)
 	require.Empty(t, fourth.Failed)
@@ -2025,7 +2021,7 @@ func checkRerunDoesNotStageCollisionOrRenamedFile(t *testing.T, open ingesterFix
 }
 
 func TestRerunImportsSameSizeEditWithRestoredModTime(t *testing.T) {
-	checkRerunImportsSameSizeEditWithRestoredModTime(t, newTestIngesterWithOptions)
+	checkRerunImportsSameSizeEditWithRestoredModTime(t, newTestIngesterFixture)
 }
 
 // An edit that keeps the size and modified time still imports its new bytes.
@@ -2033,7 +2029,7 @@ func checkRerunImportsSameSizeEditWithRestoredModTime(t *testing.T, open ingeste
 	t.Helper()
 	for _, replace := range []bool{false, true} {
 		t.Run(fmt.Sprintf("replace=%t", replace), func(t *testing.T) {
-			ing := open(t, blob.Options{})
+			ing := open(t, blob.Options{}).Ingester
 			src := writeTree(t, map[string]string{"report.txt": strings.Repeat("a", 128<<10)})
 			path := filepath.Join(src, "report.txt")
 			first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
@@ -2068,22 +2064,50 @@ func checkRerunImportsSameSizeEditWithRestoredModTime(t *testing.T, open ingeste
 	}
 }
 
+func TestRerunRestagesMissingHeldContent(t *testing.T) {
+	checkRerunRestagesMissingHeldContent(t, newTestIngesterFixture)
+}
+
+func checkRerunRestagesMissingHeldContent(t *testing.T, open ingesterFixtureFactory) {
+	t.Helper()
+	ing := open(t, blob.Options{}).Ingester
+	content := "synthetic missing held content"
+	src := writeTree(t, map[string]string{"report.txt": content})
+	first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+	require.NoError(t, err)
+	require.Empty(t, first.Failed)
+	node, err := ing.Store.NodeByPath(t.Context(), "/inbox/"+filepath.Base(src)+"/report.txt")
+	require.NoError(t, err)
+	require.NoError(t, ing.Blobs.Remove(node.BlobHash))
+	_, err = ing.Store.HeldPhysical(t.Context(), node.BlobHash)
+	require.NoError(t, err)
+	second, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
+	require.NoError(t, err)
+	require.Empty(t, second.Failed)
+	require.Equal(t, 1, second.Skipped)
+	reader, err := ing.Blobs.OpenContext(t.Context(), node.BlobHash)
+	require.NoError(t, err)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	require.Equal(t, content, string(data))
+}
+
 func TestRerunRestoresMissingMD5(t *testing.T) {
-	ing := newTestIngester(t)
+	fixture := newTestIngesterFixture(t, blob.Options{})
+	ing := fixture.Ingester
 	src := writeTree(t, map[string]string{"report.txt": strings.Repeat("content", 10000)})
 	first, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
 	require.NoError(t, err)
 	require.Equal(t, 1, first.Added)
 	node, err := ing.Store.NodeByPath(t.Context(), "/inbox/"+filepath.Base(src)+"/report.txt")
 	require.NoError(t, err)
-	dir, ok := fixtureStagingDirs.Load(ing)
-	require.True(t, ok)
-	db, err := (modernc.Driver{}).Open(filepath.Join(filepath.Dir(filepath.Dir(dir.(string))), "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting})
+	db, err := (modernc.Driver{}).Open(filepath.Join(fixture.home, "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting})
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `DELETE FROM blob_checksums WHERE blob_sha256 = ?`, node.BlobHash)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
-	blockStaging(t, ing)
+	blockStaging(t, fixture.staging)
 	second, err := ing.AddPaths(t.Context(), []string{src}, "/inbox")
 	require.NoError(t, err)
 	require.Empty(t, second.Failed)

@@ -1449,7 +1449,8 @@ func TestWatcherMissingTagKeepsTrashedTargetFailure(t *testing.T) {
 // After a restart, unchanged watched files write no staging copy, and a file
 // edited while the daemon was down still imports its new bytes.
 func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
-	ing := newTestIngester(t)
+	fixture := newTestIngesterFixture(t, blob.Options{})
+	ing := fixture.Ingester
 	_, paths := randomTree(t, 5, 8<<20)
 	source := filepath.Dir(paths[0])
 	cfg := config.WatchConfig{
@@ -1473,7 +1474,7 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 	before, err := ing.Store.NodeByPath(t.Context(), destination)
 	require.NoError(t, err)
 
-	restore := blockStaging(t, ing)
+	restore := blockStaging(t, fixture.staging)
 	scanFresh()
 	unchanged, err := ing.Store.NodeByPath(t.Context(), destination)
 	require.NoError(t, err)
