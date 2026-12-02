@@ -226,21 +226,23 @@ func (s *metadataInsertStatements) close() {
 	}
 }
 
-func execMetadataInsert(ctx context.Context, tx *sql.Tx, query string, args ...any) (sql.Result, error) {
+func execMetadataInsert(ctx context.Context, tx *sql.Tx, query string, args ...any) error {
 	statements, ok := ctx.Value(metadataInsertStatementsKey{}).(*metadataInsertStatements)
 	if !ok || statements.tx != tx {
-		return tx.ExecContext(ctx, query, args...)
+		_, err := tx.ExecContext(ctx, query, args...)
+		return err
 	}
 	statement := statements.statements[query]
 	if statement == nil {
 		var err error
 		statement, err = tx.PrepareContext(ctx, query)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		statements.statements[query] = statement
 	}
-	return statement.ExecContext(ctx, args...)
+	_, err := statement.ExecContext(ctx, args...)
+	return err
 }
 
 // insertMetadataRecord writes every `db`-tagged field of record into table.
@@ -273,8 +275,7 @@ func insertMetadataRecord(ctx context.Context, tx *sql.Tx, table string, record 
 			args[position] = mustCatalogJSON(field.Interface())
 		}
 	}
-	_, err := execMetadataInsert(ctx, tx, `INSERT INTO `+table+`(`+plan.list+`) VALUES(`+numberedPlaceholders(len(args), 0)+`)`, args...)
-	return err
+	return execMetadataInsert(ctx, tx, `INSERT INTO `+table+`(`+plan.list+`) VALUES(`+numberedPlaceholders(len(args), 0)+`)`, args...)
 }
 
 // exportMetadataTables exports each kind in slice order.

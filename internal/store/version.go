@@ -50,7 +50,7 @@ func insertContentVersionTx(ctx context.Context, tx *sql.Tx, row metadataContent
 		statement = `INSERT INTO content_versions(` + columns + `,query_mime_family) VALUES(` + values + `,$11)`
 		args = append(args, postgresMIMEFamily(row.MIMEType))
 	}
-	_, err := execMetadataInsert(ctx, tx, statement, args...)
+	err := execMetadataInsert(ctx, tx, statement, args...)
 	return err
 }
 

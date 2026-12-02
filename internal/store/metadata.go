@@ -368,7 +368,7 @@ func importBlobRecord(ctx context.Context, tx *sql.Tx, v metadataBlob, postgres 
 	if err != nil {
 		return err
 	}
-	_, err = execMetadataInsert(ctx, tx, `INSERT INTO blob_locations(
+	err = execMetadataInsert(ctx, tx, `INSERT INTO blob_locations(
 			blob_hash, store_id, generation, kind, encoding, stored_size, pack_eligible
 		)
 		SELECT $1, store_id, $2, $3, $4, CAST($5 AS BIGINT), CASE WHEN $5 <= $6 THEN 1 ELSE 0 END

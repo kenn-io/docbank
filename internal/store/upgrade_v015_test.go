@@ -49,30 +49,30 @@ const releasedFixtureVaultID = "10000000-0000-4000-8000-000000000028"
 // newReleasedFixtureStore creates a vault with an exact released schema and
 // returns a Store bound to it. Seeding through current code is limited to
 // tables whose layout matches the released one.
-func newReleasedFixtureStore(t testing.TB, path string, driver docsqlite.Driver, schema string, version int) (*sql.DB, *Store) {
-	t.Helper()
+func newReleasedFixtureStore(tb testing.TB, path string, driver docsqlite.Driver, schema string, version int) (*sql.DB, *Store) {
+	tb.Helper()
 	db, err := driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.Create, TransactionMode: docsqlite.Immediate})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	require.NoError(tb, err)
+	tb.Cleanup(func() { require.NoError(tb, db.Close()) })
 	// Current writers need a feed scratch table. Keep it connection-local so
 	// closing the builder leaves only the exact released schema on disk.
 	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(t.Context(), `CREATE TEMP TABLE vault_changes(seq INTEGER PRIMARY KEY,kind TEXT,node_id INTEGER,node_revision INTEGER)`)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), schema)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO vault_metadata(singleton,vault_uid,schema_version) VALUES(1,?,?)`, releasedFixtureVaultID, version)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO nodes(id,parent_id,name,kind,revision,created_at,modified_at)
+	_, err = db.ExecContext(tb.Context(), `CREATE TEMP TABLE vault_changes(seq INTEGER PRIMARY KEY,kind TEXT,node_id INTEGER,node_revision INTEGER)`)
+	require.NoError(tb, err)
+	_, err = db.ExecContext(tb.Context(), schema)
+	require.NoError(tb, err)
+	_, err = db.ExecContext(tb.Context(), `INSERT INTO vault_metadata(singleton,vault_uid,schema_version) VALUES(1,?,?)`, releasedFixtureVaultID, version)
+	require.NoError(tb, err)
+	_, err = db.ExecContext(tb.Context(), `INSERT INTO nodes(id,parent_id,name,kind,revision,created_at,modified_at)
 		VALUES(1,NULL,'','dir',1,'2026-08-16T12:00:00.000000000Z','2026-08-16T12:00:00.000000000Z')`)
-	require.NoError(t, err)
-	tx, err := db.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	primary, err := ensurePrimaryBlobStoreTx(t.Context(), tx)
-	require.NoError(t, err)
-	require.NoError(t, initializeDocumentPeopleState(t.Context(), tx))
-	require.NoError(t, ensureProcessingIncarnationTx(t.Context(), tx, nil))
-	require.NoError(t, tx.Commit())
+	require.NoError(tb, err)
+	tx, err := db.BeginTx(tb.Context(), nil)
+	require.NoError(tb, err)
+	primary, err := ensurePrimaryBlobStoreTx(tb.Context(), tx)
+	require.NoError(tb, err)
+	require.NoError(tb, initializeDocumentPeopleState(tb.Context(), tx))
+	require.NoError(tb, ensureProcessingIncarnationTx(tb.Context(), tx, nil))
+	require.NoError(tb, tx.Commit())
 	return db, &Store{db: db, writeDB: db, rootID: 1, vaultID: releasedFixtureVaultID, primaryStoreID: primary.ID, driver: driver}
 }
 

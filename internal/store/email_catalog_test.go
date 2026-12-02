@@ -27,39 +27,39 @@ type emailFixture struct {
 	bytes       map[string][]byte
 }
 
-func newEmailFixture(t testing.TB, s *Store, name string) emailFixture {
-	t.Helper()
-	return newEmailSourceFixture(t, s, name, catalogEmailSource)
+func newEmailFixture(tb testing.TB, s *Store, name string) emailFixture {
+	tb.Helper()
+	return newEmailSourceFixture(tb, s, name, catalogEmailSource)
 }
 
-func newEmailSourceFixture(t testing.TB, s *Store, name, raw string) emailFixture {
-	t.Helper()
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
+func newEmailSourceFixture(tb testing.TB, s *Store, name, raw string) emailFixture {
+	tb.Helper()
+	root, err := filepath.EvalSymlinks(tb.TempDir())
+	require.NoError(tb, err)
 	layout, err := packstore.NewLayout(filepath.Join(root, "blobs"), packstore.LayoutOptions{Staging: packstore.StagingStoreDirectory, StagingDir: "tmp"})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	bs, err := packstore.NewLooseStore(layout)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	f := emailFixture{s: s, blobs: bs, bytes: make(map[string][]byte)}
 	source := []byte(raw)
 	sum := sha256.Sum256(source)
 	hash := hex.EncodeToString(sum[:])
-	decoded, err := emailmime.Decode(t.Context(), hash, int64(len(source)), bytes.NewReader(source), root)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, decoded.Close()) }()
-	require.NoError(t, func() error {
-		receipt, e := bs.Write(t.Context(), bytes.NewReader(source), packstore.WriteOptions{Durability: packstore.DurablePublication, Dedup: packstore.VerifyFullHash, MaxBytes: 128 << 20})
+	decoded, err := emailmime.Decode(tb.Context(), hash, int64(len(source)), bytes.NewReader(source), root)
+	require.NoError(tb, err)
+	defer func() { require.NoError(tb, decoded.Close()) }()
+	require.NoError(tb, func() error {
+		receipt, e := bs.Write(tb.Context(), bytes.NewReader(source), packstore.WriteOptions{Durability: packstore.DurablePublication, Dedup: packstore.VerifyFullHash, MaxBytes: 128 << 20})
 		if e != nil {
 			return fmt.Errorf("staging synthetic email: %w", e)
 		}
 		enc := "raw"
-		node, e := s.CreateFile(t.Context(), s.RootID(), name, hash, int64(len(source)), "message/rfc822", BlobPhysical{Encoding: enc, StoredBytes: receipt.StoredSize, Created: receipt.Created, PackEligible: true})
+		node, e := s.CreateFile(tb.Context(), s.RootID(), name, hash, int64(len(source)), "message/rfc822", BlobPhysical{Encoding: enc, StoredBytes: receipt.StoredSize, Created: receipt.Created, PackEligible: true})
 		if e != nil {
 			return fmt.Errorf("staging synthetic email: %w", e)
 		}
 		f.publication.ContentVersionID = node.CurrentVersionID
 		for _, a := range decoded.Artifacts() {
-			r, e := decoded.OpenArtifact(t.Context(), a.PartPath, string(a.Reference.Role))
+			r, e := decoded.OpenArtifact(tb.Context(), a.PartPath, string(a.Reference.Role))
 			if e != nil {
 				return fmt.Errorf("staging synthetic email: %w", e)
 			}
@@ -71,14 +71,14 @@ func newEmailSourceFixture(t testing.TB, s *Store, name, raw string) emailFixtur
 			if closeErr != nil {
 				return closeErr
 			}
-			wr, e := bs.Write(t.Context(), bytes.NewReader(b), packstore.WriteOptions{Durability: packstore.DurablePublication, Dedup: packstore.VerifyFullHash, MaxBytes: 128 << 20})
+			wr, e := bs.Write(tb.Context(), bytes.NewReader(b), packstore.WriteOptions{Durability: packstore.DurablePublication, Dedup: packstore.VerifyFullHash, MaxBytes: 128 << 20})
 			if e != nil {
 				return fmt.Errorf("staging synthetic email: %w", e)
 			}
-			require.Equal(t, a.Reference.SHA256, string(wr.Hash))
-			require.Equal(t, a.Reference.Size, wr.Size)
+			require.Equal(tb, a.Reference.SHA256, string(wr.Hash))
+			require.Equal(tb, a.Reference.Size, wr.Size)
 			enc := "raw"
-			if e = s.RecordRenditionBlob(t.Context(), string(wr.Hash), wr.Size, BlobPhysical{Encoding: enc, StoredBytes: wr.StoredSize, Created: wr.Created, PackEligible: true}); e != nil {
+			if e = s.RecordRenditionBlob(tb.Context(), string(wr.Hash), wr.Size, BlobPhysical{Encoding: enc, StoredBytes: wr.StoredSize, Created: wr.Created, PackEligible: true}); e != nil {
 				return fmt.Errorf("staging synthetic email: %w", e)
 			}
 			f.publication.Artifacts = append(f.publication.Artifacts, EmailPartArtifactRecord{PartPath: a.PartPath, Role: string(a.Reference.Role), BlobSHA256: string(wr.Hash), Size: wr.Size})
@@ -87,7 +87,7 @@ func newEmailSourceFixture(t testing.TB, s *Store, name, raw string) emailFixtur
 		return nil
 	}())
 	f.publication.CanonicalJSON, _, err = document.MarshalEmailV1(decoded.Evidence)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return f
 }
 

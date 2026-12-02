@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -126,8 +127,10 @@ func BenchmarkReleasedUpgrade(b *testing.B) {
 				fingerprint := fakeHash("ee")
 				generation, err := tx.PrepareContext(b.Context(), `INSERT INTO source_metadata_generations(generation_id,source_sha256,contract_version,extractor_fingerprint,canonical_json,checksum,created_at) VALUES(?,?,?,?,?,?,?)`)
 				require.NoError(b, err)
+				defer func() { _ = generation.Close() }()
 				head, err := tx.PrepareContext(b.Context(), `INSERT INTO source_metadata_heads(source_sha256,generation_id,published_at) VALUES(?,?,?)`)
 				require.NoError(b, err)
+				defer func() { _ = head.Close() }()
 				for i := 1; i <= generatedFiles; i += 3 {
 					hash := fmt.Sprintf("%064x", i)
 					id := sourceMetadataGenerationID(hash, metadata.ContractVersion, fingerprint, checksum)
@@ -157,6 +160,7 @@ func BenchmarkReleasedUpgrade(b *testing.B) {
 			require.NoError(b, tx.Commit())
 			rows, err := db.QueryContext(b.Context(), `PRAGMA foreign_key_check`)
 			require.NoError(b, err)
+			defer func() { _ = rows.Close() }()
 			require.False(b, rows.Next(), "released fixture has a broken foreign key")
 			require.NoError(b, rows.Err())
 			require.NoError(b, rows.Close())
@@ -277,9 +281,10 @@ func seedEmailBenchmarkCatalog(b *testing.B, tx *sql.Tx, files int, seed EmailMe
 	}
 	statements := make([]*sql.Stmt, len(queries))
 	for i, query := range queries {
-		var err error
-		statements[i], err = tx.PrepareContext(ctx, query)
+		statement, err := tx.PrepareContext(ctx, query)
 		require.NoError(b, err)
+		defer func() { _ = statement.Close() }()
+		statements[i] = statement
 	}
 	const at = "2026-01-01T00:00:00.000000000Z"
 	evidence := seed.Evidence
@@ -347,7 +352,10 @@ func sampleBenchmarkOpen(ctx context.Context, path string, driver docsqlite.Driv
 			if result.store != nil {
 				_ = result.store.Close()
 			}
-			return nil, 0, nil, nil, nil, 0, fmt.Errorf("sampler did not observe Open (open error: %v)", result.err)
+			if result.err != nil {
+				return nil, 0, nil, nil, nil, 0, fmt.Errorf("sampler did not observe Open: %w", result.err)
+			}
+			return nil, 0, nil, nil, nil, 0, errors.New("sampler did not observe Open")
 		}
 		add(result.end)
 		return result.store, result.end.Sub(start), phases, other, phaseSamples, count, result.err
@@ -365,7 +373,7 @@ func sampleBenchmarkOpen(ctx context.Context, path string, driver docsqlite.Driv
 				if result.store != nil {
 					_ = result.store.Close()
 				}
-				return nil, 0, nil, nil, nil, 0, err
+				return nil, 0, nil, nil, nil, 0, fmt.Errorf("write goroutine profile: %w", err)
 			}
 			now := time.Now()
 			select {
@@ -392,7 +400,7 @@ func sampleBenchmarkOpen(ctx context.Context, path string, driver docsqlite.Driv
 // benchmarkOpenPhase finds the sampled Open goroutine and its innermost
 // recognized phase. Other stacks are kept by top frame for the coverage gate.
 func benchmarkOpenPhase(stacks string) (string, string) {
-	for _, stack := range strings.Split(stacks, "\n\n") {
+	for stack := range strings.SplitSeq(stacks, "\n\n") {
 		if !strings.Contains(stack, "/internal/store.benchmarkOpen(") {
 			continue
 		}

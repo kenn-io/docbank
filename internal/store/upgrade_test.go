@@ -1100,18 +1100,18 @@ func TestV090CutoverPublicationFailureRestoresReleasedDatabase(t *testing.T) { /
 	require.NoError(t, s.Close())
 }
 
-func createV090Fixture(t testing.TB, path string, driver docsqlite.Driver) v090Fixture {
-	t.Helper()
+func createV090Fixture(tb testing.TB, path string, driver docsqlite.Driver) v090Fixture {
+	tb.Helper()
 	db, err := driver.Open(path, docsqlite.OpenOptions{
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), schemaV090SQL)
-	require.NoError(t, err)
-	tx, err := db.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	_, err = tx.ExecContext(t.Context(), `PRAGMA defer_foreign_keys = ON`)
-	require.NoError(t, err)
+	require.NoError(tb, err)
+	_, err = db.ExecContext(tb.Context(), schemaV090SQL)
+	require.NoError(tb, err)
+	tx, err := db.BeginTx(tb.Context(), nil)
+	require.NoError(tb, err)
+	_, err = tx.ExecContext(tb.Context(), `PRAGMA defer_foreign_keys = ON`)
+	require.NoError(tb, err)
 	const (
 		timestamp    = "2026-07-19T12:00:00.000000000Z"
 		vaultID      = "10000000-0000-4000-8000-000000000001"
@@ -1130,7 +1130,7 @@ func createV090Fixture(t testing.TB, path string, driver docsqlite.Driver) v090F
 		Type: metadataProvenanceType, NodeID: 2, IngestID: ingestID,
 		OriginalPath: "/synthetic/loose.txt", OriginalMTime: &originalMtime,
 	})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	packID := pack.NewPackID()
 	deadPackID := pack.NewPackID()
 	statements := []struct {
@@ -1173,17 +1173,17 @@ func createV090Fixture(t testing.TB, path string, driver docsqlite.Driver) v090F
 			[]any{danglingHash, deadPackID, pack.MinEntryOffset}},
 	}
 	for _, statement := range statements {
-		_, err := tx.ExecContext(t.Context(), statement.query, statement.args...)
-		require.NoError(t, err)
+		_, err := tx.ExecContext(tb.Context(), statement.query, statement.args...)
+		require.NoError(tb, err)
 	}
-	require.NoError(t, tx.Commit())
+	require.NoError(tb, tx.Commit())
 
 	snapshot, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	var metadata bytes.Buffer
-	require.NoError(t, exportReleasedMetadataSnapshot(t.Context(), snapshot, &metadata, 1))
-	require.NoError(t, snapshot.Rollback())
-	require.NoError(t, db.Close())
+	require.NoError(tb, exportReleasedMetadataSnapshot(tb.Context(), snapshot, &metadata, 1))
+	require.NoError(tb, snapshot.Rollback())
+	require.NoError(tb, db.Close())
 	return v090Fixture{
 		looseHash: looseHash, packedHash: packedHash, packID: packID,
 		deadPackID: deadPackID, metadata: metadata.Bytes(),
