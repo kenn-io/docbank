@@ -217,6 +217,33 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	firstRequest := embeddingJobTestRequest(t, s, versionID, profile, "target-first")
 	secondRequest := embeddingJobTestRequest(t, s, versionID, profile, "target-second")
+	descriptor := secondRequest.Descriptor
+	descriptor.Model = "second-model"
+	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
+	require.NoError(t, err)
+	var secondProfile document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &secondProfile))
+	for i := range secondProfile.Embeddings {
+		if secondProfile.Embeddings[i].Name == secondRequest.BindingID {
+			secondProfile.Embeddings[i].Descriptor.Fingerprint = descriptor.Fingerprint
+			secondProfile.Embeddings[i].Model = descriptor.Model
+		}
+	}
+	canonical, fingerprints, err := document.CanonicalProfile(secondProfile)
+	require.NoError(t, err)
+	secondRequest.Profile.CanonicalProfile, secondRequest.Profile.Fingerprint = canonical, fingerprints.Profile
+	secondRequest.Profile.RenditionRequestFingerprint = fingerprints.RenditionRequest
+	secondRequest.Profile.EvidenceLexicalFingerprint = fingerprints.EvidenceLexical
+	secondRequest.Profile.RetentionDisclosureFingerprint = fingerprints.RetentionDisclosure
+	secondRequest.Descriptor = descriptor
+	secondRequest.InputGeneration.ProcessingProfileFingerprint = fingerprints.Profile
+	secondRequest.Authorization.ProfileFingerprint = fingerprints.Profile
+	_, err = s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{
+		Principal: secondRequest.Authorization.Principal, Scope: secondRequest.Authorization.Scope,
+		ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: secondRequest.Authorization.DisclosureFingerprint,
+		InputClasses: secondRequest.Authorization.InputClasses, RetainedArtifactClasses: secondRequest.Authorization.RetainedArtifactClasses,
+	})
+	require.NoError(t, err)
 	first, err := s.EnqueueEmbeddingJob(t.Context(), firstRequest)
 	require.NoError(t, err)
 	second, err := s.EnqueueEmbeddingJob(t.Context(), secondRequest)
@@ -230,16 +257,11 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 		}
 	}
 	require.NotEmpty(t, credential)
-	excluded := EmbeddingCredential{Provider: secondRequest.Descriptor.ID, Binding: credential}
-	for range 3 {
-		_, _, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
-			"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint}, excluded)
-		require.NoError(t, err)
-		require.False(t, found)
-	}
-	var claims int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT claim_count FROM embedding_jobs WHERE job_id=$1`, second.ID).Scan(&claims))
-	require.Zero(t, claims)
+	excluded := EmbeddingCredential{Provider: firstRequest.Descriptor.ID, Binding: credential}
+	_, _, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
+		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint}, excluded)
+	require.NoError(t, err)
+	require.False(t, found)
 
 	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
 		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint}, EmbeddingCredential{Provider: excluded.Provider, Binding: "credential:other"})

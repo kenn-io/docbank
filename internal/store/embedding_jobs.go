@@ -398,7 +398,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			Profile string `json:"profile"`
 			Name    string `json:"name"`
 		}
-		var held []excludedBinding
+		held := []excludedBinding{}
 		if len(excluded) > 0 {
 			rows, err := tx.QueryContext(ctx, `SELECT profile_fingerprint,canonical_profile FROM processing_profiles`)
 			if err != nil {
@@ -427,9 +427,6 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			if err := rows.Err(); err != nil {
 				return err
 			}
-		}
-		if held == nil {
-			held = []excludedBinding{}
 		}
 		heldJSON, err := json.Marshal(held)
 		if err != nil {

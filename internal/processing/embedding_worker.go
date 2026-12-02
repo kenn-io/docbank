@@ -310,12 +310,8 @@ type EmbeddingWorker struct {
 
 const embeddingRejectedKeyRetry = time.Hour
 
-type embeddingCredential struct {
-	provider, binding string
-}
-
-func credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredential {
-	return embeddingCredential{provider: binding.Descriptor.ID, binding: binding.CredentialBinding}
+func credentialForBinding(binding document.EmbeddingBindingV1) store.EmbeddingCredential {
+	return store.EmbeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}
 }
 
 type embeddingAuthorizationHold struct {
@@ -325,51 +321,47 @@ type embeddingAuthorizationHold struct {
 
 type embeddingAuthorizationHolds struct {
 	mu     sync.Mutex
-	items  map[embeddingCredential]embeddingAuthorizationHold
-	active map[embeddingCredential]struct{}
+	items  map[store.EmbeddingCredential]embeddingAuthorizationHold
+	active map[store.EmbeddingCredential]struct{}
 }
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
-	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]embeddingAuthorizationHold), active: make(map[embeddingCredential]struct{})}
+	return &embeddingAuthorizationHolds{items: make(map[store.EmbeddingCredential]embeddingAuthorizationHold), active: make(map[store.EmbeddingCredential]struct{})}
 }
 
 // excludedLocked is called while a claim and its reservation hold mu.
 func (holds *embeddingAuthorizationHolds) excludedLocked(now time.Time) []store.EmbeddingCredential {
-	keys := make(map[embeddingCredential]struct{})
+	var excluded []store.EmbeddingCredential
 	for key, hold := range holds.items {
 		if now.Before(hold.next) {
-			keys[key] = struct{}{}
+			excluded = append(excluded, key)
 		}
 	}
 	for key := range holds.active {
-		keys[key] = struct{}{}
-	}
-	var excluded []store.EmbeddingCredential
-	for key := range keys {
-		excluded = append(excluded, store.EmbeddingCredential{Provider: key.provider, Binding: key.binding})
+		excluded = append(excluded, key)
 	}
 	return excluded
 }
 
-func (holds *embeddingAuthorizationHolds) held(key embeddingCredential, now time.Time) bool {
+func (holds *embeddingAuthorizationHolds) held(key store.EmbeddingCredential, now time.Time) bool {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
 	return now.Before(holds.items[key].next)
 }
 
-func (holds *embeddingAuthorizationHolds) release(key embeddingCredential) {
+func (holds *embeddingAuthorizationHolds) release(key store.EmbeddingCredential) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
 	delete(holds.active, key)
 }
 
-func (holds *embeddingAuthorizationHolds) hold(key embeddingCredential, descriptor document.EmbeddingDescriptor, until time.Time) {
+func (holds *embeddingAuthorizationHolds) hold(key store.EmbeddingCredential, descriptor document.EmbeddingDescriptor, until time.Time) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
 	holds.items[key] = embeddingAuthorizationHold{descriptor: descriptor, next: until}
 }
 
-func (holds *embeddingAuthorizationHolds) clear(key embeddingCredential) {
+func (holds *embeddingAuthorizationHolds) clear(key store.EmbeddingCredential) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
 	delete(holds.items, key)
@@ -384,7 +376,7 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 			delete(holds.items, key)
 			continue
 		}
-		details = append(details, fmt.Sprintf("embedding provider %s (model %s, credential %s) refused or lacks its API key; next try after %s", key.provider, hold.descriptor.Model, key.binding, hold.next.Format(time.RFC3339)))
+		details = append(details, fmt.Sprintf("embedding provider %s (model %s, credential %s) refused or lacks its API key; next try after %s", key.Provider, hold.descriptor.Model, key.Binding, hold.next.Format(time.RFC3339)))
 	}
 	slices.Sort(details)
 	if len(details) == 0 {
@@ -612,14 +604,11 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			}
 			return nil
 		})
-		if found {
+		if claimErr == nil && found {
 			worker.holds.active[credentialForBinding(work.Binding)] = struct{}{}
 		}
 		worker.holds.mu.Unlock()
 		if claimErr != nil {
-			if found {
-				worker.holds.release(credentialForBinding(work.Binding))
-			}
 			if ctx.Err() != nil {
 				return processed, ctx.Err()
 			}
@@ -707,13 +696,10 @@ func (worker *EmbeddingWorker) RunJob(ctx context.Context, jobID string) (bool, 
 		}
 		return nil
 	})
-	if processed {
+	if err == nil && processed {
 		worker.holds.active[credentialForBinding(work.Binding)] = struct{}{}
 	}
 	worker.holds.mu.Unlock()
-	if err != nil && processed {
-		worker.holds.release(credentialForBinding(work.Binding))
-	}
 	if err != nil && ctx.Err() != nil {
 		return processed, ctx.Err()
 	}
