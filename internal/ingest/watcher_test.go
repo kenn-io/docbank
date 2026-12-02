@@ -606,6 +606,34 @@ func TestPathsOverlapUsesFilesystemIdentityForAliases(t *testing.T) {
 	assert.True(t, overlaps)
 }
 
+func TestWatchBindingOverlapAllowsMissingSourceWithUnrelatedBinding(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "missing")
+	watchName, overlaps, err := WatchBindingOverlap(
+		t.Context(), []config.WatchConfig{{Name: "inbox", Source: source}},
+		config.StoreBindingConfig{Kind: "filesystem", Path: t.TempDir()},
+	)
+	require.NoError(t, err)
+	assert.Empty(t, watchName)
+	assert.False(t, overlaps)
+}
+
+func TestWatchBindingOverlapRejectsMissingSourceInsideBinding(t *testing.T) {
+	binding := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "binding-alias")
+	if err := os.Symlink(binding, alias); err != nil {
+		t.Skipf("creating a directory alias: %v", err)
+	}
+	for _, source := range []string{filepath.Join(binding, "missing"), filepath.Join(alias, "missing")} {
+		watchName, overlaps, err := WatchBindingOverlap(
+			t.Context(), []config.WatchConfig{{Name: "inbox", Source: source}},
+			config.StoreBindingConfig{Kind: "filesystem", Path: binding},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "inbox", watchName)
+		assert.True(t, overlaps)
+	}
+}
+
 func TestWatchBindingOverlapRejectsMissingPathThroughAlias(t *testing.T) {
 	watchSource := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "watch-alias")

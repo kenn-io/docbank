@@ -959,6 +959,10 @@ func WatchBindingOverlap(ctx context.Context, watches []config.WatchConfig, bind
 		if !overlap {
 			overlap, err = existingPathPrefixMatchesWatch(ctx, binding.Path, watch)
 			if err != nil {
+				var pathErr *os.PathError
+				if errors.As(err, &pathErr) && pathErr.Op == "open" && pathErr.Path == watch.Source && CheckoutPathMissing(err) {
+					continue
+				}
 				return watch.Name, false, err
 			}
 		}
