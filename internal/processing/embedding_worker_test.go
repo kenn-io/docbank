@@ -2867,12 +2867,14 @@ func TestEmbeddingWorkerStopsLaterBatchesWhenCredentialBecomesHeld(t *testing.T)
 		worker.holds.hold(key, fixture.now.Add(time.Hour))
 	}
 	generation := work.InputGeneration
-	_, _, _, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
+	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
 	require.ErrorIs(t, err, errEmbeddingAuthorizationHeld)
+	require.Empty(t, code)
 	require.Equal(t, 1, fixture.runtime.callCount(work.Binding.Name))
 }
 
 func TestEmbeddingWorkerReleasesWorkWhenCredentialBecomesHeld(t *testing.T) {
+	t.Parallel()
 	fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
 	job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
 	require.NoError(t, err)
