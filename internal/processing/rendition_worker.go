@@ -771,14 +771,19 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 	var terminalErr error
 	unrecorded := make(map[string]bool)
 	err := worker.retryMutation(ctx, func() error {
-		return worker.blobs.WithMutation(ctx, func() error {
-			var catalogErr bool
+		var catalogErr bool
+		leaseErr := worker.blobs.WithMutation(ctx, func() error {
 			catalogErr, terminalErr = worker.stageArtifactsAttempt(ctx, claim, staged, unrecorded)
-			if catalogErr {
-				return terminalErr
-			}
 			return nil
 		})
+		if leaseErr != nil {
+			terminalErr = errors.Join(terminalErr, leaseErr)
+			return nil
+		}
+		if catalogErr {
+			return terminalErr
+		}
+		return nil
 	})
 	if err != nil {
 		return err

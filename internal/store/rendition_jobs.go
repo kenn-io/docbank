@@ -76,7 +76,7 @@ func (s *Store) RenditionJobErrorRetryable(err error) bool {
 		return false
 	}
 	if s.postgresSchema == "" {
-		return errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) || s.driver.IsBusy(err) || sqliteFull(err)
+		return errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) || s.driver.IsBusy(err)
 	}
 	var state interface{ SQLState() string }
 	if errors.As(err, &state) {
@@ -91,6 +91,13 @@ func (s *Store) RenditionJobErrorRetryable(err error) bool {
 		return false
 	}
 	return pgconn.SafeToRetry(err) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn)
+}
+
+// RenditionCatalogFull reports a full SQLite catalog. It is separate from
+// RenditionJobErrorRetryable because an export that retried it would keep the
+// temporary archive that filled the disk.
+func (s *Store) RenditionCatalogFull(err error) bool {
+	return s != nil && s.postgresSchema == "" && sqliteFull(err)
 }
 
 // RenditionJobRequest joins one authorized version/profile waiter to the

@@ -1058,6 +1058,73 @@ func TestRenditionWorkerRetainsProviderCheckpointAcrossLocalStagingFailure(t *te
 	checkRenditionWorkerRetainsProviderCheckpointAcrossLocalStagingFailure(t, newPublicationFixture)
 }
 
+func TestRenditionWorkerSettlesJobAfterBlobLeaseFailure(t *testing.T) {
+	t.Parallel()
+	for _, afterMutation := range []bool{false, true} {
+		t.Run(fmt.Sprintf("afterMutation=%t", afterMutation), func(t *testing.T) {
+			fixture := newPublicationFixture(t)
+			provider := &resumableWorkerProvider{workerProvider: newWorkerProvider(t)}
+			profile := workerProcessingProfile(t, provider.Descriptor())
+			fixture.profile = profile
+			request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+			grantWorkerConsent(t, fixture.catalog, request)
+			job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+			require.NoError(t, err)
+			worker, err := NewRenditionWorker(RenditionWorkerConfig{
+				Catalog: fixture.catalog, Blobs: &leaseFailureRenditionBlobWriter{Store: fixture.blobs, afterMutation: afterMutation},
+				Runtime: resumableWorkerRuntime{provider: provider}, Gate: newTestOperationGate(),
+				Owner: "rendition-lease-failure", LeaseDuration: time.Minute, IdleDelay: time.Millisecond,
+			})
+			require.NoError(t, err)
+			processed, err := worker.RunOne(t.Context())
+			require.NoError(t, err)
+			require.True(t, processed)
+			current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+			require.NoError(t, err)
+			require.Equal(t, store.RenditionJobRetryWait, current.State)
+		})
+	}
+}
+
+func TestRenditionWorkerRetainsStagedBlobAfterRecordRetry(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	db, err := store.DefaultSQLiteDriver().Open(fixture.databasePath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	provider := newWorkerProvider(t)
+	profile := workerProcessingProfile(t, provider.Descriptor())
+	fixture.profile = profile
+	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, request)
+	now := time.Now().UTC()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now))
+		_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
+		catalog := &transientRenditionCatalog{Store: fixture.catalog}
+		catalog.recordFailures.Store(1)
+		catalog.stageFailures.Store(1000)
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: newTestOperationGate(), Owner: "rendition-staged-retry", LeaseDuration: time.Minute, IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { _, err := worker.RunOne(ctx); done <- err }()
+		defer cancel()
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		var staged int
+		require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM rendition_blob_staging").Scan(&staged))
+		require.Equal(t, 2, staged)
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
+
 func checkRenditionWorkerRetainsProviderCheckpointAcrossLocalStagingFailure(t *testing.T, newFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture := newFixture(t)
@@ -1708,6 +1775,18 @@ func (provider *resumableWorkerProvider) RenderResumable(
 type failOnceRenditionBlobWriter struct {
 	delegate *blob.Store
 	failed   bool
+}
+
+type leaseFailureRenditionBlobWriter struct {
+	*blob.Store
+	afterMutation bool
+}
+
+func (writer *leaseFailureRenditionBlobWriter) WithMutation(ctx context.Context, fn func() error) error {
+	if writer.afterMutation {
+		return errors.Join(writer.Store.WithMutation(ctx, fn), errors.New("synthetic blob lease failure"))
+	}
+	return errors.New("synthetic blob lease failure")
 }
 
 var errSyntheticTransientCatalog = errors.New("synthetic transient catalog failure")
