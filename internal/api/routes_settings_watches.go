@@ -62,10 +62,6 @@ func registerSettingsWatches(api huma.API, d Deps) {
 				return nil, fmt.Errorf("waiting to save watch settings: %w", err)
 			}
 			defer creationMu.Release(1)
-			previous, err := config.Load(d.VaultRoot)
-			if err != nil {
-				return nil, err
-			}
 			candidate, cfg, err := config.PrepareWatchSettings(d.VaultRoot, op.action, in.Body.Name, in.Body)
 			if err != nil {
 				return nil, huma.Error422UnprocessableEntity(err.Error())
@@ -73,7 +69,7 @@ func registerSettingsWatches(api huma.API, d Deps) {
 			if op.action != "remove" {
 				for _, w := range cfg.Watches {
 					if w.Name == in.Body.Name {
-						if err := d.validateSavedWatch(ctx, w, previous.Watches); err != nil {
+						if err := d.validateSavedWatch(ctx, w); err != nil {
 							return nil, huma.Error422UnprocessableEntity(err.Error())
 						}
 						break
@@ -88,7 +84,7 @@ func registerSettingsWatches(api huma.API, d Deps) {
 	}
 }
 
-func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig, previous []config.WatchConfig) error {
+func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) error {
 	if err := ingest.ValidateWatchSettings(watch); err != nil {
 		return err
 	}
@@ -112,27 +108,6 @@ func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig, 
 	}
 	if overlap {
 		return errors.New("source must be outside the vault")
-	}
-	unchanged := false
-	for _, other := range previous {
-		if other.Name == watch.Name && other.Source == watch.Source {
-			unchanged = true
-			break
-		}
-	}
-	if !unchanged {
-		for _, other := range previous {
-			if other.Name == watch.Name {
-				continue
-			}
-			overlap, err := ingest.PathsOverlap(ctx, watch.Source, other.Source)
-			if err != nil {
-				return err
-			}
-			if overlap {
-				return fmt.Errorf("source overlaps watched folder %s", other.Name)
-			}
-		}
 	}
 	for _, name := range watch.Tags {
 		if _, err := d.Store.TagByName(ctx, name); err != nil {
