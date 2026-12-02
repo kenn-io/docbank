@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -229,7 +230,7 @@ func TestRenditionJobCommitUncertain(t *testing.T) {
 	full := &pgconn.PgError{Code: "53100"}
 	require.True(t, pg.RenditionJobCommitUncertain(closed))
 	require.False(t, pg.RenditionJobCommitUncertain(fmt.Errorf("%w: %w", errCommitTx, full)))
-	require.False(t, pg.RenditionJobCommitUncertain(full))
+	require.False(t, pg.RenditionJobCommitUncertain(errors.New("connection closed")))
 	require.False(t, sqlite.RenditionJobCommitUncertain(closed))
 }
 

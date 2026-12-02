@@ -406,16 +406,17 @@ func TestRenditionWorkerTransientCatalogRetryCancelsCleanly(t *testing.T) {
 			Catalog: catalog, Blobs: fixture.blobs,
 			Runtime: workerRuntime{provider: newWorkerProvider(t)}, Gate: newTestOperationGate(),
 			Owner: "rendition-worker-transient-cancel", LeaseDuration: time.Minute,
-			IdleDelay: time.Millisecond,
+			IdleDelay: time.Second,
 		})
 		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- worker.Run(ctx) }()
 		synctest.Wait()
-		time.Sleep(worker.idleDelay)
+		time.Sleep(10 * time.Second)
 		synctest.Wait()
 		require.GreaterOrEqual(t, catalog.claimAttempts.Load(), int32(2))
+		require.LessOrEqual(t, catalog.claimAttempts.Load(), int32(6))
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
 	})
@@ -496,27 +497,6 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestRenditionWorkerBacksOffClaimErrors(t *testing.T) {
-	t.Parallel()
-	fixture := newPublicationFixture(t)
-	synctest.Test(t, func(t *testing.T) {
-		catalog := &transientRenditionCatalog{Store: fixture.catalog, failClaimsForever: true}
-		worker, err := NewRenditionWorker(RenditionWorkerConfig{
-			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: newWorkerProvider(t)},
-			Gate: newTestOperationGate(), Owner: "rendition-backoff", LeaseDuration: time.Minute, IdleDelay: time.Second,
-		})
-		require.NoError(t, err)
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- worker.Run(ctx) }()
-		time.Sleep(10 * time.Second)
-		synctest.Wait()
-		require.LessOrEqual(t, catalog.claimAttempts.Load(), int32(6))
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
-	})
 }
 
 func TestRenditionWorkerStopsLeaseWhileRenewalRetries(t *testing.T) {

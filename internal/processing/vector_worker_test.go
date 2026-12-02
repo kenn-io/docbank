@@ -348,6 +348,15 @@ func (c *fakeIndexCatalog) RetireEmptyVectorIndexHead(context.Context, string, t
 
 func TestIndexWorkerRunRetriesTransientErrorsWithCappedBackoff(t *testing.T) {
 	t.Parallel()
+	for _, retryable := range []func(error) bool{nil, func(error) bool { return false }} {
+		catalog, _ := newIndexCatalogFixture(t)
+		catalog.listFailures = 1
+		catalog.listErr = errors.New("synthetic permanent discovery failure")
+		worker := newIndexWorkerForTest(t, catalog)
+		worker.retryable = retryable
+		require.ErrorIs(t, worker.Run(t.Context()), catalog.listErr)
+		require.Len(t, catalog.listTimes, 1)
+	}
 	synctest.Test(t, func(t *testing.T) {
 		catalog, space := newIndexCatalogFixture(t)
 		catalog.spaces = nil
