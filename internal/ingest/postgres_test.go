@@ -9,7 +9,12 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-func postgresIngesterFixture(t *testing.T, options blob.Options) ingesterTestFixture {
+func postgresIngesterFixture(t *testing.T, options blob.Options) *Ingester {
+	t.Helper()
+	return postgresStagingFixture(t, options).Ingester
+}
+
+func postgresStagingFixture(t *testing.T, options blob.Options) ingesterTestFixture {
 	t.Helper()
 	_, cfg, connection := pgstoretest.NewDatabase(t)
 	dir := t.TempDir()
@@ -40,10 +45,16 @@ func TestFilesystemImportPostgres(t *testing.T) {
 		{"AddTreeStaleDestinationDefaultSelectionDoesNotResurrect", checkAddTreeStaleDestinationDefaultSelectionDoesNotResurrect},
 		{"AddRecordsCompressedLooseAuthority", checkAddRecordsCompressedLooseAuthority},
 		{"PackedDuplicateIngestRemovesLooseCopy", checkPackedDuplicateIngestRemovesLooseCopy},
-		{"RerunDoesNotStageHeldContent", checkRerunDoesNotStageHeldContent},
-		{"RerunDoesNotStageCollisionOrRenamedFile", checkRerunDoesNotStageCollisionOrRenamedFile},
 		{"RerunRestagesMissingHeldContent", checkRerunRestagesMissingHeldContent},
 		{"RerunImportsSameSizeEditWithRestoredModTime", checkRerunImportsSameSizeEditWithRestoredModTime},
+		{"RerunDoesNotStageHeldContent", func(t *testing.T, _ ingesterFixtureFactory) {
+			t.Helper()
+			checkRerunDoesNotStageHeldContent(t, postgresStagingFixture)
+		}},
+		{"RerunDoesNotStageCollisionOrRenamedFile", func(t *testing.T, _ ingesterFixtureFactory) {
+			t.Helper()
+			checkRerunDoesNotStageCollisionOrRenamedFile(t, postgresStagingFixture)
+		}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()

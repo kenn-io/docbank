@@ -83,7 +83,7 @@ func TestPhotoImportGrouping(t *testing.T) {
 }
 
 func TestPhotoImportAmbiguity(t *testing.T) {
-	checkPhotoImportAmbiguity(t, newTestIngesterFixture)
+	checkPhotoImportAmbiguity(t, newTestIngesterWithOptions)
 }
 
 func checkPhotoImportAmbiguity(t *testing.T, open ingesterFixtureFactory) {
@@ -92,7 +92,7 @@ func checkPhotoImportAmbiguity(t *testing.T, open ingesterFixtureFactory) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "IMG_0001.ARW"), []byte("raw-one"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "IMG_0001.DNG"), []byte("raw-two"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "IMG_0001.JPG"), []byte("jpeg"), 0o600))
-	ing := open(t, blob.ManagedOptions()).Ingester
+	ing := open(t, blob.ManagedOptions())
 	first, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), first.Receipt.Ambiguous)
@@ -113,14 +113,14 @@ func checkPhotoImportAmbiguity(t *testing.T, open ingesterFixtureFactory) {
 }
 
 func TestPhotoImportLateJPEGJoinsEarlierRAW(t *testing.T) {
-	checkPhotoImportLateJPEGJoinsEarlierRAW(t, newTestIngesterFixture)
+	checkPhotoImportLateJPEGJoinsEarlierRAW(t, newTestIngesterWithOptions)
 }
 
 func checkPhotoImportLateJPEGJoinsEarlierRAW(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "IMG_0001.ARW"), []byte("raw"), 0o600))
-	ing := open(t, blob.ManagedOptions()).Ingester
+	ing := open(t, blob.ManagedOptions())
 	first, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), first.Receipt.Added)
@@ -238,7 +238,7 @@ func TestPhotoImportSourceStability(t *testing.T) {
 }
 
 func TestPhotoImportSkipsGroupChangedAfterScan(t *testing.T) {
-	checkPhotoImportSkipsGroupChangedAfterScan(t, newTestIngesterFixture)
+	checkPhotoImportSkipsGroupChangedAfterScan(t, newTestIngesterWithOptions)
 }
 
 func checkPhotoImportSkipsGroupChangedAfterScan(t *testing.T, open ingesterFixtureFactory) {
@@ -247,7 +247,7 @@ func checkPhotoImportSkipsGroupChangedAfterScan(t *testing.T, open ingesterFixtu
 	changed := filepath.Join(root, "IMG_0.JPG")
 	require.NoError(t, os.WriteFile(changed, []byte("jpeg-0"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "IMG_1.JPG"), []byte("jpeg-1"), 0o600))
-	ing := open(t, blob.ManagedOptions()).Ingester
+	ing := open(t, blob.ManagedOptions())
 	calls := 0
 	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
 		Mutate: func(_ context.Context, fn func() error) error {
@@ -271,12 +271,12 @@ func checkPhotoImportSkipsGroupChangedAfterScan(t *testing.T, open ingesterFixtu
 }
 
 func TestPhotoImportAuditedVaultDoesNotCreateDestination(t *testing.T) {
-	checkPhotoImportAuditedVaultDoesNotCreateDestination(t, newTestIngesterFixture)
+	checkPhotoImportAuditedVaultDoesNotCreateDestination(t, newTestIngesterWithOptions)
 }
 
 func checkPhotoImportAuditedVaultDoesNotCreateDestination(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.ManagedOptions()).Ingester
+	ing := open(t, blob.ManagedOptions())
 	ctx := t.Context()
 	audited, err := ing.Store.Mkdir(ctx, ing.Store.RootID(), "audited")
 	require.NoError(t, err)
@@ -350,12 +350,12 @@ func testPhotoImportSettlesOnceOutsideTheGate(t *testing.T) {
 	assert.Equal(t, interval, elapsed, "the import settles once, not once per group")
 }
 func TestPhotoImportRunnerHonorsCancelAfterLastGroup(t *testing.T) {
-	checkPhotoImportRunnerHonorsCancelAfterLastGroup(t, newTestIngesterFixture)
+	checkPhotoImportRunnerHonorsCancelAfterLastGroup(t, newTestIngesterWithOptions)
 }
 
 func checkPhotoImportRunnerHonorsCancelAfterLastGroup(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.ManagedOptions()).Ingester
+	ing := open(t, blob.ManagedOptions())
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "IMG_0.JPG"), []byte("jpeg"), 0o600))
 	operation, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport,
@@ -382,12 +382,12 @@ func checkPhotoImportRunnerHonorsCancelAfterLastGroup(t *testing.T, open ingeste
 }
 
 func TestPhotoImportRunnerCancelsAndResumes(t *testing.T) {
-	checkPhotoImportRunnerCancelsAndResumes(t, newTestIngesterFixture)
+	checkPhotoImportRunnerCancelsAndResumes(t, newTestIngesterWithOptions)
 }
 
 func checkPhotoImportRunnerCancelsAndResumes(t *testing.T, open ingesterFixtureFactory) {
 	t.Helper()
-	ing := open(t, blob.ManagedOptions()).Ingester
+	ing := open(t, blob.ManagedOptions())
 	root := t.TempDir()
 	for i := range 3 {
 		require.NoError(t, os.WriteFile(filepath.Join(root, fmt.Sprintf("IMG_%d.JPG", i)), []byte(fmt.Sprint("jpeg-", i)), 0o600))
