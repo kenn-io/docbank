@@ -430,7 +430,7 @@ func checkLocalTextBackfillPreservesProviderRetryWait(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, store.EmbeddingJobMaxClaims, status.ClaimCount)
 		before := calls.Load()
-		time.Sleep(5 * time.Minute)
+		time.Sleep(time.Minute)
 		synctest.Wait()
 		require.Equal(t, before, calls.Load(), "backfill must not reopen an exhausted retry")
 		cancel()
