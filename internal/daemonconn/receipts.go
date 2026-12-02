@@ -2774,7 +2774,7 @@ func validateUploadRequest(
 		return "", errors.New("upload content reader is nil")
 	}
 	if mimeType == "" {
-		return "application/octet-stream", nil
+		return "", nil
 	}
 	mediaType, params, err := mime.ParseMediaType(mimeType)
 	if err != nil {
@@ -2785,7 +2785,9 @@ func validateUploadRequest(
 
 // streamUpload sends content as the single multipart file of one generated
 // upload operation and returns its successful response. send attaches editor,
-// which supplies the streaming body, to that operation.
+// which supplies the streaming body, to that operation. When mimeType is empty,
+// it sniffs the leading bytes of content with name before writing the part
+// header.
 func streamUpload(
 	ctx context.Context, name, mimeType string, content io.Reader,
 	send func(context.Context, **http.Response, runtime.RequestEditorFn) error,
@@ -2794,12 +2796,34 @@ func streamUpload(
 	multipartWriter := multipart.NewWriter(pipeWriter)
 	writeDone := make(chan error, 1)
 	go func() {
-		header := make(textproto.MIMEHeader)
-		header.Set("Content-Disposition", multipart.FileContentDisposition("file", name))
-		header.Set("Content-Type", mimeType)
-		part, err := multipartWriter.CreatePart(header)
+		var prefix []byte
+		var err error
+		eof := false
+		if mimeType == "" {
+			var head [512]byte
+			var n int
+			n, err = io.ReadFull(content, head[:])
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				err = nil
+				eof = true
+			}
+			if err == nil {
+				prefix = head[:n]
+				mimeType = ingest.DetectMIME(name, prefix)
+			}
+		}
 		if err == nil {
-			_, err = io.Copy(part, content)
+			header := make(textproto.MIMEHeader)
+			header.Set("Content-Disposition", multipart.FileContentDisposition("file", name))
+			header.Set("Content-Type", mimeType)
+			var part io.Writer
+			part, err = multipartWriter.CreatePart(header)
+			if err == nil && len(prefix) > 0 {
+				_, err = part.Write(prefix)
+			}
+			if err == nil && !eof {
+				_, err = io.Copy(part, content)
+			}
 		}
 		if err == nil {
 			err = multipartWriter.Close()

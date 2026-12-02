@@ -71,6 +71,11 @@ describe("verified browser upload", () => {
   it("ends a stored-content check after progress stops", async () => {
     const socket = new DaemonSocket();
     socket.ready = false;
+    let sawBegin: (() => void) | undefined;
+    const began = new Promise<void>((resolve) => {
+      sawBegin = resolve;
+    });
+    socket.onbegin = () => sawBegin?.();
     const channel = new VerifiedUploadChannel(
       { token: testToken, uploadSecret: testUploadSecret },
       () => socket as unknown as WebSocket,
@@ -85,6 +90,8 @@ describe("verified browser upload", () => {
       () => {},
       true,
     );
+    await began;
+    expect(socket.requestID).not.toBe("");
     const failure = expect(upload).rejects.toBeInstanceOf(UploadChannelError);
     socket.emit({ type: "verification_progress", request_id: socket.requestID, verified_size: 1 });
     await vi.advanceTimersByTimeAsync(60_000);
@@ -96,6 +103,11 @@ describe("verified browser upload", () => {
   it("rejects repeated verification progress", async () => {
     const socket = new DaemonSocket();
     socket.ready = false;
+    let sawBegin: (() => void) | undefined;
+    const began = new Promise<void>((resolve) => {
+      sawBegin = resolve;
+    });
+    socket.onbegin = () => sawBegin?.();
     const channel = new VerifiedUploadChannel(
       { token: testToken, uploadSecret: testUploadSecret },
       () => socket as unknown as WebSocket,
@@ -109,6 +121,8 @@ describe("verified browser upload", () => {
       () => {},
       true,
     );
+    await began;
+    expect(socket.requestID).not.toBe("");
     const failure = expect(upload).rejects.toBeInstanceOf(UploadChannelError);
     socket.emit({ type: "verification_progress", request_id: socket.requestID, verified_size: 1 });
     await Promise.resolve();
@@ -116,6 +130,57 @@ describe("verified browser upload", () => {
     socket.emit({ type: "verification_progress", request_id: socket.requestID, verified_size: 1 });
     await failure;
     expect(socket.closed).toBe(true);
+  });
+
+  it("sends the detected media type when the browser omits or misreports file.type", async () => {
+    const cases: { file: File; want: string }[] = [
+      { file: new File(["# Notes\nzebra\n"], "notes.md"), want: "text/markdown" },
+      { file: new File(["key: value\n"], "config.yaml"), want: "application/yaml" },
+      { file: new File(["plain text\n"], "README"), want: "text/plain" },
+      {
+        file: new File(["a,b\n1,2\n"], "report.csv", { type: "application/vnd.ms-excel" }),
+        want: "text/csv",
+      },
+      {
+        file: new File(
+          [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+          "fake.txt",
+          {
+            type: "text/plain",
+          },
+        ),
+        want: "image/png",
+      },
+    ];
+    for (const entry of cases) {
+      const hash = await hashFile(entry.file, new AbortController().signal, () => {});
+      const socket = new DaemonSocket();
+      socket.ready = false;
+      socket.onbegin = () =>
+        socket.emit({
+          type: "receipt",
+          request_id: socket.requestID,
+          receipt: {
+            status: "skipped",
+            computed_hash: hash,
+            computed_size: entry.file.size,
+            node: {
+              parent_id: 2,
+              name: entry.file.name,
+              blob_hash: hash,
+              size: entry.file.size,
+            },
+          },
+        });
+      const channel = new VerifiedUploadChannel(
+        { token: testToken, uploadSecret: testUploadSecret },
+        () => socket as unknown as WebSocket,
+      );
+      await channel.connect();
+      await channel.uploadFile(2, entry.file, hash, new AbortController().signal, () => {}, true);
+      const begin = JSON.parse(socket.frames[1] as string) as { mime_type?: string };
+      expect(begin.mime_type, entry.file.name).toBe(entry.want);
+    }
   });
 
   it("accepts a stored receipt before sending retry bytes", async () => {

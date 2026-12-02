@@ -14,12 +14,16 @@ import (
 
 func TestUploadPreservesSourceReadFailure(t *testing.T) {
 	t.Parallel()
-	for _, response := range []bool{false, true} {
-		name := "transport error"
-		if response {
-			name = "server rejection"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		response bool
+		mimeType string
+	}{
+		{name: "transport error", response: false, mimeType: "text/plain"},
+		{name: "server rejection", response: true, mimeType: "text/plain"},
+		{name: "detected media type transport error", response: false, mimeType: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "notes.txt")
 			require.NoError(t, os.WriteFile(path, []byte("abc"), 0o600))
 			file, err := os.Open(path)
@@ -30,7 +34,7 @@ func TestUploadPreservesSourceReadFailure(t *testing.T) {
 				defer func() { _ = request.Body.Close() }()
 				_, readErr := io.Copy(io.Discard, request.Body)
 				require.ErrorIs(t, readErr, os.ErrClosed)
-				if !response {
+				if !tc.response {
 					return nil, readErr
 				}
 				return &http.Response{
@@ -39,10 +43,10 @@ func TestUploadPreservesSourceReadFailure(t *testing.T) {
 					Body:       io.NopCloser(strings.NewReader(`{"status":400,"detail":"incomplete upload"}`)),
 				}, nil
 			})
-			_, err = c.Upload(t.Context(), 1, "notes.txt", "text/plain",
+			_, err = c.Upload(t.Context(), 1, "notes.txt", tc.mimeType,
 				"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 3, file)
 			require.ErrorIs(t, err, os.ErrClosed, "the caller must be able to identify a local read failure")
-			if response {
+			if tc.response {
 				status, ok := ResponseStatus(err)
 				assert.True(t, ok)
 				assert.Equal(t, http.StatusBadRequest, status)
