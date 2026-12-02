@@ -2011,7 +2011,7 @@ func TestEmbeddingWorkerRecoversProviderAuthorization(t *testing.T) {
 
 func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
-	fixture, fake, worker, request, config := embeddingWorkerWithDescriptorFixture(t, makeFixture, document.EmbeddingInputOriginalFile, nil)
+	fixture, fake, _, request, config := embeddingWorkerWithDescriptorFixture(t, makeFixture, document.EmbeddingInputOriginalFile, nil)
 	for i := range 2 {
 		data := mediatest.PNG(3+i, 3+i, color.Black)
 		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
@@ -2033,7 +2033,7 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	registry := NewEmbeddingRuntimeRegistry()
 	require.NoError(t, registry.Register(fake.descriptor.Fingerprint, runtime))
 	config.Runtime = registry
-	worker, err = NewEmbeddingWorker(config)
+	worker, err := NewEmbeddingWorker(config)
 	require.NoError(t, err)
 	now := worker.clock()
 	worker.clock = func() time.Time { return now }
