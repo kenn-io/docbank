@@ -73,10 +73,13 @@ type openKey struct {
 // person approves this computer once for both. A provider can keep one
 // approval per vault and computer, so separate read and upload opens would
 // replace each other's approval. The vaultOpen stays in the Forwarder until
-// the daemon stops, so every open it makes is ended then. Its mutex orders
+// the daemon stops, so every open it makes is ended then. Its turn orders
 // the helper exchanges for the open, which the service counts.
 type vaultOpen struct {
-	mu sync.Mutex
+	// turn holds a token while a request works on the open. A request whose
+	// context ends stops waiting for it, so a slow helper or vault delays
+	// other requests only up to their own deadlines.
+	turn chan struct{}
 	// request is the open the service has not refused. Asking again with
 	// the same request is how Docbank learns the person approved it.
 	request  *provider.Request
@@ -105,8 +108,22 @@ type unreleased struct {
 	via     asker
 }
 
+func newVaultOpen() *vaultOpen { return &vaultOpen{turn: make(chan struct{}, 1)} }
+
+// lock waits for the open's turn until ctx ends.
+func (open *vaultOpen) lock(ctx context.Context) error {
+	select {
+	case open.turn <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (open *vaultOpen) unlock() { <-open.turn }
+
 // end forgets the open's credential and, with it, the open. The caller holds
-// open.mu.
+// the open's turn.
 func (open *vaultOpen) end() {
 	open.request, open.access, open.verified, open.waiting = nil, nil, false, nil
 }
@@ -228,13 +245,13 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case response.StatusCode == http.StatusUnauthorized:
 				// The credential was replaced or expired early. The caller's
 				// own sign-in to the daemon is fine, so this is not a 401.
-				open.markStale(request, access.Generation)
+				open.markStale(response.Request.Context(), request, access.Generation)
 				_ = response.Body.Close()
 				return refuse(http.StatusServiceUnavailable, "credential_refused",
 					"The vault refused Docbank's credential; try again")
 			case response.StatusCode == http.StatusForbidden:
 				if problemCode(response) == "access_ended" {
-					open.ended(request)
+					open.ended(response.Request.Context(), request)
 				}
 			}
 			return nil
@@ -300,13 +317,15 @@ func (f *Forwarder) access(ctx context.Context, key openKey, upload bool) (*vaul
 	}
 	open, ok := f.opens[key]
 	if !ok {
-		open = &vaultOpen{}
+		open = newVaultOpen()
 		f.opens[key] = open
 	}
 	f.mu.Unlock()
 
-	open.mu.Lock()
-	defer open.mu.Unlock()
+	if err := open.lock(ctx); err != nil {
+		return nil, nil, provider.Access{}, err
+	}
+	defer open.unlock()
 	// Close sets closed before it ends any open. Checked again here, a
 	// request that waited while Close ended this open cannot start another.
 	f.mu.Lock()
@@ -324,9 +343,11 @@ func (f *Forwarder) access(ctx context.Context, key openKey, upload bool) (*vaul
 
 // markStale has the next request replace the credential that request's open
 // was given at generation, if it is still the current one.
-func (open *vaultOpen) markStale(request *provider.Request, generation int64) {
-	open.mu.Lock()
-	defer open.mu.Unlock()
+func (open *vaultOpen) markStale(ctx context.Context, request *provider.Request, generation int64) {
+	if open.lock(ctx) != nil {
+		return
+	}
+	defer open.unlock()
 	if open.request == request && open.access != nil && open.access.Generation == generation {
 		open.stale = true
 	}
@@ -334,16 +355,18 @@ func (open *vaultOpen) markStale(request *provider.Request, generation int64) {
 
 // ended forgets the open request made, which the service reports has ended,
 // so the next request starts a new one. A newer open is kept.
-func (open *vaultOpen) ended(request *provider.Request) {
-	open.mu.Lock()
-	defer open.mu.Unlock()
+func (open *vaultOpen) ended(ctx context.Context, request *provider.Request) {
+	if open.lock(ctx) != nil {
+		return
+	}
+	defer open.unlock()
 	if open.request == request {
 		open.end()
 	}
 }
 
 // current opens the vault, or replaces the open's credential when it is due.
-// The caller holds open.mu.
+// The caller holds the open's turn.
 func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey, upload bool) (provider.Access, error) {
 	file, err := f.options.Providers()
 	if err != nil {
@@ -425,7 +448,7 @@ func (a asker) release(ctx context.Context, open provider.Request) error {
 
 // abandon ends an open Docbank stops using while the service may still honor
 // its credential, then forgets it. An open the service did not confirm as
-// ended is kept for Close. The caller holds open.mu.
+// ended is kept for Close. The caller holds the open's turn.
 func (f *Forwarder) abandon(ctx context.Context, open *vaultOpen) {
 	via := asker{forwarder: f, name: open.name, entry: open.entry}
 	if err := via.release(ctx, *open.request); err != nil {
@@ -588,7 +611,7 @@ func (f *Forwarder) grant(open *vaultOpen, access provider.Access) {
 
 // handshake confirms that the address the service named serves the vault
 // Docbank opened, before any document request goes there. The caller holds
-// open.mu.
+// the open's turn.
 func (f *Forwarder) handshake(ctx context.Context, open *vaultOpen) error {
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
@@ -628,7 +651,8 @@ func (f *Forwarder) handshake(ctx context.Context, open *vaultOpen) error {
 // Close ends every open, so the credentials the daemon held stop working.
 // The releases run together, so a helper that does not answer delays no
 // other, and all of them stop when ctx ends. It reports the opens the service
-// did not confirm as ended.
+// did not confirm as ended, and those a request was still working on when ctx
+// ended.
 func (f *Forwarder) Close(ctx context.Context) error {
 	f.mu.Lock()
 	f.closed = true
@@ -637,16 +661,21 @@ func (f *Forwarder) Close(ctx context.Context) error {
 	f.mu.Unlock()
 
 	var pending []unreleased
+	var busy []error
 	for _, open := range opens {
-		// Waits for a request still asking the helper about this open.
-		open.mu.Lock()
+		// Waits for a request still asking the helper about this open, until
+		// ctx ends.
+		if err := open.lock(ctx); err != nil {
+			busy = append(busy, fmt.Errorf("hosted vault open still in use: %w", err))
+			continue
+		}
 		pending = append(pending, open.unreleased...)
 		if open.request != nil {
 			pending = append(pending, unreleased{*open.request, asker{forwarder: f, name: open.name, entry: open.entry}})
 		}
 		open.end()
 		open.unreleased = nil
-		open.mu.Unlock()
+		open.unlock()
 	}
 	failures := make([]error, len(pending))
 	var wg sync.WaitGroup
@@ -654,5 +683,5 @@ func (f *Forwarder) Close(ctx context.Context) error {
 		wg.Go(func() { failures[i] = held.via.release(ctx, held.request) })
 	}
 	wg.Wait()
-	return errors.Join(failures...)
+	return errors.Join(append(busy, failures...)...)
 }

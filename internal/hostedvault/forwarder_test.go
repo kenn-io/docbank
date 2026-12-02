@@ -725,6 +725,39 @@ func TestForwarderGivesUpOnAVaultThatNeverAnswersFirstContact(t *testing.T) {
 	})
 }
 
+// A request waiting while another contacts the vault keeps its own deadline,
+// and so does the daemon's shutdown.
+func TestForwarderStopsWaitingForAVaultWhenTheRequestEnds(t *testing.T) {
+	t.Parallel()
+	service := newHostingService(t)
+	service.approved = true
+	synctest.Test(t, func(t *testing.T) {
+		forwarder := hostedvault.New(hostedvault.Options{
+			Providers: service.providers, Exchange: service.exchange, Now: service.clock,
+			Client: &http.Client{Transport: stallingTransport{}},
+		})
+		var uploading sync.WaitGroup
+		uploading.Go(func() {
+			serve(t, forwarder, http.MethodPost, service.path("/api/v1/uploads?parent_path=/&name=a.txt"), "hello")
+		})
+		synctest.Wait()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		request := httptest.NewRequestWithContext(ctx, http.MethodGet, service.path("/api/v1/path?path=/"), nil)
+		read := httptest.NewRecorder()
+		start := time.Now()
+		forwarder.ServeHTTP(read, request)
+		require.Equal(t, 5*time.Second, time.Since(start))
+		requireRefused(t, read, http.StatusServiceUnavailable, "provider_unavailable")
+
+		stopping, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		require.ErrorIs(t, forwarder.Close(stopping), context.DeadlineExceeded)
+		uploading.Wait()
+	})
+}
+
 // A provider that refuses to renew an open, or refuses an open whose earlier
 // answer was lost, may leave its credential working. Docbank ends that open.
 func TestForwarderEndsAnOpenTheProviderRefusesToContinue(t *testing.T) {
