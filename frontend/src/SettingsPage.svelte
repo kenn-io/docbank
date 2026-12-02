@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from "svelte";
+  import { untrack } from "svelte";
   import {
     Button,
     SearchByMeaningRow,
@@ -54,13 +54,13 @@
   ];
   let page = $state<HTMLDivElement>();
   function revealActiveCategory() {
-    if (window.innerWidth <= 760)
-      page
-        ?.querySelector<HTMLElement>('.kit-settings__nav-item[aria-current="true"]')
-        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    page
+      ?.querySelector<HTMLElement>('.kit-settings__nav-item[aria-current="true"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   $effect(() => {
-    if (section) void tick().then(revealActiveCategory);
+    void section;
+    revealActiveCategory();
   });
   $effect(() => {
     if (location.hash !== `#${section}`)
