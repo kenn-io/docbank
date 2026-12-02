@@ -102,6 +102,12 @@ func releaseTagProblems(t *testing.T, tags []releaseTag, versions []int, fixture
 			candidate := schemaContractDB(t, driver.driver, tag.schema)
 			changes, _ := releasedSchemaChanges(t, released, candidate)
 			for _, change := range changes {
+				// Schema 48 was released before startup began retiring its
+				// redundant tag index. Keep that compatible in-place cleanup
+				// out of the immutable release comparison.
+				if version == 48 && change == "changed or missing index node_tags_tag" {
+					continue
+				}
 				problems = append(problems, fmt.Sprintf("%s storage schema %d (%s): %s", tag.name, version, driver.name, change))
 			}
 		}
