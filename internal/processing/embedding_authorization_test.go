@@ -21,6 +21,7 @@ import (
 
 type authorizationTestRuntime struct {
 	EmbeddingRuntime
+
 	reached chan struct{}
 	release chan struct{}
 }
@@ -36,6 +37,7 @@ func (r authorizationTestRuntime) Prepare(ctx context.Context, work EmbeddingWor
 
 type authorizationTestProvider struct {
 	document.EmbeddingProvider
+
 	name    string
 	reached chan struct{}
 	release chan struct{}
@@ -56,6 +58,7 @@ func (p authorizationTestProvider) Embed(ctx context.Context, inputs []document.
 	return p.EmbeddingProvider.Embed(ctx, inputs, a)
 }
 func TestEmbeddingHoldReportedDuringOtherWork(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := newEmbeddingWorkerFixture(t)
 		bad := f.work("bad", document.EmbeddingInputRenditionChunk, "rejected")
@@ -78,6 +81,7 @@ func TestEmbeddingHoldReportedDuringOtherWork(t *testing.T) {
 
 type countingAuthorizationRuntime struct {
 	EmbeddingRuntime
+
 	prepares int
 }
 
@@ -86,6 +90,7 @@ func (r *countingAuthorizationRuntime) Prepare(ctx context.Context, work Embeddi
 	return r.EmbeddingRuntime.Prepare(ctx, work)
 }
 func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
+	t.Parallel()
 	fixture, fake, _, request, config := embeddingWorkerWithDescriptorFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile, nil)
 	for i := range 2 {
 		data := mediatest.PNG(3+i, 3+i, color.Black)
@@ -118,6 +123,7 @@ func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
 }
 
 func TestEmbeddingHoldDoesNotBlockOtherModel(t *testing.T) {
+	t.Parallel()
 	f := newEmbeddingWorkerFixture(t)
 	bad := f.work("bad", document.EmbeddingInputRenditionChunk, "rejected")
 	good := f.work("good", document.EmbeddingInputRenditionChunk, "allowed")
@@ -143,6 +149,7 @@ func TestEmbeddingHoldDoesNotBlockOtherModel(t *testing.T) {
 }
 
 func TestEmbeddingHoldPreservesStorageWarning(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := newEmbeddingWorkerFixture(t)
 		f.catalog.reconcileError = func() error { return errors.New("synthetic storage failure") }
