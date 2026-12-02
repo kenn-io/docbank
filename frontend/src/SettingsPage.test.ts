@@ -154,6 +154,7 @@ it("renders Protected folders and scrolls its category into view", async () => {
   const nav = screen.getByRole("navigation", { name: "Settings" });
   const selected = within(nav).getByRole("button", { name: "Protected folders" });
   expect(vi.mocked(selected.scrollIntoView).mock.contexts).toContain(selected);
+  expect(selected.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
 });
 
 it.each([
@@ -613,6 +614,7 @@ it("adds a watched folder and offers a restart", async () => {
   expect(screen.getByText("Restart required")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(screen.getByText(/Matching relative paths continue/)).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Remove folder" }));
   expect(screen.getByText("Remove inbox? Archived documents stay in Docbank.")).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: /^Remove$/ }));
@@ -654,22 +656,7 @@ it("shows restart instructions for watched folders on a remote connection", asyn
   expect(await screen.findByText(detail)).toBeTruthy();
 });
 
-it("reveals the active category on a narrow screen", async () => {
-  vi.stubGlobal("innerWidth", 390);
-  serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: false, pending_names: [] }),
-    "GET /api/v1/watches": () => Response.json({ items: [] }),
-    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
-  });
-  open("watched-folders");
-  const category = screen.getByRole("button", { name: "Watched folders" });
-  await waitFor(() =>
-    expect(category.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" }),
-  );
-});
-
-it("shows current watch errors alongside pending changes", async () => {
+it.each([true, false])("shows watch tag errors with a running job: %s", async (hasJob) => {
   const folder = {
     name: "inbox",
     source: "/imports",
@@ -681,13 +668,17 @@ it("shows current watch errors alongside pending changes", async () => {
   };
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [folder], restart_required: true, pending_names: ["inbox"] }),
+      Response.json({
+        items: [folder],
+        restart_required: hasJob,
+        pending_names: hasJob ? ["inbox"] : [],
+      }),
     "GET /api/v1/watches": () =>
       Response.json({
         items: [
           {
             name: "inbox",
-            job: { status: "running", error: "Scan failed" },
+            ...(hasJob ? { job: { status: "running", error: "Scan failed" } } : {}),
             tag_error: "Tag missing",
           },
         ],
@@ -695,33 +686,12 @@ it("shows current watch errors alongside pending changes", async () => {
     "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
   });
   open("watched-folders");
-  expect(await screen.findByText("Changes pending")).toBeTruthy();
-  expect(screen.getByText("Current watch: running")).toBeTruthy();
-  expect(screen.getByText("Current watch error: Scan failed")).toBeTruthy();
-  expect(screen.getByText("Current watch tag error: Tag missing")).toBeTruthy();
-  await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-  expect(screen.getByText(/Matching relative paths continue/)).toBeTruthy();
-});
-
-it("shows a tag error without a running job", async () => {
-  const folder = {
-    name: "inbox",
-    source: "/imports",
-    destination: "/Inbox",
-    tags: [],
-    exclude: [],
-    exclude_patterns: [],
-    default_excludes: true,
-  };
-  serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [folder], restart_required: false, pending_names: [] }),
-    "GET /api/v1/watches": () =>
-      Response.json({ items: [{ name: "inbox", tag_error: "Tag missing" }] }),
-    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
-  });
-  open("watched-folders");
   expect(await screen.findByText("Current watch tag error: Tag missing")).toBeTruthy();
+  if (hasJob) {
+    expect(screen.getByText("Changes pending")).toBeTruthy();
+    expect(screen.getByText("Current watch: running")).toBeTruthy();
+    expect(screen.getByText("Current watch error: Scan failed")).toBeTruthy();
+  }
 });
 
 it("searches existing tags when adding a watched folder", async () => {
@@ -759,5 +729,5 @@ it("searches existing tags when adding a watched folder", async () => {
   await fireEvent.input(screen.getByRole("combobox", { name: "Add tag" }), {
     target: { value: "Projects" },
   });
-  expect(await screen.findByRole("option", { name: /Projects/ })).toBeTruthy();
+  expect(await screen.findByRole("option", { name: "Projects (0)" })).toBeTruthy();
 });

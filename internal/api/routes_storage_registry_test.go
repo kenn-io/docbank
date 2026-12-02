@@ -446,12 +446,14 @@ func TestStorageRegistrationRejectsWatchSavedAfterPreview(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores", nil, map[string]any{"preview_token": preview.PreviewToken})
 	require.Equal(t, http.StatusConflict, resp.StatusCode, body)
+	require.Contains(t, body, `"code":"storage_namespace_overlap"`)
 	require.NoDirExists(t, namespace)
 	stores, err := live.BlobStores(t.Context())
 	require.NoError(t, err)
 	require.Len(t, stores, 1)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "archive", "binding": "archive"})
 	require.Equal(t, http.StatusConflict, resp.StatusCode, body)
+	require.Contains(t, body, `"code":"storage_namespace_overlap"`)
 }
 
 func TestWatchSaveRejectsRegisteredStorage(t *testing.T) {

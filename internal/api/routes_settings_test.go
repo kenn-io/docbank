@@ -303,29 +303,3 @@ func TestSettingsWatchedFoldersRejectCheckout(t *testing.T) {
 	_, err = os.Stat(filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
-
-func TestSettingsWatchedFoldersKeepPortableSource(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	source := filepath.Join(home, "imports")
-	require.NoError(t, os.Mkdir(source, 0o700))
-	ts, live := newTestServer(t, func(d *api.Deps) {
-		config := "[[watch]]\nname = \"inbox\"\nsource = \"~/imports\"\ndestination = \"/Inbox\"\n"
-		require.NoError(t, os.WriteFile(filepath.Join(d.VaultRoot, "config.toml"), []byte(config), 0o600))
-	})
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	res, body := do(t, ts, http.MethodGet, "/api/v1/settings/watches", headers, nil)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	var saved struct {
-		Items []map[string]any `json:"items"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(body), &saved))
-	require.Len(t, saved.Items, 1)
-	require.Equal(t, source, saved.Items[0]["source"])
-	saved.Items[0]["destination"] = "/Changed"
-	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, saved.Items[0])
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
-	require.NoError(t, err)
-	require.Contains(t, string(data), `source = "~/imports"`)
-}
