@@ -151,3 +151,29 @@ func TestWatchSettingsInlineArray(t *testing.T) {
 	require.Equal(t, "three", cfg.Watches[0].Name)
 	require.Contains(t, string(candidate), "watch = [")
 }
+
+func TestWatchSettingsPreservePortableSource(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, original := range []string{
+		"[[watch]]\nname = \"inbox\"\nsource = \"~/imports\"\ndestination = \"/Inbox\"\n",
+		"watch = [{name = \"inbox\", source = \"~/imports\", destination = \"/Inbox\"}]\n",
+	} {
+		t.Run(original[:1], func(t *testing.T) {
+			root := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
+			edit := WatchSettings{Source: filepath.Join(home, "imports"), Destination: "/Changed", DefaultExcludes: true}
+			candidate, cfg, err := PrepareWatchSettings(root, "update", "inbox", edit)
+			require.NoError(t, err)
+			parsed, err := parseBytes(root, candidate)
+			require.NoError(t, err)
+			require.Equal(t, "~/imports", parsed.Watches[0].Source)
+			require.Equal(t, filepath.Join(home, "imports"), cfg.Watches[0].Source)
+			require.NoError(t, PublishWindowSettings(root, candidate))
+			edit.Source = filepath.Join(home, "other")
+			candidate, _, err = PrepareWatchSettings(root, "update", "inbox", edit)
+			require.NoError(t, err)
+			require.Contains(t, string(candidate), edit.Source)
+		})
+	}
+}
