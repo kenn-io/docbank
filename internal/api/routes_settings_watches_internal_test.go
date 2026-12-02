@@ -31,12 +31,12 @@ func TestWatchSettingsResultRestartsForRuntimeChanges(t *testing.T) {
 			require.Equal(t, watchSettingsResult(running, running).Revision, result.Revision)
 		})
 	}
-}
-
-func TestWatchSettingsResultNormalizesEmptySettings(t *testing.T) {
-	t.Parallel()
-	running := config.Config{Watches: []config.WatchConfig{{Name: "inbox"}}}
-	saved := config.Config{Watches: []config.WatchConfig{{Name: "inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, Profiles: config.WatchProfiles{}, DefaultExcludes: new(true)}}}
+	saved := config.Config{Watches: []config.WatchConfig{running.Watches[0]}}
+	saved.Watches[0].Tags = []string{}
+	saved.Watches[0].Exclude = []string{}
+	saved.Watches[0].ExcludePatterns = []string{}
+	saved.Watches[0].Profiles = config.WatchProfiles{}
+	saved.Watches[0].DefaultExcludes = new(true)
 	require.False(t, watchSettingsResult(saved, running).RestartRequired)
 	saved.Watches[0].DefaultExcludes = new(false)
 	require.True(t, watchSettingsResult(saved, running).RestartRequired)
