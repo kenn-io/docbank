@@ -274,10 +274,22 @@ func checkEmbeddingJobClockStepBounded(t *testing.T, open func(*testing.T) *Stor
 	require.Equal(t, 130, changed)
 	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET available_at=$1`, at.Add(time.Hour).Format(timestampLayout))
 	require.NoError(t, err)
-	_, _, _, err = s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{fingerprint})
+	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{fingerprint})
 	require.NoError(t, err)
+	require.True(t, found)
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_jobs WHERE available_at<=$1`, at.Format(timestampLayout)).Scan(&changed))
-	require.LessOrEqual(t, changed, 128)
+	require.Equal(t, 128, changed)
+	more, err = s.RepairEmbeddingWork(t.Context(), at)
+	require.NoError(t, err)
+	require.False(t, more)
+	for range 129 {
+		_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{fingerprint})
+		require.NoError(t, err)
+		require.True(t, found)
+	}
+	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{fingerprint})
+	require.NoError(t, err)
+	require.False(t, found)
 }
 
 func TestEmbeddingJobClockStepConcurrentFailure(t *testing.T) {
