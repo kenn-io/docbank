@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -925,22 +926,24 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	_, err := s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint,
 		record.BindingID, "unindexed-reader", time.Now().UTC(), time.Minute, SearchOptions{})
 	require.ErrorIs(t, err, ErrVectorIndexUnavailable)
-	set, _, err := document.DecodeVectorSetV1(record.VectorSet.Payload, document.VectorBounds{
-		MaxRows: 100, MaxDimension: record.VectorSpace.Descriptor.Dimension,
-		MaxBytes: len(record.VectorSet.Payload),
-	})
-	require.NoError(t, err)
-	manifest, err := vectorindex.NewManifest([]string{record.VectorSet.ID})
-	require.NoError(t, err)
-	generation, err := vectorindex.BuildGeneration(manifest, []document.VectorSetV1{set}, vectorindex.Options{})
-	require.NoError(t, err)
 	source, err := s.CaptureVectorIndexSource(t.Context(), record.VectorSpace.ID)
 	require.NoError(t, err)
-	stored := VectorIndexGenerationRecord{ID: hashVectorIndexTest("semantic-search-generation"),
-		VectorSpaceID: record.VectorSpace.ID, SourceManifestChecksum: source.ManifestChecksum,
-		IndexManifestChecksum: generation.Metadata().Manifest.Checksum, Bytes: generation.Bytes(),
-		RowCount: generation.Metadata().RowCount, BuiltAt: embeddingCatalogTime}
+	stored := semanticIndexFixture(t, "semantic-search-generation", record, source, time.Now().UTC())
 	require.NoError(t, putVectorIndexGenerationForTest(t, s, stored))
+	var byteLoads atomic.Int64
+	ready := make(chan struct{})
+	close(ready)
+	readDB := s.db
+	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: ready, query: func(query string) {
+		if strings.Contains(query, "generation_bytes,byte_size") {
+			byteLoads.Add(1)
+		}
+	}})
+	s.db.SetMaxOpenConns(1)
+	t.Cleanup(func() {
+		require.NoError(t, s.db.Close())
+		require.NoError(t, readDB.Close())
+	})
 
 	now := time.Now().UTC()
 	authority, err := s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint,
@@ -952,11 +955,16 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	assert.Equal(t, record.VectorSet.ID, authority.ANNRows[0].SetID)
 	assert.Equal(t, versionID, authority.ANNRows[0].InputKey)
 	assert.Equal(t, stored.ID, authority.Lease.Generation.ID)
+	opened := authority.Opened
+	require.NotNil(t, opened)
+	require.Empty(t, authority.Lease.Generation.Bytes)
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID,
 		authority.Lease.FencingToken, now))
 	authority, err = s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint,
 		record.BindingID, "whole-space-reader", now, time.Minute, SearchOptions{})
 	require.NoError(t, err)
+	require.Same(t, opened, authority.Opened)
+	require.EqualValues(t, 1, byteLoads.Load())
 	assert.True(t, authority.WholeSpace)
 	assert.Nil(t, authority.ANNRows)
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID,
@@ -971,6 +979,13 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	assert.Empty(t, authority.ANNRows, "excluded versions must not enter vector scoring")
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID,
 		authority.Lease.FencingToken, now))
+
+	s.invalidateVectorCache(record.VectorSpace.ID, "")
+	stored.ID = hashVectorIndexTest("corrupt-semantic-search-generation")
+	stored.Bytes = []byte("corrupt")
+	require.NoError(t, putVectorIndexGenerationForTest(t, s, stored))
+	_, err = s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint, record.BindingID, "corrupt-reader", now, time.Minute, SearchOptions{})
+	require.ErrorIs(t, err, errUnusableVectorIndexGeneration)
 }
 
 func checkSearchExplainedLexicalCandidatesCitesActiveRenditionSegment(t *testing.T, open func(*testing.T) *Store) {
@@ -3587,7 +3602,7 @@ func TestSemanticSearchReadsDoNotWaitForOpenWriter(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if name == "stale-index" {
 				now := time.Now().UTC()
-				require.NoError(t, putVectorIndexGenerationForTest(t, s, vectorIndexGenerationFixture("stale-search", source, []byte("index"), now)))
+				require.NoError(t, putVectorIndexGenerationForTest(t, s, semanticIndexFixture(t, "stale-search", record, source, now)))
 				publishVectorIndexMembersForTest(t, s, record, 2)
 			}
 			tx, err := s.writeDB.BeginTx(t.Context(), nil)
@@ -3620,7 +3635,7 @@ func TestAcquireSemanticSearchAuthorityReleasesLeaseOnFenceCancellation(t *testi
 	t.Parallel()
 	s, first, source := newPublishedVectorIndexFixture(t)
 	now := time.Now().UTC()
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, vectorIndexGenerationFixture("coverage-cancellation", source, []byte("index"), now)))
+	require.NoError(t, putVectorIndexGenerationForTest(t, s, semanticIndexFixture(t, "coverage-cancellation", first, source, now)))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	release := make(chan struct{})
@@ -3641,6 +3656,20 @@ func TestAcquireSemanticSearchAuthorityReleasesLeaseOnFenceCancellation(t *testi
 	var leases int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_reader_leases`).Scan(&leases))
 	require.Zero(t, leases)
+}
+
+func semanticIndexFixture(t *testing.T, label string, record EmbeddingSetRecord, source VectorIndexSource, now time.Time) VectorIndexGenerationRecord {
+	t.Helper()
+	set, _, err := document.DecodeVectorSetV1(record.VectorSet.Payload, document.VectorBounds{MaxRows: 100, MaxDimension: record.VectorSpace.Descriptor.Dimension, MaxBytes: len(record.VectorSet.Payload)})
+	require.NoError(t, err)
+	manifest, err := vectorindex.NewManifest([]string{record.VectorSet.ID})
+	require.NoError(t, err)
+	generation, err := vectorindex.BuildGeneration(manifest, []document.VectorSetV1{set}, vectorindex.Options{})
+	require.NoError(t, err)
+	stored := vectorIndexGenerationFixture(label, source, generation.Bytes(), now)
+	stored.IndexManifestChecksum = generation.Metadata().Manifest.Checksum
+	stored.RowCount = generation.Metadata().RowCount
+	return stored
 }
 
 // Compare paging with the original grouped query across ties and duplicate rows.

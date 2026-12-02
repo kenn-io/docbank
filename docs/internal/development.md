@@ -934,6 +934,14 @@ callers that require current membership at use time still recheck it. Reader
 owners retain accepted NUL and backslash characters. Lease bookkeeping does not
 advance the Store write revision or wake embedding discovery.
 
+The Store shares opened, validated generations between semantic and photo
+readers. Concurrent first reads may each open the index; later reads reuse the
+opened index while acquiring their own leases and checking current membership.
+A committed publication or retirement releases the replaced cache entry, while
+in-flight readers can finish with their existing reference. The Store retains
+at most one opened index per accessed vector space until replacement, local
+retirement, or shutdown.
+
 The source checksum cache reads a per-space membership revision in the same
 repeatable-read snapshot as its members. PostgreSQL advances affected revisions
 in Go, in the transaction that changes an embedding or rendition head, a node's

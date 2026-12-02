@@ -133,11 +133,11 @@ func newConsumerSource(t *testing.T, consumer externalConsumer, revoked retrieva
 			ID: generation.Metadata().VectorSpaceID, Descriptor: descriptor},
 			Lease: store.VectorIndexReaderLease{ID: "synthetic-lease", FencingToken: 1,
 				Generation: store.VectorIndexGenerationRecord{ID: strings.Repeat("5", 64),
-					VectorSpaceID: generation.Metadata().VectorSpaceID, Bytes: generation.Bytes(),
+					VectorSpaceID:          generation.Metadata().VectorSpaceID,
 					SourceManifestChecksum: strings.Repeat("c", 64),
 					IndexManifestChecksum:  generation.Metadata().Manifest.Checksum,
 					RowCount:               generation.Metadata().RowCount}},
-			BindingRequired: true},
+			BindingRequired: true, Opened: generation},
 	}
 }
 

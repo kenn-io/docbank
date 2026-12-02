@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vectorindex"
 )
 
 type photoStackGenerationQuerier struct {
@@ -24,6 +25,17 @@ func (q photoStackGenerationQuerier) QueryRowContext(ctx context.Context, query 
 	return q.DB.QueryRowContext(ctx, query, args...)
 }
 
+func stageCursorIndexGeneration(t *testing.T, index *cursorIndexFixture, claim VectorIndexBuildClaim, label string, now time.Time) string {
+	t.Helper()
+	manifest, err := vectorindex.NewManifest(index.checksums)
+	require.NoError(t, err)
+	opened, err := vectorindex.BuildGeneration(manifest, index.vectors, vectorindex.Options{})
+	require.NoError(t, err)
+	record := VectorIndexGenerationRecord{ID: browseHash(label), VectorSpaceID: index.space, SourceManifestChecksum: claim.SourceManifestChecksum, IndexManifestChecksum: manifest.Checksum, Bytes: opened.Bytes(), RowCount: opened.Metadata().RowCount, BuiltAt: metadataEmbeddingTimeForTest(now)}
+	require.NoError(t, index.f.s.StageVectorIndexGeneration(t.Context(), claim, record, now))
+	return record.ID
+}
+
 func TestPhotoStackPagesReuseOpenedGeneration(t *testing.T) {
 	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
@@ -31,53 +43,7 @@ func TestPhotoStackPagesReuseOpenedGeneration(t *testing.T) {
 	index := newCursorIndexFixture(f)
 	index.add(record, vector)
 	index.generation(t, "reused-image-generation")
-	generationReads := 0
-	q := &photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() { generationReads++ }}
-	first, err := f.s.newPhotoStackVectorReader(t.Context(), q)
-	require.NoError(t, err)
-	require.Len(t, first.indexes, 1)
-	second, err := f.s.newPhotoStackVectorReader(t.Context(), q)
-	require.NoError(t, err)
-	require.Same(t, first.indexes[0], second.indexes[0], "the immutable generation is reused")
-	require.Equal(t, 1, generationReads)
-	other, err := f.s.openVectorReader(t.Context(), f.s.db, map[string]string{})
-	require.NoError(t, err)
-	require.Empty(t, other.indexes)
-	require.Same(t, first.indexes[0], f.s.photoStackVectors[index.space].index, "a request for another input kind retains an active generation")
-	index.generation(t, "replacement-image-generation")
-	replacement, err := f.s.newPhotoStackVectorReader(t.Context(), q)
-	require.NoError(t, err)
-	require.Len(t, replacement.indexes, 1)
-	require.NotSame(t, first.indexes[0], replacement.indexes[0])
-	require.Equal(t, 2, generationReads)
-	require.Len(t, f.s.photoStackVectors, 1, "retain only the current generation per space")
-	type result struct {
-		reader *photoStackVectorReader
-		err    error
-	}
-	results := make(chan result, 8)
-	start := make(chan struct{})
-	for range 8 {
-		go func() {
-			<-start
-			reader, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
-			results <- result{reader, err}
-		}()
-	}
-	close(start)
-	var readers []*photoStackVectorReader
-	for range 8 {
-		got := <-results
-		require.NoError(t, got.err)
-		readers = append(readers, got.reader)
-	}
-	for _, reader := range readers {
-		require.Len(t, reader.indexes, 1)
-		require.Equal(t, map[string]string{index.space: browseHash("replacement-image-generation")}, reader.heads)
-		require.Same(t, readers[0].indexes[0], reader.indexes[0])
-	}
 	t.Run("cancellation", func(t *testing.T) {
-		index.generation(t, "reader-errors")
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		reads := 0
@@ -90,7 +56,42 @@ func TestPhotoStackPagesReuseOpenedGeneration(t *testing.T) {
 		require.Nil(t, reader)
 		require.ErrorIs(t, err, context.Canceled)
 	})
-	_, err = f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+	generationReads := 0
+	q := &photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() { generationReads++ }}
+	first, err := f.s.newPhotoStackVectorReader(f.s.snapshotVectorCache(t.Context()), q)
+	require.NoError(t, err)
+	require.Len(t, first.indexes, 1)
+	second, err := f.s.newPhotoStackVectorReader(f.s.snapshotVectorCache(t.Context()), q)
+	require.NoError(t, err)
+	require.Same(t, first.indexes[0], second.indexes[0], "the immutable generation is reused")
+	require.Equal(t, 1, generationReads)
+	ctx := f.s.snapshotVectorCache(t.Context())
+	tx, err := f.s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	heads, err := vectorHeads(ctx, tx, "image")
+	require.NoError(t, err)
+	source, err := f.s.CaptureVectorIndexSource(t.Context(), index.space)
+	require.NoError(t, err)
+	now := time.Now()
+	claim, found, err := f.s.ClaimVectorIndexBuild(t.Context(), index.space, source.ManifestChecksum, "builder", now, time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+	replacementID := stageCursorIndexGeneration(t, index, claim, "replacement-image-generation", now)
+	require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, replacementID, now))
+	require.Empty(t, f.s.photoStackVectors, "publication releases the old index")
+	late, err := f.s.openVectorReader(ctx, tx, heads)
+	require.NoError(t, err)
+	require.Len(t, late.indexes, 1)
+	require.Empty(t, f.s.photoStackVectors, "an old snapshot must not cache a replaced index")
+	require.NoError(t, tx.Rollback())
+	replacement, err := f.s.newPhotoStackVectorReader(f.s.snapshotVectorCache(t.Context()), q)
+	require.NoError(t, err)
+	require.Len(t, replacement.indexes, 1)
+	require.NotSame(t, late.indexes[0], replacement.indexes[0])
+	require.Equal(t, 2, generationReads)
+	require.Len(t, f.s.photoStackVectors, 1, "retain only the current generation per space")
+	_, err = f.s.newPhotoStackVectorReader(f.s.snapshotVectorCache(t.Context()), f.s.db)
 	require.NoError(t, err)
 	require.Len(t, f.s.photoStackVectors, 1)
 	_, err = f.s.db.ExecContext(t.Context(), "DELETE FROM embedding_heads")
@@ -100,8 +101,40 @@ func TestPhotoStackPagesReuseOpenedGeneration(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, retired.indexes)
 	require.Empty(t, f.s.photoStackVectors, "the retired generation must be released")
-	require.NoError(t, f.s.Close())
-	require.Empty(t, f.s.photoStackVectors)
+}
+
+func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
+	t.Parallel()
+	f := newImageEmbeddingCatalogFixture(t)
+	record, vector := f.publish(t)
+	index := newCursorIndexFixture(f)
+	index.add(record, vector)
+	index.generation(t, "snapshot-old")
+	other := embeddingSetFixture(t.Context(), f.s, record.ContentVersionID, embeddingCatalogProfile(t).Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
+	require.NotEqual(t, index.space, other.VectorSpace.ID)
+	require.NoError(t, f.s.StageEmbeddingSet(t.Context(), other))
+	require.NoError(t, f.s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: other.ContentVersionID, BindingID: other.BindingID, InputKind: other.InputKind},
+		SetID: other.ID, VectorSpaceID: other.VectorSpace.ID, ProcessingProfileFingerprint: other.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
+	}))
+	source, err := f.s.CaptureVectorIndexSource(t.Context(), other.VectorSpace.ID)
+	require.NoError(t, err)
+	now := time.Now()
+	generation := vectorIndexGenerationFixture("unrelated-space-new", source, []byte("index"), now)
+	require.NoError(t, putVectorIndexGenerationForTest(t, f.s, generation))
+	claim, found, err := f.s.ClaimVectorIndexBuild(t.Context(), other.VectorSpace.ID, source.ManifestChecksum, "builder", now, time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+	ctx := f.s.snapshotVectorCache(t.Context())
+	require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, generation.ID, now))
+	loads := 0
+	q := photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() { loads++ }}
+	first, err := f.s.openVectorGeneration(ctx, q, index.space, browseHash("snapshot-old"))
+	require.NoError(t, err)
+	second, err := f.s.openVectorGeneration(f.s.snapshotVectorCache(t.Context()), q, index.space, browseHash("snapshot-old"))
+	require.NoError(t, err)
+	require.Same(t, first.index, second.index)
+	require.Equal(t, 1, loads)
 }
 
 func TestPhotoStackDecisionKeepsUnchangedStackAcrossIndexPublication(t *testing.T) {

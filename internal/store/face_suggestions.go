@@ -241,6 +241,7 @@ func (s *Store) FaceCandidates(ctx context.Context, reader RenditionBlobReader, 
 	}
 	result := []FaceCandidate{}
 	var total int64
+	ctx = s.snapshotVectorCache(ctx)
 	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
 		visible, err := s.personCandidateVisibility(ctx, tx)
 		if err != nil {
