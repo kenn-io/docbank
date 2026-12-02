@@ -59,7 +59,7 @@ func TestUploadInactivityDeadlineFailure(t *testing.T) {
 
 func TestUploadInactivityRoutes(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"upload", "replacement", "mailbox", "transfer", "package", "header", "boundary"} {
+	for _, kind := range []string{"upload", "replacement", "mailbox", "transfer", "package", "header", "header-key", "boundary"} {
 		for _, stalled := range []bool{true, false} {
 			if !stalled && kind != "upload" {
 				continue
@@ -80,10 +80,10 @@ func TestUploadInactivityRoutes(t *testing.T) {
 					headers.Set(api.BlobSizeHeader, strconv.Itoa(len(raw)))
 					prefix, suffix := "", ""
 					switch kind {
-					case "upload", "header", "boundary":
+					case "upload", "header", "header-key", "boundary":
 						method = http.MethodPost
 						path = fmt.Sprintf("/api/v1/uploads?parent_id=%d&name=test.txt", catalog.RootID())
-						if kind == "header" || kind == "boundary" {
+						if kind == "header" || kind == "header-key" || kind == "boundary" {
 							path = "/api/v1/push/uploads?parent_path=%2F&name=test.txt&push_name=laptop&source_ref=test.txt&run_id=00000000-0000-4000-8000-000000000001"
 						}
 						headers.Set("Content-Type", "multipart/form-data; boundary=test")
@@ -118,6 +118,8 @@ func TestUploadInactivityRoutes(t *testing.T) {
 					partial := prefix + raw[:5]
 					if kind == "header" {
 						partial = "--test\r\nContent-Disposition: form-data; name="
+					} else if kind == "header-key" {
+						partial = "--test\r\nContent-Disp"
 					} else if kind == "boundary" {
 						partial = prefix + raw + "\r\n--test--"
 					}

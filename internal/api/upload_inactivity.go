@@ -21,15 +21,18 @@ type uploadBody struct {
 	logger     *slog.Logger
 	route      string
 	bytes      int64
+	timeout    error
 }
 
-func limitUploadInactivity(w http.ResponseWriter, r *http.Request, logger *slog.Logger) {
+func limitUploadInactivity(w http.ResponseWriter, r *http.Request, logger *slog.Logger) *uploadBody {
 	controller := http.NewResponseController(w)
 	if err := controller.SetReadDeadline(time.Time{}); err != nil {
 		logger.Warn("upload inactivity limit unavailable", "route", r.URL.Path)
-		return
+		return nil
 	}
-	r.Body = &uploadBody{ReadCloser: r.Body, controller: controller, logger: logger, route: r.URL.Path}
+	body := &uploadBody{ReadCloser: r.Body, controller: controller, logger: logger, route: r.URL.Path}
+	r.Body = body
+	return body
 }
 
 func (b *uploadBody) Read(p []byte) (int, error) {
@@ -39,10 +42,19 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		b.logger.Warn("upload stopped after inactivity", "route", b.route, "bytes", b.bytes)
-		return n, fmt.Errorf("%w: %w", NewError(http.StatusRequestTimeout, "upload_timeout", "upload stopped after inactivity"), err)
+		b.timeout = fmt.Errorf("%w: %w", NewError(http.StatusRequestTimeout, "upload_timeout", "upload stopped after inactivity"), err)
+		return n, b.timeout
 	}
 	b.setReadDeadline(time.Time{})
 	return n, err
+}
+
+// Multipart header parsing can replace a read timeout with a syntax error.
+func (b *uploadBody) readError(err error) error {
+	if b != nil && b.timeout != nil {
+		return b.timeout
+	}
+	return err
 }
 
 func (b *uploadBody) setReadDeadline(deadline time.Time) {

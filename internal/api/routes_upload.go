@@ -138,7 +138,7 @@ type uploadPayload struct {
 // receiveUpload reads one multipart file and runs payload's steps under the
 // mutation gate. It writes any error response and reports whether commit ran.
 func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payload uploadPayload) bool {
-	limitUploadInactivity(w, r, d.Logger)
+	upload := limitUploadInactivity(w, r, d.Logger)
 	r.Body = http.MaxBytesReader(w, r.Body, payload.expectedSize+uploadMultipartOverhead)
 	multipartReader, readErr := r.MultipartReader()
 	if readErr != nil {
@@ -148,7 +148,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 	}
 	part, readErr := multipartReader.NextPart()
 	if readErr != nil {
-		writeError(w, uploadMultipartReadError(readErr, "upload requires exactly one file part"))
+		writeError(w, uploadMultipartReadError(upload.readError(readErr), "upload requires exactly one file part"))
 		return false
 	}
 	defer func() { _ = part.Close() }()
@@ -183,7 +183,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 		})
 	})
 	if opErr != nil {
-		writeError(w, uploadError(opErr))
+		writeError(w, uploadError(upload.readError(opErr)))
 		return false
 	}
 	return true
