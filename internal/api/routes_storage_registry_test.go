@@ -464,5 +464,4 @@ func TestStorageRegistrationRejectsWatchSavedAfterPreview(t *testing.T) {
 	stores, err := live.BlobStores(t.Context())
 	require.NoError(t, err)
 	require.Len(t, stores, 1)
-
 }
