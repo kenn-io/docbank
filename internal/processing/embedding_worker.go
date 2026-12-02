@@ -311,17 +311,21 @@ type EmbeddingWorker struct {
 const embeddingRejectedKeyRetry = time.Hour
 
 type embeddingCredential struct {
-	Provider string
-	Binding  string
+	Provider   string
+	Binding    string
+	Descriptor string
+	Model      string
 }
 
 func credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredential {
-	return embeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}
+	return embeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding, Descriptor: binding.Descriptor.Fingerprint, Model: binding.Model}
 }
 
 type embeddingAuthorizationHolds struct {
-	mu    sync.Mutex
-	items map[embeddingCredential]time.Time
+	mu            sync.Mutex
+	items         map[embeddingCredential]time.Time
+	reportChanged func()
+	storageErr    error
 }
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
@@ -336,8 +340,12 @@ func (holds *embeddingAuthorizationHolds) held(key embeddingCredential, now time
 
 func (holds *embeddingAuthorizationHolds) hold(key embeddingCredential, until time.Time) {
 	holds.mu.Lock()
-	defer holds.mu.Unlock()
 	holds.items[key] = until
+	report := holds.reportChanged
+	holds.mu.Unlock()
+	if report != nil {
+		report()
+	}
 }
 
 // report drops expired holds and shows the rest in Jobs.
@@ -345,22 +353,32 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
 	var details []string
+	var summaries []string
+	if holds.storageErr != nil {
+		details = append(details, holds.storageErr.Error())
+		summaries = append(summaries, "Embedding storage unavailable; retrying.")
+	}
+	hasHolds := false
 	for key, next := range holds.items {
 		if !now.Before(next) {
 			delete(holds.items, key)
 			continue
 		}
-		details = append(details, fmt.Sprintf("embedding provider %s (credential %s) refused or lacks its API key; next try after %s", key.Provider, key.Binding, next.Format(time.RFC3339)))
+		hasHolds = true
+		details = append(details, fmt.Sprintf("embedding provider %s (credential %s, model %s) refused access; next try after %s", key.Provider, key.Binding, key.Model, next.Format(time.RFC3339)))
+	}
+	if hasHolds {
+		summaries = append(summaries, embeddingAuthorizationSummary)
 	}
 	slices.Sort(details)
 	if len(details) == 0 {
 		jobs.ReportError(ctx, nil)
 		return
 	}
-	jobs.ReportErrorSummary(ctx, errors.New(strings.Join(details, "; ")), embeddingAuthorizationSummary)
+	jobs.ReportErrorSummary(ctx, errors.New(strings.Join(details, "; ")), strings.Join(summaries, " "))
 }
 
-const embeddingAuthorizationSummary = "An embedding provider refused or lacks its API key. Docbank tries again hourly, or at once after a daemon restart."
+const embeddingAuthorizationSummary = "An embedding provider refused access. Docbank tries again hourly, or at once after a daemon restart."
 
 var errEmbeddingAuthorizationHeld = errors.New("embedding provider key retry is delayed; restart the daemon to retry now")
 
@@ -441,6 +459,15 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 	if worker == nil {
 		return errors.New("embedding worker is nil")
 	}
+	worker.holds.mu.Lock()
+	worker.holds.reportChanged = func() { worker.holds.report(ctx, worker.clock().UTC()) }
+	worker.holds.mu.Unlock()
+	defer func() {
+		worker.holds.mu.Lock()
+		worker.holds.reportChanged = nil
+		worker.holds.storageErr = nil
+		worker.holds.mu.Unlock()
+	}()
 	storageFailures := 0
 	// found records whether any scan since the last idle wait processed work.
 	found := false
@@ -454,7 +481,10 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 			if !errors.Is(err, ErrEmbeddingPersistence) {
 				return err
 			}
-			jobs.ReportErrorSummary(ctx, err, "Embedding storage unavailable; retrying.")
+			worker.holds.mu.Lock()
+			worker.holds.storageErr = err
+			worker.holds.mu.Unlock()
+			worker.holds.report(ctx, worker.clock().UTC())
 			delay := min(max(worker.retryBaseDelay, worker.idleDelay)*(1<<min(storageFailures-1, 15)), worker.maxRetryDelay)
 			if err := worker.wait(ctx, delay); err != nil {
 				return err
@@ -462,6 +492,9 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 			continue
 		}
 		storageFailures = 0
+		worker.holds.mu.Lock()
+		worker.holds.storageErr = nil
+		worker.holds.mu.Unlock()
 		worker.holds.report(ctx, worker.clock().UTC())
 		if processed > 0 {
 			found = true
@@ -743,6 +776,8 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 		if isEmbeddingConsentFailure(err) {
 			code = store.EmbeddingFailureAuthorization
 		}
+	} else if err == nil && worker.holds.held(credentialForBinding(work.Binding), worker.clock().UTC()) {
+		code, err = store.EmbeddingFailureAuthorization, errors.New("embedding provider key retry is delayed")
 	} else if err == nil {
 		result, authorization, code, err = worker.executeBatches(attemptCtx, claim, work, &materializedGeneration, &receipt, started)
 	}

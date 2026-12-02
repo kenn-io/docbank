@@ -1,0 +1,169 @@
+package processing
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"image/color"
+	"log/slog"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/store"
+)
+
+type authorizationTestRuntime struct {
+	EmbeddingRuntime
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (r authorizationTestRuntime) Prepare(ctx context.Context, work EmbeddingWork) (EmbeddingExecution, error) {
+	e, err := r.EmbeddingRuntime.Prepare(ctx, work)
+	if err == nil {
+		e.Provider = authorizationTestProvider{EmbeddingProvider: e.Provider, name: work.Binding.Name, reached: r.reached, release: r.release}
+		e.Classify = func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }
+	}
+	return e, err
+}
+
+type authorizationTestProvider struct {
+	document.EmbeddingProvider
+	name    string
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (p authorizationTestProvider) Embed(ctx context.Context, inputs []document.EmbeddingInput, a document.EmbeddingAuthorization) (document.EmbeddingResult, error) {
+	if p.name == "rejected" {
+		return document.EmbeddingResult{}, errors.New("bad key")
+	}
+	if p.name == "slow" {
+		close(p.reached)
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return document.EmbeddingResult{}, ctx.Err()
+		}
+	}
+	return p.EmbeddingProvider.Embed(ctx, inputs, a)
+}
+func TestEmbeddingHoldReportedDuringOtherWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newEmbeddingWorkerFixture(t)
+		bad := f.work("bad", document.EmbeddingInputRenditionChunk, "rejected")
+		slow := mutateEmbeddingWorkerBinding(t, f.work("slow", document.EmbeddingInputRenditionChunk, "slow"), func(b *document.EmbeddingBindingV1) { b.CredentialBinding = "credential:other" })
+		later := mutateEmbeddingWorkerBinding(t, f.work("later", document.EmbeddingInputRenditionChunk, "later"), func(b *document.EmbeddingBindingV1) { b.CredentialBinding = "credential:other" })
+		f.catalog.enqueue(bad, slow, later)
+		reached, release := make(chan struct{}), make(chan struct{})
+		f.runtimeRegistry = authorizationTestRuntime{EmbeddingRuntime: f.runtime, reached: reached, release: release}
+		worker := f.worker(t)
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, supervisor.StartWorker("process:embeddings", worker.Run))
+		<-reached
+		synctest.Wait()
+		snapshot := supervisor.Snapshot()[0]
+		close(release)
+		require.Contains(t, snapshot.Error, "credential:synthetic")
+		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
+}
+
+type countingAuthorizationRuntime struct {
+	EmbeddingRuntime
+	prepares int
+}
+
+func (r *countingAuthorizationRuntime) Prepare(ctx context.Context, work EmbeddingWork) (EmbeddingExecution, error) {
+	r.prepares++
+	return r.EmbeddingRuntime.Prepare(ctx, work)
+}
+func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
+	fixture, fake, _, request, config := embeddingWorkerWithDescriptorFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile, nil)
+	for i := range 2 {
+		data := mediatest.PNG(3+i, 3+i, color.Black)
+		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("sibling-%d.png", i), receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		sibling := request
+		sibling.ContentVersionID = node.CurrentVersionID
+		sibling.InputGeneration.ID = workerHash(fmt.Sprintf("sibling-gen-%d", i))
+		sibling.InputGeneration.SourceVersionID = node.CurrentVersionID
+		sibling.InputGeneration.GenerationChecksum = receipt.Hash
+		sibling.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+		_, err = fixture.catalog.EnqueueEmbeddingJob(t.Context(), sibling)
+		require.NoError(t, err)
+	}
+	runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: fake.descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
+	require.NoError(t, err)
+	counter := &countingAuthorizationRuntime{EmbeddingRuntime: runtime}
+	config.Runtime = counter
+	worker, err := NewEmbeddingWorker(config)
+	require.NoError(t, err)
+	var p document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &p))
+	worker.holds.hold(credentialForBinding(p.Embeddings[0]), worker.clock().Add(time.Hour))
+	processed, err := worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 3, processed)
+	require.Zero(t, counter.prepares, "held documents should not load and prepare input")
+}
+
+func TestEmbeddingHoldDoesNotBlockOtherModel(t *testing.T) {
+	f := newEmbeddingWorkerFixture(t)
+	bad := f.work("bad", document.EmbeddingInputRenditionChunk, "rejected")
+	good := f.work("good", document.EmbeddingInputRenditionChunk, "allowed")
+	otherDescriptor := good.Descriptor
+	otherDescriptor.Model = "allowed-model"
+	otherDescriptor, err := document.NewEmbeddingDescriptor(otherDescriptor)
+	require.NoError(t, err)
+	adjust := func(work EmbeddingWork) EmbeddingWork {
+		work = mutateEmbeddingWorkerBinding(t, work, func(b *document.EmbeddingBindingV1) {
+			b.Model = otherDescriptor.Model
+			b.Descriptor.Fingerprint = otherDescriptor.Fingerprint
+		})
+		work.Descriptor = otherDescriptor
+		return work
+	}
+	good = adjust(good)
+	f.catalog.enqueue(bad, good)
+	f.runtimeRegistry = authorizationTestRuntime{EmbeddingRuntime: f.runtime, reached: make(chan struct{}), release: make(chan struct{})}
+	worker := f.worker(t)
+	_, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Contains(t, f.catalog.heads, headKey(good), "a model-specific rejection must not block another model")
+}
+
+func TestEmbeddingHoldPreservesStorageWarning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newEmbeddingWorkerFixture(t)
+		f.catalog.reconcileError = func() error { return errors.New("synthetic storage failure") }
+		background := f.worker(t)
+		background.wait = func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() }
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, supervisor.StartWorker("process:embeddings", background.Run))
+		synctest.Wait()
+		require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, "storage")
+
+		direct := newEmbeddingWorkerFixture(t)
+		bad := direct.work("bad", document.EmbeddingInputRenditionChunk, "rejected")
+		direct.catalog.enqueue(bad)
+		direct.runtimeRegistry = authorizationTestRuntime{EmbeddingRuntime: direct.runtime, reached: make(chan struct{}), release: make(chan struct{})}
+		worker := direct.worker(t)
+		worker.holds = background.holds
+		_, err := worker.ScanOnce(t.Context())
+		require.NoError(t, err)
+		snapshot := supervisor.Snapshot()[0]
+		require.Contains(t, snapshot.ErrorSummary, "storage")
+		require.Contains(t, snapshot.ErrorSummary, "embedding provider")
+		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
+}

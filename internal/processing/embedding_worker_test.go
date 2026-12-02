@@ -1760,7 +1760,7 @@ func TestEmbeddingWorkerHeldFailureDoesNotFenceRun(t *testing.T) {
 		worker.leaseDuration = 3 * time.Second
 		worker.catalog = &delayedFailedEmbeddingStore{Store: fixture.catalog}
 		worker.gate = concurrentEmbeddingGate{}
-		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, worker.clock().Add(time.Hour))
+		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic", Descriptor: fake.descriptor.Fingerprint, Model: fake.descriptor.Model}, worker.clock().Add(time.Hour))
 		processed, err := worker.RunJob(t.Context(), job.ID)
 		require.True(t, processed)
 		require.NoError(t, err)
@@ -2137,7 +2137,7 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		require.Empty(t, snapshot.Error)
 		require.Empty(t, snapshot.ErrorSummary)
 
-		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, now.Add(time.Hour))
+		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic", Descriptor: fake.descriptor.Fingerprint, Model: fake.descriptor.Model}, now.Add(time.Hour))
 		worker.holds.hold(embeddingCredential{Provider: "provider-two", Binding: "credential:second"}, now.Add(time.Hour))
 		wake <- struct{}{}
 		synctest.Wait()
