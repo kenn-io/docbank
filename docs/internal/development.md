@@ -267,15 +267,17 @@ release to ship a version saves its exact `schema.sql` as
 `releasedSchemaFixtures` for versions 28 and up. Versions 1 to 3 are registered
 in `released_tags_test.go`; their upgrade tests use dedicated fixtures. A later
 release at the same version may only add non-unique indexes and needs no new
-fixture. Three checks enforce this:
+fixture. The one exception is v0.19.0 at schema 48, which replaced the
+`node_tags_tag` index on `node_tags(tag_id)` with `node_tags_tag_node` on
+`node_tags(tag_id, node_id)`. Three checks enforce this:
 
 - Run `bash scripts/check-released-schemas.sh` to check every release tag, as CI
   does. It runs `TestReleaseTagSchemas` on each tag from v0.9.0, the first
   supported release. It uses the catalog comparison shared with
   `TestReleasedSchemaFixturesMatchVersions`. The first tag at each version
-  must match its fixture byte for byte. Later tags may only add non-unique
-  indexes. The script requires Go and full tag history. To run the same check
-  directly, use `DOCBANK_RELEASE_SCHEMAS=1 go test -tags fts5 ./internal/store -run '^TestReleaseTagSchemas$' -count=1`.
+  must match its fixture byte for byte. Later tags follow the index rule and
+  the v0.19.0 exception above. The script requires Go and full tag history. To
+  run the same check directly, use `DOCBANK_RELEASE_SCHEMAS=1 go test -tags fts5 ./internal/store -run '^TestReleaseTagSchemas$' -count=1`.
 - `TestReleasedSchemaFixturesMatchVersions` requires a bump when a released table,
   trigger, view, or index changes, or when a unique index is added.
   New non-unique indexes need no bump because startup creates them in place.

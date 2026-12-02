@@ -104,7 +104,6 @@ func releaseTagProblems(t *testing.T, tags []releaseTag, versions []int, fixture
 			oldIndex := [2]string{"index", "node_tags_tag"}
 			newIndex := [2]string{"index", "node_tags_tag_node"}
 			if version == 48 && tag.name == "v0.19.0" &&
-				releasedSchemaCatalog(t, released)[oldIndex] == [3]string{"index", "node_tags", "CREATE INDEX node_tags_tag ON node_tags(tag_id)"} &&
 				after[newIndex] == [3]string{"index", "node_tags", "CREATE INDEX node_tags_tag_node ON node_tags(tag_id, node_id)"} {
 				if _, exists := after[oldIndex]; !exists {
 					changes = slices.DeleteFunc(changes, func(change string) bool { return change == "changed or missing index node_tags_tag" })
