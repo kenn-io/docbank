@@ -236,8 +236,7 @@ The daemon's content jobs include:
 Its presence in `docbank jobs` means the daemon can process renditions.
 When a scan or a rendition claim fails, such as on a full disk,
 `extract:plain-text`, `process:vector-indexes`, and `process:renditions` retry
-at a doubling interval up to two minutes. A running conversion retries catalog
-writes after retryable errors every 250 ms while it holds its claim.
+at a doubling interval up to two minutes.
 `process:vector-indexes` also retries a missing vector payload; only a corrupt
 or fenced pack store stops it as failed.
 Configured watched inboxes add one `watch:<name>` runner each.
