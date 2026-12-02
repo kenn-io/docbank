@@ -312,6 +312,27 @@ func TestSettingsWatchedFolders(t *testing.T) {
 	require.NotContains(t, string(data), "[[watch]]")
 }
 
+func TestSettingsWatchedFoldersRestartAfterExternalTimingChange(t *testing.T) {
+	t.Parallel()
+	source := t.TempDir()
+	baseline := "[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(source) + "\ndestination = \"/Inbox\"\n"
+	ts, live := newTestServer(t, func(d *api.Deps) {
+		require.NoError(t, os.WriteFile(filepath.Join(d.VaultRoot, "config.toml"), []byte(baseline), 0o600))
+		loaded, err := config.Load(d.VaultRoot)
+		require.NoError(t, err)
+		d.Cfg.Watches = loaded.Watches
+	})
+	resp, body := get(t, ts, "/api/v1/settings/watches", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.Contains(t, body, `"restart_required":false`)
+	revision := resp.Header.Get("ETag")
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"), []byte(baseline+"scan_interval = \"10s\"\n"), 0o600))
+	resp, body = get(t, ts, "/api/v1/settings/watches", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.Contains(t, body, `"restart_required":true`)
+	require.Equal(t, revision, resp.Header.Get("ETag"))
+}
+
 func TestSettingsWatchedFoldersRejectCheckout(t *testing.T) {
 	t.Parallel()
 	source := t.TempDir()
