@@ -53,6 +53,11 @@ func TestUploadInactivityDeadlineFailure(t *testing.T) {
 			require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
 			require.Contains(t, logs.String(), "upload inactivity limit unavailable")
 			require.Contains(t, logs.String(), "route=/api/v1/uploads")
+			wantBytes := 0
+			if failure == "clear" {
+				wantBytes = len(body)
+			}
+			require.Contains(t, logs.String(), fmt.Sprintf("bytes=%d", wantBytes))
 		})
 	}
 }
