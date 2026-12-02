@@ -344,9 +344,6 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 			if errors.Is(err, store.ErrRenditionJobFenced) {
 				continue
 			}
-			if processed && isRenditionWorkerFatal(err) {
-				return err
-			}
 			if err := waitRetry(ctx, err, &delay); err != nil {
 				return err
 			}

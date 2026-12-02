@@ -457,7 +457,7 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 	})
 }
 
-func TestRenditionWorkerStopsOnFatalClaimedWorkError(t *testing.T) {
+func TestRenditionWorkerRecoversFromClaimedWorkError(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
 	provider := newWorkerProvider(t)
@@ -465,14 +465,17 @@ func TestRenditionWorkerStopsOnFatalClaimedWorkError(t *testing.T) {
 	fixture.profile = profile
 	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
 	grantWorkerConsent(t, fixture.catalog, request)
+	now := time.Now().UTC()
 	synctest.Test(t, func(t *testing.T) {
-		_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		time.Sleep(time.Until(now))
+		queued, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
 		require.NoError(t, err)
-		fatalErr := errors.New("synthetic fatal catalog failure")
-		catalog := &transientRenditionCatalog{Store: fixture.catalog, workError: fatalErr}
+		catalogErr := errors.New("database or disk is full")
+		catalog := &transientRenditionCatalog{Store: fixture.catalog, workError: catalogErr}
+		catalog.workFailures.Store(1)
 		worker, err := NewRenditionWorker(RenditionWorkerConfig{
 			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
-			Gate: newTestOperationGate(), Owner: "rendition-fatal", LeaseDuration: time.Minute,
+			Gate: newTestOperationGate(), Owner: "rendition-recovery", LeaseDuration: time.Minute,
 			IdleDelay: time.Second,
 		})
 		require.NoError(t, err)
@@ -481,8 +484,15 @@ func TestRenditionWorkerStopsOnFatalClaimedWorkError(t *testing.T) {
 		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
 		synctest.Wait()
 		job := supervisor.Snapshot()[0]
-		assert.Equal(t, jobs.StatusFailed, job.Status)
-		assert.Contains(t, job.Error, fatalErr.Error())
+		assert.Equal(t, jobs.StatusRunning, job.Status)
+		assert.Contains(t, job.Error, catalogErr.Error())
+		time.Sleep(worker.leaseDuration + 2*worker.idleDelay)
+		synctest.Wait()
+		current, err := fixture.catalog.RenditionJobByID(t.Context(), queued.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.RenditionJobCompleted, current.State)
+		assert.Equal(t, 1, provider.calls)
+		assert.Empty(t, supervisor.Snapshot()[0].Error)
 	})
 }
 
@@ -1513,6 +1523,7 @@ type transientRenditionCatalog struct {
 	*store.Store
 
 	claimFailures       atomic.Int32
+	workFailures        atomic.Int32
 	recordFailures      atomic.Int32
 	claimAttempts       atomic.Int32
 	recordAttempts      atomic.Int32
@@ -1532,7 +1543,7 @@ type transientRenditionCatalog struct {
 func (catalog *transientRenditionCatalog) RenditionJobWorkByClaim(
 	ctx context.Context, claim store.RenditionJobClaim, at time.Time,
 ) (store.RenditionJobWork, error) {
-	if catalog.workError != nil {
+	if catalog.workError != nil && catalog.workFailures.Add(-1) >= 0 {
 		return store.RenditionJobWork{}, catalog.workError
 	}
 	work, err := catalog.Store.RenditionJobWorkByClaim(ctx, claim, at)
