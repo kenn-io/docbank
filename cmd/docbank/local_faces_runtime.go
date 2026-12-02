@@ -71,7 +71,7 @@ func faceSetupStartup(origin func(context.Context, string, func(context.Context,
 func stopOldEmbeddingServer(ctx context.Context, pid int) error {
 	dir, err := embedlocal.DefaultDir()
 	if err != nil {
-		return err
+		return fmt.Errorf("find embeddings directory: %w", err)
 	}
 	return stopOldEmbeddingServerInDir(ctx, dir, pid)
 }
@@ -80,23 +80,23 @@ func stopOldEmbeddingServerInDir(ctx context.Context, dir string, pid int) error
 	store := kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}
 	release, err := store.AcquireStartLock(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("lock embeddings helper startup: %w", err)
 	}
 	defer release()
 	_, err = embedlocal.Endpoint(ctx, embedlocal.Options{DataDir: dir, Model: embedlocal.FaceModel, SkipOllama: true})
 	var old *embedlocal.RestartRequiredError
 	if !errors.As(err, &old) || old.PID != pid {
-		return fmt.Errorf("embeddings helper changed; retry setup")
+		return errors.New("embeddings helper changed; retry setup")
 	}
 	manager := kitdaemon.Manager{Store: store, Discover: kitdaemon.DiscoverOptions{RequirePIDAlive: true, Probe: kitdaemon.ProbeOptions{ExpectedService: embedlocal.Service}}, Compatible: func(_ kitdaemon.RuntimeRecord, info kitdaemon.PingInfo) bool {
 		return info.Version == embedlocal.Version
 	}}
 	rec, _, ok, err := manager.Find(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("find embeddings helper: %w", err)
 	}
 	if !ok || rec.Service != embedlocal.Service || rec.PID != pid || kitdaemon.CompareRuntimeProcessIdentity(rec) != kitdaemon.ProcessIdentityMatch {
-		return fmt.Errorf("embeddings helper changed; retry setup")
+		return errors.New("embeddings helper changed; retry setup")
 	}
 	return daemonconn.StopRuntimeRecord(ctx, rec)
 }
