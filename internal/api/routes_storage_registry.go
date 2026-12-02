@@ -643,13 +643,10 @@ func blobStoreSpec(item store.BlobStore) blob.StoreSpec {
 }
 
 func protectedWatches(vaultRoot string, startup []config.WatchConfig, settings *LiveSettings) []config.WatchConfig {
-	saved, err := config.Load(vaultRoot)
-	if err != nil {
-		saved.Watches = settings.knownWatches()
-	}
-	watches := make([]config.WatchConfig, 0, len(startup)+len(saved.Watches))
+	saved := settings.loadProtectedWatches(vaultRoot)
+	watches := make([]config.WatchConfig, 0, len(startup)+len(saved))
 	seen := make(map[[2]string]bool)
-	for _, watch := range append(slices.Clone(startup), saved.Watches...) {
+	for _, watch := range append(slices.Clone(startup), saved...) {
 		key := [2]string{watch.Name, watch.Source}
 		if !seen[key] {
 			seen[key] = true

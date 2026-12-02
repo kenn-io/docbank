@@ -1508,3 +1508,32 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 	require.NoError(t, reader.Close())
 	assert.Equal(t, replacement, data)
 }
+
+func TestWatcherStartsWhenSourceAppears(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := filepath.Join(t.TempDir(), "inbox")
+		watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+			Name: "inbox", Source: source, Destination: "/archive",
+			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		result := make(chan error, 1)
+		go func() { result <- watcher.Run(ctx) }()
+		synctest.Wait()
+		select {
+		case err := <-result:
+			t.Fatalf("watch stopped before source appeared: %v", err)
+		default:
+		}
+		require.NoError(t, os.Mkdir(source, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(source, "report.txt"), []byte("report"), 0o600))
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		_, err = ing.Store.NodeByPath(ctx, "/archive/report.txt")
+		require.NoError(t, err)
+		cancel()
+		<-result
+	})
+}

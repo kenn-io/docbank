@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -18,7 +19,7 @@ type LiveSettings struct {
 	mu                     sync.RWMutex
 	writeMu                sync.Mutex
 	backupFolder, timezone string
-	// watches are the last ones saved here, for when config.toml can't be read.
+	// watches are the last observed saved rules, for when config.toml cannot be read.
 	watches []config.WatchConfig
 }
 
@@ -29,16 +30,20 @@ func NewLiveSettings(cfg config.Config) *LiveSettings {
 func (s *LiveSettings) rememberWatches(watches []config.WatchConfig) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.watches = watches
+	s.watches = slices.Clone(watches)
 }
 
-func (s *LiveSettings) knownWatches() []config.WatchConfig {
+func (s *LiveSettings) loadProtectedWatches(root string) []config.WatchConfig {
 	if s == nil {
-		return nil
+		cfg, _ := config.Load(root)
+		return cfg.Watches
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.watches
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cfg, err := config.Load(root); err == nil {
+		s.watches = cfg.Watches
+	}
+	return slices.Clone(s.watches)
 }
 
 func (s *LiveSettings) values(cfg config.Config) (string, string) {
