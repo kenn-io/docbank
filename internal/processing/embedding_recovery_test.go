@@ -473,6 +473,23 @@ func TestEmbeddingHTTPOutageRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "failed", status.State)
 	require.Equal(t, store.EmbeddingFailureProviderUnavailable, status.FailureCode)
+	// A second document is present when the provider returns.
+	siblingReceipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(append(mediatest.PDF(), []byte("\n% sibling document")...)))
+	require.NoError(t, err)
+	sibling, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "sibling.pdf", siblingReceipt.Hash, siblingReceipt.Size, "application/pdf", processingBlobPhysical(t, siblingReceipt))
+	require.NoError(t, err)
+	siblingVersion, err := f.catalog.ContentVersionByID(t.Context(), sibling.CurrentVersionID)
+	require.NoError(t, err)
+	siblingRendition, siblingWaiter, err := service.enqueueRendition(t.Context(), sibling, siblingVersion, target, service.renditionConsentRequest(target), "", false)
+	require.NoError(t, err)
+	_, err = service.runRenditionJob(t.Context(), siblingRendition.ID, siblingWaiter.ID)
+	require.NoError(t, err)
+	siblingRequest := request
+	siblingRequest.ContentVersionID = siblingVersion.ID
+	siblingRequest.InputGeneration, err = service.chunkEmbeddingGeneration(t.Context(), siblingVersion, target, binding)
+	require.NoError(t, err)
+	_, err = f.catalog.EnqueueEmbeddingJob(t.Context(), siblingRequest)
+	require.NoError(t, err)
 	provider.unavailable.Store(false)
 	_, err = worker.ScanOnce(t.Context())
 	require.NoError(t, err)
@@ -487,12 +504,21 @@ func TestEmbeddingHTTPOutageRecovery(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	_, err = index.Rebuild(t.Context(), request.VectorSpaceID)
-	require.NoError(t, err)
-	search, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{version.ID}}, Query: "synthetic", Mode: "semantic", Limit: 1})
-	require.NoError(t, err)
-	require.Len(t, search.Results, 1)
-	require.Equal(t, version.ID, search.Results[0].Document.ContentVersionID)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- index.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		assert.ErrorIs(t, <-done, context.Canceled)
+	})
+	require.Eventually(t, func() bool {
+		search, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{version.ID, siblingVersion.ID}}, Query: "synthetic", Mode: "semantic", Limit: 2})
+		if err != nil || len(search.Results) != 2 {
+			return false
+		}
+		ids := []string{search.Results[0].Document.ContentVersionID, search.Results[1].Document.ContentVersionID}
+		return assert.ElementsMatch(t, []string{version.ID, siblingVersion.ID}, ids)
+	}, 5*time.Second, 10*time.Millisecond)
 }
 
 func TestEmbeddingUpgradeRetainsLocalSimilarityAfterConsentRevocation(t *testing.T) {
