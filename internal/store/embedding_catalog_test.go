@@ -479,6 +479,27 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	assert.False(t, pending(), "superseded content cannot wait for the provider")
 }
 
+func TestEmbeddingClaimUsesReadyIndexes(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	at := time.Now().UTC().Format(timestampLayout)
+	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+s.embeddingClaimSQL(), "", "", at, at, at, `[]`, `[]`, `[]`)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var lines []string
+	for rows.Next() {
+		var id, parent, unused int
+		var line string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &line))
+		require.NotEqual(t, "SCAN j", line, "claiming must not scan unrelated failed jobs")
+		lines = append(lines, line)
+	}
+	require.NoError(t, rows.Err())
+	plan := strings.Join(lines, "\n")
+	require.Contains(t, plan, "embedding_jobs_ready")
+	require.Contains(t, plan, "embedding_jobs_failure_state")
+}
+
 func checkEmbeddingJobExistingStaleHeadDoesNotSuppressReplacement(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
@@ -2095,6 +2116,12 @@ func checkEmbeddingJobExpiredClaimsExhaustBudget(t *testing.T, open func(*testin
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "other-worker", at.Add(2*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.False(t, found, "another expired retry must also be paced")
+	request.RetryUnavailable = true
+	_, err = s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "backfill-worker", at.Add(2*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found, "backfill can requeue an expired outage retry")
 }
 
 func TestEmbeddingJobUnavailableReopensOnlyOnRequest(t *testing.T) {
