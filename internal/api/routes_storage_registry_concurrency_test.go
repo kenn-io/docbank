@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-func TestSavedWatchReservesCheckoutDestination(t *testing.T) {
+func TestSavedWatchReservesCheckoutDestination(t *testing.T) { //nolint:paralleltest // shares the process-wide checkout semaphore
 	s := checkoutService(t)
 	s.creationLock = nil
 	asset := checkoutPhoto(t, s, "photo.jpg", "photo")
@@ -39,14 +39,15 @@ func TestSavedWatchReservesCheckoutDestination(t *testing.T) {
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, req)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	_, _, _, root, err := s.Prepare(t.Context(), selection, source, 0)
+	attempt, _, _, root, err := s.Prepare(t.Context(), selection, source, 0)
 	require.ErrorContains(t, err, "destination overlaps")
+	require.Empty(t, attempt.ID)
 	require.Nil(t, root)
 	_, _, err = s.PrepareOperation(t.Context(), checkout.ID, store.StorageOperationKindPhotoCheckoutRebind, source)
 	require.ErrorContains(t, err, "destination overlaps")
 }
 
-func TestWatchSaveWaitsForCheckout(t *testing.T) {
+func TestWatchSaveWaitsForCheckout(t *testing.T) { //nolint:paralleltest // shares the process-wide checkout semaphore from a synctest bubble
 	for _, rebind := range []bool{false, true} {
 		name := "creation"
 		if rebind {
@@ -105,8 +106,9 @@ func TestWatchSaveWaitsForCheckout(t *testing.T) {
 					require.NoError(t, s.RunInspection(t.Context(), prepared))
 					<-result
 				} else {
-					_, _, _, root, err := s.Prepare(t.Context(), selection, source, 0)
+					checkout, _, _, root, err := s.Prepare(t.Context(), selection, source, 0)
 					require.NoError(t, err)
+					require.NotEmpty(t, checkout.ID)
 					require.NoError(t, root.Close())
 					response := <-result
 					require.Equal(t, http.StatusUnprocessableEntity, response.Code, response.Body.String())
