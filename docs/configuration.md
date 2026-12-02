@@ -820,13 +820,18 @@ may allow explicit public networks. Optional `spki_sha256` pins require HTTPS
 and keep normal certificate verification.
 
 `max_document_bytes` must be positive and at most 1 GiB, and
-`max_response_bytes` must be positive and at most 512 MiB. Set `max_units` to
-cap the PDF pages, presentation slides, or workbook sheets found during local
-inspection; the daemon rejects any source above that limit before upload. The
-`provider_markdown` artifact role is required for bounded provider text, and
-`structured_evidence` is optional for retained PDF page JSON. Document
-conversion has no transcript limit; omit `max_transcript_chars`. Request,
-total, poll, and transport timeouts use the ASR bounds below.
+`max_response_bytes` must be positive and at most 512 MiB.
+`max_document_bytes` also caps the decoded size of each JPEG image in a PDF.
+For example, a 2480×3508 8-bit RGB image (A4 at 300 DPI) is 24.9 MiB; a page
+image scanned at a higher resolution or with four color channels needs more.
+[OCR](usage/document-processing.md#ocr) lists the other image limits.
+
+Set `max_units` to cap the PDF pages, presentation slides, or workbook sheets
+found during local inspection; the daemon rejects any source above that limit
+before upload. The `provider_markdown` artifact role is required for bounded
+provider text, and `structured_evidence` is optional for retained PDF page
+JSON. Document conversion has no transcript limit; omit `max_transcript_chars`.
+Request, total, poll, and transport timeouts use the ASR bounds below.
 
 The document adapter and trust boundary fix the descriptor. In Go, you can
 obtain it with `docling.DocumentDescriptor(boundary)`. The document policy

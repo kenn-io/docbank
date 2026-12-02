@@ -68,18 +68,21 @@ prints its digest with `go test -v`.
 - `CountPDFPages` validates the object graph and counts pages without decoding
   unrelated content streams.
 - `InspectPDF` counts stream entries and encoded and decoded bytes when every
-  stream is locally bounded. DCT image streams stop that measurement with
-  `ErrPDFUnbounded`. Unknown filters return their decode error.
+  stream is locally bounded. It bounds each JPEG (DCT) image from its frame
+  header and records the declared rasters in `ImageRasterBytes`. JBIG2 and
+  JPX image streams stop the measurement with `ErrPDFUnbounded`. Unknown
+  filters return their decode error.
 - `ReadPDFMetadata` attempts to resolve the Info dictionary and catalog XMP
   stream. This assessment retains only its top-level error. An empty
   `MetadataError` does not establish that metadata was absent, every field
   decoded, or `PDFMetadata.Issues` was empty.
 
 The image-only and mixed inputs show the central limitation: Docbank can
-count their pages, but `InspectPDF` cannot finish stream accounting.
-`ErrPDFUnbounded` does not establish that a stream is an image or a document
-is scanned. The undecodable-font input shows the opposite limitation: finite
-stream bytes do not establish usable Unicode text.
+count their pages and measure their JPEG images, but a finished measurement
+does not establish that a document is scanned. `ErrPDFUnbounded` does not
+establish it either, nor that a stream is an image. The undecodable-font input
+shows the opposite limitation: finite stream bytes do not establish usable
+Unicode text.
 
 ## Limits of this assessment
 

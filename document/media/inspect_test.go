@@ -2717,7 +2717,13 @@ func TestInspectPDFTextOnlyAdmission(t *testing.T) {
 			policy := inspectionPolicy(data, "image.pdf", "application/pdf")
 			before, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
 			require.NoError(t, err)
-			require.False(t, before.Eligible)
+			defaultReason := map[string]media.CapabilityReason{
+				"DCTDecode":             media.CapabilityReasonExternalReference,
+				"JBIG2Decode":           media.CapabilityReasonUnboundedFamily,
+				"JPXDecode":             media.CapabilityReasonUnboundedFamily,
+				"indirect JPEG subtype": media.CapabilityReasonEligible,
+			}[filter]
+			require.Equal(t, defaultReason, before.Reason)
 			if filter == "DCTDecode" {
 				encoded, err := json.Marshal(policy, json.Deterministic(true))
 				require.NoError(t, err)
@@ -2746,7 +2752,7 @@ func TestInspectPDFImageStreamsAdmission(t *testing.T) {
 	policy := inspectionPolicy(data, "image.pdf", "application/pdf")
 	before, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
 	require.NoError(t, err)
-	require.False(t, before.Eligible)
+	require.True(t, before.Eligible, "%+v", before)
 	encoded, err := json.Marshal(policy, json.Deterministic(true))
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "pdf_image_streams")
@@ -2755,4 +2761,99 @@ func TestInspectPDFImageStreamsAdmission(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, after.Eligible, "%+v", after)
 	require.NotEqual(t, before.PolicyFingerprint, after.PolicyFingerprint)
+
+	// Original-file embeddings pass image streams through unread; default
+	// inspection reads the JPEG frame header and rejects an invalid one.
+	invalid := scannedPDF([]string{jpegImageObject([]byte("data"), 64, 64)}, [][]int{{0}})
+	policy = inspectionPolicy(invalid, "image.pdf", "application/pdf")
+	record, err := media.InspectCapability(t.Context(), bytes.NewReader(invalid), policy)
+	require.NoError(t, err)
+	require.Equal(t, media.CapabilityReasonMalformed, record.Reason)
+	policy.PDFImageStreams = true
+	record, err = media.InspectCapability(t.Context(), bytes.NewReader(invalid), policy)
+	require.NoError(t, err)
+	require.True(t, record.Eligible, "%+v", record)
+}
+
+func jpegImageObject(data []byte, width, height int) string {
+	return fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n%s\nendstream", width, height, len(data), data)
+}
+
+// a4JPEGHeader is SOI and a baseline frame header declaring a 2480×3508 RGB
+// image (A4 at 300 DPI, 26,099,520 decoded bytes) without scan data.
+var a4JPEGHeader = []byte{0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 0x0D, 0xB4, 0x09, 0xB0, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0}
+
+// scannedPDF writes the image objects as objects 3 onward and one page per
+// element of pages, each painting the listed image indexes.
+func scannedPDF(images []string, pages [][]int) []byte {
+	objects := append([]string{"<< /Type /Catalog /Pages 2 0 R >>", ""}, images...)
+	kids := make([]string, 0, len(pages))
+	for _, painted := range pages {
+		resources := make([]string, 0, len(painted))
+		for _, index := range painted {
+			resources = append(resources, fmt.Sprintf("/Im%d %d 0 R", index, index+3))
+		}
+		kids = append(kids, fmt.Sprintf("%d 0 R", len(objects)+1))
+		objects = append(objects, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << "+strings.Join(resources, " ")+" >> >> >>")
+	}
+	objects[1] = fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), len(pages))
+	return mediatest.PDFObjects("synthetic scan", objects)
+}
+
+func TestInspectPDFBoundsJPEGImageRasters(t *testing.T) {
+	square := mediatest.JPEG(64, 64, color.White) // 12,288 decoded bytes.
+	inspect := func(t *testing.T, data []byte, configure func(*media.InspectionPolicy)) media.CapabilityRecord {
+		t.Helper()
+		policy := inspectionPolicy(data, "scan.pdf", "application/pdf")
+		if configure != nil {
+			configure(&policy)
+		}
+		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
+		require.NoError(t, err)
+		return record
+	}
+	t.Run("eligible at the declared raster", func(t *testing.T) {
+		data := scannedPDF([]string{jpegImageObject(square, 64, 64)}, [][]int{{0}})
+		record := inspect(t, data, func(policy *media.InspectionPolicy) { policy.MaxEntryBytes = 12_288 })
+		require.True(t, record.Eligible, "%+v", record)
+		require.Equal(t, int64(12_288), record.Measurements.MaxEntryBytes)
+		require.Equal(t, int64(len(square)), record.Measurements.ExpandedBytes)
+		record = inspect(t, data, func(policy *media.InspectionPolicy) { policy.MaxEntryBytes = 12_287 })
+		require.Equal(t, media.CapabilityReasonEntryBytes, record.Reason)
+	})
+	t.Run("dimension mismatch is malformed", func(t *testing.T) {
+		record := inspect(t, scannedPDF([]string{jpegImageObject(square, 65, 64)}, [][]int{{0}}), nil)
+		require.Equal(t, media.CapabilityReasonMalformed, record.Reason)
+	})
+	t.Run("height from a later DNL marker is unbounded", func(t *testing.T) {
+		dnl := bytes.Clone(a4JPEGHeader)
+		dnl[7], dnl[8] = 0, 0
+		record := inspect(t, scannedPDF([]string{jpegImageObject(dnl, 2480, 3508)}, [][]int{{0}}), nil)
+		require.Equal(t, media.CapabilityReasonUnboundedFamily, record.Reason)
+	})
+	t.Run("one page cannot carry seven A4 colour images", func(t *testing.T) {
+		images := slices.Repeat([]string{jpegImageObject(a4JPEGHeader, 2480, 3508)}, 7)
+		sixth := scannedPDF(images[:6], [][]int{{0, 1, 2, 3, 4, 5}})
+		seventh := scannedPDF(images, [][]int{{0, 1, 2, 3, 4, 5, 6}})
+		limit := func(policy *media.InspectionPolicy) {
+			policy.MaxSourceBytes, policy.MaxExpandedBytes, policy.MaxEntryBytes = 64<<20, 64<<20, 64<<20
+		}
+		require.True(t, inspect(t, sixth, limit).Eligible)
+		require.Equal(t, media.CapabilityReasonVisualBounds, inspect(t, seventh, limit).Reason)
+	})
+	t.Run("encrypted scan unlocks, seals and reinspects", func(t *testing.T) {
+		scan := scannedPDF([]string{jpegImageObject(square, 64, 64)}, [][]int{{0}})
+		encrypted, err := mediatest.EncryptPDF(t.Context(), scan, "open", "owner", 128)
+		require.NoError(t, err)
+		require.Equal(t, media.CapabilityReasonEncryptedContainer, inspect(t, encrypted, nil).Reason)
+		// AuthorizePDF unlocks with the password list, then the spool
+		// reinspects the sealed bytes and requires an identical record.
+		sealed := mediatest.AuthorizePDF(t, encrypted, document.AuthorizedUploadMetadata{
+			Filename: "scan.pdf", SHA256: sha256Hex(encrypted),
+		}, &document.RenditionAuthorization{DescriptorFingerprint: strings.Repeat("a", 64)})
+		got, err := io.ReadAll(sealed)
+		require.NoError(t, err)
+		require.Equal(t, encrypted, got)
+		require.Equal(t, "pdf", sealed.Metadata().MediaFamily)
+	})
 }

@@ -812,8 +812,29 @@ automatically.
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.
 
-During local inspection, both profiles refuse PDFs containing DCT, JBIG2, or JPX
-streams. Those refused PDFs include many scans.
+Both profiles admit PDFs whose page images are JPEG (`DCTDecode`) streams.
+Local inspection reads each JPEG frame header without decoding pixels:
+
+- Each image's decoded size (width × height × color components) must fit the
+  profile's `max_document_bytes`. A 2480×3508 RGB image, an A4 page at 300 DPI,
+  is 24.9 MiB. A larger image fails with `entry_bytes_exceeded`.
+- The distinct images in one PDF may declare up to 160,000,000 bytes per page
+  in total, and no more than 16 GiB in all. An image shared by several pages
+  counts once. A PDF over this allowance fails with `visual_bounds_exceeded`.
+- An image whose `/Width` or `/Height` differs from its JPEG frame, or whose
+  JPEG header is invalid, fails with `malformed_input`.
+
+Inspection still refuses these images with `unbounded_media_family`:
+
+- JBIG2 and JPEG 2000 (JPX) images. Many black-and-white scans use JBIG2.
+- Lossless, arithmetic-coded, hierarchical, or 12-bit JPEG, and JPEG that
+  declares its height in a later DNL marker.
+- A JPEG stream that is not an image, or that another filter follows.
+
+These limits bound the image sizes a PDF declares. They do not bound the memory
+Docling or Mistral uses to render a page. Because the allowance covers the whole
+document, one page of a long PDF can still carry many large images. Admission
+measures a PDF; it does not decide whether the PDF is a scan.
 
 ## Convert documents with Docling
 
