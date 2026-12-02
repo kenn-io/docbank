@@ -451,13 +451,14 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 					second, _, err = fixture.catalog.EnqueueRenditionJob(t.Context(), secondRequest)
 					require.NoError(t, err)
 				}
-				catalogErr := errSyntheticUncertainCommit
+				catalogErr := errors.New("synthetic catalog failure")
 				catalog := &transientRenditionCatalog{Store: fixture.catalog}
 				switch point {
 				case "claim":
 					catalog.claimError = catalogErr
 					catalog.claimFailures.Store(1)
 				case "claimed read":
+					catalogErr = errSyntheticUncertainCommit
 					catalog.workError = catalogErr
 					catalog.workFailures.Store(3)
 				}
