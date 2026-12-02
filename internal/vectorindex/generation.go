@@ -275,11 +275,12 @@ func PreflightSource(space, metric, normalization string, dimension int, sets []
 			return 0, err
 		}
 	}
-	if rows > uint64(maxInt()) {
+	if rows > uint64(^uint(0)>>1) {
 		return 0, errors.New("vector index source metadata overflows")
 	}
-	sections, err := computeSections(metadata, int(rows), dimension, bounds.MaxBytes)
-	if rows > uint64(bounds.MaxRows) {
+	rowCount := int(rows)
+	sections, err := computeSections(metadata, rowCount, dimension, bounds.MaxBytes)
+	if rowCount > bounds.MaxRows {
 		err = errors.Join(fmt.Errorf("%w: needs %d rows, over the %d row limit", ErrGenerationTooManyRows, rows, bounds.MaxRows), err)
 	}
 	if err != nil {

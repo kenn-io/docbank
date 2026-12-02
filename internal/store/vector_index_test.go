@@ -78,6 +78,7 @@ func TestReviewCaptureRejectsNewerDescriptor(t *testing.T) {
 }
 
 func TestReviewCaptureRejectsNewerVectorSet(t *testing.T) {
+	t.Parallel()
 	s, _, source := newPublishedVectorIndexFixture(t)
 	_, err := s.db.ExecContext(t.Context(), `DROP TRIGGER embedding_vector_sets_immutable_update`)
 	require.NoError(t, err)
@@ -252,6 +253,7 @@ func TestVectorIndexProjectionStateIsExcludedFromPortableMetadata(t *testing.T) 
 }
 
 func TestVectorIndexCoveragePreservesSkippedSpaces(t *testing.T) {
+	t.Parallel()
 	s := newTestStore(t)
 	space := hashVectorIndexTest("skipped-space")
 	coverage := []VectorIndexUnavailableCoverage{{VectorSpaceID: space, SourceManifestChecksum: hashVectorIndexTest("source"), ExternalReembeddingRequired: true,
@@ -267,6 +269,7 @@ func TestVectorIndexCoveragePreservesSkippedSpaces(t *testing.T) {
 }
 
 func TestVectorIndexPublicationPendingSkipsOversizedSource(t *testing.T) {
+	t.Parallel()
 	s, _, source := newPublishedVectorIndexFixture(t)
 	_, err := s.db.ExecContext(t.Context(), `DROP TRIGGER embedding_vector_sets_immutable_update`)
 	require.NoError(t, err)

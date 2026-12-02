@@ -156,14 +156,14 @@ func TestSupervisorReportsErrorSummary(t *testing.T) {
 func TestSupervisorReportsErrorBatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t.Context(), discardLogger())
-		clear := make(chan struct{})
+		clearBatch := make(chan struct{})
 		require.NoError(t, s.Start("vector", func(ctx context.Context) error {
 			var errs []error
 			for range 40 {
 				errs = append(errs, errors.New(strings.Repeat("a", 120)+"\nlimit"))
 			}
 			ReportErrors(ctx, errs)
-			<-clear
+			<-clearBatch
 			ReportErrors(ctx, nil)
 			<-ctx.Done()
 			return ctx.Err()
@@ -173,7 +173,7 @@ func TestSupervisorReportsErrorBatch(t *testing.T) {
 		require.Greater(t, len(message), 4096)
 		require.Equal(t, 40, strings.Count(message, "limit"))
 		require.NotContains(t, message, "\n")
-		close(clear)
+		close(clearBatch)
 		synctest.Wait()
 		require.Empty(t, s.Snapshot()[0].Error)
 		require.NoError(t, s.Shutdown(t.Context()))

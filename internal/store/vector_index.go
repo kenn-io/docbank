@@ -683,26 +683,26 @@ func (s *Store) ReclaimVectorIndexGenerations(ctx context.Context, at time.Time)
 }
 
 func (s *Store) ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []VectorIndexUnavailableCoverage, skipped ...string) error {
-	return s.withBookkeepingTx(ctx, func(tx *sql.Tx) error {
+	return s.withBookkeepingTx(ctx, func(tx *sql.Tx) (retErr error) {
 		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT vector_space_id FROM vector_index_unavailable_coverage`)
 		if err != nil {
 			return err
 		}
-		var clear []string
+		defer func() { retErr = errors.Join(retErr, rows.Close()) }()
+		var toClear []string
 		for rows.Next() {
 			var space string
 			if err := rows.Scan(&space); err != nil {
-				rows.Close()
 				return err
 			}
 			if !slices.Contains(skipped, space) {
-				clear = append(clear, space)
+				toClear = append(toClear, space)
 			}
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
-		for _, space := range clear {
+		for _, space := range toClear {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_unavailable_coverage WHERE vector_space_id=$1`, space); err != nil {
 				return err
 			}

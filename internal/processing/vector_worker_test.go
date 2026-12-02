@@ -119,6 +119,7 @@ func TestIndexWorkerRestoreRebuildsIncludedAndReportsOmittedWithoutProvider(t *t
 }
 
 func TestIndexWorkerRestoreReportsOmittedOversizedSpace(t *testing.T) {
+	t.Parallel()
 	catalog, healthy := newIndexCatalogFixture(t)
 	missing := catalog.source.Members[0]
 	missing.PayloadBlobHash = indexWorkerHash("omitted-payload")
@@ -549,6 +550,7 @@ func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
 }
 
 func TestIndexWorkerSkipsOversizedSourceBeforeReading(t *testing.T) {
+	t.Parallel()
 	catalog, space := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
 	worker.buildBounds = vectorindex.Options{MaxRows: 1}
@@ -565,6 +567,7 @@ func TestIndexWorkerSkipsOversizedSourceBeforeReading(t *testing.T) {
 }
 
 func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		catalog, healthy := newIndexCatalogFixture(t)
 		worker := newIndexWorkerForTest(t, catalog)
@@ -581,7 +584,8 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 			catalog.sources[space] = source
 			spaces = append(spaces, space)
 		}
-		catalog.spaces = append(spaces, healthy)
+		catalog.spaces = append(catalog.spaces[:0], spaces...)
+		catalog.spaces = append(catalog.spaces, healthy)
 		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		step := make(chan struct{})
 		require.NoError(t, supervisor.StartWorker("process:vector-indexes", func(ctx context.Context) error {
@@ -638,6 +642,7 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 
 type changingVectorSourceCatalog struct {
 	VectorIndexCatalog
+
 	captures int
 	updated  store.VectorIndexSource
 }
@@ -651,6 +656,7 @@ func (c *changingVectorSourceCatalog) CaptureVectorIndexSource(ctx context.Conte
 }
 
 func TestIndexWorkerChecksSourceAgainBeforeClaim(t *testing.T) {
+	t.Parallel()
 	catalog, _ := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
 	worker.buildBounds = vectorindex.Options{MaxRows: 2}
