@@ -640,6 +640,36 @@ it("adds a watched folder and offers a restart", async () => {
   expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
 });
 
+it("waits for a new tag before saving a watched folder", async () => {
+  let finishTag!: (response: Response) => void;
+  const tagResponse = new Promise<Response>((resolve) => (finishTag = resolve));
+  const save = vi.fn((body) =>
+    Response.json({ items: [body], revision: "added", restart_required: true }),
+  );
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: false }),
+    "POST /api/v1/tags": () => tagResponse,
+    "POST /api/v1/settings/watches": save,
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
+  const input = screen.getByRole("combobox", { name: "Add tag" });
+  await fireEvent.input(input, { target: { value: "Review" } });
+  await fireEvent.keyDown(input, { key: "Enter" });
+  const saveButton = screen.getByRole("button", { name: "Save" });
+  expect(saveButton).toHaveProperty("disabled", true);
+  await fireEvent.submit(saveButton.closest("form")!);
+  expect(save).not.toHaveBeenCalled();
+  finishTag(Response.json({ id: "tag-review", name: "Review", revision: 1, assignment_count: 0 }));
+  await waitFor(() => expect(saveButton).toHaveProperty("disabled", false));
+  await fireEvent.click(saveButton);
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save.mock.calls[0]?.[0]).toMatchObject({ tags: ["Review"] });
+});
+
 it("keeps exclusions that hold line breaks when the folder changes", async () => {
   const folder = {
     name: "inbox",
