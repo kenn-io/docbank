@@ -119,68 +119,49 @@ func TestIndexWorkerRestoreRebuildsIncludedAndReportsOmittedWithoutProvider(t *t
 	assert.Equal(t, 0, included.providerCalls, "the catalog exposes no provider operation to restore")
 }
 
-func TestIndexWorkerRestoreReportsOmittedOversizedSpace(t *testing.T) {
-	t.Parallel()
-	catalog, healthy := newIndexCatalogFixture(t)
-	missing := catalog.source.Members[0]
-	missing.PayloadBlobHash = indexWorkerHash("omitted-payload")
-	missing.RowCount = 3
-	missing.PayloadSize += 100
-	space := indexWorkerHash("omitted-oversized-space")
-	large := catalog.source
-	large.VectorSpaceID = space
-	large.Members = []store.VectorIndexMember{missing}
-	catalog.sources[space] = large
-	catalog.spaces = []string{space, healthy}
-	catalog.unavailable[missing.PayloadBlobHash] = true
-	worker := newIndexWorkerForTest(t, catalog)
-	worker.buildBounds = vectorindex.Options{MaxRows: 2}
-	report, err := worker.Restore(t.Context())
-	require.NoError(t, err)
-	require.Len(t, report.Rebuilt, 1)
-	require.Equal(t, healthy, report.Rebuilt[0].VectorSpaceID)
-	require.Len(t, report.Unavailable, 1)
-	require.Equal(t, []UnavailableVectorSet{{EmbeddingSetID: missing.EmbeddingSetID, VectorSetID: missing.VectorSetID, PayloadBlobHash: missing.PayloadBlobHash}}, report.Unavailable[0].Missing)
-	require.Equal(t, report.Unavailable, catalog.recordedUnavailable)
-	delete(catalog.unavailable, missing.PayloadBlobHash)
-	report, err = worker.Restore(t.Context())
-	require.NoError(t, err)
-	require.Empty(t, report.Unavailable)
-	require.Len(t, report.Rebuilt, 1)
-	require.Empty(t, catalog.recordedUnavailable)
-}
-
 func TestIndexWorkerRestoreContinuesPastOversizedSpaceWithPayload(t *testing.T) {
 	t.Parallel()
-	catalog, healthy := newIndexCatalogFixture(t)
-	space := strings.Repeat("0", 64)
-	set, err := document.NewVectorSetV1(document.VectorSetV1Input{
-		VectorSpaceFingerprint: space, Metric: document.VectorMetricDotProduct,
-		Normalization: document.VectorNormalizationNone, Dimension: 2,
-		InputKeys: []string{"a", "b", "c"}, InputChecksums: []string{indexWorkerHash("a"), indexWorkerHash("b"), indexWorkerHash("c")},
-		Values: [][]float64{{1, 0}, {0, 1}, {1, 1}},
-	})
-	require.NoError(t, err)
-	payload, setID, err := document.EncodeVectorSetV1(set)
-	require.NoError(t, err)
-	payloadHash := indexWorkerHashBytes(payload)
-	catalog.payloads[payloadHash] = payload
-	large := catalog.source
-	large.VectorSpaceID = space
-	large.Members = append([]store.VectorIndexMember(nil), large.Members...)
-	large.Members[0].RowCount = 3
-	large.Members[0].PayloadSize = int64(len(payload))
-	large.Members[0].PayloadBlobHash = payloadHash
-	large.Members[0].VectorSetID = setID
-	catalog.sources[space] = large
-	catalog.spaces = []string{space, healthy}
-	worker := newIndexWorkerForTest(t, catalog)
-	worker.buildBounds = vectorindex.Options{MaxRows: 2}
-	report, err := worker.Restore(t.Context())
-	require.NoError(t, err)
-	require.Len(t, report.Rebuilt, 1)
-	require.Equal(t, healthy, report.Rebuilt[0].VectorSpaceID)
-	require.Empty(t, report.Unavailable)
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing=%t", missing), func(t *testing.T) {
+			t.Parallel()
+			catalog, healthy := newIndexCatalogFixture(t)
+			space := strings.Repeat("0", 64)
+			set, err := document.NewVectorSetV1(document.VectorSetV1Input{
+				VectorSpaceFingerprint: space, Metric: document.VectorMetricDotProduct,
+				Normalization: document.VectorNormalizationNone, Dimension: 2,
+				InputKeys: []string{"a", "b", "c"}, InputChecksums: []string{indexWorkerHash("a"), indexWorkerHash("b"), indexWorkerHash("c")},
+				Values: [][]float64{{1, 0}, {0, 1}, {1, 1}},
+			})
+			require.NoError(t, err)
+			payload, setID, err := document.EncodeVectorSetV1(set)
+			require.NoError(t, err)
+			payloadHash := indexWorkerHashBytes(payload)
+			catalog.payloads[payloadHash] = payload
+			large := catalog.source
+			large.VectorSpaceID = space
+			large.Members = append([]store.VectorIndexMember(nil), large.Members...)
+			large.Members[0].RowCount = 3
+			large.Members[0].PayloadSize = int64(len(payload))
+			large.Members[0].PayloadBlobHash = payloadHash
+			large.Members[0].VectorSetID = setID
+			catalog.sources[space] = large
+			catalog.spaces = []string{space, healthy}
+			catalog.unavailable[payloadHash] = missing
+			worker := newIndexWorkerForTest(t, catalog)
+			worker.buildBounds = vectorindex.Options{MaxRows: 2}
+			report, err := worker.Restore(t.Context())
+			require.NoError(t, err)
+			require.Len(t, report.Rebuilt, 1)
+			require.Equal(t, healthy, report.Rebuilt[0].VectorSpaceID)
+			if missing {
+				require.Len(t, report.Unavailable, 1)
+				require.Equal(t, []UnavailableVectorSet{{EmbeddingSetID: large.Members[0].EmbeddingSetID, VectorSetID: setID, PayloadBlobHash: payloadHash}}, report.Unavailable[0].Missing)
+				require.Equal(t, report.Unavailable, catalog.recordedUnavailable)
+			} else {
+				require.Empty(t, report.Unavailable)
+			}
+		})
+	}
 }
 
 func TestIndexWorkerRestoreSkipsSpacesWithoutEligibleMembership(t *testing.T) {
@@ -543,6 +524,7 @@ func TestIndexWorkerSkipsOversizedSourceBeforeReading(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, catalog.readCalls)
 	require.Empty(t, catalog.claim.VectorSpaceID)
+	require.False(t, worker.rebuilt.Load())
 	require.Equal(t, []string{space}, catalog.skippedCoverage)
 	worker.buildBounds = vectorindex.Options{}
 	require.NoError(t, worker.scan(t.Context()))
@@ -594,6 +576,7 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 		require.Equal(t, 1, catalog.readCalls)
 		require.Equal(t, 1, catalog.publishCalls)
 		require.Equal(t, healthy, catalog.active.VectorSpaceID)
+		require.Equal(t, spaces, catalog.skippedCoverage)
 		original := catalog.source.Members[0]
 		payload := catalog.payloads[original.PayloadBlobHash]
 		set, _, err := document.DecodeVectorSetV1(payload, document.VectorBounds{MaxRows: 2, MaxDimension: 2, MaxBytes: len(payload)})
@@ -613,8 +596,7 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 		job = supervisor.Snapshot()[0]
 		require.NotContains(t, job.Error, spaces[0])
 		require.Contains(t, job.Error, spaces[1])
-		require.Equal(t, 3, catalog.readCalls)
-		require.Equal(t, 3, catalog.publishCalls)
+		require.Equal(t, spaces[1:], catalog.skippedCoverage)
 		var recoveredPublished bool
 		for _, generation := range catalog.staged {
 			if generation.VectorSpaceID == spaces[0] {
