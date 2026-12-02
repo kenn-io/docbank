@@ -13,7 +13,8 @@ const textExtensions: Readonly<Record<string, string>> = {
   ".cjs": "text/javascript",
   ".mjs": "text/javascript",
   ".json": "application/json",
-  ".jsonl": "application/jsonl",
+  ".jsonl": "application/x-ndjson",
+  ".latex": "application/x-tex",
   ".log": "text/plain",
   ".markdown": "text/markdown",
   ".md": "text/markdown",
@@ -27,7 +28,8 @@ const textExtensions: Readonly<Record<string, string>> = {
   ".tsv": "text/tab-separated-values",
   ".txt": "text/plain",
   ".vcf": "text/vcard",
-  ".xml": "text/xml",
+  ".xhtml": "application/xhtml+xml",
+  ".xml": "application/xml",
   ".xmp": "application/rdf+xml",
   ".yaml": "application/yaml",
   ".yml": "application/yaml",
@@ -67,6 +69,7 @@ const emptyBinaryExtensions: Readonly<Record<string, string>> = {
   ".ppt": "application/vnd.ms-powerpoint",
   ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   ".raf": "image/x-fuji-raf",
+  ".rtf": "application/rtf",
   ".tif": "image/tiff",
   ".tiff": "image/tiff",
   ".wav": "audio/wav",
@@ -150,6 +153,7 @@ function matchesASCII(bytes: Uint8Array, offset: number, text: string): boolean 
 
 function sniffBinaryMediaType(head: Uint8Array, ext: string): string {
   if (matchesASCII(head, 0, "%PDF-")) return "application/pdf";
+  if (matchesASCII(head, 0, "{\\rtf")) return "application/rtf";
   if (matchesBytes(head, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
   if (matchesBytes(head, 0, [0xff, 0xd8, 0xff])) return "image/jpeg";
   if (matchesASCII(head, 0, "GIF87a") || matchesASCII(head, 0, "GIF89a")) return "image/gif";

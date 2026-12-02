@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { detectMediaType, detectUploadMediaType } from "./uploadMediaType.js";
 
@@ -9,19 +11,23 @@ describe("detectMediaType", () => {
     ["notes.md", "# Heading\n\nBody text.\n", "", "text/markdown"],
     ["NOTES.MARKDOWN", "# Heading\n", "", "text/markdown"],
     ["data.json", '{"zebra": true}\n', "", "application/json"],
-    ["events.jsonl", '{"seq": 1}\n{"seq": 2}\n', "", "application/jsonl"],
+    ["events.jsonl", '{"seq": 1}\n{"seq": 2}\n', "", "application/x-ndjson"],
+    ["events.jsonl", '{"seq": 1}\n{"seq": 2}\n', "application/jsonl", "application/x-ndjson"],
     ["events.ndjson", '{"seq": 1}\n{"seq": 2}\n', "", "application/x-ndjson"],
     ["config.yaml", "name: studio\n", "", "application/yaml"],
     ["config.YML", "name: studio\n", "", "application/yaml"],
     ["paper.tex", "\\documentclass{article}\n", "", "application/x-tex"],
+    ["paper.latex", "\\documentclass{article}\n", "", "application/x-tex"],
     ["guide.rst", "Title\n=====\n", "", "text/x-rst"],
     ["main.go", "package main\n", "", "text/x-go"],
     ["report.csv", "a,b\n1,2\n", "", "text/csv"],
     ["report.csv", "a,b\n1,2\n", "application/vnd.ms-excel", "text/csv"],
     ["table.tsv", "a\tb\n1\t2\n", "", "text/tab-separated-values"],
     ["page.html", "<!doctype html><p>hi</p>", "", "text/html"],
+    ["page.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"/>', "", "application/xhtml+xml"],
     ["styles.css", "body { margin: 0; }\n", "", "text/css"],
-    ["feed.xml", '<?xml version="1.0"?><root/>', "", "text/xml"],
+    ["feed.xml", '<?xml version="1.0"?><root/>', "", "application/xml"],
+    ["feed.xml", '<?xml version="1.0"?><root/>', "text/xml", "application/xml"],
     ["sidecar.xmp", '<x:xmpmeta xmlns:x="adobe:ns:meta/"/>', "", "application/rdf+xml"],
     ["diagram.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>', "", "image/svg+xml"],
     ["event.ics", "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", "", "text/calendar"],
@@ -37,6 +43,33 @@ describe("detectMediaType", () => {
     ["mail.eml", "From: a@example.org\r\n\r\nHello.\r\n", "", "message/rfc822"],
   ])("classifies text file %s (browserType=%j) as %s", (name, content, browserType, want) => {
     expect(detectMediaType(name, encode(content), browserType)).toBe(want);
+  });
+
+  it("matches canonical provider media types from document/format_metadata.json", () => {
+    interface FormatEntry {
+      id: string;
+      family: string;
+      media_type: string;
+      extensions: string[];
+      provider: boolean;
+    }
+    const catalog = JSON.parse(
+      readFileSync(resolve(process.cwd(), "../document/format_metadata.json"), "utf8"),
+    ) as FormatEntry[];
+    const textProviderFamilies = new Set(["text", "structured", "source"]);
+    for (const entry of catalog) {
+      if (!entry.provider) continue;
+      if (!textProviderFamilies.has(entry.family) && entry.id !== "csv" && entry.id !== "eml") {
+        continue;
+      }
+      for (const ext of entry.extensions) {
+        expect(detectMediaType(`sample.${ext}`, encode("plain UTF-8 text\n"), "")).toBe(
+          entry.media_type,
+        );
+      }
+    }
+    expect(detectMediaType("memo.rtf", encode("{\\rtf1\\ansi Hello}"), "")).toBe("application/rtf");
+    expect(detectMediaType("empty.rtf", new Uint8Array(0), "")).toBe("application/rtf");
   });
 
   it("keeps misnamed binary files from being classified as text", () => {

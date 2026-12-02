@@ -556,8 +556,8 @@ func validateWebPreview(purpose, rawMediaType string, size int64) *Error {
 	}
 	text := (strings.HasPrefix(mediaType, "text/") && mediaType != "text/html") ||
 		mediaType == "application/json" || mediaType == "application/jsonl" ||
-		mediaType == "application/x-ndjson" || mediaType == "application/yaml" ||
-		mediaType == "application/x-tex"
+		mediaType == "application/x-ndjson" || mediaType == "application/xml" ||
+		mediaType == "application/yaml" || mediaType == "application/x-tex"
 	if text {
 		if charset != "" && charset != "utf-8" && charset != "us-ascii" {
 			return NewError(http.StatusUnprocessableEntity, "preview_unsupported",

@@ -285,7 +285,9 @@ func TestWebPreviewDetectedTextMediaTypes(t *testing.T) {
 		mimeType string
 		content  string
 	}{
-		{name: "jsonl", fileName: "events.jsonl", mimeType: "application/jsonl", content: "{\"seq\":1}\n"},
+		{name: "ndjson", fileName: "events.jsonl", mimeType: "application/x-ndjson", content: "{\"seq\":1}\n"},
+		{name: "jsonl", fileName: "legacy.jsonl", mimeType: "application/jsonl", content: "{\"seq\":1}\n"},
+		{name: "xml", fileName: "feed.xml", mimeType: "application/xml", content: "<?xml version=\"1.0\"?><root/>\n"},
 		{name: "yaml", fileName: "config.yaml", mimeType: "application/yaml", content: "name: studio\n"},
 		{name: "tex", fileName: "paper.tex", mimeType: "application/x-tex", content: "\\documentclass{article}\n"},
 	} {

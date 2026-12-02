@@ -348,6 +348,7 @@ export function previewEligibility(
     mediaType === "application/json" ||
     mediaType === "application/jsonl" ||
     mediaType === "application/x-ndjson" ||
+    mediaType === "application/xml" ||
     mediaType === "application/yaml" ||
     mediaType === "application/x-tex";
   if (text) {

@@ -445,7 +445,9 @@ describe("exact selected-source preview", () => {
   });
 
   it.each([
+    ["application/x-ndjson", '{"seq":1}\n{"seq":2}\n'],
     ["application/jsonl", '{"seq":1}\n{"seq":2}\n'],
+    ["application/xml", '<?xml version="1.0"?><root/>'],
     ["application/yaml", "name: studio\n"],
     ["application/x-tex", "\\documentclass{article}\n"],
   ])("previews detected %s text files as verified text", async (mimeType, text) => {
@@ -498,6 +500,9 @@ describe("exact selected-source preview", () => {
 
   it.each([
     ["application/yaml; charset=latin1", "unsupported character set"],
+    ["application/xml; charset=latin1", "unsupported character set"],
+    ["application/xhtml+xml", "no preview"],
+    ["application/rtf", "no preview"],
     ["text/html", "no preview"],
   ])("keeps preview restrictions for %s", async (mimeType, expectedError) => {
     await expect(
