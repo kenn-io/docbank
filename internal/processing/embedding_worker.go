@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -312,12 +313,13 @@ type EmbeddingWorker struct {
 const embeddingRejectedKeyRetry = time.Hour
 
 type embeddingCredential struct {
-	Provider string
-	Binding  string
+	Provider   string
+	Binding    string
+	Descriptor string
 }
 
 func credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredential {
-	return embeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}
+	return embeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding, Descriptor: binding.Descriptor.Fingerprint}
 }
 
 type embeddingAuthorizationHolds struct {
@@ -334,7 +336,9 @@ func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
 func (holds *embeddingAuthorizationHolds) held(key embeddingCredential, now time.Time) bool {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
-	return now.Before(holds.items[key])
+	global := key
+	global.Descriptor = ""
+	return now.Before(holds.items[key]) || now.Before(holds.items[global])
 }
 
 func (holds *embeddingAuthorizationHolds) hold(key embeddingCredential, until time.Time) {
@@ -381,7 +385,7 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context) {
 	hasHolds := false
 	for key, next := range holds.items {
 		hasHolds = true
-		details = append(details, fmt.Sprintf("embedding provider %s (credential %s) refused access; next try after %s", key.Provider, key.Binding, next.Format(time.RFC3339)))
+		details = append(details, fmt.Sprintf("embedding provider %s (%s) refused access or lacks a key; next try after %s", key.Provider, key.Binding, next.Format(time.RFC3339)))
 	}
 	if hasHolds {
 		summaries = append(summaries, embeddingAuthorizationSummary)
@@ -394,9 +398,10 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context) {
 	jobs.ReportErrorSummary(ctx, errors.New(strings.Join(details, "; ")), strings.Join(summaries, " "))
 }
 
-const embeddingAuthorizationSummary = "An embedding provider refused access. Docbank tries again hourly, or at once after a daemon restart."
+const embeddingAuthorizationSummary = "An embedding provider refused access or lacks a key. Docbank tries again hourly, or at once after a daemon restart."
 
-var errEmbeddingAuthorizationHeld = errors.New("embedding provider key retry is delayed; restart the daemon to retry now")
+// ErrEmbeddingAuthorizationHeld means a refused provider request is waiting to retry.
+var ErrEmbeddingAuthorizationHeld = errors.New("embedding provider authorization failed; restart the daemon to retry now")
 
 type embeddingReconcileState struct {
 	sweeping, settled, retry bool
@@ -1005,9 +1010,17 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, "", err
 			}
 			prior = authorized
+			if worker.holds.held(key, worker.clock().UTC()) {
+				fence.Close()
+				closeEmbeddingInputs(execution.Inputs)
+				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, ErrEmbeddingAuthorizationHeld
+			}
 			receipt.ProviderCalls++
 			callStarted := worker.clock().UTC()
 			deadline := worker.holds.deadline(key)
+			global := key
+			global.Descriptor = ""
+			globalDeadline := worker.holds.deadline(global)
 			batchResult, err = func() (document.EmbeddingResult, error) {
 				defer fence.Close()
 				return document.ExecuteEmbedding(ctx, execution.Provider, batch, authorization)
@@ -1015,6 +1028,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			closeEmbeddingInputs(execution.Inputs)
 			if err == nil {
 				worker.holds.resolve(key, deadline, callStarted)
+				worker.holds.resolve(global, globalDeadline, callStarted)
 				batchResult = normalizeEmbeddingProviderResult(batch, batchResult)
 				break
 			}
@@ -1025,9 +1039,6 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInvalidResponse, err
 			}
 			classification, retryAfter := execution.Classify(err)
-			if classification != EmbeddingProviderAuthorization {
-				worker.holds.resolve(key, deadline, callStarted)
-			}
 			if classification == EmbeddingProviderInvalidResponse {
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInvalidResponse, err
 			}
@@ -1044,7 +1055,11 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
 			}
 			if classification == EmbeddingProviderAuthorization {
-				worker.holds.hold(key, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
+				heldKey := global
+				if providerErr, ok := errors.AsType[*openaicompat.ProviderError](err); ok && providerErr.StatusCode == 403 {
+					heldKey = key
+				}
+				worker.holds.hold(heldKey, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, err
 			}
 			if classification != EmbeddingProviderTransient {

@@ -717,7 +717,7 @@ func TestMediaProcessingRetryableErrorKeepsReceiptQueued(t *testing.T) {
 		err  error
 	}{
 		{name: "transient storage", err: fmt.Errorf("reading processing status: %w", sql.ErrConnDone)},
-		{name: "embedding credential hold", err: errEmbeddingAuthorizationHeld},
+		{name: "embedding credential hold", err: ErrEmbeddingAuthorizationHeld},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

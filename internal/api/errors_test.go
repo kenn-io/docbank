@@ -109,3 +109,12 @@ func TestProcessingErrorsPreserveRenditionOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessingErrorPreservesEmbeddingAuthorizationHold(t *testing.T) {
+	t.Parallel()
+	mapped := &Error{}
+	require.ErrorAs(t, fromProcessingError(processing.ErrEmbeddingAuthorizationHeld), &mapped)
+	assert.Equal(t, http.StatusServiceUnavailable, mapped.Status)
+	assert.Equal(t, "embedding_authorization_held", mapped.Code)
+	assert.Contains(t, mapped.Detail, "restart")
+}

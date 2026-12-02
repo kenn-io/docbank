@@ -1270,6 +1270,7 @@ func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publication
 	for _, name := range additionalBindings {
 		additional := binding
 		additional.Name = name
+		additional.CredentialBinding = "credential:" + name
 		portable.Embeddings = append(portable.Embeddings, additional)
 	}
 	canonical, fingerprints, err := document.CanonicalProfile(portable)

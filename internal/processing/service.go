@@ -1881,7 +1881,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	jobIDs := make([]string, 0, len(profile.portable.Embeddings))
 	bindings := make([]document.EmbeddingBindingV1, 0, len(profile.portable.Embeddings))
 	vectorSpaces := make([]string, 0, len(profile.portable.Embeddings))
-	var ineligibleErr error
+	var ineligibleErr, heldErr error
 	skipped, err := service.mediaSkippedBindings(ctx, version, profile)
 	if err != nil {
 		return nil, err
@@ -2004,7 +2004,8 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 					return jobIDs, consentErr
 				}
 				if service.embeddings.holds.held(credentialForBinding(binding), service.clock()) {
-					return jobIDs, errEmbeddingAuthorizationHeld
+					heldErr = ErrEmbeddingAuthorizationHeld
+					break
 				}
 			}
 			if status.State == "completed" || status.State == "failed" {
@@ -2021,10 +2022,12 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			}
 		}
 	}
-	if len(vectorSpaces) == 0 || options.deferIndex {
-		return jobIDs, nil
+	if len(vectorSpaces) != 0 && !options.deferIndex {
+		if err := service.rebuildVectorSpaces(ctx, vectorSpaces); err != nil {
+			return jobIDs, err
+		}
 	}
-	return jobIDs, service.rebuildVectorSpaces(ctx, vectorSpaces)
+	return jobIDs, heldErr
 }
 
 func (service *Service) kitMediaEligible(ctx context.Context, version store.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {

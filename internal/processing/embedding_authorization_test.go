@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -24,12 +25,13 @@ type authorizationTestRuntime struct {
 
 	reached chan struct{}
 	release chan struct{}
+	status  int
 }
 
 func (r authorizationTestRuntime) Prepare(ctx context.Context, work EmbeddingWork) (EmbeddingExecution, error) {
 	e, err := r.EmbeddingRuntime.Prepare(ctx, work)
 	if err == nil {
-		e.Provider = authorizationTestProvider{EmbeddingProvider: e.Provider, name: work.Binding.Name, reached: r.reached, release: r.release}
+		e.Provider = authorizationTestProvider{EmbeddingProvider: e.Provider, name: work.Binding.Name, reached: r.reached, release: r.release, status: r.status}
 		e.Classify = func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }
 	}
 	return e, err
@@ -41,11 +43,16 @@ type authorizationTestProvider struct {
 	name    string
 	reached chan struct{}
 	release chan struct{}
+	status  int
 }
 
 func (p authorizationTestProvider) Embed(ctx context.Context, inputs []document.EmbeddingInput, a document.EmbeddingAuthorization) (document.EmbeddingResult, error) {
 	if p.name == "rejected" {
-		return document.EmbeddingResult{}, errors.New("bad key")
+		status := p.status
+		if status == 0 {
+			status = 403
+		}
+		return document.EmbeddingResult{}, &openaicompat.ProviderError{Kind: openaicompat.ErrUnauthorized, StatusCode: status}
 	}
 	if p.name == "slow" {
 		close(p.reached)
@@ -122,30 +129,40 @@ func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
 	require.Zero(t, counter.prepares, "held documents should not load and prepare input")
 }
 
-func TestEmbeddingHoldBlocksSameCredentialAcrossModels(t *testing.T) {
+func TestEmbeddingHoldScopesProviderRefusal(t *testing.T) {
 	t.Parallel()
-	f := newEmbeddingWorkerFixture(t)
-	bad := f.work("bad", document.EmbeddingInputRenditionChunk, "rejected")
-	good := f.work("good", document.EmbeddingInputRenditionChunk, "allowed")
-	otherDescriptor := good.Descriptor
-	otherDescriptor.Model = "allowed-model"
-	otherDescriptor, err := document.NewEmbeddingDescriptor(otherDescriptor)
-	require.NoError(t, err)
-	adjust := func(work EmbeddingWork) EmbeddingWork {
-		work = mutateEmbeddingWorkerBinding(t, work, func(b *document.EmbeddingBindingV1) {
-			b.Model = otherDescriptor.Model
-			b.Descriptor.Fingerprint = otherDescriptor.Fingerprint
+	for _, tc := range []struct {
+		name           string
+		status         int
+		otherModelRuns bool
+	}{{"forbidden", 403, true}, {"unauthorized", 401, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newEmbeddingWorkerFixture(t)
+			bad := f.work("bad", document.EmbeddingInputRenditionChunk, "rejected")
+			good := f.work("good", document.EmbeddingInputRenditionChunk, "allowed")
+			otherDescriptor := good.Descriptor
+			otherDescriptor.Model = "allowed-model"
+			otherDescriptor, err := document.NewEmbeddingDescriptor(otherDescriptor)
+			require.NoError(t, err)
+			adjust := func(work EmbeddingWork) EmbeddingWork {
+				work = mutateEmbeddingWorkerBinding(t, work, func(b *document.EmbeddingBindingV1) {
+					b.Model = otherDescriptor.Model
+					b.Descriptor.Fingerprint = otherDescriptor.Fingerprint
+				})
+				work.Descriptor = otherDescriptor
+				return work
+			}
+			good = adjust(good)
+			f.catalog.enqueue(bad, good)
+			f.runtimeRegistry = authorizationTestRuntime{EmbeddingRuntime: f.runtime, reached: make(chan struct{}), release: make(chan struct{}), status: tc.status}
+			worker := f.worker(t)
+			_, err = worker.ScanOnce(t.Context())
+			require.NoError(t, err)
+			_, found := f.catalog.heads[headKey(good)]
+			require.Equal(t, tc.otherModelRuns, found)
 		})
-		work.Descriptor = otherDescriptor
-		return work
 	}
-	good = adjust(good)
-	f.catalog.enqueue(bad, good)
-	f.runtimeRegistry = authorizationTestRuntime{EmbeddingRuntime: f.runtime, reached: make(chan struct{}), release: make(chan struct{})}
-	worker := f.worker(t)
-	_, err = worker.ScanOnce(t.Context())
-	require.NoError(t, err)
-	require.NotContains(t, f.catalog.heads, headKey(good), "a rejected credential must hold every model using it")
 }
 
 func TestEmbeddingHoldPreservesStorageWarning(t *testing.T) {
@@ -196,4 +213,46 @@ func TestEmbeddingRecoveryFinishesDiscoveryPagesBeforeIdle(t *testing.T) {
 		require.Equal(t, 2, pages)
 		require.NoError(t, supervisor.Shutdown(t.Context()))
 	})
+}
+
+func TestEmbeddingHoldSurvivesTransientProbe(t *testing.T) {
+	t.Parallel()
+	fixture := newEmbeddingWorkerFixture(t)
+	work := fixture.work("probe", document.EmbeddingInputRenditionChunk, "probe")
+	fixture.runtime.failures[work.Binding.Name] = []error{embeddingTransientError{}}
+	worker := fixture.worker(t)
+	worker.retryLimit = 1
+	key := credentialForBinding(work.Binding)
+	deadline := fixture.now.Add(-time.Minute)
+	worker.holds.hold(key, deadline)
+	generation := work.InputGeneration
+	_, _, _, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
+	require.Error(t, err)
+	require.Equal(t, deadline, worker.holds.deadline(key))
+}
+
+type holdDuringAuthorizationCatalog struct {
+	embeddingWorkerCatalog
+	hold func()
+}
+
+func (c holdDuringAuthorizationCatalog) BeginEmbeddingProviderEgress(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, prior *store.ProviderOperationAuthorization, now time.Time) (store.ProviderOperationAuthorization, *store.ProviderEgressFence, error) {
+	authorization, fence, err := c.embeddingWorkerCatalog.BeginEmbeddingProviderEgress(ctx, claim, work, prior, now)
+	c.hold()
+	return authorization, fence, err
+}
+
+func TestEmbeddingHoldInstalledDuringAuthorizationStopsCall(t *testing.T) {
+	t.Parallel()
+	fixture := newEmbeddingWorkerFixture(t)
+	work := fixture.work("authorization-race", document.EmbeddingInputRenditionChunk, "authorization-race")
+	worker := fixture.worker(t)
+	worker.catalog = holdDuringAuthorizationCatalog{embeddingWorkerCatalog: worker.catalog, hold: func() {
+		worker.holds.hold(credentialForBinding(work.Binding), fixture.now.Add(time.Hour))
+	}}
+	generation := work.InputGeneration
+	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
+	require.Error(t, err)
+	require.Equal(t, store.EmbeddingFailureAuthorization, code)
+	require.Zero(t, fixture.runtime.callCount(work.Binding.Name))
 }
