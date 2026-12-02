@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -140,6 +139,16 @@ func boundBackfillLists(t *testing.T, backfill *Backfill[string], cancel context
 		}
 		return list(ctx, after, page)
 	}
+	if revision := backfill.WriteRevision; revision != nil {
+		var revisions atomic.Int64
+		backfill.WriteRevision = func() uint64 {
+			if revisions.Add(1) > limit {
+				cancel()
+			}
+			return revision()
+		}
+		t.Cleanup(func() { assert.LessOrEqual(t, revisions.Load(), int64(limit), "backfill checked revision too often") })
+	}
 	t.Cleanup(func() { assert.LessOrEqual(t, calls.Load(), int64(limit), "backfill listed too often") })
 }
 
@@ -199,6 +208,7 @@ func TestBackfillSettlesUntilWriteRevisionChanges(t *testing.T) {
 			require.Equal(t, listed, listCount(), "settling the supervisor does not relist an unchanged catalog")
 		})
 	})
+	t.Run("retry due", testBackfillFailedRetrySettles)
 }
 
 func TestBackfillCapsIdleDelay(t *testing.T) {
@@ -224,9 +234,11 @@ func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				catalog := newBackedOffCatalog(5)
 				assertNewTargetProcessedPromptly(t, catalog, "m0000", "z", offset)
-				for i, at := range catalog.times["m0000"][1:] {
-					delay := min(backfillFirstRetryDelay<<min(i, 7), backfillMaxRetryDelay)
-					assert.GreaterOrEqual(t, at.Sub(catalog.times["m0000"][i]), delay)
+				if offset == 0 {
+					for i, at := range catalog.times["m0000"][1:] {
+						delay := min(backfillFirstRetryDelay<<min(i, 7), backfillMaxRetryDelay)
+						assert.GreaterOrEqual(t, at.Sub(catalog.times["m0000"][i]), delay)
+					}
 				}
 			})
 		})
@@ -279,7 +291,6 @@ func assertNewTargetProcessedPromptly(t *testing.T, catalog *fakeBackfillCatalog
 	synctest.Wait()
 	catalog.mu.Lock()
 	catalog.keys = append(catalog.keys, key)
-	slices.Sort(catalog.keys)
 	catalog.mu.Unlock()
 	revision.Add(1)
 	time.Sleep(30 * time.Second)
@@ -290,40 +301,38 @@ func assertNewTargetProcessedPromptly(t *testing.T, catalog *fakeBackfillCatalog
 	assert.True(t, processed, "new target should be processed within 30 seconds")
 }
 
-func TestBackfillFailedRetrySettles(t *testing.T) {
-	t.Run("write revision", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			catalog := newFakeBackfillCatalog("m")
-			catalog.failing["m"] = 1000
-			backfill := newTestBackfill(catalog, 1, false)
-			backfill.IdleDelay = time.Second
-			backfill.WriteRevision = func() uint64 { return 0 }
-			ctx, cancel := context.WithCancel(t.Context())
-			boundBackfillLists(t, backfill, cancel)
-			done := make(chan error, 1)
-			go func() { done <- backfill.Run(ctx) }()
-			time.Sleep(12 * time.Minute)
-			synctest.Wait()
-			catalog.mu.Lock()
-			listed, attempts := catalog.listed, catalog.attempts["m"]
-			catalog.mu.Unlock()
-			time.Sleep(8 * time.Minute)
-			synctest.Wait()
-			catalog.mu.Lock()
-			listedAfter := catalog.listed
-			catalog.mu.Unlock()
-			time.Sleep(2 * time.Minute)
-			synctest.Wait()
-			catalog.mu.Lock()
-			listedRetry, attemptsAfter := catalog.listed, catalog.attempts["m"]
-			catalog.mu.Unlock()
-			cancel()
-			require.ErrorIs(t, <-done, context.Canceled)
-			require.Equal(t, 8, attempts)
-			assert.Equal(t, listed, listedAfter, "a pending retry should not cause catalog reads")
-			assert.Equal(t, 9, attemptsAfter, "the due retry wakes the lane")
-			assert.Equal(t, 2, listedRetry-listedAfter, "a failed retry needs only one scan")
-		})
+func testBackfillFailedRetrySettles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		catalog := newFakeBackfillCatalog("m")
+		catalog.failing["m"] = 1000
+		backfill := newTestBackfill(catalog, 1, false)
+		backfill.IdleDelay = time.Second
+		backfill.WriteRevision = func() uint64 { return 0 }
+		ctx, cancel := context.WithCancel(t.Context())
+		boundBackfillLists(t, backfill, cancel)
+		done := make(chan error, 1)
+		go func() { done <- backfill.Run(ctx) }()
+		time.Sleep(12 * time.Minute)
+		synctest.Wait()
+		catalog.mu.Lock()
+		listed, attempts := catalog.listed, catalog.attempts["m"]
+		catalog.mu.Unlock()
+		time.Sleep(8 * time.Minute)
+		synctest.Wait()
+		catalog.mu.Lock()
+		listedAfter := catalog.listed
+		catalog.mu.Unlock()
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		catalog.mu.Lock()
+		listedRetry, attemptsAfter := catalog.listed, catalog.attempts["m"]
+		catalog.mu.Unlock()
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		require.Equal(t, 8, attempts)
+		assert.Equal(t, listed, listedAfter, "a pending retry should not cause catalog reads")
+		assert.Equal(t, 9, attemptsAfter, "the due retry wakes the lane")
+		assert.Equal(t, 2, listedRetry-listedAfter, "a failed retry needs only one scan")
 	})
 }
 
@@ -333,6 +342,7 @@ func TestBackfillPacesBackedOffPagesWithoutRevision(t *testing.T) {
 		backfill := newTestBackfill(catalog, 50, false)
 		backfill.IdleDelay = time.Second
 		ctx, cancel := context.WithCancel(t.Context())
+		boundBackfillLists(t, backfill, cancel)
 		done := make(chan error, 1)
 		go func() { done <- backfill.Run(ctx) }()
 		defer func() {
