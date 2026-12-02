@@ -1983,7 +1983,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			if statusErr != nil {
 				return jobIDs, statusErr
 			}
-			if status.State == "completed" {
+			if status.State == statusCompleted {
 				vectorSpaces = append(vectorSpaces, profile.vectorSpaces[binding.Name])
 				break
 			}
@@ -2015,8 +2015,8 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 					return jobIDs, consentErr
 				}
 			}
-			if status.State == "completed" || status.State == "failed" {
-				if status.State == "completed" {
+			if status.State == statusCompleted || status.State == "failed" {
+				if status.State == statusCompleted {
 					vectorSpaces = append(vectorSpaces, profile.vectorSpaces[binding.Name])
 				}
 				break
