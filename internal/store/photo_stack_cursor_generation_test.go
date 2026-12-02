@@ -2,10 +2,10 @@ package store
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/vectorindex"
 )
 
 func TestPhotoStackCursorSurvivesIndexPublication(t *testing.T) {
@@ -128,14 +128,13 @@ func (x *cursorIndexFixture) add(record EmbeddingSetRecord, vector document.Vect
 	x.vectors, x.checksums, x.space = append(x.vectors, vector), append(x.checksums, record.VectorSet.ID), record.VectorSpace.ID
 }
 
-func (x *cursorIndexFixture) generation(t *testing.T, label string) {
+// generation publishes the space's current membership, using the
+// accumulated vectors for the sets they name.
+func (x *cursorIndexFixture) generation(t *testing.T, label string) VectorIndexGenerationRecord {
 	t.Helper()
-	manifest, err := vectorindex.NewManifest(x.checksums)
-	require.NoError(t, err)
-	index, err := vectorindex.BuildGeneration(manifest, x.vectors, vectorindex.Options{})
-	require.NoError(t, err)
-	source, err := x.f.s.CaptureVectorIndexSource(t.Context(), x.space)
-	require.NoError(t, err)
-	id := browseHash(label)
-	require.NoError(t, putVectorIndexGenerationForTest(t, x.f.s, VectorIndexGenerationRecord{ID: id, VectorSpaceID: x.space, SourceManifestChecksum: source.ManifestChecksum, IndexManifestChecksum: index.Metadata().Manifest.Checksum, Bytes: index.Bytes(), RowCount: len(x.vectors), BuiltAt: embeddingCatalogTime}))
+	vectors := make(map[string][][]float32, len(x.vectors))
+	for i, set := range x.vectors {
+		vectors[x.checksums[i]] = set.Vectors
+	}
+	return publishVectorIndexForTest(t, x.f.s, x.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors, Owner: label})
 }

@@ -248,7 +248,7 @@ func registerToolCatalog(
 		output := mustResolveSchema(tool.OutputSchema)
 		var handler sdkmcp.ToolHandler
 		switch tool.Name {
-		case "docbank.skills":
+		case "docbank_skills":
 			handler = appSkills().Handler
 		case kataContextTool.name, kataCiteTool.name:
 			handler = kataToolHandler(lease, tool.Name, output, logger)

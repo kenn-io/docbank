@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -226,10 +227,14 @@ func checkPhotoReviewRetainedVectorsPostgres(t *testing.T) {
 		ids = append(ids, id)
 		index.publish(t, id, []float64{1, 0, 0, 0, 0, 0, 0, 0})
 	}
-	index.generation(t, "retained-review-index")
-	// Copy retained indexes; this qualifies their reader, not PostgreSQL index production.
-	tables := append(slices.Clone(postgresEnrollmentCatalogs), "photo_source_claims", "photo_timeline", "vector_index_generations", "vector_index_heads")
+	tables := append(slices.Clone(postgresEnrollmentCatalogs), "photo_source_claims", "photo_timeline")
 	copyStoreCatalogFixture(t, f.s, setup, tables)
+	// PostgreSQL builds its own index from the copied membership.
+	vectors := make(map[string][][]float32, len(index.vectors))
+	for i, set := range index.vectors {
+		vectors[index.checksums[i]] = set.Vectors
+	}
+	publishVectorIndexForTest(t, s, index.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
 	groups, unavailable, _, _, err := s.PhotoStackGroups(ctx, ids, false, "")
 	require.NoError(t, err)
 	require.Empty(t, unavailable)
@@ -238,10 +243,9 @@ func checkPhotoReviewRetainedVectorsPostgres(t *testing.T) {
 	request.Decision = "current"
 	_, err = s.DecidePhotoStack(ctx, request)
 	require.NoError(t, err)
-	// A corrupt disposable index falls back to capture-time grouping, not stale cached vectors.
-	_, err = setup.ExecContext(ctx, `UPDATE documents.vector_index_generations SET generation_bytes=$1,byte_size=$2`, []byte("invalid-index"), len("invalid-index"))
+	// An index that lost its vectors falls back to capture-time grouping.
+	_, err = setup.ExecContext(ctx, `DELETE FROM documents.vector_store_chunks`)
 	require.NoError(t, err)
-	s.photoStackVectors = nil
 	groups, unavailable, _, _, err = s.PhotoStackGroups(ctx, ids, false, "")
 	require.NoError(t, err)
 	require.Empty(t, groups)

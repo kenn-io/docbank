@@ -18,6 +18,9 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+//go:embed vector_store.sql
+var vectorStoreSQL string
+
 // Config names an application's dedicated schema and its setup role. The
 // operator provisions roles; this package never creates roles or
 // shares ownership with a runtime credential.
@@ -142,6 +145,9 @@ func setup(ctx context.Context, db *sql.DB, c Config, chain []migration, upgrade
 		if err := applyMigrations(ctx, tx, c.Schema, installed, chain); err != nil {
 			return uuid.Nil(), err
 		}
+	}
+	if err := installVectorStore(ctx, tx, c.Schema); err != nil {
+		return uuid.Nil(), err
 	}
 	if err := tx.Commit(); err != nil {
 		return uuid.Nil(), err
@@ -304,4 +310,40 @@ func readIdentity(ctx context.Context, tx *sql.Tx, c Config) (schemaIdentity, er
 		return schemaIdentity{}, errors.New("postgres metadata has no valid vault identity")
 	}
 	return installed, nil
+}
+
+// installVectorStore adds Kit's pgvector tables when the vector extension is
+// available. Semantic search is optional on PostgreSQL: a server without
+// pgvector keeps the rest of the vault, and its searches report that the
+// vector index is unavailable. The owner may create the extension when the
+// server allows it; a refusal only skips the vector tables.
+func installVectorStore(ctx context.Context, tx *sql.Tx, schema string) error {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT docbank_vector_extension`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS vector`); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT docbank_vector_extension`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT docbank_vector_extension`); err != nil {
+		return err
+	}
+	var extensionSchema string
+	err := tx.QueryRowContext(ctx, `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector'`).Scan(&extensionSchema)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("find pgvector extension: %w", err)
+	}
+	ddl := strings.NewReplacer("{{schema}}", pgx.Identifier{schema}.Sanitize(),
+		"{{vector}}", pgx.Identifier{extensionSchema}.Sanitize()).Replace(vectorStoreSQL)
+	if _, err := tx.ExecContext(ctx, ddl); err != nil {
+		return fmt.Errorf("install postgres vector index tables: %w", err)
+	}
+	return nil
 }

@@ -1453,6 +1453,13 @@ package-level `RegisterConnectionHook`, do not run on vault connections. The
 same applies to a `ConnectHook` on your own `github.com/mattn/go-sqlite3`
 driver.
 
+The vector index keeps sqlite-vec tables in the vault database, so both
+adapters register sqlite-vec as a SQLite auto extension. That registration is
+process-wide. Connections your application opens through the same SQLite
+library also load the `vec0` module: with `modernc.org/sqlite` once Docbank's
+adapter is linked in, and with `github.com/mattn/go-sqlite3` after the first
+vault open.
+
 In a CGO build, the first vault opened through the mattn adapter, the default
 there, turns off SQLite memory statistics for the whole process, removing a
 global lock from every SQLite allocation. SQLite enforces

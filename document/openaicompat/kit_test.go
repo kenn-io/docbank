@@ -177,7 +177,7 @@ func TestKitVideoRequestOmitsAudioExtraction(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, err = w.Write([]byte(`{"embedding":{"values":[1,0,0]}}`))
+		_, err = w.Write([]byte(`{"embeddings":[{"values":[1,0,0]}]}`))
 		assert.NoError(t, err)
 	}))
 	defer vertexServer.Close()
@@ -199,9 +199,12 @@ func TestKitVideoRequestOmitsAudioExtraction(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "audio_track_extraction")
 	require.NotContains(t, string(raw), "audioTrackExtraction")
-	var body map[string]any
+	var body struct {
+		Requests []map[string]any `json:"requests"`
+	}
 	require.NoError(t, json.Unmarshal(raw, &body))
-	require.Equal(t, map[string]any{"parts": []any{map[string]any{"inlineData": map[string]any{"mimeType": "video/mp4", "data": "AQID"}}}}, body["content"])
+	require.Len(t, body.Requests, 1)
+	require.Equal(t, map[string]any{"parts": []any{map[string]any{"inlineData": map[string]any{"mimeType": "video/mp4", "data": "AQID"}}}}, body.Requests[0]["content"])
 }
 
 func TestKitResponseContract(t *testing.T) {

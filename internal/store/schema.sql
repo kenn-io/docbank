@@ -1716,26 +1716,82 @@ CREATE TABLE IF NOT EXISTS rendition_lexical_superseded (
 -- Vector indexes are disposable, vault-local projection state. These rows are
 -- deliberately absent from metadata-v1 export/import: restore reconstructs
 -- them from current logical embedding authority and retained vector-set blobs.
+--
+-- One generation indexes one vector space through Kit's sqlitevec store.
+-- Its generation_id is also the Kit generation key.
 CREATE TABLE IF NOT EXISTS vector_index_generations (
-    generation_id             TEXT PRIMARY KEY,
-    vector_space_id           TEXT NOT NULL,
-    source_manifest_checksum  TEXT NOT NULL,
-    index_manifest_checksum   TEXT NOT NULL,
-    generation_bytes          BLOB NOT NULL,
-    byte_size                 INTEGER NOT NULL
-        CHECK (byte_size = length(generation_bytes)),
-    row_count                 INTEGER NOT NULL CHECK (row_count > 0),
-    built_at                  TEXT NOT NULL
+    generation_id    TEXT PRIMARY KEY,
+    vector_space_id  TEXT NOT NULL,
+    created_at       TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS vector_index_generations_space
-    ON vector_index_generations(vector_space_id, source_manifest_checksum, generation_id);
+    ON vector_index_generations(vector_space_id, generation_id);
 
+-- A head names the generation searches read and the source membership it
+-- covers. An incremental update clears source_manifest_checksum first, so
+-- readers refuse a generation while it changes.
 CREATE TABLE IF NOT EXISTS vector_index_heads (
     vector_space_id          TEXT PRIMARY KEY,
     generation_id           TEXT NOT NULL REFERENCES vector_index_generations(generation_id),
-    source_manifest_checksum TEXT NOT NULL
+    source_manifest_checksum TEXT NOT NULL,
+    row_count                INTEGER NOT NULL
 );
+
+-- Kit's documents table: one row per indexed canonical vector set. Rows are
+-- chunks of the set in row order. content stays empty because vectors come
+-- from retained vector sets, never from an encoder; revision never changes
+-- because vector sets are immutable. embed_gen is the newest generation the
+-- set was saved to.
+CREATE TABLE IF NOT EXISTS vector_index_sets (
+    set_key          INTEGER PRIMARY KEY,
+    vector_set_id    TEXT NOT NULL UNIQUE,
+    vector_space_id  TEXT NOT NULL,
+    content          TEXT NOT NULL DEFAULT '',
+    revision         INTEGER NOT NULL DEFAULT 1,
+    embed_gen        TEXT
+);
+
+CREATE INDEX IF NOT EXISTS vector_index_sets_space
+    ON vector_index_sets(vector_space_id, set_key);
+
+-- Kit sqlitevec bookkeeping for the vector_store prefix. Kit creates the same
+-- tables and indexes when absent. Each generation also owns a vec0 virtual
+-- table named vector_store_v<ordinal>, created at runtime with its shadow
+-- tables, so those tables are not part of this canonical schema.
+CREATE TABLE IF NOT EXISTS vector_store_generations (
+    ordinal     INTEGER PRIMARY KEY,
+    gen_key     UNIQUE,
+    fingerprint TEXT NOT NULL,
+    dimension   INTEGER NOT NULL,
+    state       TEXT NOT NULL,
+    metric      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS vector_store_chunks (
+    ordinal     INTEGER NOT NULL,
+    doc_key     NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    vec_rowid   INTEGER NOT NULL,
+    PRIMARY KEY (ordinal, doc_key, chunk_index)
+);
+
+CREATE TABLE IF NOT EXISTS vector_store_stamps (
+    ordinal  INTEGER NOT NULL,
+    doc_key  NOT NULL,
+    revision,
+    PRIMARY KEY (ordinal, doc_key)
+);
+
+CREATE INDEX IF NOT EXISTS vector_store_chunks_by_vector ON vector_store_chunks (ordinal, vec_rowid);
+
+CREATE INDEX IF NOT EXISTS vector_store_chunks_by_doc ON vector_store_chunks (doc_key, ordinal, vec_rowid);
+
+CREATE INDEX IF NOT EXISTS vector_store_stamps_by_doc_revision ON vector_store_stamps (doc_key, revision);
+
+CREATE INDEX IF NOT EXISTS vector_store_stamps_by_doc_numeric ON vector_store_stamps (ordinal, CASE WHEN typeof(doc_key)='text' AND CAST(doc_key AS NUMERIC)=doc_key THEN CAST(doc_key AS NUMERIC) ELSE doc_key END, doc_key);
+
+CREATE INDEX IF NOT EXISTS vector_store_chunks_by_doc_numeric ON vector_store_chunks (ordinal, CASE WHEN typeof(doc_key)='text' AND CAST(doc_key AS NUMERIC)=doc_key THEN CAST(doc_key AS NUMERIC) ELSE doc_key END, doc_key);
 
 CREATE TABLE IF NOT EXISTS vector_index_build_jobs (
     vector_space_id          TEXT PRIMARY KEY,

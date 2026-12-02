@@ -1,0 +1,445 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json/v2"
+	"fmt"
+	"math"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vectorindex"
+)
+
+// vectorIndexDocuments is a cosine document space with one indexed row per
+// member, in vector set order.
+type vectorIndexDocuments struct {
+	s     *Store
+	first EmbeddingSetRecord
+	space string
+	rows  []vectorindex.RowIdentity
+}
+
+// newVectorIndexDocuments creates members original-file embedding sets in one
+// space and lists their rows.
+func newVectorIndexDocuments(t *testing.T, open func(*testing.T) *Store, members int) vectorIndexDocuments {
+	t.Helper()
+	s, first, source := publishedVectorIndexFixture(t, open(t))
+	publishVectorIndexMembersForTest(t, s, first, members)
+	docs := vectorIndexDocuments{s: s, first: first, space: source.VectorSpaceID}
+	docs.rows = docs.currentRows(t)
+	require.Len(t, docs.rows, members)
+	return docs
+}
+
+// currentRows lists the rows of the space's current members.
+func (d vectorIndexDocuments) currentRows(t *testing.T) []vectorindex.RowIdentity {
+	t.Helper()
+	source, err := d.s.CaptureVectorIndexSource(t.Context(), d.space)
+	require.NoError(t, err)
+	var rows []vectorindex.RowIdentity
+	for _, member := range source.Members {
+		require.NoError(t, queryRows(t.Context(), d.s.db, `SELECT vector_set_id,input_id,checksum FROM embedding_vector_rows WHERE vector_set_id=$1`,
+			[]any{member.VectorSetID}, func(r *sql.Rows) error {
+				var row vectorindex.RowIdentity
+				if err := r.Scan(&row.SetID, &row.InputKey, &row.InputChecksum); err != nil {
+					return err
+				}
+				rows = append(rows, row)
+				return nil
+			}))
+	}
+	slices.SortFunc(rows, vectorindex.CompareIdentity)
+	return rows
+}
+
+// vectors assigns each row's set the given 2-D direction, padded to the
+// space's 8 dimensions.
+func (d vectorIndexDocuments) vectors(values ...[2]float32) map[string][][]float32 {
+	result := make(map[string][][]float32, len(values))
+	for i, value := range values {
+		row := make([]float32, 8)
+		row[0], row[1] = value[0], value[1]
+		result[d.rows[i].SetID] = [][]float32{row}
+	}
+	return result
+}
+
+func vectorIndexQuery(x, y float32) []float32 {
+	row := make([]float32, 8)
+	row[0], row[1] = x, y
+	return row
+}
+
+func neighborRows(neighbors []vectorindex.Neighbor) []vectorindex.RowIdentity {
+	rows := make([]vectorindex.RowIdentity, len(neighbors))
+	for i, neighbor := range neighbors {
+		rows[i] = neighbor.RowIdentity
+	}
+	return rows
+}
+
+// checkVectorIndexViewOrdersEqualScoresByIdentity ranks a cosine space whose
+// rows 0, 2 and 4 point the same way, so they tie and must come back in row
+// identity order.
+func checkVectorIndexViewOrdersEqualScoresByIdentity(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	d := newVectorIndexDocuments(t, open, 5)
+	record := publishVectorIndexForTest(t, d.s, d.space, time.Now().UTC(), vectorIndexPublish{
+		Vectors: d.vectors([2]float32{10, 0}, [2]float32{1, 0.5}, [2]float32{0.5, 0}, [2]float32{0, 1}, [2]float32{3, 0}),
+	})
+	require.Equal(t, 5, record.RowCount)
+	view, err := d.s.OpenVectorIndexView(t.Context(), record)
+	require.NoError(t, err)
+	want := []vectorindex.RowIdentity{d.rows[0], d.rows[2], d.rows[4], d.rows[1], d.rows[3]}
+
+	neighbors, err := view.Search(t.Context(), vectorIndexQuery(1, 0), 5)
+	require.NoError(t, err)
+	assert.Equal(t, want, neighborRows(neighbors))
+	for i, score := range []float64{1, 1, 1, 1 / math.Sqrt(1.25), 0} {
+		assert.InDelta(t, score, neighbors[i].Score, 1e-3, "neighbor %d", i)
+	}
+	// Three rows tie at the top. A limit that cuts through the tie keeps the
+	// lowest identities, whatever order the store returns them in.
+	for limit := 1; limit <= 2; limit++ {
+		neighbors, err = view.Search(t.Context(), vectorIndexQuery(1, 0), limit)
+		require.NoError(t, err)
+		assert.Equal(t, want[:limit], neighborRows(neighbors), "limit %d", limit)
+	}
+
+	neighbors, err = view.SearchRows(t.Context(), vectorIndexQuery(1, 0), []vectorindex.RowIdentity{d.rows[3], d.rows[4], d.rows[1]})
+	require.NoError(t, err)
+	assert.Equal(t, []vectorindex.RowIdentity{d.rows[4], d.rows[1], d.rows[3]}, neighborRows(neighbors),
+		"a limited search scores exactly the allowed rows")
+	_, err = view.SearchRows(t.Context(), vectorIndexQuery(1, 0), []vectorindex.RowIdentity{{SetID: d.rows[0].SetID, InputKey: "absent", InputChecksum: d.rows[0].InputChecksum}})
+	require.ErrorContains(t, err, "absent from generation")
+
+	// Rows 0 and 2 score every candidate equally, so each keeps the lower
+	// source row.
+	sources := []vectorindex.RowIdentity{d.rows[2], d.rows[0]}
+	similar, err := view.SearchSimilarRows(t.Context(), sources, []vectorindex.RowIdentity{d.rows[1], d.rows[3], d.rows[4]})
+	require.NoError(t, err)
+	assert.Equal(t, []vectorindex.RowIdentity{d.rows[4], d.rows[1], d.rows[3]}, neighborRows(similar))
+	lowest := slices.MinFunc(sources, vectorindex.CompareIdentity)
+	for _, neighbor := range similar {
+		assert.Equal(t, lowest, neighbor.SourceRow, "candidate %s", neighbor.SetID)
+	}
+}
+
+// checkVectorIndexUpdatesPublishedGenerationInPlace adds and removes members
+// through the published generation. While an update changes its rows, readers
+// refuse the generation.
+func checkVectorIndexUpdatesPublishedGenerationInPlace(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	d := newVectorIndexDocuments(t, open, 2)
+	now := time.Now().UTC()
+	published := publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{})
+	require.Equal(t, 2, published.RowCount)
+
+	node, err := d.s.CreateFile(t.Context(), d.s.RootID(), "added.pdf", hashVectorIndexTest("added"), 20, "application/pdf")
+	require.NoError(t, err)
+	added := embeddingSetFixture(t.Context(), d.s, node.CurrentVersionID, d.first.ProcessingProfileFingerprint, d.first.InputKind, d.first.BindingID, "")
+	require.NoError(t, d.s.StageEmbeddingSet(t.Context(), added))
+	require.NoError(t, d.s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: added.BindingID, InputKind: added.InputKind},
+		SetID: added.ID, VectorSpaceID: added.VectorSpace.ID, ProcessingProfileFingerprint: added.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
+	}))
+	source, err := d.s.CaptureVectorIndexSource(t.Context(), d.space)
+	require.NoError(t, err)
+	claim, claimed, err := d.s.ClaimVectorIndexBuild(t.Context(), d.space, source.ManifestChecksum, "incremental", now, time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	plan, err := d.s.PrepareVectorIndexUpdate(t.Context(), claim, source, false, now)
+	require.NoError(t, err)
+	assert.Equal(t, published.ID, plan.GenerationID, "an update keeps the published generation")
+	assert.False(t, plan.Created)
+	assert.Empty(t, plan.Remove)
+	require.Len(t, plan.Add, 1)
+	assert.Equal(t, added.VectorSet.ID, plan.Add[0].VectorSetID, "only the new set is saved")
+	head, err := d.s.ActiveVectorIndexHead(t.Context(), d.space)
+	require.NoError(t, err)
+	assert.Empty(t, head.SourceManifestChecksum, "a head whose rows are changing names no source")
+	_, err = d.s.AcquireVectorIndexGeneration(t.Context(), d.space, "during-update", now, time.Minute)
+	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+
+	set := IndexedVectorSet{VectorSetID: added.VectorSet.ID, Set: document.VectorSetV1{
+		VectorSpaceFingerprint: d.space, Vectors: [][]float32{vectorIndexQuery(0, 1)}}}
+	require.NoError(t, d.s.SaveVectorIndexSets(t.Context(), claim, plan.GenerationID, []IndexedVectorSet{set}, now))
+	updated, err := d.s.PublishVectorIndexGeneration(t.Context(), claim, plan.GenerationID, now)
+	require.NoError(t, err)
+	assert.Equal(t, published.ID, updated.ID)
+	assert.Equal(t, 3, updated.RowCount)
+	lease, err := d.s.AcquireVectorIndexGeneration(t.Context(), d.space, "after-update", now, time.Minute)
+	require.NoError(t, err)
+	view, err := d.s.OpenVectorIndexView(t.Context(), lease.Generation)
+	require.NoError(t, err)
+	neighbors, err := view.Search(t.Context(), vectorIndexQuery(0, 1), 1)
+	require.NoError(t, err)
+	require.Len(t, neighbors, 1)
+	assert.Equal(t, added.VectorSet.ID, neighbors[0].SetID, "the saved set is searchable")
+	require.NoError(t, d.s.ReleaseVectorIndexGeneration(t.Context(), lease.ID, lease.FencingToken, now))
+
+	_, _, err = d.s.Trash(t.Context(), node.ID, UnconditionalRev)
+	require.NoError(t, err)
+	source, err = d.s.CaptureVectorIndexSource(t.Context(), d.space)
+	require.NoError(t, err)
+	claim, claimed, err = d.s.ClaimVectorIndexBuild(t.Context(), d.space, source.ManifestChecksum, "incremental", now, time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	plan, err = d.s.PrepareVectorIndexUpdate(t.Context(), claim, source, false, now)
+	require.NoError(t, err)
+	assert.Equal(t, published.ID, plan.GenerationID)
+	assert.Empty(t, plan.Add)
+	assert.Equal(t, []string{added.VectorSet.ID}, plan.Remove)
+	require.NoError(t, d.s.RemoveVectorIndexSets(t.Context(), claim, plan.Remove, now))
+	var sets int
+	require.NoError(t, d.s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_sets WHERE vector_set_id=$1`, added.VectorSet.ID).Scan(&sets))
+	assert.Zero(t, sets)
+	updated, err = d.s.PublishVectorIndexGeneration(t.Context(), claim, plan.GenerationID, now)
+	require.NoError(t, err)
+	assert.Equal(t, 2, updated.RowCount)
+	view, err = d.s.OpenVectorIndexView(t.Context(), updated)
+	require.NoError(t, err)
+	neighbors, err = view.Search(t.Context(), vectorIndexQuery(0, 1), 3)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, d.rows, neighborRows(neighbors), "the removed set's rows are gone")
+}
+
+// checkVectorIndexRebuildKeepsLeasedGenerationSearchable replaces the head
+// with a new generation while a reader holds the old one.
+func checkVectorIndexRebuildKeepsLeasedGenerationSearchable(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	d := newVectorIndexDocuments(t, open, 2)
+	now := time.Now().UTC()
+	first := publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{Vectors: d.vectors([2]float32{1, 0}, [2]float32{0, 1})})
+	lease, err := d.s.AcquireVectorIndexGeneration(t.Context(), d.space, "old-reader", now, time.Minute)
+	require.NoError(t, err)
+	second := publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{Rebuild: true, Vectors: d.vectors([2]float32{0, 1}, [2]float32{1, 0})})
+	require.NotEqual(t, first.ID, second.ID)
+	active, err := d.s.ActiveVectorIndexGeneration(t.Context(), d.space)
+	require.NoError(t, err)
+	assert.Equal(t, second.ID, active.ID)
+
+	removed, err := d.s.ReclaimVectorIndexGenerations(t.Context(), now)
+	require.NoError(t, err)
+	assert.Zero(t, removed, "a leased generation stays")
+	old, err := d.s.OpenVectorIndexView(t.Context(), lease.Generation)
+	require.NoError(t, err)
+	neighbors, err := old.Search(t.Context(), vectorIndexQuery(1, 0), 1)
+	require.NoError(t, err)
+	assert.Equal(t, []vectorindex.RowIdentity{d.rows[0]}, neighborRows(neighbors), "the leased reader keeps its own rows")
+	current, err := d.s.OpenVectorIndexView(t.Context(), active)
+	require.NoError(t, err)
+	neighbors, err = current.Search(t.Context(), vectorIndexQuery(1, 0), 1)
+	require.NoError(t, err)
+	assert.Equal(t, []vectorindex.RowIdentity{d.rows[1]}, neighborRows(neighbors))
+
+	require.NoError(t, d.s.ReleaseVectorIndexGeneration(t.Context(), lease.ID, lease.FencingToken, now))
+	removed, err = d.s.ReclaimVectorIndexGenerations(t.Context(), now)
+	require.NoError(t, err)
+	assert.Equal(t, 1, removed)
+	assert.False(t, vectorIndexGenerationExistsForTest(t, d.s, first.ID))
+	// Kit keeps a retired generation's catalog row but drops its vectors.
+	join := `g.ordinal=st.ordinal`
+	if d.s.postgresSchema != "" {
+		join = `g.id=st.generation_id`
+	}
+	var stamped int
+	require.NoError(t, d.s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_store_stamps st
+		JOIN vector_store_generations g ON `+join+` WHERE g.gen_key=$1`, first.ID).Scan(&stamped))
+	assert.Zero(t, stamped, "reclamation drops the generation's vectors")
+	neighbors, err = current.Search(t.Context(), vectorIndexQuery(1, 0), 2)
+	require.NoError(t, err)
+	assert.Len(t, neighbors, 2, "the published generation keeps its rows")
+}
+
+func TestVectorIndexSimilarSearchEnforcesScoringBudget(t *testing.T) {
+	t.Parallel()
+	d := newVectorIndexDocuments(t, newTestStore, 1)
+	record := publishVectorIndexForTest(t, d.s, d.space, time.Now().UTC(), vectorIndexPublish{})
+	view, err := d.s.OpenVectorIndexView(t.Context(), record)
+	require.NoError(t, err)
+	identities := func(prefix string, count int) []vectorindex.RowIdentity {
+		rows := make([]vectorindex.RowIdentity, count)
+		for i := range rows {
+			rows[i] = vectorindex.RowIdentity{SetID: fmt.Sprintf("%s-%d", prefix, i), InputKey: "key", InputChecksum: "checksum"}
+		}
+		return rows
+	}
+	_, err = view.SearchSimilarRows(t.Context(), identities("source", 1001), identities("candidate", 1000))
+	require.ErrorIs(t, err, vectorindex.ErrSimilarSearchScoringBudgetExceeded)
+	_, err = view.SearchSimilarRows(t.Context(), []vectorindex.RowIdentity{d.rows[0], d.rows[0]}, nil)
+	require.ErrorContains(t, err, "duplicate")
+}
+
+// TestVectorIndexSQLiteSearchSpansVectorChunks indexes more rows than two
+// sqlite-vec chunks hold. A limited search over rows from every chunk scores
+// each one exactly, and Search refuses a limit the KNN query cannot serve.
+func TestVectorIndexSQLiteSearchSpansVectorChunks(t *testing.T) {
+	t.Parallel()
+	const members = 2*vectorStoreChunkSize + 22
+	d := newVectorIndexDocuments(t, newTestStore, members)
+	// Row i points at angle i/members of a right angle, so every cosine
+	// score against the query differs.
+	directions := make([][2]float32, members)
+	for i := range directions {
+		angle := float64(i) / members * math.Pi / 2
+		directions[i] = [2]float32{float32(math.Cos(angle)), float32(math.Sin(angle))}
+	}
+	vectors := d.vectors(directions...)
+	record := publishVectorIndexForTest(t, d.s, d.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
+	require.Equal(t, members, record.RowCount)
+	var chunks int
+	require.NoError(t, d.s.db.QueryRowContext(t.Context(), fmt.Sprintf(
+		`SELECT COUNT(*) FROM vector_store_v%d_chunks`, vectorStoreOrdinalForTest(t, d.s, record.ID))).Scan(&chunks))
+	require.GreaterOrEqual(t, chunks, 3, "the rows must span several vec0 chunks")
+
+	view, err := d.s.OpenVectorIndexView(t.Context(), record)
+	require.NoError(t, err)
+	query := vectorIndexQuery(0.3, 1)
+	selected := []vectorindex.RowIdentity{d.rows[members-1], d.rows[3], d.rows[vectorStoreChunkSize+5], d.rows[2*vectorStoreChunkSize+1], d.rows[vectorStoreChunkSize-1]}
+	want := make([]vectorindex.Neighbor, len(selected))
+	for i, row := range selected {
+		want[i] = vectorindex.Neighbor{RowIdentity: row, Score: vectorindex.Cosine(query, vectors[row.SetID][0])}
+	}
+	vectorindex.SortNeighbors(document.VectorMetricCosine, want)
+	got, err := view.SearchRows(t.Context(), query, selected)
+	require.NoError(t, err)
+	require.Equal(t, neighborRows(want), neighborRows(got))
+	for i := range want {
+		assert.InDelta(t, want[i].Score, got[i].Score, 1e-5, "row %s", want[i].SetID)
+	}
+
+	all, err := view.SearchRows(t.Context(), query, d.rows)
+	require.NoError(t, err)
+	require.Len(t, all, members, "a limited search returns every selected row")
+
+	limit := view.SearchLimit()
+	require.Equal(t, sqliteVectorSearchLimit, limit)
+	neighbors, err := view.Search(t.Context(), query, limit)
+	require.NoError(t, err)
+	assert.Equal(t, neighborRows(all), neighborRows(neighbors), "a search at the limit returns every row")
+	_, err = view.Search(t.Context(), query, limit+1)
+	require.ErrorContains(t, err, "outside 1..")
+	_, err = view.Search(t.Context(), query, 0)
+	require.ErrorContains(t, err, "outside 1..")
+}
+
+// vectorStoreOrdinalForTest returns the sqlite-vec table ordinal Kit assigned
+// to a generation.
+func vectorStoreOrdinalForTest(t *testing.T, s *Store, generationID string) int64 {
+	t.Helper()
+	var ordinal int64
+	require.NoError(t, s.db.QueryRowContext(t.Context(),
+		`SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, generationID).Scan(&ordinal))
+	return ordinal
+}
+
+// TestVectorIndexViewRanksEachMetric checks that each vector-space metric
+// orders the same rows its own way and reports its own scores. Only image
+// spaces can choose a metric in these fixtures, so it runs on SQLite.
+func TestVectorIndexViewRanksEachMetric(t *testing.T) {
+	t.Parallel()
+	corpus := [][]float64{{10, 0}, {1, 0.5}, {0.5, 0.1}, {0, 1}}
+	query := vectorIndexQuery(1, 0)
+	for _, tc := range []struct {
+		metric string
+		order  []int
+		score  func([]float32) float64
+	}{
+		{document.VectorMetricCosine, []int{0, 2, 1, 3}, func(v []float32) float64 { return vectorindex.Cosine(query, v) }},
+		{document.VectorMetricL2, []int{1, 2, 3, 0}, func(v []float32) float64 { return vectorindex.Euclidean(query, v) }},
+		{document.VectorMetricDotProduct, []int{0, 1, 2, 3}, func(v []float32) float64 { return float64(v[0]) }},
+	} {
+		t.Run(tc.metric, func(t *testing.T) {
+			t.Parallel()
+			f := newImageEmbeddingCatalogFixture(t)
+			if tc.metric != document.VectorMetricCosine {
+				f = imageFixtureWithMetric(t, f, tc.metric)
+			}
+			run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic metric ranking")
+			require.NoError(t, err)
+			index := newCursorIndexFixture(f)
+			for i, values := range corpus {
+				// Hours apart, so no two photos stack.
+				id := stackPhoto(t, f.s, run, fmt.Sprintf("/metric/%d.jpg", i), fmt.Sprintf("2024-06-10T%02d:00:00Z", 10+i), document.SourceMetadataPrecisionSecond)
+				index.publish(t, id, append(values, 0, 0, 0, 0, 0, 0))
+			}
+			record := index.generation(t, "metric-ranking")
+			view, err := f.s.OpenVectorIndexView(t.Context(), record)
+			require.NoError(t, err)
+			neighbors, err := view.Search(t.Context(), query, len(corpus))
+			require.NoError(t, err)
+			require.Len(t, neighbors, len(corpus))
+			for rank, i := range tc.order {
+				vector := index.vectors[i]
+				assert.Equal(t, index.checksums[i], neighbors[rank].SetID, "rank %d", rank)
+				if tc.metric == document.VectorMetricL2 {
+					assert.InDelta(t, tc.score(vector.Vectors[0]), neighbors[rank].Distance, 1e-4, "rank %d", rank)
+				} else {
+					assert.InDelta(t, tc.score(vector.Vectors[0]), neighbors[rank].Score, 1e-4, "rank %d", rank)
+				}
+			}
+		})
+	}
+}
+
+// imageFixtureWithMetric moves the fixture's image binding to another metric
+// and grants consent for the resulting profile.
+func imageFixtureWithMetric(t *testing.T, f imageEmbeddingCatalogFixture, metric string) imageEmbeddingCatalogFixture {
+	t.Helper()
+	f.request.Descriptor.Metric = metric
+	var err error
+	f.request.Descriptor, err = document.NewEmbeddingDescriptor(f.request.Descriptor)
+	require.NoError(t, err)
+	var profile document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(f.request.Profile.CanonicalProfile, &profile))
+	for i := range profile.Embeddings {
+		if profile.Embeddings[i].Name == f.binding.Name {
+			profile.Embeddings[i].Metric = metric
+			profile.Embeddings[i].Descriptor.Fingerprint = f.request.Descriptor.Fingerprint
+		}
+	}
+	fingerprints := refingerprintImageEmbeddingProfile(t, &f, profile)
+	_, err = f.s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{Principal: f.request.Authorization.Principal, Scope: f.request.Authorization.Scope, ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: f.binding.DisclosureFingerprint, InputClasses: f.request.Authorization.InputClasses, RetainedArtifactClasses: f.request.Authorization.RetainedArtifactClasses})
+	require.NoError(t, err)
+	return f
+}
+
+// checkVectorIndexWithoutPgvectorPostgres runs a vault whose server lacks
+// pgvector's tables: the index is unavailable and semantic search is off.
+func checkVectorIndexWithoutPgvectorPostgres(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	setup, owner, login := newTemplateDatabase(t)
+	// Setup skips these tables when the server has no pgvector extension.
+	_, err := setup.ExecContext(t.Context(), `DROP TABLE documents.vector_store_chunks, documents.vector_store_stamps, documents.vector_store_generations`)
+	require.NoError(t, err)
+	s, record, source := publishedVectorIndexFixture(t, openPostgresStore(t, owner, login))
+	available, err := s.VectorIndexAvailable(t.Context())
+	require.NoError(t, err)
+	assert.False(t, available)
+	pending, err := s.VectorIndexPublicationPending(t.Context(), source.VectorSpaceID)
+	require.NoError(t, err)
+	assert.False(t, pending, "there is no index to publish")
+	now := time.Now().UTC()
+	claim, claimed, err := s.ClaimVectorIndexBuild(t.Context(), source.VectorSpaceID, source.ManifestChecksum, "builder", now, time.Minute)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	_, err = s.PrepareVectorIndexUpdate(t.Context(), claim, source, false, now)
+	require.ErrorIs(t, err, ErrVectorIndexBackendUnavailable)
+	_, err = s.AcquireSemanticSearchAuthority(t.Context(), record.ProcessingProfileFingerprint, record.BindingID,
+		"reader", now, time.Minute, SearchOptions{})
+	require.ErrorIs(t, err, ErrVectorIndexUnavailable)
+	var tables int
+	require.NoError(t, setup.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pg_tables WHERE schemaname='documents' AND tablename LIKE 'vector_store%'`).Scan(&tables))
+	assert.Zero(t, tables, "the store never creates pgvector tables at runtime")
+}

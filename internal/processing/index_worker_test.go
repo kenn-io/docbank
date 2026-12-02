@@ -2,8 +2,11 @@ package processing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
-	"go.kenn.io/docbank/internal/vectorindex"
 )
 
 func TestVectorIndexFailedReadReleasesBuildClaim(t *testing.T) {
@@ -223,14 +225,26 @@ func checkVectorIndexRestoresRetainedVectors(t *testing.T, makeFixture publicati
 			active, err := fixture.catalog.ActiveVectorIndexGeneration(t.Context(), space)
 			require.NoError(t, err)
 			require.Equal(t, report.Rebuilt[0], active)
-			index, err := vectorindex.OpenGeneration(bytes.NewReader(active.Bytes), int64(len(active.Bytes)))
+			// The stored rows answer a search for their own vector.
+			set, _, err := document.DecodeVectorSetV1(payload, document.VectorBounds{MaxRows: 100_000, MaxDimension: 1_048_576, MaxBytes: len(payload)})
 			require.NoError(t, err)
-			query := make([]float32, index.Metadata().Dimension)
-			query[0] = 1
-			hits, err := index.Search(query, 1)
+			lease, err := indexer.Acquire(t.Context(), space, "restore-reader")
 			require.NoError(t, err)
+			hits, err := lease.Search(t.Context(), set.Vectors[0], 1)
+			require.NoError(t, err)
+			require.NoError(t, lease.Release(t.Context()))
 			require.Len(t, hits, 1)
 			require.Equal(t, member.VectorSetID, hits[0].SetID)
+			// Rows equal to the query tie; the lowest identity wins.
+			want := 0
+			for i, row := range set.Vectors {
+				if slices.Equal(row, set.Vectors[0]) && cmp.Or(strings.Compare(set.InputKeys[i], set.InputKeys[want]),
+					strings.Compare(set.InputChecksums[i], set.InputChecksums[want])) < 0 {
+					want = i
+				}
+			}
+			require.Equal(t, set.InputKeys[want], hits[0].InputKey)
+			require.Equal(t, set.InputChecksums[want], hits[0].InputChecksum)
 			require.Equal(t, calls, provider.runtime.calls(), "index recovery must not invoke the provider")
 		})
 	}

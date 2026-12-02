@@ -462,6 +462,18 @@ all retained IDs and restore that exact counter in the import transaction;
 Value validation and immutable-record rules belong to the Go mutation paths;
 these tables alone do not provide a complete writable store.
 
+The vector index's Kit tables need pgvector, so they are not in the canonical
+DDL or the migration chain. After migrations, setup runs
+`CREATE EXTENSION IF NOT EXISTS vector` inside a savepoint and, when the
+extension exists, applies `pgschema/vector_store.sql` into the vault schema.
+A server without pgvector still sets up and opens; the Store then reports
+`ErrVectorIndexBackendUnavailable`, and semantic search reports
+`index_unavailable`. Kit's tables use shared chunk storage, so runtime
+credentials never run DDL. `vector_index_sets` is Kit's documents table and is
+part of the canonical DDL, so catalog validation does not depend on the
+extension. See [Vector index](../architecture/document-processing.md#vector-index)
+for the behavior.
+
 `Validate` only reads. Its runtime role must be separate from the owner, unable
 to assume the owner role, and lack schema `CREATE` and identity-table write
 privileges. Validation checks the current role and every role the session login

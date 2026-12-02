@@ -448,14 +448,21 @@ func checkFacePickerPayloadScopeAndIndexFreshness(t *testing.T, open faceEmbeddi
 			require.NoError(t, err)
 			spaces, err := x.f.catalog.ListVectorIndexSpaces(ctx)
 			require.NoError(t, err)
-			_, err = index.Rebuild(ctx, spaces[0])
+			published, err := index.Rebuild(ctx, spaces[0])
 			require.NoError(t, err)
+			view, err := x.f.catalog.OpenVectorIndexView(ctx, published)
+			require.NoError(t, err)
+			// PostgreSQL stores half-precision rows, so face matching reads the
+			// canonical payloads there instead of the index.
+			exact := view.ExactVectors()
 			if scenario == "indexed exactness" {
 				reader.opens = 0
 				indexed, _, err := x.f.catalog.PeopleByDisplayName(ctx, "", "", "", 24, false, options)
 				require.NoError(t, err)
 				require.Equal(t, people, indexed, "the index preserves exact ordering and continuation")
-				require.Zero(t, reader.opens, "all current rows are in the built index")
+				if exact {
+					require.Zero(t, reader.opens, "all current rows are in the built index")
+				}
 				return
 			}
 			late := x.f.addPhoto(t, "late-named.jpg", 705)
@@ -472,7 +479,9 @@ func checkFacePickerPayloadScopeAndIndexFreshness(t *testing.T, open faceEmbeddi
 			current, _, err := x.f.catalog.PeopleByDisplayName(ctx, "", "", "", 24, false, options)
 			require.NoError(t, err)
 			require.Equal(t, newPerson.PersonID, current[0].PersonID, "the unindexed named face contributes immediately")
-			require.Equal(t, 1, reader.opens, "only the photo missing from the index reads its file")
+			if exact {
+				require.Equal(t, 1, reader.opens, "only the photo missing from the index reads its file")
+			}
 		})
 	}
 }

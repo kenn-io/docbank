@@ -1,8 +1,10 @@
 package processing_test
 
 import (
-	"bytes"
+	"cmp"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -14,7 +16,6 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
-	"go.kenn.io/docbank/internal/vectorindex"
 )
 
 func init() {
@@ -60,16 +61,26 @@ func TestVectorIndexRestoreRebuildsRealPublishedEmbeddings(t *testing.T) {
 				active, err := restored.ActiveVectorIndexGeneration(t.Context(), spaces[0])
 				require.NoError(t, err)
 				require.Equal(t, source.ManifestChecksum, active.SourceManifestChecksum)
-				index, err := vectorindex.OpenGeneration(
-					bytes.NewReader(active.Bytes), int64(len(active.Bytes)),
-				)
+				payload, err := restored.ReadVectorIndexVectorSet(t.Context(), fixture.Blobs, source.Members[0])
 				require.NoError(t, err)
-				query := make([]float32, index.Metadata().Dimension)
-				query[0] = 1
-				hits, err := index.Search(query, 1)
+				set, _, err := document.DecodeVectorSetV1(payload, document.VectorBounds{MaxRows: 100_000, MaxDimension: 1_048_576, MaxBytes: len(payload)})
+				require.NoError(t, err)
+				view, err := restored.OpenVectorIndexView(t.Context(), active)
+				require.NoError(t, err)
+				hits, err := view.Search(t.Context(), set.Vectors[0], 1)
 				require.NoError(t, err)
 				require.Len(t, hits, 1)
 				require.Equal(t, source.Members[0].VectorSetID, hits[0].SetID)
+				// Rows equal to the query tie; the lowest identity wins.
+				want := 0
+				for i, row := range set.Vectors {
+					if slices.Equal(row, set.Vectors[0]) && cmp.Or(strings.Compare(set.InputKeys[i], set.InputKeys[want]),
+						strings.Compare(set.InputChecksums[i], set.InputChecksums[want])) < 0 {
+						want = i
+					}
+				}
+				require.Equal(t, set.InputKeys[want], hits[0].InputKey)
+				require.Equal(t, set.InputChecksums[want], hits[0].InputChecksum)
 				require.Equal(t, providerCalls, fixture.ProviderCallCount(),
 					"restore uses retained vectors without invoking the provider")
 			})

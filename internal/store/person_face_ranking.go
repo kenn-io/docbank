@@ -33,7 +33,7 @@ func (s *Store) peopleForFaceTx(ctx context.Context, tx *sql.Tx, options PeopleS
 	if hiddenErr != nil && !errors.Is(hiddenErr, ErrHiddenLocked) {
 		return nil, hiddenErr
 	}
-	var indexes []*vectorindex.Generation
+	var indexes []*VectorIndexView
 	if prefix == "" {
 		heads, err := vectorHeads(ctx, tx, "face")
 		if err != nil {

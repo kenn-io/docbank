@@ -2,8 +2,8 @@
 
 ## MCP workflow
 
-Call `docbank.skills {}` for this fixed catalog, or
-`docbank.skills {"name":"search"}` and `docbank.skills {"name":"processing"}`
+Call `docbank_skills {}` for this fixed catalog, or
+`docbank_skills {"name":"search"}` and `docbank_skills {"name":"processing"}`
 for focused guides. Guides are bundled text. Reading one does not open a vault,
 start a daemon, read a host path, or execute its examples.
 

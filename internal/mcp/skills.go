@@ -8,7 +8,7 @@ import (
 )
 
 var appSkills = sync.OnceValue(func() *mcpskills.Catalog {
-	catalog, err := mcpskills.New(mcpskills.Config{ToolName: "docbank.skills", Guides: bundledGuides()})
+	catalog, err := mcpskills.New(mcpskills.Config{ToolName: "docbank_skills", Guides: bundledGuides()})
 	if err != nil {
 		panic(err) // The bundled catalog is a build-time application invariant.
 	}

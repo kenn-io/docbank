@@ -45,8 +45,7 @@ func checkVectorReaderAcceptedOwnersAndBookkeeping(t *testing.T, open func(*test
 	t.Parallel()
 	s, _, source := publishedVectorIndexFixture(t, open(t))
 	now := time.Now().UTC()
-	generation := vectorIndexGenerationFixture("reader-revision", source, []byte("index"), now)
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, generation))
+	generation := publishVectorIndexForTest(t, s, source.VectorSpaceID, now, vectorIndexPublish{})
 	revision := s.WriteRevision()
 	owner := "reader\\one\x00two"
 	lease, err := s.AcquireVectorIndexGeneration(t.Context(), source.VectorSpaceID, owner, now, time.Minute)
