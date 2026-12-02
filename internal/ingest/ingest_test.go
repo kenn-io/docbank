@@ -1294,23 +1294,30 @@ func checkAddRerunConverges(t *testing.T, open ingesterFixtureFactory) {
 			require.NoError(t, err)
 			name := "z-new.txt"
 			if publish {
-				name = "050-new.txt"
+				name = "001-new.txt"
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(src, name), []byte("new"), 0o600))
 			before := ing.Store.WriteRevision()
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
+			// Leave at least progressFileInterval unchanged files after the
+			// cancel condition becomes true so a 1s time-based progress update
+			// cannot push the next file-count update past the last file.
 			report, err := ing.AddPathsWithOptions(ctx, []string{src}, "/archive", Options{Progress: func(event ProgressEvent) {
-				if !publish && event.Skipped >= 64 || publish && event.Added == 1 && event.Skipped >= 63 {
+				if !publish && event.Skipped > 0 || publish && event.Added == 1 && event.Skipped >= 2 {
 					cancel()
 				}
 			}})
 			require.ErrorIs(t, err, context.Canceled)
 			if !publish {
+				assert.Positive(t, report.Skipped)
+				assert.Zero(t, report.Added)
 				assert.Empty(t, report.IngestID)
 				assert.Equal(t, before, ing.Store.WriteRevision())
 				return
 			}
+			assert.Equal(t, 1, report.Added)
+			assert.GreaterOrEqual(t, report.Skipped, 2)
 			collection, err := ing.Store.CollectionByID(t.Context(), report.IngestID)
 			require.NoError(t, err)
 			assert.Equal(t, int64(report.Added), collection.FileCount)
