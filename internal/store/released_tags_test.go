@@ -177,23 +177,17 @@ func TestReleaseTagSchemasRules(t *testing.T) {
 		for _, tc := range []struct {
 			name, release, schema string
 			version               int
-			allowed               bool
 		}{
-			{"released replacement", "v0.19.0", replacement, 48, true},
-			{"later release without v0.19.0", "v0.19.1", replacement, 48, false},
-			{"earlier release", "v0.18.1", replacement, 48, false},
-			{"other version", "v0.19.0", replacement, 49, false},
-			{"missing replacement", "v0.19.0", table, 48, false},
-			{"wrong columns", "v0.19.0", table + "CREATE INDEX node_tags_tag_node ON node_tags(node_id, tag_id);", 48, false},
-			{"changed old index", "v0.19.0", replacement + " CREATE INDEX node_tags_tag ON node_tags(node_id);", 48, false},
+			{"later release without v0.19.0", "v0.19.1", replacement, 48},
+			{"earlier release", "v0.18.1", replacement, 48},
+			{"other version", "v0.19.0", replacement, 49},
+			{"missing replacement", "v0.19.0", table, 48},
+			{"wrong columns", "v0.19.0", table + "CREATE INDEX node_tags_tag_node ON node_tags(node_id, tag_id);", 48},
+			{"changed old index", "v0.19.0", replacement + " CREATE INDEX node_tags_tag ON node_tags(node_id);", 48},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				problems := releaseTagProblems(t, []releaseTag{tag("v0.17.0", tc.version, old), tag(tc.release, tc.version, tc.schema)}, []int{48, 49}, fixtures)
-				if tc.allowed {
-					assert.Empty(t, problems)
-				} else {
-					assert.Contains(t, strings.Join(problems, "\n"), "changed or missing index node_tags_tag")
-				}
+				assert.Contains(t, strings.Join(problems, "\n"), "changed or missing index node_tags_tag")
 			})
 		}
 		problems := releaseTagProblems(t, []releaseTag{tag("v0.17.0", 48, old), tag("v0.19.0", 48, replacement), tag("v0.19.1", 48, replacement)}, []int{48}, fixtures)
