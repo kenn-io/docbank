@@ -76,6 +76,7 @@ type workerBlobReaderStub struct {
 
 type failingTextCatalog struct {
 	*store.Store
+
 	seedAttempts int
 	scanTimes    []time.Time
 }
@@ -123,8 +124,8 @@ func TestWorkerRecoversFromCatalogErrors(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, 2, catalog.seedAttempts)
 		require.Len(t, catalog.scanTimes, 6)
-		for i, wait := range []time.Duration{2, 4, 8, 16, 32} {
-			require.Equal(t, wait*time.Second, catalog.scanTimes[i+1].Sub(catalog.scanTimes[i]))
+		for i, wait := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second} {
+			require.Equal(t, wait, catalog.scanTimes[i+1].Sub(catalog.scanTimes[i]))
 		}
 		hits, _, err := s.SearchPage(t.Context(), "nebula", 10)
 		require.NoError(t, err)
