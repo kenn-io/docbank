@@ -268,7 +268,8 @@ exclude_patterns = ["*.swp"]
   `docbank backup schedule set keep_last`.
 - **`[storage] pack_interval`.** Schedules non-destructive packing of
   authorized loose blobs. Setting `"0"` disables the schedule. When enabled, a
-  pass runs once at daemon startup and then at this interval.
+  pass runs once at daemon startup and then at this interval. The interval is
+  also each pass's time budget.
 - **`[storage] pack_max_bytes`.** The soft raw-byte budget for each scheduled
   run. It must be positive when `pack_interval` is enabled. Any remaining loose
   content waits for a later run.
@@ -278,17 +279,33 @@ After changing backup scheduling configuration, restart the daemon. See
 retention, scheduled tag rules, retries, and stale warnings.
 
 Scheduled packing appears as the `storage:pack` job and keeps an auto-started
-daemon alive so the schedule can run. It uses the same maintenance gate as
-`docbank storage pack`, which means ordinary mutations may briefly receive
-`maintenance_busy` and can retry. Each scheduled pass requests cancellation at
-`pack_interval` and releases the gate when the pass returns, leaving any
-remaining indexed loose content for the next pass. Work that ignores context can
-delay gate release. Set `pack_interval` comfortably above the time needed to
-build and seal one pack so each pass can make progress. Repeated
-`automatic packing canceled at interval; retrying` warnings can indicate that
-the interval is too short. Automatic packing does not delete logical content and
-does not run GC or repack; you still need to request those reclamation
-operations explicitly.
+daemon alive so the schedule can run. A scheduled pass starts only when the
+vault is idle. If a write, backup capture, or other maintenance is running or
+waiting, the pass does not wait for it. The daemon logs
+`automatic packing deferred; vault busy` when packing first defers, logs a
+warning if deferrals continue for `pack_interval`, and tries again after one
+minute, or after `pack_interval` if that is shorter. A deferred pass never causes
+`maintenance_busy`. Steady write activity can delay packing until the writes
+stop. Loose content stays durable while it waits. When packing resumes after a
+deferral streak, its completion or cancellation log includes `deferrals` and
+`deferred_for`.
+
+Once a pass starts, it uses the same maintenance gate as `docbank storage pack`.
+New mutations receive `maintenance_busy` until the pass returns, and can retry.
+A started pass can also wait for the storage maintenance lease while a
+placement or evacuation removes its source objects. Mutations receive
+`maintenance_busy` during that wait too.
+
+Each pass requests cancellation at `pack_interval` and releases the gate when
+the pass returns, leaving any remaining indexed loose content for the next pass.
+Work that ignores context can delay gate release. Set `pack_interval`
+comfortably above the time needed to build and seal one pack so each pass can
+make progress. The `automatic packing completed` and
+`automatic packing canceled at interval; retrying` log lines include the pass's
+`elapsed` time. Repeated cancellation warnings can indicate that the interval is
+too short. To stop scheduled packing, set `pack_interval = "0"` and restart the
+daemon. Automatic packing does not delete logical content and does not run GC or
+repack; you still need to request those reclamation operations explicitly.
 
 ### Kata connection
 

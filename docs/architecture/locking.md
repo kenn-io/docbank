@@ -140,6 +140,18 @@ for a backup capture does not refuse mutations. See
 [HTTP API: maintenance gate](http-api.md#maintenance-gate) for the
 request-handling details.
 
+Scheduled packing never queues at this gate. It asks for both exclusive sides
+without waiting, and starts only when no mutation, backup capture,
+physical-authority commit, backup freeze, or other maintenance holds or awaits
+them. A pass that cannot start at once is deferred and retried later, so a
+waiting pass never refuses mutations or delays queued work. Once admitted, it
+holds the gate like requested maintenance until it returns.
+
+The gate is always taken before Kit's storage coordinator. An admitted pass
+still waits for Kit's maintenance lease, which placement and evacuation source
+cleanup take per object outside the gate. Mutations receive
+`503 maintenance_busy` during that wait.
+
 `OperationGate` is the daemon HTTP scheduler. It distinguishes ordinary
 mutating handlers from whole-run maintenance handlers and lets queued requests
 share one long-lived daemon safely. It is not the embedded lifecycle lock and

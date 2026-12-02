@@ -13,9 +13,18 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 )
 
+// ErrPackDeferred reports that a scheduled pack pass did not start because the
+// vault was busy. RunPackSchedule retries it after a short delay. The report
+// returned with it sets More when loose content is waiting.
+var ErrPackDeferred = errors.New("automatic packing deferred: vault busy")
+
+// packDeferralRetry bounds how long a deferred pass waits before trying again.
+const packDeferralRetry = time.Minute
+
 // RunPackSchedule performs one bounded pack immediately and then once per
 // interval until shutdown. Each run is canceled at the interval and only a
-// cancellation caused by that deadline is retried.
+// cancellation caused by that deadline is retried. A run that returns
+// ErrPackDeferred is retried after min(interval, packDeferralRetry).
 func RunPackSchedule(
 	ctx context.Context,
 	interval time.Duration,
@@ -35,36 +44,84 @@ func RunPackSchedule(
 		return err
 	}
 
+	var (
+		deferrals      int
+		deferredSince  time.Time
+		warnedDeferral bool
+	)
 	for {
 		// found records whether this run packed anything or left more to pack.
 		var found bool
 		runCtx, cancelRun := context.WithTimeout(ctx, interval)
 		jobs.ReportBusy(ctx, true)
+		started := time.Now()
 		report, err := run(runCtx)
+		elapsed := time.Since(started)
 		jobs.ReportBusy(ctx, false)
 		deadlineExceeded := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 		cancelRun()
+		if errors.Is(err, ErrPackDeferred) {
+			retry := min(interval, packDeferralRetry)
+			if deferrals == 0 {
+				deferredSince = started
+				logger.Info("automatic packing deferred; vault busy", "retry", retry)
+			}
+			deferrals++
+			deferredFor := started.Sub(deferredSince)
+			if !warnedDeferral && deferredFor >= interval {
+				warnedDeferral = true
+				logger.Warn("automatic packing still deferred; vault busy",
+					"deferrals", deferrals,
+					"deferred_for", deferredFor,
+					"retry", retry,
+				)
+			}
+			// Settle polls again only while loose content waits, so a pass
+			// deferred behind another worker's brief poll still runs.
+			if err := jobs.Idle(ctx, retry, report.More); err != nil {
+				return err
+			}
+			continue
+		}
+		streakDeferrals := deferrals
+		var streakDuration time.Duration
+		if streakDeferrals > 0 {
+			streakDuration = started.Sub(deferredSince)
+			deferrals = 0
+			deferredSince = time.Time{}
+			warnedDeferral = false
+		}
 		if err != nil && ctx.Err() == nil && deadlineExceeded && isCancellationOnly(err) {
 			found = true
-			logger.Warn("automatic packing canceled at interval; retrying",
+			attrs := []any{
 				"interval", interval,
+				"elapsed", elapsed,
 				"blobs", report.Stats.BlobsPacked,
 				"raw_bytes", report.Stats.BytesPacked,
 				"packs", report.Stats.PacksSealed,
 				"error", err,
-			)
+			}
+			if streakDeferrals > 0 {
+				attrs = append(attrs, "deferrals", streakDeferrals, "deferred_for", streakDuration)
+			}
+			logger.Warn("automatic packing canceled at interval; retrying", attrs...)
 		} else if err != nil {
 			return fmt.Errorf("automatic packing: %w", err)
 		} else {
 			stats := report.Stats
 			found = stats.BlobsPacked > 0 || stats.PacksSealed > 0 || report.More
-			if found {
-				logger.Info("automatic packing completed",
+			if found || streakDeferrals > 0 {
+				attrs := []any{
+					"elapsed", elapsed,
 					"blobs", stats.BlobsPacked,
 					"raw_bytes", stats.BytesPacked,
 					"packs", stats.PacksSealed,
 					"more", report.More,
-				)
+				}
+				if streakDeferrals > 0 {
+					attrs = append(attrs, "deferrals", streakDeferrals, "deferred_for", streakDuration)
+				}
+				logger.Info("automatic packing completed", attrs...)
 			}
 		}
 		if err := jobs.Idle(ctx, interval, found); err != nil {
