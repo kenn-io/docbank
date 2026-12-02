@@ -1914,7 +1914,10 @@ rotation. API-key clients can call every face route. Browser sessions can list
 faces, create boxed faces, mark an existing person or create a person by name
 in a whole photo, and name, clear, reject, or remove a face through
 revision-fenced `name`, `retract`, `reject`, or `dismiss` decisions; they can
-also clear an existing whole-photo mark with `retract`, its `assertion_id`, and
+also review and enable face suggestions through `POST /api/v1/processing/faces/plans`
+and `POST /api/v1/processing/faces/setup`. The plan includes consent state and download size.
+An explicit `restart_server` choice on setup can restart an older shared helper from a loopback connection.
+They can clear an existing whole-photo mark with `retract`, its `assertion_id`, and
 its assertion `revision`. `withdraw_rejection` and `key` require the API key,
 and Hidden photos also require the existing unlock cookie. Replies carry
 `Cache-Control: no-store`, and audited vault writes fail with

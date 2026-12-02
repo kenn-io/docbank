@@ -471,10 +471,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 
 	faces := &processing.FaceSetup{Service: processingService,
-		Startup: func(ctx context.Context) error {
-			_, err := localEmbeddingOrigin(ctx, embedlocal.FaceModel, nil)
-			return err
-		},
+		Startup: faceSetupStartup(localEmbeddingOrigin, stopOldEmbeddingServer),
 		OnEnabled: func() error {
 			err := jobSupervisor.StartWorker("process:face-suggestions", func(ctx context.Context) error { return processingService.FaceSuggestionBackfill(ctx, logger) })
 			if err != nil && !errors.Is(err, jobs.ErrDuplicate) {
@@ -549,6 +546,10 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
 		Settings:           liveSettings,
 		RestartForSettings: restartForSettings,
+		FaceDownloadBytes: func(ctx context.Context) (int64, error) {
+			files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.FaceModel})
+			return files.DownloadBytes, err
+		},
 		EmailPDFStatus:     emailPDF.status,
 		StartedAt:          p.startedAt,
 		ShutdownToken:      p.shutdownToken,

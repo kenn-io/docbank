@@ -248,9 +248,15 @@ func TestStopRefusesUnverifiedPID(t *testing.T) {
 	rec.ProcessIdentity = ""
 	rec.ProcessIdentityV2 = ""
 
-	err := signalStopRecord(t.Context(), rec)
+	err := StopRuntimeRecord(t.Context(), rec)
 	require.ErrorContains(t, err, "recorded process identity")
 	assert.True(t, kitdaemon.ProcessAlive(rec.PID), "an unverified PID must not be signaled")
+}
+
+func TestStopRuntimeRecordStopsVerifiedProcess(t *testing.T) {
+	_, rec := startUnresponsiveRuntime(t)
+	require.NoError(t, StopRuntimeRecord(t.Context(), rec))
+	assert.False(t, kitdaemon.ProcessAlive(rec.PID))
 }
 
 // A version-matched record without a published API key is a pre-key daemon:

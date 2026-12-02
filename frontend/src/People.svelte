@@ -18,6 +18,7 @@
     PersonFacePreview,
     PersonSummary,
   } from "./generated/docbank.js";
+  import { formatBytes } from "./format.js";
   import { distinctLabel } from "./personLabel.js";
   import { APIError } from "./api-transport.js";
   import PersonNamesakes, {
@@ -292,6 +293,40 @@
       {/snippet}
     </PageHeader>
   </div>
+  {#if people.faceSetup.plan || people.faceSetup.error}
+    <section class="suggestions face-setup" aria-labelledby="face-setup-title">
+      <h2 id="face-setup-title">Face suggestions</h2>
+      {#if people.faceSetup.plan?.enabled}
+        <p>Face suggestions are on. Suggestions appear below as photos are processed.</p>
+      {:else if people.faceSetup.plan}
+        <p>
+          {people.faceSetup.plan.download_bytes
+            ? `Downloads ${formatBytes(people.faceSetup.plan.download_bytes)} once.`
+            : "The model is already on this computer."}
+        </p>
+        <p>{people.faceSetup.plan.scope}</p>
+        <Button disabled={people.faceSetup.busy} onclick={() => void people.faceSetup.turnOn()}>
+          {#if people.faceSetup.busy && !people.faceSetup.restarting}<Spinner />Turning on…{:else}Turn
+            on{/if}
+        </Button>
+        {#if people.faceSetup.restartNeeded}
+          <p>
+            Another app is using an older embeddings helper. Restarting it can interrupt embedding
+            requests in other apps.
+          </p>
+          <Button
+            disabled={people.faceSetup.busy}
+            onclick={() => void people.faceSetup.turnOn(true)}
+            >{#if people.faceSetup.restarting}<Spinner />Restarting…{:else}Restart and turn on{/if}</Button
+          >
+        {/if}
+      {/if}
+      {#if people.faceSetup.error}<p role="alert">
+          {people.faceSetup.error}{#if !people.faceSetup.plan}
+            <Button size="sm" onclick={() => void people.faceSetup.load()}>Retry</Button>{/if}
+        </p>{/if}
+    </section>
+  {/if}
   {#if suggestions.loading || suggestions.error || suggestions.items.length}<section
       class="suggestions"
       aria-labelledby="suggestions-title"
@@ -624,6 +659,9 @@
     align-items: baseline;
     margin: 0 0 var(--space-3);
     font-size: var(--font-size-sm);
+  }
+  .face-setup {
+    padding-bottom: var(--space-5);
   }
   .suggestion-row {
     list-style: none;

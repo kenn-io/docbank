@@ -82,10 +82,10 @@ assertion times.
 
 ## Face suggestions
 
-To turn on local face suggestions, run `docbank processing faces`. The command
-shows the missing download size before installing the face model. Registration
+In **Photos → People**, review the download and processing scope, then choose
+**Turn on**. You can also run `docbank processing faces` in a terminal. Registration
 and ordinary daemon startup only reuse installed files and do not approve
-downloads.
+downloads. If an older shared embeddings helper is running, choose **Restart and turn on**. This can interrupt embedding requests in other apps.
 
 The background job embeds detected faces and boxes you draw on current image and
 RAW files, including Hidden photos. When JPEG is the display image, a paired RAW

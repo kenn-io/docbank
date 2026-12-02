@@ -3410,6 +3410,7 @@ export interface FaceSetupApplyRequest {
   consent: boolean;
   /** @pattern ^[0-9a-f]{64}$ */
   plan_fingerprint: string;
+  restart_server?: boolean;
 }
 
 export interface GPSBounds {
@@ -3971,6 +3972,8 @@ export interface LocalTextTarget {
 export interface LocalTextPlan {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  download_bytes?: number;
+  enabled?: boolean;
   fingerprint: string;
   flow: ProcessingFlowHop[];
   managed: boolean;

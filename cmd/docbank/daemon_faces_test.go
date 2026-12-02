@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json/v2"
+	"errors"
 	"image/color"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +25,73 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
 )
+
+func TestFaceSetupApprovesMissingModelDownload(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	installed := false
+	endpoint := func(_ context.Context, opts embedlocal.Options) (string, error) {
+		require.Equal(t, embedlocal.FaceModel, opts.Model)
+		if !installed {
+			return "", embedlocal.ErrNotFound
+		}
+		return "http://127.0.0.1:12345/v1", nil
+	}
+	install := func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		require.Equal(t, embedlocal.FaceModel, opts.Model)
+		if opts.Confirm == nil {
+			return embedlocal.Installation{}, errors.New("download needs approval")
+		}
+		approved, err := opts.Confirm(ctx, 1234)
+		require.NoError(t, err)
+		require.True(t, approved)
+		installed = true
+		return embedlocal.Installation{Executable: "synthetic", DataDir: t.TempDir()}, nil
+	}
+	origin := func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
+		return localEmbeddingOriginWithRuntime(ctx, model, confirm, endpoint, install)
+	}
+	_, err := origin(t.Context(), embedlocal.FaceModel, nil)
+	require.ErrorContains(t, err, "download needs approval")
+	require.False(t, installed)
+	require.NoError(t, faceSetupStartup(origin, nil)(t.Context(), false))
+	require.True(t, installed)
+}
+
+func TestFaceSetupRestartsOnlyOnRequest(t *testing.T) {
+	var stopped int
+	old := true
+	origin := func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error) {
+		if old {
+			return "", &embedlocal.RestartRequiredError{PID: 123}
+		}
+		return "http://localhost", nil
+	}
+	stop := func(_ context.Context, pid int) error { require.Equal(t, 123, pid); stopped++; old = false; return nil }
+	startup := faceSetupStartup(origin, stop)
+	require.Error(t, startup(t.Context(), false))
+	require.Zero(t, stopped)
+	require.NoError(t, startup(t.Context(), true))
+	require.Equal(t, 1, stopped)
+}
+
+func TestStopOldEmbeddingServerRejectsChangedProcess(t *testing.T) {
+	dir := t.TempDir()
+	mux := http.NewServeMux()
+	mux.Handle(kitdaemon.DefaultPingPath, kitdaemon.NewPingHandler(kitdaemon.PingHandlerOptions{Service: embedlocal.Service, Version: embedlocal.Version}))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	rec := kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, kitdaemon.Endpoint{Network: kitdaemon.NetworkTCP, Address: server.Listener.Addr().String()})
+	store := kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}
+	_, err := store.Write(rec)
+	require.NoError(t, err)
+	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID+1), "changed")
+	// An unknown identity cannot authorize signaling even when the PID matches.
+	rec.ProcessIdentity, rec.ProcessIdentityV2 = "", ""
+	_, err = store.Write(rec)
+	require.NoError(t, err)
+	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID), "changed")
+}
 
 func TestServeFaceSuggestionsFollowSetupAndRestart(t *testing.T) {
 	homeDir := t.TempDir()

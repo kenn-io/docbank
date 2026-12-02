@@ -1,4 +1,7 @@
 import {
+  planFaces,
+  applyFaces,
+  type LocalTextPlan,
   decideFaceCandidate,
   decidePhotoFace,
   listFaceCandidates,
@@ -109,6 +112,7 @@ export class People {
   private disposed = false;
   private cursorExpired = false;
   readonly suggestions: Suggestions = new Suggestions(this);
+  readonly faceSetup = new FaceSetup(this);
   constructor(
     readonly session: string,
     readonly onauthfailure: (cause: unknown) => void,
@@ -133,6 +137,7 @@ export class People {
     this.merge = undefined;
     this.writeError = "";
     this.suggestions.conceal();
+    this.faceSetup.conceal();
   }
   async load(query = this.query, more = false) {
     if (this.disposed) return;
@@ -159,7 +164,10 @@ export class People {
           { session: this.session, signal: request.signal },
         );
       });
-      if (!more && !this.suggestions.started) void this.suggestions.load();
+      if (!more && !this.suggestions.started) {
+        void this.suggestions.load();
+        void this.faceSetup.load();
+      }
       const page = await reading;
       if (!request.signal.aborted) {
         this.items = [
@@ -398,6 +406,77 @@ export class People {
     this.conceal();
     this.writer?.abort();
     this.suggestions.dispose();
+    this.faceSetup.dispose();
+  }
+}
+
+export class FaceSetup {
+  plan = $state.raw<LocalTextPlan>();
+  error = $state("");
+  busy = $state(false);
+  restarting = $state(false);
+  restartNeeded = $state(false);
+  private controller = new AbortController();
+  private epoch = 0;
+  constructor(readonly people: People) {}
+  conceal() {
+    this.epoch++;
+    this.plan = undefined;
+    this.error = "";
+    this.restartNeeded = false;
+  }
+  async load() {
+    const epoch = this.epoch;
+    this.error = "";
+    this.plan = undefined;
+    try {
+      const plan = await planFaces({
+        session: this.people.session,
+        signal: this.controller.signal,
+      });
+      if (!this.controller.signal.aborted && epoch === this.epoch) this.plan = plan;
+    } catch (cause) {
+      if (!this.controller.signal.aborted && epoch === this.epoch)
+        this.error = this.people.failure(cause);
+    }
+  }
+  async turnOn(restart = false) {
+    if (!this.plan || this.busy) return;
+    this.busy = true;
+    this.restarting = restart;
+    this.error = "";
+    const epoch = this.epoch;
+    try {
+      await applyFaces(
+        {
+          plan_fingerprint: this.plan.fingerprint,
+          consent: true,
+          ...(restart ? { restart_server: true } : {}),
+        },
+        { session: this.people.session, signal: this.controller.signal },
+      );
+      if (!this.controller.signal.aborted && epoch === this.epoch) {
+        this.restartNeeded = false;
+        await this.load();
+        await this.people.suggestions.load();
+      }
+    } catch (cause) {
+      if (!this.controller.signal.aborted && epoch === this.epoch) {
+        if (cause instanceof APIError && cause.code === "processing_plan_changed")
+          await this.load();
+        if (cause instanceof APIError && cause.code === "embedding_restart_required")
+          this.restartNeeded = true;
+        if (epoch === this.epoch) this.error ||= this.people.failure(cause);
+      }
+    } finally {
+      if (!this.controller.signal.aborted) {
+        this.busy = false;
+        this.restarting = false;
+      }
+    }
+  }
+  dispose() {
+    this.controller.abort();
   }
 }
 
