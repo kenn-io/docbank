@@ -48,7 +48,7 @@ type embeddingWorkerCatalog interface {
 	FindReusableEmbeddingSet(ctx context.Context, work store.EmbeddingJobWork, after, semanticID string) (store.EmbeddingSetRecord, error)
 	WriteRevision() uint64
 	ReconcileEmbeddingJobs(ctx context.Context, request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error)
-	ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints, excludedIDs []string, excluded ...store.EmbeddingCredential) (EmbeddingWorkClaim, EmbeddingWork, bool, error)
+	ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string, credentials ...store.EmbeddingCredential) (EmbeddingWorkClaim, EmbeddingWork, bool, error)
 	RenewEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time, lease time.Duration) (EmbeddingWorkClaim, error)
 	ReleaseEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time) error
 	ValidateEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, at time.Time) error
@@ -314,41 +314,25 @@ func credentialForBinding(binding document.EmbeddingBindingV1) store.EmbeddingCr
 	return store.EmbeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}
 }
 
-type embeddingAuthorizationHold struct {
-	next time.Time
-}
-
 type embeddingAuthorizationHolds struct {
 	mu    sync.Mutex
-	items map[store.EmbeddingCredential]embeddingAuthorizationHold
+	items map[store.EmbeddingCredential]time.Time
 }
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
-	return &embeddingAuthorizationHolds{items: make(map[store.EmbeddingCredential]embeddingAuthorizationHold)}
-}
-
-func (holds *embeddingAuthorizationHolds) excluded(now time.Time) []store.EmbeddingCredential {
-	holds.mu.Lock()
-	defer holds.mu.Unlock()
-	var excluded []store.EmbeddingCredential
-	for key, hold := range holds.items {
-		if now.Before(hold.next) {
-			excluded = append(excluded, key)
-		}
-	}
-	return excluded
+	return &embeddingAuthorizationHolds{items: make(map[store.EmbeddingCredential]time.Time)}
 }
 
 func (holds *embeddingAuthorizationHolds) held(key store.EmbeddingCredential, now time.Time) bool {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
-	return now.Before(holds.items[key].next)
+	return now.Before(holds.items[key])
 }
 
 func (holds *embeddingAuthorizationHolds) hold(key store.EmbeddingCredential, until time.Time) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
-	holds.items[key] = embeddingAuthorizationHold{next: until}
+	holds.items[key] = until
 }
 
 func (holds *embeddingAuthorizationHolds) clear(key store.EmbeddingCredential) {
@@ -357,23 +341,27 @@ func (holds *embeddingAuthorizationHolds) clear(key store.EmbeddingCredential) {
 	delete(holds.items, key)
 }
 
-func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) {
+// report drops expired holds, shows the rest in Jobs, and returns their credentials.
+func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) []store.EmbeddingCredential {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
+	var held []store.EmbeddingCredential
 	var details []string
-	for key, hold := range holds.items {
-		if !now.Before(hold.next) {
+	for key, next := range holds.items {
+		if !now.Before(next) {
 			delete(holds.items, key)
 			continue
 		}
-		details = append(details, fmt.Sprintf("embedding provider %s (credential %s) refused or lacks its API key; next try after %s", key.Provider, key.Binding, hold.next.Format(time.RFC3339)))
+		held = append(held, key)
+		details = append(details, fmt.Sprintf("embedding provider %s (credential %s) refused or lacks its API key; next try after %s", key.Provider, key.Binding, next.Format(time.RFC3339)))
 	}
 	slices.Sort(details)
 	if len(details) == 0 {
 		jobs.ReportError(ctx, nil)
-		return
+		return nil
 	}
 	jobs.ReportErrorSummary(ctx, errors.New(strings.Join(details, "; ")), embeddingAuthorizationSummary)
+	return held
 }
 
 const embeddingAuthorizationSummary = "An embedding provider refused or lacks its API key. Docbank tries again hourly, or at once after a daemon restart."
@@ -582,22 +570,20 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			}
 			reconciled = true
 		}
-		worker.holds.report(ctx, now)
-		excluded := worker.holds.excluded(now)
-		claimErr := worker.gate.MutateContext(ctx, func() error {
+		held := worker.holds.report(ctx, now)
+		if err := worker.gate.MutateContext(ctx, func() error {
 			var err error
 			claim, work, found, err = worker.catalog.ClaimNextEmbeddingWorkExcluding(
-				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, worker.descriptorFingerprints, worker.releaseIDs(), excluded...)
+				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, worker.descriptorFingerprints, worker.releaseIDs(), held...)
 			if err != nil {
 				return ErrEmbeddingPersistence
 			}
 			return nil
-		})
-		if claimErr != nil {
+		}); err != nil {
 			if ctx.Err() != nil {
 				return processed, ctx.Err()
 			}
-			return processed, claimErr
+			return processed, err
 		}
 		if !found {
 			if len(worker.pendingReleases) > 0 {

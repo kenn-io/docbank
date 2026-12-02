@@ -710,23 +710,30 @@ func (gate *cancelMediaAfterCommitGate) MutateContext(ctx context.Context, fn fu
 	return err
 }
 
-// TestMediaProcessingTransientStorageErrorKeepsReceiptQueued catches a
-// temporary catalog failure permanently failing a media operation.
-func TestMediaProcessingTransientStorageErrorKeepsReceiptQueued(t *testing.T) {
+func TestMediaProcessingRetryableErrorKeepsReceiptQueued(t *testing.T) {
 	t.Parallel()
-	f := newMediaStateFixture(t)
-	_, err := f.service.SubmitSuppliedMedia(t.Context(), f.suppliedRequest("00000000-0000-4000-8000-000000000921",
-		&MediaProcessingRequest{Profile: "speech"}))
-	require.NoError(t, err)
-	targets, err := f.service.MediaProcessingTargets(t.Context(), "", 10)
-	require.NoError(t, err)
-	require.Len(t, targets, 1)
-	transient := fmt.Errorf("reading processing status: %w", sql.ErrConnDone)
-	require.ErrorIs(t, f.service.failMediaProcessing(t.Context(), targets[0], transient), sql.ErrConnDone)
-	require.ErrorIs(t, f.service.failMediaProcessing(t.Context(), targets[0], errEmbeddingAuthorizationHeld), errEmbeddingAuthorizationHeld)
-	targets, err = f.service.MediaProcessingTargets(t.Context(), "", 10)
-	require.NoError(t, err)
-	require.Len(t, targets, 1, "the backfill retries the receipt")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "transient storage", err: fmt.Errorf("reading processing status: %w", sql.ErrConnDone)},
+		{name: "embedding credential hold", err: errEmbeddingAuthorizationHeld},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newMediaStateFixture(t)
+			_, err := f.service.SubmitSuppliedMedia(t.Context(), f.suppliedRequest("00000000-0000-4000-8000-000000000921",
+				&MediaProcessingRequest{Profile: "speech"}))
+			require.NoError(t, err)
+			targets, err := f.service.MediaProcessingTargets(t.Context(), "", 10)
+			require.NoError(t, err)
+			require.Len(t, targets, 1)
+			require.ErrorIs(t, f.service.failMediaProcessing(t.Context(), targets[0], tc.err), tc.err)
+			targets, err = f.service.MediaProcessingTargets(t.Context(), "", 10)
+			require.NoError(t, err)
+			require.Len(t, targets, 1, "the backfill retries the receipt")
+		})
+	}
 }
 
 func TestWatchImportAdmission(t *testing.T) {

@@ -357,9 +357,9 @@ func (s *Store) ClaimNextEmbeddingWork(ctx context.Context, owner string, at tim
 
 // ClaimNextEmbeddingWorkExcluding skips jobs whose prior claims await release.
 func (s *Store) ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time,
-	lease time.Duration, fingerprints, excludedIDs []string, excluded ...EmbeddingCredential,
+	lease time.Duration, fingerprints, excluded []string, credentials ...EmbeddingCredential,
 ) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
-	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, excludedIDs, excluded)
+	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, excluded, credentials)
 }
 
 // ClaimEmbeddingWork claims only the requested job using the queue's runtime,
@@ -373,7 +373,7 @@ func (s *Store) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints, nil, nil)
 }
 
-func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints, excludedIDs []string, excluded []EmbeddingCredential) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
+func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string, credentials []EmbeddingCredential) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
 	if !validRenditionWorkerOwner(owner) || at.IsZero() || lease <= 0 || len(fingerprints) == 0 {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, errors.New("embedding claim is invalid")
 	}
@@ -386,7 +386,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
-	exclusions, err := json.Marshal(append([]string{}, excludedIDs...))
+	exclusions, err := json.Marshal(append([]string{}, excluded...))
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
@@ -399,7 +399,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			Name    string `json:"name"`
 		}
 		held := []excludedBinding{}
-		if len(excluded) > 0 {
+		if len(credentials) > 0 {
 			rows, err := tx.QueryContext(ctx, `SELECT profile_fingerprint,canonical_profile FROM processing_profiles`)
 			if err != nil {
 				return err
@@ -409,14 +409,14 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 				var fingerprint string
 				var raw []byte
 				if err := rows.Scan(&fingerprint, &raw); err != nil {
-					return errors.Join(err, rows.Close())
+					return err
 				}
 				var profile document.ProcessingProfileV1
 				if err := json.Unmarshal(raw, &profile); err != nil {
-					return errors.Join(err, rows.Close())
+					return err
 				}
 				for _, binding := range profile.Embeddings {
-					if slices.Contains(excluded, EmbeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}) {
+					if slices.Contains(credentials, EmbeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}) {
 						held = append(held, excludedBinding{Profile: fingerprint, Name: binding.Name})
 					}
 				}

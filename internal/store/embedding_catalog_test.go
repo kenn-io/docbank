@@ -184,6 +184,30 @@ func TestEmbeddingJobCatalogClaimsRetriesAndResumesDurably(t *testing.T) {
 	_, _, found, err = s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker-a", at, 5*time.Minute, fingerprints, []string{job.ID})
 	require.NoError(t, err)
 	require.False(t, found)
+
+	var portable document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &portable))
+	for i := range portable.Embeddings {
+		if portable.Embeddings[i].Name == binding.Name {
+			portable.Embeddings[i].CredentialBinding = "credential:other"
+		}
+	}
+	canonical, profileFingerprints, err := document.CanonicalProfile(portable)
+	require.NoError(t, err)
+	otherProfile := profile
+	otherProfile.CanonicalProfile, otherProfile.Fingerprint = canonical, profileFingerprints.Profile
+	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+		return ensureProcessingProfileTx(t.Context(), tx, otherProfile, s.postgresSchema != "")
+	}))
+	otherRequest := embeddingJobTestRequest(t, s, versionID, otherProfile, "other-credential")
+	otherJob, err := s.EnqueueEmbeddingJob(t.Context(), otherRequest)
+	require.NoError(t, err)
+	at = time.Now().UTC().Add(time.Second)
+	otherClaim, _, found, err := s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker-a", at, 5*time.Minute, fingerprints, nil, credential)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, otherJob.ID, otherClaim.AttemptID)
+	require.NoError(t, s.AbandonEmbeddingWork(t.Context(), otherClaim, at))
 	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-a", at, 5*time.Minute, []string{record.VectorSpace.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
@@ -229,6 +253,7 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 	require.NoError(t, err)
 	second, err := s.EnqueueEmbeddingJob(t.Context(), secondRequest)
 	require.NoError(t, err)
+
 	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
 		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint})
 	require.NoError(t, err)
