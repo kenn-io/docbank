@@ -313,7 +313,6 @@ type Watcher struct {
 	logger           *slog.Logger
 	now              func() time.Time
 	beforeDescend    func(string)
-	beforeLstat      func(string)
 	readDirError     func(string) error
 	beforeObserve    func(string)
 	observeFile      func(watchSource, bool) (watchFileState, error)
@@ -1304,6 +1303,14 @@ func retryableWatchCollectionError(err error) bool {
 	return errors.Is(err, ErrSourceChanged) || transientWatchObservationError(err)
 }
 
+func (w *Watcher) readAndCloseDirectory(f *os.File, relDir string) ([]os.DirEntry, error) {
+	entries, readErr := f.ReadDir(-1)
+	if w.readDirError != nil {
+		readErr = errors.Join(readErr, w.readDirError(relDir))
+	}
+	return entries, errors.Join(readErr, f.Close())
+}
+
 func (w *Watcher) scanDirectory(
 	ctx context.Context, root *watchRoot, dir *os.Root, relDir string,
 	seen map[string]struct{}, hints watchScanHints, inventory *watchInventory,
@@ -1319,13 +1326,9 @@ func (w *Watcher) scanDirectory(
 		}
 		return failure
 	}
-	entries, readErr := f.ReadDir(-1)
-	if w.readDirError != nil {
-		readErr = errors.Join(readErr, w.readDirError(relDir))
-	}
-	closeErr := f.Close()
-	if readErr != nil || closeErr != nil {
-		failure := &unreadableDirectoryError{err: errors.Join(readErr, closeErr)}
+	entries, readErr := w.readAndCloseDirectory(f, relDir)
+	if readErr != nil {
+		failure := &unreadableDirectoryError{err: readErr}
 		if inventory != nil && retryableWatchCollectionError(failure) {
 			w.interruptSettlingTree(relDir)
 		}
@@ -1363,9 +1366,6 @@ func (w *Watcher) scanDirectory(
 				}
 			}
 			continue
-		}
-		if w.beforeLstat != nil {
-			w.beforeLstat(rel)
 		}
 		info, err := dir.Lstat(entry.Name())
 		if err != nil {

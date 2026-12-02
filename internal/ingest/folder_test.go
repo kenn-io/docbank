@@ -84,39 +84,6 @@ func TestFolderWatchFutureMtimeInterruptedFileKeepsAge(t *testing.T) {
 	}
 }
 
-func TestFolderWatchFutureMtimeListingFailureKeepsAge(t *testing.T) {
-	source := writeTree(t, map[string]string{"nested/report.txt": "report"})
-	t0 := time.Now().Truncate(time.Second)
-	future := t0.Add(2 * time.Hour)
-	require.NoError(t, os.Chtimes(filepath.Join(source, "nested", "report.txt"), future, future))
-	var processed []string
-	scanner, err := NewFolderScanner(config.WatchConfig{
-		Name: "future", Source: source, Destination: "/archive", SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
-	}, func(_ context.Context, file FolderFile) error {
-		processed = append(processed, file.Ref)
-		return nil
-	}, failOnReject(t))
-	require.NoError(t, err)
-	root, err := scanner.openRoot()
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, root.Close()) })
-	w := scanner.watcher
-	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0))
-	w.readDirError = func(rel string) error {
-		if rel == "nested" {
-			return os.ErrNotExist
-		}
-		return nil
-	}
-	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(50*time.Minute)))
-	w.readDirError = nil
-	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(59*time.Minute)))
-	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(time.Hour)))
-	require.Empty(t, processed, "settling restarts after an interruption")
-	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(69*time.Minute)))
-	require.Equal(t, []string{"nested/report.txt"}, processed)
-}
-
 func TestFolderWatchFutureMtimeMissingDirectoryKeepsAgeUntilNextScan(t *testing.T) {
 	source := writeTree(t, map[string]string{"nested/report.txt": "report"})
 	t0 := time.Now().Truncate(time.Second)
@@ -155,8 +122,14 @@ func TestFolderWatchFutureMtimeMissingDirectoryKeepsAgeUntilNextScan(t *testing.
 }
 
 func TestFolderWatchFutureMtimeMissingListedEntryKeepsAge(t *testing.T) {
-	for _, missing := range []string{"nested", "nested/report.txt"} {
-		t.Run(missing, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, parent, missing string
+	}{
+		{name: "missing directory", parent: "", missing: "nested"},
+		{name: "missing file", parent: "nested", missing: "nested/report.txt"},
+		{name: "listing failure", parent: "nested"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			source := writeTree(t, map[string]string{"nested/report.txt": "report"})
 			t0 := time.Now().Truncate(time.Second)
 			future := t0.Add(2 * time.Hour)
@@ -176,19 +149,25 @@ func TestFolderWatchFutureMtimeMissingListedEntryKeepsAge(t *testing.T) {
 			// A rename can preserve the file's fingerprint on filesystems without change times.
 			w.observeFile = func(source watchSource, _ bool) (watchFileState, error) { return source.observe(false) }
 			require.NoError(t, scanWatcherAt(t.Context(), w, root, t0))
-			original, moved := filepath.Join(source, filepath.FromSlash(missing)), filepath.Join(t.TempDir(), "moved")
-			w.beforeLstat = func(rel string) {
-				if rel == missing {
-					w.beforeLstat = nil
+			original, moved := filepath.Join(source, filepath.FromSlash(tc.missing)), filepath.Join(t.TempDir(), "moved")
+			w.readDirError = func(rel string) error {
+				if rel == tc.parent {
+					w.readDirError = nil
+					if tc.missing == "" {
+						return os.ErrNotExist
+					}
 					require.NoError(t, os.Rename(original, moved))
 				}
+				return nil
 			}
-			require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(30*time.Minute)))
-			require.NoError(t, os.Rename(moved, original))
-			require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(31*time.Minute)))
+			require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(50*time.Minute)))
+			if tc.missing != "" {
+				require.NoError(t, os.Rename(moved, original))
+			}
 			require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(59*time.Minute)))
-			require.Empty(t, processed)
 			require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(time.Hour)))
+			require.Empty(t, processed, "settling restarts after an interruption")
+			require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(69*time.Minute)))
 			require.Equal(t, []string{"nested/report.txt"}, processed)
 		})
 	}
