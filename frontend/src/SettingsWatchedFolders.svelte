@@ -50,6 +50,7 @@
   import * as api from "./generated/docbank.js";
   import { APIError } from "./api-transport.js";
   import SettingsField from "./SettingsField.svelte";
+  import TagLabel from "./TagLabel.svelte";
   import TagPicker from "./TagPicker.svelte";
   import { errorText, isStale, staleWrite } from "./settingsOptions.js";
 
@@ -92,6 +93,14 @@
     exclude_patterns: [],
     default_excludes: true,
   });
+  // Watches store tag names; a name missing from the catalog gets the neutral color.
+  const tagFor = (name: string): Tag =>
+    tags.items.find((tag) => tag.name === name) ?? {
+      id: "",
+      name,
+      revision: 1,
+      assignment_count: 0,
+    };
   function failure(cause: unknown) {
     if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
     error = errorText(cause);
@@ -182,7 +191,9 @@
 
 <SettingsSection title="Watched folders">
   <div class="watches">
-    {#if loading}<p><Spinner size={16} /> Loading…</p>
+    {#if loading}<p class="progress">
+        <span aria-hidden="true"><Spinner size={16} /></span> Loading…
+      </p>
     {:else if !saved}<p class="error" role="alert">{error}</p>
       <Button size="sm" onclick={() => void load()}>Try again</Button>
     {:else if form}
@@ -209,38 +220,40 @@
         </SettingsField>
         <SettingsField label="Tags">
           <div class="tags">
-            {#each form.tags as tag}<span
-                >{tag}
-                <button
+            {#each form.tags as tag}<span class="assigned-tag"
+                ><TagLabel tag={tagFor(tag)} size="sm" /><button
                   type="button"
+                  class="remove-tag"
                   aria-label={"Remove " + tag}
                   onclick={() => {
                     if (form) form.tags = form.tags.filter((name) => name !== tag);
-                  }}><XIcon size={14} aria-hidden="true" /></button
+                  }}><XIcon size={12} aria-hidden="true" /></button
                 ></span
               >{/each}
           </div>
-          <TagPicker
-            value=""
-            {session}
-            {onauthfailure}
-            bind:pending={tagPending}
-            tags={tags.items}
-            disabled={tags.loading || (!!tags.error && tags.items.length === 0)}
-            excludedTagIDs={tags.items
-              .filter((tag) => form?.tags.includes(tag.name))
-              .map((tag) => tag.id)}
-            title="Add tag"
-            placeholder="Add tag"
-            onchange={() => {}}
-            onpick={(tag, created) => {
-              if (created) tags.oncreated();
-              if (form && !form.tags.includes(tag.name)) form.tags = [...form.tags, tag.name];
-            }}
-          />
-          {#if tagPending}<p class="tag-pending" role="status">
-              <span aria-hidden="true"><Spinner size={14} /></span> Adding tag…
-            </p>{/if}
+          <div class="tag-add" class:pending={tagPending}>
+            <TagPicker
+              value=""
+              {session}
+              {onauthfailure}
+              bind:pending={tagPending}
+              tags={tags.items}
+              disabled={tags.loading || (!!tags.error && tags.items.length === 0)}
+              excludedTagIDs={tags.items
+                .filter((tag) => form?.tags.includes(tag.name))
+                .map((tag) => tag.id)}
+              title="Add tag"
+              placeholder="Add tag"
+              onchange={() => {}}
+              onpick={(tag, created) => {
+                if (created) tags.oncreated();
+                if (form && !form.tags.includes(tag.name)) form.tags = [...form.tags, tag.name];
+              }}
+            />
+            {#if tagPending}<p class="progress" role="status">
+                <span aria-hidden="true"><Spinner size={14} /></span> Adding tag…
+              </p>{/if}
+          </div>
           {#if tags.error}<div class="tags-error">
               <p role="status">Couldn't load tags</p>
               <Button size="sm" type="button" onclick={() => void tags.onload()}>Try again</Button>
@@ -284,16 +297,20 @@
       {#if saved.items.length === 0}<p>No watched folders</p>{/if}
       {#each saved.items as watch (watch.name)}
         <div class="watch">
-          <strong>{watch.name}</strong><span><span>{watch.source}</span> → {watch.destination}</span
-          >{#if watch.tags.length}<div class="tags">
-              {#each watch.tags as tag}<span class="tag">{tag}</span>{/each}
+          <div class="watch-head">
+            <strong>{watch.name}</strong>
+            <Button size="sm" onclick={() => edit(watch)}>Edit</Button>
+          </div>
+          <span><span>{watch.source}</span> → {watch.destination}</span>{#if watch.tags.length}<div
+              class="tags"
+            >
+              {#each watch.tags as tag}<TagLabel tag={tagFor(tag)} size="sm" />{/each}
             </div>{/if}
           {#if watch.exclude.length || watch.exclude_patterns.length}
             <span class="secondary"
               >Exclusions: {[...watch.exclude, ...watch.exclude_patterns].join(", ")}</span
             >
           {/if}
-          <Button size="sm" onclick={() => edit(watch)}>Edit</Button>
         </div>
       {/each}
       <Button size="sm" onclick={() => edit(blank(), true)}>Add folder</Button>
@@ -336,9 +353,11 @@
     border-bottom: 1px solid var(--border-muted);
     padding-bottom: var(--space-4);
   }
-  .watch :global(button) {
-    justify-self: start;
-    margin-top: var(--space-2);
+  .watch-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
   }
   /* Name and the tag search share the width of a Settings select. */
   form :global(.tag-picker),
@@ -351,12 +370,22 @@
     flex-wrap: wrap;
     gap: var(--space-2);
   }
-  .tag-pending {
+  .progress {
     display: flex;
     align-items: center;
     gap: var(--space-2);
-    margin-top: var(--space-2);
     color: var(--text-secondary);
+  }
+  .progress span {
+    display: flex;
+  }
+  .tag-add {
+    display: grid;
+    gap: var(--space-2);
+  }
+  /* The typed name is the tag being created, so it stays readable while locked. */
+  .pending :global(.kit-text-input--disabled) {
+    opacity: 1;
   }
   .actions,
   .tags-error,
@@ -394,30 +423,26 @@
   .tags:empty {
     display: none;
   }
-  .tags span,
-  .tag {
+  .assigned-tag {
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
-    padding: var(--space-1) var(--space-2);
-    border: 1px solid var(--border-default);
-    background: var(--bg-surface-hover);
-    border-radius: var(--radius-sm);
+    min-width: 0;
   }
-  .tags button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--space-1);
-    color: var(--text-secondary);
-    background: transparent;
-    border: 0;
-    border-radius: var(--radius-sm);
+  .remove-tag {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid var(--border-default);
+    border-radius: 50%;
+    background: var(--bg-surface);
+    color: var(--text-primary);
     cursor: pointer;
   }
-  .tags button:hover {
-    color: var(--text-primary);
-    background: var(--bg-surface);
+  .remove-tag:hover {
+    background: var(--bg-surface-hover);
   }
   form :global(.kit-checkbox) {
     min-height: 28px;
