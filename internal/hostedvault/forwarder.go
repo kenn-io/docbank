@@ -384,6 +384,17 @@ func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey, u
 		}
 		open.verified = true
 	}
+	// A provider can grant fewer actions than the open asked for. Asking
+	// again would only ask the person the same question, so the request is
+	// refused and the open keeps serving what it allows.
+	if upload && !slices.Contains(open.access.Actions, provider.ActionUpload) {
+		return provider.Access{}, refuse(http.StatusForbidden, "action_not_granted",
+			"Provider %s did not approve this computer to add documents to this vault", open.name)
+	}
+	if !upload && !slices.Contains(open.access.Actions, provider.ActionRead) {
+		return provider.Access{}, refuse(http.StatusForbidden, "action_not_granted",
+			"Provider %s did not approve this computer to read this vault", open.name)
+	}
 	return *open.access, nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,6 +65,8 @@ type hostingService struct {
 	refusal  provider.Status
 	// stallRelease makes the next release wait until Docbank gives up.
 	stallRelease bool
+	// grantOnly, when set, limits every grant to these of the asked actions.
+	grantOnly []provider.Action
 	// loseOpen grants the next open but loses the answer on its way back.
 	loseOpen bool
 	// duringDocument runs while the vault holds a document request, before
@@ -136,9 +139,13 @@ func (s *hostingService) exchange(ctx context.Context, helper []string, request 
 	response := provider.Response{Version: provider.Version, Operation: request.Operation, RequestID: request.RequestID}
 	issue := func(open uuid.UUID, generation int64) *provider.Access {
 		s.next++
-		s.opens[open] = grant{fmt.Sprintf("credential-%d", s.next), generation, request.Actions}
+		actions := request.Actions
+		if s.grantOnly != nil {
+			actions = slices.DeleteFunc(slices.Clone(actions), func(a provider.Action) bool { return !slices.Contains(s.grantOnly, a) })
+		}
+		s.opens[open] = grant{fmt.Sprintf("credential-%d", s.next), generation, actions}
 		return &provider.Access{
-			Actions: request.Actions, Mount: s.mount(), Credential: s.opens[open].credential, Generation: generation,
+			Actions: actions, Mount: s.mount(), Credential: s.opens[open].credential, Generation: generation,
 			ExpiresAt: s.now.Add(credentialLife), ApprovalExpiresAt: s.now.Add(90 * 24 * time.Hour),
 		}
 	}
@@ -650,4 +657,44 @@ func TestForwarderEndsOtherOpensWhileOneReleaseStalls(t *testing.T) {
 		require.ErrorIs(t, forwarder.Close(ctx), context.DeadlineExceeded)
 	})
 	require.Len(t, service.opens, 1, "only the stalled open is left")
+}
+
+// A provider can approve fewer actions than Docbank asked for. Docbank
+// refuses what the grant does not cover, keeps serving what it does, and does
+// not ask the person the same question again.
+func TestForwarderServesOnlyTheActionsTheProviderGranted(t *testing.T) {
+	t.Parallel()
+	read := func(forwarder *hostedvault.Forwarder, service *hostingService) *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	}
+	upload := func(forwarder *hostedvault.Forwarder, service *hostingService) *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodPost, service.path("/api/v1/uploads?parent_path=/&name=a.txt"), "hello")
+	}
+
+	t.Run("read only", func(t *testing.T) {
+		t.Parallel()
+		service := newHostingService(t)
+		service.approved, service.grantOnly = true, []provider.Action{provider.ActionRead}
+		forwarder := service.forwarder(t)
+		require.Equal(t, http.StatusOK, read(forwarder, service).Code)
+		requireRefused(t, upload(forwarder, service), http.StatusForbidden, "action_not_granted")
+		require.Equal(t, []provider.Action{provider.ActionRead, provider.ActionUpload}, service.asked[4].Actions)
+		requireRefused(t, upload(forwarder, service), http.StatusForbidden, "action_not_granted")
+		require.Equal(t, http.StatusOK, read(forwarder, service).Code)
+		require.Len(t, service.operations(), 5, "the person is not asked again")
+		require.NotContains(t, service.bodies, "hello", "no upload reaches the vault")
+	})
+
+	t.Run("upload only", func(t *testing.T) {
+		t.Parallel()
+		service := newHostingService(t)
+		service.approved = true
+		forwarder := service.forwarder(t)
+		require.Equal(t, http.StatusOK, read(forwarder, service).Code)
+		service.grantOnly = []provider.Action{provider.ActionUpload}
+		require.Equal(t, http.StatusOK, upload(forwarder, service).Code)
+		requireRefused(t, read(forwarder, service), http.StatusForbidden, "action_not_granted")
+		require.Len(t, service.received, 2, "no read reaches the vault with an upload-only credential")
+		require.Len(t, service.operations(), 5)
+	})
 }

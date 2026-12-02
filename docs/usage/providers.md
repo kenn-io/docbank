@@ -93,7 +93,9 @@ On the first request for a vault, the daemon asks the provider's helper to open
 it for `read`. The first upload, `POST .../api/v1/uploads`, replaces that open
 with one for `read` and `upload`, which then serves reads and uploads alike.
 The provider can ask you to approve each open, so you approve reading once and,
-if you upload, reading and adding once more.
+if you upload, reading and adding once more. When the provider approves less
+than the open asked for, the daemon serves what it approved and refuses the
+rest with `action_not_granted` until that open ends.
 
 The daemon keeps the credential in memory only and replaces it through the
 helper before it expires. When the daemon stops, it ends every open so those
@@ -112,6 +114,7 @@ Refusals from the daemon are JSON problem documents with `status`, `code`, and
 | `approval_required` | 403 | The provider needs your approval. The answer also has `approval_url`, the page where you decide. Open it, approve, and send the request again. |
 | `sign_in_required` | 403 | Sign in to the provider's own application, then send the request again. |
 | `access_denied` | 403 | The provider does not let this computer use the vault. |
+| `action_not_granted` | 403 | The provider approved this computer for the vault, but not to read it or not to add documents, whichever the request needs. |
 | `provider_unknown`, `vault_unknown` | 404 | No connection has that name, or the provider lists no vault with that ID. |
 | `provider_unavailable`, `credential_refused`, `open_replaced` | 503 | Temporary problem. Send the request again. |
 | `vault_unreachable` | 502 | The daemon could not reach the vault's address. |
