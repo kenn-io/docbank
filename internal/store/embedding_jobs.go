@@ -536,10 +536,14 @@ func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints 
 		return false, err
 	}
 	var pending bool
-	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM embedding_jobs j
-		WHERE j.state IN ('failed','retry_wait','running') AND j.failure_code='provider_unavailable'
-		AND `+s.embeddingJobEligibleSQL("$1")+`)`, string(executable)).Scan(&pending)
+	err = s.db.QueryRowContext(ctx, s.embeddingProviderRetryPendingSQL(), string(executable)).Scan(&pending)
 	return pending, err
+}
+
+func (s *Store) embeddingProviderRetryPendingSQL() string {
+	return `SELECT EXISTS(SELECT 1 FROM embedding_jobs j
+		WHERE j.state IN ('failed','retry_wait','running') AND j.failure_code='provider_unavailable'
+		AND ` + s.embeddingJobEligibleSQL("$1") + `)`
 }
 
 func (s *Store) RenewEmbeddingWork(ctx context.Context, claim EmbeddingJobClaim, at time.Time, lease time.Duration) (EmbeddingJobClaim, error) {

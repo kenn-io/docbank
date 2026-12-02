@@ -442,6 +442,71 @@ func checkEmbeddingJobUnavailableRecovery(t *testing.T, open func(*testing.T) *S
 	}
 }
 
+func checkEmbeddingProviderRetryPendingPlan(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
+	request := embeddingJobTestRequest(t, s, version, profile, "retry-lookup")
+	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	_, err = s.db.ExecContext(t.Context(), `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<10000)
+		INSERT INTO embedding_jobs (job_id,vault_uid,content_version_id,profile_fingerprint,binding_id,input_kind,generation_id,
+			vector_space_id,principal,scope,authorization_grant_id,authorization_incarnation_id,authorization_revocation_fence,
+			state,available_at,failure_code,created_at,updated_at)
+		SELECT 'unrelated-' || CAST(i AS TEXT),vault_uid,content_version_id,profile_fingerprint,binding_id,input_kind,generation_id,
+			vector_space_id,principal,scope,authorization_grant_id,authorization_incarnation_id,authorization_revocation_fence+i,
+			'failed',available_at,'input_rejected',created_at,updated_at
+		FROM seq CROSS JOIN embedding_jobs WHERE job_id=$1`, job.ID)
+	require.NoError(t, err)
+	fingerprints := []string{request.Descriptor.Fingerprint}
+	pending, err := s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
+	require.NoError(t, err)
+	require.False(t, pending)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET state='retry_wait',failure_code='provider_unavailable' WHERE job_id=$1`, job.ID)
+	require.NoError(t, err)
+	pending, err = s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
+	require.NoError(t, err)
+	require.True(t, pending)
+
+	err = s.withReadTx(t.Context(), func(tx *sql.Tx) error {
+		prefix := "EXPLAIN QUERY PLAN "
+		if s.postgresSchema != "" {
+			if _, err := tx.ExecContext(t.Context(), "SET LOCAL enable_seqscan=off"); err != nil {
+				return err
+			}
+			prefix = "EXPLAIN (COSTS OFF) "
+		}
+		rows, err := tx.QueryContext(t.Context(), prefix+s.embeddingProviderRetryPendingSQL(), `["`+request.Descriptor.Fingerprint+`"]`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		var lines []string
+		for rows.Next() {
+			var line string
+			if s.postgresSchema != "" {
+				err = rows.Scan(&line)
+			} else {
+				var id, parent, unused int
+				err = rows.Scan(&id, &parent, &unused, &line)
+			}
+			if err != nil {
+				return err
+			}
+			lines = append(lines, line)
+		}
+		plan := strings.Join(lines, "\n")
+		assert.Contains(t, plan, "embedding_jobs_failure_state", "retry lookup must avoid scanning unrelated failures")
+		if s.postgresSchema != "" {
+			assert.Regexp(t, `Index Cond:.*failure_code`, plan)
+		} else {
+			assert.Contains(t, plan, "failure_code=? AND state=?")
+		}
+		return rows.Err()
+	})
+	require.NoError(t, err)
+}
+
 func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()

@@ -2209,6 +2209,7 @@ var backendSuites = []backendSuite{
 		}},
 		{"EmbeddingJobLeaseCannotRenewAfterExpiry", func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newPostgresQueryStore) }},
 		{"EmbeddingJobUnavailableRecovery", func(t *testing.T) { t.Helper(); checkEmbeddingJobUnavailableRecovery(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobUnavailableRecovery(t, newPostgresQueryStore) }},
+		{"EmbeddingProviderRetryPendingPlan", func(t *testing.T) { t.Helper(); checkEmbeddingProviderRetryPendingPlan(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingProviderRetryPendingPlan(t, newPostgresQueryStore) }},
 		{"EmbeddingJobProviderUnavailableRetryBudgetIsDurable", func(t *testing.T) {
 			t.Helper()
 			checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t, newTestStore)
