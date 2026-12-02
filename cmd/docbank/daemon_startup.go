@@ -547,7 +547,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}}
 	srv := api.NewServer(api.Deps{
 		Hosted: hostedVaults,
-		Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
+		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
 		Settings:           liveSettings,
 		RestartForSettings: restarter.launch,
 		EmailPDFStatus:     emailPDF.status,
