@@ -513,7 +513,9 @@ func TestEmbeddingWorkerContinuesRepairBeforeClaim(t *testing.T) {
 	t.Parallel()
 	fixture := newEmbeddingWorkerFixture(t)
 	pages := 0
-	fixture.catalog.repairPage = func() bool {
+	var repairTimes []time.Time
+	fixture.catalog.repairPage = func(at time.Time) bool {
+		repairTimes = append(repairTimes, at)
 		pages++
 		return pages < 3
 	}
@@ -521,6 +523,7 @@ func TestEmbeddingWorkerContinuesRepairBeforeClaim(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, processed)
 	require.Equal(t, 3, pages)
+	require.Equal(t, []time.Time{fixture.now, fixture.now, fixture.now}, repairTimes)
 	assert.Equal(t, []string{"reconcile", "repair", "repair", "repair", "claim"}, fixture.catalog.catalogEvents())
 }
 
@@ -700,7 +703,7 @@ type embeddingWorkerFakeCatalog struct {
 	writeRevision                   func() uint64
 	reconcilePage                   func(store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error)
 	reconcileError                  func() error
-	repairPage                      func() bool
+	repairPage                      func(time.Time) bool
 	mu                              sync.Mutex
 	queue                           []EmbeddingWork
 	nextEpoch                       int64
@@ -749,14 +752,14 @@ func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, r
 	}
 	return store.EmbeddingReconcileResult{}, nil
 }
-func (c *embeddingWorkerFakeCatalog) RepairEmbeddingWork(context.Context, time.Time) (bool, error) {
+func (c *embeddingWorkerFakeCatalog) RepairEmbeddingWork(_ context.Context, at time.Time) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.repairPage == nil {
 		return false, nil
 	}
 	c.events = append(c.events, "repair")
-	return c.repairPage(), nil
+	return c.repairPage(at), nil
 }
 func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWork(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	c.mu.Lock()

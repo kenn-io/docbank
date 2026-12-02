@@ -292,7 +292,7 @@ func checkEmbeddingJobClockStepBounded(t *testing.T, open func(*testing.T) *Stor
 	require.False(t, found)
 }
 
-func TestEmbeddingJobClockStepConcurrentFailure(t *testing.T) {
+func TestEmbeddingJobClockStepRetryCapIncludesWriterWait(t *testing.T) {
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, newTestStore(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "clock-concurrent")
@@ -352,16 +352,22 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	firstRequest := embeddingJobTestRequest(t, s, versionID, profile, "target-first")
 	secondRequest := embeddingJobTestRequest(t, s, versionID, profile, "target-second")
+	thirdRequest := embeddingJobTestRequest(t, s, versionID, profile, "target-third")
 	first, err := s.EnqueueEmbeddingJob(t.Context(), firstRequest)
 	require.NoError(t, err)
 	second, err := s.EnqueueEmbeddingJob(t.Context(), secondRequest)
 	require.NoError(t, err)
-	future := time.Now().UTC().Add(time.Hour).Format(timestampLayout)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET available_at=$1 WHERE job_id=$2`, future, first.ID)
+	third, err := s.EnqueueEmbeddingJob(t.Context(), thirdRequest)
+	require.NoError(t, err)
+	at := time.Now().UTC()
+	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET available_at=$1 WHERE job_id=$2`, at.Add(-time.Minute).Format(timestampLayout), first.ID)
+	require.NoError(t, err)
+	future := at.Add(time.Hour).Format(timestampLayout)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET available_at=$1 WHERE job_id=$2`, future, third.ID)
 	require.NoError(t, err)
 
 	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
-		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint})
+		"target-worker", at, 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, second.ID, claim.AttemptID)
@@ -370,7 +376,7 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 	require.NoError(t, err)
 	require.Equal(t, "queued", firstStatus.State)
 	var available string
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT available_at FROM embedding_jobs WHERE job_id=$1`, first.ID).Scan(&available))
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT available_at FROM embedding_jobs WHERE job_id=$1`, third.ID).Scan(&available))
 	require.Equal(t, future, available)
 }
 
