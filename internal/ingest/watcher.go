@@ -313,6 +313,7 @@ type Watcher struct {
 	logger           *slog.Logger
 	now              func() time.Time
 	beforeDescend    func(string)
+	beforeLstat      func(string)
 	beforeObserve    func(string)
 	observeFile      func(watchSource, bool) (watchFileState, error)
 	beforeRebind     func(string)
@@ -1359,6 +1360,9 @@ func (w *Watcher) scanDirectory(
 			}
 			continue
 		}
+		if w.beforeLstat != nil {
+			w.beforeLstat(rel)
+		}
 		info, err := dir.Lstat(entry.Name())
 		if err != nil {
 			if inventory != nil {
@@ -1370,6 +1374,7 @@ func (w *Watcher) scanDirectory(
 				return fmt.Errorf("checking entry %q: %w", rel, err)
 			}
 			if transientWatchObservationError(err) && !w.reportsHeldEntry(err) {
+				w.retainInterruptedTree(rel, seen)
 				continue
 			}
 			if w.reject != nil {
@@ -1410,12 +1415,7 @@ func (w *Watcher) scanDirectory(
 				}
 				if errors.Is(err, ErrSourceChanged) ||
 					(transientWatchObservationError(err) && !w.reportsHeldEntry(err)) {
-					w.interruptSettlingTree(rel)
-					for ref := range w.observations {
-						if strings.HasPrefix(ref, rel+"/") {
-							seen[ref] = struct{}{}
-						}
-					}
+					w.retainInterruptedTree(rel, seen)
 					continue
 				}
 				if w.reject != nil {
@@ -1732,6 +1732,15 @@ func (w *Watcher) interruptSettlingTree(rel string) {
 	for ref := range w.observations {
 		if rel == "" || ref == rel || strings.HasPrefix(ref, prefix) {
 			w.interruptSettling(ref)
+		}
+	}
+}
+
+func (w *Watcher) retainInterruptedTree(rel string, seen map[string]struct{}) {
+	w.interruptSettlingTree(rel)
+	for ref := range w.observations {
+		if ref == rel || strings.HasPrefix(ref, rel+"/") {
+			seen[ref] = struct{}{}
 		}
 	}
 }
