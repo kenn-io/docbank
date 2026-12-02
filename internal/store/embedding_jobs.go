@@ -378,6 +378,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	if !validRenditionWorkerOwner(owner) || at.IsZero() || lease <= 0 || len(fingerprints) == 0 {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, errors.New("embedding claim is invalid")
 	}
+	d := metadataJSONDialect{s.postgresSchema != ""}
 	executable, err := json.Marshal(fingerprints)
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
@@ -436,7 +437,18 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			var state string
 			var count int
 			var expiredEpoch int64
-			err := tx.QueryRowContext(ctx, s.embeddingClaimSQL(), args...).Scan(&claimedID, &state, &count, &expiredEpoch)
+			err := tx.QueryRowContext(ctx, `SELECT j.job_id,j.state,j.claim_count,j.claim_epoch FROM embedding_jobs j
+			WHERE ($1='' OR j.job_id=$2)
+			AND (j.state IN ('queued','retry_wait','running') OR (j.state='failed' AND j.failure_code='provider_unavailable')) AND j.available_at<=$3
+			AND (j.state<>'running' OR j.lease_expires_at<=$4)
+			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=`+storedStringSQL(s.postgresSchema != "", "j.job_id")+`
+			    AND r.active=1 AND r.expires_at>$5)
+			AND `+s.embeddingJobEligibleSQL("$6")+`
+			AND NOT EXISTS(SELECT 1 FROM `+d.arrayValues("$7")+`
+			      WHERE `+d.text("value", "profile")+`=j.profile_fingerprint
+			        AND `+d.text("value", "name")+`=j.binding_id)
+			AND j.job_id NOT IN (SELECT value FROM `+d.arrayValues("$8")+`)
+			ORDER BY j.available_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
@@ -490,23 +502,6 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 		return nil
 	})
 	return claim, work, found, err
-}
-
-func (s *Store) embeddingClaimSQL() string {
-	d := metadataJSONDialect{s.postgresSchema != ""}
-	return `SELECT j.job_id,j.state,j.claim_count,j.claim_epoch FROM embedding_jobs j
-		WHERE ($1='' OR j.job_id=$2)
-		AND (j.state IN ('queued','retry_wait','running') OR (j.state='failed' AND j.failure_code='provider_unavailable'))
-		AND j.available_at<=$3
-		AND (j.state<>'running' OR j.lease_expires_at<=$4)
-		AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=` + storedStringSQL(s.postgresSchema != "", "j.job_id") + `
-		  AND r.active=1 AND r.expires_at>$5)
-		AND ` + s.embeddingJobEligibleSQL("$6") + `
-		AND NOT EXISTS(SELECT 1 FROM ` + d.arrayValues("$7") + `
-		  WHERE ` + d.text("value", "profile") + `=j.profile_fingerprint
-		    AND ` + d.text("value", "name") + `=j.binding_id)
-		AND j.job_id NOT IN (SELECT value FROM ` + d.arrayValues("$8") + `)
-		ORDER BY j.available_at,j.job_id LIMIT 1`
 }
 
 // providerRetryAt paces a job that has spent its claim budget on provider
