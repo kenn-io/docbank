@@ -124,7 +124,7 @@ func TestNumberedMigrationsMatchCanonicalSchema(t *testing.T) {
 	// Schema version 4 predates document validity declarations. Keep that
 	// boundary explicit so the declaration migration cannot be folded backward.
 	require.GreaterOrEqual(t, len(migrations), 5)
-	require.Equal(t, "000005_document_validity_declarations", migrations[4].name)
+	require.Equal(t, "000005_document_validity_declarations.up.sql", migrations[4].name)
 	require.NotContains(t, migrations[3].ddl, "node_supersessions")
 	schema := pgx.Identifier{numbered.Schema}.Sanitize()
 	versionOne := strings.NewReplacer("{{schema}}", schema, "{{fingerprint}}", migrations[0].fingerprint)
