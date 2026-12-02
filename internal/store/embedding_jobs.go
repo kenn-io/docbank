@@ -301,7 +301,7 @@ func (s *Store) embeddingJobsForVersionProfile(ctx context.Context, versionID,
 	if err != nil {
 		return nil, err
 	}
-	query := `SELECT j.job_id,j.content_version_id,j.profile_fingerprint,j.binding_id,j.state,j.failure_code,
+	query := `SELECT j.job_id,j.content_version_id,j.profile_fingerprint,j.binding_id,j.state,j.failure_code,j.claim_count,
 		j.authorization_grant_id,j.authorization_incarnation_id,j.authorization_revocation_fence
 		FROM embedding_jobs j JOIN embedding_input_generations g ON g.generation_id=j.generation_id
 		WHERE j.content_version_id=$1 AND j.profile_fingerprint=$2
@@ -330,7 +330,7 @@ func (s *Store) embeddingJobsForVersionProfile(ctx context.Context, versionID,
 		var status EmbeddingJobStatus
 		var failure sql.NullString
 		if err := rows.Scan(&status.ID, &status.ContentVersionID, &status.ProfileFingerprint,
-			&status.BindingID, &status.State, &failure, &status.AuthorizationGrantID,
+			&status.BindingID, &status.State, &failure, &status.ClaimCount, &status.AuthorizationGrantID,
 			&status.AuthorizationIncarnationID,
 			&status.AuthorizationRevocationFence); err != nil {
 			return nil, err

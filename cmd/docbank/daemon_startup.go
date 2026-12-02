@@ -566,6 +566,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	})
 	addCleanup(func(context.Context) { srv.Close() })
 
+	embeddingRuntimeRegistry := processingService.EmbeddingRuntimes()
 	vault := &daemonVault{
 		srv: srv,
 		pendingIdle: func(ctx context.Context) (bool, error) {
@@ -578,7 +579,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 					return pending, err
 				}
 			}
-			return pdfText.Pending(ctx)
+			pending, err := pdfText.Pending(ctx)
+			if pending || err != nil {
+				return pending, err
+			}
+			return s.EmbeddingProviderRetryPending(ctx, embeddingRuntimeRegistry.Fingerprints())
 		},
 		startMaintenance: func() error {
 			return startStoreMaintenanceJobs(jobSupervisor, s, operationGate, logger)
@@ -612,7 +617,6 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if err := jobSupervisor.StartWorker("text:pdf", func(ctx context.Context) error { return pdfText.Backfill(ctx, logger) }); err != nil {
 		return nil, err
 	}
-	embeddingRuntimeRegistry := processingService.EmbeddingRuntimes()
 	if err := startEmailPDFRuntime(
 		emailPDF, cfg, jobSupervisor, s, blobs, layout.BlobTmpDir(), layout.EmailPDFSpoolDir(),
 		runtimeRegistry, operationGate, logger,
