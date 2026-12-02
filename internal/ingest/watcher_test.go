@@ -419,22 +419,6 @@ func TestWatcherWaitsForStabilityAndUpdatesTheSameMovedNode(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, expectedUpdatedContent, sourceBytes)
 
-	// Recreating the rule with the same name and a new source keeps its cursor.
-	newSource := writeTree(t, map[string]string{"sub/session.jsonl": "new source content\n"})
-	newConfig := watcher.config
-	newConfig.Source = newSource
-	recreated, err := NewWatcher(ing, t.TempDir(), newConfig, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
-	recreatedRoot := openWatcherRoot(t, recreated)
-	require.NoError(t, scanWatcherAt(t.Context(), recreated, recreatedRoot, t0.Add(60*time.Second)))
-	require.NoError(t, scanWatcherAt(t.Context(), recreated, recreatedRoot, t0.Add(70*time.Second)))
-	afterRecreate, err := ing.Store.NodeByID(t.Context(), node.ID)
-	require.NoError(t, err)
-	assert.Equal(t, moved.ID, afterRecreate.ID)
-	assert.Equal(t, manuallyEdited.Revision+1, afterRecreate.Revision)
-	_, total, err = ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
-	require.NoError(t, err)
-	assert.Equal(t, 4, total)
 }
 
 func TestWatcherWildcardExclusionRemainsLiteral(t *testing.T) {

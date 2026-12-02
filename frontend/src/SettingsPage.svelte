@@ -52,19 +52,18 @@
     { id: "watched-folders", label: "Watched folders", icon: FolderIcon },
     { id: "protected-folders", label: "Protected folders", icon: ShieldCheckIcon },
   ];
-  let page = $state<HTMLDivElement>();
-  function revealActiveCategory() {
-    page
-      ?.querySelector<HTMLElement>('.kit-settings__nav-item[aria-current="true"]')
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }
-  $effect(() => {
-    void section;
-    revealActiveCategory();
-  });
   $effect(() => {
     if (location.hash !== `#${section}`)
       history.replaceState(history.state, "", `${location.pathname}${location.search}#${section}`);
+  });
+
+  // The selected category past the narrow strip's edge scrolls into view.
+  let page = $state<HTMLDivElement>();
+  $effect(() => {
+    void section;
+    page
+      ?.querySelector(`[aria-current="true"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
 
   // Edge state for the narrow strip's fades. A category cut by the start edge
@@ -147,8 +146,6 @@
     }
   }
 </script>
-
-<svelte:window onresize={revealActiveCategory} />
 
 <div class="settings-page" bind:this={page}>
   <SettingsLayout {categories} bind:active={section}>
@@ -285,10 +282,6 @@
   }
 
   @media (max-width: 760px) {
-    .settings-page :global(.kit-settings__title) {
-      margin-left: calc(var(--space-6) - var(--space-5));
-    }
-
     /* Keep the heading on its own row so only the categories scroll. */
     .settings-page :global(.kit-settings__sidebar) {
       flex-direction: column;

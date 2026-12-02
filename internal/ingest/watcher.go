@@ -939,12 +939,7 @@ func WatchBindingOverlap(ctx context.Context, watches []config.WatchConfig, bind
 	if binding.Kind != "filesystem" {
 		return "", false, nil
 	}
-	seen := make(map[string]bool)
 	for _, watch := range watches {
-		if seen[watch.Source] {
-			continue
-		}
-		seen[watch.Source] = true
 		overlap, err := PathsOverlap(ctx, watch.Source, binding.Path)
 		if err != nil && !CheckoutPathMissing(err) {
 			return watch.Name, false, err

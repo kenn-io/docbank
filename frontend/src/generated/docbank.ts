@@ -8583,7 +8583,6 @@ export interface SavedWatches {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   items: WatchSettings[];
-  pending_names: string[];
   restart_required: boolean;
 }
 

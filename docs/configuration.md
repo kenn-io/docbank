@@ -365,7 +365,7 @@ or process manager. This is a fixed bearer, not OAuth. See
 
 ### Watched inboxes
 
-Each `[[watch]]` entry tells the daemon to scan one local directory recursively. You can also add and edit watched folders in Settings. Restart Docbank after saving a change. Removing a watch leaves its archived documents in place. Destination and tag changes apply to new imports.
+Each `[[watch]]` entry tells the daemon to scan one local directory recursively. You can also add and edit watched folders in Settings.
 By default, settled mode polls at `scan_interval`. To read files promptly after
 filesystem notifications with periodic reconciliation at the same interval, set
 `capture_on_change = true`.
@@ -472,8 +472,7 @@ Other permission or native observation failures stop the watch with a job error.
 Docbank identifies each watched source by `(name, relative source path)`. If you
 move the local `source` root, keep the watch name. Later content changes then
 continue adding versions to the same Docbank node, even if someone moved that
-node in the virtual tree. Removing and recreating the same watch name keeps this
-match. Choose a new name for independent imports.
+node in the virtual tree.
 
 A live, unambiguous source rename can move that watch cursor to the current
 relative path while keeping its original provenance and archived virtual

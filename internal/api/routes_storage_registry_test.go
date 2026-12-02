@@ -455,25 +455,3 @@ func TestStorageRegistrationRejectsWatchSavedAfterPreview(t *testing.T) {
 	require.Equal(t, http.StatusConflict, resp.StatusCode, body)
 	require.Contains(t, body, `"code":"storage_namespace_overlap"`)
 }
-
-func TestWatchSaveRejectsRegisteredStorage(t *testing.T) {
-	t.Parallel()
-	source := t.TempDir()
-	namespace := filepath.Join(source, "archive")
-	ts, _ := newTestServer(t, func(d *api.Deps) {
-		d.Cfg.StoreBindings = map[string]config.StoreBindingConfig{"archive": {Kind: "filesystem", Path: namespace}}
-		d.BlobRegistry = blob.NewRegistry(t.Context(), d.Store.VaultID(), d.Cfg.StoreBindings, nil)
-		t.Cleanup(func() { require.NoError(t, d.BlobRegistry.Close()) })
-	})
-	resp, body := do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "archive", "binding": "archive"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var preview api.BlobStorePreview
-	require.NoError(t, json.Unmarshal([]byte(body), &preview))
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores", nil, map[string]any{"preview_token": preview.PreviewToken})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
-	require.Contains(t, body, "overlaps storage binding")
-}

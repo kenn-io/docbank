@@ -24,15 +24,12 @@
     watchRefresh: number;
   } = $props();
   let saved = $state<api.SavedWatches>();
-  let running = $state<api.WatchedInbox[]>([]);
   let tags = $state<api.Tag[]>([]);
   let form = $state<api.WatchSettings>();
   let adding = $state(false);
-  let confirming = $state(false);
   let loading = $state(true);
   let busy = $state(false);
   let error = $state("");
-  let destinationError = $state("");
   let exclusions = $state("");
   let patterns = $state("");
   const blank = (): api.WatchSettings => ({
@@ -57,12 +54,8 @@
   async function load() {
     loading = true;
     error = "";
-    destinationError = "";
     try {
-      const [next, status] = await Promise.all([
-        api.getSettingsWatches({ session }),
-        api.listWatchedInboxes({ session }),
-      ]);
+      const next = await api.getSettingsWatches({ session });
       const catalog: api.Tag[] = [];
       for (let offset = 0; ; offset += 1000) {
         const page = await api.listTags({ limit: 1000, offset }, { session });
@@ -70,7 +63,6 @@
         if (catalog.length >= page.total || page.items.length === 0) break;
       }
       saved = next;
-      running = status.items;
       tags = catalog;
     } catch (cause) {
       failure(cause);
@@ -81,19 +73,12 @@
   function edit(watch: api.WatchSettings, isNew = false) {
     form = { ...watch, tags: [...watch.tags] };
     adding = isNew;
-    confirming = false;
     exclusions = watch.exclude.join("\n");
     patterns = watch.exclude_patterns.join("\n");
     error = "";
-    destinationError = "";
   }
   async function save(remove = false) {
     if (!form) return;
-    destinationError = "";
-    if (!remove && !form.destination.startsWith("/")) {
-      destinationError = "Destination must start with /, for example /Inbox.";
-      return;
-    }
     busy = true;
     error = "";
     try {
@@ -125,44 +110,18 @@
       <form
         onsubmit={(event) => {
           event.preventDefault();
-          if (!confirming) void save();
+          void save();
         }}
       >
-        <SettingsField
-          label="Name"
-          id="watch-name"
-          hint={adding
-            ? "A reused name updates existing documents at matching relative paths. Choose a new name for independent imports."
-            : "The name cannot be changed."}
-          ><TextInput
-            id="watch-name"
-            bind:value={form.name}
-            disabled={!adding}
-            required
-          /></SettingsField
-        >
-        <SettingsField
-          label="Source"
-          id="watch-source"
-          hint={adding
-            ? "A folder on the Docbank computer."
-            : "Matching relative paths continue updating existing documents when the source changes."}
-          ><TextInput id="watch-source" bind:value={form.source} required block /></SettingsField
-        >
-        <SettingsField
-          label="Destination"
-          id="watch-destination"
-          hint="Destination and tag changes apply to new imports."
-          error={destinationError}
-          ><TextInput
-            id="watch-destination"
-            bind:value={form.destination}
-            required
-            block
-            invalid={!!destinationError}
-            oninput={() => (destinationError = "")}
-          /></SettingsField
-        >
+        <SettingsField label="Name" id="watch-name">
+          <TextInput id="watch-name" bind:value={form.name} disabled={!adding} required />
+        </SettingsField>
+        <SettingsField label="Source" id="watch-source">
+          <TextInput id="watch-source" bind:value={form.source} required block />
+        </SettingsField>
+        <SettingsField label="Destination" id="watch-destination">
+          <TextInput id="watch-destination" bind:value={form.destination} required block />
+        </SettingsField>
         <SettingsField label="Tags">
           <div class="tags">
             {#each form.tags as tag}<span
@@ -206,35 +165,23 @@
           ></SettingsField
         >
         {#if error}<p class="error" role="alert">{error}</p>{/if}
-        {#if !confirming}<div class="actions">
-            <Button size="sm" type="submit" {busy}>Save</Button><Button
-              size="sm"
-              type="button"
-              onclick={() => (form = undefined)}>Cancel</Button
-            >{#if !adding}<Button size="sm" type="button" onclick={() => (confirming = true)}
-                >Remove folder</Button
-              >{/if}
-          </div>{/if}
-        {#if confirming}
-          <p>Remove {form.name}? Archived documents stay in Docbank.</p>
-          <div class="actions">
-            <Button
+        <div class="actions">
+          <Button size="sm" type="submit" {busy}>Save</Button>
+          <Button size="sm" type="button" onclick={() => (form = undefined)}>Cancel</Button>
+          {#if !adding}<Button
               size="sm"
               type="button"
               tone="danger"
               surface="solid"
               {busy}
-              onclick={() => void save(true)}>Remove</Button
-            ><Button size="sm" type="button" onclick={() => (confirming = false)}
-              >Keep folder</Button
-            >
-          </div>
-        {/if}
+              onclick={() => void save(true)}>Remove folder</Button
+            >{/if}
+        </div>
+        {#if !adding}<p>Archived documents stay in Docbank.</p>{/if}
       </form>
     {:else}
       {#if saved.items.length === 0}<p>No watched folders</p>{/if}
       {#each saved.items as watch (watch.name)}
-        {@const current = running.find((item) => item.name === watch.name)}
         <div class="watch">
           <strong>{watch.name}</strong><span><span>{watch.source}</span> → {watch.destination}</span
           >{#if watch.tags.length}<div class="tags">
@@ -245,15 +192,6 @@
               >Exclusions: {[...watch.exclude, ...watch.exclude_patterns].join(", ")}</span
             >
           {/if}
-          {#if saved.pending_names.includes(watch.name)}<span class="pending">Changes pending</span
-            >{/if}
-          <span class="secondary">Current watch: {current?.job?.status ?? "Not running"}</span>
-          {#if current?.job?.error}<span class="error"
-              >Current watch error: {current.job.error}</span
-            >{/if}
-          {#if current?.tag_error}<span class="error"
-              >Current watch tag error: {current.tag_error}</span
-            >{/if}
           <Button size="sm" onclick={() => edit(watch)}>Edit</Button>
         </div>
       {/each}
@@ -358,14 +296,6 @@
   }
   .checkbox input {
     margin: 0;
-  }
-  .pending {
-    justify-self: start;
-    padding: var(--space-1) var(--space-2);
-    border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--accent-amber) 15%, transparent);
-    color: color-mix(in srgb, var(--accent-amber) 65%, var(--text-primary));
-    font-weight: var(--font-weight-medium);
   }
   .secondary {
     color: var(--text-secondary);
