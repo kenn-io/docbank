@@ -17,10 +17,8 @@ import (
 
 var ErrEmbeddingJobFenced = errors.New("embedding job claim is fenced")
 
-const embeddingJobMaxClaims = 3
-
 // EmbeddingJobMaxClaims is the foreground provider retry budget.
-const EmbeddingJobMaxClaims = embeddingJobMaxClaims
+const EmbeddingJobMaxClaims = 3
 
 type EmbeddingJobRequest struct {
 	RetryUnavailable bool
@@ -459,7 +457,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			if err != nil {
 				return err
 			}
-			if state != "running" || count < embeddingJobMaxClaims {
+			if state != "running" || count < EmbeddingJobMaxClaims {
 				break
 			}
 			// No live attempt remains to report a result. Retire only the

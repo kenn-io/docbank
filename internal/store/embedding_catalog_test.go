@@ -419,7 +419,7 @@ func checkEmbeddingJobUnavailableRecovery(t *testing.T, open func(*testing.T) *S
 			fingerprints := []string{request.Descriptor.Fingerprint}
 			attempts := 1
 			if legacy {
-				attempts = embeddingJobMaxClaims
+				attempts = EmbeddingJobMaxClaims
 			}
 			for attempt := 0; attempt < attempts; attempt++ {
 				claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at, time.Minute, fingerprints)
@@ -1581,7 +1581,7 @@ func checkEmbeddingJobReplacementConsentCannotRebindAdmittedWork(t *testing.T, o
 			if state != "queued" {
 				attempts := 1
 				if state == "exhausted" {
-					attempts = embeddingJobMaxClaims
+					attempts = EmbeddingJobMaxClaims
 				}
 				for range attempts {
 					var found bool
@@ -2175,7 +2175,7 @@ func checkEmbeddingJobExpiredClaimsPastBudgetAreReclaimed(t *testing.T, open fun
 	require.NoError(t, err)
 	require.Equal(t, "retry_wait", status.State)
 	require.Equal(t, EmbeddingFailureProviderUnavailable, status.FailureCode)
-	require.Equal(t, embeddingJobMaxClaims, status.ClaimCount)
+	require.Equal(t, EmbeddingJobMaxClaims, status.ClaimCount)
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "fourth-worker", at.Add(4*time.Minute-time.Second), time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.False(t, found)
