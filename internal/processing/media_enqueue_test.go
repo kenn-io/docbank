@@ -363,7 +363,7 @@ func checkMediaContinuationAfterReopen(t *testing.T, outage bool) {
 		<-finished
 		require.ErrorIs(t, err, context.Canceled)
 		if outage {
-			checkMediaOutageRetry(t, service, catalog, blobs, target, receipt, embeddingFixture, direct.Name)
+			checkMediaOutageRetry(t, service, catalog, blobs, receipt, embeddingFixture, direct.Name, time.Sleep)
 			return
 		}
 		clockOffset.Store(int64(2 * time.Minute))
@@ -403,7 +403,7 @@ type mediaWorkerProvider struct {
 	text string
 }
 
-func checkMediaOutageRetry(t *testing.T, service *Service, catalog *store.Store, blobs *blob.Store, target store.MediaPublicationReceipt, receipt MediaReceipt, fixture *embeddingWorkerFixture, binding string) {
+func checkMediaOutageRetry(t *testing.T, service *Service, catalog *store.Store, blobs *blob.Store, receipt MediaReceipt, fixture *embeddingWorkerFixture, binding string, sleep func(time.Duration)) {
 	t.Helper()
 	fixture.runtime.mu.Lock()
 	fixture.runtime.failures[binding] = make([]error, 300)
@@ -437,38 +437,38 @@ func checkMediaOutageRetry(t *testing.T, service *Service, catalog *store.Store,
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- lane.Run(ctx) }()
-	defer func() { cancel(); <-done }()
+	defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
 	synctest.Wait()
 	for _, delay := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute} {
 		revision := catalog.WriteRevision()
-		time.Sleep(delay - time.Nanosecond)
+		sleep(delay - time.Nanosecond)
 		synctest.Wait()
 		require.Equal(t, revision, catalog.WriteRevision(), "waiting continuations must not write")
 		_, _, found, err := catalog.ClaimEmbeddingWork(t.Context(), jobID, "early-probe", service.clock(), time.Minute, fingerprints)
 		require.NoError(t, err)
 		require.False(t, found, "retry must wait until its deadline")
-		time.Sleep(time.Nanosecond)
+		sleep(time.Nanosecond)
 		processed, err := worker.RunJob(t.Context(), jobID)
 		require.NoError(t, err)
 		require.True(t, processed, "retry must be claimable at its deadline")
 	}
 	revision := catalog.WriteRevision()
-	time.Sleep(5 * time.Minute)
+	sleep(5 * time.Minute)
 	synctest.Wait()
 	require.Equal(t, revision, catalog.WriteRevision(), "one hour of outage must not churn the catalog")
 	require.Less(t, visits.Load(), int64(100))
 	fixture.runtime.mu.Lock()
 	fixture.runtime.failures[binding] = nil
 	fixture.runtime.mu.Unlock()
-	time.Sleep(5*time.Minute - time.Nanosecond)
+	sleep(5*time.Minute - time.Nanosecond)
 	_, _, found, err := catalog.ClaimEmbeddingWork(t.Context(), jobID, "early-probe", service.clock(), time.Minute, fingerprints)
 	require.NoError(t, err)
 	require.False(t, found)
-	time.Sleep(time.Nanosecond)
+	sleep(time.Nanosecond)
 	processed, err := worker.RunJob(t.Context(), jobID)
 	require.NoError(t, err)
 	require.True(t, processed)
-	time.Sleep(10 * time.Minute)
+	sleep(10 * time.Minute)
 	synctest.Wait()
 	finished, err := service.MediaStatus(t.Context(), receipt.SourceID)
 	require.NoError(t, err)

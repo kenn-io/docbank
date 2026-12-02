@@ -421,7 +421,7 @@ func checkEmbeddingJobUnavailableRecovery(t *testing.T, open func(*testing.T) *S
 			if legacy {
 				attempts = EmbeddingJobMaxClaims
 			}
-			for attempt := 0; attempt < attempts; attempt++ {
+			for attempt := range attempts {
 				claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at, time.Minute, fingerprints)
 				require.NoError(t, err)
 				require.True(t, found)
