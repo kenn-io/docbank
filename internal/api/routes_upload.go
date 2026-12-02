@@ -250,7 +250,7 @@ func requireUploadEnvelopeEnd(multipartReader *multipart.Reader) error {
 }
 
 func uploadMultipartReadError(err error, detail string) *Error {
-	if problem := uploadTimeoutError(err); problem != nil {
+	if problem, ok := errors.AsType[*Error](err); ok {
 		return problem
 	}
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
@@ -311,9 +311,6 @@ func uploadMediaType(value string) (string, error) {
 func uploadError(err error) *Error {
 	var maxBytesErr *http.MaxBytesError
 	var apiErr *Error
-	if problem := uploadTimeoutError(err); problem != nil {
-		return problem
-	}
 	switch {
 	case errors.As(err, &apiErr):
 		return apiErr

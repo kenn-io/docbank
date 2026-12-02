@@ -16,6 +16,8 @@ later are within the
 
 - Retry a stalled or interrupted cursor answer during `docbank push --watch`. A
   one-shot push now reports the interruption.
+- End uploads after five minutes without data, so a stalled sender cannot block
+  vault maintenance and other writes indefinitely.
 
 ## [v0.19.0](https://github.com/kenn-io/docbank/releases/tag/v0.19.0) — 2026-12-02
 

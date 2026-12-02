@@ -45,8 +45,8 @@ func packageOwnedContainer(r *http.Request, d Deps) (store.MailboxContainer, err
 }
 
 func writePackageContainerError(w http.ResponseWriter, err error) {
-	if problem := uploadTimeoutError(err); problem != nil {
-		writeError(w, problem)
+	if _, ok := errors.AsType[*Error](err); ok {
+		writeMailboxError(w, err)
 		return
 	}
 	if errors.Is(err, store.ErrMailboxInvalid) || errors.Is(err, store.ErrMailboxLimit) || errors.Is(err, store.ErrMailboxConflict) || errors.Is(err, store.ErrNotFound) {
