@@ -1740,6 +1740,7 @@ type unavailableEmbeddingStore struct {
 
 type delayedFailedEmbeddingStore struct {
 	*store.Store
+
 	afterFail func()
 }
 
