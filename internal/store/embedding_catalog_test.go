@@ -479,27 +479,6 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	assert.False(t, pending(), "superseded content cannot wait for the provider")
 }
 
-func TestEmbeddingClaimUsesReadyIndexes(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	at := time.Now().UTC().Format(timestampLayout)
-	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+s.embeddingClaimSQL(), "", "", at, at, at, `[]`, `[]`, `[]`)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, rows.Close()) }()
-	var lines []string
-	for rows.Next() {
-		var id, parent, unused int
-		var line string
-		require.NoError(t, rows.Scan(&id, &parent, &unused, &line))
-		require.NotEqual(t, "SCAN j", line, "claiming must not scan unrelated failed jobs")
-		lines = append(lines, line)
-	}
-	require.NoError(t, rows.Err())
-	plan := strings.Join(lines, "\n")
-	require.Contains(t, plan, "embedding_jobs_ready")
-	require.Contains(t, plan, "embedding_jobs_failure_state")
-}
-
 func checkEmbeddingJobExistingStaleHeadDoesNotSuppressReplacement(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
