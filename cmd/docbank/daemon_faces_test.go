@@ -63,7 +63,7 @@ func TestFaceSetupApprovesMissingModelDownload(t *testing.T) {
 	require.True(t, installed)
 }
 
-// Kit keeps its asset manifest internal; these paths mirror its pinned face bundle.
+// Kit's pinned version keeps the bundle tag and platform file list internal.
 func seedFaceBundle(t *testing.T, dir string) string {
 	t.Helper()
 	bundle := filepath.Join(dir, "bin", "v0.48.2-face.7")
@@ -84,17 +84,19 @@ func seedFaceBundle(t *testing.T, dir string) string {
 func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
 	dir := t.TempDir()
 	seedFaceBundle(t, dir)
-	modelDir := filepath.Join(dir, embedlocal.FaceModel, "af6d057c9b0ec4071d4c49c80e3539258798b609")
+	modelDir := filepath.Join(dir, embedlocal.FaceModel, embedclient.FaceRevision)
+	// Kit's pinned version keeps the model asset name and size internal.
+	const yunetModelBytes = 232589
 	require.NoError(t, os.MkdirAll(modelDir, 0700))
 	corrupt, err := os.Create(filepath.Join(modelDir, "yunet.onnx"))
 	require.NoError(t, err)
-	require.NoError(t, corrupt.Truncate(232589))
+	require.NoError(t, corrupt.Truncate(yunetModelBytes))
 	require.NoError(t, corrupt.Close())
 	advisory, err := embedlocal.Inspect(t.Context(), embedlocal.Options{DataDir: dir, Model: embedlocal.FaceModel, SkipOllama: true})
 	require.NoError(t, err)
 	reviewed, err := faceDownloadBytesInDir(t.Context(), dir)
 	require.NoError(t, err)
-	require.Equal(t, advisory.DownloadBytes+232589, reviewed)
+	require.Equal(t, advisory.DownloadBytes+yunetModelBytes, reviewed)
 }
 
 func TestServeFaceSuggestionsFollowSetupAndRestart(t *testing.T) {

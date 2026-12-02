@@ -61,15 +61,27 @@ it("refreshes a changed face plan and clears stale restart details", async () =>
     .mockResolvedValueOnce(plan)
     .mockResolvedValueOnce(reread)
     .mockResolvedValue(next);
-  vi.spyOn(api, "applyFaces")
+  const apply = vi
+    .spyOn(api, "applyFaces")
     .mockRejectedValueOnce(new APIError("restart PID 123", 409, "embedding_restart_required"))
     .mockRejectedValueOnce(new APIError("open locally", 403, "loopback_only"))
     .mockRejectedValueOnce(new APIError("changed", 409, "processing_plan_changed"));
   const people = new People("session", vi.fn());
   await people.faceSetup.load();
   await people.faceSetup.turnOn();
+  expect(apply.mock.calls[0]![0]).toEqual({
+    plan_fingerprint: plan.fingerprint,
+    consent: true,
+    download_bytes: plan.download_bytes,
+  });
   expect(people.faceSetup.restartNeeded).toBe(true);
   await people.faceSetup.turnOn(true);
+  expect(apply.mock.calls[1]![0]).toEqual({
+    plan_fingerprint: plan.fingerprint,
+    consent: true,
+    download_bytes: plan.download_bytes,
+    restart_server: true,
+  });
   expect(people.faceSetup.restartHint).toBeTruthy();
   await people.faceSetup.load();
   expect(people.faceSetup.restartHint).toBe("");
@@ -80,39 +92,10 @@ it("refreshes a changed face plan and clears stale restart details", async () =>
   people.dispose();
 });
 
-it.each(["before leaving", "while away"])(
-  "refreshes face consent when setup finishes %s",
+it.each(["visible", "away", "returned", "returned with failure"])(
+  "updates face setup when applying finishes: %s",
   async (when) => {
-    const enabled = { ...facePlan, enabled: true };
-    const read = vi.spyOn(api, "planFaces").mockResolvedValue(facePlan);
-    let finish!: (plan: api.LocalTextPlan) => void;
-    vi.spyOn(api, "applyFaces").mockReturnValue(new Promise((resolve) => (finish = resolve)));
-    const people = new People("session", vi.fn());
-    await people.faceSetup.load();
-    const pending = people.faceSetup.turnOn();
-    read.mockResolvedValue(enabled);
-    if (when === "before leaving") {
-      finish(facePlan);
-      await pending;
-      expect(people.faceSetup.plan).toEqual(enabled);
-    }
-    people.faceSetup.conceal();
-    if (when === "while away") {
-      finish(facePlan);
-      await pending;
-      expect(people.faceSetup.plan).toBeUndefined();
-    }
-    read.mockResolvedValue(facePlan);
-    await people.faceSetup.load();
-    expect(people.faceSetup.plan).toEqual(facePlan);
-    people.dispose();
-  },
-);
-
-it.each(["success", "failure"])(
-  "updates setup when it finishes after return: %s",
-  async (outcome) => {
-    const read = vi.spyOn(api, "planFaces").mockResolvedValue(facePlan);
+    vi.spyOn(api, "planFaces").mockResolvedValue(facePlan);
     let finish!: (plan: api.LocalTextPlan) => void;
     let fail!: (cause: Error) => void;
     vi.spyOn(api, "applyFaces").mockReturnValue(
@@ -124,20 +107,19 @@ it.each(["success", "failure"])(
     const people = new People("session", vi.fn());
     await people.faceSetup.load();
     const pending = people.faceSetup.turnOn();
-    people.faceSetup.conceal();
-    await people.faceSetup.load();
-    if (outcome === "success") {
-      const enabled = { ...facePlan, enabled: true };
-      read.mockResolvedValue(enabled);
-      finish(facePlan);
-      await pending;
-      expect(people.faceSetup.plan).toEqual(enabled);
-    } else {
+    if (when !== "visible") people.faceSetup.conceal();
+    if (when.startsWith("returned")) await people.faceSetup.load();
+    if (when === "returned with failure") {
       fail(new Error("Download failed"));
-      await pending;
+    } else {
+      finish(facePlan);
+    }
+    await pending;
+    if (when === "away") expect(people.faceSetup.plan).toBeUndefined();
+    else if (when === "returned with failure") {
       expect(people.faceSetup.error).toContain("Download failed");
       expect(people.faceSetup.plan).toEqual(facePlan);
-    }
+    } else expect(people.faceSetup.plan).toEqual({ ...facePlan, enabled: true });
     people.dispose();
   },
 );
