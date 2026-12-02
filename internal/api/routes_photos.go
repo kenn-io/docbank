@@ -222,7 +222,7 @@ func registerPhotoRoutes(api huma.API, d Deps, g *gate) {
 		IfMatch string `header:"If-Match"`
 		Body    SetPhotoSettingsRequest
 	}) (*photoSettingsOutput, error) {
-		revision, update, err := in.Body.update(ctx, in.IfMatch)
+		revision, update, err := in.Body.update(in.IfMatch)
 		if err != nil {
 			return nil, err
 		}
@@ -254,7 +254,7 @@ func registerPhotoRoutes(api huma.API, d Deps, g *gate) {
 }
 
 // update validates request intent and preserves the legacy empty-body reset.
-func (in SetPhotoSettingsRequest) update(_ context.Context, ifMatch string) (int64, store.PhotoSettingsUpdate, error) {
+func (in SetPhotoSettingsRequest) update(ifMatch string) (int64, store.PhotoSettingsUpdate, error) {
 	update := store.PhotoSettingsUpdate{Preference: in.Preference, ResetPreference: in.ResetPreference, BurstGapSeconds: in.BurstGapSeconds, HiddenUnlockLifetimeSeconds: in.HiddenUnlockLifetimeSeconds, ResetHiddenUnlockLifetime: in.ResetHiddenUnlockLifetime}
 	if in.preferenceNull || in.Preference == nil && in.BurstGapSeconds == nil && in.HiddenUnlockLifetimeSeconds == nil && !in.ResetHiddenUnlockLifetime {
 		update.ResetPreference = true

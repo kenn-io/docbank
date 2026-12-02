@@ -8310,12 +8310,6 @@ export interface ResolvedTextCitation {
   text_sha256: string;
 }
 
-export interface RestartOutputBody {
-  /** A URL to the JSON Schema for this object. */
-  readonly $schema?: string;
-  progress_url: string;
-}
-
 export interface RevertNodeContentRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -21524,9 +21518,9 @@ export const getRestartForSettingsUrl = () => {
 /**
  * @summary Restart Docbank after changing search by meaning
  */
-export const restartForSettings = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<RestartOutputBody> => {
+export const restartForSettings = async ( options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
 
-  return sessionJSON<RestartOutputBody>(getRestartForSettingsUrl(),
+  return sessionEmpty<void>(getRestartForSettingsUrl(),
   {
     ...options,
     method: 'POST'

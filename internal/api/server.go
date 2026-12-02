@@ -271,7 +271,7 @@ func NewServer(d Deps) *Server {
 	registerStorageRegistryRoutes(humaAPI, d, g)
 	registerStoragePlacementRoutes(humaAPI, d, g)
 	registerBackupRoutes(humaAPI, d, g)
-	registerSettingsRoutes(humaAPI, d, g)
+	registerSettingsRoutes(humaAPI, d)
 	registerJobRoutes(humaAPI, d)
 	registerWatchRoutes(humaAPI, d)
 	if d.Hosted != nil {

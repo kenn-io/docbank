@@ -135,8 +135,7 @@ it("opens Protected folders from a direct link", async () => {
 
 it("restarts Docbank when Search by meaning needs it", async () => {
   const fetch = serve({
-    "POST /api/v1/settings/restart": () =>
-      Response.json({ progress_url: "http://127.0.0.1:1/cap/" }, { status: 202 }),
+    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
   });
   open("search-by-meaning", { status: restartPending });
   expect(await screen.findByText("Restart required")).toBeTruthy();

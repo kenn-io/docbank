@@ -44,13 +44,8 @@ type windowSettings struct {
 	DateSearchTimezone string `json:"date_search_timezone"`
 }
 
-func registerSettingsRoutes(api huma.API, d Deps, _ *gate) {
-	type restartOutput struct {
-		Body struct {
-			ProgressURL string `json:"progress_url"`
-		}
-	}
-	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, _ *struct{}) (*restartOutput, error) {
+func registerSettingsRoutes(api huma.API, d Deps) {
+	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
 		if err := requireLoopbackPeer(ctx, "Run docbank daemon restart on the computer running Docbank, then sign in again."); err != nil {
 			return nil, err
 		}
@@ -67,13 +62,11 @@ func registerSettingsRoutes(api huma.API, d Deps, _ *gate) {
 		if d.RestartForSettings == nil {
 			return nil, processingUnavailable()
 		}
-		url, err := d.RestartForSettings(ctx)
+		_, err := d.RestartForSettings(ctx)
 		if err != nil {
 			return nil, NewError(http.StatusBadGateway, "restart_launch_failed", err.Error())
 		}
-		out := &restartOutput{}
-		out.Body.ProgressURL = url
-		return out, nil
+		return nil, nil
 	})
 	type output struct{ Body windowSettings }
 	read := func() *output {

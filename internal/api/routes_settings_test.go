@@ -34,11 +34,6 @@ func TestBrowserRestart(t *testing.T) {
 				require.Equal(t, http.StatusConflict, res.StatusCode, body)
 			} else {
 				require.Equal(t, http.StatusAccepted, res.StatusCode, body)
-				var result struct {
-					ProgressURL string `json:"progress_url"`
-				}
-				require.NoError(t, json.Unmarshal([]byte(body), &result))
-				require.Equal(t, "http://127.0.0.1:1234/capability/", result.ProgressURL)
 			}
 			require.Equal(t, pending, called)
 		})

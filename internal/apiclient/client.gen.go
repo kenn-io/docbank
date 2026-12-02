@@ -14784,7 +14784,7 @@ func (c *Client) SetSettings(ctx context.Context, options *SetSettingsRequestOpt
 }
 
 // RestartForSettings Restart Docbank after changing search by meaning
-func (c *Client) RestartForSettings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*RestartForSettingsResponse, error) {
+func (c *Client) RestartForSettings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/settings/restart",
@@ -14796,18 +14796,12 @@ func (c *Client) RestartForSettings(ctx context.Context, reqEditors ...runtime.R
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 
-	responseParser := func(_ context.Context, resp *runtime.Response) (*RestartForSettingsResponse, error) {
+	responseParser := func(_ context.Context, resp *runtime.Response) (*struct{}, error) {
 		switch resp.StatusCode {
 
 		case 202:
 
-			target := new(RestartForSettingsResponse)
-			if err := json.Unmarshal(resp.Content, target); err != nil {
-				return nil, &runtime.ResponseDecodeError{
-					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
-					ContentLength: len(resp.Content), TargetType: "RestartForSettingsResponse", Body: resp.Content, Err: err,
-				}
-			}
+			target := new(struct{})
 
 			return target, nil
 
@@ -31052,8 +31046,6 @@ type SetSettingsResponse = WindowSettings
 
 type SetSettingsErrorResponse = Error
 
-type RestartForSettingsResponse = RestartOutputBody
-
 type RestartForSettingsErrorResponse = Error
 
 type StorageStatusResponse = api.StorageStatus
@@ -32737,12 +32729,6 @@ type Resolution = kataevidence.Resolution
 type ResolvedDocumentSourceFence = api.ResolvedDocumentSourceFence
 
 type ResolvedTextCitation = document.ResolvedTextCitation
-
-type RestartOutputBody struct {
-	// Schema A URL to the JSON Schema for this object.
-	Schema      *string `json:"$schema,omitempty"`
-	ProgressURL string  `json:"progress_url"`
-}
 
 type RetentionDisclosurePolicyV1 = document.RetentionDisclosurePolicyV1
 

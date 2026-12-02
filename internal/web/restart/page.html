@@ -32,7 +32,6 @@
     }
   }
   * { box-sizing: border-box; }
-  ::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
   body {
     display: grid;
     place-items: center;
@@ -161,8 +160,6 @@
           signingIn = true;
           show("Docbank restarted, but sign-in failed", body.error || "Sign-in stopped.");
           return;
-        default:
-          poll(1000);
       }
     }
 

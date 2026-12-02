@@ -997,7 +997,7 @@ from an empty or non-empty timeline.
 ## Verify permanent audit evidence
 
 Choose **Settings → Protected folders** to check protection status. If nothing is
-protected, the section shows the command to protect a folder and skips
+protected, the section shows **No folders are protected** and skips
 verification. Otherwise, including when status cannot be read, Docbank runs the
 vault-wide permanent audit verifier. It replays canonical audit history against
 the current node, version, membership, topology, tag, and provenance
@@ -1100,7 +1100,7 @@ saves when you make it and takes effect without restarting Docbank.
   zone.
 - **Photos.** **Display** chooses whether a photo with both files shows its
   RAW file or its processed image. **Automatic** uses the default, RAW first.
-  A photo's own display choice still wins. **Hidden unlock time** sets how long
+  A photo's own display choice still wins. **Hidden photos stay unlocked for** sets how long
   the next unlock of **Hidden** lasts.
 
 Only a browser on Docbank's own computer can change the backup folder. Such a
