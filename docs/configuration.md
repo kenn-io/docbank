@@ -1593,8 +1593,8 @@ and `.query` encoders, each with `mode` and `template` using `{{content}}`.
 Contract validation checks the supported roles and formatting rules.
 `query_instruction` is available only to contracts that support it.
 
-Discovery reads pages back to back and checks once a minute whether another complete pass
-is needed. Quiet vaults skip the pass; see
+Discovery reads pages back to back and checks once a minute whether another
+complete pass is needed. Quiet vaults skip the pass; see
 [idle embedding discovery](embedding.md#idle-embedding-discovery) for the wake
 triggers. Existing queued work is still checked on the normal one-second idle
 cadence. Discovery skips missing or invalid generation bytes so later

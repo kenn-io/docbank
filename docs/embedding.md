@@ -1492,3 +1492,5 @@ daemon restart, or the expiry of a consent grant selected by discovery. The
 worker's own enqueue and completion writes also trigger another pass before
 discovery settles. Transient input failures keep discovery retrying once a
 minute until the input recovers or is permanently rejected.
+Discovery reads pages back to back, then resumes the normal idle cadence after
+the pass and any queued work finish.

@@ -2160,6 +2160,7 @@ func TestEmbeddingWorkerReadsPastEmptyDiscoveryPages(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.Len(t, fixture.catalog.heads, 1)
 	require.Equal(t, time.Duration(0), discoveryWait)
+	require.Equal(t, time.Second, fixture.totalWait)
 }
 
 func TestImageEmbeddingRuntimePreviewValidation(t *testing.T) {
