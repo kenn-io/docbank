@@ -264,27 +264,14 @@ type RenditionWorker struct {
 type renditionWorkerFatalError struct{ cause error }
 type renditionWorkerRetryableError struct{ cause error }
 
-type renditionRetryErrors struct {
-	mu          sync.Mutex
-	work, lease error
-}
-
-type renditionRetryErrorKey struct{}
+// renditionLeaseRetryKey marks lease renewals, whose retries must not replace
+// or clear the error shown for claimed work.
 type renditionLeaseRetryKey struct{}
 
 func reportRenditionRetry(ctx context.Context, err error) {
-	state, ok := ctx.Value(renditionRetryErrorKey{}).(*renditionRetryErrors)
-	if !ok {
-		return
+	if ctx.Value(renditionLeaseRetryKey{}) == nil {
+		jobs.ReportErrorSummary(ctx, err, "Last attempt failed; retrying automatically.")
 	}
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if ctx.Value(renditionLeaseRetryKey{}) != nil {
-		state.lease = err
-	} else {
-		state.work = err
-	}
-	jobs.ReportErrorSummary(ctx, errors.Join(state.work, state.lease), "Last attempt failed; retrying automatically.")
 }
 
 var errRenditionLeaseStopped = errors.New("rendition lease heartbeat stopped")
@@ -465,7 +452,6 @@ func (worker *RenditionWorker) runOne(ctx context.Context) (
 func (worker *RenditionWorker) runClaim(ctx context.Context,
 	claim store.RenditionJobClaim,
 ) (processed bool, retErr error) {
-	ctx = context.WithValue(ctx, renditionRetryErrorKey{}, &renditionRetryErrors{})
 	leaseCtx, stopLease := worker.keepLease(ctx, claim)
 	defer func() {
 		leaseErr := stopLease()
