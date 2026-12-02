@@ -176,35 +176,6 @@ func TestEmbeddingJobCatalogClaimsRetriesAndResumesDurably(t *testing.T) {
 	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "unconfigured-worker", at, 5*time.Minute, []string{fakeHash("different-runtime")})
 	require.NoError(t, err)
 	require.False(t, found, "unconfigured runtimes must leave queued jobs untouched")
-	fingerprints := []string{record.VectorSpace.Descriptor.Fingerprint}
-	credential := EmbeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}
-	_, _, found, err = s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker-a", at, 5*time.Minute, fingerprints, nil, credential)
-	require.NoError(t, err)
-	require.False(t, found)
-
-	var portable document.ProcessingProfileV1
-	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &portable))
-	for i := range portable.Embeddings {
-		if portable.Embeddings[i].Name == binding.Name {
-			portable.Embeddings[i].CredentialBinding = "credential:other"
-		}
-	}
-	canonical, profileFingerprints, err := document.CanonicalProfile(portable)
-	require.NoError(t, err)
-	otherProfile := profile
-	otherProfile.CanonicalProfile, otherProfile.Fingerprint = canonical, profileFingerprints.Profile
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		return ensureProcessingProfileTx(t.Context(), tx, otherProfile, s.postgresSchema != "")
-	}))
-	otherRequest := embeddingJobTestRequest(t, s, versionID, otherProfile, "other-credential")
-	otherJob, err := s.EnqueueEmbeddingJob(t.Context(), otherRequest)
-	require.NoError(t, err)
-	at = time.Now().UTC().Add(time.Second)
-	otherClaim, _, found, err := s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker-a", at, 5*time.Minute, fingerprints, nil, credential)
-	require.NoError(t, err)
-	require.True(t, found)
-	require.Equal(t, otherJob.ID, otherClaim.AttemptID)
-	require.NoError(t, s.AbandonEmbeddingWork(t.Context(), otherClaim, at))
 	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-a", at, 5*time.Minute, []string{record.VectorSpace.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
@@ -1583,6 +1554,24 @@ func checkEmbeddingJobReconciliationCreatesSuccessorForFreshGrant(t *testing.T, 
 	_, fence, err := s.BeginEmbeddingProviderEgress(t.Context(), claim, work, nil, time.Now().UTC())
 	require.NoError(t, err)
 	fence.Close()
+}
+
+func TestEmbeddingAuthorizationRequeueResetsClaimCount(t *testing.T) {
+	t.Parallel()
+	s, version, profile, _ := seedEmbeddingCatalog(t, newTestStore(t))
+	request := embeddingJobTestRequest(t, s, version, profile, "authorization-retry")
+	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	at := time.Now().UTC()
+	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureAuthorization, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
+	_, err = s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT claim_count FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&count))
+	require.Zero(t, count)
 }
 
 func TestEmbeddingValidationPreservesReadErrors(t *testing.T) {

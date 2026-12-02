@@ -38,11 +38,11 @@ func (c *countedReconcileCatalog) ReconcileEmbeddingJobs(ctx context.Context, re
 	return result, err
 }
 
-func (c *countedReconcileCatalog) ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string, credentials ...store.EmbeddingCredential) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
+func (c *countedReconcileCatalog) ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	if c.pauseClaims {
 		return EmbeddingWorkClaim{}, EmbeddingWork{}, false, nil
 	}
-	return c.Store.ClaimNextEmbeddingWorkExcluding(ctx, owner, at, lease, fingerprints, excluded, credentials...)
+	return c.Store.ClaimNextEmbeddingWorkExcluding(ctx, owner, at, lease, fingerprints, excluded)
 }
 
 func (c *countedReconcileCatalog) ValidateEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, at time.Time) error {

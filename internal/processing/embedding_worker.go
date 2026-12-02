@@ -48,7 +48,7 @@ type embeddingWorkerCatalog interface {
 	FindReusableEmbeddingSet(ctx context.Context, work store.EmbeddingJobWork, after, semanticID string) (store.EmbeddingSetRecord, error)
 	WriteRevision() uint64
 	ReconcileEmbeddingJobs(ctx context.Context, request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error)
-	ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string, credentials ...store.EmbeddingCredential) (EmbeddingWorkClaim, EmbeddingWork, bool, error)
+	ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error)
 	RenewEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time, lease time.Duration) (EmbeddingWorkClaim, error)
 	ReleaseEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time) error
 	ValidateEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, at time.Time) error
@@ -310,52 +310,54 @@ type EmbeddingWorker struct {
 
 const embeddingRejectedKeyRetry = time.Hour
 
-func credentialForBinding(binding document.EmbeddingBindingV1) store.EmbeddingCredential {
-	return store.EmbeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}
+type embeddingCredential struct {
+	Provider string
+	Binding  string
+}
+
+func credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredential {
+	return embeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}
 }
 
 type embeddingAuthorizationHolds struct {
 	mu    sync.Mutex
-	items map[store.EmbeddingCredential]time.Time
+	items map[embeddingCredential]time.Time
 }
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
-	return &embeddingAuthorizationHolds{items: make(map[store.EmbeddingCredential]time.Time)}
+	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time)}
 }
 
-func (holds *embeddingAuthorizationHolds) held(key store.EmbeddingCredential, now time.Time) bool {
+func (holds *embeddingAuthorizationHolds) held(key embeddingCredential, now time.Time) bool {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
 	return now.Before(holds.items[key])
 }
 
-func (holds *embeddingAuthorizationHolds) hold(key store.EmbeddingCredential, until time.Time) {
+func (holds *embeddingAuthorizationHolds) hold(key embeddingCredential, until time.Time) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
 	holds.items[key] = until
 }
 
-// report drops expired holds, shows the rest in Jobs, and returns their credentials.
-func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) []store.EmbeddingCredential {
+// report drops expired holds and shows the rest in Jobs.
+func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
-	var held []store.EmbeddingCredential
 	var details []string
 	for key, next := range holds.items {
 		if !now.Before(next) {
 			delete(holds.items, key)
 			continue
 		}
-		held = append(held, key)
 		details = append(details, fmt.Sprintf("embedding provider %s (credential %s) refused or lacks its API key; next try after %s", key.Provider, key.Binding, next.Format(time.RFC3339)))
 	}
 	slices.Sort(details)
 	if len(details) == 0 {
 		jobs.ReportError(ctx, nil)
-		return nil
+		return
 	}
 	jobs.ReportErrorSummary(ctx, errors.New(strings.Join(details, "; ")), embeddingAuthorizationSummary)
-	return held
 }
 
 const embeddingAuthorizationSummary = "An embedding provider refused or lacks its API key. Docbank tries again hourly, or at once after a daemon restart."
@@ -564,11 +566,10 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			}
 			reconciled = true
 		}
-		held := worker.holds.report(ctx, now)
 		if err := worker.gate.MutateContext(ctx, func() error {
 			var err error
 			claim, work, found, err = worker.catalog.ClaimNextEmbeddingWorkExcluding(
-				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, worker.descriptorFingerprints, worker.releaseIDs(), held...)
+				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, worker.descriptorFingerprints, worker.releaseIDs())
 			if err != nil {
 				return ErrEmbeddingPersistence
 			}
@@ -592,9 +593,6 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		if err != nil {
 			if ctx.Err() != nil {
 				return processed, err
-			}
-			if errors.Is(err, errEmbeddingAuthorizationHeld) {
-				continue
 			}
 			if errors.Is(err, ErrEmbeddingPersistence) {
 				worker.pendingReleases = append(worker.pendingReleases, claim)
@@ -749,14 +747,6 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 		result, authorization, code, err = worker.executeBatches(attemptCtx, claim, work, &materializedGeneration, &receipt, started)
 	}
 	if err != nil {
-		if errors.Is(err, errEmbeddingAuthorizationHeld) {
-			if releaseErr := worker.gate.MutateContext(attemptCtx, func() error {
-				return worker.catalog.ReleaseEmbeddingWork(attemptCtx, claim, worker.clock().UTC())
-			}); releaseErr != nil {
-				return ErrEmbeddingPersistence
-			}
-			return err
-		}
 		if isEmbeddingWorkFence(err) {
 			return ErrEmbeddingWorkFenced
 		}
@@ -915,7 +905,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			}
 			if worker.holds.held(key, worker.clock().UTC()) {
 				closeEmbeddingInputs(execution.Inputs)
-				return document.EmbeddingResult{}, prior, "", errEmbeddingAuthorizationHeld
+				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, errors.New("embedding provider key retry is delayed")
 			}
 			authorized, fence, err := worker.catalog.BeginEmbeddingProviderEgress(ctx, claim, work, priorPtr, worker.clock().UTC())
 			if err != nil {

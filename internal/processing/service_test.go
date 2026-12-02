@@ -218,7 +218,7 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
 		require.NoError(t, err)
 		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
-		require.NoError(t, err)
+		require.ErrorIs(t, err, errEmbeddingAuthorizationHeld)
 		require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
 		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 		require.ErrorIs(t, err, errEmbeddingAuthorizationHeld)

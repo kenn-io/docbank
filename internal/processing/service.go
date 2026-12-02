@@ -2003,6 +2003,9 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 				if consentErr != nil {
 					return jobIDs, consentErr
 				}
+				if service.embeddings.holds.held(credentialForBinding(binding), service.clock()) {
+					return jobIDs, errEmbeddingAuthorizationHeld
+				}
 			}
 			if status.State == "completed" || status.State == "failed" {
 				if status.State == "completed" {

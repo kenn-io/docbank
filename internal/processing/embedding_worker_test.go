@@ -734,14 +734,14 @@ func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, r
 	}
 	return store.EmbeddingReconcileResult{}, nil
 }
-func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, excluded []string, credentials ...store.EmbeddingCredential) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
+func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, "claim")
 	for i := 0; i < len(c.queue); {
 		work := c.queue[i]
 		key := headKey(work)
-		if slices.Contains(excluded, workerHash(key)) || slices.Contains(credentials, store.EmbeddingCredential{Provider: work.Binding.Descriptor.ID, Binding: work.Binding.CredentialBinding}) {
+		if slices.Contains(excluded, workerHash(key)) {
 			i++
 			continue
 		}
@@ -2039,7 +2039,7 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	worker.clock = func() time.Time { return now }
 	processed, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, processed)
+	require.Equal(t, 3, processed)
 	var metadata bytes.Buffer
 	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
 	require.Contains(t, metadata.String(), `"failure_code":"authorization"`)
@@ -2052,7 +2052,7 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	require.NoError(t, err)
 	processed, err = restarted.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, processed)
+	require.Equal(t, 3, processed)
 	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
 	for range 59 {
 		now = now.Add(time.Minute)
@@ -2104,8 +2104,8 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		require.Empty(t, snapshot.Error)
 		require.Empty(t, snapshot.ErrorSummary)
 
-		worker.holds.hold(store.EmbeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, now.Add(time.Hour))
-		worker.holds.hold(store.EmbeddingCredential{Provider: "provider-two", Binding: "credential:second"}, now.Add(time.Hour))
+		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, now.Add(time.Hour))
+		worker.holds.hold(embeddingCredential{Provider: "provider-two", Binding: "credential:second"}, now.Add(time.Hour))
 		wake <- struct{}{}
 		synctest.Wait()
 		snapshot = supervisor.Snapshot()[0]
@@ -2837,23 +2837,6 @@ func TestEmbeddingWorkerBoundsProcessLocalRejectedPreviewCache(t *testing.T) {
 	}
 }
 
-func TestEmbeddingWorkerPassesHeldCredentialsToClaim(t *testing.T) {
-	t.Parallel()
-	fixture := newEmbeddingWorkerFixture(t)
-	held := fixture.work("held", document.EmbeddingInputRenditionChunk, "held")
-	healthy := mutateEmbeddingWorkerBinding(t, fixture.work("healthy", document.EmbeddingInputRenditionChunk, "healthy"), func(binding *document.EmbeddingBindingV1) {
-		binding.CredentialBinding = "credential:healthy"
-	})
-	worker := fixture.worker(t)
-	worker.holds.hold(credentialForBinding(held.Binding), fixture.now.Add(time.Hour))
-	fixture.catalog.enqueue(held, healthy)
-	processed, err := worker.ScanOnce(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, 1, processed)
-	require.EqualValues(t, 1, fixture.catalog.claimCount())
-	require.Contains(t, fixture.catalog.heads, headKey(healthy))
-}
-
 func TestEmbeddingWorkerStopsLaterBatchesWhenCredentialBecomesHeld(t *testing.T) {
 	t.Parallel()
 	fixture := newEmbeddingWorkerFixture(t)
@@ -2868,36 +2851,7 @@ func TestEmbeddingWorkerStopsLaterBatchesWhenCredentialBecomesHeld(t *testing.T)
 	}
 	generation := work.InputGeneration
 	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
-	require.ErrorIs(t, err, errEmbeddingAuthorizationHeld)
-	require.Empty(t, code)
+	require.Error(t, err)
+	require.Equal(t, store.EmbeddingFailureAuthorization, code)
 	require.Equal(t, 1, fixture.runtime.callCount(work.Binding.Name))
-}
-
-func TestEmbeddingWorkerReleasesWorkWhenCredentialBecomesHeld(t *testing.T) {
-	t.Parallel()
-	fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
-	job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
-	now := worker.clock()
-	worker.clock = func() time.Time { return now }
-	runtime := worker.runtime
-	worker.runtime = afterEmbeddingPrepare{EmbeddingRuntime: runtime, after: func() error {
-		worker.holds.hold(store.EmbeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, now.Add(time.Hour))
-		return nil
-	}}
-	processed, err := worker.RunJob(t.Context(), job.ID)
-	require.True(t, processed)
-	require.ErrorIs(t, err, errEmbeddingAuthorizationHeld)
-	require.Zero(t, fake.runtime.calls())
-	status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.Equal(t, "queued", status.State)
-	worker.runtime = runtime
-	now = now.Add(time.Hour)
-	processed, err = worker.RunJob(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.True(t, processed)
-	status, err = fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.Equal(t, "completed", status.State)
 }

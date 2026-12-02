@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"time"
 
 	"go.kenn.io/docbank/document"
@@ -200,7 +199,7 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 		// authorization check above. Revoked authority selects a different job
 		// identity and cannot reopen this row.
 		if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs SET state='queued',
-			claim_owner=NULL,lease_expires_at=NULL,available_at=$1,failure_code=NULL,updated_at=$2
+			claim_owner=NULL,lease_expires_at=NULL,claim_count=0,available_at=$1,failure_code=NULL,updated_at=$2
 			WHERE job_id=$3 AND state='failed' AND failure_code='authorization'`,
 			now, now, jobID); err != nil {
 			return err
@@ -344,22 +343,17 @@ func (s *Store) embeddingJobsForVersionProfile(ctx context.Context, versionID,
 	return result, rows.Err()
 }
 
-type EmbeddingCredential struct {
-	Provider string
-	Binding  string
-}
-
 func (s *Store) ClaimNextEmbeddingWork(ctx context.Context, owner string, at time.Time,
 	lease time.Duration, fingerprints []string,
 ) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
-	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, nil, nil)
+	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, nil)
 }
 
 // ClaimNextEmbeddingWorkExcluding skips jobs whose prior claims await release.
 func (s *Store) ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time,
-	lease time.Duration, fingerprints, excluded []string, credentials ...EmbeddingCredential,
+	lease time.Duration, fingerprints, excluded []string,
 ) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
-	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, excluded, credentials)
+	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, excluded)
 }
 
 // ClaimEmbeddingWork claims only the requested job using the queue's runtime,
@@ -370,10 +364,10 @@ func (s *Store) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	if err := validateCatalogSHA256(jobID, "embedding job ID"); err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
-	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints, nil, nil)
+	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints, nil)
 }
 
-func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string, credentials []EmbeddingCredential) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
+func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
 	if !validRenditionWorkerOwner(owner) || at.IsZero() || lease <= 0 || len(fingerprints) == 0 {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, errors.New("embedding claim is invalid")
 	}
@@ -394,43 +388,8 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	var work EmbeddingJobWork
 	found := false
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		type excludedBinding struct {
-			Profile string `json:"profile"`
-			Name    string `json:"name"`
-		}
-		held := []excludedBinding{}
-		if len(credentials) > 0 {
-			rows, err := tx.QueryContext(ctx, `SELECT profile_fingerprint,canonical_profile FROM processing_profiles`)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var fingerprint string
-				var raw []byte
-				if err := rows.Scan(&fingerprint, &raw); err != nil {
-					return err
-				}
-				var profile document.ProcessingProfileV1
-				if err := json.Unmarshal(raw, &profile); err != nil {
-					return err
-				}
-				for _, binding := range profile.Embeddings {
-					if slices.Contains(credentials, EmbeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}) {
-						held = append(held, excludedBinding{Profile: fingerprint, Name: binding.Name})
-					}
-				}
-			}
-			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-				return err
-			}
-		}
-		heldJSON, err := json.Marshal(held)
-		if err != nil {
-			return err
-		}
 		var claimedID string
-		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(executable), string(heldJSON), string(exclusions)}
+		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(executable), string(exclusions)}
 		for {
 			var state string
 			var count int
@@ -450,11 +409,8 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			AND EXISTS(SELECT 1 FROM processing_profiles p, `+bindings+`
 			  WHERE p.profile_fingerprint=j.profile_fingerprint
 			    AND `+d.text("b.value", "name")+`=j.binding_id AND `+d.text("b.value", "input_kind")+`=j.input_kind
-			    AND `+d.text("b.value", "descriptor.fingerprint")+` IN (SELECT value FROM `+d.arrayValues("$6")+`)
-			    AND NOT EXISTS(SELECT 1 FROM `+d.arrayValues("$7")+`
-			      WHERE `+d.text("value", "profile")+`=j.profile_fingerprint
-			        AND `+d.text("value", "name")+`=j.binding_id))
-			AND j.job_id NOT IN (SELECT value FROM `+d.arrayValues("$8")+`)
+			    AND `+d.text("b.value", "descriptor.fingerprint")+` IN (SELECT value FROM `+d.arrayValues("$6")+`))
+			AND j.job_id NOT IN (SELECT value FROM `+d.arrayValues("$7")+`)
 			ORDER BY j.available_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
@@ -493,6 +449,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			storedString(s.postgresSchema != "", owner), epoch, expires.Format(timestampLayout), at.UTC().Format(timestampLayout), claimedID); err != nil {
 			return err
 		}
+		var err error
 		work, err = loadEmbeddingJobWorkTx(ctx, tx, s.vaultID, claimedID)
 		if err != nil {
 			return err
