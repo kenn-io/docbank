@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -85,7 +86,7 @@ func registerSettingsWatches(api huma.API, d Deps) {
 			d.Settings.writeMu.Lock()
 			defer d.Settings.writeMu.Unlock()
 			if err := creationMu.Acquire(ctx, 1); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("waiting to save watch settings: %w", err)
 			}
 			defer creationMu.Release(1)
 			candidate, cfg, err := config.PrepareWatchSettings(d.VaultRoot, op.action, in.Body.Name, in.Body)
@@ -119,7 +120,7 @@ func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) 
 		return err
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("source must be a directory")
+		return errors.New("source must be a directory")
 	}
 	root, err := os.OpenRoot(watch.Source)
 	if err != nil {
@@ -133,7 +134,7 @@ func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) 
 		return err
 	}
 	if overlap {
-		return fmt.Errorf("source must be outside the vault")
+		return errors.New("source must be outside the vault")
 	}
 	for _, name := range watch.Tags {
 		if _, err := d.Store.TagByName(ctx, name); err != nil {

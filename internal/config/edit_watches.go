@@ -39,7 +39,7 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 	}
 	doc, err := tomledit.Parse(bytes.NewReader(data))
 	if err != nil {
-		return nil, Config{}, err
+		return nil, Config{}, fmt.Errorf("parse config for editing: %w", err)
 	}
 	watchIndex := -1
 	for i, watch := range original.Watches {
@@ -64,7 +64,7 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 	}
 	index, found := -1, -1
 	for i, section := range doc.Sections {
-		if section.Heading.IsArray && section.TableName().Equals(parser.Key{"watch"}) {
+		if section.IsArray && section.TableName().Equals(parser.Key{"watch"}) {
 			index++
 			if index < len(original.Watches) && original.Watches[index].Name == name {
 				found = i
@@ -85,12 +85,16 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 		}
 	}
 	if action == "remove" && arrayKV != nil {
-		array := arrayKV.Value.X.(parser.Array)
+		array, ok := arrayKV.Value.X.(parser.Array)
+		if !ok {
+			return nil, Config{}, errors.New("watch must be an array")
+		}
 		index := 0
 		for i, item := range array {
 			if _, ok := item.(parser.Value); ok {
 				if index == watchIndex {
-					arrayKV.Value.X = append(array[:i], array[i+1:]...)
+					array = append(array[:i], array[i+1:]...)
+					arrayKV.Value.X = array
 					break
 				}
 				index++
@@ -115,14 +119,17 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 		}
 		var buf bytes.Buffer
 		if err := toml.NewEncoder(&buf).Encode(map[string]any{"watch": []WatchSettings{value}}); err != nil {
-			return nil, Config{}, err
+			return nil, Config{}, fmt.Errorf("encode watch settings: %w", err)
 		}
 		encoded, err := tomledit.Parse(&buf)
 		if err != nil {
-			return nil, Config{}, err
+			return nil, Config{}, fmt.Errorf("parse encoded watch settings: %w", err)
 		}
 		if arrayKV != nil {
-			array := arrayKV.Value.X.(parser.Array)
+			array, ok := arrayKV.Value.X.(parser.Array)
+			if !ok {
+				return nil, Config{}, errors.New("watch must be an array")
+			}
 			fields := parser.Inline{}
 			for _, item := range encoded.Sections[0].Items {
 				if kv, ok := item.(*parser.KeyValue); ok {
@@ -130,7 +137,8 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 				}
 			}
 			if action == "add" {
-				arrayKV.Value.X = append(array, parser.Value{X: fields})
+				array = append(array, parser.Value{X: fields})
+				arrayKV.Value.X = array
 			} else {
 				index := 0
 				for i, item := range array {
@@ -139,7 +147,10 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 						continue
 					}
 					if index == watchIndex {
-						old := v.X.(parser.Inline)
+						old, ok := v.X.(parser.Inline)
+						if !ok {
+							return nil, Config{}, errors.New("watch entry must be an inline table")
+						}
 						for _, field := range fields {
 							matched := false
 							for _, existing := range old {
@@ -186,7 +197,7 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 	}
 	var out bytes.Buffer
 	if err := tomledit.Format(&out, doc); err != nil {
-		return nil, Config{}, err
+		return nil, Config{}, fmt.Errorf("format config: %w", err)
 	}
 	candidate, err := parseBytes(root, out.Bytes())
 	if err != nil {
