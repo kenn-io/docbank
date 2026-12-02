@@ -17,6 +17,7 @@ import (
 	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/kit/embedlocal"
 
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
@@ -807,6 +808,9 @@ func fromProcessingPlan(plan processing.Plan) ProcessingPlan {
 }
 
 func fromProcessingError(err error) error {
+	if restart, ok := errors.AsType[*embedlocal.RestartRequiredError](err); ok {
+		return NewError(http.StatusConflict, "embedding_restart_required", restart.Error())
+	}
 	if retained, ok := errors.AsType[*processing.LocalTextRetainedError](err); ok {
 		return NewError(http.StatusUnprocessableEntity, "processing_profile_unavailable", retained.Error())
 	}

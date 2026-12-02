@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -13,11 +14,13 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/kit/embedlocal"
 )
 
 func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	t.Parallel()
 	var starts atomic.Int32
+	var startupErr error
 	ts, _ := newTestServer(t, func(deps *api.Deps) {
 		profile, descriptor, err := config.LocalFaces()
 		require.NoError(t, err)
@@ -37,7 +40,7 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 		t.Cleanup(service.Stop)
 		deps.Processing = service
 		deps.FaceDownloadBytes = func(context.Context) (int64, error) { return 90000000, nil }
-		deps.Faces = &processing.FaceSetup{Service: service, Startup: func(context.Context) error { starts.Add(1); return nil }}
+		deps.Faces = &processing.FaceSetup{Service: service, Startup: func(context.Context) error { starts.Add(1); return startupErr }}
 	})
 	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/faces/plans", nil, nil)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
@@ -60,6 +63,12 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 			require.Zero(t, starts.Load(), "refusing HTTP consent must precede runtime startup")
 		}
 	}
+	startupErr = fmt.Errorf("start helper: %w", &embedlocal.RestartRequiredError{PID: 1234})
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.Equal(t, http.StatusConflict, response.StatusCode, body)
+	require.Contains(t, body, `"code":"embedding_restart_required"`)
+	require.Contains(t, body, "restart kennembed PID 1234 to enable face embeddings")
+	startupErr = nil
 	starts.Store(0)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
