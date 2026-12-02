@@ -36,11 +36,8 @@ const (
 // ErrGenerationTooLarge identifies a generation that exceeds its byte limit.
 var ErrGenerationTooLarge = errors.New("vector index generation exceeds byte bounds")
 
-// ErrGenerationTooManyRows and ErrGenerationTooManySets identify capacity limits.
-var (
-	ErrGenerationTooManyRows = errors.New("vector index source allocation exceeds build bounds")
-	ErrGenerationTooManySets = errors.New("vector index manifest membership exceeds bounds")
-)
+// ErrGenerationTooManyRows identifies a source that exceeds the row limit.
+var ErrGenerationTooManyRows = errors.New("vector index source allocation exceeds build bounds")
 
 var generationHeaderSize = uint32(len(generationDomain) + 4 + 4 + 8*6 + 4)
 
@@ -282,9 +279,6 @@ func PreflightSource(space, metric, normalization string, dimension int, sets []
 		return 0, errors.New("vector index source metadata overflows")
 	}
 	sections, err := computeSections(metadata, int(rows), dimension, bounds.MaxBytes)
-	if len(sets) > defaultMaxRows {
-		err = errors.Join(fmt.Errorf("%w: needs %d sets, over the %d set limit", ErrGenerationTooManySets, len(sets), defaultMaxRows), err)
-	}
 	if rows > uint64(bounds.MaxRows) {
 		err = errors.Join(fmt.Errorf("%w: needs %d rows, over the %d row limit", ErrGenerationTooManyRows, rows, bounds.MaxRows), err)
 	}

@@ -721,7 +721,7 @@ func (s *Store) VectorIndexPublicationPending(ctx context.Context, space string)
 	if err != nil {
 		return false, err
 	}
-	if err := source.Preflight(vectorindex.Options{}); errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) || errors.Is(err, vectorindex.ErrGenerationTooManySets) {
+	if err := source.Preflight(vectorindex.Options{}); errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) {
 		return false, nil
 	} else if err != nil {
 		return false, err

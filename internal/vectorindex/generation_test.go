@@ -227,3 +227,16 @@ func TestPreflightSourceMatchesGeneration(t *testing.T) {
 		require.NotErrorIs(t, err, ErrGenerationTooLarge)
 	}
 }
+
+func TestPreflightSourceReportsRowLimitForManySets(t *testing.T) {
+	set := testVectorSet(document.VectorMetricDotProduct, document.VectorNormalizationNone, []string{"a"}, [][]float32{{1, 0}})
+	payload, _, err := document.EncodeVectorSetV1(set)
+	require.NoError(t, err)
+	sizes := make([]SourceSetSize, defaultMaxRows+1)
+	for i := range sizes {
+		sizes[i] = SourceSetSize{Rows: 1, Dimensions: set.Dimension, PayloadSize: int64(len(payload))}
+	}
+	_, err = PreflightSource(set.VectorSpaceFingerprint, set.Metric, set.Normalization, set.Dimension, sizes, Options{})
+	require.ErrorIs(t, err, ErrGenerationTooManyRows)
+	require.NotContains(t, err.Error(), "set limit")
+}
