@@ -4,11 +4,11 @@
   import { onMount } from "svelte";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import { Button, Chip, CopyButton, IconButton, Spinner, Table } from "@kenn-io/kit-ui";
-  import CommandBox from "./CommandBox.svelte";
   import InspectorDetails from "./InspectorDetails.svelte";
   import { APIError } from "./api-transport.js";
   import { type BackupSnapshot, type BackupSnapshotList } from "./generated/docbank.js";
   import { formatBytes, formatDate } from "./format.js";
+  import { settingsLink } from "./settingsNavigation.js";
 
   interface Props {
     session: string;
@@ -24,6 +24,7 @@
   let error = $state("");
   let unconfigured = $state(false);
   let generation = 0;
+  const openSettings = settingsLink("backups");
 
   const snapshots = $derived(
     report
@@ -101,8 +102,8 @@
       <div class="loading"><Spinner size={16} /> Reading backups…</div>
     {:else if unconfigured}
       <div class="empty">
-        <p>No backup repository. Set <code>[backup] repo</code> in config.toml, then run</p>
-        <CommandBox label="backup init command" command="docbank backup init" />
+        <p>No backup folder</p>
+        <a class="settings-link" {...openSettings}>Open backup settings</a>
       </div>
     {:else if error && !report}
       <div class="load-error">
@@ -113,9 +114,9 @@
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="repository">
         <InspectorDetails
-          label="Backup repository"
+          label="Backup folder"
           facts={[
-            { label: "Repository", value: report.repository.path },
+            { label: "Folder", value: report.repository.path },
             { label: "ID", value: report.repository.id, copy: true },
           ]}
         />
@@ -123,15 +124,14 @@
 
       {#if snapshots.length === 0}
         <div class="empty">
-          <p>No snapshots yet. Run</p>
-          <CommandBox label="backup create command" command="docbank backup create" />
+          <p>No snapshots yet</p>
         </div>
       {:else}
         <Table bare unsorted ariaLabel="Backup snapshots" class="snapshots">
           <thead
             ><tr
               ><th scope="col">Snapshot</th><th scope="col">Type</th><th scope="col">Content</th><th
-                scope="col">Added</th
+                scope="col">Size added</th
               ><th scope="col"><span class="kit-sr-only">Copy ID</span></th></tr
             ></thead
           >
@@ -140,7 +140,7 @@
               <tr>
                 <th scope="row">
                   <div class="stack">
-                    <span class="tag">{snapshot.tag || "Untagged snapshot"}</span>
+                    <span class="tag">{snapshot.tag || "Backup"}</span>
                     <span class="muted">{formatDate(snapshot.created_at)}</span>
                   </div>
                 </th>
@@ -162,6 +162,7 @@
           </tbody>
         </Table>
       {/if}
+      <a class="settings-link" {...openSettings}>Open backup settings</a>
     {/if}
   </div>
 </DrawerShell>
@@ -205,8 +206,10 @@
     color: var(--text-secondary);
   }
 
-  code {
-    font-size: var(--font-size-sm);
+  .settings-link {
+    color: var(--accent-blue);
+    font-weight: var(--font-weight-medium);
+    text-underline-offset: 0.2em;
   }
 
   .repository :global(.inspector-details > div) {

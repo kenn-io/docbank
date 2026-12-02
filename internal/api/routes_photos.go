@@ -254,7 +254,7 @@ func registerPhotoRoutes(api huma.API, d Deps, g *gate) {
 }
 
 // update validates request intent and preserves the legacy empty-body reset.
-func (in SetPhotoSettingsRequest) update(ctx context.Context, ifMatch string) (int64, store.PhotoSettingsUpdate, error) {
+func (in SetPhotoSettingsRequest) update(_ context.Context, ifMatch string) (int64, store.PhotoSettingsUpdate, error) {
 	update := store.PhotoSettingsUpdate{Preference: in.Preference, ResetPreference: in.ResetPreference, BurstGapSeconds: in.BurstGapSeconds, HiddenUnlockLifetimeSeconds: in.HiddenUnlockLifetimeSeconds, ResetHiddenUnlockLifetime: in.ResetHiddenUnlockLifetime}
 	if in.preferenceNull || in.Preference == nil && in.BurstGapSeconds == nil && in.HiddenUnlockLifetimeSeconds == nil && !in.ResetHiddenUnlockLifetime {
 		update.ResetPreference = true
@@ -273,9 +273,6 @@ func (in SetPhotoSettingsRequest) update(ctx context.Context, ifMatch string) (i
 	}
 	if in.preferenceNull && (in.BurstGapSeconds != nil || overrides) {
 		return 0, update, NewError(http.StatusUnprocessableEntity, "validation", "Omit preference to keep it, or use reset_preference to reset it with another setting")
-	}
-	if browserSessionRequest(ctx) && (update.Preference != nil || update.ResetPreference || overrides) {
-		return 0, update, NewError(http.StatusForbidden, "validation", "Changing the display preference or Hidden unlock lifetime requires the API key")
 	}
 	return revision, update, nil
 }

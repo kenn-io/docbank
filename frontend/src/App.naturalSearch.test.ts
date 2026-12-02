@@ -877,10 +877,9 @@ it.each([
     const note = await screen.findByText(/Search by meaning is off/);
     expect(screen.getByText("/late.txt")).toBeTruthy();
     await fireEvent.click(within(note).getByRole("button", { name: "Turn on" }));
-    const drawer = await screen.findByRole("dialog", { name: "System" });
-    expect(
-      within(drawer).getByRole("tab", { name: "Search by meaning", selected: true }),
-    ).toBeTruthy();
+    await screen.findByRole("main", { name: "Settings" });
+    expect(location.pathname).toBe("/settings");
+    expect(location.hash).toBe("#search-by-meaning");
   },
 );
 
@@ -1165,18 +1164,18 @@ function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
 async function openSearchByMeaning(): Promise<HTMLElement> {
   const note = await screen.findByText(/Search by meaning is off/);
   await fireEvent.click(within(note).getByRole("button", { name: "Turn on" }));
-  return screen.findByRole("dialog", { name: "System" });
+  return screen.findByRole("main", { name: "Settings" });
 }
 
 async function closeSystem(): Promise<void> {
-  await fireEvent.click(screen.getByRole("button", { name: "Close System" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Documents" }));
 }
 
 async function openSearchByMeaningTab(): Promise<HTMLElement> {
-  await fireEvent.click(screen.getByRole("button", { name: "System" }));
-  const drawer = await screen.findByRole("dialog", { name: "System" });
-  await fireEvent.click(within(drawer).getByRole("tab", { name: "Search by meaning" }));
-  return screen.findByRole("dialog", { name: "System" });
+  await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const settings = await screen.findByRole("main", { name: "Settings" });
+  await fireEvent.click(within(settings).getByRole("button", { name: "Search by meaning" }));
+  return screen.findByRole("main", { name: "Settings" });
 }
 
 async function turnOnAndClose(): Promise<void> {
@@ -1208,9 +1207,8 @@ it("keeps setup running across drawer visits and drops the off hint once saved",
   await submitSearch("notes again");
   drawer = await openSearchByMeaningTab();
   expect(await within(drawer).findByText("Restart required")).toBeTruthy();
-  expect(within(drawer).getByText(/to finish\./).textContent).toBe(
-    "Run docbank daemon restart to finish.",
-  );
+  expect(within(drawer).getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
+  expect(within(drawer).queryByText(/daemon restart/)).toBeNull();
   expect(within(drawer).queryByRole("button", { name: "Turn on" })).toBeNull();
   expect(harness.localSetups).toHaveLength(1);
   await closeSystem();
@@ -1299,7 +1297,7 @@ it.each(["reading status", "turning on"])(
     if (step === "turning on")
       await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
     expect(await screen.findByText(/browser session expired or was rejected/)).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "System" })).toBeNull();
+    expect(screen.queryByText("Reading search status…")).toBeNull();
   },
 );
 

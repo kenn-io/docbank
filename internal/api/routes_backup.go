@@ -371,6 +371,9 @@ func createBackupSnapshot(
 	in backupCreateRequest,
 	progress func(backup.ProgressEvent),
 ) (BackupSnapshot, error) {
+	if browserSessionRequest(ctx) && in.ForceUnlock {
+		return BackupSnapshot{}, NewError(http.StatusForbidden, "validation", "force unlock is unavailable in the browser")
+	}
 	return captureBackupSnapshot(ctx, g, func() (*backup.Manifest, error) {
 		return backupapp.Create(ctx, repo, version.Version, d.Store, d.Blobs,
 			backup.CreateOptions{
@@ -767,12 +770,15 @@ func responseFlusher(w io.Writer) http.Flusher {
 func backupRepoPath(ctx context.Context, d Deps, requested string) (string, error) {
 	repo := requested
 	if repo != "" {
+		if browserSessionRequest(ctx) {
+			return "", NewError(http.StatusForbidden, "loopback_only", "browser sessions use the configured backup folder")
+		}
 		if err := requireLoopbackPeer(ctx, "explicit backup repository paths are loopback-only; "+
 			"network clients use the configured [backup] repo"); err != nil {
 			return "", err
 		}
 	} else {
-		repo = d.Cfg.Backup.Repo
+		repo = d.backupConfig().Repo
 	}
 	if repo == "" {
 		return "", NewError(http.StatusUnprocessableEntity, "backup_repository",

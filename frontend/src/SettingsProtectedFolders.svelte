@@ -1,27 +1,18 @@
 <script lang="ts">
-  import DrawerShell from "./DrawerShell.svelte";
   import * as generated from "./generated/docbank.js";
   import { onMount } from "svelte";
-  import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-  import { Disclosure, Button, Chip, IconButton, Spinner } from "@kenn-io/kit-ui";
-  import CommandBox from "./CommandBox.svelte";
+  import { Disclosure, Button, Chip, SettingsSection, Spinner } from "@kenn-io/kit-ui";
   import InspectorDetails, { type InspectorFact } from "./InspectorDetails.svelte";
   import { APIError } from "./api-transport.js";
   import { type AuditVerifyReport } from "./generated/docbank.js";
   import { formatBytes } from "./format.js";
 
-  interface Props {
-    session: string;
-    onclose: () => void;
-    onauthfailure: (cause: unknown) => void;
-  }
-
-  let { session, onclose, onauthfailure }: Props = $props();
+  let { session, onauthfailure }: { session: string; onauthfailure: (cause: unknown) => void } =
+    $props();
 
   let report = $state<AuditVerifyReport | null>(null);
   let protectionDisabled = $state(false);
   let loading = $state(true);
-  let loaded = $state(false);
   let error = $state("");
   let controller: AbortController | null = null;
   let generation = 0;
@@ -103,39 +94,19 @@
       if (cause instanceof DOMException && cause.name === "AbortError") return;
       if (cause instanceof APIError && cause.status === 401) {
         onauthfailure(cause);
-        onclose();
         return;
       }
       error = cause instanceof Error ? cause.message : String(cause);
     } finally {
       if (request === generation) {
         loading = false;
-        loaded = true;
         controller = null;
       }
     }
   }
 </script>
 
-<DrawerShell
-  title="Protected folders"
-  ariaLabel="Permanent audit verification"
-  closeLabel="Close permanent audit verification"
-  {onclose}
->
-  {#snippet actions()}
-    {#if loaded && !protectionDisabled && !(report && !report.enabled)}
-      <IconButton
-        size="sm"
-        ariaLabel="Run permanent audit verification again"
-        disabled={loading}
-        onclick={() => void refresh()}
-      >
-        <RefreshCwIcon size="14" aria-hidden="true" />
-      </IconButton>
-    {/if}
-  {/snippet}
-
+<SettingsSection title="Protected folders">
   <div class="verification">
     {#if loading && !report}
       <div class="loading"><Spinner size={16} /> Verifying…</div>
@@ -152,10 +123,7 @@
       {@render problems()}
     {:else if protectionDisabled || (report && !report.enabled)}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
-      <div class="empty">
-        <p>No folders are protected. To protect one, run</p>
-        <CommandBox label="audit enable command" command="docbank audit enable /folder" />
-      </div>
+      <p class="empty">No folders are protected</p>
     {:else if report && evidence}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="status" aria-live="polite">
@@ -168,6 +136,7 @@
       </div>
       <InspectorDetails label="Verification summary" facts={summary} />
       {@render problems()}
+      <Button size="sm" disabled={loading} onclick={() => void refresh()}>Verify again</Button>
 
       <Disclosure variant="plain" title="Details">
         <div class="breakdown">
@@ -195,7 +164,7 @@
       </Disclosure>
     {/if}
   </div>
-</DrawerShell>
+</SettingsSection>
 
 {#snippet problems()}
   {#if problemCount > 0}
@@ -219,8 +188,11 @@
     display: grid;
     align-content: start;
     gap: var(--space-5);
-    padding: var(--space-5);
     font-size: var(--font-size-sm);
+  }
+
+  .verification > :global(.kit-button) {
+    justify-self: start;
   }
 
   .loading,
@@ -246,13 +218,7 @@
     color: var(--accent-red);
   }
 
-  .empty {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-3);
-  }
-
-  .empty p,
+  .empty,
   .muted {
     margin: 0;
     color: var(--text-secondary);

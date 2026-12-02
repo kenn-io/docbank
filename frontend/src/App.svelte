@@ -1,7 +1,10 @@
 <script lang="ts">
   import { webURL, webPath } from "./web-path.js";
-  import VaultDrawer, { type SearchByMeaningSetup } from "./VaultDrawer.svelte";
+  import VaultDrawer from "./VaultDrawer.svelte";
   import ToolPage from "./ToolPage.svelte";
+  import SettingsPage from "./SettingsPage.svelte";
+  import { provideSettingsNavigation } from "./settingsNavigation.js";
+  import type { SearchByMeaningSetup } from "./settingsOptions.js";
   import ExportMenu from "./ExportMenu.svelte";
   import { reportAction, reportFailure, reportSearch } from "./action-events.js";
   import PhotoSearch from "./PhotoSearch.svelte";
@@ -13,6 +16,7 @@
   import FileIcon from "@lucide/svelte/icons/file";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import HistoryIcon from "@lucide/svelte/icons/history";
+  import SettingsIcon from "@lucide/svelte/icons/settings";
   import FoldersIcon from "@lucide/svelte/icons/folders";
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import HouseIcon from "@lucide/svelte/icons/house";
@@ -237,7 +241,6 @@
           | "history"
           | "provenance"
           | "jobs"
-          | "auditEvidence"
           | "storage"
           | "backups"
           | "bates"
@@ -245,7 +248,6 @@
           | "savedQueries"
           | "trash"
           | "tagCatalog"
-          | "searchByMeaning"
           | "photoImport";
       }
     | {
@@ -264,7 +266,6 @@
     versions: "versions",
     provenance: "provenance",
     jobs: "jobs",
-    auditEvidence: "audit_evidence",
     storage: "storage",
     backups: "backups",
     bates: "bates",
@@ -278,16 +279,9 @@
     upload: "upload",
     mailbox: "mailbox",
     loadFile: "load_file",
-    searchByMeaning: null,
     photoImport: null,
   };
-  const systemPanelKinds: Panel["kind"][] = [
-    "jobs",
-    "auditEvidence",
-    "backups",
-    "storage",
-    "searchByMeaning",
-  ];
+  const systemPanelKinds: Panel["kind"][] = ["jobs", "backups", "storage"];
 
   let webSession = $state("");
   let hasProductions = $state(false);
@@ -514,34 +508,52 @@
     event.preventDefault();
     event.returnValue = "";
   }
-  type DocsPage = "searches" | "productions" | "imports" | "trash";
+  type DocsPage = "searches" | "productions" | "imports" | "trash" | "settings";
   const docsPageTitles: Record<DocsPage, string> = {
     searches: "Searches",
     productions: "Productions",
     imports: "Imports",
     trash: "Trash",
+    settings: "Settings",
   };
   function pageAt(path: string): DocsPage | null {
     return path === "/searches" ||
       path === "/productions" ||
       path === "/imports" ||
-      path === "/trash"
+      path === "/trash" ||
+      path === "/settings"
       ? (path.slice(1) as DocsPage)
       : null;
   }
   let docsPage = $state(pageAt(webPath()));
-  const docsScreens = {
+  const docsScreens: Record<DocsPage, generated.TelemetryEventPropertiesScreen | null> = {
     searches: "saved_queries",
     productions: "bates",
     imports: "collections",
     trash: "trash",
-  } as const;
+    settings: "settings",
+  };
   function openDocsPage(page: DocsPage | null) {
     navOpen = false;
     if (docsPage === page) return;
     pushPhotoHistory(null, `${page ? `/${page}` : "/"}${location.search}${location.hash}`);
   }
   const leavePage = () => openDocsPage(null);
+  function openSettings(section = "backups") {
+    if (photoMode && retainedPhotoEditor() && !retainedPhotoEditor()!.canChangeTarget()) return;
+    closePanel(activePanel)();
+    navOpen = false;
+    if (photoMode) {
+      clearPhotoNotice();
+      hiddenPhotoActionError = "";
+      const previous = activePhotos();
+      if (previous) previous.viewerReturn = undefined;
+      photoID = "";
+      photoMode = false;
+    }
+    pushPhotoHistory(null, `/settings${location.search}#${section}`);
+  }
+  provideSettingsNavigation(openSettings);
   function syncPhotoLocation() {
     if (photoNavigation.blocked()) return;
     nodeVersionHash = location.hash;
@@ -1202,7 +1214,7 @@
   let naturalProfilesLoaded = $state(false);
   // Shown as the shared Turn on hint rather than as text.
   const searchByMeaningOff = "Search by meaning is off";
-  // Setup can outlast the drawer, so its request and result belong to the session.
+  // Setup can outlast the Settings page, so its request and result belong to the session.
   let localText = $state<SearchByMeaningSetup>({ readError: "", pending: false, error: "" });
   let localTextRead: AbortController | undefined;
   let naturalRerankPending = $state(false);
@@ -4045,7 +4057,7 @@
         <button
           type="button"
           class="nav-item"
-          aria-current={!photoMode ? "page" : undefined}
+          aria-current={!photoMode && !docsPage ? "page" : undefined}
           onclick={() => switchWorkspace(false)}
           ><FileIcon size="16" aria-hidden="true" />Documents</button
         >
@@ -4338,6 +4350,9 @@
                 onclick={openShortcutHelp}><KeyboardIcon size="16" aria-hidden="true" /></IconAction
               >
             {/if}
+            <IconAction ariaLabel="Settings" onclick={() => openSettings()}>
+              <SettingsIcon size="16" aria-hidden="true" />
+            </IconAction>
             <ThemeToggle />
             <IconAction
               ariaLabel={keySession ? "Sign out" : "Lock web session"}
@@ -4606,6 +4621,14 @@
             />
           {:else if docsPage === "trash"}
             {@render trash(() => {})}
+          {:else if docsPage === "settings"}
+            {#key nodeVersionHash}<SettingsPage
+                session={webSession}
+                searchByMeaning={localText}
+                onauthfailure={handleFailure}
+                onreadsearchbymeaning={readLocalTextStatus}
+                onturnonsearchbymeaning={turnOnLocalText}
+              />{/key}
           {/if}
         </ToolPage>
       {:else}
@@ -4945,7 +4968,7 @@
                 <!-- Discovery can finish after the search, so the hint waits for it to confirm. -->
                 {#if naturalProfilesLoaded && !naturalProfile && !localText.status?.restart_required}
                   <div class="banner search-note" role="status" aria-live="polite">
-                    <SearchByMeaningHint onturnon={() => openPanel({ kind: "searchByMeaning" })} />
+                    <SearchByMeaningHint onturnon={() => openSettings("search-by-meaning")} />
                   </div>
                 {/if}
               {:else if naturalSearchNote}
@@ -5524,11 +5547,8 @@
           bind:this={vault}
           session={webSession}
           initialTab={panel.kind}
-          searchByMeaning={localText}
           onclose={closePanel(panel)}
           onauthfailure={handleFailure}
-          onreadsearchbymeaning={readLocalTextStatus}
-          onturnonsearchbymeaning={turnOnLocalText}
         />
       {/if}
       {#if panel.kind === "savedQueries"}

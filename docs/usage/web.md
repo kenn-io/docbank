@@ -60,9 +60,9 @@ and Trash open full pages at `/searches`, `/productions`, `/imports`, and
 `/trash`. Browser Back and Forward keep you on the right page. Reloading also
 keeps the page when you sign in with an API key, while `docbank web` starts at
 the root. Under **Export**, you can choose **Download files…** or
-**Bates-numbered PDFs…**. **System** groups **Disk use**, **Running now**,
-**Backups**, **Protected folders**, and **Search by meaning**. On a narrow
-screen, choose **Open navigation** to reveal the same menu.
+**Bates-numbered PDFs…**. **System** includes **Disk use** and **Running now**,
+and links to **Backups**, **Protected folders**, and **Search by meaning** in
+Settings. On a narrow screen, choose **Open navigation** to reveal the same menu.
 
 Folder breadcrumbs let you jump straight to any parent folder. Each file shows
 an icon and a plain type name, so you do not need to recognize its media type.
@@ -918,11 +918,11 @@ external-content pinning are not browser workflows.
 
 ## Browse tags and search text
 
-To enable text search by meaning, open **System → Search by meaning**, review
-the download size, and choose **Turn on** to approve setup. Then run
-`docbank daemon restart` when prompted and reopen the web app. Indexing starts
+To enable text search by meaning, open **Settings → Search by meaning**, review
+the download size, and choose **Turn on** to approve setup. Choose **Restart Docbank**
+when prompted. A new window opens while Docbank restarts and signs you in. Indexing starts
 after the restart and covers existing documents and new imports. The
-search-results hint opens this tab when search by meaning is off. A successful
+search-results hint opens this section when search by meaning is off. A successful
 built-in Turn on records the choice for other tools on this computer that share
 the built-in server. If another tool recorded it, Docbank installs any missing
 shared files and starts indexing at its next launch. If setup fails, choose
@@ -996,7 +996,7 @@ from an empty or non-empty timeline.
 
 ## Verify permanent audit evidence
 
-Choose **System → Protected folders** to check protection status. If nothing is
+Choose **Settings → Protected folders** to check protection status. If nothing is
 protected, the section shows the command to protect a folder and skips
 verification. Otherwise, including when status cannot be read, Docbank runs the
 vault-wide permanent audit verifier. It replays canonical audit history against
@@ -1081,10 +1081,39 @@ for structured or scripted inspection, see [Multi-store storage](storage.md)
 for repair and placement, and run `docbank storage repack` when you intend to
 rewrite eligible sparse packs and retire their old files.
 
+## Change settings
+
+Choose the gear in the header to open **Settings**, or link to a section at
+`/settings#backups`, `/settings#date-search`, or `/settings#photos`. Each change
+saves when you make it and takes effect without restarting Docbank.
+
+- **Backups.** Enter a folder and choose **Set up folder**. Docbank creates a
+  backup repository there, or opens the one already there, and saves the
+  folder as `[backup] repo` in `config.toml`. The folder must be empty or hold
+  a Docbank backup repository, and it must be outside the vault. A `~/...` path
+  expands against the home directory of the user running Docbank. **Back up
+  now** captures a manual snapshot. **Schedule** sets how often scheduled
+  backups run, and **Scheduled backups kept** sets how many retention keeps.
+  Turning on a schedule with no retention count set keeps 14.
+- **Date search.** **Time zone** sets the zone for document date searches that
+  name none, saved as `[web] timeline_timezone`. Saved searches keep their own
+  zone.
+- **Photos.** **Display** chooses whether a photo with both files shows its
+  RAW file or its processed image. **Automatic** uses the default, RAW first.
+  A photo's own display choice still wins. **Hidden unlock time** sets how long
+  the next unlock of **Hidden** lasts.
+
+Only a browser on Docbank's own computer can change the backup folder. Such a
+browser can create a backup repository at any path the Docbank process can
+write. A browser signed in from another computer sees the error instead. If
+another window changes the schedule or photo settings first, the section
+reloads and shows **Changed in another window.**
+
 ## Inspect backup snapshots
 
-Choose **System → Backups** to inspect the recovery points in the repository
-selected by `[backup] repo` in `config.toml`. The drawer shows the repository
+Choose **Settings → Backups** to inspect the recovery points in the repository
+selected in [Settings](#change-settings) or by `[backup] repo` in
+`config.toml`. The section shows the repository
 path and repository ID so you can tell which repository you are inspecting.
 Snapshots appear newest first with their tag, creation time, full or
 incremental relationship, file count, logical content bytes, and the bytes
@@ -1092,10 +1121,9 @@ newly added by that capture. Use the copy button on each row to copy its
 snapshot ID.
 
 An initialized repository with no snapshots is different from an unconfigured
-repository, and the browser reports those states separately along with the
-command that fixes each one. The browser does not accept an arbitrary server
-path, initialize a repository, create a snapshot, verify content, restore a
-vault, or delete retention history.
+repository. The drawer reports each state separately and links to
+**Settings → Backups**, where you can set up the folder or back up now. The
+browser does not verify content, restore a vault, or delete retention history.
 
 Seeing a manifest in this list does not prove that its referenced bytes are
 still readable. Run `docbank backup verify` to check repository integrity, and
@@ -1368,7 +1396,7 @@ preserving their structure.
 
 The current web application does not compare versions, edit, revert, prune,
 move live nodes between folders, empty trash, enroll audit scopes, or run
-maintenance, backup creation, backup verification, general metadata/content
+maintenance, backup verification, general metadata/content
 verification, or restore operations. Frozen-query tag actions are capped at
 250,000 documents. Use an authenticated API client for larger or different bulk
 workflows.

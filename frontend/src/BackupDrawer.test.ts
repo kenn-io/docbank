@@ -20,7 +20,7 @@ describe("backup snapshots drawer", () => {
             {
               id: "01JOLD",
               created_at: "2026-07-20T12:00:00Z",
-              tag: "first import",
+              tag: "",
               metadata_format: "docbank-jsonl-v1",
               nodes: 12,
               files: 10,
@@ -59,17 +59,22 @@ describe("backup snapshots drawer", () => {
 
     expect(await screen.findByText("/var/backups/docbank")).toBeTruthy();
     expect(
-      screen.getByText("weekly").compareDocumentPosition(screen.getByText("first import")) &
+      screen.getByText("weekly").compareDocumentPosition(screen.getByText("Backup")) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(screen.getByText("Incremental")).toBeTruthy();
     expect(screen.getByText("Full")).toBeTruthy();
+    expect(screen.getByText("Folder")).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Size added" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open backup settings" }).getAttribute("href")).toBe(
+      "/settings#backups",
+    );
 
     await fireEvent.click(screen.getByRole("button", { name: "Close backup snapshots" }));
     expect(close).toHaveBeenCalledOnce();
   });
 
-  it("gives the setup command when no repository is configured", async () => {
+  it("links to backup settings when no folder is configured", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -80,14 +85,15 @@ describe("backup snapshots drawer", () => {
       ),
     );
     render(BackupDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
-    expect(await screen.findByText(/No backup repository/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy backup init command" }).title).toBe(
-      "docbank backup init",
+    expect(await screen.findByText("No backup folder")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open backup settings" }).getAttribute("href")).toBe(
+      "/settings#backups",
     );
+    expect(document.body.textContent).not.toContain("docbank ");
     expect(screen.queryByRole("button", { name: "Refresh backup snapshots" })).toBeNull();
   });
 
-  it("gives the create command for an empty repository", async () => {
+  it("links to backup settings for an empty repository", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
         JSON.stringify({ repository: { id: "demo", path: "/demo/backups" }, items: [] }),
@@ -98,9 +104,8 @@ describe("backup snapshots drawer", () => {
       ),
     );
     render(BackupDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
-    expect(await screen.findByText(/No snapshots yet/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy backup create command" }).title).toBe(
-      "docbank backup create",
-    );
+    expect(await screen.findByText("No snapshots yet")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open backup settings" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("docbank ");
   });
 });

@@ -88,7 +88,7 @@ func registerBackupScheduleRoutes(api huma.API, d Deps, g *gate) {
 			BackupIntervalSeconds: body.IntervalSeconds, ResetBackupInterval: body.ResetInterval,
 			BackupKeepLast: body.KeepLast, ResetBackupKeepLast: body.ResetKeepLast,
 			ValidateSchedule: func(next store.PhotoSettings) error {
-				if err := effectiveBackupConfig(d.Cfg.Backup, next).ValidateSchedule(); err != nil {
+				if err := effectiveBackupConfig(d.backupConfig(), next).ValidateSchedule(); err != nil {
 					return NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 				}
 				return nil
@@ -107,7 +107,7 @@ func registerBackupScheduleRoutes(api huma.API, d Deps, g *gate) {
 			case d.BackupScheduleWake <- struct{}{}:
 			default:
 			}
-			if effectiveBackupConfig(d.Cfg.Backup, settings).Interval.Std() > 0 {
+			if effectiveBackupConfig(d.backupConfig(), settings).Interval.Std() > 0 {
 				if err := startBackupSchedule(d); err != nil {
 					return err
 				}
@@ -120,7 +120,7 @@ func registerBackupScheduleRoutes(api huma.API, d Deps, g *gate) {
 }
 
 func backupScheduleResponse(d Deps, settings store.PhotoSettings) *backupScheduleOutput {
-	cfg := effectiveBackupConfig(d.Cfg.Backup, settings)
+	cfg := effectiveBackupConfig(d.backupConfig(), settings)
 	return &backupScheduleOutput{ETag: revisionETag(settings.Revision), Body: BackupSchedule{
 		IntervalSeconds: settings.BackupIntervalSeconds, KeepLast: settings.BackupKeepLast,
 		EffectiveIntervalSeconds: int64(cfg.Interval.Std() / time.Second), EffectiveKeepLast: cfg.KeepLast,

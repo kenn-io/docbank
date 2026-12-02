@@ -19301,6 +19301,21 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/document
         name: document
+    RestartOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/RestartOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        progress_url:
+          type: string
+      required:
+        - progress_url
+      type: object
     RetentionDisclosurePolicyV1:
       additionalProperties: false
       properties:
@@ -20500,6 +20515,25 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    SetSettingsRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/SetSettingsRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        backup_folder:
+          type:
+            - string
+            - "null"
+        date_search_timezone:
+          type:
+            - string
+            - "null"
+      type: object
     Sort:
       additionalProperties: false
       properties:
@@ -21672,6 +21706,7 @@ components:
             - document
             - packages
             - operations
+            - settings
           type: string
         search_type:
           enum:
@@ -22799,6 +22834,24 @@ components:
       required:
         - token
         - upload_secret
+      type: object
+    WindowSettings:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/WindowSettings.json
+          format: uri
+          readOnly: true
+          type: string
+        backup_folder:
+          type: string
+        date_search_timezone:
+          type: string
+      required:
+        - backup_folder
+        - date_search_timezone
       type: object
     WorkspaceFacetValue:
       additionalProperties: false
@@ -33201,6 +33254,62 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Validate document-search semantics without executing a search
+  /api/v1/settings:
+    get:
+      operationId: getSettings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowSettings"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Read machine-local settings
+    put:
+      operationId: setSettings
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetSettingsRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowSettings"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Save machine-local settings
+  /api/v1/settings/restart:
+    post:
+      operationId: restartForSettings
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestartOutputBody"
+          description: Accepted
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Restart Docbank after changing search by meaning
   /api/v1/storage:
     get:
       operationId: storageStatus

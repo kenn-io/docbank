@@ -1,0 +1,261 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/spf13/cobra"
+	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/home"
+	docweb "go.kenn.io/docbank/internal/web"
+	kitdaemon "go.kenn.io/kit/daemon"
+)
+
+func startSettingsRestart(ctx context.Context, root string) (string, error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = writer.Close() }()
+	var child *os.Process
+	if err := kitdaemon.StartDetached(ctx, kitdaemon.StartDetachedOptions{
+		Args: []string{"internal-settings-restart"}, Env: append(os.Environ(), "DOCBANK_HOME="+root), Stdout: writer,
+		AfterStart: func(cmd *exec.Cmd) { child = cmd.Process },
+	}); err != nil {
+		return "", fmt.Errorf("starting restart helper: %w", err)
+	}
+	_ = writer.Close()
+	lines := make(chan string, 1)
+	go func() {
+		s := bufio.NewScanner(reader)
+		if s.Scan() {
+			lines <- s.Text()
+		} else {
+			lines <- ""
+		}
+	}()
+	select {
+	case line := <-lines:
+		if url, ok := strings.CutPrefix(line, "ready "); ok {
+			return url, nil
+		}
+		if message, ok := strings.CutPrefix(line, "error "); ok {
+			return "", errors.New(message)
+		}
+		return "", errors.New("The restart window could not open.") //nolint:revive,staticcheck // Shown directly to the user.
+	case <-time.After(45 * time.Second):
+		_ = child.Kill()
+		return "", errors.New("The restart window could not open.") //nolint:revive,staticcheck // Shown directly to the user.
+	case <-ctx.Done():
+		_ = child.Kill()
+		return "", ctx.Err()
+	}
+}
+
+type restartWindow struct {
+	mu             sync.Mutex
+	state, failure string
+	running        bool
+	seen           chan struct{}
+	seenOnce       sync.Once
+	done           chan struct{}
+	doneOnce       sync.Once
+	last           time.Time
+	restart        func(context.Context) error
+	signin         func(context.Context) (string, error)
+}
+
+func (w *restartWindow) attempt(restart bool) {
+	w.mu.Lock()
+	if w.running {
+		w.mu.Unlock()
+		return
+	}
+	w.running = true
+	w.state, w.failure = "restarting", ""
+	w.mu.Unlock()
+	go func() {
+		// The helper owns this attempt independently of any browser request.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		var err error
+		if restart {
+			err = w.restart(ctx)
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.running = false
+		if err != nil {
+			w.state, w.failure = "restart_failed", err.Error()
+		} else {
+			w.state = "ready"
+		}
+	}()
+}
+
+func (w *restartWindow) serve(prefix string) http.Handler {
+	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		out.Header().Set("Referrer-Policy", "no-referrer")
+		out.Header().Set("Cache-Control", "no-store")
+		if !strings.HasPrefix(r.URL.Path, prefix) || r.URL.RawQuery != "" {
+			http.NotFound(out, r)
+			return
+		}
+		w.mu.Lock()
+		w.last = time.Now()
+		w.mu.Unlock()
+		switch {
+		case r.URL.Path == prefix && r.Method == http.MethodGet:
+			out.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = out.Write(docweb.RestartPage)
+			w.seenOnce.Do(func() { close(w.seen) })
+		case r.URL.Path == prefix+"state" && r.Method == http.MethodGet:
+			w.mu.Lock()
+			state, failure := w.state, w.failure
+			w.mu.Unlock()
+			out.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(out, map[string]string{"state": state, "error": failure})
+		case r.URL.Path == prefix+"retry" && r.Method == http.MethodPost:
+			w.mu.Lock()
+			state := w.state
+			w.mu.Unlock()
+			switch state {
+			case "restart_failed":
+				w.attempt(true)
+			case "signin_failed":
+				w.attempt(false)
+			}
+			out.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == prefix+"handoff" && r.Method == http.MethodPost:
+			w.mu.Lock()
+			ready := w.state == "ready" && !w.running
+			if ready {
+				w.running = true
+			}
+			w.mu.Unlock()
+			if !ready {
+				http.Error(out, "Not ready", http.StatusConflict)
+				return
+			}
+			url, err := w.signin(r.Context())
+			if err != nil {
+				w.mu.Lock()
+				w.running = false
+				w.state, w.failure = "signin_failed", err.Error()
+				w.mu.Unlock()
+				http.Error(out, "Sign-in failed", http.StatusBadGateway)
+				return
+			}
+			out.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(out, map[string]string{"url": url})
+			w.doneOnce.Do(func() { close(w.done) })
+		default:
+			http.NotFound(out, r)
+		}
+	})
+}
+
+func runSettingsRestart(ctx context.Context, root string) error {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("listening for restart window: %w", err)
+	}
+	defer func() { _ = listener.Close() }()
+	var capability [32]byte
+	if _, err := rand.Read(capability[:]); err != nil {
+		return fmt.Errorf("generating restart capability: %w", err)
+	}
+	prefix := "/" + hex.EncodeToString(capability[:]) + "/"
+	progressURL := "http://" + listener.Addr().String() + prefix
+	dir := filepath.Join(root, "web-restart")
+	defer func() { _ = os.RemoveAll(dir) }()
+	launch, err := docweb.WriteRedirect(dir, progressURL)
+	if err != nil {
+		return err
+	}
+	w := &restartWindow{state: "restarting", seen: make(chan struct{}), done: make(chan struct{}), last: time.Now()}
+	w.restart = func(ctx context.Context) error {
+		if _, _, err := daemonconn.Restart(ctx, root, false); err != nil {
+			return err
+		}
+		c, err := daemonconn.EnsureWeb(ctx)
+		if c != nil {
+			_ = c.Close()
+		}
+		return err
+	}
+	w.signin = func(ctx context.Context) (string, error) {
+		c, err := daemonconn.EnsureWeb(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = c.Close() }()
+		return c.WebSessionURL(ctx)
+	}
+	server := &http.Server{Handler: w.serve(prefix), ReadHeaderTimeout: 10 * time.Second}
+	defer func() { _ = server.Close() }()
+	go func() { _ = server.Serve(listener) }()
+	openCtx, cancelOpen := context.WithTimeout(ctx, 10*time.Second)
+	err = openWebBrowser(openCtx, launch)
+	cancelOpen()
+	if err != nil {
+		return fmt.Errorf("Docbank couldn't open a new window: %w", err) //nolint:staticcheck // Shown directly to the user.
+	}
+	select {
+	case <-w.seen:
+		_, _ = fmt.Fprintln(os.Stdout, "ready "+progressURL)
+		w.attempt(true)
+	case <-time.After(30 * time.Second):
+		return errors.New("The new window didn't open.") //nolint:revive,staticcheck // Shown directly to the user.
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-w.done:
+			select {
+			case <-time.After(5 * time.Second):
+			case <-ctx.Done():
+			}
+			return nil
+		case <-ticker.C:
+			w.mu.Lock()
+			expired := !w.running && time.Since(w.last) >= 5*time.Minute
+			w.mu.Unlock()
+			if expired {
+				return nil
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func init() {
+	rootCmd.AddCommand(&cobra.Command{Use: "internal-settings-restart", Hidden: true, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		layout, err := home.Resolve()
+		if err == nil {
+			err = runSettingsRestart(cmd.Context(), layout.Root)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintln(os.Stdout, "error "+err.Error())
+		}
+		return err
+	}})
+}

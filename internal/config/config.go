@@ -4,6 +4,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -546,6 +547,20 @@ func parse(root string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	return validateDecoded(path, c, md)
+}
+
+func parseBytes(root string, data []byte) (Config, error) {
+	c := Default()
+	path := filepath.Join(root, "config.toml")
+	md, err := toml.NewDecoder(bytes.NewReader(data)).Decode(&c)
+	if err != nil {
+		return Config{}, fmt.Errorf("loading %s: %w", path, err)
+	}
+	return validateDecoded(path, c, md)
+}
+
+func validateDecoded(path string, c Config, md toml.MetaData) (Config, error) {
 	if undec := md.Undecoded(); len(undec) > 0 {
 		return Config{}, fmt.Errorf("loading %s: unknown key %q (typo?)", path, undec[0].String())
 	}
@@ -646,6 +661,10 @@ func loadTOML(root string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	return resolveConfig(root, c)
+}
+
+func resolveConfig(root string, c Config) (Config, error) {
 	path := filepath.Join(root, "config.toml")
 	if err := resolveBackupRepo(root, &c.Backup); err != nil {
 		return Config{}, fmt.Errorf("loading %s: %w", path, err)

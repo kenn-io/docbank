@@ -144,3 +144,20 @@ func TestScreenClaimsAcrossInterfacesRestartsAndDays(t *testing.T) {
 		assert.NotContains(t, props, "query")
 	}
 }
+
+func TestSettingsScreenCapture(t *testing.T) {
+	enableTelemetryEnv(t)
+	var mu sync.Mutex
+	var events []map[string]any
+	collector := screenCollector(t, &mu, &events)
+	defer collector.Close()
+	dir := t.TempDir()
+	reporter := New(Options{Dir: dir, Version: "v1.2.3", apiKey: testAPIKey, endpoint: collector.URL, Logger: discardLogger()})
+	handler := CaptureHandler(reporter, dir)
+	require.Equal(t, http.StatusAccepted, postEvent(t, handler, screenBody("settings", "web")).Code)
+	require.NoError(t, reporter.Close())
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, events, 1)
+	require.Equal(t, "settings", events[0]["screen"])
+}

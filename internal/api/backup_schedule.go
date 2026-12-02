@@ -30,7 +30,7 @@ func effectiveBackupConfig(cfg config.BackupConfig, settings store.PhotoSettings
 func StartBackupSchedule(ctx context.Context, d Deps) error {
 	// A failed read starts the job anyway. RunBackupSchedule retries the read and holds the daemon.
 	settings, err := d.Store.PhotoSettings(ctx)
-	if err == nil && effectiveBackupConfig(d.Cfg.Backup, settings).Interval.Std() <= 0 {
+	if err == nil && effectiveBackupConfig(d.backupConfig(), settings).Interval.Std() <= 0 {
 		return nil
 	}
 	return startBackupSchedule(d)
@@ -97,7 +97,7 @@ func runBackupSchedule(ctx context.Context, d Deps, schedule *backupSchedule) er
 			}
 			continue
 		}
-		cfg := effectiveBackupConfig(d.Cfg.Backup, settings)
+		cfg := effectiveBackupConfig(d.backupConfig(), settings)
 		interval := cfg.Interval.Std()
 		if err := cfg.ValidateSchedule(); err != nil {
 			// A schedule that cannot run, such as a restored vault's interval
@@ -155,7 +155,8 @@ func runBackupSchedule(ctx context.Context, d Deps, schedule *backupSchedule) er
 				jobs.ReportError(ctx, schedule.cleanupErr)
 				lastFailure = ""
 			}
-			changed = effectiveBackupConfig(d.Cfg.Backup, next).Interval != cfg.Interval
+			nextCfg := effectiveBackupConfig(d.backupConfig(), next)
+			changed = nextCfg.Interval != cfg.Interval || nextCfg.Repo != cfg.Repo
 			return changed, nil
 		}); waitErr != nil {
 			return waitErr
