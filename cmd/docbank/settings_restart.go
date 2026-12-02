@@ -80,6 +80,22 @@ func startSettingsRestart(ctx context.Context, root string) (string, <-chan stru
 	select {
 	case line := <-lines:
 		if url, ok := strings.CutPrefix(line, "ready "); ok {
+			acceptCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(acceptCtx, http.MethodPost, url+"accept", nil)
+			if err == nil {
+				var resp *http.Response
+				resp, err = http.DefaultClient.Do(req)
+				if err == nil {
+					_ = resp.Body.Close()
+					if resp.StatusCode != http.StatusNoContent {
+						err = fmt.Errorf("accepting restart: HTTP %d", resp.StatusCode)
+					}
+				}
+			}
+			if err != nil {
+				return "", nil, err
+			}
 			return url, done, nil
 		}
 		if message, ok := strings.CutPrefix(line, "error "); ok {
@@ -102,6 +118,8 @@ type restartWindow struct {
 	running        bool
 	seen           chan struct{}
 	seenOnce       sync.Once
+	accepted       chan struct{}
+	acceptOnce     sync.Once
 	last           time.Time
 	restart        func(context.Context) error
 	signin         func(context.Context) (string, error)
@@ -157,6 +175,9 @@ func (w *restartWindow) serve(prefix string) http.Handler {
 			w.mu.Unlock()
 			out.Header().Set("Content-Type", "application/json")
 			_ = json.MarshalWrite(out, map[string]string{"state": state, "error": failure})
+		case r.URL.Path == prefix+"accept" && r.Method == http.MethodPost:
+			w.acceptOnce.Do(func() { close(w.accepted) })
+			out.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == prefix+"retry" && r.Method == http.MethodPost:
 			w.mu.Lock()
 			state := w.state
@@ -203,6 +224,25 @@ func (w *restartWindow) serve(prefix string) http.Handler {
 	})
 }
 
+func (w *restartWindow) waitForAcceptance(ctx context.Context, out io.Writer, progressURL string) error {
+	if _, err := fmt.Fprintln(out, "ready "+progressURL); err != nil {
+		return err
+	}
+	select {
+	case <-w.accepted:
+	case <-ctx.Done():
+		select {
+		case <-w.accepted:
+		default:
+			return ctx.Err()
+		}
+	case <-time.After(45 * time.Second):
+		return errors.New("restart acceptance timed out")
+	}
+	w.attempt(true)
+	return nil
+}
+
 func runSettingsRestart(ctx context.Context, root string) error {
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -224,7 +264,7 @@ func runSettingsRestart(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	w := &restartWindow{state: "restarting", seen: make(chan struct{}), last: time.Now()}
+	w := &restartWindow{state: "restarting", seen: make(chan struct{}), accepted: make(chan struct{}), last: time.Now()}
 	w.restart = func(ctx context.Context) error {
 		if _, _, err := daemonconn.Restart(ctx, root, false); err != nil {
 			return err
@@ -254,8 +294,9 @@ func runSettingsRestart(ctx context.Context, root string) error {
 	}
 	select {
 	case <-w.seen:
-		_, _ = fmt.Fprintln(os.Stdout, "ready "+progressURL)
-		w.attempt(true)
+		if err := w.waitForAcceptance(ctx, os.Stdout, progressURL); err != nil {
+			return err
+		}
 	case <-time.After(30 * time.Second):
 		return errors.New("The new window didn't open.") //nolint:revive,staticcheck // Shown directly to the user.
 	case <-ctx.Done():

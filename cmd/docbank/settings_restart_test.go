@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -10,6 +11,52 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestSettingsRestartWaitsForAcceptance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started := make(chan struct{})
+		w := &restartWindow{state: "restarting", seen: make(chan struct{}), accepted: make(chan struct{})}
+		w.restart = func(context.Context) error { close(started); return nil }
+		var output bytes.Buffer
+		result := make(chan error, 1)
+		go func() { result <- w.waitForAcceptance(ctx, &output, "http://127.0.0.1/secret/") }()
+		synctest.Wait()
+		require.Equal(t, "ready http://127.0.0.1/secret/\n", output.String())
+		select {
+		case <-started:
+			t.Fatal("restart began before acceptance")
+		default:
+		}
+		out := httptest.NewRecorder()
+		w.serve("/secret/").ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/secret/accept", nil))
+		require.Equal(t, http.StatusNoContent, out.Code)
+		cancel()
+		synctest.Wait()
+		require.NoError(t, <-result)
+		select {
+		case <-started:
+		default:
+			t.Fatal("accepted restart did not begin")
+		}
+	})
+	t.Run("cancel before acceptance", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			w := &restartWindow{accepted: make(chan struct{})}
+			started := false
+			w.restart = func(context.Context) error { started = true; return nil }
+			result := make(chan error, 1)
+			go func() { result <- w.waitForAcceptance(ctx, &bytes.Buffer{}, "http://127.0.0.1/secret/") }()
+			synctest.Wait()
+			cancel()
+			synctest.Wait()
+			require.ErrorIs(t, <-result, context.Canceled)
+			require.False(t, started)
+		})
+	})
+}
 
 func TestSettingsRestartWindowRetryAndHandoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
