@@ -1410,12 +1410,10 @@ func (w *Watcher) scanDirectory(
 				}
 				if errors.Is(err, ErrSourceChanged) ||
 					(transientWatchObservationError(err) && !w.reportsHeldEntry(err)) {
-					if !errors.Is(err, fs.ErrNotExist) {
-						w.interruptSettlingTree(rel)
-						for ref := range w.observations {
-							if strings.HasPrefix(ref, rel+"/") {
-								seen[ref] = struct{}{}
-							}
+					w.interruptSettlingTree(rel)
+					for ref := range w.observations {
+						if strings.HasPrefix(ref, rel+"/") {
+							seen[ref] = struct{}{}
 						}
 					}
 					continue

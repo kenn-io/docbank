@@ -84,6 +84,43 @@ func TestFolderWatchFutureMtimeInterruptedFileKeepsAge(t *testing.T) {
 	}
 }
 
+func TestFolderWatchFutureMtimeMissingDirectoryKeepsAgeUntilNextScan(t *testing.T) {
+	source := writeTree(t, map[string]string{"nested/report.txt": "report"})
+	t0 := time.Now().Truncate(time.Second)
+	future := t0.Add(2 * time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(source, "nested", "report.txt"), future, future))
+	var processed []string
+	scanner, err := NewFolderScanner(config.WatchConfig{
+		Name: "future", Source: source, Destination: "/archive", SettleTime: config.Duration(10 * time.Minute), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
+	}, func(_ context.Context, file FolderFile) error {
+		processed = append(processed, file.Ref)
+		return nil
+	}, failOnReject(t))
+	require.NoError(t, err)
+	root, err := scanner.openRoot()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	w := scanner.watcher
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0))
+	moved := filepath.Join(t.TempDir(), "nested")
+	w.beforeDescend = func(rel string) {
+		if rel == "nested" {
+			w.beforeDescend = nil
+			require.NoError(t, os.Rename(filepath.Join(source, "nested"), moved))
+		}
+	}
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(30*time.Minute)))
+	require.NoError(t, os.Rename(moved, filepath.Join(source, "nested")))
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(31*time.Minute)))
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(59*time.Minute)))
+	require.Empty(t, processed)
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(time.Hour)))
+	require.Equal(t, []string{"nested/report.txt"}, processed)
+	require.NoError(t, os.RemoveAll(filepath.Join(source, "nested")))
+	require.NoError(t, scanWatcherAt(t.Context(), w, root, t0.Add(61*time.Minute)))
+	require.NotContains(t, w.observations, "nested/report.txt")
+}
+
 func TestFolderWatchFutureMtimeEditDuringUploadRestartsAge(t *testing.T) {
 	source := writeTree(t, map[string]string{"report.txt": "first"})
 	path := filepath.Join(source, "report.txt")
