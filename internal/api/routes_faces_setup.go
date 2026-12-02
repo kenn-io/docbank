@@ -11,6 +11,7 @@ type FaceSetupApplyRequest struct {
 	PlanFingerprint string `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Consent         bool   `json:"consent"`
 	RestartServer   bool   `json:"restart_server,omitempty"`
+	DownloadBytes   int64  `json:"download_bytes,omitempty" minimum:"0"`
 }
 
 func registerFaceSetupRoutes(api huma.API, d Deps) {
@@ -53,7 +54,7 @@ func registerFaceSetupRoutes(api huma.API, d Deps) {
 				return nil, err
 			}
 		}
-		plan, err := d.Faces.Apply(ctx, in.Body.PlanFingerprint, in.Body.RestartServer)
+		plan, err := d.Faces.Apply(ctx, in.Body.PlanFingerprint, in.Body.RestartServer, in.Body.DownloadBytes)
 		if err != nil {
 			return nil, fromProcessingError(err)
 		}

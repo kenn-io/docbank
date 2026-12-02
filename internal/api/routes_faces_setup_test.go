@@ -37,6 +37,7 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	var starts atomic.Int32
 	var restartRequested atomic.Bool
 	var startupErr error
+	var reviewed atomic.Int64
 	ts, _ := newTestServer(t, func(deps *api.Deps) {
 		profile, descriptor, err := config.LocalFaces()
 		require.NoError(t, err)
@@ -56,9 +57,10 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 		t.Cleanup(service.Stop)
 		deps.Processing = service
 		deps.FaceDownloadBytes = func(context.Context) (int64, error) { return 90000000, nil }
-		deps.Faces = &processing.FaceSetup{Service: service, Startup: func(_ context.Context, restart bool) error {
+		deps.Faces = &processing.FaceSetup{Service: service, Startup: func(_ context.Context, restart bool, bytes int64) error {
 			starts.Add(1)
 			restartRequested.Store(restart)
+			reviewed.Store(bytes)
 			return startupErr
 		}}
 	})
@@ -88,6 +90,11 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	require.Equal(t, http.StatusConflict, response.StatusCode, body)
 	require.Contains(t, body, `"code":"embedding_restart_required"`)
 	require.Contains(t, body, "restart kennembed PID 1234 to enable face embeddings")
+	startupErr = fmt.Errorf("install: %w", processing.ErrPlanChanged)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: 1})
+	require.Equal(t, http.StatusConflict, response.StatusCode, body)
+	require.Contains(t, body, `"code":"processing_plan_changed"`)
+	require.EqualValues(t, 1, reviewed.Load())
 	startupErr = nil
 	starts.Store(0)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, RestartServer: true})

@@ -37,6 +37,124 @@ const merging = (people: People) => {
   people.confirmMerge(true);
 };
 
+const facePlan: api.LocalTextPlan = {
+  fingerprint: "a".repeat(64),
+  vault_uid: "vault",
+  profile: "local-faces",
+  profile_fingerprint: "c".repeat(64),
+  server: "local",
+  models: ["auraface-v1"],
+  vector_effect: "Adds local face suggestions",
+  managed: true,
+  flow: [],
+  retained_classes: [],
+  scope: "Reviewed scope",
+  enabled: false,
+  download_bytes: 0,
+};
+
+it("refreshes a changed face plan and clears stale restart details", async () => {
+  const plan = facePlan;
+  const reread = { ...plan, fingerprint: "d".repeat(64) };
+  const next = { ...plan, fingerprint: "b".repeat(64), download_bytes: 100 };
+  vi.spyOn(api, "planFaces")
+    .mockResolvedValueOnce(plan)
+    .mockResolvedValueOnce(reread)
+    .mockResolvedValue(next);
+  vi.spyOn(api, "applyFaces")
+    .mockRejectedValueOnce(new APIError("restart PID 123", 409, "embedding_restart_required"))
+    .mockRejectedValueOnce(new APIError("open locally", 403, "loopback_only"))
+    .mockRejectedValueOnce(new APIError("changed", 409, "processing_plan_changed"));
+  const people = new People("session", vi.fn());
+  await people.faceSetup.load();
+  await people.faceSetup.turnOn();
+  expect(people.faceSetup.restartNeeded).toContain("PID 123");
+  await people.faceSetup.turnOn(true);
+  expect(people.faceSetup.restartHint).toBeTruthy();
+  await people.faceSetup.load();
+  expect(people.faceSetup.restartHint).toBe("");
+  expect(people.faceSetup.restartNeeded).toBe("");
+  expect(people.faceSetup.plan).toEqual(reread);
+  await people.faceSetup.turnOn();
+  expect(people.faceSetup.plan).toEqual(next);
+  people.dispose();
+});
+
+it.each(["before leaving", "while away"])(
+  "refreshes face consent when setup finishes %s",
+  async (when) => {
+    const enabled = { ...facePlan, enabled: true };
+    const read = vi.spyOn(api, "planFaces").mockResolvedValue(facePlan);
+    let finish!: (plan: api.LocalTextPlan) => void;
+    vi.spyOn(api, "applyFaces").mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const people = new People("session", vi.fn());
+    await people.faceSetup.load();
+    const pending = people.faceSetup.turnOn();
+    read.mockResolvedValue(enabled);
+    if (when === "before leaving") {
+      finish(facePlan);
+      await pending;
+      expect(people.faceSetup.plan).toEqual(enabled);
+    }
+    people.faceSetup.conceal();
+    if (when === "while away") {
+      finish(facePlan);
+      await pending;
+      expect(people.faceSetup.plan).toBeUndefined();
+    }
+    read.mockResolvedValue(facePlan);
+    await people.faceSetup.load();
+    expect(people.faceSetup.plan).toEqual(facePlan);
+    people.dispose();
+  },
+);
+
+it.each(["success", "failure"])(
+  "updates setup when it finishes after return: %s",
+  async (outcome) => {
+    const read = vi.spyOn(api, "planFaces").mockResolvedValue(facePlan);
+    let finish!: (plan: api.LocalTextPlan) => void;
+    let fail!: (cause: Error) => void;
+    vi.spyOn(api, "applyFaces").mockReturnValue(
+      new Promise((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+      }),
+    );
+    const people = new People("session", vi.fn());
+    await people.faceSetup.load();
+    const pending = people.faceSetup.turnOn();
+    people.faceSetup.conceal();
+    await people.faceSetup.load();
+    if (outcome === "success") {
+      const enabled = { ...facePlan, enabled: true };
+      read.mockResolvedValue(enabled);
+      finish(facePlan);
+      await pending;
+      expect(people.faceSetup.plan).toEqual(enabled);
+    } else {
+      fail(new Error("Download failed"));
+      await pending;
+      expect(people.faceSetup.error).toContain("Download failed");
+      expect(people.faceSetup.plan).toEqual(facePlan);
+    }
+    people.dispose();
+  },
+);
+
+it("retries a failed face plan read", async () => {
+  vi.spyOn(api, "planFaces")
+    .mockRejectedValueOnce(new Error("Try again"))
+    .mockResolvedValueOnce(facePlan);
+  const people = new People("session", vi.fn());
+  await people.faceSetup.load();
+  expect(people.faceSetup.error).toContain("Try again");
+  expect(people.faceSetup.plan).toBeUndefined();
+  await people.faceSetup.load();
+  expect(people.faceSetup.plan).toEqual(facePlan);
+  people.dispose();
+});
+
 it("clears cards without loading while a failed Hidden lock is unresolved", async () => {
   const access = new HiddenAccess("session", vi.fn());
   access.lockError = "Lock failed";

@@ -51,10 +51,15 @@ func faceDownloadBytesInDir(ctx context.Context, dir string) (int64, error) {
 	return 0, nil
 }
 
-// faceSetupStartup approves the download after the reviewed plan is accepted.
-func faceSetupStartup(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool) error {
-	return func(ctx context.Context, restart bool) error {
-		confirm := func(context.Context, int64) (bool, error) { return true, nil }
+// faceSetupStartup approves a download no larger than the size the person reviewed.
+func faceSetupStartup(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool, int64) error {
+	return func(ctx context.Context, restart bool, reviewed int64) error {
+		confirm := func(_ context.Context, bytes int64) (bool, error) {
+			if bytes > reviewed {
+				return false, processing.ErrPlanChanged
+			}
+			return true, nil
+		}
 		_, err := origin(ctx, embedlocal.FaceModel, confirm)
 		var old *embedlocal.RestartRequiredError
 		if !restart || !errors.As(err, &old) {
@@ -83,11 +88,6 @@ func stopOldEmbeddingServerInDir(ctx context.Context, dir string, pid int) error
 		return fmt.Errorf("lock embeddings helper startup: %w", err)
 	}
 	defer release()
-	_, err = embedlocal.Endpoint(ctx, embedlocal.Options{DataDir: dir, Model: embedlocal.FaceModel, SkipOllama: true})
-	var old *embedlocal.RestartRequiredError
-	if !errors.As(err, &old) || old.PID != pid {
-		return errors.New("embeddings helper changed; retry setup")
-	}
 	manager := kitdaemon.Manager{Store: store, Discover: kitdaemon.DiscoverOptions{RequirePIDAlive: true, Probe: kitdaemon.ProbeOptions{ExpectedService: embedlocal.Service}}, Compatible: func(_ kitdaemon.RuntimeRecord, info kitdaemon.PingInfo) bool {
 		return info.Version == embedlocal.Version
 	}}
@@ -95,7 +95,7 @@ func stopOldEmbeddingServerInDir(ctx context.Context, dir string, pid int) error
 	if err != nil {
 		return fmt.Errorf("find embeddings helper: %w", err)
 	}
-	if !ok || rec.Service != embedlocal.Service || rec.PID != pid || kitdaemon.CompareRuntimeProcessIdentity(rec) != kitdaemon.ProcessIdentityMatch {
+	if !ok || rec.PID != pid {
 		return errors.New("embeddings helper changed; retry setup")
 	}
 	return daemonconn.StopRuntimeRecord(ctx, rec)

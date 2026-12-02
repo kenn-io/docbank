@@ -414,9 +414,8 @@ export class FaceSetup {
   plan = $state.raw<LocalTextPlan>();
   error = $state("");
   busy = $state(false);
-  restartNeeded = $state(false);
+  restartNeeded = $state("");
   restartHint = $state("");
-  restartProcess = $state("");
   private controller = new AbortController();
   private epoch = 0;
   private visible = false;
@@ -426,15 +425,13 @@ export class FaceSetup {
     this.epoch++;
     this.plan = undefined;
     this.error = "";
-    this.restartNeeded = false;
+    this.restartNeeded = "";
     this.restartHint = "";
-    this.restartProcess = "";
   }
   async load() {
+    this.conceal();
     this.visible = true;
-    const epoch = ++this.epoch;
-    this.error = "";
-    this.plan = undefined;
+    const epoch = this.epoch;
     try {
       const plan = await planFaces({
         session: this.people.session,
@@ -455,27 +452,24 @@ export class FaceSetup {
         {
           plan_fingerprint: this.plan.fingerprint,
           consent: true,
+          download_bytes: this.plan.download_bytes,
           ...(restart ? { restart_server: true } : {}),
         },
         { session: this.people.session, signal: this.controller.signal },
       );
-      if (!this.controller.signal.aborted && this.visible) {
-        this.restartNeeded = false;
-        await this.load();
-      }
+      if (!this.controller.signal.aborted && this.visible) await this.load();
     } catch (cause) {
       if (!this.controller.signal.aborted && this.visible) {
-        if (cause instanceof APIError && cause.code === "embedding_restart_required") {
-          this.restartNeeded = true;
-          this.restartProcess = cause.message.match(/PID \d+/)?.[0] ?? "";
+        if (cause instanceof APIError && cause.code === "processing_plan_changed") {
+          await this.load();
+        } else if (cause instanceof APIError && cause.code === "embedding_restart_required") {
+          this.restartNeeded = this.people.failure(cause);
         } else if (cause instanceof APIError && cause.code === "loopback_only") {
           this.restartHint = this.people.failure(cause);
         } else this.error ||= this.people.failure(cause);
       }
     } finally {
-      if (!this.controller.signal.aborted) {
-        this.busy = false;
-      }
+      if (!this.controller.signal.aborted) this.busy = false;
     }
   }
   dispose() {

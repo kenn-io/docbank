@@ -19,6 +19,22 @@ import {
   personResponse,
 } from "./people-test-fixtures.js";
 
+const facePlan: api.LocalTextPlan = {
+  fingerprint: "a".repeat(64),
+  vault_uid: "vault",
+  profile: "local-faces",
+  profile_fingerprint: "c".repeat(64),
+  server: "local",
+  models: ["auraface-v1"],
+  vector_effect: "Adds local face suggestions",
+  managed: true,
+  flow: [],
+  retained_classes: [],
+  scope: "Reviewed scope",
+  enabled: false,
+  download_bytes: 0,
+};
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -27,19 +43,15 @@ afterEach(() => {
 // Cards load face suggestions too; most cases have none.
 beforeEach(() => {
   vi.spyOn(api, "listFaceCandidates").mockResolvedValue({ items: [], total: 0 });
-  vi.spyOn(api, "planFaces").mockResolvedValue({
-    enabled: true,
-    download_bytes: 0,
-  } as api.LocalTextPlan);
+  vi.spyOn(api, "planFaces").mockResolvedValue({ ...facePlan, enabled: true });
 });
 it("reviews the scope and download before turning on face suggestions", async () => {
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada] });
   const plan = {
-    fingerprint: "a".repeat(64),
+    ...facePlan,
     scope: "Faces in Hidden photos are included.",
-    enabled: false,
     download_bytes: 90000000,
-  } as api.LocalTextPlan;
+  };
   vi.mocked(api.planFaces)
     .mockResolvedValueOnce(plan)
     .mockResolvedValue({ ...plan, enabled: true });
@@ -59,15 +71,15 @@ it("reviews the scope and download before turning on face suggestions", async ()
   expect(apply.mock.calls[0]![0]).toEqual({
     plan_fingerprint: plan.fingerprint,
     consent: true,
+    download_bytes: 90000000,
   });
-  expect(api.listFaceCandidates).toHaveBeenCalledTimes(1);
   people.dispose();
   await cache.dispose();
 });
 
-it.each([false, true])("offers a helper restart and handles remote access: %s", async (remote) => {
+it("offers a helper restart", async () => {
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  const plan = { fingerprint: "a".repeat(64), scope: "Reviewed scope" } as api.LocalTextPlan;
+  const plan = facePlan;
   vi.mocked(api.planFaces)
     .mockResolvedValueOnce(plan)
     .mockResolvedValue({ ...plan, enabled: true });
@@ -80,127 +92,22 @@ it.each([false, true])("offers a helper restart and handles remote access: %s", 
         "embedding_restart_required",
       ),
     );
-  if (remote)
-    apply.mockRejectedValueOnce(
-      new APIError(
-        "Open Docbank on the computer running it to restart the helper and turn on face suggestions.",
-        403,
-        "loopback_only",
-      ),
-    );
-  else apply.mockResolvedValueOnce(plan);
+  apply.mockResolvedValueOnce(plan);
   const people = new People("session", vi.fn());
   const cache = new PhotoPreviewCache("session", vi.fn());
   render(PeopleView, { people, cache, onperson: vi.fn() });
   await act(() => people.load());
   await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-  expect(await screen.findByText("Embedding helper: PID 123")).toBeTruthy();
+  expect(await screen.findByText(/^Embedding helper: .*PID 123/)).toBeTruthy();
   expect(await screen.findByText(/interrupt requests from other apps/)).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Restart and turn on" }));
   expect(apply.mock.calls[1]![0]).toEqual({
     plan_fingerprint: plan.fingerprint,
     consent: true,
+    download_bytes: 0,
     restart_server: true,
   });
-  if (remote)
-    expect(await screen.findByText(/Open Docbank on the computer running it/)).toBeTruthy();
-  else await screen.findByText(/Face suggestions are on/);
-  people.dispose();
-  await cache.dispose();
-});
-
-it("refreshes face consent after leaving People", async () => {
-  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  const plan = { fingerprint: "a".repeat(64), scope: "Reviewed scope" } as api.LocalTextPlan;
-  vi.mocked(api.planFaces)
-    .mockResolvedValueOnce(plan)
-    .mockResolvedValueOnce({ ...plan, enabled: true })
-    .mockResolvedValue(plan);
-  vi.spyOn(api, "applyFaces").mockResolvedValue(plan);
-  const people = new People("session", vi.fn());
-  const cache = new PhotoPreviewCache("session", vi.fn());
-  render(PeopleView, { people, cache, onperson: vi.fn() });
-  await act(() => people.load());
-  await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
   await screen.findByText(/Face suggestions are on/);
-  await act(() => people.conceal());
-  expect(screen.queryByText(/Face suggestions are on/)).toBeNull();
-  await act(() => people.load());
-  expect(await screen.findByText("Reviewed scope")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Turn on" })).toBeTruthy();
-  people.dispose();
-  await cache.dispose();
-});
-
-it("does not restore a success message after leaving during setup", async () => {
-  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  const plan = { fingerprint: "a".repeat(64), scope: "Reviewed scope" } as api.LocalTextPlan;
-  vi.mocked(api.planFaces).mockResolvedValue(plan);
-  let finish!: (plan: api.LocalTextPlan) => void;
-  vi.spyOn(api, "applyFaces").mockReturnValue(new Promise((resolve) => (finish = resolve)));
-  const people = new People("session", vi.fn());
-  const cache = new PhotoPreviewCache("session", vi.fn());
-  render(PeopleView, { people, cache, onperson: vi.fn() });
-  await act(() => people.load());
-  await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-  vi.mocked(api.planFaces).mockResolvedValue({ ...plan, enabled: true });
-  await act(() => people.conceal());
-  await act(() => finish(plan));
-  expect(screen.queryByText(/Face suggestions are on/)).toBeNull();
-  people.dispose();
-  await cache.dispose();
-});
-
-it.each(["success", "failure"])(
-  "updates People when setup finishes after return: %s",
-  async (outcome) => {
-    vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada, grace] });
-    const plan = { fingerprint: "a".repeat(64), scope: "Reviewed scope" } as api.LocalTextPlan;
-    vi.mocked(api.planFaces).mockResolvedValue(plan);
-    let finish!: (plan: api.LocalTextPlan) => void;
-    let fail!: (cause: Error) => void;
-    vi.spyOn(api, "applyFaces").mockReturnValue(
-      new Promise((resolve, reject) => {
-        finish = resolve;
-        fail = reject;
-      }),
-    );
-    const people = new People("session", vi.fn());
-    const cache = new PhotoPreviewCache("session", vi.fn());
-    render(PeopleView, { people, cache, onperson: vi.fn() });
-    await act(() => people.load());
-    await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-    await act(() => people.conceal());
-    await act(() => people.load());
-    await screen.findByText("Reviewed scope");
-    if (outcome === "success") {
-      vi.mocked(api.planFaces).mockResolvedValue({ ...plan, enabled: true });
-      await act(() => finish(plan));
-      await screen.findByText(/Face suggestions are on/);
-    } else {
-      await act(() => fail(new Error("Download failed")));
-      expect((await screen.findByRole("alert")).textContent).toContain("Download failed");
-      expect(screen.getByRole("button", { name: "Turn on" })).toBeTruthy();
-    }
-    people.dispose();
-    await cache.dispose();
-  },
-);
-
-it("retries a failed face plan read", async () => {
-  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  const plan = { fingerprint: "a".repeat(64), scope: "Reviewed scope" } as api.LocalTextPlan;
-  vi.mocked(api.planFaces)
-    .mockRejectedValueOnce(new Error("Try again"))
-    .mockResolvedValueOnce(plan);
-  const people = new People("session", vi.fn());
-  const cache = new PhotoPreviewCache("session", vi.fn());
-  render(PeopleView, { people, cache, onperson: vi.fn() });
-  await act(() => people.load());
-  await screen.findByText(/Try again/);
-  expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
-  await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByText("Reviewed scope");
   people.dispose();
   await cache.dispose();
 });

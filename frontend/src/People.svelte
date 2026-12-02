@@ -305,13 +305,11 @@
         <p>
           {people.faceSetup.plan.download_bytes
             ? `Downloads ${formatBytes(people.faceSetup.plan.download_bytes)} once.`
-            : "The model is already on this computer."}
+            : "The model is already downloaded."}
         </p>
         <p>{people.faceSetup.plan.scope}</p>
         {#if people.faceSetup.restartNeeded}
-          {#if people.faceSetup.restartProcess}<p>
-              Embedding helper: {people.faceSetup.restartProcess}
-            </p>{/if}
+          <p>Embedding helper: {people.faceSetup.restartNeeded}</p>
           {#if people.faceSetup.restartHint}
             <p role="status">{people.faceSetup.restartHint}</p>
           {:else}
@@ -676,6 +674,9 @@
   }
   .face-setup p:last-child {
     margin-bottom: 0;
+  }
+  .face-setup + .suggestions {
+    margin-top: var(--space-7);
   }
   .suggestion-row {
     list-style: none;

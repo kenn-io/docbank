@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json/v2"
-	"errors"
+	"fmt"
 	"image/color"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/processing"
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
@@ -40,26 +41,29 @@ func TestFaceSetupApprovesMissingModelDownload(t *testing.T) {
 	}
 	install := func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
 		require.Equal(t, embedlocal.FaceModel, opts.Model)
-		if opts.Confirm == nil {
-			return embedlocal.Installation{}, errors.New("download needs approval")
-		}
 		approved, err := opts.Confirm(ctx, 1234)
-		require.NoError(t, err)
-		require.True(t, approved)
+		if err != nil {
+			return embedlocal.Installation{}, fmt.Errorf("confirm face download: %w", err)
+		}
+		if !approved {
+			return embedlocal.Installation{}, nil
+		}
 		installed = true
 		return embedlocal.Installation{Executable: "synthetic", DataDir: t.TempDir()}, nil
 	}
 	origin := func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
 		return localEmbeddingOriginWithRuntime(ctx, model, confirm, endpoint, install)
 	}
-	_, err := origin(t.Context(), embedlocal.FaceModel, nil)
-	require.ErrorContains(t, err, "download needs approval")
+	startup := faceSetupStartup(origin, nil)
+	err := startup(t.Context(), false, 0)
+	require.ErrorIs(t, err, processing.ErrPlanChanged)
 	require.False(t, installed)
-	_, err = origin(t.Context(), embedlocal.FaceModel, func(context.Context, int64) (bool, error) { return true, nil })
+	err = startup(t.Context(), false, 1234)
 	require.NoError(t, err)
 	require.True(t, installed)
 }
 
+// Kit keeps its asset manifest internal; these paths mirror its pinned face bundle.
 func seedFaceBundle(t *testing.T, dir string) string {
 	t.Helper()
 	bundle := filepath.Join(dir, "bin", "v0.48.2-face.7")
@@ -232,6 +236,7 @@ func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T)
 	require.NoError(t, client.Close())
 	stop()
 }
+
 func TestFaceSetupRestartsOnlyOnRequest(t *testing.T) {
 	var stopped int
 	old := true
@@ -243,9 +248,12 @@ func TestFaceSetupRestartsOnlyOnRequest(t *testing.T) {
 	}
 	stop := func(_ context.Context, pid int) error { require.Equal(t, 123, pid); stopped++; old = false; return nil }
 	startup := faceSetupStartup(origin, stop)
-	require.Error(t, startup(t.Context(), false))
+	err := startup(t.Context(), false, 0)
+	var restart *embedlocal.RestartRequiredError
+	require.ErrorAs(t, err, &restart)
+	require.Equal(t, 123, restart.PID)
 	require.Zero(t, stopped)
-	require.NoError(t, startup(t.Context(), true))
+	require.NoError(t, startup(t.Context(), true, 0))
 	require.Equal(t, 1, stopped)
 }
 
@@ -264,5 +272,5 @@ func TestStopOldEmbeddingServerRejectsChangedProcess(t *testing.T) {
 	rec.ProcessIdentity, rec.ProcessIdentityV2 = "", ""
 	_, err = store.Write(rec)
 	require.NoError(t, err)
-	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID), "changed")
+	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID), "not signaling")
 }

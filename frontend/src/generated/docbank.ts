@@ -3408,6 +3408,8 @@ export interface FaceSetupApplyRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   consent: boolean;
+  /** @minimum 0 */
+  download_bytes?: number;
   /** @pattern ^[0-9a-f]{64}$ */
   plan_fingerprint: string;
   restart_server?: boolean;
