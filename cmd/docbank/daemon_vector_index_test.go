@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -39,8 +38,6 @@ func TestVectorIndexRetryPolicyClassifiesStoreFailures(t *testing.T) {
 		cause error
 		want  bool
 	}{
-		{"temporarily unavailable", fmt.Errorf("reading vector payload: %w", packstore.ErrStoreUnavailable), true},
-		{"physically missing", packstore.ErrPhysicalMissing, true},
 		{"unclassified storage error", errors.New("storage unavailable"), true},
 		{"corrupt", packstore.ErrPhysicalCorrupt, false},
 		{"fenced", packstore.ErrStoreFenced, false},

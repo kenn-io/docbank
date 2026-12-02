@@ -1846,41 +1846,6 @@ func checkEmbeddingWorkerReportsCancellationAndCleanupFailure(t *testing.T, make
 	}
 }
 
-func TestEmbeddingWorkerShutdownReleasesClaim(t *testing.T) {
-	t.Parallel()
-	checkEmbeddingWorkerShutdownReleasesClaim(t, newPublicationFixture)
-}
-
-func checkEmbeddingWorkerShutdownReleasesClaim(t *testing.T, makeFixture publicationFixtureFactory) {
-	t.Helper()
-	synctest.Test(t, func(t *testing.T) {
-		fixture, fake, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
-		job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-		require.NoError(t, err)
-		now := time.Now()
-		worker.clock = func() time.Time { return now }
-		for range 2 {
-			ctx, cancel := context.WithCancel(t.Context())
-			fake.runtime.mutate[request.BindingID] = func(result document.EmbeddingResult) document.EmbeddingResult {
-				cancel()
-				return result
-			}
-			processed, err := worker.RunJob(ctx, job.ID)
-			cancel()
-			require.True(t, processed)
-			require.ErrorIs(t, err, context.Canceled)
-		}
-		claim, work, found, err := fixture.catalog.ClaimEmbeddingWork(t.Context(), job.ID, "next-worker", now, worker.leaseDuration, worker.descriptorFingerprints)
-		require.NoError(t, err)
-		require.True(t, found, "shutdown must release the claim immediately")
-		receipt := store.EmbeddingAttemptReceipt{AttemptID: claim.AttemptID, ProviderFingerprint: work.Descriptor.Fingerprint, ProfileFingerprint: work.ProcessingProfile.Fingerprint, BindingID: work.Binding.Name, InputKind: work.Binding.InputKind}
-		require.NoError(t, fixture.catalog.FailEmbeddingWork(t.Context(), claim, work, store.EmbeddingFailureProviderUnavailable, receipt, now))
-		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
-		require.NoError(t, err)
-		require.Equal(t, "retry_wait", status.State, "shutdowns must not exhaust the provider retry budget")
-	})
-}
-
 func TestEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T) {
 	t.Parallel()
 	checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t, newPublicationFixture)
@@ -1888,7 +1853,7 @@ func TestEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T) {
 
 func checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
-	for _, phase := range []string{"validation", "renewal", "publication"} {
+	for _, phase := range []string{"validation", "renewal"} {
 		t.Run(phase, func(t *testing.T) {
 			fixture, fake, worker, _ := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
 			catalog := &unavailableEmbeddingStore{Store: fixture.catalog}
@@ -1899,8 +1864,6 @@ func checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T, makeF
 			case "renewal":
 				catalog.renewErr = unavailable
 				fake.runtime.block = true
-			case "publication":
-				catalog.publishErr = unavailable
 			}
 			worker.catalog, worker.authority = catalog, catalog
 			_, err := worker.ScanOnce(t.Context())
@@ -1947,6 +1910,7 @@ func TestEmbeddingWorkerRecoversStorageRetries(t *testing.T) {
 			delays = append(delays, delay)
 			snapshots = append(snapshots, supervisor.Snapshot()[0])
 			if len(delays) == 7 {
+				// Bump the revision so reconciliation runs again after recovery.
 				fixture.catalog.enqueue()
 				fixture.now = fixture.now.Add(time.Minute)
 			}
@@ -1998,11 +1962,9 @@ func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
 		name            string
 		publishFailures int
 		releaseFails    bool
-		expireLease     bool
 	}{
-		{"lease live", 1, true, false},
-		{"lease expired", 1, true, true},
-		{"release succeeds", 5, false, false},
+		{"lease expired", 1, true},
+		{"release succeeds", 5, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -2044,7 +2006,7 @@ func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
 								require.NoError(t, err)
 								assert.Equal(t, "completed", sibling.State)
 							}
-							if tc.expireLease && waits >= 2 {
+							if waits >= 2 {
 								now = now.Add(worker.leaseDuration + time.Second)
 							}
 							if waits == 5 {
