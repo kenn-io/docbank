@@ -661,10 +661,12 @@ it("waits for a new tag before saving a watched folder", async () => {
   await fireEvent.keyDown(input, { key: "Enter" });
   const saveButton = screen.getByRole("button", { name: "Save" });
   expect(saveButton).toHaveProperty("disabled", true);
+  expect(screen.getByText("Adding tag…").getAttribute("role")).toBe("status");
   await fireEvent.submit(saveButton.closest("form")!);
   expect(save).not.toHaveBeenCalled();
   finishTag(Response.json({ id: "tag-review", name: "Review", revision: 1, assignment_count: 0 }));
   await waitFor(() => expect(saveButton).toHaveProperty("disabled", false));
+  expect(screen.queryByText("Adding tag…")).toBeNull();
   await fireEvent.click(saveButton);
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   expect(save.mock.calls[0]?.[0]).toMatchObject({ tags: ["Review"] });

@@ -238,6 +238,9 @@
               if (form && !form.tags.includes(tag.name)) form.tags = [...form.tags, tag.name];
             }}
           />
+          {#if tagPending}<p class="tag-pending" role="status">
+              <span aria-hidden="true"><Spinner size={14} /></span> Adding tag…
+            </p>{/if}
           {#if tags.error}<div class="tags-error">
               <p role="status">Couldn't load tags</p>
               <Button size="sm" type="button" onclick={() => void tags.onload()}>Try again</Button>
@@ -348,6 +351,13 @@
     flex-wrap: wrap;
     gap: var(--space-2);
   }
+  .tag-pending {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+    color: var(--text-secondary);
+  }
   .actions,
   .tags-error,
   .remove {
@@ -390,6 +400,7 @@
     align-items: center;
     gap: var(--space-1);
     padding: var(--space-1) var(--space-2);
+    border: 1px solid var(--border-default);
     background: var(--bg-surface-hover);
     border-radius: var(--radius-sm);
   }
