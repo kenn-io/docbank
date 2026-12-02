@@ -1585,3 +1585,25 @@ func TestWatchBindingOverlapRejectsDanglingSourceAliasInsideBinding(t *testing.T
 		}
 	}
 }
+
+func TestWatchBindingOverlapRejectsDanglingAliasThroughSymlinkParent(t *testing.T) {
+	root := t.TempDir()
+	binding := filepath.Join(root, "store")
+	require.NoError(t, os.MkdirAll(filepath.Join(binding, "packs"), 0o700))
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(filepath.Join(binding, "packs"), alias); err != nil {
+		t.Skipf("creating a directory alias: %v", err)
+	}
+	for _, prefix := range []string{alias, "alias"} {
+		t.Run(prefix, func(t *testing.T) {
+			source := filepath.Join(root, "source")
+			target := prefix + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "packs" + string(os.PathSeparator) + "shard"
+			require.NoError(t, os.Symlink(target, source))
+			t.Cleanup(func() { _ = os.Remove(source) })
+			name, overlaps, err := WatchBindingOverlap(t.Context(), []config.WatchConfig{{Name: "inbox", Source: source}}, config.StoreBindingConfig{Kind: "filesystem", Path: binding})
+			require.NoError(t, err)
+			assert.Equal(t, "inbox", name)
+			assert.True(t, overlaps)
+		})
+	}
+}
