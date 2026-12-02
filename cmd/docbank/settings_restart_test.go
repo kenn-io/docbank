@@ -14,7 +14,7 @@ import (
 func TestSettingsRestartWindowRetryAndHandoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempts := 0
-		w := &restartWindow{state: "restarting", seen: make(chan struct{}), done: make(chan struct{})}
+		w := &restartWindow{state: "restarting", seen: make(chan struct{})}
 		w.restart = func(context.Context) error {
 			attempts++
 			if attempts == 1 {
@@ -51,6 +51,43 @@ func TestSettingsRestartWindowRetryAndHandoff(t *testing.T) {
 		out := request(http.MethodPost, "/secret/handoff")
 		require.Equal(t, http.StatusOK, out.Code)
 		require.Contains(t, out.Body.String(), "web_session=synthetic")
-		require.Equal(t, http.StatusConflict, request(http.MethodPost, "/secret/handoff").Code)
+		require.Equal(t, http.StatusOK, request(http.MethodPost, "/secret/handoff").Code)
+		require.Equal(t, 3, signings)
+	})
+}
+
+func TestSettingsRestartSharesLaunchUntilHelperExits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		done := make(chan struct{})
+		started := make(chan struct{})
+		release := make(chan struct{})
+		r := &settingsRestarter{start: func(context.Context) (string, <-chan struct{}, error) {
+			calls++
+			if calls == 1 {
+				close(started)
+				<-release
+			}
+			return "http://127.0.0.1:1234/capability/", done, nil
+		}}
+		results := make(chan string, 2)
+		for range 2 {
+			go func() {
+				url, err := r.launch(t.Context())
+				if err != nil {
+					t.Error(err)
+				}
+				results <- url
+			}()
+		}
+		<-started
+		close(release)
+		first, second := <-results, <-results
+		require.Equal(t, first, second)
+		require.Equal(t, 1, calls)
+		close(done)
+		_, err := r.launch(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 2, calls)
 	})
 }

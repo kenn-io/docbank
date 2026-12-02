@@ -41,3 +41,18 @@ func TestPrepareWindowSettingsDoesNotWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, candidate, data)
 }
+
+func TestPrepareWindowSettingsInlineTables(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte("backup = { keep_last = 3 }\nweb = { enabled = true }\n"), 0o600))
+	folder := filepath.Join(t.TempDir(), "backup")
+	zone := "Asia/Tokyo"
+	data, err := PrepareWindowSettings(root, &folder, &zone)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "backup.repo =")
+	require.NotContains(t, string(data), "web.timeline_timezone =")
+	parsed, err := parseBytes(root, data)
+	require.NoError(t, err)
+	require.Equal(t, folder, parsed.Backup.Repo)
+	require.Equal(t, zone, parsed.Web.TimelineTimezone)
+}

@@ -8,11 +8,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -24,45 +24,74 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 )
 
-func startSettingsRestart(ctx context.Context, root string) (string, error) {
+type settingsRestarter struct {
+	mu    sync.Mutex
+	url   string
+	done  <-chan struct{}
+	start func(context.Context) (string, <-chan struct{}, error)
+}
+
+func (r *settingsRestarter) launch(ctx context.Context) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.done != nil {
+		select {
+		case <-r.done:
+		default:
+			return r.url, nil
+		}
+	}
+	url, done, err := r.start(ctx)
+	if err == nil {
+		r.url, r.done = url, done
+	}
+	return url, err
+}
+
+func startSettingsRestart(ctx context.Context, root string) (string, <-chan struct{}, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	defer func() { _ = reader.Close() }()
+
 	defer func() { _ = writer.Close() }()
 	var child *os.Process
 	if err := kitdaemon.StartDetached(ctx, kitdaemon.StartDetachedOptions{
 		Args: []string{"internal-settings-restart"}, Env: append(os.Environ(), "DOCBANK_HOME="+root), Stdout: writer,
 		AfterStart: func(cmd *exec.Cmd) { child = cmd.Process },
 	}); err != nil {
-		return "", fmt.Errorf("starting restart helper: %w", err)
+		_ = reader.Close()
+		return "", nil, fmt.Errorf("starting restart helper: %w", err)
 	}
 	_ = writer.Close()
 	lines := make(chan string, 1)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
+		defer func() { _ = reader.Close() }()
 		s := bufio.NewScanner(reader)
 		if s.Scan() {
 			lines <- s.Text()
 		} else {
 			lines <- ""
 		}
+		_, _ = io.Copy(io.Discard, reader)
 	}()
 	select {
 	case line := <-lines:
 		if url, ok := strings.CutPrefix(line, "ready "); ok {
-			return url, nil
+			return url, done, nil
 		}
 		if message, ok := strings.CutPrefix(line, "error "); ok {
-			return "", errors.New(message)
+			return "", nil, errors.New(message)
 		}
-		return "", errors.New("The restart window could not open.") //nolint:revive,staticcheck // Shown directly to the user.
+		return "", nil, errors.New("The restart window could not open.") //nolint:revive,staticcheck // Shown directly to the user.
 	case <-time.After(45 * time.Second):
 		_ = child.Kill()
-		return "", errors.New("The restart window could not open.") //nolint:revive,staticcheck // Shown directly to the user.
+		return "", nil, errors.New("The restart window could not open.") //nolint:revive,staticcheck // Shown directly to the user.
 	case <-ctx.Done():
 		_ = child.Kill()
-		return "", ctx.Err()
+		return "", nil, ctx.Err()
 	}
 }
 
@@ -72,8 +101,6 @@ type restartWindow struct {
 	running        bool
 	seen           chan struct{}
 	seenOnce       sync.Once
-	done           chan struct{}
-	doneOnce       sync.Once
 	last           time.Time
 	restart        func(context.Context) error
 	signin         func(context.Context) (string, error)
@@ -160,9 +187,11 @@ func (w *restartWindow) serve(prefix string) http.Handler {
 				http.Error(out, "Sign-in failed", http.StatusBadGateway)
 				return
 			}
+			w.mu.Lock()
+			w.running = false
+			w.mu.Unlock()
 			out.Header().Set("Content-Type", "application/json")
 			_ = json.MarshalWrite(out, map[string]string{"url": url})
-			w.doneOnce.Do(func() { close(w.done) })
 		default:
 			http.NotFound(out, r)
 		}
@@ -181,13 +210,16 @@ func runSettingsRestart(ctx context.Context, root string) error {
 	}
 	prefix := "/" + hex.EncodeToString(capability[:]) + "/"
 	progressURL := "http://" + listener.Addr().String() + prefix
-	dir := filepath.Join(root, "web-restart")
+	dir, err := os.MkdirTemp(root, "web-restart-")
+	if err != nil {
+		return fmt.Errorf("creating restart directory: %w", err)
+	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	launch, err := docweb.WriteRedirect(dir, progressURL)
 	if err != nil {
 		return err
 	}
-	w := &restartWindow{state: "restarting", seen: make(chan struct{}), done: make(chan struct{}), last: time.Now()}
+	w := &restartWindow{state: "restarting", seen: make(chan struct{}), last: time.Now()}
 	w.restart = func(ctx context.Context) error {
 		if _, _, err := daemonconn.Restart(ctx, root, false); err != nil {
 			return err
@@ -228,12 +260,6 @@ func runSettingsRestart(ctx context.Context, root string) error {
 	defer ticker.Stop()
 	for {
 		select {
-		case <-w.done:
-			select {
-			case <-time.After(5 * time.Second):
-			case <-ctx.Done():
-			}
-			return nil
 		case <-ticker.C:
 			w.mu.Lock()
 			expired := !w.running && time.Since(w.last) >= 5*time.Minute

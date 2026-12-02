@@ -2,6 +2,7 @@
   import * as generated from "./generated/docbank.js";
   import { onMount } from "svelte";
   import { Disclosure, Button, Chip, SettingsSection, Spinner } from "@kenn-io/kit-ui";
+  import CopyValue from "./CopyValue.svelte";
   import InspectorDetails, { type InspectorFact } from "./InspectorDetails.svelte";
   import { APIError } from "./api-transport.js";
   import { type AuditVerifyReport } from "./generated/docbank.js";
@@ -121,9 +122,11 @@
         <span>Protected history needs attention</span>
       </div>
       {@render problems()}
+      <Button size="sm" disabled={loading} onclick={() => void refresh()}>Verify again</Button>
     {:else if protectionDisabled || (report && !report.enabled)}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <p class="empty">No folders are protected</p>
+      <CopyValue label="command" value="docbank audit enable /folder" mono />
     {:else if report && evidence}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="status" aria-live="polite">

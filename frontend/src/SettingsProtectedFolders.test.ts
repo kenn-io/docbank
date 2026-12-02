@@ -124,7 +124,7 @@ describe("protected folders settings", () => {
       expect((await screen.findByText(/No folders are protected/)).textContent).toBe(
         "No folders are protected",
       );
-      expect(screen.queryByText(/docbank audit/)).toBeNull();
+      expect(screen.getByRole("button", { name: /Copy.*command/i }).textContent).toContain("docbank audit enable /folder");
       expect(screen.queryByRole("button", { name: "Verify again" })).toBeNull();
       expect(statusMock).toHaveBeenCalledTimes(1);
       expect(verifyMock).toHaveBeenCalledTimes(source === "status" ? 0 : 1);
@@ -235,6 +235,7 @@ describe("protected folders settings", () => {
     expect(await screen.findByText("Protected history needs attention")).toBeTruthy();
     expect(screen.getByText("audit scope chain does not match its head")).toBeTruthy();
     expect(screen.queryByText(/No folders are protected/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Verify again" })).toBeTruthy();
     expect(verifyMock).toHaveBeenCalledTimes(1);
   });
 

@@ -56,7 +56,7 @@ func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string) ([
 		value := parsed.First("value").Value
 		if entry := doc.First(edit.table, edit.key); entry != nil {
 			entry.Value.X = value.X
-		} else if table := doc.First(edit.table); table != nil && table.IsInline() {
+		} else if table := doc.First(edit.table); table != nil && table.IsMapping() {
 			fields, ok := table.Value.X.(parser.Inline)
 			if !ok {
 				return nil, fmt.Errorf("%s is not an inline table", edit.table)

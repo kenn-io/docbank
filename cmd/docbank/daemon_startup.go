@@ -542,11 +542,14 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			logger.Warn("hosted vault opens were not all ended", "error", err)
 		}
 	})
+	restarter := &settingsRestarter{start: func(ctx context.Context) (string, <-chan struct{}, error) {
+		return startSettingsRestart(ctx, layout.Root)
+	}}
 	srv := api.NewServer(api.Deps{
 		Hosted: hostedVaults,
 		Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
 		Settings:           liveSettings,
-		RestartForSettings: func(ctx context.Context) (string, error) { return startSettingsRestart(ctx, layout.Root) },
+		RestartForSettings: restarter.launch,
 		EmailPDFStatus:     emailPDF.status,
 		StartedAt:          p.startedAt,
 		ShutdownToken:      p.shutdownToken,
