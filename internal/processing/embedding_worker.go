@@ -335,12 +335,6 @@ func (holds *embeddingAuthorizationHolds) hold(key store.EmbeddingCredential, un
 	holds.items[key] = until
 }
 
-func (holds *embeddingAuthorizationHolds) clear(key store.EmbeddingCredential) {
-	holds.mu.Lock()
-	defer holds.mu.Unlock()
-	delete(holds.items, key)
-}
-
 // report drops expired holds, shows the rest in Jobs, and returns their credentials.
 func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) []store.EmbeddingCredential {
 	holds.mu.Lock()

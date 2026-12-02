@@ -224,7 +224,7 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		require.ErrorIs(t, err, errEmbeddingAuthorizationHeld)
 		require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
 		credential := credentialForBinding(portable.Embeddings[0])
-		service.embeddings.holds.clear(credential)
+		service.embeddings.holds.hold(credential, service.clock())
 		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 		require.NoError(t, err)
 		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))

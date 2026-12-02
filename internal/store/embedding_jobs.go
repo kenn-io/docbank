@@ -345,8 +345,8 @@ func (s *Store) embeddingJobsForVersionProfile(ctx context.Context, versionID,
 }
 
 type EmbeddingCredential struct {
-	Provider string `json:"provider"`
-	Binding  string `json:"binding"`
+	Provider string
+	Binding  string
 }
 
 func (s *Store) ClaimNextEmbeddingWork(ctx context.Context, owner string, at time.Time,
@@ -386,7 +386,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
-	exclusions, err := json.Marshal(append([]string{}, excluded...))
+	exclusions, err := json.Marshal(excluded)
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
@@ -421,10 +421,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 					}
 				}
 			}
-			if err := rows.Close(); err != nil {
-				return err
-			}
-			if err := rows.Err(); err != nil {
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 				return err
 			}
 		}
