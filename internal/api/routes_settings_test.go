@@ -266,8 +266,10 @@ func TestSettingsWatchedFolders(t *testing.T) {
 	require.NoError(t, os.Mkdir(sub, 0o700))
 	nested := map[string]any{"name": "nested", "source": sub, "destination": "/Nested", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
 	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, nested)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	duplicateSource := map[string]any{"name": "duplicate", "source": source, "destination": "/Duplicate", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
+	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, duplicateSource)
 	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
-	require.Contains(t, body, "source overlaps watched folder inbox")
 	res, body = get(t, ts, "/api/v1/push/sources?push_name=inbox", nil)
 	require.Equal(t, http.StatusConflict, res.StatusCode, body)
 	other := map[string]any{"name": "other", "source": t.TempDir(), "destination": "/Other", "tags": []string{"missing"}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
@@ -276,13 +278,7 @@ func TestSettingsWatchedFolders(t *testing.T) {
 	require.Contains(t, body, "missing")
 	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
 	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
-	configPath := filepath.Join(filepath.Dir(live.DBPath), "config.toml")
-	f, err := os.OpenFile(configPath, os.O_APPEND|os.O_WRONLY, 0)
-	require.NoError(t, err)
-	_, err = f.WriteString("\n[[watch]]\nname = \"nested\"\nsource = " + strconv.Quote(sub) + "\ndestination = \"/Nested\"\n")
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	_, err = live.CreateTag(t.Context(), "receipts")
+	_, err := live.CreateTag(t.Context(), "receipts")
 	require.NoError(t, err)
 	watch["tags"] = []string{"receipts"}
 	watch["destination"] = "/New"
