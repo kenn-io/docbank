@@ -405,10 +405,22 @@ func validateWatchSettings(cfg config.WatchConfig) (exclusions, error) {
 // Run scans immediately, then at the configured interval until cancellation.
 func (w *Watcher) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
-	root, err := w.openRoot(ctx)
+	var root *watchRoot
+	err := jobs.RetryStorageOperation(ctx, w.config.ScanInterval.Std(), func() error {
+		var err error
+		root, err = w.openRoot(ctx)
+		if CheckoutPathMissing(err) {
+			jobs.ReportError(ctx, err)
+			jobs.ReportRetryPending(ctx, true)
+			return errors.Join(jobs.ErrStorageOperationDeferred, err)
+		}
+		return err
+	})
 	if err != nil {
 		return err
 	}
+	jobs.ReportRetryPending(ctx, false)
+	jobs.ReportError(ctx, nil)
 	defer func() { _ = root.Close() }()
 	return w.run(ctx, root, nil)
 }

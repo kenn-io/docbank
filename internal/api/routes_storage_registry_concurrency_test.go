@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"testing/synctest"
 
@@ -36,7 +37,18 @@ func TestSavedWatchReservesCheckoutDestination(t *testing.T) { //nolint:parallel
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, req)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	require.NoError(t, os.WriteFile(filepath.Join(s.VaultRoot, "config.toml"), []byte("invalid = ["), 0o600))
+	external := t.TempDir()
+	configPath := filepath.Join(s.VaultRoot, "config.toml")
+	file, err := os.OpenFile(configPath, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = file.WriteString("\n[[watch]]\nname = \"external\"\nsource = " + strconv.Quote(external) + "\ndestination = \"/External\"\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	_, _, _, _, err = s.Prepare(t.Context(), selection, external, 0)
+	require.ErrorContains(t, err, "destination overlaps")
+	require.NoError(t, os.WriteFile(configPath, []byte("invalid = ["), 0o600))
+	_, _, _, _, err = s.Prepare(t.Context(), selection, external, 0)
+	require.ErrorContains(t, err, "destination overlaps")
 	attempt, _, _, root, err := s.Prepare(t.Context(), selection, source, 0)
 	require.ErrorContains(t, err, "destination overlaps")
 	require.Empty(t, attempt.ID)

@@ -984,6 +984,22 @@
     };
   });
 
+  $effect(() => {
+    const session = webSession;
+    if (!session || photoMode || docsPage) return;
+    const watcher = watchPhotoEvents(
+      session,
+      async () => {
+        if (loading || mutationsInFlight()) return false;
+        refreshDocumentsView();
+      },
+      (cause) => {
+        if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
+      },
+    );
+    return () => watcher.stop();
+  });
+
   function clearPhotoNotice() {
     if (photoAlbums) {
       photoAlbums.notice = "";

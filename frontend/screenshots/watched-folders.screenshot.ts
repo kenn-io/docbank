@@ -47,12 +47,17 @@ test("folders added in Settings import their files after restart", async ({ page
     await expect(handoff.getByRole("button", { name: "Settings", exact: true })).toBeVisible({
       timeout: 60_000,
     });
+    await handoff.getByRole("button", { name: "Documents", exact: true }).click();
+    await expect(handoff.getByText("No documents yet")).toBeVisible();
     await writeFile(path.join(source, "report.txt"), "Synthetic report\n");
     await expect
       .poll(() => fixture.run("document", "stat", "/report.txt", "--json").catch(() => ""), {
         timeout: 90_000,
       })
       .toContain('"name":"report.txt"');
+    await expect(
+      handoff.getByRole("table", { name: "Documents" }).getByText("report.txt", { exact: true }),
+    ).toBeVisible({ timeout: 20_000 });
   } finally {
     if (!helperPID) {
       const launch = await readFile(launchFile, "utf8").catch(() => "");
