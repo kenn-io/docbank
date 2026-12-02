@@ -297,8 +297,6 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without document date queries must be replaced")
 	rec.Metadata[metaProtocolVersion] = "131" // Before supersession declaration routes.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without supersession routes must be replaced")
-	rec.Metadata[metaProtocolVersion] = "131" // Before document validity in search.
-	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without document validity search must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status and stop must discover the older daemon")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"
 	assert.False(t, discoverOptions(true).Accept(rec, info), "an incompatible protocol must be replaced")
