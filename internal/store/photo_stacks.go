@@ -440,6 +440,7 @@ func (s *Store) PhotoStackGroups(ctx context.Context, ids []string, hidden bool,
 		}
 		position[id] = i
 	}
+	ctx = s.snapshotVectorCache(ctx)
 	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
 		if hidden {
 			if _, err := s.hiddenSession(ctx, tx); err != nil {
@@ -533,6 +534,7 @@ func (s *Store) DecidePhotoStack(ctx context.Context, request PhotoStackDecision
 		}
 	}
 	var vectors *photoStackVectorReader
+	ctx = s.snapshotVectorCache(ctx)
 	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		vectors, err = s.newPhotoStackVectorReader(ctx, tx)
@@ -546,6 +548,7 @@ func (s *Store) DecidePhotoStack(ctx context.Context, request PhotoStackDecision
 
 func (s *Store) decidePhotoStack(ctx context.Context, request PhotoStackDecision, vectors *photoStackVectorReader) (PhotoAuthoredReceipt, error) {
 	var result PhotoAuthoredReceipt
+	ctx = s.snapshotVectorCache(ctx)
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		heads, err := vectorHeads(ctx, tx, "image")
 		if err != nil {

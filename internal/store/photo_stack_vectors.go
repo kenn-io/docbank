@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"slices"
 
 	"go.kenn.io/docbank/internal/vectorindex"
@@ -56,6 +57,9 @@ func vectorHeads(ctx context.Context, q metadataQuerier, kind string) (heads map
 }
 
 func (s *Store) newPhotoStackVectorReader(ctx context.Context, q metadataQuerier) (*photoStackVectorReader, error) {
+	if q == s.db {
+		ctx = s.snapshotVectorCache(ctx)
+	}
 	heads, err := vectorHeads(ctx, q, "image")
 	if err != nil {
 		return nil, err
@@ -78,8 +82,20 @@ func (s *Store) openVectorReader(ctx context.Context, q metadataQuerier, heads m
 	return reader, nil
 }
 
+type vectorCacheSnapshotKey struct{}
+
+func (s *Store) snapshotVectorCache(ctx context.Context) context.Context {
+	s.photoStackVectorsMu.Lock()
+	versions := maps.Clone(s.vectorCacheVersion)
+	s.photoStackVectorsMu.Unlock()
+	return context.WithValue(ctx, vectorCacheSnapshotKey{}, versions)
+}
+
 // openVectorGeneration shares cold loads without holding the cache lock during I/O.
 func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, space, id string) (photoStackOpenedGeneration, error) {
+	if q == s.db && ctx.Value(vectorCacheSnapshotKey{}) == nil {
+		ctx = s.snapshotVectorCache(ctx)
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return photoStackOpenedGeneration{}, err
@@ -96,7 +112,8 @@ func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, spa
 				s.photoStackVectorsMu.Unlock()
 				return opened, nil
 			}
-			version := s.vectorCacheVersion[space]
+			versions, hasSnapshot := ctx.Value(vectorCacheSnapshotKey{}).(map[string]uint64)
+			version := versions[space]
 			s.photoStackVectorsMu.Unlock()
 			record, err := loadVectorIndexGenerationTx(ctx, q, id)
 			if err == nil {
@@ -112,7 +129,7 @@ func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, spa
 			record.Bytes = nil
 			opened := photoStackOpenedGeneration{id: id, record: record, index: index}
 			s.photoStackVectorsMu.Lock()
-			if err == nil && !s.vectorCacheClosed && version == s.vectorCacheVersion[space] {
+			if err == nil && hasSnapshot && !s.vectorCacheClosed && version == s.vectorCacheVersion[space] {
 				if s.photoStackVectors == nil {
 					s.photoStackVectors = make(map[string]photoStackOpenedGeneration)
 				}

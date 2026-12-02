@@ -697,11 +697,7 @@ func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts
 		profile, binding = "$"+strconv.Itoa(offset+1), "$"+strconv.Itoa(offset+2)
 	}
 	if opts.photoLexical.sql != "" {
-		predicate := opts.photoLexical.sql
-		if postgres {
-			predicate = bindCompiledPostgresRead(predicate, offset-len(opts.photoLexical.args))
-		}
-		staleName += " OR source.node_id NOT IN (" + predicate + ")"
+		staleName += " OR source.node_id NOT IN (" + opts.photoLexical.sql + ")"
 	}
 	differentSourceSQL := "source.node_id<>scoped.node_id"
 	if opts.CollapsesPhotoDuplicates() {
@@ -791,6 +787,7 @@ type SemanticSearchResolution struct {
 // SemanticSearchAuthority pins the exact persisted vector-space descriptor and
 // one active local index generation for a query. WholeSpace permits scoring the
 // entire generation; otherwise ANNRows limits scoring to the source-fenced scope.
+// Lease.Generation.Bytes is empty; Opened contains the validated index.
 type SemanticSearchAuthority struct {
 	VectorSpace     EmbeddingVectorSpaceRecord
 	Opened          *vectorindex.Generation
@@ -2972,14 +2969,13 @@ func (s *Store) withSearchOptionsTx(ctx context.Context, opts SearchOptions, fn 
 		if opts.PhotoScope != nil {
 			request := *opts.PhotoScope
 			request.Query.Syntax = "advanced"
-			request.Query.Filters.CollapseDuplicates = false
 			var err error
-			if opts.photoFilter, err = photoSearchFragment(ctx, tx, request, s.postgresSchema != ""); err != nil {
+			if opts.photoFilter, err = photoSearchFragment(ctx, tx, request); err != nil {
 				return err
 			}
 			if opts.PhotoLexicalQuery != nil {
 				request.Query = *opts.PhotoLexicalQuery
-				if opts.photoLexical, err = photoSearchFragment(ctx, tx, request, s.postgresSchema != ""); err != nil {
+				if opts.photoLexical, err = photoSearchFragment(ctx, tx, request); err != nil {
 					return err
 				}
 			}
@@ -2990,10 +2986,9 @@ func (s *Store) withSearchOptionsTx(ctx context.Context, opts SearchOptions, fn 
 }
 
 // photoSearchFragment compiles one photo query as lexical node membership.
-func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoBrowseRequest, postgres bool) (compiledQueryFragment, error) {
+func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoBrowseRequest) (compiledQueryFragment, error) {
 	request.Query.Mode = querypkg.ModeLexical
-	request.Query.Sort = querypkg.Sort{Field: "name", Direction: "asc"}
-	compiled, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: request.Hidden, postgres: postgres}).compile(ctx, request.Query, queryResolver{q: queryer, postgres: postgres})
+	compiled, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: request.Hidden}).compile(ctx, request.Query, queryResolver{q: queryer})
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
@@ -3009,10 +3004,7 @@ func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoB
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	statement, args, err := bindQueryPopulationForBackend(compiledQueryFragment{
-		sql:  `SELECT n.id FROM ` + photoJoins(photoBrowseDisplayFrom, postgres) + ` WHERE ` + scope.where(),
-		args: scope.match.args, relations: scope.match.relations,
-	}, scope.coverage, scope.generation, postgres)
+	statement, args, err := scope.bind(`SELECT n.id FROM ` + photoBrowseDisplayFrom + ` WHERE ` + scope.where())
 	return compiledQueryFragment{sql: statement, args: args}, err
 }
 
@@ -3233,11 +3225,7 @@ func searchFilterSQL(opts SearchOptions, postgres bool, offset int) (string, []a
 		clauses = append(clauses, "AND "+sourcePresentSQL)
 	}
 	if opts.photoFilter.sql != "" {
-		predicate := opts.photoFilter.sql
-		if postgres {
-			predicate = bindCompiledPostgresRead(predicate, offset+len(args))
-		}
-		clauses = append(clauses, `AND n.id IN (`+predicate+`)`)
+		clauses = append(clauses, `AND n.id IN (`+opts.photoFilter.sql+`)`)
 		args = append(args, opts.photoFilter.args...)
 	}
 	if len(opts.ContentVersionIDs) != 0 {
@@ -3290,8 +3278,8 @@ func searchFilterSQL(opts SearchOptions, postgres bool, offset int) (string, []a
 
 // CollapsesPhotoDuplicates reports whether photo retrieval groups copies by content.
 func (opts SearchOptions) CollapsesPhotoDuplicates() bool {
-	return opts.PhotoScope != nil && (opts.PhotoScope.Query.Filters.CollapseDuplicates ||
-		opts.PhotoLexicalQuery != nil && opts.PhotoLexicalQuery.Filters.CollapseDuplicates)
+	return opts.PhotoScope != nil && opts.PhotoLexicalQuery != nil &&
+		opts.PhotoLexicalQuery.Filters.CollapseDuplicates
 }
 
 // NormalizeSearchTimeBounds accepts optional absolute RFC3339 timestamps and

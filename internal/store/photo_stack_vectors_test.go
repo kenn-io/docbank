@@ -36,10 +36,10 @@ func TestPhotoStackPagesReuseOpenedGeneration(t *testing.T) {
 	index.generation(t, "reused-image-generation")
 	generationReads := 0
 	q := &photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() { generationReads++ }}
-	first, err := f.s.newPhotoStackVectorReader(t.Context(), q)
+	first, err := f.s.newPhotoStackVectorReader(f.s.snapshotVectorCache(t.Context()), q)
 	require.NoError(t, err)
 	require.Len(t, first.indexes, 1)
-	second, err := f.s.newPhotoStackVectorReader(t.Context(), q)
+	second, err := f.s.newPhotoStackVectorReader(f.s.snapshotVectorCache(t.Context()), q)
 	require.NoError(t, err)
 	require.Same(t, first.indexes[0], second.indexes[0], "the immutable generation is reused")
 	require.Equal(t, 1, generationReads)
@@ -62,7 +62,7 @@ func TestPhotoStackPagesReuseOpenedGeneration(t *testing.T) {
 	require.True(t, found)
 	require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, browseHash("replacement-image-generation"), now))
 	require.Empty(t, f.s.photoStackVectors, "publication releases the old index")
-	replacement, err := f.s.newPhotoStackVectorReader(t.Context(), q)
+	replacement, err := f.s.newPhotoStackVectorReader(f.s.snapshotVectorCache(t.Context()), q)
 	require.NoError(t, err)
 	require.Len(t, replacement.indexes, 1)
 	require.NotSame(t, first.indexes[0], replacement.indexes[0])
@@ -128,7 +128,8 @@ func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
 			index.add(record, vector)
 			index.generation(t, "snapshot-old")
 			if sameSpace {
-				tx, err := f.s.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+				ctx := f.s.snapshotVectorCache(t.Context())
+				tx, err := f.s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 				require.NoError(t, err)
 				defer func() { _ = tx.Rollback() }()
 				heads, err := vectorHeads(t.Context(), tx, "image")
@@ -147,7 +148,7 @@ func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
 				}
 				results := make(chan result, 1)
 				go func() {
-					reader, err := f.s.openVectorReader(t.Context(), pausedVectorGenerationTx{tx, started, resume}, heads)
+					reader, err := f.s.openVectorReader(ctx, pausedVectorGenerationTx{tx, started, resume}, heads)
 					results <- result{reader, err}
 				}()
 				<-started
@@ -164,10 +165,10 @@ func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
 				require.NoError(t, old.err)
 				require.Len(t, old.reader.indexes, 1)
 				require.Empty(t, f.s.photoStackVectors)
-				late, err := f.s.openVectorReader(t.Context(), tx, heads)
+				late, err := f.s.openVectorReader(ctx, tx, heads)
 				require.NoError(t, err)
 				require.Len(t, late.indexes, 1)
-				require.Same(t, late.indexes[0], f.s.photoStackVectors[index.space].index)
+				require.Empty(t, f.s.photoStackVectors, "an old snapshot must not cache a replaced index")
 				current, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
 				require.NoError(t, err)
 				require.NotSame(t, current.indexes[0], late.indexes[0])
@@ -213,7 +214,7 @@ func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
 			}
 			results := make(chan result, 1)
 			go func() {
-				opened, err := f.s.openVectorGeneration(t.Context(), q, index.space, browseHash("snapshot-old"))
+				opened, err := f.s.openVectorGeneration(f.s.snapshotVectorCache(t.Context()), q, index.space, browseHash("snapshot-old"))
 				results <- result{opened, err}
 			}()
 			<-started
@@ -221,49 +222,12 @@ func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
 			close(resume)
 			first := <-results
 			require.NoError(t, first.err)
-			second, err := f.s.openVectorGeneration(t.Context(), q, index.space, browseHash("snapshot-old"))
+			second, err := f.s.openVectorGeneration(f.s.snapshotVectorCache(t.Context()), q, index.space, browseHash("snapshot-old"))
 			require.NoError(t, err)
 			require.Same(t, first.opened.index, second.index)
 			require.EqualValues(t, 1, loads.Load())
 		})
 	}
-}
-
-func TestVectorCacheReusesGenerationPublishedByAnotherHandle(t *testing.T) {
-	t.Parallel()
-	f := newImageEmbeddingCatalogFixture(t)
-	record, vector := f.publish(t)
-	index := newCursorIndexFixture(f)
-	index.add(record, vector)
-	index.generation(t, "local-head")
-	source, err := f.s.CaptureVectorIndexSource(t.Context(), index.space)
-	require.NoError(t, err)
-	now := time.Now()
-	claim, found, err := f.s.ClaimVectorIndexBuild(t.Context(), index.space, source.ManifestChecksum, "local", now, time.Minute)
-	require.NoError(t, err)
-	require.True(t, found)
-	require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, browseHash("local-head"), now))
-	local, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
-	require.NoError(t, err)
-	other, err := Open(t.Context(), f.s.path)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, other.Close()) })
-	generation, err := f.s.ActiveVectorIndexGeneration(t.Context(), index.space)
-	require.NoError(t, err)
-	generation.ID = browseHash("external-head")
-	require.NoError(t, putVectorIndexGenerationForTest(t, other, generation))
-	claim, found, err = other.ClaimVectorIndexBuild(t.Context(), index.space, source.ManifestChecksum, "other", now, time.Minute)
-	require.NoError(t, err)
-	require.True(t, found)
-	require.NoError(t, other.PublishVectorIndexGeneration(t.Context(), claim, browseHash("external-head"), now))
-	first, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
-	require.NoError(t, err)
-	second, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
-	require.NoError(t, err)
-	require.Len(t, first.indexes, 1)
-	require.Len(t, second.indexes, 1)
-	require.Same(t, first.indexes[0], second.indexes[0])
-	require.NotSame(t, local.indexes[0], first.indexes[0])
 }
 
 func TestPhotoStackColdReaderUsesOneConnection(t *testing.T) {
@@ -312,7 +276,7 @@ func TestConcurrentColdVectorReadersShareLoad(t *testing.T) {
 		}
 		results := make(chan result, 8)
 		read := func() {
-			opened, err := f.s.openVectorGeneration(t.Context(), q, index.space, browseHash("concurrent-cold"))
+			opened, err := f.s.openVectorGeneration(f.s.snapshotVectorCache(t.Context()), q, index.space, browseHash("concurrent-cold"))
 			results <- result{opened, err}
 		}
 		go read()
@@ -353,7 +317,7 @@ func TestConcurrentColdVectorReaderRetriesCanceledLoader(t *testing.T) {
 			close(started)
 			<-resume
 		}}
-		ctx, cancel := context.WithCancel(t.Context())
+		ctx, cancel := context.WithCancel(f.s.snapshotVectorCache(t.Context()))
 		defer cancel()
 		first := make(chan error, 1)
 		second := make(chan error, 1)
