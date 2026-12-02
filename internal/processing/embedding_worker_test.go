@@ -1738,7 +1738,10 @@ type unavailableEmbeddingStore struct {
 	failedReleaseID                   string
 }
 
-type delayedFailedEmbeddingStore struct{ *store.Store }
+type delayedFailedEmbeddingStore struct {
+	*store.Store
+	afterFail func()
+}
 
 type concurrentEmbeddingGate struct{}
 
@@ -1746,8 +1749,7 @@ func (concurrentEmbeddingGate) MutateContext(_ context.Context, fn func() error)
 
 func (s *delayedFailedEmbeddingStore) FailEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, code store.EmbeddingFailureCode, receipt EmbeddingAttemptReceipt, at time.Time) error {
 	err := s.Store.FailEmbeddingWork(ctx, claim, work, code, receipt, at)
-	// Allow a lease renewal to run after the terminal write and before it returns.
-	time.Sleep(2 * time.Second)
+	s.afterFail()
 	return err
 }
 
@@ -1758,7 +1760,10 @@ func TestEmbeddingWorkerHeldFailureDoesNotFenceRun(t *testing.T) {
 		job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
 		require.NoError(t, err)
 		worker.leaseDuration = 3 * time.Second
-		worker.catalog = &delayedFailedEmbeddingStore{Store: fixture.catalog}
+		worker.catalog = &delayedFailedEmbeddingStore{Store: fixture.catalog, afterFail: func() {
+			// Allow a lease renewal to run after the terminal write and before it returns.
+			time.Sleep(2 * time.Second)
+		}}
 		worker.gate = concurrentEmbeddingGate{}
 		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic", Descriptor: fake.descriptor.Fingerprint, Model: fake.descriptor.Model}, worker.clock().Add(time.Hour))
 		processed, err := worker.RunJob(t.Context(), job.ID)
