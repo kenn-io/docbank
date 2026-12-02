@@ -595,11 +595,9 @@ it("adds a watched folder and offers a restart", async () => {
     default_excludes: true,
   };
   serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: false }),
+    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
     "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
-    "DELETE /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: false }),
+    "DELETE /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
     "POST /api/v1/settings/watches": (body) => {
       expect(body).toEqual(folder);
       return Response.json({ items: [folder], restart_required: true });
@@ -624,11 +622,40 @@ it("adds a watched folder and offers a restart", async () => {
   expect(await screen.findByText("No watched folders")).toBeTruthy();
 });
 
+it.each([
+  [
+    "Inbox",
+    '[[watch]] "inbox" destination "Inbox" must be an absolute virtual path',
+    "Destination must start with /",
+  ],
+  [
+    "/Inbox/..",
+    'watched destination "/Inbox/..": invalid name',
+    "Destination has an invalid folder name",
+  ],
+])("shows the error for destination %s beside its field", async (destination, detail, message) => {
+  serve({
+    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
+    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
+    "POST /api/v1/settings/watches": () => Response.json({ detail }, { status: 422 }),
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
+  const field = screen.getByLabelText("Destination");
+  await fireEvent.input(field, { target: { value: destination } });
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe(message);
+  expect(field.closest(".field")?.contains(alert)).toBe(true);
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+});
+
 it("refreshes watched folders when a restart is no longer required", async () => {
   let pending = true;
   serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: pending }),
+    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: pending }),
     "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
     "POST /api/v1/settings/restart": () => {
       pending = false;
@@ -646,8 +673,7 @@ it("refreshes watched folders when a restart is no longer required", async () =>
 it("shows restart instructions for watched folders on a remote connection", async () => {
   const detail = "Run docbank daemon restart on the computer running Docbank, then sign in again.";
   serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: true }),
+    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: true }),
     "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
     "POST /api/v1/settings/restart": () =>
       Response.json({ code: "loopback_only", detail }, { status: 403 }),
@@ -659,8 +685,7 @@ it("shows restart instructions for watched folders on a remote connection", asyn
 
 it("searches existing tags when adding a watched folder", async () => {
   serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: false }),
+    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
     "POST /api/v1/tags": (body) =>
       Response.json({ id: "tag-c", name: body.name, revision: 1, assignment_count: 0 }),
     "GET /api/v1/tags?limit=1000&offset=0": () =>

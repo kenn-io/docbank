@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Button, SettingsSection, Spinner, TextInput } from "@kenn-io/kit-ui";
+  import { Button, Chip, SettingsSection, Spinner, TextInput } from "@kenn-io/kit-ui";
   import XIcon from "@lucide/svelte/icons/x";
   import * as api from "./generated/docbank.js";
   import { APIError } from "./api-transport.js";
@@ -30,6 +30,7 @@
   let loading = $state(true);
   let busy = $state(false);
   let error = $state("");
+  let destinationError = $state("");
   let exclusions = $state("");
   let patterns = $state("");
   const blank = (): api.WatchSettings => ({
@@ -75,12 +76,19 @@
     adding = isNew;
     exclusions = watch.exclude.join("\n");
     patterns = watch.exclude_patterns.join("\n");
-    error = "";
+    error = destinationError = "";
+  }
+  function destinationFailure(cause: unknown, destination: string): string {
+    if (!(cause instanceof APIError) || cause.status !== 422) return "";
+    if (!destination.startsWith("/")) return "Destination must start with /";
+    return cause.message.startsWith("watched destination ")
+      ? "Destination has an invalid folder name"
+      : "";
   }
   async function save(remove = false) {
     if (!form) return;
     busy = true;
-    error = "";
+    error = destinationError = "";
     try {
       const value = {
         ...form,
@@ -94,7 +102,8 @@
           : await api.updateSettingsWatch(value, { session });
       form = undefined;
     } catch (cause) {
-      failure(cause);
+      if (!remove && form) destinationError = destinationFailure(cause, form.destination);
+      if (!destinationError) failure(cause);
     } finally {
       busy = false;
     }
@@ -119,8 +128,14 @@
         <SettingsField label="Source" id="watch-source">
           <TextInput id="watch-source" bind:value={form.source} required block />
         </SettingsField>
-        <SettingsField label="Destination" id="watch-destination">
-          <TextInput id="watch-destination" bind:value={form.destination} required block />
+        <SettingsField label="Destination" id="watch-destination" error={destinationError}>
+          <TextInput
+            id="watch-destination"
+            bind:value={form.destination}
+            invalid={!!destinationError}
+            required
+            block
+          />
         </SettingsField>
         <SettingsField label="Tags">
           <div class="tags">
@@ -166,18 +181,20 @@
         >
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         <div class="actions">
-          <Button size="sm" type="submit" {busy}>Save</Button>
+          <Button size="sm" type="submit" tone="info" surface="solid" {busy}>Save</Button>
           <Button size="sm" type="button" onclick={() => (form = undefined)}>Cancel</Button>
-          {#if !adding}<Button
+        </div>
+        {#if !adding}<div class="remove">
+            <Button
               size="sm"
               type="button"
               tone="danger"
-              surface="solid"
+              ariaDescribedby="watch-remove-hint"
               {busy}
               onclick={() => void save(true)}>Remove folder</Button
-            >{/if}
-        </div>
-        {#if !adding}<p>Archived documents stay in Docbank.</p>{/if}
+            >
+            <p class="hint" id="watch-remove-hint">Archived documents stay in Docbank.</p>
+          </div>{/if}
       </form>
     {:else}
       {#if saved.items.length === 0}<p>No watched folders</p>{/if}
@@ -197,14 +214,16 @@
       {/each}
       <Button size="sm" onclick={() => edit(blank(), true)}>Add folder</Button>
       {#if saved.restart_required}<div class="restart">
-          <p>Restart required</p>
+          <Chip size="xs" uppercase={false} tone="warning">Restart required</Chip>
           <Button
-            size="sm"
+            tone="info"
+            surface="soft"
             busy={restarting}
+            busyLabel="Restarting"
             disabled={restartStarted}
             onclick={() => void onrestart()}>Restart Docbank</Button
           >
-          {#if restartStarted}<p role="status">Continuing in a new window</p>{/if}
+          {#if restartStarted}<p class="secondary" role="status">Continuing in a new window</p>{/if}
         </div>{/if}
     {/if}
   </div>
@@ -240,11 +259,33 @@
   .watch span:empty {
     display: none;
   }
-  .actions,
+  /* Name and the tag search share the width of a Settings select. */
+  form :global(.tag-picker),
+  form :global(.kit-text-input:not(.kit-text-input--block)) {
+    width: 12rem;
+    max-width: 100%;
+  }
   .tags {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2);
+  }
+  .actions,
+  .remove {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .remove {
+    width: 100%;
+    border-top: 1px solid var(--border-muted);
+    padding-top: var(--space-5);
+  }
+  .hint {
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    line-height: 1.45;
   }
   textarea {
     box-sizing: border-box;
@@ -303,11 +344,10 @@
   .restart {
     display: grid;
     justify-items: start;
-    gap: var(--space-2);
+    gap: var(--space-4);
     width: 100%;
     border-top: 1px solid var(--border-muted);
     padding-top: var(--space-4);
-    font-weight: var(--font-weight-medium);
   }
   p {
     margin: 0;
