@@ -264,6 +264,29 @@ type RenditionWorker struct {
 type renditionWorkerFatalError struct{ cause error }
 type renditionWorkerRetryableError struct{ cause error }
 
+type renditionRetryErrors struct {
+	mu          sync.Mutex
+	work, lease error
+}
+
+type renditionRetryErrorKey struct{}
+type renditionLeaseRetryKey struct{}
+
+func reportRenditionRetry(ctx context.Context, err error) {
+	state, ok := ctx.Value(renditionRetryErrorKey{}).(*renditionRetryErrors)
+	if !ok {
+		return
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if ctx.Value(renditionLeaseRetryKey{}) != nil {
+		state.lease = err
+	} else {
+		state.work = err
+	}
+	jobs.ReportError(ctx, errors.Join(state.work, state.lease))
+}
+
 var errRenditionLeaseStopped = errors.New("rendition lease heartbeat stopped")
 
 func (err *renditionWorkerFatalError) Error() string     { return err.cause.Error() }
@@ -451,6 +474,7 @@ func (worker *RenditionWorker) runOne(ctx context.Context) (
 func (worker *RenditionWorker) runClaim(ctx context.Context,
 	claim store.RenditionJobClaim,
 ) (processed bool, retErr error) {
+	ctx = context.WithValue(ctx, renditionRetryErrorKey{}, &renditionRetryErrors{})
 	leaseCtx, stopLease := worker.keepLease(ctx, claim)
 	defer func() {
 		leaseErr := stopLease()
@@ -664,6 +688,7 @@ func (worker *RenditionWorker) keepLease(
 	ctx context.Context, claim store.RenditionJobClaim,
 ) (context.Context, func() error) {
 	leaseCtx, cancel := context.WithCancelCause(ctx)
+	renewCtx := context.WithValue(leaseCtx, renditionLeaseRetryKey{}, true)
 	stop := make(chan struct{})
 	done := make(chan error, 1)
 	interval := max(worker.leaseDuration/3, time.Second)
@@ -679,8 +704,8 @@ func (worker *RenditionWorker) keepLease(
 				done <- nil
 				return
 			case <-ticker.C:
-				err := worker.mutate(leaseCtx, func() error {
-					return worker.retryCatalog(leaseCtx, func() error {
+				err := worker.mutate(renewCtx, func() error {
+					return worker.retryCatalog(renewCtx, func() error {
 						_, renewErr := worker.catalog.RenewRenditionJobClaim(
 							leaseCtx, claim, worker.clock().UTC(), worker.leaseDuration)
 						return renewErr
@@ -716,9 +741,13 @@ func (worker *RenditionWorker) mutate(ctx context.Context, operation func() erro
 
 func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func() error) error {
 	delay := min(worker.idleDelay, 250*time.Millisecond)
+	failed := false
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		err := operation()
 		if err == nil {
+			if failed {
+				reportRenditionRetry(ctx, nil)
+			}
 			return struct{}{}, nil
 		}
 		if ctx.Err() != nil {
@@ -727,6 +756,8 @@ func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func(
 		if !worker.catalog.RenditionJobErrorRetryable(err) {
 			return struct{}{}, backoff.Permanent(renditionWorkerFatal(err))
 		}
+		failed = true
+		reportRenditionRetry(ctx, err)
 		return struct{}{}, err
 	}, backoff.WithBackOff(backoff.NewConstantBackOff(delay)), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
 	if err != nil {
