@@ -207,10 +207,11 @@
         >
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         {#if !confirming}<div class="actions">
-            <Button type="submit" {busy}>Save</Button><Button
+            <Button size="sm" type="submit" {busy}>Save</Button><Button
+              size="sm"
               type="button"
               onclick={() => (form = undefined)}>Cancel</Button
-            >{#if !adding}<Button type="button" onclick={() => (confirming = true)}
+            >{#if !adding}<Button size="sm" type="button" onclick={() => (confirming = true)}
                 >Remove folder</Button
               >{/if}
           </div>{/if}
@@ -218,12 +219,15 @@
           <p>Remove {form.name}? Archived documents stay in Docbank.</p>
           <div class="actions">
             <Button
+              size="sm"
               type="button"
               tone="danger"
               surface="solid"
               {busy}
               onclick={() => void save(true)}>Remove</Button
-            ><Button type="button" onclick={() => (confirming = false)}>Keep folder</Button>
+            ><Button size="sm" type="button" onclick={() => (confirming = false)}
+              >Keep folder</Button
+            >
           </div>
         {/if}
       </form>

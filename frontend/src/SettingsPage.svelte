@@ -285,6 +285,10 @@
   }
 
   @media (max-width: 760px) {
+    .settings-page :global(.kit-settings__title) {
+      margin-left: calc(var(--space-6) - var(--space-5));
+    }
+
     /* Keep the heading on its own row so only the categories scroll. */
     .settings-page :global(.kit-settings__sidebar) {
       flex-direction: column;
