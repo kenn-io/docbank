@@ -111,6 +111,7 @@ it("offers a helper restart", async () => {
   expect(await screen.findByText(/interrupt requests from other apps/)).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Restart and turn on" }));
   expect(apply).toHaveBeenCalledTimes(2);
+  expect(apply.mock.calls[1]![0]).toMatchObject({ restart_server: true });
   await screen.findByText(/Face suggestions are on/);
   people.dispose();
   await cache.dispose();
