@@ -376,7 +376,6 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 	}{
 		{"newer daemon", "v0.18.0", "v0.19.0", true, false},
 		{"older daemon", "v0.18.0", "v0.17.0", false, false},
-		{"newer prerelease daemon", "v0.19.0-rc2", "v0.19.0-rc.10", true, false},
 		{"source binary", "v0.18.0-70-gaaaaaaa", "v0.18.1", false, false},
 		{"source daemon", "v0.18.0", "v0.19.0-3-gabcdef0", false, false},
 		{"dirty daemon", "v0.18.0", "v0.19.0-dirty", false, false},

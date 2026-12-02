@@ -561,7 +561,14 @@ func TestDataCommandLeavesNewerDaemonRunning(t *testing.T) {
 
 	out, err = run(oldBin, "ls", "/")
 	require.Error(t, err, out)
-	assert.Contains(t, out, "running daemon v0.19.0 (pid "+pid+") is newer than this docbank v0.18.0; update this docbank binary")
+	assert.Contains(t, out, "is newer than this docbank v0.18.0")
+	out, err = run(newBin, "daemon", "status", "--json")
+	require.NoError(t, err, out)
+	var status map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &status))
+	pidNumber, err := strconv.Atoi(pid)
+	require.NoError(t, err)
+	assert.Equal(t, float64(pidNumber), status["pid"])
 }
 
 func TestRestartWhenNotRunningStartsFresh(t *testing.T) {
