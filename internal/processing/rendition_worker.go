@@ -746,7 +746,7 @@ func (worker *RenditionWorker) catalogOnce(ctx context.Context, operation func()
 }
 
 func (worker *RenditionWorker) catalogError(err error) error {
-	if !worker.catalog.RenditionJobErrorRetryable(err) && worker.catalog.RenditionJobCommitUncertain(err) {
+	if worker.catalog.RenditionJobCommitUncertain(err) {
 		return renditionWorkerFatal(err)
 	}
 	return &renditionWorkerRetryableError{cause: err}

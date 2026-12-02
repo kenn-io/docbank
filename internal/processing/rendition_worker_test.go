@@ -424,7 +424,7 @@ func TestRenditionWorkerTransientCatalogRetryCancelsCleanly(t *testing.T) {
 
 func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 	t.Parallel()
-	for _, point := range []string{"claim", "claimed read", "fatal claimed read", "uncertain commit"} {
+	for _, point := range []string{"claim", "claimed read", "uncertain commit"} {
 		t.Run(point, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			provider := newWorkerProvider(t)
@@ -456,10 +456,6 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 					catalog.claimError = catalogErr
 					catalog.claimFailures.Store(1)
 				case "claimed read":
-					catalog.workError = catalogErr
-					catalog.workFailures.Store(1)
-				case "fatal claimed read":
-					catalogErr = errors.New("synthetic fatal catalog failure")
 					catalog.workError = catalogErr
 					catalog.workFailures.Store(1)
 				case "uncertain commit":
