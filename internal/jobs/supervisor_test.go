@@ -153,33 +153,6 @@ func TestSupervisorReportsErrorSummary(t *testing.T) {
 	})
 }
 
-func TestSupervisorReportsErrorBatch(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := New(t.Context(), discardLogger())
-		clearBatch := make(chan struct{})
-		require.NoError(t, s.Start("vector", func(ctx context.Context) error {
-			var errs []error
-			for range 40 {
-				errs = append(errs, errors.New(strings.Repeat("a", 120)+"\nlimit"))
-			}
-			ReportErrors(ctx, errs)
-			<-clearBatch
-			ReportErrors(ctx, nil)
-			<-ctx.Done()
-			return ctx.Err()
-		}))
-		synctest.Wait()
-		message := s.Snapshot()[0].Error
-		require.Greater(t, len(message), 4096)
-		require.Equal(t, 40, strings.Count(message, "limit"))
-		require.NotContains(t, message, "\n")
-		close(clearBatch)
-		synctest.Wait()
-		require.Empty(t, s.Snapshot()[0].Error)
-		require.NoError(t, s.Shutdown(t.Context()))
-	})
-}
-
 func TestSupervisorClearsErrorReportsIndependently(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t.Context(), discardLogger())
@@ -204,11 +177,19 @@ func TestSupervisorClearsErrorReportsIndependently(t *testing.T) {
 					ReportErrors(ctx, nil)
 				case 6:
 					ReportError(ctx, nil)
+				case 7:
+					var errs []error
+					for range 40 {
+						errs = append(errs, errors.New(strings.Repeat("a", 120)+"\nlimit"))
+					}
+					ReportErrors(ctx, errs)
+				case 8:
+					ReportErrors(ctx, nil)
 				}
 			}
 			return nil
 		}))
-		for _, step := range []int{1, 2, 3, 4, 5, 6} {
+		for _, step := range []int{1, 2, 3, 4, 5, 6, 7, 8} {
 			steps <- step
 			synctest.Wait()
 			job := s.Snapshot()[0]
@@ -225,9 +206,13 @@ func TestSupervisorClearsErrorReportsIndependently(t *testing.T) {
 			case 5:
 				require.Equal(t, "detail", job.Error)
 				require.Equal(t, "summary", job.ErrorSummary)
-			case 6:
+			case 6, 8:
 				require.Empty(t, job.Error)
 				require.Empty(t, job.ErrorSummary)
+			case 7:
+				require.Greater(t, len(job.Error), 4096)
+				require.Equal(t, 40, strings.Count(job.Error, "limit"))
+				require.NotContains(t, job.Error, "\n")
 			}
 		}
 		close(steps)

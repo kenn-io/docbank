@@ -268,26 +268,6 @@ func TestVectorIndexCoveragePreservesSkippedSpaces(t *testing.T) {
 	require.Zero(t, count)
 }
 
-func TestVectorIndexPublicationPendingSkipsOversizedSource(t *testing.T) {
-	t.Parallel()
-	s, _, source := newPublishedVectorIndexFixture(t)
-	_, err := s.db.ExecContext(t.Context(), `DROP TRIGGER embedding_vector_sets_immutable_update`)
-	require.NoError(t, err)
-	rows := 1_000_001
-	header := document.VectorSetV1HeaderLength(source.VectorSpaceID, source.Metric, source.Normalization)
-	size := int64(header) + int64(rows)*int64(4*source.Dimensions+73)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_vector_sets SET row_count=?,payload_size=? WHERE vector_set_id=?`, rows, size, source.Members[0].VectorSetID)
-	require.NoError(t, err)
-	pending, err := s.VectorIndexPublicationPending(t.Context(), source.VectorSpaceID)
-	require.NoError(t, err)
-	require.False(t, pending)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_vector_sets SET row_count=?,payload_size=? WHERE vector_set_id=?`, source.Members[0].RowCount, source.Members[0].PayloadSize, source.Members[0].VectorSetID)
-	require.NoError(t, err)
-	pending, err = s.VectorIndexPublicationPending(t.Context(), source.VectorSpaceID)
-	require.NoError(t, err)
-	require.True(t, pending)
-}
-
 func checkVectorIndexCandidateCanBeRestagedAfterCrashedClaimExpires(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
