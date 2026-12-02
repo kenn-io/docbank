@@ -842,6 +842,22 @@ it.each([
   expect(new Headers(remove.mock.calls[0]?.[1]?.headers).get("If-Match")).toBe('"one"');
 });
 
+it("shows saved watch tags as tags beside one Edit action", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
+  });
+  open("watched-folders");
+  expect(await screen.findByText("/imports")).toBeTruthy();
+  const row = screen.getByText("/imports").closest(".watch") as HTMLElement;
+  expect(
+    within(row)
+      .getAllByRole("button")
+      .map((button) => button.textContent?.trim()),
+  ).toEqual(["Edit"]);
+  expect(row.querySelector(".tag-label")?.textContent).toContain("Receipts");
+});
+
 it("reloads watched folders changed in another window", async () => {
   let current = { items: [inbox], revision: "one", restart_required: false };
   serve({
