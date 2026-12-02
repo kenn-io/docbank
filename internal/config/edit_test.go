@@ -112,6 +112,34 @@ func TestWatchSettingsInlineArray(t *testing.T) {
 	require.NoError(t, PublishWindowSettings(root, candidate))
 	_, _, err = PrepareWatchSettings(root, "add", "one", edit)
 	require.Error(t, err)
+	unchanged, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, candidate, unchanged)
+	for _, action := range []string{"update", "remove"} {
+		_, _, err = PrepareWatchSettings(root, action, "missing", edit)
+		require.Error(t, err)
+		unchanged, err = os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, candidate, unchanged)
+	}
+	invalid := edit
+	invalid.Source = ""
+	_, _, err = PrepareWatchSettings(root, "update", "one", invalid)
+	require.Error(t, err)
+	unchanged, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, candidate, unchanged)
+	third := edit
+	third.Source = "/tmp/three"
+	candidate, cfg, err = PrepareWatchSettings(root, "add", "three", third)
+	require.NoError(t, err)
+	require.Len(t, cfg.Watches, 3)
+	require.Equal(t, "two", cfg.Watches[1].Name)
+	require.Contains(t, string(candidate), "# keep sibling")
+	require.NoError(t, PublishWindowSettings(root, candidate))
+	candidate, _, err = PrepareWatchSettings(root, "remove", "three", edit)
+	require.NoError(t, err)
+	require.NoError(t, PublishWindowSettings(root, candidate))
 	candidate, _, err = PrepareWatchSettings(root, "remove", "one", edit)
 	require.NoError(t, err)
 	require.NoError(t, PublishWindowSettings(root, candidate))
