@@ -179,3 +179,59 @@ func TestSupervisorReportsErrorBatch(t *testing.T) {
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }
+
+func TestSupervisorClearsErrorReportsIndependently(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		steps := make(chan int)
+		defer func() {
+			if steps != nil {
+				close(steps)
+			}
+		}()
+		require.NoError(t, s.Start("vector", func(ctx context.Context) error {
+			for step := range steps {
+				switch step {
+				case 1:
+					ReportErrors(ctx, []error{errors.New("space too large")})
+				case 2:
+					ReportError(ctx, errors.New("retry failed"))
+				case 3:
+					ReportError(ctx, nil)
+				case 4:
+					ReportErrorSummary(ctx, errors.New("detail"), "summary")
+				case 5:
+					ReportErrors(ctx, nil)
+				case 6:
+					ReportError(ctx, nil)
+				}
+			}
+			return nil
+		}))
+		for _, step := range []int{1, 2, 3, 4, 5, 6} {
+			steps <- step
+			synctest.Wait()
+			job := s.Snapshot()[0]
+			switch step {
+			case 1, 3:
+				require.Equal(t, "space too large", job.Error)
+			case 2:
+				require.Contains(t, job.Error, "space too large")
+				require.Contains(t, job.Error, "retry failed")
+			case 4:
+				require.Contains(t, job.Error, "space too large")
+				require.Contains(t, job.Error, "detail")
+				require.Equal(t, "summary", job.ErrorSummary)
+			case 5:
+				require.Equal(t, "detail", job.Error)
+				require.Equal(t, "summary", job.ErrorSummary)
+			case 6:
+				require.Empty(t, job.Error)
+				require.Empty(t, job.ErrorSummary)
+			}
+		}
+		close(steps)
+		steps = nil
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
