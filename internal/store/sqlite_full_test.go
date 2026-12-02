@@ -10,7 +10,7 @@ import (
 	"go.kenn.io/docbank/sqlite"
 )
 
-func TestRenditionCatalogRetriesSQLiteFull(t *testing.T) {
+func TestRenditionCatalogFullClassifiesSQLiteFull(t *testing.T) {
 	t.Parallel()
 	driver := defaultSQLiteDriver()
 	db, err := driver.Open(filepath.Join(t.TempDir(), "full.db"), sqlite.OpenOptions{Access: sqlite.Create})
