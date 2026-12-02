@@ -72,6 +72,8 @@ type hostingService struct {
 	// duringDocument runs while the vault holds a document request, before
 	// it answers.
 	duringDocument func()
+	// stallDiscover, when set, holds every discovery until it is closed.
+	stallDiscover chan struct{}
 }
 
 type grant struct {
@@ -127,6 +129,17 @@ func (s *hostingService) exchange(ctx context.Context, helper []string, request 
 		s.mu.Unlock()
 		if stall {
 			<-ctx.Done()
+		}
+	}
+	if request.Operation == provider.OperationDiscover {
+		s.mu.Lock()
+		stall := s.stallDiscover
+		s.mu.Unlock()
+		if stall != nil {
+			select {
+			case <-stall:
+			case <-ctx.Done():
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -753,8 +766,58 @@ func TestForwarderStopsWaitingForAVaultWhenTheRequestEnds(t *testing.T) {
 
 		stopping, stop := context.WithTimeout(t.Context(), time.Second)
 		defer stop()
+		start = time.Now()
 		require.ErrorIs(t, forwarder.Close(stopping), context.DeadlineExceeded)
+		require.Equal(t, time.Second, time.Since(start))
 		uploading.Wait()
+	})
+}
+
+// handlerTransport answers in-process, so a test's clock covers the vault.
+type handlerTransport struct{ http.Handler }
+
+func (h handlerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Body == nil {
+		request.Body = http.NoBody
+	}
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, request)
+	return response.Result(), nil
+}
+
+// A vault still being opened when the daemon stops keeps no other vault's
+// open from ending.
+func TestForwarderEndsIdleOpensWhileAnotherVaultIsBusy(t *testing.T) {
+	t.Parallel()
+	service := newHostingService(t)
+	service.approved = true
+	synctest.Test(t, func(t *testing.T) {
+		forwarder := hostedvault.New(hostedvault.Options{
+			Providers: service.providers, Exchange: service.exchange, Now: service.clock,
+			Client: &http.Client{Transport: handlerTransport{http.HandlerFunc(service.serveMount)}},
+		})
+		require.Equal(t, http.StatusOK, serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "").Code)
+
+		stall := make(chan struct{})
+		service.mu.Lock()
+		service.stallDiscover = stall
+		service.mu.Unlock()
+		var opening sync.WaitGroup
+		opening.Go(func() {
+			serve(t, forwarder, http.MethodGet, "/hosted/work/"+uuid.New().String()+"/api/v1/path?path=/", "")
+		})
+		synctest.Wait()
+
+		stopping, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		start := time.Now()
+		require.ErrorIs(t, forwarder.Close(stopping), context.DeadlineExceeded)
+		require.Equal(t, time.Second, time.Since(start))
+		service.mu.Lock()
+		require.Empty(t, service.opens)
+		service.mu.Unlock()
+		close(stall)
+		opening.Wait()
 	})
 }
 

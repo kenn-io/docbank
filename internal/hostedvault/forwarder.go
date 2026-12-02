@@ -660,28 +660,38 @@ func (f *Forwarder) Close(ctx context.Context) error {
 	f.opens = map[openKey]*vaultOpen{}
 	f.mu.Unlock()
 
-	var pending []unreleased
-	var busy []error
-	for _, open := range opens {
-		// Waits for a request still asking the helper about this open, until
-		// ctx ends.
-		if err := open.lock(ctx); err != nil {
-			busy = append(busy, fmt.Errorf("hosted vault open still in use: %w", err))
-			continue
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		failures []error
+	)
+	fail := func(err error) {
+		if err != nil {
+			mu.Lock()
+			failures = append(failures, err)
+			mu.Unlock()
 		}
-		pending = append(pending, open.unreleased...)
-		if open.request != nil {
-			pending = append(pending, unreleased{*open.request, asker{forwarder: f, name: open.name, entry: open.entry}})
-		}
-		open.end()
-		open.unreleased = nil
-		open.unlock()
 	}
-	failures := make([]error, len(pending))
-	var wg sync.WaitGroup
-	for i, held := range pending {
-		wg.Go(func() { failures[i] = held.via.release(ctx, held.request) })
+	for _, open := range opens {
+		// Each open waits on its own for a request still asking the helper
+		// about it, so a busy vault keeps no other from ending.
+		wg.Go(func() {
+			if err := open.lock(ctx); err != nil {
+				fail(fmt.Errorf("hosted vault open still in use: %w", err))
+				return
+			}
+			pending := open.unreleased
+			if open.request != nil {
+				pending = append(pending, unreleased{*open.request, asker{forwarder: f, name: open.name, entry: open.entry}})
+			}
+			open.end()
+			open.unreleased = nil
+			open.unlock()
+			for _, held := range pending {
+				wg.Go(func() { fail(held.via.release(ctx, held.request)) })
+			}
+		})
 	}
 	wg.Wait()
-	return errors.Join(append(busy, failures...)...)
+	return errors.Join(failures...)
 }
