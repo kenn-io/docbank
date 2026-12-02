@@ -265,8 +265,13 @@ it("directs remote users to the computer running Docbank when restart is needed"
   render(PeopleView, { people, cache, onperson: vi.fn() });
   await act(() => people.load());
   await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-  await screen.findByText(/Open Docbank on the computer running it/);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain(
+    "An older embeddings helper is running. Open Docbank on the computer running it",
+  );
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Restart and turn on" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
   people.dispose();
   await cache.dispose();
 });

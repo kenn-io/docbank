@@ -305,10 +305,12 @@
             : "The model is already on this computer."}
         </p>
         <p>{people.faceSetup.plan.scope}</p>
-        <Button disabled={people.faceSetup.busy} onclick={() => void people.faceSetup.turnOn()}>
-          {#if people.faceSetup.busy && !people.faceSetup.restarting}<Spinner />Turning on…{:else}Turn
-            on{/if}
-        </Button>
+        {#if !people.faceSetup.restartNeeded || people.faceSetup.plan.restart_available}
+          <Button disabled={people.faceSetup.busy} onclick={() => void people.faceSetup.turnOn()}>
+            {#if people.faceSetup.busy && !people.faceSetup.restarting}<Spinner />Turning on…{:else}Turn
+              on{/if}
+          </Button>
+        {/if}
         {#if people.faceSetup.restartNeeded}
           {#if people.faceSetup.plan.restart_available}
             <p>
@@ -321,14 +323,16 @@
               >{#if people.faceSetup.restarting}<Spinner />Restarting…{:else}Restart and turn on{/if}</Button
             >
           {:else}
-            <p>
-              Open Docbank on the computer running it to restart the embeddings helper and turn on
-              face suggestions.
+            <p role="alert">
+              An older embeddings helper is running. Open Docbank on the computer running it to
+              restart the helper and turn on face suggestions.
             </p>
           {/if}
         {/if}
       {/if}
-      {#if people.faceSetup.error}<p role="alert">
+      {#if people.faceSetup.error && !(people.faceSetup.restartNeeded && people.faceSetup.plan && !people.faceSetup.plan.restart_available)}<p
+          role="alert"
+        >
           {people.faceSetup.error}{#if !people.faceSetup.plan}
             <Button size="sm" onclick={() => void people.faceSetup.load()}>Retry</Button>{/if}
         </p>{/if}
@@ -668,7 +672,10 @@
     font-size: var(--font-size-sm);
   }
   .face-setup {
-    padding-bottom: var(--space-5);
+    margin: 0 var(--space-7);
+    padding: var(--space-5);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
   }
   .suggestion-row {
     list-style: none;
