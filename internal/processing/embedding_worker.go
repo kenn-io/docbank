@@ -326,25 +326,43 @@ func credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredenti
 type embeddingAuthorizationHolds struct {
 	mu            sync.Mutex
 	items         map[embeddingCredential]time.Time
+	hidden        map[embeddingCredential]time.Time
 	reportChanged func()
 	storageErr    error
 }
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
-	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time)}
+	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time), hidden: make(map[embeddingCredential]time.Time)}
 }
 
 func (holds *embeddingAuthorizationHolds) held(key embeddingCredential, now time.Time) bool {
 	holds.mu.Lock()
-	defer holds.mu.Unlock()
 	global := key
 	global.Descriptor = ""
-	return now.Before(holds.items[key]) || now.Before(holds.items[global])
+	held := false
+	changed := false
+	for _, candidate := range []embeddingCredential{key, global} {
+		deadline := holds.items[candidate]
+		if now.Before(deadline) {
+			held = true
+			if holds.hidden[candidate].Equal(deadline) {
+				delete(holds.hidden, candidate)
+				changed = true
+			}
+		}
+	}
+	report := holds.reportChanged
+	holds.mu.Unlock()
+	if changed && report != nil {
+		report()
+	}
+	return held
 }
 
 func (holds *embeddingAuthorizationHolds) hold(key embeddingCredential, until time.Time) {
 	holds.mu.Lock()
 	holds.items[key] = until
+	delete(holds.hidden, key)
 	report := holds.reportChanged
 	holds.mu.Unlock()
 	if report != nil {
@@ -365,6 +383,7 @@ func (holds *embeddingAuthorizationHolds) resolve(key embeddingCredential, deadl
 	holds.mu.Lock()
 	if holds.items[key].Equal(deadline) {
 		delete(holds.items, key)
+		delete(holds.hidden, key)
 	}
 	report := holds.reportChanged
 	holds.mu.Unlock()
@@ -374,7 +393,7 @@ func (holds *embeddingAuthorizationHolds) resolve(key embeddingCredential, deadl
 }
 
 // report shows rejected credentials until a retry resolves them.
-func (holds *embeddingAuthorizationHolds) report(ctx context.Context) {
+func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
 	var details []string
@@ -385,6 +404,13 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context) {
 	}
 	hasHolds := false
 	for key, next := range holds.items {
+		if holds.hidden[key].Equal(next) {
+			if !now.Before(next) {
+				delete(holds.items, key)
+				delete(holds.hidden, key)
+			}
+			continue
+		}
 		hasHolds = true
 		details = append(details, fmt.Sprintf("embedding provider %s (%s) refused access or lacks a key; next try after %s", key.Provider, key.Binding, next.Format(time.RFC3339)))
 	}
@@ -449,11 +475,11 @@ func (worker *EmbeddingWorker) clearUnusedHolds(ctx context.Context) {
 	worker.holds.mu.Lock()
 	for key, deadline := range state.holds {
 		if !state.eligible[key] && worker.holds.items[key].Equal(deadline) {
-			delete(worker.holds.items, key)
+			worker.holds.hidden[key] = deadline
 		}
 	}
 	worker.holds.mu.Unlock()
-	worker.holds.report(ctx)
+	worker.holds.report(ctx, worker.clock())
 }
 
 // Input failures that can recover without a catalog write need another sweep.
@@ -528,7 +554,7 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 		return errors.New("embedding worker is nil")
 	}
 	worker.holds.mu.Lock()
-	worker.holds.reportChanged = func() { worker.holds.report(ctx) }
+	worker.holds.reportChanged = func() { worker.holds.report(ctx, worker.clock()) }
 	worker.holds.mu.Unlock()
 	defer func() {
 		worker.holds.mu.Lock()
@@ -552,7 +578,7 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 			worker.holds.mu.Lock()
 			worker.holds.storageErr = err
 			worker.holds.mu.Unlock()
-			worker.holds.report(ctx)
+			worker.holds.report(ctx, worker.clock())
 			delay := min(max(worker.retryBaseDelay, worker.idleDelay)*(1<<min(storageFailures-1, 15)), worker.maxRetryDelay)
 			if err := worker.wait(ctx, delay); err != nil {
 				return err
@@ -563,7 +589,7 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 		worker.holds.mu.Lock()
 		worker.holds.storageErr = nil
 		worker.holds.mu.Unlock()
-		worker.holds.report(ctx)
+		worker.holds.report(ctx, worker.clock())
 		if processed > 0 {
 			found = true
 			continue
@@ -698,7 +724,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			worker.holds.mu.Lock()
 			worker.holds.storageErr = nil
 			worker.holds.mu.Unlock()
-			worker.holds.report(ctx)
+			worker.holds.report(ctx, worker.clock())
 		}
 		if err != nil {
 			if ctx.Err() != nil {

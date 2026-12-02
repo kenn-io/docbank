@@ -1,9 +1,11 @@
 package processing
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"image/color"
 	"log/slog"
 	"testing"
 	"testing/synctest"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
@@ -195,12 +198,79 @@ func TestEmbeddingHoldInstalledDuringAuthorizationStopsCall(t *testing.T) {
 	require.Zero(t, fixture.runtime.callCount(work.Binding.Name))
 }
 
-func TestEmbeddingHoldClearsAfterConsentRevoked(t *testing.T) {
+func TestEmbeddingHoldHidesAfterConsentRevoked(t *testing.T) {
 	t.Parallel()
-	checkEmbeddingHoldClearsAfterConsentRevoked(t, newPublicationFixture)
+	checkEmbeddingHoldHidesAfterConsentRevoked(t, newPublicationFixture)
 }
 
-func checkEmbeddingHoldClearsAfterConsentRevoked(t *testing.T, makeFixture publicationFixtureFactory) {
+func TestEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T) {
+	t.Parallel()
+	checkEmbeddingHoldSurvivesAnEmptyQueue(t, newPublicationFixture)
+}
+
+func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicationFixtureFactory) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, fake, _, request, config := embeddingWorkerWithDescriptorFixture(t, makeFixture, document.EmbeddingInputOriginalFile, nil)
+		fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic refusal")}
+		runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: request.Descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
+		require.NoError(t, err)
+		registry := NewEmbeddingRuntimeRegistry()
+		require.NoError(t, registry.Register(request.Descriptor.Fingerprint, runtime))
+		config.Runtime = registry
+		now := time.Now().UTC().Add(time.Second)
+		config.Clock = func() time.Time { return now }
+		wake := make(chan struct{})
+		config.Wait = func(ctx context.Context, _ time.Duration) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-wake:
+				return nil
+			}
+		}
+		worker, err := NewEmbeddingWorker(config)
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, supervisor.StartWorker("process:embeddings", worker.Run))
+		synctest.Wait()
+		require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
+		require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, "embedding provider")
+		version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
+		require.NoError(t, err)
+		_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
+		require.NoError(t, err)
+		now = now.Add(time.Minute)
+		wake <- struct{}{}
+		synctest.Wait()
+		require.Empty(t, supervisor.Snapshot()[0].ErrorSummary)
+		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
+		require.NoError(t, err)
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "new.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		request.ContentVersionID = node.CurrentVersionID
+		request.InputGeneration.ID = workerHash("new-generation")
+		request.InputGeneration.SourceVersionID = node.CurrentVersionID
+		request.InputGeneration.GenerationChecksum = receipt.Hash
+		request.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+		job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+		require.NoError(t, err)
+		wake <- struct{}{}
+		synctest.Wait()
+		require.Equal(t, 1, fake.runtime.callCount(request.BindingID), "a new document must respect the existing hold")
+		require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, "embedding provider")
+		now = now.Add(time.Hour)
+		wake <- struct{}{}
+		synctest.Wait()
+		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
+		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
+		require.NoError(t, err)
+		require.Equal(t, "completed", status.State)
+		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
+}
+
+func checkEmbeddingHoldHidesAfterConsentRevoked(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture, fake, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
 	fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic refusal")}
@@ -228,5 +298,5 @@ func checkEmbeddingHoldClearsAfterConsentRevoked(t *testing.T, makeFixture publi
 	now = now.Add(time.Minute)
 	_, err = worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.True(t, worker.holds.deadline(key).IsZero(), "no eligible work remains after consent is revoked")
+	require.True(t, worker.holds.deadline(key).After(now), "the key remains held after consent is revoked")
 }
