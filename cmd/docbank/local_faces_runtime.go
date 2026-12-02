@@ -35,8 +35,8 @@ func faceSetupStartup(origin func(context.Context, string, func(context.Context,
 			return true, nil
 		}
 		_, err := origin(ctx, embedlocal.FaceModel, confirm)
-		var old *embedlocal.RestartRequiredError
-		if !restart || !errors.As(err, &old) {
+		old, needsRestart := errors.AsType[*embedlocal.RestartRequiredError](err)
+		if !restart || !needsRestart {
 			return err
 		}
 		if err := stop(ctx, old.PID); err != nil {
@@ -51,30 +51,32 @@ func faceSetupStartup(origin func(context.Context, string, func(context.Context,
 func faceDownloadBytes(ctx context.Context) (int64, error) {
 	dir, err := embedlocal.DefaultDir()
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("find embeddings directory: %w", err)
 	}
 	return faceDownloadBytesInDir(ctx, dir)
 }
 
-type faceDownloadSize struct{ bytes int64 }
+type faceDownloadSizeError struct{ bytes int64 }
 
-func (e *faceDownloadSize) Error() string { return "face download size" }
+func (e *faceDownloadSizeError) Error() string { return "face download size" }
 
 func faceDownloadBytesInDir(ctx context.Context, dir string) (int64, error) {
 	_, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.FaceModel, Confirm: func(_ context.Context, bytes int64) (bool, error) {
-		return false, &faceDownloadSize{bytes: bytes}
+		return false, &faceDownloadSizeError{bytes: bytes}
 	}})
-	var size *faceDownloadSize
-	if errors.As(err, &size) {
+	if size, ok := errors.AsType[*faceDownloadSizeError](err); ok {
 		return size.bytes, nil
 	}
-	return 0, err
+	if err != nil {
+		return 0, fmt.Errorf("inspect face download: %w", err)
+	}
+	return 0, nil
 }
 
 func stopOldEmbeddingServer(ctx context.Context, pid int) error {
 	dir, err := embedlocal.DefaultDir()
 	if err != nil {
-		return err
+		return fmt.Errorf("find embeddings directory: %w", err)
 	}
 	return stopOldEmbeddingServerInDir(ctx, dir, pid)
 }
@@ -83,23 +85,23 @@ func stopOldEmbeddingServerInDir(ctx context.Context, dir string, pid int) error
 	store := kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}
 	release, err := store.AcquireStartLock(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("lock embeddings startup: %w", err)
 	}
 	defer release()
 	_, err = embedlocal.Endpoint(ctx, embedlocal.Options{DataDir: dir, Model: embedlocal.FaceModel, SkipOllama: true})
-	var old *embedlocal.RestartRequiredError
-	if !errors.As(err, &old) || old.PID != pid {
-		return fmt.Errorf("embeddings helper changed; retry setup")
+	old, needsRestart := errors.AsType[*embedlocal.RestartRequiredError](err)
+	if !needsRestart || old.PID != pid {
+		return errors.New("embeddings helper changed; retry setup")
 	}
 	manager := kitdaemon.Manager{Store: store, Discover: kitdaemon.DiscoverOptions{RequirePIDAlive: true, Probe: kitdaemon.ProbeOptions{ExpectedService: embedlocal.Service}}, Compatible: func(_ kitdaemon.RuntimeRecord, info kitdaemon.PingInfo) bool {
 		return info.Version == embedlocal.Version
 	}}
 	rec, _, ok, err := manager.Find(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("discover embeddings helper: %w", err)
 	}
 	if !ok || rec.Service != embedlocal.Service || rec.PID != pid {
-		return fmt.Errorf("embeddings helper changed; retry setup")
+		return errors.New("embeddings helper changed; retry setup")
 	}
 	return daemonconn.StopRuntimeRecord(ctx, rec)
 }

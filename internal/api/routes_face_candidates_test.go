@@ -129,17 +129,20 @@ func TestFaceCandidateLinkHonorsHiddenPeopleScope(t *testing.T) {
 }
 
 func TestFaceSetupBrowserProcessesPhotosIntoSuggestions(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	inference := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request embedclient.FaceRequest
-		require.NoError(t, json.UnmarshalRead(r.Body, &request))
+		if !assert.NoError(t, json.UnmarshalRead(r.Body, &request)) {
+			return
+		}
 		reply := embedclient.FaceResponse{Model: embedclient.FaceModel, Revision: embedclient.FaceRevision, Recipe: embedclient.FaceRecipe}
 		for i := range request.Boxes {
 			values := make([]float32, 512)
 			values[0] = 1
 			reply.Data = append(reply.Data, embedclient.FaceResult{Index: i, Embedding: values})
 		}
-		require.NoError(t, json.MarshalWrite(w, reply))
+		assert.NoError(t, json.MarshalWrite(w, reply))
 	}))
 	t.Cleanup(inference.Close)
 	profile, descriptor, err := config.LocalFaces()

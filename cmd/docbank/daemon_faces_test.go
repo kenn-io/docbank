@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"image/color"
 	"net/http"
 	"net/http/httptest"
@@ -113,7 +114,10 @@ func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
 	require.NoError(t, os.Remove(executable))
 	origin := func(ctx context.Context, _ string, confirm func(context.Context, int64) (bool, error)) (string, error) {
 		_, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.FaceModel, Confirm: confirm})
-		return "", err
+		if err != nil {
+			return "", fmt.Errorf("install embeddings: %w", err)
+		}
+		return "", nil
 	}
 	err = faceSetupStartup(origin, nil)(t.Context(), false, reviewed)
 	require.ErrorIs(t, err, processing.ErrPlanChanged)
@@ -166,11 +170,13 @@ func TestFacesCLIKeepsReviewedFingerprint(t *testing.T) {
 			if plans > 1 {
 				fingerprint = changed
 			}
-			require.NoError(t, json.MarshalWrite(w, api.LocalTextPlan{Fingerprint: fingerprint, DownloadBytes: new(int64)}))
+			assert.NoError(t, json.MarshalWrite(w, api.LocalTextPlan{Fingerprint: fingerprint, DownloadBytes: new(int64)}))
 		case "POST /api/v1/processing/faces/setup":
-			require.NoError(t, json.UnmarshalRead(r.Body, &applied))
+			if !assert.NoError(t, json.UnmarshalRead(r.Body, &applied)) {
+				return
+			}
 			w.WriteHeader(http.StatusConflict)
-			require.NoError(t, json.MarshalWrite(w, api.Error{Status: http.StatusConflict, Code: "processing_plan_changed", Detail: "processing plan changed"}))
+			assert.NoError(t, json.MarshalWrite(w, api.Error{Status: http.StatusConflict, Code: "processing_plan_changed", Detail: "processing plan changed"}))
 		default:
 			http.NotFound(w, r)
 		}

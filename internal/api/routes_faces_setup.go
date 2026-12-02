@@ -70,8 +70,7 @@ func registerFaceSetupRoutes(api huma.API, d Deps) {
 		}
 		plan, err := d.Faces.Apply(ctx, in.Body.PlanFingerprint, in.Body.RestartServer, in.Body.DownloadBytes)
 		if err != nil {
-			var restart *embedlocal.RestartRequiredError
-			if errors.As(err, &restart) {
+			if _, ok := errors.AsType[*embedlocal.RestartRequiredError](err); ok {
 				return nil, NewError(http.StatusConflict, "embedding_restart_required", "An older embeddings helper must be restarted to turn on face suggestions.")
 			}
 			return nil, fromProcessingError(err)
