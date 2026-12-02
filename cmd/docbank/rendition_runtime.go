@@ -49,6 +49,22 @@ type configuredRenditionProvider struct {
 	pdfPasswords             bool
 }
 
+type pdfTextPasswordsProvider struct {
+	document.RenditionProvider
+	passwordFile string
+}
+
+func (provider *pdfTextPasswordsProvider) PDFPasswords() ([]string, bool, error) {
+	if provider.passwordFile == "" {
+		return []string{}, true, nil
+	}
+	passwords, err := config.ReadPDFPasswords(provider.passwordFile)
+	if passwords == nil {
+		passwords = []string{}
+	}
+	return passwords, true, err
+}
+
 func (provider *configuredRenditionProvider) PDFPasswords() ([]string, bool, error) {
 	if !provider.pdfPasswords {
 		return nil, false, nil
@@ -119,6 +135,9 @@ func configureRenditionProviders(cfg config.Config) (
 		}
 		if provider == nil {
 			continue
+		}
+		if configured.AdapterContract == pdftext.AdapterContract {
+			provider = &pdfTextPasswordsProvider{RenditionProvider: provider, passwordFile: cfg.Media.PDFPasswordsFile}
 		}
 		if configured.AdapterContract == plaintextRenditionAdapter || configured.AdapterContract == epubRenditionAdapter || configured.AdapterContract == pdftext.AdapterContract {
 			descriptor := provider.Descriptor()

@@ -379,6 +379,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if _, exists := processingProfiles[pdfName]; exists {
 		return nil, fmt.Errorf("configured processing profile %q conflicts with the built-in PDF text profile", pdfName)
 	}
+	pdfProfile.RenditionProvider = &pdfTextPasswordsProvider{RenditionProvider: pdfProfile.RenditionProvider, passwordFile: cfg.Media.PDFPasswordsFile}
 	processingProfiles[pdfName] = pdfProfile
 	suppliedName, suppliedProfile, err := processing.NewSuppliedMediaProfile(s, blobs, "daemon:operator")
 	if err != nil {

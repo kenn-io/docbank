@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -235,7 +236,14 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 			if node.CurrentVersionID != version.ID {
 				return nil
 			}
-			_, _, err = s.enqueueRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false)
+			var capability media.CapabilityRecord
+			capability, err = s.inspectPlannedRendition(ctx, node, version, p)
+			if err == nil && capability.Reason == media.CapabilityReasonPDFPasswordRequired {
+				err = ErrPDFPasswordRequired
+			}
+			if err == nil {
+				_, _, err = s.enqueueRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false)
+			}
 		}
 	}
 	if errors.Is(err, store.ErrRenditionJobStaleAuthority) {

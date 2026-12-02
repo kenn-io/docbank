@@ -85,6 +85,12 @@ type ProfileConfig struct {
 	Tokenizers                map[string]document.Tokenizer
 }
 
+// PDFSourceIneligibleError carries the refusal discovered after unlocking a PDF.
+type PDFSourceIneligibleError struct{ Err error }
+
+func (err *PDFSourceIneligibleError) Error() string { return err.Err.Error() }
+func (err *PDFSourceIneligibleError) Unwrap() error { return err.Err }
+
 type ServiceConfig struct {
 	Catalog  *store.Store
 	Blobs    *blob.Store
@@ -906,6 +912,9 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 		}
 		if capability.Reason == media.CapabilityReasonPDFPasswordRequired {
 			return Job{}, ErrPDFPasswordIncorrect
+		}
+		if !capability.Eligible {
+			return Job{}, &PDFSourceIneligibleError{Err: fmt.Errorf("%w: %s", ErrSourceIneligible, capability.Reason)}
 		}
 	}
 	photo := profileRenditionInput(profile) == document.RenditionInputDerivedUpload

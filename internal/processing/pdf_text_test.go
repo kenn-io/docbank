@@ -179,7 +179,7 @@ func TestPDFTextInitializePreservesRevokedConsent(t *testing.T) {
 
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
 func TestPDFTextRunnerSkipPolicy(t *testing.T) {
-	for _, scenario := range []string{"trashed", "refused", "purged", "cap"} {
+	for _, scenario := range []string{"trashed", "refused", "locked", "purged", "cap"} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			_, profile, err := NewPDFTextProfile()
@@ -191,9 +191,21 @@ func TestPDFTextRunnerSkipPolicy(t *testing.T) {
 			if scenario == "refused" || scenario == "cap" {
 				data = []byte("invalid PDF")
 			}
+			if scenario == "locked" {
+				data, err = mediatest.EncryptPDF(t.Context(), data, "open", "owner", 128)
+				require.NoError(t, err)
+			}
 			node := replacePDFSource(t, fixture, data)
 			item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
 			switch scenario {
+			case "locked":
+				require.NoError(t, runner.process(t.Context(), item))
+				pending, err := runner.Pending(t.Context())
+				require.NoError(t, err)
+				require.False(t, pending)
+				items, err := runner.targets(t.Context(), "", 50)
+				require.NoError(t, err)
+				require.Empty(t, items)
 			case "trashed":
 				trashed, _, err := fixture.catalog.Trash(t.Context(), node.ID, node.Revision)
 				require.NoError(t, err)
@@ -254,6 +266,46 @@ func TestPDFTextRunnerUnqueuedOversized(t *testing.T) {
 	unqueued, err := runner.UnqueuedPending(t.Context())
 	require.NoError(t, err)
 	require.False(t, unqueued("oversized", PDFTextMaxDocumentBytes+1))
+}
+
+//nolint:paralleltest // PDFium accounts for process-wide RSS.
+func TestPDFTextOwnerPasswordOnly(t *testing.T) {
+	fixture := newPublicationFixture(t)
+	name, profile, err := NewPDFTextProfile()
+	require.NoError(t, err)
+	service := newPDFTextService(t, fixture, profile)
+	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "", "owner", 128)
+	require.NoError(t, err)
+	node := replacePDFSource(t, fixture, data)
+	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	require.Empty(t, plan.RenditionIneligibleReason)
+	job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.NoError(t, err)
+	status, err := service.Status(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", status.State)
+}
+
+func TestPDFTextPasswordRevealsPageLimit(t *testing.T) {
+	fixture := newPublicationFixture(t)
+	name, profile, err := NewPDFTextProfile()
+	require.NoError(t, err)
+	profile.Profile.Rendition.MaxUnits = 1
+	service := newPDFTextService(t, fixture, profile)
+	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"first", "second"}, false), "open", "owner", 128)
+	require.NoError(t, err)
+	node := replacePDFSource(t, fixture, data)
+	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	require.Equal(t, "pdf_password_required", plan.RenditionIneligibleReason)
+	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, PDFPassword: "open"})
+	require.ErrorIs(t, err, ErrSourceIneligible)
+	require.ErrorContains(t, err, "semantic_units_exceeded")
+	_, ok := errors.AsType[*PDFSourceIneligibleError](err)
+	require.True(t, ok)
 }
 
 //nolint:paralleltest // PDFium accounts for process-wide RSS.

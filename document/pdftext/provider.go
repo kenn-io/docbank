@@ -60,7 +60,7 @@ func (p *Provider) Descriptor() document.RenditionDescriptor {
 
 // PDFPasswords enables inspection of encrypted PDFs for this provider.
 func (p *Provider) PDFPasswords() ([]string, bool, error) {
-	return nil, true, nil
+	return []string{}, true, nil
 }
 
 // Render verifies one authorized upload and records present and omitted pages.
