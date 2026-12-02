@@ -350,9 +350,9 @@ type EmbeddingCredential struct {
 }
 
 func (s *Store) ClaimNextEmbeddingWork(ctx context.Context, owner string, at time.Time,
-	lease time.Duration, fingerprints []string, excluded ...EmbeddingCredential,
+	lease time.Duration, fingerprints []string,
 ) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
-	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, nil, excluded)
+	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, nil, nil)
 }
 
 // ClaimNextEmbeddingWorkExcluding skips jobs whose prior claims await release.

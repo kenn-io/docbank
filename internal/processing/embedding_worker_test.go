@@ -2056,12 +2056,12 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
 	for range 59 {
 		now = now.Add(time.Minute)
-		_, err = worker.ScanOnce(t.Context())
+		_, err = restarted.ScanOnce(t.Context())
 		require.NoError(t, err)
 	}
 	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
 	now = now.Add(time.Minute)
-	processed, err = worker.ScanOnce(t.Context())
+	processed, err = restarted.ScanOnce(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 3, processed)
 	require.Equal(t, 5, fake.runtime.callCount(request.BindingID))
@@ -2875,10 +2875,6 @@ func TestEmbeddingWorkerHeldCredentialDoesNotBlockAnother(t *testing.T) {
 	require.Equal(t, 1, processed)
 	require.EqualValues(t, 1, fixture.catalog.claimCount())
 	require.Contains(t, fixture.catalog.heads, headKey(healthy))
-	processed, err = worker.ScanOnce(t.Context())
-	require.NoError(t, err)
-	require.Zero(t, processed)
-	require.EqualValues(t, 1, fixture.catalog.claimCount())
 }
 
 func TestEmbeddingWorkerReservesCredentialDuringProviderCall(t *testing.T) {

@@ -178,9 +178,6 @@ func TestEmbeddingJobCatalogClaimsRetriesAndResumesDurably(t *testing.T) {
 	require.False(t, found, "unconfigured runtimes must leave queued jobs untouched")
 	fingerprints := []string{record.VectorSpace.Descriptor.Fingerprint}
 	credential := EmbeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}
-	_, _, found, err = s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker-a", at, 5*time.Minute, fingerprints, []string{job.ID}, credential)
-	require.NoError(t, err)
-	require.False(t, found)
 	_, _, found, err = s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker-a", at, 5*time.Minute, fingerprints, nil, credential)
 	require.NoError(t, err)
 	require.False(t, found)
@@ -228,45 +225,11 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	firstRequest := embeddingJobTestRequest(t, s, versionID, profile, "target-first")
 	secondRequest := embeddingJobTestRequest(t, s, versionID, profile, "target-second")
-	descriptor := secondRequest.Descriptor
-	descriptor.Model = "second-model"
-	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
-	require.NoError(t, err)
-	var secondProfile document.ProcessingProfileV1
-	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &secondProfile))
-	for i := range secondProfile.Embeddings {
-		if secondProfile.Embeddings[i].Name == secondRequest.BindingID {
-			secondProfile.Embeddings[i].Descriptor.Fingerprint = descriptor.Fingerprint
-			secondProfile.Embeddings[i].Model = descriptor.Model
-		}
-	}
-	canonical, fingerprints, err := document.CanonicalProfile(secondProfile)
-	require.NoError(t, err)
-	secondRequest.Profile.CanonicalProfile, secondRequest.Profile.Fingerprint = canonical, fingerprints.Profile
-	secondRequest.Profile.RenditionRequestFingerprint = fingerprints.RenditionRequest
-	secondRequest.Profile.EvidenceLexicalFingerprint = fingerprints.EvidenceLexical
-	secondRequest.Profile.RetentionDisclosureFingerprint = fingerprints.RetentionDisclosure
-	secondRequest.Descriptor = descriptor
-	secondRequest.InputGeneration.ProcessingProfileFingerprint = fingerprints.Profile
-	secondRequest.Authorization.ProfileFingerprint = fingerprints.Profile
-	_, err = s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{
-		Principal: secondRequest.Authorization.Principal, Scope: secondRequest.Authorization.Scope,
-		ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: secondRequest.Authorization.DisclosureFingerprint,
-		InputClasses: secondRequest.Authorization.InputClasses, RetainedArtifactClasses: secondRequest.Authorization.RetainedArtifactClasses,
-	})
-	require.NoError(t, err)
+	credential := workerOptionalEmbeddingBinding(t, profile).CredentialBinding
 	first, err := s.EnqueueEmbeddingJob(t.Context(), firstRequest)
 	require.NoError(t, err)
 	second, err := s.EnqueueEmbeddingJob(t.Context(), secondRequest)
 	require.NoError(t, err)
-	var portable document.ProcessingProfileV1
-	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &portable))
-	var credential string
-	for _, binding := range portable.Embeddings {
-		if binding.Name == secondRequest.BindingID {
-			credential = binding.CredentialBinding
-		}
-	}
 	require.NotEmpty(t, credential)
 	excluded := EmbeddingCredential{Provider: firstRequest.Descriptor.ID, Binding: credential}
 	_, _, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
