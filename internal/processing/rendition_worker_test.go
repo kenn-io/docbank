@@ -468,7 +468,9 @@ func TestRenditionWorkerStopsOnFatalClaimedWorkError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
 		require.NoError(t, err)
-		catalog := &transientRenditionCatalog{Store: fixture.catalog, workError: errors.New("synthetic catalog failure")}
+		catalog := &transientRenditionCatalog{Store: fixture.catalog, mutateWork: func(work *store.RenditionJobWork) {
+			work.Job.Phase = "unsupported"
+		}}
 		worker, err := NewRenditionWorker(RenditionWorkerConfig{
 			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
 			Gate: newTestOperationGate(), Owner: "rendition-fatal", LeaseDuration: time.Minute,
@@ -481,7 +483,7 @@ func TestRenditionWorkerStopsOnFatalClaimedWorkError(t *testing.T) {
 		synctest.Wait()
 		job := supervisor.Snapshot()[0]
 		assert.Equal(t, jobs.StatusFailed, job.Status)
-		assert.Contains(t, job.Error, catalog.workError.Error())
+		assert.Contains(t, job.Error, "rendition worker claimed unsupported phase")
 	})
 }
 
@@ -1525,15 +1527,11 @@ type transientRenditionCatalog struct {
 	failRecordsForever  bool
 	failRenewalsForever bool
 	claimError          error
-	workError           error
 }
 
 func (catalog *transientRenditionCatalog) RenditionJobWorkByClaim(
 	ctx context.Context, claim store.RenditionJobClaim, at time.Time,
 ) (store.RenditionJobWork, error) {
-	if catalog.workError != nil {
-		return store.RenditionJobWork{}, catalog.workError
-	}
 	work, err := catalog.Store.RenditionJobWorkByClaim(ctx, claim, at)
 	if err == nil && catalog.mutateWork != nil {
 		catalog.mutateWork(&work)
