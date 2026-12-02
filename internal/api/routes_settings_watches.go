@@ -84,6 +84,10 @@ func registerSettingsWatches(api huma.API, d Deps) {
 			}
 			d.Settings.writeMu.Lock()
 			defer d.Settings.writeMu.Unlock()
+			if err := creationMu.Acquire(ctx, 1); err != nil {
+				return nil, err
+			}
+			defer creationMu.Release(1)
 			candidate, cfg, err := config.PrepareWatchSettings(d.VaultRoot, op.action, in.Body.Name, in.Body)
 			if err != nil {
 				return nil, huma.Error422UnprocessableEntity(err.Error())
