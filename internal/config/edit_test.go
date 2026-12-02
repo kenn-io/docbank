@@ -90,6 +90,29 @@ enabled = true
 	require.Contains(t, string(candidate), "[web]")
 }
 
+func TestWatchSettingsCaseInsensitiveKeys(t *testing.T) {
+	t.Parallel()
+	for _, original := range []string{
+		"[[Watch]]\nName = \"one\"\nSource = \"/tmp/one\"\nDestination = \"/One\"\n[[Watch]]\nName = \"two\"\nSource = \"/tmp/two\"\nDestination = \"/Two\"\n",
+		"Watch = [{Name = \"one\", Source = \"/tmp/one\", Destination = \"/One\"}, {Name = \"two\", Source = \"/tmp/two\", Destination = \"/Two\"}]\n",
+	} {
+		t.Run(original[:5], func(t *testing.T) {
+			root := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
+			edit := WatchSettings{Source: "/tmp/two", Destination: "/Changed", DefaultExcludes: true}
+			candidate, cfg, err := PrepareWatchSettings(root, "update", "two", edit)
+			require.NoError(t, err)
+			require.Equal(t, "/One", cfg.Watches[0].Destination)
+			require.Equal(t, "/Changed", cfg.Watches[1].Destination)
+			require.NoError(t, PublishWindowSettings(root, candidate))
+			_, cfg, err = PrepareWatchSettings(root, "remove", "two", edit)
+			require.NoError(t, err)
+			require.Len(t, cfg.Watches, 1)
+			require.Equal(t, "one", cfg.Watches[0].Name)
+		})
+	}
+}
+
 func TestWatchSettingsInlineArray(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
