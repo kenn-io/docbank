@@ -226,7 +226,7 @@ func (w *restartWindow) serve(prefix string) http.Handler {
 
 func (w *restartWindow) waitForAcceptance(ctx context.Context, out io.Writer, progressURL string) error {
 	if _, err := fmt.Fprintln(out, "ready "+progressURL); err != nil {
-		return err
+		return fmt.Errorf("reporting restart readiness: %w", err)
 	}
 	select {
 	case <-w.accepted:

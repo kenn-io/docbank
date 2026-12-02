@@ -30,7 +30,7 @@ func TestSettingsRestartWaitsForAcceptance(t *testing.T) {
 		default:
 		}
 		out := httptest.NewRecorder()
-		w.serve("/secret/").ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/secret/accept", nil))
+		w.serve("/secret/").ServeHTTP(out, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/secret/accept", nil))
 		require.Equal(t, http.StatusNoContent, out.Code)
 		cancel()
 		synctest.Wait()
