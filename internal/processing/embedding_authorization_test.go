@@ -185,13 +185,15 @@ func TestEmbeddingHoldSurvivesTransientProbe(t *testing.T) {
 	deadline := fixture.now.Add(-time.Minute)
 	worker.holds.hold(key, deadline)
 	generation := work.InputGeneration
-	_, _, _, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
+	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
 	require.Error(t, err)
+	require.Equal(t, store.EmbeddingFailureProviderUnavailable, code)
 	require.Equal(t, deadline, worker.holds.deadline(key))
 }
 
 type holdDuringAuthorizationCatalog struct {
 	embeddingWorkerCatalog
+
 	hold func()
 }
 

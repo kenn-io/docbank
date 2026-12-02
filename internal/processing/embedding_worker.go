@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -1081,7 +1082,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			}
 			if classification == EmbeddingProviderAuthorization {
 				heldKey := global
-				if providerErr, ok := errors.AsType[*openaicompat.ProviderError](err); ok && providerErr.StatusCode == 403 {
+				if providerErr, ok := errors.AsType[*openaicompat.ProviderError](err); ok && providerErr.StatusCode == http.StatusForbidden {
 					heldKey = key
 				}
 				worker.holds.hold(heldKey, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
