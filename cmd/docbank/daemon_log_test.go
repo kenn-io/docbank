@@ -157,7 +157,6 @@ func TestDaemonStartsWithRetainedBlobStagingFile(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal([]byte(line), &record))
 			assert.Contains(t, record.Error, stuck)
-			assert.Contains(t, record.Error, second)
 			assert.NotContains(t, record.Error, "\n")
 		}
 	}

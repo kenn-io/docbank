@@ -529,22 +529,30 @@ func TestCleanTmpKeepsGoingPastUnremovableEntry(t *testing.T) {
 	bs := newTestBlobStore(t)
 	stray := filepath.Join(bs.dir, "tmp", "blob-1")
 	stuck := filepath.Join(bs.dir, "tmp", "a-stuck")
+	second := filepath.Join(bs.dir, "tmp", "b-blocked")
 	require.NoError(t, os.WriteFile(stray, []byte("partial"), 0o600))
 	// A non-empty directory stands in for a file held open on Windows.
-	require.NoError(t, os.Mkdir(stuck, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(stuck, "inner"), []byte("partial"), 0o600))
+	for _, path := range []string{stuck, second} {
+		require.NoError(t, os.Mkdir(path, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(path, "inner"), []byte("partial"), 0o600))
+	}
 
 	retained, err := bs.CleanTmp()
 	require.NoError(t, err)
-	require.ErrorContains(t, retained, "stuck")
+	require.ErrorContains(t, retained, stuck)
+	require.ErrorContains(t, retained, second)
 	_, err = os.Stat(stray)
 	assert.True(t, os.IsNotExist(err))
 
-	require.NoError(t, os.Remove(filepath.Join(stuck, "inner")))
+	for _, path := range []string{stuck, second} {
+		require.NoError(t, os.Remove(filepath.Join(path, "inner")))
+	}
 	retained, err = bs.CleanTmp()
 	require.NoError(t, err)
 	require.NoError(t, retained)
 	_, err = os.Stat(stuck)
+	assert.True(t, os.IsNotExist(err))
+	_, err = os.Stat(second)
 	assert.True(t, os.IsNotExist(err))
 }
 
