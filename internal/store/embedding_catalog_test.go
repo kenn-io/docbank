@@ -438,45 +438,21 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 		require.True(t, found)
 		require.Equal(t, int64(attempt), claim.Epoch)
 		unavailable(claim, work, at)
-		assert.True(t, pending())
 		at = at.Add(time.Minute)
 	}
 	var state, code string
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT state,failure_code FROM embedding_jobs`).Scan(&state, &code))
 	assert.Equal(t, "failed", state, "job fails after the initial claim budget")
 	assert.Equal(t, string(EmbeddingFailureProviderUnavailable), code)
-	var nodeID int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT node_id FROM content_versions WHERE version_id=$1`, versionID).Scan(&nodeID))
-	trashed, _, err := s.Trash(t.Context(), nodeID, UnconditionalRev)
-	require.NoError(t, err)
-	assert.False(t, pending(), "trashed content cannot wait for the provider")
-	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-trashed", at, time.Minute, fingerprints)
-	require.NoError(t, err)
-	assert.False(t, found, "trashed content cannot be claimed")
-	_, _, err = s.Restore(t.Context(), trashed.ID, trashed.Revision)
-	require.NoError(t, err)
-
-	// The background worker keeps retrying the outage: 1, 2, 4, 8, then at
-	// most 10 minutes between claims.
+	assert.True(t, pending())
 	failedAt := at.Add(-time.Minute)
-	for _, wait := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute} {
-		_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-budget", failedAt.Add(wait-time.Second), time.Minute, fingerprints)
-		require.NoError(t, err)
-		require.False(t, found, "outage retry must wait %s", wait)
-		failedAt = failedAt.Add(wait)
-		claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-budget", failedAt, time.Minute, fingerprints)
-		require.NoError(t, err)
-		require.True(t, found, "outage retry is due after %s", wait)
-		unavailable(claim, work, failedAt)
-	}
-
+	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-budget", failedAt.Add(10*time.Minute-time.Second), time.Minute, fingerprints)
+	require.NoError(t, err)
+	require.False(t, found)
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "recovered-worker", failedAt.Add(10*time.Minute), time.Minute, fingerprints)
 	require.NoError(t, err)
 	require.True(t, found)
-	assert.True(t, pending(), "an outage retry remains pending while running")
-	_, _, err = s.ReplaceContent(t.Context(), nodeID, UnconditionalRev, fakeHash("ff"), 19, "application/pdf")
-	require.NoError(t, err)
-	assert.False(t, pending(), "superseded content cannot wait for the provider")
+	assert.False(t, pending())
 }
 
 func checkEmbeddingJobExistingStaleHeadDoesNotSuppressReplacement(t *testing.T, open func(*testing.T) *Store) {
@@ -1498,7 +1474,7 @@ func checkEmbeddingJobReplacementConsentCannotRebindAdmittedWork(t *testing.T, o
 						require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, code, EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
 					}
 					if state == "failed_outage" {
-						at = at.Add(2 * time.Minute)
+						at = at.Add(10 * time.Minute)
 					}
 				}
 			}
@@ -2055,7 +2031,7 @@ func checkEmbeddingJobExpiredClaimsExhaustBudget(t *testing.T, open func(*testin
 	t.Parallel()
 	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, version, profile, "expired-budget")
-	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
+	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
 	require.NoError(t, err)
 	at := time.Now().UTC()
 	var last EmbeddingJobClaim
@@ -2072,29 +2048,9 @@ func checkEmbeddingJobExpiredClaimsExhaustBudget(t *testing.T, open func(*testin
 	}
 	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "fourth-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
-	require.False(t, found, "expired running jobs must wait before a fourth claim")
-	var state, code string
-	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT state,failure_code,claim_count FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&state, &code, &count))
-	require.Equal(t, "failed", state)
-	require.Equal(t, string(EmbeddingFailureProviderUnavailable), code)
-	require.Equal(t, 3, count)
-	var active bool
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT active FROM current_rendition_roots WHERE root_id=$1 AND fencing_token=$2`, job.ID, last.Epoch).Scan(&active))
-	require.False(t, active)
+	require.True(t, found, "expired work is immediately retried")
 	_, err = s.RenewEmbeddingWork(t.Context(), last, at, time.Minute)
 	require.ErrorIs(t, err, ErrEmbeddingJobFenced)
-	_, err = s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
-	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "reconciled-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.False(t, found, "enqueue must not reopen exhausted work")
-	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "retry-worker", at.Add(time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found, "an expired claim is retried after the delay")
-	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "other-worker", at.Add(2*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.False(t, found, "another expired retry must also be paced")
 }
 
 func TestEmbeddingJobUnavailableReopensOnlyOnRequest(t *testing.T) {

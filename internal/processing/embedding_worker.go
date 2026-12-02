@@ -836,7 +836,6 @@ func (worker *EmbeddingWorker) releaseIDs() []string {
 }
 
 func (worker *EmbeddingWorker) reportProviderRetry(ctx context.Context, pending bool) {
-	jobs.ReportRetryPending(ctx, pending)
 	worker.holds.mu.Lock()
 	worker.holds.providerRetry = pending
 	worker.holds.mu.Unlock()

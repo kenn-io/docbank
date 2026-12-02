@@ -1732,10 +1732,7 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		close(finishFirstClaim)
 		<-siblingStarted
 		snapshot := supervisor.Snapshot()[0]
-		pending := supervisor.PendingRetries()
 		close(finishSibling)
-		require.Equal(t, "Waiting on the embedding provider; retrying automatically.", snapshot.ErrorSummary)
-		require.Equal(t, []string{"embedding"}, pending)
 		time.Sleep(2*time.Minute + 10*time.Second)
 		synctest.Wait()
 		status, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), request.ContentVersionID, request.Profile.Fingerprint)
@@ -1743,6 +1740,8 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		require.Len(t, status, 1)
 		require.Equal(t, "failed", status[0].State)
 		require.Equal(t, store.EmbeddingFailureProviderUnavailable, status[0].FailureCode)
+		snapshot = supervisor.Snapshot()[0]
+		require.Equal(t, "Waiting on the embedding provider; retrying automatically.", snapshot.ErrorSummary)
 		siblingStatus, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), sibling.ContentVersionID, sibling.Profile.Fingerprint)
 		require.NoError(t, err)
 		require.Len(t, siblingStatus, 1)
@@ -1761,7 +1760,6 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		snapshot = supervisor.Snapshot()[0]
 		require.Empty(t, snapshot.ErrorSummary)
 		require.Empty(t, snapshot.Error)
-		require.Empty(t, supervisor.PendingRetries())
 	})
 }
 

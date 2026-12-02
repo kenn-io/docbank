@@ -462,9 +462,9 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			// disposable job; an expired lease cannot publish catalog failure
 			// authority or fabricate a receipt for an interrupted provider call.
 			if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs
-				SET state='failed',failure_code=$1,available_at=$2,claim_owner=NULL,lease_expires_at=NULL,updated_at=$3
-				WHERE job_id=$4 AND state='running' AND claim_epoch=$5`,
-				EmbeddingFailureProviderUnavailable, providerRetryAt(at, count).Format(timestampLayout), at.UTC().Format(timestampLayout), claimedID, expiredEpoch); err != nil {
+				SET state='failed',failure_code=$1,claim_owner=NULL,lease_expires_at=NULL,updated_at=$2
+				WHERE job_id=$3 AND state='running' AND claim_epoch=$4`,
+				EmbeddingFailureProviderUnavailable, at.UTC().Format(timestampLayout), claimedID, expiredEpoch); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE current_rendition_roots SET active=0,released_at=$1
@@ -504,12 +504,6 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	return claim, work, found, err
 }
 
-// providerRetryAt paces a job that has spent its claim budget on provider
-// outages: 1, 2, 4, then 8 minutes, and at most 10 minutes after that.
-func providerRetryAt(at time.Time, claims int) time.Time {
-	return at.UTC().Add(min(time.Minute<<min(max(claims-embeddingJobMaxClaims, 0), 4), 10*time.Minute))
-}
-
 // embeddingJobEligibleSQL selects jobs j whose head is not yet published and
 // whose binding has an executable descriptor among the JSON array in arg.
 func (s *Store) embeddingJobEligibleSQL(arg string) string {
@@ -518,9 +512,7 @@ func (s *Store) embeddingJobEligibleSQL(arg string) string {
 	if d.postgres {
 		bindings = "jsonb_array_elements(p.embedding_bindings_json::jsonb) AS b(value)"
 	}
-	return `EXISTS(SELECT 1 FROM content_versions v JOIN nodes n ON n.id=v.node_id
-		AND n.current_version_id=v.version_id AND n.trashed_at IS NULL WHERE v.version_id=j.content_version_id)
-	AND NOT EXISTS(SELECT 1 FROM embedding_heads h
+	return `NOT EXISTS(SELECT 1 FROM embedding_heads h
 		JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
 		WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
 		  AND h.binding_id=j.binding_id
@@ -533,7 +525,7 @@ func (s *Store) embeddingJobEligibleSQL(arg string) string {
 }
 
 // EmbeddingProviderRetryPending reports whether an executable job is waiting
-// or running a retry after the embedding provider was unavailable.
+// for a retry after the embedding provider was unavailable.
 func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints []string) (bool, error) {
 	executable, err := json.Marshal(fingerprints)
 	if err != nil {
@@ -541,7 +533,7 @@ func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints 
 	}
 	var pending bool
 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM embedding_jobs j
-		WHERE j.failure_code='provider_unavailable' AND j.state IN ('failed','retry_wait','running')
+		WHERE j.failure_code='provider_unavailable' AND j.state='failed'
 		AND `+s.embeddingJobEligibleSQL("$1")+`)`, string(executable)).Scan(&pending)
 	return pending, err
 }
@@ -725,7 +717,7 @@ func (s *Store) FailEmbeddingWork(ctx context.Context, claim EmbeddingJobClaim, 
 	} else if code == EmbeddingFailureProviderUnavailable {
 		// Foreground builds stop at failed; the background worker keeps
 		// retrying the outage at a slower pace.
-		available = providerRetryAt(at, claims)
+		available = at.UTC().Add(10 * time.Minute)
 	}
 	return s.finishEmbeddingWork(ctx, claim, work, state, code, receipt, at, available)
 }
