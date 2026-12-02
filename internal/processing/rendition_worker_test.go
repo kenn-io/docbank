@@ -380,9 +380,10 @@ func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T)
 				}
 				failureCount := int32(5)
 				leaseDuration := time.Minute
-				if point == "claim" {
+				switch point {
+				case "claim":
 					failureCount = 1
-				} else if point == "record" {
+				case "record":
 					failureCount = 4
 					leaseDuration = 3 * time.Second
 				}
@@ -1639,6 +1640,7 @@ type failOnceRenditionBlobWriter struct {
 
 type leaseFailureRenditionBlobWriter struct {
 	*blob.Store
+
 	afterMutation bool
 }
 

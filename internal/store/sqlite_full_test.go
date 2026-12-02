@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -24,6 +25,6 @@ func TestRenditionCatalogFullClassifiesSQLiteFull(t *testing.T) {
 	require.Error(t, err)
 	s := &Store{driver: driver}
 	require.True(t, s.RenditionCatalogFull(fmt.Errorf("write catalog: %w", err)))
-	require.False(t, s.RenditionCatalogFull(fmt.Errorf("database or disk is full")))
+	require.False(t, s.RenditionCatalogFull(errors.New("database or disk is full")))
 	require.False(t, s.RenditionJobErrorRetryable(err))
 }
