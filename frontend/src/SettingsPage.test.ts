@@ -41,11 +41,7 @@ const localOff = {
   download_bytes: 290000000,
   restart_required: false,
 } as const;
-const restartPending = {
-  ...localOff,
-  download_bytes: 0,
-  restart_required: true,
-} as const;
+const restartPending = { ...localOff, download_bytes: 0, restart_required: true } as const;
 
 function open(
   section = "backups",
@@ -80,12 +76,7 @@ function open(
       oncreated: vi.fn(),
       ...tags,
     },
-    searchByMeaning: {
-      readError: "",
-      pending: false,
-      error: "",
-      ...searchByMeaning,
-    },
+    searchByMeaning: { readError: "", pending: false, error: "", ...searchByMeaning },
     onauthfailure: vi.fn(),
     onreadsearchbymeaning: vi.fn(() => vi.fn()),
     onturnonsearchbymeaning: vi.fn(),
@@ -144,27 +135,13 @@ it.each<
   ],
   [
     "on",
-    {
-      status: {
-        ...localOff,
-        active: true,
-        provider: "local",
-        download_bytes: 0,
-      },
-    },
+    { status: { ...localOff, active: true, provider: "local", download_bytes: 0 } },
     "On",
     false,
   ],
   [
     "on Ollama",
-    {
-      status: {
-        ...localOff,
-        active: true,
-        provider: "ollama",
-        download_bytes: 0,
-      },
-    },
+    { status: { ...localOff, active: true, provider: "ollama", download_bytes: 0 } },
     "On · Ollama",
     false,
   ],
@@ -442,10 +419,7 @@ it("shows a conflict when the backup folder changed", async () => {
 it("keeps 14 scheduled backups when turning on a schedule with none set", async () => {
   const fetch = serve({
     "GET /api/v1/settings": () =>
-      Response.json({
-        backup_folder: "/srv/backups",
-        date_search_timezone: "",
-      }),
+      Response.json({ backup_folder: "/srv/backups", date_search_timezone: "" }),
     "GET /api/v1/backup/schedule": () => Response.json(schedule()),
     "PUT /api/v1/backup/schedule": (body) =>
       Response.json(
@@ -470,10 +444,7 @@ it("keeps 14 scheduled backups when turning on a schedule with none set", async 
     expect((screen.getByLabelText("Scheduled backups kept") as HTMLInputElement).value).toBe("14"),
   );
   const put = fetch.mock.calls.find(([, init]) => init?.method === "PUT")!;
-  expect(JSON.parse(String(put[1]?.body))).toEqual({
-    interval_seconds: 86400,
-    keep_last: 14,
-  });
+  expect(JSON.parse(String(put[1]?.body))).toEqual({ interval_seconds: 86400, keep_last: 14 });
   expect(new Headers(put[1]?.headers).get("If-Match")).toBe('"3"');
 });
 
@@ -510,10 +481,7 @@ function serveZone(current: string) {
     "GET /api/v1/settings": () =>
       Response.json({ backup_folder: "", date_search_timezone: current }),
     "PUT /api/v1/settings": (body) =>
-      Response.json({
-        backup_folder: "",
-        date_search_timezone: body.date_search_timezone,
-      }),
+      Response.json({ backup_folder: "", date_search_timezone: body.date_search_timezone }),
   });
 }
 
@@ -608,9 +576,7 @@ it("saves the photo display and Hidden photos stay unlocked for", async () => {
   const puts = fetch.mock.calls.filter(([, init]) => init?.method === "PUT");
   expect(JSON.parse(String(puts[0][1]?.body))).toEqual({ preference: "raw" });
   expect(new Headers(puts[0][1]?.headers).get("If-Match")).toBe('"2"');
-  expect(JSON.parse(String(puts[1][1]?.body))).toEqual({
-    hidden_unlock_lifetime_seconds: 900,
-  });
+  expect(JSON.parse(String(puts[1][1]?.body))).toEqual({ hidden_unlock_lifetime_seconds: 900 });
   expect(new Headers(puts[1][1]?.headers).get("If-Match")).toBe('"3"');
 });
 
@@ -636,9 +602,7 @@ it("keeps other sections usable when one fails to load", async () => {
 });
 
 it("fades only a clipped category at the scrolled strip's start edge", async () => {
-  serve({
-    "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }),
-  });
+  serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
   open("protected-folders");
   const nav = screen.getByRole("navigation", { name: "Settings" });
   const rects: Record<string, [number, number]> = {
@@ -672,9 +636,7 @@ it("fades only a clipped category at the scrolled strip's start edge", async () 
 });
 
 it("drops the end fade once the strip is scrolled to its end", async () => {
-  serve({
-    "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }),
-  });
+  serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
   open("protected-folders");
   const nav = screen.getByRole("navigation", { name: "Settings" });
   let scrollLeft = 105;
@@ -708,34 +670,20 @@ it("adds a watched folder and offers a restart", async () => {
       Response.json({ items: [], revision: "empty", restart_required: false }),
     "POST /api/v1/settings/watches": (body) => {
       expect(body).toEqual(folder);
-      return Response.json({
-        items: [folder],
-        revision: "added",
-        restart_required: true,
-      });
+      return Response.json({ items: [folder], revision: "added", restart_required: true });
     },
   });
   open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
-  await fireEvent.input(screen.getByLabelText("Name"), {
-    target: { value: "inbox" },
-  });
-  await fireEvent.input(screen.getByLabelText("Source"), {
-    target: { value: "/imports" },
-  });
-  await fireEvent.input(screen.getByLabelText("Destination"), {
-    target: { value: "/Inbox" },
-  });
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Inbox" } });
   await fireEvent.input(screen.getByLabelText("Literal exclusions"), {
     target: { value: "private" },
   });
-  await fireEvent.input(screen.getByLabelText("Glob exclusions"), {
-    target: { value: "*.tmp" },
-  });
+  await fireEvent.input(screen.getByLabelText("Glob exclusions"), { target: { value: "*.tmp" } });
   await fireEvent.click(
-    screen.getByRole("checkbox", {
-      name: "Exclude partial and conflict files",
-    }),
+    screen.getByRole("checkbox", { name: "Exclude partial and conflict files" }),
   );
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await screen.findByText("Restart required");
@@ -758,12 +706,8 @@ it("waits for a new tag before saving a watched folder", async () => {
   });
   open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
-  await fireEvent.input(screen.getByLabelText("Name"), {
-    target: { value: "inbox" },
-  });
-  await fireEvent.input(screen.getByLabelText("Source"), {
-    target: { value: "/imports" },
-  });
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
   const input = screen.getByRole("combobox", { name: "Add tag" });
   await fireEvent.input(input, { target: { value: "Review" } });
   await fireEvent.keyDown(input, { key: "Enter" });
@@ -772,14 +716,7 @@ it("waits for a new tag before saving a watched folder", async () => {
   expect(screen.getByText("Adding tag…").getAttribute("role")).toBe("status");
   await fireEvent.submit(saveButton.closest("form")!);
   expect(save).not.toHaveBeenCalled();
-  finishTag(
-    Response.json({
-      id: "tag-review",
-      name: "Review",
-      revision: 1,
-      assignment_count: 0,
-    }),
-  );
+  finishTag(Response.json({ id: "tag-review", name: "Review", revision: 1, assignment_count: 0 }));
   await waitFor(() => expect(saveButton).toHaveProperty("disabled", false));
   expect(screen.queryByText("Adding tag…")).toBeNull();
   await fireEvent.click(saveButton);
@@ -802,18 +739,12 @@ it("keeps exclusions that hold line breaks when the folder changes", async () =>
   );
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({
-        items: [folder],
-        revision: "old",
-        restart_required: false,
-      }),
+      Response.json({ items: [folder], revision: "old", restart_required: false }),
     "PUT /api/v1/settings/watches": save,
   });
   open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-  await fireEvent.input(screen.getByLabelText("Destination"), {
-    target: { value: "/Changed" },
-  });
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Changed" } });
   const lines = screen.getByLabelText("Literal exclusions");
   expect(lines).toHaveProperty("value", "cache");
   await fireEvent.input(lines, { target: { value: "cache\nadded" } });
@@ -841,11 +772,7 @@ it("edits and removes exclusions with line breaks", async () => {
   );
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({
-        items: [folder],
-        revision: "old",
-        restart_required: false,
-      }),
+      Response.json({ items: [folder], revision: "old", restart_required: false }),
     "PUT /api/v1/settings/watches": save,
   });
   open("watched-folders");
@@ -858,9 +785,7 @@ it("edits and removes exclusions with line breaks", async () => {
   });
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
-  expect(save.mock.calls[0]?.[0]).toMatchObject({
-    exclude: ["cache", "private\nletters"],
-  });
+  expect(save.mock.calls[0]?.[0]).toMatchObject({ exclude: ["cache", "private\nletters"] });
 });
 
 it.each([
@@ -877,21 +802,13 @@ it.each([
 ])("shows the error for destination %s beside its field", async (destination, detail, message) => {
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({
-        items: [],
-        revision: "empty",
-        restart_required: false,
-      }),
+      Response.json({ items: [], revision: "empty", restart_required: false }),
     "POST /api/v1/settings/watches": () => Response.json({ detail }, { status: 422 }),
   });
   open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
-  await fireEvent.input(screen.getByLabelText("Name"), {
-    target: { value: "inbox" },
-  });
-  await fireEvent.input(screen.getByLabelText("Source"), {
-    target: { value: "/imports" },
-  });
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
   const field = screen.getByLabelText("Destination");
   await fireEvent.input(field, { target: { value: destination } });
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -912,11 +829,7 @@ it.each([
   let pending = true;
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({
-        items: [],
-        revision: "empty",
-        restart_required: pending,
-      }),
+      Response.json({ items: [], revision: "empty", restart_required: pending }),
     "POST /api/v1/settings/restart": () => {
       if (code === "restart_not_required") pending = false;
       return Response.json({ code, detail }, { status });
@@ -959,11 +872,7 @@ it.each([
   );
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({
-        items: [inbox],
-        revision: "one",
-        restart_required: false,
-      }),
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
     "DELETE /api/v1/settings/watches": remove,
   });
   const { tags } = open("watched-folders", {}, { error: "tags failed", ...tagPage });
@@ -988,11 +897,7 @@ it.each([
 it("shows saved watch tags as tags beside one Edit action", async () => {
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({
-        items: [inbox],
-        revision: "one",
-        restart_required: false,
-      }),
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
   });
   open("watched-folders");
   expect(await screen.findByText("/imports")).toBeTruthy();
@@ -1008,11 +913,7 @@ it("shows saved watch tags as tags beside one Edit action", async () => {
 it("removes a watched folder tag from inside its pill", async () => {
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({
-        items: [inbox],
-        revision: "one",
-        restart_required: false,
-      }),
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
   });
   open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
@@ -1030,11 +931,7 @@ it("reloads watched folders changed in another window", async () => {
     "GET /api/v1/settings/watches": () => Response.json(current),
     "PUT /api/v1/settings/watches": (_body, init) => {
       expect(new Headers(init?.headers).get("If-Match")).toBe('"one"');
-      current = {
-        ...current,
-        items: [{ ...inbox, source: "/moved" }],
-        revision: "two",
-      };
+      current = { ...current, items: [{ ...inbox, source: "/moved" }], revision: "two" };
       return Response.json({ code: "stale_revision", detail: "stale" }, { status: 412 });
     },
   });
