@@ -437,7 +437,8 @@ export class FaceSetup {
         session: this.people.session,
         signal: this.controller.signal,
       });
-      if (!this.controller.signal.aborted && epoch === this.epoch) this.plan = plan;
+      if (!this.controller.signal.aborted && epoch === this.epoch)
+        this.plan = plan.enabled ? undefined : plan;
     } catch (cause) {
       if (!this.controller.signal.aborted && epoch === this.epoch)
         this.error = this.people.failure(cause);

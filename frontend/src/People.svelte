@@ -928,15 +928,14 @@
     padding: 12px;
   }
   .people-workspace > p {
-    padding: var(--space-4) var(--space-7);
+    padding: var(--space-4);
   }
   @media (max-width: 640px) {
     .people-grid {
       padding: var(--space-3);
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .people-header,
-    .people-workspace > p {
+    .people-header {
       padding-inline: var(--space-6);
     }
     .face-setup {

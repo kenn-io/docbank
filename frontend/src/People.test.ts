@@ -77,6 +77,20 @@ it("reviews the scope and download before turning on face suggestions", async ()
   await cache.dispose();
 });
 
+it("shows no face setup when suggestions are already on", async () => {
+  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada] });
+  const people = new People("session", vi.fn());
+  const cache = new PhotoPreviewCache("session", vi.fn());
+  render(PeopleView, { people, cache, onperson: vi.fn() });
+  await act(() => people.load());
+  await screen.findByRole("button", { name: "Ada 3 Library photos" });
+  await waitFor(() => expect(api.planFaces).toHaveBeenCalled());
+  expect(screen.queryByRole("heading", { name: "Face suggestions" })).toBeNull();
+  expect(screen.queryByText(/Face suggestions are on/)).toBeNull();
+  people.dispose();
+  await cache.dispose();
+});
+
 it("shows face suggestions on when the refresh after turning on fails", async () => {
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
   vi.mocked(api.planFaces)
