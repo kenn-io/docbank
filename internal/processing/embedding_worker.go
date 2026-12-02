@@ -599,6 +599,9 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			if ctx.Err() != nil {
 				return processed, err
 			}
+			if errors.Is(err, errEmbeddingAuthorizationHeld) {
+				continue
+			}
 			if errors.Is(err, ErrEmbeddingPersistence) {
 				worker.pendingReleases = append(worker.pendingReleases, claim)
 				worker.retryReleases(ctx)
@@ -752,6 +755,14 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 		result, authorization, code, err = worker.executeBatches(attemptCtx, claim, work, &materializedGeneration, &receipt, started)
 	}
 	if err != nil {
+		if errors.Is(err, errEmbeddingAuthorizationHeld) {
+			if releaseErr := worker.gate.MutateContext(attemptCtx, func() error {
+				return worker.catalog.ReleaseEmbeddingWork(attemptCtx, claim, worker.clock().UTC())
+			}); releaseErr != nil {
+				return ErrEmbeddingPersistence
+			}
+			return err
+		}
 		if isEmbeddingWorkFence(err) {
 			return ErrEmbeddingWorkFenced
 		}
@@ -908,6 +919,10 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				closeEmbeddingInputs(execution.Inputs)
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
 			}
+			if worker.holds.held(key, worker.clock().UTC()) {
+				closeEmbeddingInputs(execution.Inputs)
+				return document.EmbeddingResult{}, prior, "", errEmbeddingAuthorizationHeld
+			}
 			authorized, fence, err := worker.catalog.BeginEmbeddingProviderEgress(ctx, claim, work, priorPtr, worker.clock().UTC())
 			if err != nil {
 				closeEmbeddingInputs(execution.Inputs)
@@ -924,7 +939,6 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			}()
 			closeEmbeddingInputs(execution.Inputs)
 			if err == nil {
-				worker.holds.clear(key)
 				batchResult = normalizeEmbeddingProviderResult(batch, batchResult)
 				break
 			}

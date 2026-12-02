@@ -2853,3 +2853,60 @@ func TestEmbeddingWorkerPassesHeldCredentialsToClaim(t *testing.T) {
 	require.EqualValues(t, 1, fixture.catalog.claimCount())
 	require.Contains(t, fixture.catalog.heads, headKey(healthy))
 }
+
+func TestEmbeddingWorkerKeepsConcurrentCredentialHold(t *testing.T) {
+	fixture := newEmbeddingWorkerFixture(t)
+	work := mutateEmbeddingWorkerBinding(t, fixture.work("concurrent-hold", document.EmbeddingInputRenditionChunk, "concurrent"), func(binding *document.EmbeddingBindingV1) {
+		binding.MaxBatchItems = 1
+	})
+	worker := fixture.worker(t)
+	key := credentialForBinding(work.Binding)
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	fixture.runtime.inspectInputs = func([]document.EmbeddingInput) {
+		first.Do(func() { close(entered) })
+		<-resume
+	}
+	type outcome struct{ err error }
+	done := make(chan outcome, 1)
+	go func() {
+		generation := work.InputGeneration
+		_, _, _, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
+		done <- outcome{err}
+	}()
+	<-entered
+	worker.holds.hold(key, fixture.now.Add(time.Hour))
+	close(resume)
+	result := <-done
+	require.ErrorIs(t, result.err, errEmbeddingAuthorizationHeld)
+	require.True(t, worker.holds.held(key, fixture.now))
+	require.Equal(t, 1, fixture.runtime.callCount(work.Binding.Name))
+}
+
+func TestEmbeddingWorkerReleasesWorkWhenCredentialBecomesHeld(t *testing.T) {
+	fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+	job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	now := worker.clock()
+	worker.clock = func() time.Time { return now }
+	runtime := worker.runtime
+	worker.runtime = afterEmbeddingPrepare{EmbeddingRuntime: runtime, after: func() error {
+		worker.holds.hold(store.EmbeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, now.Add(time.Hour))
+		return nil
+	}}
+	processed, err := worker.RunJob(t.Context(), job.ID)
+	require.True(t, processed)
+	require.ErrorIs(t, err, errEmbeddingAuthorizationHeld)
+	require.Zero(t, fake.runtime.calls())
+	status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "queued", status.State)
+	worker.runtime = runtime
+	now = now.Add(time.Hour)
+	processed, err = worker.RunJob(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.True(t, processed)
+	status, err = fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", status.State)
+}
