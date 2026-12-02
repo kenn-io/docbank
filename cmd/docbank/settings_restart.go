@@ -84,6 +84,8 @@ func startSettingsRestart(ctx context.Context, root string) (string, <-chan stru
 			defer cancel()
 			req, err := http.NewRequestWithContext(acceptCtx, http.MethodPost, url+"accept", nil)
 			if err == nil {
+				req.Host = req.URL.Host
+				req.URL.Host = net.JoinHostPort("127.0.0.1", req.URL.Port())
 				var resp *http.Response
 				resp, err = http.DefaultClient.Do(req)
 				if err == nil {
@@ -153,11 +155,11 @@ func (w *restartWindow) attempt(restart bool) {
 	}()
 }
 
-func (w *restartWindow) serve(prefix string) http.Handler {
+func (w *restartWindow) serve(prefix, host string) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Referrer-Policy", "no-referrer")
 		out.Header().Set("Cache-Control", "no-store")
-		if !strings.HasPrefix(r.URL.Path, prefix) || r.URL.RawQuery != "" {
+		if r.Host != host || !strings.HasPrefix(r.URL.Path, prefix) || r.URL.RawQuery != "" {
 			http.NotFound(out, r)
 			return
 		}
@@ -244,7 +246,7 @@ func (w *restartWindow) waitForAcceptance(ctx context.Context, out io.Writer, pr
 }
 
 func runSettingsRestart(ctx context.Context, root string) error {
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	listener, origin, err := listenWebOrigin(ctx, true)
 	if err != nil {
 		return fmt.Errorf("listening for restart window: %w", err)
 	}
@@ -254,7 +256,8 @@ func runSettingsRestart(ctx context.Context, root string) error {
 		return fmt.Errorf("generating restart capability: %w", err)
 	}
 	prefix := "/" + hex.EncodeToString(capability[:]) + "/"
-	progressURL := "http://" + listener.Addr().String() + prefix
+	progressURL := strings.TrimSuffix(origin, "/") + prefix
+	host := strings.TrimPrefix(strings.TrimSuffix(origin, "/"), "http://")
 	dir, err := os.MkdirTemp(root, "web-restart-")
 	if err != nil {
 		return fmt.Errorf("creating restart directory: %w", err)
@@ -283,7 +286,7 @@ func runSettingsRestart(ctx context.Context, root string) error {
 		defer func() { _ = c.Close() }()
 		return c.WebSessionURL(ctx)
 	}
-	server := &http.Server{Handler: w.serve(prefix), ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Handler: w.serve(prefix, host), ReadHeaderTimeout: 10 * time.Second}
 	defer func() { _ = server.Close() }()
 	go func() { _ = server.Serve(listener) }()
 	openCtx, cancelOpen := context.WithTimeout(ctx, 10*time.Second)

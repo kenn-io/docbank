@@ -30,7 +30,7 @@ func TestSettingsRestartWaitsForAcceptance(t *testing.T) {
 		default:
 		}
 		out := httptest.NewRecorder()
-		w.serve("/secret/").ServeHTTP(out, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/secret/accept", nil))
+		w.serve("/secret/", "example.com").ServeHTTP(out, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/secret/accept", nil))
 		require.Equal(t, http.StatusNoContent, out.Code)
 		cancel()
 		synctest.Wait()
@@ -77,7 +77,7 @@ func TestSettingsRestartWindowRetryAndHandoff(t *testing.T) {
 			}
 			return "http://127.0.0.1:1234/#web_session=synthetic", nil
 		}
-		h := w.serve("/secret/")
+		h := w.serve("/secret/", "example.com")
 		request := func(method, path string) *httptest.ResponseRecorder {
 			out := httptest.NewRecorder()
 			h.ServeHTTP(out, httptest.NewRequestWithContext(t.Context(), method, path, nil))
@@ -90,6 +90,11 @@ func TestSettingsRestartWindowRetryAndHandoff(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, request(http.MethodPost, "/secret/retry").Code)
 		synctest.Wait()
 		require.Contains(t, request(http.MethodGet, "/secret/state").Body.String(), `"state":"ready"`)
+		wrongHost := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1/secret/handoff", nil)
+		denied := httptest.NewRecorder()
+		h.ServeHTTP(denied, wrongHost)
+		require.Equal(t, http.StatusNotFound, denied.Code)
+		require.Zero(t, signings)
 		require.Equal(t, http.StatusBadGateway, request(http.MethodPost, "/secret/handoff").Code)
 		require.Contains(t, request(http.MethodGet, "/secret/state").Body.String(), `"state":"signin_failed"`)
 		require.Equal(t, http.StatusNoContent, request(http.MethodPost, "/secret/retry").Code)
