@@ -672,12 +672,8 @@ func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBin
 	if err != nil {
 		return nil, NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
 	}
-	seen := make(map[string]bool)
 	for _, watch := range watches {
-		if !seen[watch.Source] {
-			seen[watch.Source] = true
-			paths = append(paths, watch.Source)
-		}
+		paths = append(paths, watch.Source)
 	}
 	stores, err := d.Store.BlobStores(ctx)
 	if err != nil {

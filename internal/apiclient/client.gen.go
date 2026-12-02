@@ -33168,7 +33168,6 @@ type SavedWatches struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema          *string         `json:"$schema,omitempty"`
 	Items           []WatchSettings `json:"items"`
-	PendingNames    []string        `json:"pending_names"`
 	RestartRequired bool            `json:"restart_required"`
 }
 

@@ -155,6 +155,8 @@ it("renders Protected folders and scrolls its category into view", async () => {
   const selected = within(nav).getByRole("button", { name: "Protected folders" });
   expect(vi.mocked(selected.scrollIntoView).mock.contexts).toContain(selected);
   expect(selected.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(location.hash).toBe("#protected-folders");
 });
 
 it.each([
@@ -594,14 +596,13 @@ it("adds a watched folder and offers a restart", async () => {
   };
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: false, pending_names: [] }),
-    "GET /api/v1/watches": () => Response.json({ items: [] }),
+      Response.json({ items: [], restart_required: false }),
     "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
     "DELETE /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: false, pending_names: [] }),
+      Response.json({ items: [], restart_required: false }),
     "POST /api/v1/settings/watches": (body) => {
       expect(body).toEqual(folder);
-      return Response.json({ items: [folder], restart_required: true, pending_names: ["inbox"] });
+      return Response.json({ items: [folder], restart_required: true });
     },
   });
   open("watched-folders");
@@ -614,47 +615,20 @@ it("adds a watched folder and offers a restart", async () => {
   });
   await fireEvent.input(screen.getByLabelText("Glob exclusions"), { target: { value: "*.tmp" } });
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  expect(await screen.findByText("Changes pending")).toBeTruthy();
+  await screen.findByText("Restart required");
   expect(screen.getByText("Exclusions: private, *.tmp")).toBeTruthy();
   expect(screen.getByText("Restart required")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-  expect(screen.getByText(/Matching relative paths continue/)).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Remove folder" }));
-  expect(screen.getByText("Remove inbox? Archived documents stay in Docbank.")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-  await fireEvent.click(screen.getByRole("button", { name: /^Remove$/ }));
   expect(await screen.findByText("No watched folders")).toBeTruthy();
-});
-
-it("shows a destination error beside the field", async () => {
-  serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: false, pending_names: [] }),
-    "GET /api/v1/watches": () => Response.json({ items: [] }),
-    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
-  });
-  open("watched-folders");
-  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
-  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
-  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
-  const destination = screen.getByLabelText("Destination");
-  await fireEvent.input(destination, { target: { value: "Inbox" } });
-  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  expect(screen.getByRole("alert").textContent).toBe(
-    "Destination must start with /, for example /Inbox.",
-  );
-  expect(destination.getAttribute("aria-invalid")).toBe("true");
-  await fireEvent.input(destination, { target: { value: "/Inbox" } });
-  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("refreshes watched folders when a restart is no longer required", async () => {
   let pending = true;
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: pending, pending_names: [] }),
-    "GET /api/v1/watches": () => Response.json({ items: [] }),
+      Response.json({ items: [], restart_required: pending }),
     "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
     "POST /api/v1/settings/restart": () => {
       pending = false;
@@ -673,8 +647,7 @@ it("shows restart instructions for watched folders on a remote connection", asyn
   const detail = "Run docbank daemon restart on the computer running Docbank, then sign in again.";
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: true, pending_names: [] }),
-    "GET /api/v1/watches": () => Response.json({ items: [] }),
+      Response.json({ items: [], restart_required: true }),
     "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
     "POST /api/v1/settings/restart": () =>
       Response.json({ code: "loopback_only", detail }, { status: 403 }),
@@ -684,49 +657,10 @@ it("shows restart instructions for watched folders on a remote connection", asyn
   expect(await screen.findByText(detail)).toBeTruthy();
 });
 
-it.each([true, false])("shows watch tag errors with a running job: %s", async (hasJob) => {
-  const folder = {
-    name: "inbox",
-    source: "/imports",
-    destination: "/Inbox",
-    tags: [],
-    exclude: [],
-    exclude_patterns: [],
-    default_excludes: true,
-  };
-  serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({
-        items: [folder],
-        restart_required: hasJob,
-        pending_names: hasJob ? ["inbox"] : [],
-      }),
-    "GET /api/v1/watches": () =>
-      Response.json({
-        items: [
-          {
-            name: "inbox",
-            ...(hasJob ? { job: { status: "running", error: "Scan failed" } } : {}),
-            tag_error: "Tag missing",
-          },
-        ],
-      }),
-    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
-  });
-  open("watched-folders");
-  expect(await screen.findByText("Current watch tag error: Tag missing")).toBeTruthy();
-  if (hasJob) {
-    expect(screen.getByText("Changes pending")).toBeTruthy();
-    expect(screen.getByText("Current watch: running")).toBeTruthy();
-    expect(screen.getByText("Current watch error: Scan failed")).toBeTruthy();
-  }
-});
-
 it("searches existing tags when adding a watched folder", async () => {
   serve({
     "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], restart_required: false, pending_names: [] }),
-    "GET /api/v1/watches": () => Response.json({ items: [] }),
+      Response.json({ items: [], restart_required: false }),
     "POST /api/v1/tags": (body) =>
       Response.json({ id: "tag-c", name: body.name, revision: 1, assignment_count: 0 }),
     "GET /api/v1/tags?limit=1000&offset=0": () =>

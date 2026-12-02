@@ -38,8 +38,6 @@ test("a folder added in Settings imports a file after restart", async ({ page, c
     await page.getByRole("combobox", { name: "Add tag" }).fill("Receipts");
     await page.getByRole("option", { name: "Create “Receipts”" }).click();
     await expect(page.getByRole("button", { name: "Remove Receipts" })).toBeVisible();
-    if (process.env.DOCBANK_WATCHED_FOLDERS_CAPTURE)
-      await page.screenshot({ path: process.env.DOCBANK_WATCHED_FOLDERS_CAPTURE });
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByText("Restart required")).toBeVisible();
     const restart = page.getByRole("button", { name: "Restart Docbank" }).click();

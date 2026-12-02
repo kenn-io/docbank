@@ -20187,15 +20187,10 @@ components:
           items:
             $ref: "#/components/schemas/WatchSettings"
           type: array
-        pending_names:
-          items:
-            type: string
-          type: array
         restart_required:
           type: boolean
       required:
         - items
-        - pending_names
         - restart_required
       type: object
     SealExportSourceRequest:

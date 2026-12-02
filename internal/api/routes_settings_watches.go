@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"reflect"
-	"slices"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/internal/config"
@@ -16,47 +15,21 @@ import (
 
 type savedWatches struct {
 	Items           []config.WatchSettings `json:"items"`
-	PendingNames    []string               `json:"pending_names"`
 	RestartRequired bool                   `json:"restart_required"`
 }
 
 type savedWatchesOutput struct{ Body savedWatches }
 
 func watchSettingsResult(cfg, running config.Config) savedWatches {
-	out := savedWatches{Items: make([]config.WatchSettings, 0, len(cfg.Watches)), PendingNames: []string{}}
+	out := savedWatches{Items: make([]config.WatchSettings, 0, len(cfg.Watches))}
+	startup := make([]config.WatchSettings, 0, len(running.Watches))
 	for _, w := range cfg.Watches {
 		out.Items = append(out.Items, config.EditableWatch(w))
 	}
-	normalize := func(watches []config.WatchConfig) []config.WatchConfig {
-		result := slices.Clone(watches)
-		for i := range result {
-			w := &result[i]
-			if len(w.Tags) == 0 {
-				w.Tags = nil
-			}
-			if len(w.Exclude) == 0 {
-				w.Exclude = nil
-			}
-			if len(w.ExcludePatterns) == 0 {
-				w.ExcludePatterns = nil
-			}
-			if w.DefaultExcludes != nil && *w.DefaultExcludes {
-				w.DefaultExcludes = nil
-			}
-		}
-		if len(result) == 0 {
-			return nil
-		}
-		return result
+	for _, w := range running.Watches {
+		startup = append(startup, config.EditableWatch(w))
 	}
-	saved, startup := normalize(cfg.Watches), normalize(running.Watches)
-	for _, w := range saved {
-		index := slices.IndexFunc(startup, func(old config.WatchConfig) bool { return old.Name == w.Name })
-		if index < 0 || !reflect.DeepEqual(w, startup[index]) {
-			out.PendingNames = append(out.PendingNames, w.Name)
-		}
-	}
-	out.RestartRequired = !reflect.DeepEqual(saved, startup)
+	out.RestartRequired = !reflect.DeepEqual(out.Items, startup)
 	return out
 }
 
@@ -89,6 +62,10 @@ func registerSettingsWatches(api huma.API, d Deps) {
 				return nil, fmt.Errorf("waiting to save watch settings: %w", err)
 			}
 			defer creationMu.Release(1)
+			previous, err := config.Load(d.VaultRoot)
+			if err != nil {
+				return nil, err
+			}
 			candidate, cfg, err := config.PrepareWatchSettings(d.VaultRoot, op.action, in.Body.Name, in.Body)
 			if err != nil {
 				return nil, huma.Error422UnprocessableEntity(err.Error())
@@ -96,7 +73,7 @@ func registerSettingsWatches(api huma.API, d Deps) {
 			if op.action != "remove" {
 				for _, w := range cfg.Watches {
 					if w.Name == in.Body.Name {
-						if err := d.validateSavedWatch(ctx, w); err != nil {
+						if err := d.validateSavedWatch(ctx, w, previous.Watches); err != nil {
 							return nil, huma.Error422UnprocessableEntity(err.Error())
 						}
 						break
@@ -111,7 +88,7 @@ func registerSettingsWatches(api huma.API, d Deps) {
 	}
 }
 
-func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) error {
+func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig, previous []config.WatchConfig) error {
 	if err := ingest.ValidateWatchSettings(watch); err != nil {
 		return err
 	}
@@ -135,6 +112,27 @@ func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) 
 	}
 	if overlap {
 		return errors.New("source must be outside the vault")
+	}
+	unchanged := false
+	for _, other := range previous {
+		if other.Name == watch.Name && other.Source == watch.Source {
+			unchanged = true
+			break
+		}
+	}
+	if !unchanged {
+		for _, other := range previous {
+			if other.Name == watch.Name {
+				continue
+			}
+			overlap, err := ingest.PathsOverlap(ctx, watch.Source, other.Source)
+			if err != nil {
+				return err
+			}
+			if overlap {
+				return fmt.Errorf("source overlaps watched folder %s", other.Name)
+			}
+		}
 	}
 	for _, name := range watch.Tags {
 		if _, err := d.Store.TagByName(ctx, name); err != nil {
