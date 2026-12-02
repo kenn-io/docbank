@@ -588,8 +588,8 @@ it("adds a watched folder and offers a restart", async () => {
     source: "/imports",
     destination: "/Inbox",
     tags: [],
-    exclude: [],
-    exclude_patterns: [],
+    exclude: ["private"],
+    exclude_patterns: ["*.tmp"],
     default_excludes: true,
   };
   serve({
@@ -609,8 +609,13 @@ it("adds a watched folder and offers a restart", async () => {
   await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
   await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
   await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Inbox" } });
+  await fireEvent.input(screen.getByLabelText("Literal exclusions"), {
+    target: { value: "private" },
+  });
+  await fireEvent.input(screen.getByLabelText("Glob exclusions"), { target: { value: "*.tmp" } });
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("Changes pending")).toBeTruthy();
+  expect(screen.getByText("Exclusions: private, *.tmp")).toBeTruthy();
   expect(screen.getByText("Restart required")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
@@ -637,7 +642,7 @@ it("shows a destination error beside the field", async () => {
   await fireEvent.input(destination, { target: { value: "Inbox" } });
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(screen.getByRole("alert").textContent).toBe(
-    "Start the destination with / in your archive.",
+    "Destination must start with /, for example /Inbox.",
   );
   expect(destination.getAttribute("aria-invalid")).toBe("true");
   await fireEvent.input(destination, { target: { value: "/Inbox" } });

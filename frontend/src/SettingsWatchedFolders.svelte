@@ -91,7 +91,7 @@
     if (!form) return;
     destinationError = "";
     if (!remove && !form.destination.startsWith("/")) {
-      destinationError = "Start the destination with / in your archive.";
+      destinationError = "Destination must start with /, for example /Inbox.";
       return;
     }
     busy = true;
@@ -133,7 +133,7 @@
           id="watch-name"
           hint={adding
             ? "A reused name updates existing documents at matching relative paths. Choose a new name for independent imports."
-            : "The name cannot be changed later."}
+            : "The name cannot be changed."}
           ><TextInput
             id="watch-name"
             bind:value={form.name}
@@ -235,7 +235,12 @@
           <strong>{watch.name}</strong><span><span>{watch.source}</span> → {watch.destination}</span
           >{#if watch.tags.length}<div class="tags">
               {#each watch.tags as tag}<span class="tag">{tag}</span>{/each}
-            </div>{/if}<span>{[...watch.exclude, ...watch.exclude_patterns].join(", ")}</span>
+            </div>{/if}
+          {#if watch.exclude.length || watch.exclude_patterns.length}
+            <span class="secondary"
+              >Exclusions: {[...watch.exclude, ...watch.exclude_patterns].join(", ")}</span
+            >
+          {/if}
           {#if saved.pending_names.includes(watch.name)}<span class="pending">Changes pending</span
             >{/if}
           <span class="secondary">Current watch: {current?.job?.status ?? "Not running"}</span>
@@ -307,7 +312,7 @@
     background: var(--bg-surface);
     border: var(--border-width) solid var(--border-control);
     border-radius: var(--radius-md);
-    padding: var(--space-2);
+    padding: var(--space-2) var(--space-3);
     font: inherit;
   }
   textarea:focus-visible {
@@ -351,7 +356,11 @@
     margin: 0;
   }
   .pending {
-    color: var(--text-primary);
+    justify-self: start;
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--accent-amber) 15%, transparent);
+    color: color-mix(in srgb, var(--accent-amber) 65%, var(--text-primary));
     font-weight: var(--font-weight-medium);
   }
   .secondary {
@@ -361,7 +370,9 @@
     display: grid;
     justify-items: start;
     gap: var(--space-2);
-    margin-top: var(--space-2);
+    width: 100%;
+    border-top: 1px solid var(--border-subtle);
+    padding-top: var(--space-4);
     font-weight: var(--font-weight-medium);
   }
   p {
