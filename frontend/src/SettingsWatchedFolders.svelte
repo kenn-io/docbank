@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Button, Chip, SettingsSection, Spinner, TextInput } from "@kenn-io/kit-ui";
+  import { Button, Checkbox, Chip, SettingsSection, Spinner, TextInput } from "@kenn-io/kit-ui";
   import XIcon from "@lucide/svelte/icons/x";
   import * as api from "./generated/docbank.js";
   import { APIError } from "./api-transport.js";
@@ -174,10 +174,10 @@
           ><textarea id="watch-patterns" bind:value={patterns}></textarea></SettingsField
         >
         <SettingsField label="Built-in exclusions"
-          ><label class="checkbox"
-            ><input type="checkbox" bind:checked={form.default_excludes} /> Exclude partial and conflict
-            files</label
-          ></SettingsField
+          ><Checkbox
+            bind:checked={form.default_excludes}
+            label="Exclude partial and conflict files"
+          /></SettingsField
         >
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         <div class="actions">
@@ -329,14 +329,8 @@
     color: var(--text-primary);
     background: var(--bg-surface);
   }
-  .checkbox {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
+  form :global(.kit-checkbox) {
     min-height: 28px;
-  }
-  .checkbox input {
-    margin: 0;
   }
   .secondary {
     color: var(--text-secondary);
