@@ -770,7 +770,7 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 	err := worker.retryMutation(ctx, func() error {
 		return worker.blobs.WithMutation(ctx, func() error {
 			var catalogErr bool
-			terminalErr, catalogErr = worker.stageArtifactsAttempt(ctx, claim, staged, unrecorded)
+			catalogErr, terminalErr = worker.stageArtifactsAttempt(ctx, claim, staged, unrecorded)
 			if catalogErr {
 				return terminalErr
 			}
@@ -785,15 +785,15 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 
 func (worker *RenditionWorker) stageArtifactsAttempt(
 	ctx context.Context, claim store.RenditionJobClaim, staged StagedRendition, unrecorded map[string]bool,
-) (error, bool) {
+) (bool, error) {
 	payloads := make(map[string]StagedArtifact, len(staged.Artifacts))
 	for _, artifact := range staged.Artifacts {
 		reader, ok := artifact.Payload.(io.Seeker)
 		if !ok {
-			return errors.New("rendition artifact payload cannot be rewound"), false
+			return false, errors.New("rendition artifact payload cannot be rewound")
 		}
 		if _, err := reader.Seek(0, io.SeekStart); err != nil {
-			return err, false
+			return false, err
 		}
 		payloads[artifact.ID] = artifact
 	}
@@ -804,7 +804,7 @@ func (worker *RenditionWorker) stageArtifactsAttempt(
 		if receipt.Hash != "" {
 			encoding, encodingErr := receipt.EncodingName()
 			if encodingErr != nil {
-				return errors.Join(writeErr, encodingErr), false
+				return false, errors.Join(writeErr, encodingErr)
 			}
 			physical := store.BlobPhysical{
 				Encoding: encoding, StoredBytes: receipt.StoredSize,
@@ -816,21 +816,21 @@ func (worker *RenditionWorker) stageArtifactsAttempt(
 			}
 			if err := worker.catalog.RecordRenditionBlob(ctx, receipt.Hash, receipt.Size, physical); err != nil {
 				unrecorded[receipt.Hash] = physical.Created
-				return errors.Join(writeErr, err), writeErr == nil
+				return writeErr == nil, errors.Join(writeErr, err)
 			}
 			delete(unrecorded, receipt.Hash)
 		}
 		if writeErr != nil {
-			return writeErr, false
+			return false, writeErr
 		}
 		if receipt.Hash != record.BlobHash || receipt.Size != record.Size {
-			return errors.New("verified rendition artifact receipt does not match its catalog identity"), false
+			return false, errors.New("verified rendition artifact receipt does not match its catalog identity")
 		}
 	}
 	if err := store.ValidateRenditionBuildRecord(staged.Build); err != nil {
-		return err, false
+		return false, err
 	}
-	return worker.catalog.StageRenditionJobBuild(ctx, claim, staged.Build, worker.clock().UTC()), true
+	return true, worker.catalog.StageRenditionJobBuild(ctx, claim, staged.Build, worker.clock().UTC())
 }
 
 func (worker *RenditionWorker) stageGenerationAndPublish(
