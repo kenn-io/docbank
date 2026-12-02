@@ -351,7 +351,7 @@ func TestIndexWorkerRunRetriesTransientErrorsWithBoundedBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		catalog, space := newIndexCatalogFixture(t)
 		catalog.spaces = nil
-		catalog.listFailures = 18
+		catalog.listFailures = 16
 		catalog.listErr = errors.New("synthetic transient discovery failure")
 		worker := newIndexWorkerForTest(t, catalog)
 		worker.retryable = func(err error) bool { return errors.Is(err, catalog.listErr) }
@@ -366,13 +366,13 @@ func TestIndexWorkerRunRetriesTransientErrorsWithBoundedBackoff(t *testing.T) {
 		assert.Contains(t, snapshot.Error, catalog.listErr.Error())
 		assert.Equal(t, "Last attempt failed; retrying automatically.", snapshot.ErrorSummary)
 		catalog.spaces = []string{space}
-		time.Sleep(131071*time.Millisecond + 2*time.Minute)
+		time.Sleep(32767*time.Millisecond + 30*time.Second)
 		synctest.Wait()
-		require.GreaterOrEqual(t, len(catalog.listTimes), 19)
-		for i := range 18 {
+		require.GreaterOrEqual(t, len(catalog.listTimes), 17)
+		for i := range 16 {
 			require.Equal(t, time.Duration((1<<i)-1)*time.Millisecond, catalog.listTimes[i].Sub(started))
 		}
-		require.Equal(t, 2*time.Minute, catalog.listTimes[18].Sub(catalog.listTimes[17]))
+		require.Equal(t, 30*time.Second, catalog.listTimes[16].Sub(catalog.listTimes[15]))
 		snapshot = supervisor.Snapshot()[0]
 		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
 		assert.Empty(t, snapshot.Error)

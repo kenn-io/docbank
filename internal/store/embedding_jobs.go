@@ -380,7 +380,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
-	exclusions, err := json.Marshal(append([]string{}, excluded...))
+	exclusions, err := json.Marshal(excluded)
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}

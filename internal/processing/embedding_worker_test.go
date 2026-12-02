@@ -1975,7 +1975,7 @@ func TestEmbeddingWorkerRecoversStorageRetries(t *testing.T) {
 
 // enqueueTwoImageJobs queues request and a second image so one can index
 // while the other is held back.
-func enqueueTwoImageJobs(t *testing.T, fixture publicationFixture, request store.EmbeddingJobRequest) (store.EmbeddingJob, store.EmbeddingJob, string) {
+func enqueueTwoImageJobs(t *testing.T, fixture publicationFixture, request store.EmbeddingJobRequest) (store.EmbeddingJob, store.EmbeddingJob) {
 	t.Helper()
 	first, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
 	require.NoError(t, err)
@@ -1989,7 +1989,7 @@ func enqueueTwoImageJobs(t *testing.T, fixture publicationFixture, request store
 	request.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
 	second, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
 	require.NoError(t, err)
-	return first, second, node.CurrentVersionID
+	return first, second
 }
 
 func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
@@ -2007,7 +2007,7 @@ func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				fixture, _, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
-				first, second, _ := enqueueTwoImageJobs(t, fixture, request)
+				first, second := enqueueTwoImageJobs(t, fixture, request)
 				catalog := &unavailableEmbeddingStore{Store: fixture.catalog, publishFailures: tc.publishFailures}
 				if tc.releaseFails {
 					catalog.releaseErr = errors.New("synthetic storage outage")

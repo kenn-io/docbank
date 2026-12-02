@@ -420,25 +420,26 @@ func (lease *IndexLease) Release(ctx context.Context) error {
 
 func (worker *IndexWorker) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
-	delay := min(worker.idleDelay, 2*time.Minute)
+	failures := 0
 	for {
 		err := worker.scan(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err != nil {
+			failures++
 			if worker.retryable == nil || !worker.retryable(err) {
 				return err
 			}
 			jobs.ReportErrorSummary(ctx, err, "Last attempt failed; retrying automatically.")
+			delay := min(worker.idleDelay*time.Duration(1<<min(failures-1, 15)), 30*time.Second)
 			if err := jobs.Wait(ctx, delay); err != nil {
 				return err
 			}
-			delay = min(delay, time.Minute) * 2
 			continue
 		}
 		jobs.ReportError(ctx, nil)
-		delay = min(worker.idleDelay, 2*time.Minute)
+		failures = 0
 		if err := jobs.Idle(ctx, worker.idleDelay, worker.rebuilt.Swap(false)); err != nil {
 			return err
 		}
