@@ -475,3 +475,66 @@ func TestIndexWorkerRestoresAndSearchesLargeDimensionVectors(t *testing.T) {
 	require.InDelta(t, float64(1), neighbors[0].Score, 1e-12)
 	require.NoError(t, lease.Release(t.Context()))
 }
+
+type retryAbandonIndexCatalog struct {
+	*fakeIndexCatalog
+	reserved  bool
+	outage    bool
+	abandoned int
+}
+
+func (c *retryAbandonIndexCatalog) ClaimVectorIndexBuild(ctx context.Context, space, source, owner string, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, bool, error) {
+	if c.reserved {
+		return store.VectorIndexBuildClaim{}, false, nil
+	}
+	claim, claimed, err := c.fakeIndexCatalog.ClaimVectorIndexBuild(ctx, space, source, owner, at, lease)
+	c.reserved = claimed
+	return claim, claimed, err
+}
+
+func (c *retryAbandonIndexCatalog) PublishVectorIndexGeneration(ctx context.Context, claim store.VectorIndexBuildClaim, id string, at time.Time) error {
+	if c.outage {
+		return errIndexOutage
+	}
+	return c.fakeIndexCatalog.PublishVectorIndexGeneration(ctx, claim, id, at)
+}
+
+func (c *retryAbandonIndexCatalog) AbandonVectorIndexBuild(_ context.Context, claim store.VectorIndexBuildClaim, _ time.Time) error {
+	if c.outage {
+		return errIndexOutage
+	}
+	if claim == c.claim {
+		c.reserved = false
+	}
+	c.abandoned++
+	return nil
+}
+
+var errIndexOutage = errors.New("synthetic index storage outage")
+
+func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, space := newIndexCatalogFixture(t)
+		catalog := &retryAbandonIndexCatalog{fakeIndexCatalog: fixture, outage: true}
+		worker := newIndexWorkerForTest(t, fixture)
+		worker.catalog = catalog
+		worker.retryable = func(err error) bool { return errors.Is(err, errIndexOutage) }
+		ctx := t.Context()
+		supervisor := jobs.New(ctx, nil)
+		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
+		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
+		synctest.Wait()
+		require.True(t, catalog.reserved)
+		assert.Contains(t, supervisor.Snapshot()[0].Error, errIndexOutage.Error())
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		assert.Contains(t, supervisor.Snapshot()[0].Error, errIndexOutage.Error())
+		catalog.outage = false
+		time.Sleep(2 * time.Millisecond)
+		synctest.Wait()
+		assert.Equal(t, 1, catalog.abandoned)
+		assert.Equal(t, space, catalog.active.VectorSpaceID)
+		assert.Empty(t, supervisor.Snapshot()[0].Error)
+	})
+}

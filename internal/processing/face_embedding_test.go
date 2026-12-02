@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"image/color"
 	"io"
@@ -152,25 +151,6 @@ func checkFaceEmbeddingBoxesAndNilResults(t *testing.T, open faceEmbeddingFixtur
 			require.Equal(t, 1, x.calls)
 		})
 	}
-}
-
-type failingFaceCompletionCatalog struct {
-	*store.Store
-
-	err error
-}
-
-func (c *failingFaceCompletionCatalog) CompleteUnmatchedFaceWork(ctx context.Context, claim store.EmbeddingJobClaim, work store.EmbeddingJobWork, receipt store.EmbeddingAttemptReceipt, now time.Time) error {
-	return c.err
-}
-
-func TestFaceEmbeddingCompletionStorageFailure(t *testing.T) {
-	t.Parallel()
-	x := newFaceEmbeddingFixture(t, true)
-	x.enable(t)
-	x.worker.catalog = &failingFaceCompletionCatalog{Store: x.f.catalog, err: errors.New("synthetic storage outage")}
-	_, err := x.worker.ScanOnce(t.Context())
-	require.ErrorIs(t, err, ErrEmbeddingPersistence)
 }
 
 func TestFaceMissingPreviewDoesNotBlockOtherPhotos(t *testing.T) {

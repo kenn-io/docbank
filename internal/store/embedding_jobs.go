@@ -346,14 +346,7 @@ func (s *Store) embeddingJobsForVersionProfile(ctx context.Context, versionID,
 func (s *Store) ClaimNextEmbeddingWork(ctx context.Context, owner string, at time.Time,
 	lease time.Duration, fingerprints []string,
 ) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
-	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, nil)
-}
-
-// ClaimNextEmbeddingWorkExcluding skips jobs whose prior claims await release.
-func (s *Store) ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time,
-	lease time.Duration, fingerprints, excluded []string,
-) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
-	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, excluded)
+	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints)
 }
 
 // ClaimEmbeddingWork claims only the requested job using the queue's runtime,
@@ -364,10 +357,10 @@ func (s *Store) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	if err := validateCatalogSHA256(jobID, "embedding job ID"); err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
-	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints, nil)
+	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints)
 }
 
-func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
+func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints []string) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
 	if !validRenditionWorkerOwner(owner) || at.IsZero() || lease <= 0 || len(fingerprints) == 0 {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, errors.New("embedding claim is invalid")
 	}
@@ -380,16 +373,12 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	if err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
-	exclusions, err := json.Marshal(excluded)
-	if err != nil {
-		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
-	}
 	var claim EmbeddingJobClaim
 	var work EmbeddingJobWork
 	found := false
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var claimedID string
-		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(executable), string(exclusions)}
+		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(executable)}
 		for {
 			var state string
 			var count int
@@ -410,7 +399,6 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			  WHERE p.profile_fingerprint=j.profile_fingerprint
 			    AND `+d.text("b.value", "name")+`=j.binding_id AND `+d.text("b.value", "input_kind")+`=j.input_kind
 			    AND `+d.text("b.value", "descriptor.fingerprint")+` IN (SELECT value FROM `+d.arrayValues("$6")+`))
-			AND j.job_id NOT IN (SELECT value FROM `+d.arrayValues("$7")+`)
 			ORDER BY j.available_at,j.job_id LIMIT 1`, args...).Scan(&claimedID, &state, &count, &expiredEpoch)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
@@ -588,15 +576,14 @@ func (s *Store) BeginEmbeddingProviderEgress(ctx context.Context, claim Embeddin
 }
 
 // ReleaseEmbeddingWork makes a stopped attempt immediately claimable again.
-// Completed jobs and claims owned by a successor are left unchanged, even if
-// the stopped attempt's lease has expired.
+// Completed jobs and claims owned by a successor are left unchanged.
 func (s *Store) ReleaseEmbeddingWork(ctx context.Context, claim EmbeddingJobClaim, at time.Time) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE embedding_jobs
-			SET state='queued',claim_owner=NULL,lease_expires_at=NULL,claim_count=claim_count-1,available_at=$1,updated_at=$2
-			WHERE job_id=$3 AND state='running' AND claim_owner=$4 AND claim_epoch=$5`,
+			SET state='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,updated_at=$2
+			WHERE job_id=$3 AND state='running' AND claim_owner=$4 AND claim_epoch=$5 AND lease_expires_at>$6`,
 			at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout),
-			claim.AttemptID, storedString(s.postgresSchema != "", claim.Owner), claim.Epoch)
+			claim.AttemptID, storedString(s.postgresSchema != "", claim.Owner), claim.Epoch, at.UTC().Format(timestampLayout))
 		if err != nil {
 			return err
 		}

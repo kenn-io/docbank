@@ -143,13 +143,6 @@
 
   function laneState(lane: Lane): string {
     if (lane.control?.paused) return "Paused";
-    if (
-      lane.members.some(
-        (member) =>
-          member.name === "process:embeddings" && member.status === "running" && member.error,
-      )
-    )
-      return "Degraded";
     if (lane.active) return "Running";
     if (lane.members.some((member) => member.status === "queued")) return "Queued";
     if (lane.failed) return "Failed";

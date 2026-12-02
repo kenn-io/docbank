@@ -1310,7 +1310,7 @@ func checkEmbeddingJobsRetainQueuedInputsUntilExplicitPurge(t *testing.T, open f
 	require.ErrorIs(t, err, ErrEmbeddingJobFenced, "purged intent must not be resubmitted to a provider")
 }
 
-func checkEmbeddingJobReleaseSemantics(t *testing.T, open func(*testing.T) *Store) {
+func checkEmbeddingJobReleasePreservesSuccessorClaim(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
@@ -1321,42 +1321,20 @@ func checkEmbeddingJobReleaseSemantics(t *testing.T, open func(*testing.T) *Stor
 	first, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
-	claimCount := func() int {
-		var count int
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT claim_count FROM embedding_jobs WHERE job_id=$1`, first.AttemptID).Scan(&count))
-		return count
-	}
-	require.Equal(t, 1, claimCount())
 	wrongOwner := first
 	wrongOwner.Owner = "other-worker"
 	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), wrongOwner, at))
 	require.NoError(t, s.ValidateEmbeddingWork(t.Context(), first, work, at))
-	require.Equal(t, 1, claimCount())
 	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), first, at))
-	require.Equal(t, 0, claimCount())
-	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), first, at))
-	require.Equal(t, 0, claimCount())
-	_, _, found, err = s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint}, []string{first.AttemptID})
-	require.NoError(t, err)
-	require.False(t, found, "excluded work must remain unclaimed")
 	successor, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found, "released work must be claimable before lease expiry")
 	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), first, at))
 	require.NoError(t, s.ValidateEmbeddingWork(t.Context(), successor, work, at))
-	require.Equal(t, 1, claimCount())
-	at = at.Add(2 * time.Minute)
+	require.NoError(t, s.AbandonEmbeddingWork(t.Context(), successor, at))
 	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), successor, at))
-	require.Equal(t, 0, claimCount())
-	last, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
+	job, err := s.EmbeddingJobByID(t.Context(), successor.AttemptID)
 	require.NoError(t, err)
-	require.True(t, found)
-	require.Equal(t, 1, claimCount())
-	require.NoError(t, s.AbandonEmbeddingWork(t.Context(), last, at))
-	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), last, at))
-	job, err := s.EmbeddingJobByID(t.Context(), last.AttemptID)
-	require.NoError(t, err)
-	require.Equal(t, 1, claimCount())
 	require.Equal(t, "abandoned", job.State, "late cleanup must not reopen terminal work")
 }
 

@@ -167,14 +167,6 @@ describe("background jobs drawer", () => {
       error: "source is unavailable",
     },
     {
-      state: "degraded",
-      lane: "process:embeddings",
-      status: "running",
-      paused: false,
-      label: "Preparing similarity search Degraded",
-      error: "Embedding storage unavailable; retrying.",
-    },
-    {
       state: "queued",
       lane: "photo_import",
       status: "queued",

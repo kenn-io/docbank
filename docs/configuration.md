@@ -1599,8 +1599,8 @@ is needed. Quiet vaults skip the pass; see
 triggers. Existing queued work is still checked on the normal one-second idle
 cadence. Discovery skips missing or invalid generation bytes so later
 candidates can proceed. Later passes retry temporary input failures, while
-permanent rejections let discovery settle. The embedding worker retries storage
-failures with increasing waits up to 30 seconds and reports the outage in jobs.
+permanent rejections let discovery settle. The embedding and vector-index workers retry storage failures with increasing
+waits up to 30 seconds and report the outage in jobs.
 Terminal jobs do not retain superseded
 generations after their last embedding set is collected, whereas queued or
 running jobs and explicit retention roots keep their inputs.
