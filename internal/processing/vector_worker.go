@@ -354,8 +354,8 @@ func (worker *IndexWorker) Restore(ctx context.Context) (IndexRestoreReport, err
 			}
 			if len(coverage.Missing) != 0 {
 				report.Unavailable = append(report.Unavailable, coverage)
-				continue
 			}
+			continue
 		}
 		if errors.Is(err, store.ErrNotFound) {
 			continue

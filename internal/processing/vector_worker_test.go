@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -142,8 +143,44 @@ func TestIndexWorkerRestoreReportsOmittedOversizedSpace(t *testing.T) {
 	require.Equal(t, []UnavailableVectorSet{{EmbeddingSetID: missing.EmbeddingSetID, VectorSetID: missing.VectorSetID, PayloadBlobHash: missing.PayloadBlobHash}}, report.Unavailable[0].Missing)
 	require.Equal(t, report.Unavailable, catalog.recordedUnavailable)
 	delete(catalog.unavailable, missing.PayloadBlobHash)
-	_, err = worker.Restore(t.Context())
-	require.ErrorIs(t, err, vectorindex.ErrGenerationTooManyRows)
+	report, err = worker.Restore(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, report.Unavailable)
+	require.Len(t, report.Rebuilt, 1)
+	require.Empty(t, catalog.recordedUnavailable)
+}
+
+func TestIndexWorkerRestoreContinuesPastOversizedSpaceWithPayload(t *testing.T) {
+	t.Parallel()
+	catalog, healthy := newIndexCatalogFixture(t)
+	space := strings.Repeat("0", 64)
+	set, err := document.NewVectorSetV1(document.VectorSetV1Input{
+		VectorSpaceFingerprint: space, Metric: document.VectorMetricDotProduct,
+		Normalization: document.VectorNormalizationNone, Dimension: 2,
+		InputKeys: []string{"a", "b", "c"}, InputChecksums: []string{indexWorkerHash("a"), indexWorkerHash("b"), indexWorkerHash("c")},
+		Values: [][]float64{{1, 0}, {0, 1}, {1, 1}},
+	})
+	require.NoError(t, err)
+	payload, setID, err := document.EncodeVectorSetV1(set)
+	require.NoError(t, err)
+	payloadHash := indexWorkerHashBytes(payload)
+	catalog.payloads[payloadHash] = payload
+	large := catalog.source
+	large.VectorSpaceID = space
+	large.Members = append([]store.VectorIndexMember(nil), large.Members...)
+	large.Members[0].RowCount = 3
+	large.Members[0].PayloadSize = int64(len(payload))
+	large.Members[0].PayloadBlobHash = payloadHash
+	large.Members[0].VectorSetID = setID
+	catalog.sources[space] = large
+	catalog.spaces = []string{space, healthy}
+	worker := newIndexWorkerForTest(t, catalog)
+	worker.buildBounds = vectorindex.Options{MaxRows: 2}
+	report, err := worker.Restore(t.Context())
+	require.NoError(t, err)
+	require.Len(t, report.Rebuilt, 1)
+	require.Equal(t, healthy, report.Rebuilt[0].VectorSpaceID)
+	require.Empty(t, report.Unavailable)
 }
 
 func TestIndexWorkerRestoreSkipsSpacesWithoutEligibleMembership(t *testing.T) {
