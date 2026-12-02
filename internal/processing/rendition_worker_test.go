@@ -536,6 +536,56 @@ func TestRenditionWorkerBacksOffClaimedCatalogErrors(t *testing.T) {
 	})
 }
 
+func TestRenditionWorkerReleasesGateDuringCatalogRetry(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	profile := workerProcessingProfile(t, provider.Descriptor())
+	fixture.profile = profile
+	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, request)
+	_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+	require.NoError(t, err)
+	now := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now))
+		catalog := &transientRenditionCatalog{Store: fixture.catalog, workError: errSyntheticTransientCatalog}
+		catalog.workFailures.Store(100)
+		gate := newTestOperationGate()
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: gate, Owner: "rendition-retry-gate", LeaseDuration: time.Minute, IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		workerDone := make(chan error, 1)
+		go func() { _, err := worker.RunOne(ctx); workerDone <- err }()
+		defer func() { cancel(); <-workerDone }()
+		synctest.Wait()
+		require.Less(t, catalog.workFailures.Load(), int32(100))
+		maintenanceDone := make(chan error, 1)
+		go func() { maintenanceDone <- gate.MaintainContext(ctx, func() error { return nil }) }()
+		synctest.Wait()
+		catalog.workFailures.Store(0)
+		synctest.Wait()
+		select {
+		case err := <-maintenanceDone:
+			require.NoError(t, err)
+			writeDone := make(chan error, 1)
+			go func() { writeDone <- gate.MutateContext(ctx, func() error { return nil }) }()
+			synctest.Wait()
+			select {
+			case err := <-writeDone:
+				require.NoError(t, err)
+			default:
+				t.Error("write remained blocked after maintenance")
+			}
+		default:
+			t.Error("maintenance remained blocked while the catalog retry waited")
+		}
+	})
+}
+
 func TestRenditionWorkerStopsLeaseWhileRenewalRetries(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
