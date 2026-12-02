@@ -406,7 +406,7 @@ func TestLocalTextBackfillPreservesProviderRetryWait(t *testing.T) {
 		defer func() {
 			cancel()
 			if done != nil {
-				_ = <-done
+				require.ErrorIs(t, <-done, context.Canceled)
 			}
 		}()
 		profile := setup.Service.profiles["pdf"]
@@ -434,8 +434,9 @@ func TestLocalTextBackfillPreservesProviderRetryWait(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, before, calls.Load(), "backfill must honor the scheduled retry")
 		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
+		err = <-done
 		done = nil
+		require.ErrorIs(t, err, context.Canceled)
 		ready.Store(true)
 		require.NoError(t, setup.rebuildTarget(t.Context(), setup.Service, "pdf"))
 		require.Greater(t, calls.Load(), before, "an explicit move retries immediately")
