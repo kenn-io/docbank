@@ -60,7 +60,8 @@ type fixture struct {
 	// with that answer's status, and before the connection is closed.
 	afterDroppedCommit atomic.Pointer[func(status int)]
 	// unavailable answers that many upcoming push uploads with 503.
-	unavailable atomic.Int64
+	unavailable         atomic.Int64
+	uploadFailureStatus atomic.Int64
 	// impostor makes the endpoint behave like a listener that captured the
 	// port: it cannot prove the key and records what it receives.
 	impostor     atomic.Bool
@@ -166,7 +167,11 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 			}
 			if f.unavailable.Load() > 0 {
 				f.unavailable.Add(-1)
-				http.Error(w, "synthetic outage", http.StatusServiceUnavailable)
+				status := int(f.uploadFailureStatus.Load())
+				if status == 0 {
+					status = http.StatusServiceUnavailable
+				}
+				http.Error(w, "synthetic outage", status)
 				return
 			}
 			if hook := f.afterUpload.Swap(nil); hook != nil {
@@ -762,6 +767,32 @@ func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 		assert.Equal(t, "added", next(t, events, "an upload"))
 		assert.EqualValues(t, 2, f.uploads.Load(), "the refused upload is retried")
 		assert.Empty(t, done, "an unavailable daemon does not end watch mode")
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
+
+func TestPushWatchRetriesAfterUploadTimeout(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.unavailable.Store(1)
+		f.uploadFailureStatus.Store(http.StatusRequestTimeout)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
+		events := make(chan string, 4)
+		opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+		assert.Equal(t, "added", next(t, events, "an upload"))
+		assert.EqualValues(t, 2, f.uploads.Load(), "the refused upload is retried")
+		assert.Empty(t, done, "an upload timeout does not end watch mode")
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
 	})
