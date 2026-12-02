@@ -39,6 +39,7 @@ func TestVectorIndexRetryPolicyClassifiesStoreFailures(t *testing.T) {
 		want  bool
 	}{
 		{"unclassified storage error", errors.New("storage unavailable"), true},
+		{"physically missing", packstore.ErrPhysicalMissing, true},
 		{"corrupt", packstore.ErrPhysicalCorrupt, false},
 		{"fenced", packstore.ErrStoreFenced, false},
 	} {

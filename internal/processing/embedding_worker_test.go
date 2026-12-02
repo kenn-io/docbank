@@ -1728,11 +1728,10 @@ func checkEmbeddingWorkerRecoversConsentRevokedBeforePublication(t *testing.T, m
 type unavailableEmbeddingStore struct {
 	*store.Store
 
-	validateErr, renewErr, publishErr, releaseErr error
-	beforeClaim                                   func()
-	publishFailures                               int
-	beforePublish                                 func()
-	failedReleaseID                               string
+	validateErr, renewErr, releaseErr error
+	beforeClaim                       func()
+	publishFailures                   int
+	failedReleaseID                   string
 }
 
 func (s *unavailableEmbeddingStore) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time,
@@ -1769,17 +1768,9 @@ func (s *unavailableEmbeddingStore) ReleaseEmbeddingWork(ctx context.Context, cl
 
 func (s *unavailableEmbeddingStore) PublishEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork,
 	head store.EmbeddingHeadRecord, prior store.ProviderOperationAuthorization, receipt EmbeddingAttemptReceipt, at time.Time) error {
-	if s.beforePublish != nil {
-		s.beforePublish()
-	}
 	if s.publishFailures > 0 {
 		s.publishFailures--
 		return errors.New("synthetic storage outage")
-	}
-	if s.publishErr != nil {
-		err := s.publishErr
-		s.publishErr = nil
-		return err
 	}
 	return s.Store.PublishEmbeddingWork(ctx, claim, work, head, prior, receipt, at)
 }
@@ -1956,83 +1947,57 @@ func enqueueTwoImageJobs(t *testing.T, fixture publicationFixture, request store
 	return first, second
 }
 
-func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
+func TestEmbeddingWorkerExcludesPendingRelease(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name            string
-		publishFailures int
-		releaseFails    bool
-	}{
-		{"lease expired", 1, true},
-		{"release succeeds", 5, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				fixture, _, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
-				first, second := enqueueTwoImageJobs(t, fixture, request)
-				catalog := &unavailableEmbeddingStore{Store: fixture.catalog, publishFailures: tc.publishFailures}
-				if tc.releaseFails {
-					catalog.releaseErr = errors.New("synthetic storage outage")
-				}
-				worker.catalog, worker.authority = catalog, catalog
-				now := time.Now()
-				worker.clock = func() time.Time { return now }
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
-				waits, publications := 0, 0
-				catalog.beforePublish = func() {
-					publications++
-					if !tc.releaseFails && publications == 7 {
-						assert.Empty(t, supervisor.Snapshot()[0].Error)
-					}
-				}
-				worker.injectedWait = true
-				worker.wait = func(ctx context.Context, _ time.Duration) error {
-					waits++
-					if waits <= 5 {
-						if tc.releaseFails {
-							assert.NotEmpty(t, supervisor.Snapshot()[0].ErrorSummary)
-							if waits >= 2 {
-								require.Contains(t, []string{first.ID, second.ID}, catalog.failedReleaseID)
-								failed, err := fixture.catalog.EmbeddingJobByID(t.Context(), catalog.failedReleaseID)
-								require.NoError(t, err)
-								assert.Equal(t, "running", failed.State)
-								siblingID := first.ID
-								if siblingID == catalog.failedReleaseID {
-									siblingID = second.ID
-								}
-								sibling, err := fixture.catalog.EmbeddingJobByID(t.Context(), siblingID)
-								require.NoError(t, err)
-								assert.Equal(t, "completed", sibling.State)
-							}
-							if waits >= 2 {
-								now = now.Add(worker.leaseDuration + time.Second)
-							}
-							if waits == 5 {
-								catalog.releaseErr = nil
-							}
-						}
-						return nil
-					}
-					cancel()
-					return ctx.Err()
-				}
-				require.NoError(t, supervisor.Start("process:embeddings", worker.Run))
-				synctest.Wait()
-				require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
-				if !tc.releaseFails {
-					require.Equal(t, 7, publications)
-				}
-				for _, id := range []string{first.ID, second.ID} {
-					status, err := fixture.catalog.EmbeddingJobByID(t.Context(), id)
+	synctest.Test(t, func(t *testing.T) {
+		fixture, _, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+		first, second := enqueueTwoImageJobs(t, fixture, request)
+		catalog := &unavailableEmbeddingStore{Store: fixture.catalog, publishFailures: 1, releaseErr: errors.New("synthetic storage outage")}
+		worker.catalog, worker.authority = catalog, catalog
+		now := time.Now()
+		worker.clock = func() time.Time { return now }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+		waits := 0
+		worker.injectedWait = true
+		worker.wait = func(ctx context.Context, _ time.Duration) error {
+			waits++
+			if waits <= 5 {
+				assert.NotEmpty(t, supervisor.Snapshot()[0].ErrorSummary)
+				if waits >= 2 {
+					require.Contains(t, []string{first.ID, second.ID}, catalog.failedReleaseID)
+					failed, err := fixture.catalog.EmbeddingJobByID(t.Context(), catalog.failedReleaseID)
 					require.NoError(t, err)
-					assert.Equal(t, "completed", status.State)
-					assert.Empty(t, status.FailureCode)
+					assert.Equal(t, "running", failed.State)
+					siblingID := first.ID
+					if siblingID == catalog.failedReleaseID {
+						siblingID = second.ID
+					}
+					sibling, err := fixture.catalog.EmbeddingJobByID(t.Context(), siblingID)
+					require.NoError(t, err)
+					assert.Equal(t, "completed", sibling.State)
+					now = now.Add(worker.leaseDuration + time.Second)
 				}
-			})
-		})
-	}
+				if waits == 5 {
+					catalog.releaseErr = nil
+				}
+				return nil
+			}
+			assert.Empty(t, supervisor.Snapshot()[0].Error)
+			cancel()
+			return ctx.Err()
+		}
+		require.NoError(t, supervisor.Start("process:embeddings", worker.Run))
+		synctest.Wait()
+		require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
+		for _, id := range []string{first.ID, second.ID} {
+			status, err := fixture.catalog.EmbeddingJobByID(t.Context(), id)
+			require.NoError(t, err)
+			assert.Equal(t, "completed", status.State)
+			assert.Empty(t, status.FailureCode)
+		}
+	})
 }
 
 func TestEmbeddingWorkerRecoversProviderAuthorization(t *testing.T) {

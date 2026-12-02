@@ -120,12 +120,6 @@ func checkFaceEmbeddingBoxesAndNilResults(t *testing.T, open faceEmbeddingFixtur
 			ctx := t.Context()
 			x.enable(t)
 			x.worker.reconcileAt = time.Time{}
-			if unmatched {
-				x.worker.catalog = &failingFaceCompletionCatalog{Store: x.f.catalog, err: errors.New("synthetic storage outage")}
-				_, err := x.worker.ScanOnce(ctx)
-				require.ErrorIs(t, err, ErrEmbeddingPersistence)
-				x.calls, x.boxes = 0, nil
-			}
 			var jobID string
 			observed := &countedReconcileCatalog{Store: x.f.catalog, afterValidation: func(claim EmbeddingWorkClaim) { jobID = claim.AttemptID }}
 			x.worker.catalog = observed
@@ -158,6 +152,15 @@ func checkFaceEmbeddingBoxesAndNilResults(t *testing.T, open faceEmbeddingFixtur
 			require.Equal(t, 1, x.calls)
 		})
 	}
+}
+
+func TestFaceEmbeddingCompletionStorageFailure(t *testing.T) {
+	t.Parallel()
+	x := newFaceEmbeddingFixture(t, true)
+	x.enable(t)
+	x.worker.catalog = &failingFaceCompletionCatalog{Store: x.f.catalog, err: errors.New("synthetic storage outage")}
+	_, err := x.worker.ScanOnce(t.Context())
+	require.ErrorIs(t, err, ErrEmbeddingPersistence)
 }
 
 type failingFaceCompletionCatalog struct {
