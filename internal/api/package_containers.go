@@ -98,6 +98,7 @@ func registerPackageContainerRoutes(mux *http.ServeMux, d Deps, g *gate) {
 			writePackageContainerError(w, store.ErrMailboxInvalid)
 			return
 		}
+		limitUploadInactivity(w, r, d.Logger)
 		r.Body = http.MaxBytesReader(w, r.Body, size+1)
 		var c store.MailboxContainer
 		err = g.mutate(r.Context(), func() error {
