@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Button, SettingsSection, Spinner, TextInput } from "@kenn-io/kit-ui";
+  import XIcon from "@lucide/svelte/icons/x";
   import * as api from "./generated/docbank.js";
   import { APIError } from "./api-transport.js";
   import SettingsField from "./SettingsField.svelte";
@@ -31,6 +32,7 @@
   let loading = $state(true);
   let busy = $state(false);
   let error = $state("");
+  let destinationError = $state("");
   let exclusions = $state("");
   let patterns = $state("");
   const blank = (): api.WatchSettings => ({
@@ -55,6 +57,7 @@
   async function load() {
     loading = true;
     error = "";
+    destinationError = "";
     try {
       const [next, status] = await Promise.all([
         api.getSettingsWatches({ session }),
@@ -82,9 +85,15 @@
     exclusions = watch.exclude.join("\n");
     patterns = watch.exclude_patterns.join("\n");
     error = "";
+    destinationError = "";
   }
   async function save(remove = false) {
     if (!form) return;
+    destinationError = "";
+    if (!remove && !form.destination.startsWith("/")) {
+      destinationError = "Start the destination with / in your archive.";
+      return;
+    }
     busy = true;
     error = "";
     try {
@@ -116,7 +125,7 @@
       <form
         onsubmit={(event) => {
           event.preventDefault();
-          void save();
+          if (!confirming) void save();
         }}
       >
         <SettingsField
@@ -144,11 +153,14 @@
           label="Destination"
           id="watch-destination"
           hint="Destination and tag changes apply to new imports."
+          error={destinationError}
           ><TextInput
             id="watch-destination"
             bind:value={form.destination}
             required
             block
+            invalid={!!destinationError}
+            oninput={() => (destinationError = "")}
           /></SettingsField
         >
         <SettingsField label="Tags">
@@ -160,7 +172,7 @@
                   aria-label={"Remove " + tag}
                   onclick={() => {
                     if (form) form.tags = form.tags.filter((name) => name !== tag);
-                  }}>×</button
+                  }}><XIcon size={14} aria-hidden="true" /></button
                 ></span
               >{/each}
           </div>
@@ -169,6 +181,9 @@
             {session}
             {onauthfailure}
             {tags}
+            excludedTagIDs={tags
+              .filter((tag) => form?.tags.includes(tag.name))
+              .map((tag) => tag.id)}
             title="Add tag"
             placeholder="Add tag"
             onchange={() => {}}
@@ -185,27 +200,30 @@
           ><textarea id="watch-patterns" bind:value={patterns}></textarea></SettingsField
         >
         <SettingsField label="Built-in exclusions"
-          ><label
+          ><label class="checkbox"
             ><input type="checkbox" bind:checked={form.default_excludes} /> Exclude partial and conflict
             files</label
           ></SettingsField
         >
         {#if error}<p class="error" role="alert">{error}</p>{/if}
-        <div class="actions">
-          <Button type="submit" {busy}>Save</Button><Button
-            type="button"
-            onclick={() => (form = undefined)}>Cancel</Button
-          >{#if !adding}<Button type="button" onclick={() => (confirming = true)}
-              >Remove folder</Button
-            >{/if}
-        </div>
+        {#if !confirming}<div class="actions">
+            <Button type="submit" {busy}>Save</Button><Button
+              type="button"
+              onclick={() => (form = undefined)}>Cancel</Button
+            >{#if !adding}<Button type="button" onclick={() => (confirming = true)}
+                >Remove folder</Button
+              >{/if}
+          </div>{/if}
         {#if confirming}
           <p>Remove {form.name}? Archived documents stay in Docbank.</p>
           <div class="actions">
-            <Button type="button" {busy} onclick={() => void save(true)}>Remove</Button><Button
+            <Button
               type="button"
-              onclick={() => (confirming = false)}>Keep folder</Button
-            >
+              tone="danger"
+              surface="solid"
+              {busy}
+              onclick={() => void save(true)}>Remove</Button
+            ><Button type="button" onclick={() => (confirming = false)}>Keep folder</Button>
           </div>
         {/if}
       </form>
@@ -215,11 +233,12 @@
         {@const current = running.find((item) => item.name === watch.name)}
         <div class="watch">
           <strong>{watch.name}</strong><span><span>{watch.source}</span> → {watch.destination}</span
-          ><span>{watch.tags.join(", ")}</span><span
-            >{[...watch.exclude, ...watch.exclude_patterns].join(", ")}</span
-          >
-          {#if saved.pending_names.includes(watch.name)}<span>Changes pending</span>{/if}
-          <span>Current watch: {current?.job?.status ?? "Not running"}</span>
+          >{#if watch.tags.length}<div class="tags">
+              {#each watch.tags as tag}<span class="tag">{tag}</span>{/each}
+            </div>{/if}<span>{[...watch.exclude, ...watch.exclude_patterns].join(", ")}</span>
+          {#if saved.pending_names.includes(watch.name)}<span class="pending">Changes pending</span
+            >{/if}
+          <span class="secondary">Current watch: {current?.job?.status ?? "Not running"}</span>
           {#if current?.job?.error}<span class="error"
               >Current watch error: {current.job.error}</span
             >{/if}
@@ -230,14 +249,16 @@
         </div>
       {/each}
       <Button size="sm" onclick={() => edit(blank(), true)}>Add folder</Button>
-      {#if saved.restart_required}<p>Restart required</p>
-        <Button
-          size="sm"
-          busy={restarting}
-          disabled={restartStarted}
-          onclick={() => void onrestart()}>Restart Docbank</Button
-        >
-        {#if restartStarted}<p role="status">Continuing in a new window</p>{/if}{/if}
+      {#if saved.restart_required}<div class="restart">
+          <p>Restart required</p>
+          <Button
+            size="sm"
+            busy={restarting}
+            disabled={restartStarted}
+            onclick={() => void onrestart()}>Restart Docbank</Button
+          >
+          {#if restartStarted}<p role="status">Continuing in a new window</p>{/if}
+        </div>{/if}
     {/if}
   </div>
 </SettingsSection>
@@ -267,6 +288,7 @@
   }
   .watch :global(button) {
     justify-self: start;
+    margin-top: var(--space-2);
   }
   .watch span:empty {
     display: none;
@@ -278,13 +300,69 @@
     gap: var(--space-2);
   }
   textarea {
-    width: min(100%, 28rem);
+    box-sizing: border-box;
+    width: 100%;
     min-height: 4rem;
     color: var(--text-primary);
-    background: var(--bg-primary);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    border: var(--border-width) solid var(--border-control);
+    border-radius: var(--radius-md);
     padding: var(--space-2);
+    font: inherit;
+  }
+  textarea:focus-visible {
+    outline: 1px solid var(--accent-blue);
+    outline-offset: -1px;
+  }
+  .tags:empty {
+    display: none;
+  }
+  .tags span,
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: var(--space-1) var(--space-2);
+    background: var(--bg-surface-hover);
+    border-radius: var(--radius-sm);
+  }
+  .tags button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-1);
+    color: var(--text-secondary);
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+  .tags button:hover {
+    color: var(--text-primary);
+    background: var(--bg-surface);
+  }
+  .checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 28px;
+  }
+  .checkbox input {
+    margin: 0;
+  }
+  .pending {
+    color: var(--text-primary);
+    font-weight: var(--font-weight-medium);
+  }
+  .secondary {
+    color: var(--text-secondary);
+  }
+  .restart {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+    font-weight: var(--font-weight-medium);
   }
   p {
     margin: 0;
