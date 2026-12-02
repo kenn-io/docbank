@@ -75,12 +75,26 @@ func transformHumaError(_ huma.Context, _ string, value any) (any, error) {
 			continue
 		}
 		message := strings.ToValidUTF8(detail.Error(), "\ufffd")
-		if privateMediaValidation(detail) {
+		if privatePasswordValidation(detail) {
+			message = "invalid PDF password"
+		} else if privateMediaValidation(detail) {
 			message = "invalid media reference body"
 		}
 		envelope.Errors = append(envelope.Errors, message)
 	}
 	return envelope, nil
+}
+
+func privatePasswordValidation(detail *huma.ErrorDetail) bool {
+	if strings.HasSuffix(detail.Location, ".pdf_password") {
+		return true
+	}
+	values, ok := detail.Value.(map[string]any)
+	if !ok || !strings.HasPrefix(detail.Location, "body") {
+		return false
+	}
+	_, exists := values["pdf_password"]
+	return exists
 }
 
 func privateMediaValidation(detail *huma.ErrorDetail) bool {

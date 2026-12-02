@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strconv"
 	"testing"
 	"time"
@@ -253,4 +254,67 @@ func TestPDFTextRunnerUnqueuedOversized(t *testing.T) {
 	unqueued, err := runner.UnqueuedPending(t.Context())
 	require.NoError(t, err)
 	require.False(t, unqueued("oversized", PDFTextMaxDocumentBytes+1))
+}
+
+//nolint:paralleltest // PDFium accounts for process-wide RSS.
+func TestPDFTextPasswordRun(t *testing.T) {
+	fixture := newPublicationFixture(t)
+	name, profile, err := NewPDFTextProfile()
+	require.NoError(t, err)
+	service := newPDFTextService(t, fixture, profile)
+	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic searchable text"}, false), "open", "owner", 128)
+	require.NoError(t, err)
+	node := replacePDFSource(t, fixture, data)
+	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	require.Equal(t, "pdf_password_required", plan.RenditionIneligibleReason)
+	request := StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, PDFPassword: "wrong"}
+	_, err = service.Start(t.Context(), request)
+	require.ErrorIs(t, err, ErrPDFPasswordIncorrect)
+	type result struct {
+		job Job
+		err error
+	}
+	started := make(chan Job, 2)
+	release := make(chan struct{})
+	finished := make(chan result, 2)
+	start := func(password string) {
+		run := request
+		run.PDFPassword = password
+		go func() {
+			job, err := service.StartWithProgress(t.Context(), run, func(job Job) {
+				started <- job
+				<-release
+			})
+			finished <- result{job, err}
+		}()
+	}
+	start("open")
+	first := <-started
+	_, err = service.Start(t.Context(), request)
+	require.ErrorIs(t, err, ErrPDFPasswordIncorrect)
+	start("owner")
+	second := <-started
+	require.Equal(t, first.RenditionJobID, second.RenditionJobID)
+	close(release)
+	one, two := <-finished, <-finished
+	require.NoError(t, one.err)
+	require.NoError(t, two.err)
+	job := one.job
+	status, err := service.Status(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", status.State)
+	view, err := fixture.catalog.ResolveRenditionText(t.Context(), store.RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, SourceSize: node.Size, ProfileFingerprint: service.profiles[name].record.Fingerprint})
+	require.NoError(t, err)
+	require.False(t, view.Empty)
+	reader, _, err := fixture.blobs.OpenStreamContext(t.Context(), node.BlobHash)
+	require.NoError(t, err)
+	original, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	require.Equal(t, data, original)
+	plan, err = service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	require.Equal(t, "pdf_password_required", plan.RenditionIneligibleReason)
 }

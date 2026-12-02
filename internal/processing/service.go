@@ -59,6 +59,7 @@ var (
 	ErrRemoteEmbeddingSelected   = errors.New("embedding server is selected; remove local-text.json and restart the daemon before setting up local text search")
 	ErrRenditionFailed           = store.ErrRenditionJobTerminal
 	ErrRenditionOperatorRequired = store.ErrRenditionJobOperatorRequired
+	ErrPDFPasswordIncorrect      = errors.New("incorrect PDF password")
 	ErrPDFPasswordsUnreadable    = errors.New("PDF passwords file can't be read; check media.pdf_passwords_file")
 	ErrPurgePlanChanged          = errors.New("derivative purge plan changed after preview")
 	ErrInvalidPurgeRequest       = errors.New("derivative purge request is invalid")
@@ -265,11 +266,14 @@ type Plan struct {
 
 type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly bool }
 
+type pdfPasswordKey struct{}
+
 type StartRequest struct {
 	runOptions      processingRunOptions
 	Selector        Selector
 	PlanFingerprint string
 	Consent         bool
+	PDFPassword     string `json:"-"`
 }
 
 type ConsentGrantRequest struct {
@@ -893,6 +897,16 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	}
 	if request.PlanFingerprint == "" || request.PlanFingerprint != plan.Fingerprint {
 		return Job{}, ErrPlanChanged
+	}
+	if request.PDFPassword != "" && profile.portable.Rendition != nil {
+		ctx = context.WithValue(ctx, pdfPasswordKey{}, request.PDFPassword)
+		capability, err := service.inspectPlannedRendition(ctx, node, version, profile)
+		if err != nil {
+			return Job{}, err
+		}
+		if capability.Reason == media.CapabilityReasonPDFPasswordRequired {
+			return Job{}, ErrPDFPasswordIncorrect
+		}
 	}
 	photo := profileRenditionInput(profile) == document.RenditionInputDerivedUpload
 	if photo {
@@ -2620,6 +2634,9 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 		}
 		if passwordErr != nil {
 			return media.CapabilityRecord{}, fmt.Errorf("%w: %w: %w", ErrRenditionOperatorRequired, ErrPDFPasswordsUnreadable, passwordErr)
+		}
+		if password, ok := ctx.Value(pdfPasswordKey{}).(string); ok && password != "" {
+			passwords = append(passwords, password)
 		}
 		reader, _, err := blobs.OpenStreamContext(ctx, version.BlobHash)
 		if err != nil {

@@ -204,16 +204,48 @@ describe("processing dialog", () => {
     expect(jobRequests(view.fetchMock)[1].consent).toBe(false);
   });
 
-  it.each([
-    ["pdf_password_required", "This PDF is locked. Add its password to the PDF password file."],
-    ["source_bytes_exceeded", "This file is too large for this profile."],
-  ] as const)("blocks a run the file can't take and says why: %s", async (reason, sentence) => {
-    setup({ docling: plan("docling", { rendition_ineligible_reason: reason }) });
-    expect(await screen.findByText(sentence)).toBeTruthy();
-    expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.getByRole("button", { name: "Extract text" }).hasAttribute("disabled")).toBe(
-      true,
+  it.each([["source_bytes_exceeded", "This file is too large for this profile."]] as const)(
+    "blocks a run the file can't take and says why: %s",
+    async (reason, sentence) => {
+      setup({ docling: plan("docling", { rendition_ineligible_reason: reason }) });
+      expect(await screen.findByText(sentence)).toBeTruthy();
+      expect(screen.queryByRole("checkbox")).toBeNull();
+      expect(screen.getByRole("button", { name: "Extract text" }).hasAttribute("disabled")).toBe(
+        true,
+      );
+    },
+  );
+
+  it("unlocks a PDF after a wrong password and asks for consent", async () => {
+    let attempts = 0;
+    const view = setup(
+      { docling: plan("docling", { rendition_ineligible_reason: "pdf_password_required" }) },
+      async () => {
+        attempts++;
+        if (attempts === 1)
+          return Response.json(
+            { code: "pdf_password_incorrect", detail: "That password doesn't open this PDF." },
+            { status: 422 },
+          );
+        return completed();
+      },
     );
+    const input = await screen.findByLabelText("PDF password");
+    const run = screen.getByRole("button", { name: "Extract text" });
+    expect(run.hasAttribute("disabled")).toBe(true);
+    await fireEvent.input(input, { target: { value: "wrong" } });
+    await fireEvent.click(screen.getByRole("checkbox"));
+    await fireEvent.click(run);
+    expect(await screen.findByText("That password doesn't open this PDF.")).toBeTruthy();
+    expect((input as HTMLInputElement).value).toBe("wrong");
+    await fireEvent.input(input, { target: { value: "open" } });
+    await fireEvent.click(run);
+    expect(await screen.findByText("Text extracted.")).toBeTruthy();
+    expect(screen.queryByLabelText("PDF password")).toBeNull();
+    expect(jobRequests(view.fetchMock)).toMatchObject([
+      { pdf_password: "wrong" },
+      { pdf_password: "open" },
+    ]);
   });
 
   it("keeps the job after a truncated status stream", async () => {

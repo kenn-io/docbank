@@ -113,6 +113,7 @@ type StartProcessingRequest struct {
 	Selector        ProcessingSelector `json:"selector"`
 	PlanFingerprint string             `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Consent         bool               `json:"consent"`
+	PDFPassword     string             `json:"pdf_password,omitempty" maxLength:"1024"`
 }
 
 type ProcessingConsentGrantRequest struct {

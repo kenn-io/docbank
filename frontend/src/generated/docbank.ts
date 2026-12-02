@@ -8767,6 +8767,8 @@ export interface StartProcessingRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   consent: boolean;
+  /** @maxLength 1024 */
+  pdf_password?: string;
   /** @pattern ^[0-9a-f]{64}$ */
   plan_fingerprint: string;
   selector: ProcessingSelector;

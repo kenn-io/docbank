@@ -112,10 +112,16 @@ func TestDaemonPDFTextProcessing(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		pages, text int
-	}{{"born", 3, 3}, {"image-only", 3, 0}} {
+		password    string
+	}{{"born", 3, 3, ""}, {"image-only", 3, 0, ""}, {"locked", 1, 1, "open"}} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), test.name+".pdf")
 			data := mediatest.PDFTextPages(pdfTextRuntimePages(test.pages, test.text), false)
+			if test.password != "" {
+				var err error
+				data, err = mediatest.EncryptPDF(t.Context(), data, test.password, "owner", 128)
+				require.NoError(t, err)
+			}
 			query := "needle"
 			require.NoError(t, os.WriteFile(path, data, 0600))
 			_, err := runCLI(t, "add", path, "--dest", "/pdfs")
@@ -126,7 +132,10 @@ func TestDaemonPDFTextProcessing(t *testing.T) {
 			plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 			require.NoError(t, err)
 			require.Equal(t, "local_process", plan.Flow[0].TrustBoundary)
-			job, err := daemon.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}, plan.ProfileFingerprint)
+			if test.password != "" {
+				require.Equal(t, "pdf_password_required", plan.RenditionIneligibleReason)
+			}
+			job, err := daemon.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, PDFPassword: test.password}, plan.ProfileFingerprint)
 			require.NoError(t, err)
 			status, err := daemon.ProcessingStatus(t.Context(), job.ID)
 			require.NoError(t, err)
