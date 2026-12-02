@@ -1078,6 +1078,51 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 	}
 }
 
+func TestPushWatchRestoresOneOfSeveralTrashedDocuments(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		for _, name := range []string{"a.txt", "b.txt"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("first"), 0600))
+		}
+		_, err := executePush(t.Context(), f.connection, options(dir))
+		require.NoError(t, err)
+		var nodes []store.Node
+		for _, name := range []string{"a.txt", "b.txt"} {
+			node, lookupErr := f.store.NodeByPath(t.Context(), "/archive/"+name)
+			require.NoError(t, lookupErr)
+			_, _, trashErr := f.store.Trash(t.Context(), node.ID, node.Revision)
+			require.NoError(t, trashErr)
+			nodes = append(nodes, node)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("second"), 0600))
+		}
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		failures := make(chan string, 4)
+		opts.Failure = func(ref string, _ error) error { failures <- ref; return nil }
+		events := make(chan string, 4)
+		opts.Progress = func(ref, outcome string) error { events <- ref + ":" + outcome; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan pushReport, 1)
+		go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
+		require.ElementsMatch(t, []string{"a.txt", "b.txt"}, []string{next(t, failures, "first refusal"), next(t, failures, "second refusal")})
+		before := f.uploads.Load()
+		trashed, err := f.store.NodeByID(t.Context(), nodes[1].ID)
+		require.NoError(t, err)
+		_, _, err = f.store.Restore(t.Context(), nodes[1].ID, trashed.Revision)
+		require.NoError(t, err)
+		require.Equal(t, "b.txt:updated", next(t, events, "restored file"))
+		assert.Equal(t, "second", readNode(t, f, nodes[1].ID))
+		assert.Equal(t, before+1, f.uploads.Load())
+		assert.Empty(t, failures)
+		cancel()
+		assert.Equal(t, 1, (<-done).Failed)
+	})
+}
+
 func TestPushWatchRetriesTrashRefusedDuringUpload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
