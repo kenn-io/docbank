@@ -29,16 +29,32 @@ type savedWatchesOutput struct {
 
 func watchSettingsResult(cfg, running config.Config) savedWatches {
 	out := savedWatches{Items: make([]config.WatchSettings, 0, len(cfg.Watches))}
-	startup := make([]config.WatchSettings, 0, len(running.Watches))
 	for _, w := range cfg.Watches {
 		out.Items = append(out.Items, config.EditableWatch(w))
 	}
-	for _, w := range running.Watches {
-		startup = append(startup, config.EditableWatch(w))
-	}
 	encoded, _ := json.Marshal(out.Items)
 	out.Revision = fmt.Sprintf("%x", sha256.Sum256(encoded))
-	out.RestartRequired = !reflect.DeepEqual(out.Items, startup)
+	normalize := func(w config.WatchConfig) config.WatchConfig {
+		if len(w.Tags) == 0 {
+			w.Tags = nil
+		}
+		if len(w.Exclude) == 0 {
+			w.Exclude = nil
+		}
+		if len(w.ExcludePatterns) == 0 {
+			w.ExcludePatterns = nil
+		}
+		if len(w.Profiles) == 0 {
+			w.Profiles = nil
+		}
+		if w.DefaultExcludes != nil && *w.DefaultExcludes {
+			w.DefaultExcludes = nil
+		}
+		return w
+	}
+	out.RestartRequired = !slices.EqualFunc(cfg.Watches, running.Watches, func(a, b config.WatchConfig) bool {
+		return reflect.DeepEqual(normalize(a), normalize(b))
+	})
 	return out
 }
 
