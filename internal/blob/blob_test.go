@@ -512,7 +512,7 @@ func TestOpenStreamDetectsLooseCorruption(t *testing.T) {
 	require.ErrorIs(t, stream.Close(), packstore.ErrContentMismatch)
 }
 
-func TestRemoveAndCleanTmp(t *testing.T) {
+func TestRemove(t *testing.T) {
 	bs := newTestBlobStore(t)
 	hash, _, err := bs.WriteContext(t.Context(), strings.NewReader("bye"))
 	require.NoError(t, err)
@@ -523,15 +523,6 @@ func TestRemoveAndCleanTmp(t *testing.T) {
 	assert.False(t, ok)
 	// Removing a missing blob is not an error (GC re-run reconciles).
 	require.NoError(t, bs.Remove(hash))
-
-	// CleanTmp clears stragglers from crashed writes.
-	stray := filepath.Join(bs.dir, "tmp", "blob-123456")
-	require.NoError(t, os.WriteFile(stray, []byte("partial"), 0o600))
-	retained, err := bs.CleanTmp()
-	require.NoError(t, err)
-	require.NoError(t, retained)
-	_, err = os.Stat(stray)
-	assert.True(t, os.IsNotExist(err))
 }
 
 func TestCleanTmpKeepsGoingPastUnremovableEntry(t *testing.T) {

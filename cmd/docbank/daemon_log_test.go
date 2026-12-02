@@ -133,8 +133,7 @@ func TestDaemonStartsWithRetainedBlobStagingFile(t *testing.T) {
 	vault := t.TempDir()
 	t.Setenv("DOCBANK_HOME", vault)
 	stuck := filepath.Join(vault, "blobs", "tmp", "stuck")
-	require.NoError(t, os.MkdirAll(stuck, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(stuck, "inner"), []byte("partial"), 0o600))
+	release := createUnremovableBlobStagingEntry(t, stuck)
 
 	var logs bytes.Buffer
 	previous := serveStderr
@@ -148,9 +147,13 @@ func TestDaemonStartsWithRetainedBlobStagingFile(t *testing.T) {
 	stop()
 	assert.Contains(t, logs.String(), "stuck")
 	assert.Contains(t, logs.String(), "blob staging file retained")
-	require.NoError(t, os.Remove(filepath.Join(stuck, "inner")))
-	stop = startServe(t)
-	stop()
-	_, err = os.Stat(stuck)
-	assert.ErrorIs(t, err, os.ErrNotExist)
+	if release != nil {
+		_, err = os.Stat(stuck)
+		require.NoError(t, err)
+		release()
+		stop = startServe(t)
+		stop()
+		_, err = os.Stat(stuck)
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	}
 }

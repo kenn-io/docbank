@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -16,15 +15,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 	"golang.org/x/sys/windows"
 )
 
-func TestDaemonRetriesLockedBlobStagingFile(t *testing.T) {
-	vault := t.TempDir()
-	t.Setenv("DOCBANK_HOME", vault)
-	stuck := filepath.Join(vault, "blobs", "tmp", "stuck")
+func createUnremovableBlobStagingEntry(t *testing.T, stuck string) func() {
+	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(stuck), 0o700))
 	require.NoError(t, os.WriteFile(stuck, []byte("partial"), 0o600))
 	name, err := windows.UTF16PtrFromString(stuck)
@@ -36,28 +32,10 @@ func TestDaemonRetriesLockedBlobStagingFile(t *testing.T) {
 			assert.NoError(t, windows.CloseHandle(handle))
 		}
 	})
-
-	var logs bytes.Buffer
-	previous := serveStderr
-	serveStderr = &logs
-	t.Cleanup(func() { serveStderr = previous })
-	stop := startServe(t)
-	_, info, ok, err := daemonconn.Find(t.Context(), vault)
-	require.NoError(t, err)
-	require.True(t, ok)
-	assert.True(t, info.OK)
-	stop()
-	assert.Contains(t, logs.String(), "stuck")
-	assert.Contains(t, logs.String(), "blob staging file retained")
-	_, err = os.Stat(stuck)
-	require.NoError(t, err)
-	require.NoError(t, windows.CloseHandle(handle))
-	handle = windows.InvalidHandle
-
-	stop = startServe(t)
-	stop()
-	_, err = os.Stat(stuck)
-	assert.ErrorIs(t, err, os.ErrNotExist)
+	return func() {
+		require.NoError(t, windows.CloseHandle(handle))
+		handle = windows.InvalidHandle
+	}
 }
 
 func TestConfiguredWatchStoresAllowUnavailableSecondaryDrive(t *testing.T) {
