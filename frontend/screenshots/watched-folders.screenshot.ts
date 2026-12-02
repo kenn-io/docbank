@@ -37,6 +37,20 @@ test("folders added in Settings import their files after restart", async ({ page
     await page.getByLabel("Source").fill(source);
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByText("Restart required")).toBeVisible();
+    const configPath = path.join(workspace, "vault", "config.toml");
+    const config = await readFile(configPath, "utf8");
+    const edited = config.replace(/^exclude\s*=\s*\[\]/m, 'exclude = ["private\\nnotes"]');
+    expect(edited).not.toBe(config);
+    await writeFile(configPath, edited);
+    await page.getByRole("button", { name: "Documents", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Watched folders" }).click();
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    const escaped = page.getByLabel("Literal exclusions with line breaks 1");
+    await expect(escaped).toHaveValue("private\\nnotes");
+    await escaped.fill("private\\nletters");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Restart required")).toBeVisible();
     const restart = page.getByRole("button", { name: "Restart Docbank" }).click();
     await expect.poll(() => readFile(launchFile, "utf8").catch(() => "")).not.toBe("");
     const [launchURL, pid] = (await readFile(launchFile, "utf8")).trim().split("\n");
@@ -55,6 +69,7 @@ test("folders added in Settings import their files after restart", async ({ page
         timeout: 90_000,
       })
       .toContain('"name":"report.txt"');
+    await handoff.getByRole("button", { name: "Refresh current view" }).click();
     await expect(
       handoff.getByRole("table", { name: "Documents" }).getByText("report.txt", { exact: true }),
     ).toBeVisible({ timeout: 20_000 });

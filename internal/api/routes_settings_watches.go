@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/internal/config"
@@ -92,7 +93,7 @@ func registerSettingsWatches(api huma.API, d Deps) {
 			if op.action != "remove" {
 				for _, w := range cfg.Watches {
 					if w.Name == in.Body.Name {
-						if err := d.validateSavedWatch(ctx, w); err != nil {
+						if err := d.validateSavedWatch(ctx, w, append(slices.Clone(cfg.Watches), d.Cfg.Watches...)); err != nil {
 							return nil, huma.Error422UnprocessableEntity(err.Error())
 						}
 						break
@@ -109,7 +110,7 @@ func registerSettingsWatches(api huma.API, d Deps) {
 	}
 }
 
-func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) error {
+func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig, watches []config.WatchConfig) error {
 	if err := ingest.ValidateWatchSettings(watch); err != nil {
 		return err
 	}
@@ -119,6 +120,23 @@ func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) 
 	}
 	if err == nil && !info.IsDir() {
 		return errors.New("source must be a directory")
+	}
+	if err == nil {
+		for _, other := range watches {
+			if other.Name == watch.Name {
+				continue
+			}
+			otherInfo, statErr := os.Stat(other.Source)
+			if ingest.CheckoutPathMissing(statErr) {
+				continue
+			}
+			if statErr != nil {
+				return statErr
+			}
+			if os.SameFile(info, otherInfo) {
+				return fmt.Errorf("source is the same folder as watched folder %q", other.Name)
+			}
+		}
 	}
 	overlap, err := ingest.PathsOverlap(ctx, watch.Source, d.VaultRoot)
 	if err != nil && !ingest.CheckoutPathMissing(err) {

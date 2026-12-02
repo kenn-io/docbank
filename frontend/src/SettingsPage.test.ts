@@ -673,6 +673,37 @@ it("keeps exclusions that hold line breaks when the folder changes", async () =>
   });
 });
 
+it("edits and removes exclusions with line breaks", async () => {
+  const folder = {
+    name: "inbox",
+    source: "/imports",
+    destination: "/Inbox",
+    tags: [],
+    exclude: ["private\nnotes", "Icon\r", "cache"],
+    exclude_patterns: [],
+    default_excludes: true,
+  };
+  const save = vi.fn((body: Record<string, unknown>) =>
+    Response.json({ items: [body], revision: "new", restart_required: true }),
+  );
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [folder], revision: "old", restart_required: false }),
+    "PUT /api/v1/settings/watches": save,
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.input(screen.getByLabelText("Literal exclusions with line breaks 1"), {
+    target: { value: "private\\nletters" },
+  });
+  await fireEvent.input(screen.getByLabelText("Literal exclusions with line breaks 2"), {
+    target: { value: "" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save.mock.calls[0]?.[0]).toMatchObject({ exclude: ["cache", "private\nletters"] });
+});
+
 it.each([
   [
     "Inbox",
