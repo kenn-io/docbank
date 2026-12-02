@@ -77,6 +77,7 @@
   let adding = $state(false);
   let loading = $state(true);
   let busy = $state(false);
+  let tagPending = $state(false);
   let error = $state("");
   let notice = $state("");
   let destinationError = $state("");
@@ -118,6 +119,7 @@
     }
   }
   function edit(watch: api.WatchSettings, isNew = false) {
+    tagPending = false;
     form = { ...watch, tags: [...watch.tags] };
     revision = saved?.revision ?? "";
     adding = isNew;
@@ -133,7 +135,7 @@
       : "";
   }
   async function save(remove = false) {
-    if (!form) return;
+    if (!form || busy || tagPending) return;
     busy = true;
     error = destinationError = "";
     try {
@@ -222,6 +224,7 @@
             value=""
             {session}
             {onauthfailure}
+            bind:pending={tagPending}
             tags={tags.items}
             disabled={tags.loading || (!!tags.error && tags.items.length === 0)}
             excludedTagIDs={tags.items
@@ -256,7 +259,9 @@
         >
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         <div class="actions">
-          <Button size="sm" type="submit" tone="info" surface="solid" {busy}>Save</Button>
+          <Button size="sm" type="submit" tone="info" surface="solid" {busy} disabled={tagPending}
+            >Save</Button
+          >
           <Button size="sm" type="button" onclick={() => (form = undefined)}>Cancel</Button>
         </div>
         {#if !adding}<div class="remove">
