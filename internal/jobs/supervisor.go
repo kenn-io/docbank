@@ -44,7 +44,8 @@ type Snapshot struct {
 type state struct {
 	Snapshot
 
-	transient bool
+	transient   bool
+	batchErrors string
 	// worker marks a polling worker that parks in Idle between polls.
 	worker bool
 	// wake is non-nil while the worker is parked in Idle. Settle closes it.
@@ -250,7 +251,7 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 	ctx = context.WithValue(ctx, reportErrorsKey{}, func(message string) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		job.Error, job.ErrorSummary = message, ""
+		job.batchErrors = message
 	})
 	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy bool) {
 		s.mu.Lock()
@@ -402,6 +403,7 @@ func (s *Supervisor) finish(job *state, runErr error) {
 		job.Status = StatusFailed
 		job.Error = boundedError(runErr)
 		job.ErrorSummary = ""
+		job.batchErrors = ""
 		s.logger.Error("background job failed", "job", job.Name, "error", runErr)
 	}
 	if job.transient {
@@ -449,6 +451,12 @@ func (s *Supervisor) Snapshot() []Snapshot {
 	out := make([]Snapshot, 0, len(s.jobs))
 	for _, job := range s.jobs {
 		snapshot := job.Snapshot
+		if job.batchErrors != "" {
+			if snapshot.Error != "" {
+				snapshot.Error += "; "
+			}
+			snapshot.Error += job.batchErrors
+		}
 		if job.FinishedAt != nil {
 			finished := *job.FinishedAt
 			snapshot.FinishedAt = &finished
