@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -134,6 +136,8 @@ func TestDaemonStartsWithRetainedBlobStagingFile(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", vault)
 	stuck := filepath.Join(vault, "blobs", "tmp", "stuck")
 	release := createUnremovableBlobStagingEntry(t, stuck)
+	second := filepath.Join(vault, "blobs", "tmp", "stuck-second")
+	releaseSecond := createUnremovableBlobStagingEntry(t, second)
 
 	var logs bytes.Buffer
 	previous := serveStderr
@@ -147,10 +151,22 @@ func TestDaemonStartsWithRetainedBlobStagingFile(t *testing.T) {
 	stop()
 	assert.Contains(t, logs.String(), "stuck")
 	assert.Contains(t, logs.String(), "blob staging file retained")
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "blob staging file retained") {
+			var record struct {
+				Error string `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(line), &record))
+			assert.Contains(t, record.Error, stuck)
+			assert.Contains(t, record.Error, second)
+			assert.NotContains(t, record.Error, "\n")
+		}
+	}
 	if release != nil {
 		_, err = os.Stat(stuck)
 		require.NoError(t, err)
 		release()
+		releaseSecond()
 		stop = startServe(t)
 		stop()
 		_, err = os.Stat(stuck)
