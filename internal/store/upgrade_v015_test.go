@@ -348,11 +348,10 @@ func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 					released, _ := newReleasedFixtureStore(t, filepath.Join(path, "released.db"), driver.driver, fixture, version)
 					current, _ := newReleasedFixtureStore(t, filepath.Join(path, "current.db"), driver.driver, schemaSQL, version)
 					message := fmt.Sprintf("schema.sql differs from released schema %d; bump currentStorageSchemaVersion and add a cutover adapter", version)
-					changes, after := releasedSchemaChanges(t, released, current)
+					changes, after := releasedSchemaChanges(t, version, released, current)
 					if version == 48 {
 						require.Contains(t, releasedSchemaCatalog(t, released), [2]string{"index", "node_tags_tag"})
 						require.NotContains(t, after, [2]string{"index", "node_tags_tag"})
-						changes = slices.DeleteFunc(changes, func(change string) bool { return change == "changed or missing index node_tags_tag" })
 					}
 					assert.Empty(t, changes)
 					beforeOpen, err := os.Stat(filepath.Join(path, "released.db"))
@@ -374,13 +373,16 @@ func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 	}
 }
 
-func releasedSchemaChanges(t *testing.T, released, candidate *sql.DB) ([]string, map[[2]string][3]string) {
+func releasedSchemaChanges(t *testing.T, version int, released, candidate *sql.DB) ([]string, map[[2]string][3]string) {
 	t.Helper()
 	before := releasedSchemaCatalog(t, released)
 	after := releasedSchemaCatalog(t, candidate)
 	var changes []string
 	for key, object := range before {
 		if after[key] != object {
+			if retiredReleasedIndexAllowed(version, key, after) {
+				continue
+			}
 			changes = append(changes, fmt.Sprintf("changed or missing %s %s", key[0], key[1]))
 		}
 	}
@@ -400,6 +402,20 @@ func releasedSchemaChanges(t *testing.T, released, candidate *sql.DB) ([]string,
 	}
 	slices.Sort(changes)
 	return changes, after
+}
+
+// retiredReleasedIndexAllowed reports whether a released schema version
+// explicitly retired a redundant non-unique index in place in favor of its
+// superseding index in candidate.
+func retiredReleasedIndexAllowed(version int, key [2]string, after map[[2]string][3]string) bool {
+	if version != 48 || key != ([2]string{"index", "node_tags_tag"}) {
+		return false
+	}
+	if _, stillPresent := after[key]; stillPresent {
+		return false
+	}
+	replacement, replaced := after[[2]string{"index", "node_tags_tag_node"}]
+	return replaced && replacement[1] == "node_tags"
 }
 
 func releasedSchemaCatalog(t *testing.T, db *sql.DB) map[[2]string][3]string {
