@@ -1766,7 +1766,7 @@ func TestEmbeddingWorkerHeldFailureDoesNotFenceRun(t *testing.T) {
 			time.Sleep(2 * time.Second)
 		}}
 		worker.gate = concurrentEmbeddingGate{}
-		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic", Descriptor: fake.descriptor.Fingerprint, Model: fake.descriptor.Model}, worker.clock().Add(time.Hour))
+		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, worker.clock().Add(time.Hour))
 		processed, err := worker.RunJob(t.Context(), job.ID)
 		require.True(t, processed)
 		require.NoError(t, err)
@@ -2099,7 +2099,11 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 		require.NoError(t, err)
 	}
 	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-	now = now.Add(time.Minute)
+	now = now.Add(30 * time.Second)
+	_, err = restarted.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
+	now = now.Add(30 * time.Second)
 	processed, err = restarted.ScanOnce(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 3, processed)
@@ -2143,13 +2147,19 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		require.Empty(t, snapshot.Error)
 		require.Empty(t, snapshot.ErrorSummary)
 
-		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic", Descriptor: fake.descriptor.Fingerprint, Model: fake.descriptor.Model}, now.Add(time.Hour))
+		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, now.Add(time.Hour))
 		worker.holds.hold(embeddingCredential{Provider: "provider-two", Binding: "credential:second"}, now.Add(time.Hour))
 		wake <- struct{}{}
 		synctest.Wait()
 		snapshot = supervisor.Snapshot()[0]
 		require.Contains(t, snapshot.Error, fake.descriptor.ID)
 		require.Contains(t, snapshot.Error, "credential:synthetic")
+		require.Contains(t, snapshot.Error, "provider-two")
+		require.Equal(t, embeddingAuthorizationSummary, snapshot.ErrorSummary)
+		now = now.Add(time.Hour)
+		wake <- struct{}{}
+		synctest.Wait()
+		snapshot = supervisor.Snapshot()[0]
 		require.Contains(t, snapshot.Error, "provider-two")
 		require.Equal(t, embeddingAuthorizationSummary, snapshot.ErrorSummary)
 		require.NoError(t, supervisor.Shutdown(t.Context()))

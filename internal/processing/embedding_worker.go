@@ -303,6 +303,7 @@ type EmbeddingWorker struct {
 	reconcile                                      embeddingReconcileState
 	imageRejections                                map[store.ImagePreparationRejectionKey]struct{}
 	pendingReleases                                []EmbeddingWorkClaim
+	recoveredHolds                                 map[embeddingCredential]time.Time
 
 	// injectedWait makes wait replace the idle wait between scans too.
 	injectedWait bool
@@ -311,14 +312,12 @@ type EmbeddingWorker struct {
 const embeddingRejectedKeyRetry = time.Hour
 
 type embeddingCredential struct {
-	Provider   string
-	Binding    string
-	Descriptor string
-	Model      string
+	Provider string
+	Binding  string
 }
 
 func credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredential {
-	return embeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding, Descriptor: binding.Descriptor.Fingerprint, Model: binding.Model}
+	return embeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding}
 }
 
 type embeddingAuthorizationHolds struct {
@@ -348,7 +347,28 @@ func (holds *embeddingAuthorizationHolds) hold(key embeddingCredential, until ti
 	}
 }
 
-// report drops expired holds and shows the rest in Jobs.
+func (holds *embeddingAuthorizationHolds) deadline(key embeddingCredential) time.Time {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	return holds.items[key]
+}
+
+func (holds *embeddingAuthorizationHolds) resolve(key embeddingCredential, deadline, started time.Time) {
+	if deadline.IsZero() || started.Before(deadline) {
+		return
+	}
+	holds.mu.Lock()
+	if holds.items[key] == deadline {
+		delete(holds.items, key)
+	}
+	report := holds.reportChanged
+	holds.mu.Unlock()
+	if report != nil {
+		report()
+	}
+}
+
+// report shows rejected credentials until a retry resolves them.
 func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
@@ -360,12 +380,8 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 	}
 	hasHolds := false
 	for key, next := range holds.items {
-		if !now.Before(next) {
-			delete(holds.items, key)
-			continue
-		}
 		hasHolds = true
-		details = append(details, fmt.Sprintf("embedding provider %s (credential %s, model %s) refused access; next try after %s", key.Provider, key.Binding, key.Model, next.Format(time.RFC3339)))
+		details = append(details, fmt.Sprintf("embedding provider %s (credential %s) refused access; next try after %s", key.Provider, key.Binding, next.Format(time.RFC3339)))
 	}
 	if hasHolds {
 		summaries = append(summaries, embeddingAuthorizationSummary)
@@ -496,7 +512,7 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 		worker.holds.storageErr = nil
 		worker.holds.mu.Unlock()
 		worker.holds.report(ctx, worker.clock().UTC())
-		if processed > 0 {
+		if processed > 0 || worker.reconcile.sweeping {
 			found = true
 			continue
 		}
@@ -510,10 +526,18 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 // idle waits for the next scan. found reports whether a scan since the last
 // wait processed work.
 func (worker *EmbeddingWorker) idle(ctx context.Context, found bool) error {
-	if worker.injectedWait {
-		return worker.wait(ctx, worker.idleDelay)
+	delay := worker.idleDelay
+	worker.holds.mu.Lock()
+	for _, deadline := range worker.holds.items {
+		if remaining := deadline.Sub(worker.clock()); remaining > 0 && remaining < delay {
+			delay = remaining
+		}
 	}
-	return jobs.Idle(ctx, worker.idleDelay, found)
+	worker.holds.mu.Unlock()
+	if worker.injectedWait {
+		return worker.wait(ctx, delay)
+	}
+	return jobs.Idle(ctx, delay, found)
 }
 
 // ScanOnce drains the currently eligible queue snapshot. Each claim is a
@@ -534,6 +558,22 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		found := false
 
 		now := worker.clock()
+		if !reconciled {
+			worker.holds.mu.Lock()
+			for key, deadline := range worker.holds.items {
+				if !now.Before(deadline) && worker.recoveredHolds[key] != deadline {
+					if worker.recoveredHolds == nil {
+						worker.recoveredHolds = make(map[embeddingCredential]time.Time)
+					}
+					worker.recoveredHolds[key] = deadline
+					worker.reconcile = embeddingReconcileState{}
+					worker.reconcileAfter, worker.imageAfter = "", store.ImageReconcilePosition{}
+					worker.reconcileTextDone, worker.reconcileImageDone = false, false
+					worker.reconcileAt = now
+				}
+			}
+			worker.holds.mu.Unlock()
+		}
 		if !reconciled && !now.Before(worker.reconcileAt) && worker.reconcile.settled &&
 			worker.catalog.WriteRevision() == worker.reconcile.revision && (worker.reconcile.expiry.IsZero() || now.Before(worker.reconcile.expiry)) {
 			worker.reconcileAt = now.Add(time.Minute)
@@ -966,12 +1006,15 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			}
 			prior = authorized
 			receipt.ProviderCalls++
+			callStarted := worker.clock().UTC()
+			deadline := worker.holds.deadline(key)
 			batchResult, err = func() (document.EmbeddingResult, error) {
 				defer fence.Close()
 				return document.ExecuteEmbedding(ctx, execution.Provider, batch, authorization)
 			}()
 			closeEmbeddingInputs(execution.Inputs)
 			if err == nil {
+				worker.holds.resolve(key, deadline, callStarted)
 				batchResult = normalizeEmbeddingProviderResult(batch, batchResult)
 				break
 			}
@@ -982,6 +1025,9 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInvalidResponse, err
 			}
 			classification, retryAfter := execution.Classify(err)
+			if classification != EmbeddingProviderAuthorization {
+				worker.holds.resolve(key, deadline, callStarted)
+			}
 			if classification == EmbeddingProviderInvalidResponse {
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInvalidResponse, err
 			}

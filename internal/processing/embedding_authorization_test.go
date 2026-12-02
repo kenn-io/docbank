@@ -122,7 +122,7 @@ func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
 	require.Zero(t, counter.prepares, "held documents should not load and prepare input")
 }
 
-func TestEmbeddingHoldDoesNotBlockOtherModel(t *testing.T) {
+func TestEmbeddingHoldBlocksSameCredentialAcrossModels(t *testing.T) {
 	t.Parallel()
 	f := newEmbeddingWorkerFixture(t)
 	bad := f.work("bad", document.EmbeddingInputRenditionChunk, "rejected")
@@ -145,7 +145,7 @@ func TestEmbeddingHoldDoesNotBlockOtherModel(t *testing.T) {
 	worker := f.worker(t)
 	_, err = worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.Contains(t, f.catalog.heads, headKey(good), "a model-specific rejection must not block another model")
+	require.NotContains(t, f.catalog.heads, headKey(good), "a rejected credential must hold every model using it")
 }
 
 func TestEmbeddingHoldPreservesStorageWarning(t *testing.T) {
@@ -171,6 +171,29 @@ func TestEmbeddingHoldPreservesStorageWarning(t *testing.T) {
 		snapshot := supervisor.Snapshot()[0]
 		require.Contains(t, snapshot.ErrorSummary, "storage")
 		require.Contains(t, snapshot.ErrorSummary, "embedding provider")
+		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
+}
+
+func TestEmbeddingRecoveryFinishesDiscoveryPagesBeforeIdle(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newEmbeddingWorkerFixture(t)
+		pages := 0
+		f.catalog.reconcilePage = func(request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error) {
+			pages++
+			if request.After == "" {
+				return store.EmbeddingReconcileResult{Next: "next"}, nil
+			}
+			return store.EmbeddingReconcileResult{}, nil
+		}
+		worker := f.worker(t)
+		worker.injectedWait = true
+		worker.wait = func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() }
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, supervisor.StartWorker("process:embeddings", worker.Run))
+		synctest.Wait()
+		require.Equal(t, 2, pages)
 		require.NoError(t, supervisor.Shutdown(t.Context()))
 	})
 }
