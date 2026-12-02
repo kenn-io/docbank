@@ -123,7 +123,20 @@ func (service *Service) enqueueRendition(
 	inputBinding string,
 	explicitStart bool,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
-	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding)
+	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, explicitStart, nil)
+}
+
+func (service *Service) enqueuePreparedRendition(
+	ctx context.Context,
+	node store.Node,
+	version store.ContentVersion,
+	profile configuredProfile,
+	authorization store.ProviderOperationAuthorizationRequest,
+	inputBinding string,
+	explicitStart bool,
+	prior *preparedRendition,
+) (store.RenditionJob, store.RenditionJobWaiter, error) {
+	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding, prior)
 	if err != nil {
 		return store.RenditionJob{}, store.RenditionJobWaiter{}, err
 	}

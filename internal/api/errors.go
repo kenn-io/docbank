@@ -75,9 +75,9 @@ func transformHumaError(_ huma.Context, _ string, value any) (any, error) {
 			continue
 		}
 		message := strings.ToValidUTF8(detail.Error(), "\ufffd")
-		if privatePasswordValidation(detail) {
+		if privateValidation(detail, "pdf_password") {
 			message = "invalid PDF password"
-		} else if privateMediaValidation(detail) {
+		} else if privateValidation(detail, "canonical_url", "reference_url") {
 			message = "invalid media reference body"
 		}
 		envelope.Errors = append(envelope.Errors, message)
@@ -85,30 +85,17 @@ func transformHumaError(_ huma.Context, _ string, value any) (any, error) {
 	return envelope, nil
 }
 
-func privatePasswordValidation(detail *huma.ErrorDetail) bool {
-	if strings.HasSuffix(detail.Location, ".pdf_password") {
-		return true
-	}
+func privateValidation(detail *huma.ErrorDetail, fields ...string) bool {
 	values, ok := detail.Value.(map[string]any)
-	if !ok || !strings.HasPrefix(detail.Location, "body") {
-		return false
+	for _, field := range fields {
+		if strings.HasSuffix(detail.Location, "."+field) {
+			return true
+		}
+		if _, exists := values[field]; ok && exists && strings.HasPrefix(detail.Location, "body") {
+			return true
+		}
 	}
-	_, exists := values["pdf_password"]
-	return exists
-}
-
-func privateMediaValidation(detail *huma.ErrorDetail) bool {
-	if strings.HasSuffix(detail.Location, ".canonical_url") ||
-		strings.HasSuffix(detail.Location, ".reference_url") {
-		return true
-	}
-	values, ok := detail.Value.(map[string]any)
-	if !ok || !strings.HasPrefix(detail.Location, "body") {
-		return false
-	}
-	_, canonical := values["canonical_url"]
-	_, reference := values["reference_url"]
-	return canonical || reference
+	return false
 }
 
 var storeErrCodes = []struct {

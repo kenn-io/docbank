@@ -601,7 +601,7 @@ func TestLocalTextPermanentFailureLeavesSweep(t *testing.T) {
 				profile := setup.Service.profiles[setup.Selected]
 				version, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
 				require.NoError(t, err)
-				_, err = setup.Service.runRendition(t.Context(), node, version, setup.Selected, profile, setup.Service.principal, setup.Service.scope, nil)
+				_, err = setup.Service.runRendition(t.Context(), node, version, setup.Selected, profile, setup.Service.principal, setup.Service.scope, nil, nil)
 				require.NoError(t, err)
 				binding := profile.portable.Embeddings[0]
 				generation, err := setup.Service.chunkEmbeddingGeneration(t.Context(), version, profile, binding)

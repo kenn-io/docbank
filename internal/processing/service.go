@@ -904,17 +904,15 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	if request.PlanFingerprint == "" || request.PlanFingerprint != plan.Fingerprint {
 		return Job{}, ErrPlanChanged
 	}
+	var prepared *preparedRendition
 	if request.PDFPassword != "" && profile.portable.Rendition != nil {
 		ctx = context.WithValue(ctx, pdfPasswordKey{}, request.PDFPassword)
-		capability, err := service.inspectPlannedRendition(ctx, node, version, profile)
-		if err != nil {
-			return Job{}, err
-		}
-		if capability.Reason == media.CapabilityReasonPDFPasswordRequired {
-			return Job{}, ErrPDFPasswordIncorrect
-		}
-		if !capability.Eligible {
-			return Job{}, &PDFSourceIneligibleError{Err: fmt.Errorf("%w: %s", ErrSourceIneligible, capability.Reason)}
+		if profileRenditionInput(profile) == document.RenditionInputOriginalFile {
+			result, err := service.prepareRendition(ctx, node, version, profile)
+			if err != nil {
+				return Job{}, err
+			}
+			prepared = &result
 		}
 	}
 	photo := profileRenditionInput(profile) == document.RenditionInputDerivedUpload
@@ -973,7 +971,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	}
 	if profile.portable.Rendition != nil && !request.runOptions.directOnly {
 		var renditionRun renditionRun
-		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, renditionProgress)
+		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, prepared, renditionProgress)
 		if announced.ID != "" {
 			var cancel context.CancelFunc
 			ctx, cancel = service.continueRun(ctx)
@@ -1270,7 +1268,7 @@ func (service *Service) profileConsentGrants(profile configuredProfile, expiresA
 type renditionRun struct{ jobID, waiterID, attachmentID, authorizationGrantID string }
 
 func (service *Service) runRendition(ctx context.Context, node store.Node, version store.ContentVersion,
-	profileName string, profile configuredProfile, principal, scope string, onEnqueued func(renditionRun),
+	profileName string, profile configuredProfile, principal, scope string, prepared *preparedRendition, onEnqueued func(renditionRun),
 ) (renditionRun, error) {
 	var source mediaSourceBinding
 	if _, supplied := suppliedInputKind(profileName); supplied {
@@ -1289,13 +1287,13 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 	if err != nil {
 		return renditionRun{}, err
 	}
-	job, waiter, err := service.enqueueRendition(ctx, node, version, profile,
+	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile,
 		store.ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
 			ProfileFingerprint:      profile.record.Fingerprint,
 			DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload)
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}
@@ -2312,14 +2310,20 @@ type preparedRendition struct {
 }
 
 func (service *Service) prepareExecutableRendition(ctx context.Context, node store.Node, version store.ContentVersion,
-	profile configuredProfile, inputBinding string,
+	profile configuredProfile, inputBinding string, prior *preparedRendition,
 ) (preparedRendition, error) {
 	if profileRenditionInput(profile) == document.RenditionInputDerivedUpload {
 		return service.prepareExecutablePhotoDescription(ctx, version, profile, inputBinding)
 	}
-	prepared, err := service.prepareRendition(ctx, node, version, profile)
-	if err != nil {
-		return preparedRendition{}, err
+	var prepared preparedRendition
+	if prior != nil {
+		prepared = *prior
+	} else {
+		var err error
+		prepared, err = service.prepareRendition(ctx, node, version, profile)
+		if err != nil {
+			return preparedRendition{}, err
+		}
 	}
 	prepared.identity.Upload.InputBinding = inputBinding
 	if _, _, err := document.CanonicalRenditionExecutionIdentityV1(prepared.identity); err != nil {
@@ -2515,10 +2519,18 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 	if err != nil {
 		return providerExecution{}, err
 	}
-	if capability.Reason == media.CapabilityReasonPDFPasswordRequired && withUpload {
-		return providerExecution{}, ErrPDFPasswordRequired
+	if capability.Reason == media.CapabilityReasonPDFPasswordRequired {
+		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
+			return providerExecution{}, ErrPDFPasswordIncorrect
+		}
+		if withUpload {
+			return providerExecution{}, ErrPDFPasswordRequired
+		}
 	}
 	if !capability.Eligible && capability.Reason != media.CapabilityReasonPDFPasswordRequired {
+		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
+			return providerExecution{}, &PDFSourceIneligibleError{Err: fmt.Errorf("%w: %s", ErrSourceIneligible, capability.Reason)}
+		}
 		return providerExecution{}, fmt.Errorf("%w: %s", ErrSourceIneligible, capability.Reason)
 	}
 	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)

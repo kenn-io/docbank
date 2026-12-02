@@ -324,6 +324,9 @@ func TestPDFTextPasswordRun(t *testing.T) {
 	request := StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, PDFPassword: "wrong"}
 	_, err = service.Start(t.Context(), request)
 	require.ErrorIs(t, err, ErrPDFPasswordIncorrect)
+	active, err := service.ProfileConsentActive(t.Context(), name)
+	require.NoError(t, err)
+	require.False(t, active)
 	type result struct {
 		job Job
 		err error
@@ -369,4 +372,27 @@ func TestPDFTextPasswordRun(t *testing.T) {
 	plan, err = service.Plan(t.Context(), selector)
 	require.NoError(t, err)
 	require.Equal(t, "pdf_password_required", plan.RenditionIneligibleReason)
+}
+
+//nolint:paralleltest // PDFium accounts for process-wide RSS.
+func TestPDFTextPasswordAdmissionReusesInspection(t *testing.T) {
+	fixture := newPublicationFixture(t)
+	name, profile, err := NewPDFTextProfile()
+	require.NoError(t, err)
+	provider := &passwordCountingProvider{RenditionProvider: profile.RenditionProvider, passwords: []string{}, supported: true}
+	profile.RenditionProvider = provider
+	service := newPDFTextService(t, fixture, profile)
+	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "open", "owner", 128)
+	require.NoError(t, err)
+	node := replacePDFSource(t, fixture, data)
+	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	provider.calls = 0
+	var inspectionsAtEnqueue int
+	_, err = service.StartWithProgress(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, PDFPassword: "open"}, func(Job) {
+		inspectionsAtEnqueue = provider.calls
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, inspectionsAtEnqueue)
 }
