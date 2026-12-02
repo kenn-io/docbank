@@ -59,9 +59,9 @@ func TestUploadInactivityDeadlineFailure(t *testing.T) {
 
 func TestUploadInactivityRoutes(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"upload", "replacement", "mailbox", "transfer", "package", "header", "header-key", "boundary"} {
+	for _, kind := range []string{"upload", "push", "replacement", "mailbox", "transfer", "package", "header", "header-key", "boundary"} {
 		for _, stalled := range []bool{true, false} {
-			if !stalled && kind != "upload" {
+			if !stalled && (kind == "header" || kind == "header-key" || kind == "boundary") {
 				continue
 			}
 			name := "progress"
@@ -80,10 +80,10 @@ func TestUploadInactivityRoutes(t *testing.T) {
 					headers.Set(api.BlobSizeHeader, strconv.Itoa(len(raw)))
 					prefix, suffix := "", ""
 					switch kind {
-					case "upload", "header", "header-key", "boundary":
+					case "upload", "push", "header", "header-key", "boundary":
 						method = http.MethodPost
 						path = fmt.Sprintf("/api/v1/uploads?parent_id=%d&name=test.txt", catalog.RootID())
-						if kind == "header" || kind == "header-key" || kind == "boundary" {
+						if kind != "upload" {
 							path = "/api/v1/push/uploads?parent_path=%2F&name=test.txt&push_name=laptop&source_ref=test.txt&run_id=00000000-0000-4000-8000-000000000001"
 						}
 						headers.Set("Content-Type", "multipart/form-data; boundary=test")
@@ -128,7 +128,7 @@ func TestUploadInactivityRoutes(t *testing.T) {
 					synctest.Wait()
 					if stalled {
 						gc := make(chan int, 1)
-						if kind == "upload" {
+						if kind != "header" && kind != "header-key" {
 							gcReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/gc", strings.NewReader(`{"run":true}`))
 							require.NoError(t, err)
 							gcReq.Header.Set("Content-Type", "application/json")
@@ -159,7 +159,7 @@ func TestUploadInactivityRoutes(t *testing.T) {
 						require.Contains(t, logs.String(), "route="+strings.Split(path, "?")[0])
 						require.Contains(t, logs.String(), fmt.Sprintf("bytes=%d", len(partial)))
 						_ = writer.Close()
-						if kind == "upload" {
+						if kind != "header" && kind != "header-key" {
 							require.Equal(t, http.StatusOK, <-gc)
 							resp, bodyText := do(t, server, http.MethodPost, "/api/v1/nodes", nil, map[string]any{"parent_id": catalog.RootID(), "name": "after", "kind": "dir"})
 							require.Equal(t, http.StatusCreated, resp.StatusCode, strings.TrimSpace(bodyText))
