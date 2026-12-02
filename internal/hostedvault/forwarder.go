@@ -30,6 +30,10 @@ const Prefix = "/hosted"
 // handshakeLimit bounds the handshake document a service returns.
 const handshakeLimit = 16 << 10
 
+// handshakeTimeout bounds the handshake, including for an upload or download
+// that otherwise has no deadline. Requests for the same vault wait for it.
+const handshakeTimeout = 30 * time.Second
+
 // approvalPoll is how long the daemon repeats a provider's "waiting for
 // approval" answer before it runs the helper again. A page that sends many
 // requests at once then starts one helper, not one for each request.
@@ -461,7 +465,8 @@ func (a asker) refused(response provider.Response) *refusal {
 }
 
 func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Connection, vault uuid.UUID, upload bool) error {
-	if open.request == nil {
+	fresh := open.request == nil
+	if fresh {
 		discover, err := provider.NewDiscoverRequest(connection)
 		if err != nil {
 			return err
@@ -521,7 +526,12 @@ func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Co
 		// the same open and Close can end it.
 		return a.refused(response)
 	default:
-		open.request = nil
+		if fresh {
+			open.request = nil
+		} else {
+			// An earlier ask may have been granted with its answer lost.
+			a.forwarder.abandon(ctx, open)
+		}
 		return a.refused(response)
 	}
 }
@@ -554,13 +564,13 @@ func (a asker) renew(ctx context.Context, open *vaultOpen) error {
 		// Forward nothing meanwhile.
 		return a.refused(response)
 	}
-	// The open is over. The next request starts a new one.
+	// The open is over. The next request starts a new one. The credential
+	// may still work until it expires, so the open is ended first.
+	a.forwarder.abandon(ctx, open)
 	if response.Status == provider.StatusConflict {
 		// The service issued a newer credential whose answer was lost.
-		a.forwarder.abandon(ctx, open)
 		return refuse(http.StatusServiceUnavailable, "open_replaced", "Docbank is opening the vault again; try again")
 	}
-	open.end()
 	return a.refused(response)
 }
 
@@ -580,6 +590,8 @@ func (f *Forwarder) grant(open *vaultOpen, access provider.Access) {
 // Docbank opened, before any document request goes there. The caller holds
 // open.mu.
 func (f *Forwarder) handshake(ctx context.Context, open *vaultOpen) error {
+	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, open.access.Mount+"/vault", nil)
 	if err != nil {
 		return err

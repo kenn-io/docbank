@@ -698,3 +698,63 @@ func TestForwarderServesOnlyTheActionsTheProviderGranted(t *testing.T) {
 		require.Len(t, service.operations(), 5)
 	})
 }
+
+// stallingTransport never answers; a request ends only when its context does.
+type stallingTransport struct{}
+
+func (stallingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	<-request.Context().Done()
+	return nil, request.Context().Err()
+}
+
+// An upload has no deadline, so a service that never answers the first-contact
+// check would otherwise hold it, and every request waiting for the vault,
+// forever.
+func TestForwarderGivesUpOnAVaultThatNeverAnswersFirstContact(t *testing.T) {
+	t.Parallel()
+	service := newHostingService(t)
+	service.approved = true
+	synctest.Test(t, func(t *testing.T) {
+		forwarder := hostedvault.New(hostedvault.Options{
+			Providers: service.providers, Exchange: service.exchange, Now: service.clock,
+			Client: &http.Client{Transport: stallingTransport{}},
+		})
+		defer func() { assert.NoError(t, forwarder.Close(context.WithoutCancel(t.Context()))) }()
+		added := serve(t, forwarder, http.MethodPost, service.path("/api/v1/uploads?parent_path=/&name=a.txt"), "hello")
+		requireRefused(t, added, http.StatusBadGateway, "vault_unreachable")
+	})
+}
+
+// A provider that refuses to renew an open, or refuses an open whose earlier
+// answer was lost, may leave its credential working. Docbank ends that open.
+func TestForwarderEndsAnOpenTheProviderRefusesToContinue(t *testing.T) {
+	t.Parallel()
+	get := func(forwarder *hostedvault.Forwarder, service *hostingService) *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	}
+
+	t.Run("renewal", func(t *testing.T) {
+		t.Parallel()
+		service := newHostingService(t)
+		service.approved = true
+		forwarder := service.forwarder(t)
+		require.Equal(t, http.StatusOK, get(forwarder, service).Code)
+		service.advance(credentialLife * 3 / 4)
+		service.refusals, service.refusal = 1, provider.StatusDenied
+		requireRefused(t, get(forwarder, service), http.StatusForbidden, "access_denied")
+		require.Equal(t, []provider.Operation{"discover", "open", "renew", "release"}, service.operations())
+		require.Empty(t, service.opens)
+	})
+
+	t.Run("lost open", func(t *testing.T) {
+		t.Parallel()
+		service := newHostingService(t)
+		service.approved, service.loseOpen = true, true
+		service.refusals, service.refusal = 1, provider.StatusDenied
+		forwarder := service.forwarder(t)
+		requireRefused(t, get(forwarder, service), http.StatusServiceUnavailable, "provider_unavailable")
+		requireRefused(t, get(forwarder, service), http.StatusForbidden, "access_denied")
+		require.Equal(t, []provider.Operation{"discover", "open", "open", "release"}, service.operations())
+		require.Empty(t, service.opens)
+	})
+}
