@@ -96,7 +96,7 @@ func TestDaemonRecoversSemanticSpaceEmbeddingJob(t *testing.T) {
 		plan, err := service.Plan(t.Context(), selector)
 		require.NoError(t, err)
 		job, err := service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-		require.ErrorContains(t, err, "embedding provider key retry is delayed")
+		require.ErrorIs(t, err, processing.ErrEmbeddingAuthorizationHeld)
 		require.Len(t, job.EmbeddingJobIDs, 1)
 		failed, err := catalog.EmbeddingJobByID(t.Context(), job.EmbeddingJobIDs[0])
 		require.NoError(t, err)

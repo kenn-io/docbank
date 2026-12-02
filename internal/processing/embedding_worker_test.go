@@ -1880,6 +1880,7 @@ func checkEmbeddingWorkerReportsCancellationAndCleanupFailure(t *testing.T, make
 func TestEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T) {
 	t.Parallel()
 	checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t, newPublicationFixture)
+	t.Run("face completion", func(t *testing.T) { checkFaceEmbeddingCompletionStorageError(t, newFaceEmbeddingFixture) })
 }
 
 func checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T, makeFixture publicationFixtureFactory) {
@@ -2141,6 +2142,7 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		snapshot := supervisor.Snapshot()[0]
 		require.Contains(t, snapshot.Error, fake.descriptor.ID)
 		require.Contains(t, snapshot.Error, "credential:synthetic")
+		require.NotContains(t, snapshot.Error, "secret provider response")
 		require.Equal(t, embeddingAuthorizationSummary, snapshot.ErrorSummary)
 		now = now.Add(time.Hour)
 		wake <- struct{}{}
@@ -2149,6 +2151,7 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		require.Empty(t, snapshot.Error)
 		require.Empty(t, snapshot.ErrorSummary)
 
+		enqueueEmbeddingSiblings(t, fixture, request)
 		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, now.Add(time.Hour))
 		worker.holds.hold(embeddingCredential{Provider: "provider-two", Binding: "credential:second"}, now.Add(time.Hour))
 		wake <- struct{}{}
@@ -2162,9 +2165,33 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		wake <- struct{}{}
 		synctest.Wait()
 		snapshot = supervisor.Snapshot()[0]
+		require.NotContains(t, snapshot.Error, "credential:synthetic")
 		require.Contains(t, snapshot.Error, "provider-two")
 		require.Equal(t, embeddingAuthorizationSummary, snapshot.ErrorSummary)
 		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
+	t.Run("storage and authorization", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newEmbeddingWorkerFixture(t)
+			f.catalog.reconcileError = func() error { return errors.New("synthetic storage failure") }
+			registry := NewEmbeddingRuntimeRegistry()
+			require.NoError(t, registry.Register(f.descriptor.Fingerprint, authorizationTestRuntime{EmbeddingRuntime: f.runtime, reached: make(chan struct{}), release: make(chan struct{})}))
+			f.runtimeRegistry = registry
+			background := f.worker(t)
+			background.wait = func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() }
+			supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+			require.NoError(t, supervisor.StartWorker("process:embeddings", background.Run))
+			synctest.Wait()
+			direct := newEmbeddingWorkerFixture(t)
+			direct.catalog.enqueue(direct.work("bad", document.EmbeddingInputRenditionChunk, "rejected"))
+			direct.runtimeRegistry = registry
+			_, err := direct.worker(t).ScanOnce(t.Context())
+			require.NoError(t, err)
+			snapshot := supervisor.Snapshot()[0]
+			require.Contains(t, snapshot.ErrorSummary, "storage")
+			require.Contains(t, snapshot.ErrorSummary, "embedding provider")
+			require.NoError(t, supervisor.Shutdown(t.Context()))
+		})
 	})
 }
 
@@ -2905,4 +2932,5 @@ func TestEmbeddingWorkerStopsLaterBatchesWhenCredentialBecomesHeld(t *testing.T)
 	require.Error(t, err)
 	require.Equal(t, store.EmbeddingFailureAuthorization, code)
 	require.Equal(t, 1, fixture.runtime.callCount(work.Binding.Name))
+	require.Equal(t, 1, fixture.catalog.authorizeCalls, "the held batch must not begin egress")
 }

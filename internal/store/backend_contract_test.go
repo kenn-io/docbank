@@ -2233,6 +2233,10 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEmbeddingJobReleaseSemantics(t, newPostgresQueryStore)
 		}},
+		{"EmbeddingAuthorizationRequeueResetsClaimCount", func(t *testing.T) { t.Helper(); checkEmbeddingAuthorizationRequeueResetsClaimCount(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkEmbeddingAuthorizationRequeueResetsClaimCount(t, newPostgresQueryStore)
+		}},
 		{"EmbeddingJobAbandonmentPreservesSuccessorClaim", func(t *testing.T) { t.Helper(); checkEmbeddingJobAbandonmentPreservesSuccessorClaim(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkEmbeddingJobAbandonmentPreservesSuccessorClaim(t, newPostgresQueryStore)

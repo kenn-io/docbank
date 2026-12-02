@@ -346,7 +346,7 @@ func (c *fakeIndexCatalog) RetireEmptyVectorIndexHead(context.Context, string, t
 	return nil
 }
 
-func TestIndexWorkerRunRetriesTransientErrorsWithCappedBackoff(t *testing.T) {
+func TestIndexWorkerRunRetriesTransientErrorsWithCappedDelay(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		catalog, space := newIndexCatalogFixture(t)

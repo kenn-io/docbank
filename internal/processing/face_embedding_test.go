@@ -156,11 +156,21 @@ func checkFaceEmbeddingBoxesAndNilResults(t *testing.T, open faceEmbeddingFixtur
 
 func TestFaceEmbeddingCompletionStorageFailure(t *testing.T) {
 	t.Parallel()
-	x := newFaceEmbeddingFixture(t, true)
+	checkFaceEmbeddingCompletionStorageError(t, newFaceEmbeddingFixture)
+}
+
+func checkFaceEmbeddingCompletionStorageError(t *testing.T, open faceEmbeddingFixtureFactory) {
+	t.Helper()
+	x := open(t, true)
 	x.enable(t)
+	x.worker.reconcileAt = time.Time{}
 	x.worker.catalog = &failingFaceCompletionCatalog{Store: x.f.catalog, err: errors.New("synthetic storage outage")}
 	_, err := x.worker.ScanOnce(t.Context())
 	require.ErrorIs(t, err, ErrEmbeddingPersistence)
+	x.worker.catalog = x.f.catalog
+	processed, err := x.worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, processed)
 }
 
 type failingFaceCompletionCatalog struct {

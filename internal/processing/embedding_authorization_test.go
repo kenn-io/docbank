@@ -28,9 +28,13 @@ func (r authorizationTestRuntime) Prepare(ctx context.Context, work EmbeddingWor
 	e, err := r.EmbeddingRuntime.Prepare(ctx, work)
 	if err == nil {
 		e.Provider = authorizationTestProvider{EmbeddingProvider: e.Provider, name: work.Binding.Name, reached: r.reached, release: r.release, status: r.status}
-		e.Classify = func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }
+		e.Classify = r.Classify
 	}
 	return e, err
+}
+
+func (authorizationTestRuntime) Classify(error) (EmbeddingProviderFailure, time.Duration) {
+	return EmbeddingProviderAuthorization, 0
 }
 
 type authorizationTestProvider struct {
@@ -145,33 +149,6 @@ func TestEmbeddingHoldScopesProviderRefusal(t *testing.T) {
 			require.Equal(t, tc.otherModelRuns, found)
 		})
 	}
-}
-
-func TestEmbeddingHoldPreservesStorageWarning(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		f := newEmbeddingWorkerFixture(t)
-		f.catalog.reconcileError = func() error { return errors.New("synthetic storage failure") }
-		background := f.worker(t)
-		background.wait = func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() }
-		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
-		require.NoError(t, supervisor.StartWorker("process:embeddings", background.Run))
-		synctest.Wait()
-		require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, "storage")
-
-		direct := newEmbeddingWorkerFixture(t)
-		bad := direct.work("bad", document.EmbeddingInputRenditionChunk, "rejected")
-		direct.catalog.enqueue(bad)
-		direct.runtimeRegistry = authorizationTestRuntime{EmbeddingRuntime: direct.runtime, reached: make(chan struct{}), release: make(chan struct{})}
-		worker := direct.worker(t)
-		worker.holds = background.holds
-		_, err := worker.ScanOnce(t.Context())
-		require.NoError(t, err)
-		snapshot := supervisor.Snapshot()[0]
-		require.Contains(t, snapshot.ErrorSummary, "storage")
-		require.Contains(t, snapshot.ErrorSummary, "embedding provider")
-		require.NoError(t, supervisor.Shutdown(t.Context()))
-	})
 }
 
 func TestEmbeddingHoldSurvivesTransientProbe(t *testing.T) {

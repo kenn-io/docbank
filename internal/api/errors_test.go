@@ -95,11 +95,13 @@ func TestProcessingErrorsPreserveRenditionOutcomes(t *testing.T) {
 		err    error
 		code   string
 		detail string
+		status int
 	}{
-		{processing.ErrRenditionFailed, "rendition_failed", ""},
-		{fmt.Errorf("%w: %w: open /synthetic/private/passwords.txt: permission denied", processing.ErrRenditionOperatorRequired, processing.ErrPDFPasswordsUnreadable), "rendition_operator_required", "PDF passwords file can't be read; check media.pdf_passwords_file"},
-		{processing.ErrRenditionOperatorRequired, "rendition_operator_required", "document rendition requires operator intervention"},
-		{vectorindex.ErrSimilarSearchScoringBudgetExceeded, "similar_search_too_large", ""},
+		{processing.ErrRenditionFailed, "rendition_failed", "", 0},
+		{fmt.Errorf("%w: %w: open /synthetic/private/passwords.txt: permission denied", processing.ErrRenditionOperatorRequired, processing.ErrPDFPasswordsUnreadable), "rendition_operator_required", "PDF passwords file can't be read; check media.pdf_passwords_file", 0},
+		{processing.ErrRenditionOperatorRequired, "rendition_operator_required", "document rendition requires operator intervention", 0},
+		{vectorindex.ErrSimilarSearchScoringBudgetExceeded, "similar_search_too_large", "", 0},
+		{processing.ErrEmbeddingAuthorizationHeld, "embedding_authorization_held", processing.ErrEmbeddingAuthorizationHeld.Error(), http.StatusServiceUnavailable},
 	} {
 		mapped := &Error{}
 		require.ErrorAs(t, fromProcessingError(test.err), &mapped)
@@ -107,14 +109,8 @@ func TestProcessingErrorsPreserveRenditionOutcomes(t *testing.T) {
 		if test.detail != "" {
 			assert.Equal(t, test.detail, mapped.Detail)
 		}
+		if test.status != 0 {
+			assert.Equal(t, test.status, mapped.Status)
+		}
 	}
-}
-
-func TestProcessingErrorPreservesEmbeddingAuthorizationHold(t *testing.T) {
-	t.Parallel()
-	mapped := &Error{}
-	require.ErrorAs(t, fromProcessingError(processing.ErrEmbeddingAuthorizationHeld), &mapped)
-	assert.Equal(t, http.StatusServiceUnavailable, mapped.Status)
-	assert.Equal(t, "embedding_authorization_held", mapped.Code)
-	assert.Contains(t, mapped.Detail, "restart")
 }
