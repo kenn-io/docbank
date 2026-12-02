@@ -358,7 +358,7 @@ func (holds *embeddingAuthorizationHolds) resolve(key embeddingCredential, deadl
 		return
 	}
 	holds.mu.Lock()
-	if holds.items[key] == deadline {
+	if holds.items[key].Equal(deadline) {
 		delete(holds.items, key)
 	}
 	report := holds.reportChanged
@@ -369,7 +369,7 @@ func (holds *embeddingAuthorizationHolds) resolve(key embeddingCredential, deadl
 }
 
 // report shows rejected credentials until a retry resolves them.
-func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) {
+func (holds *embeddingAuthorizationHolds) report(ctx context.Context) {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
 	var details []string
@@ -476,7 +476,7 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 		return errors.New("embedding worker is nil")
 	}
 	worker.holds.mu.Lock()
-	worker.holds.reportChanged = func() { worker.holds.report(ctx, worker.clock().UTC()) }
+	worker.holds.reportChanged = func() { worker.holds.report(ctx) }
 	worker.holds.mu.Unlock()
 	defer func() {
 		worker.holds.mu.Lock()
@@ -500,7 +500,7 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 			worker.holds.mu.Lock()
 			worker.holds.storageErr = err
 			worker.holds.mu.Unlock()
-			worker.holds.report(ctx, worker.clock().UTC())
+			worker.holds.report(ctx)
 			delay := min(max(worker.retryBaseDelay, worker.idleDelay)*(1<<min(storageFailures-1, 15)), worker.maxRetryDelay)
 			if err := worker.wait(ctx, delay); err != nil {
 				return err
@@ -511,7 +511,7 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 		worker.holds.mu.Lock()
 		worker.holds.storageErr = nil
 		worker.holds.mu.Unlock()
-		worker.holds.report(ctx, worker.clock().UTC())
+		worker.holds.report(ctx)
 		if processed > 0 || worker.reconcile.sweeping {
 			found = true
 			continue
@@ -667,7 +667,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			worker.holds.mu.Lock()
 			worker.holds.storageErr = nil
 			worker.holds.mu.Unlock()
-			worker.holds.report(ctx, worker.clock().UTC())
+			worker.holds.report(ctx)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
