@@ -338,7 +338,8 @@ func openVaultWithCatalog(
 	if _, err := emailmime.RecoverStale(ctx, layout.BlobTmpDir()); err != nil {
 		return nil, err
 	}
-	if err := blobs.CleanTmp(); err != nil {
+	retained, cleanErr := blobs.CleanTmp()
+	if err := errors.Join(cleanErr, retained); err != nil {
 		return nil, err
 	}
 	vault := &Vault{

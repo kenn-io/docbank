@@ -113,8 +113,10 @@ breaking mutual exclusion. Restore retries therefore ignore the retained file
 when applying the empty-target rule.
 
 Startup calls `blob.CleanTmp` while the daemon holds the exclusive vault lock.
-No other Docbank process can be writing those temporary files at that point, so
-cleanup needs no separate lock or retry policy.
+It logs files it cannot remove and retries them on the next start. A symlinked
+staging folder still stops startup. Embedded vault opens fail if cleanup cannot
+remove a staging entry. No other Docbank process can be writing those temporary
+files at that point, so cleanup needs no separate lock.
 
 The lock implementation is platform-specific without changing the contract.
 Unix retries interrupted `flock` calls, while Windows uses non-blocking shared

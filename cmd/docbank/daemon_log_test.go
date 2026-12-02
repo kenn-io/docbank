@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -125,4 +128,37 @@ func TestDaemonDiscoverySucceedsWhenStderrBlocked(t *testing.T) {
 	logged := bw.String()
 	assert.Contains(t, logged, `"msg":"docbank daemon listening"`)
 	assert.Contains(t, logged, `"msg":"docbank daemon shutting down"`)
+}
+
+func TestDaemonStartsWithRetainedBlobStagingFile(t *testing.T) {
+	vault := t.TempDir()
+	t.Setenv("DOCBANK_HOME", vault)
+	stuck := filepath.Join(vault, "blobs", "tmp", "stuck")
+	createUnremovableBlobStagingEntry(t, stuck)
+	second := filepath.Join(vault, "blobs", "tmp", "stuck-second")
+	createUnremovableBlobStagingEntry(t, second)
+
+	var logs bytes.Buffer
+	previous := serveStderr
+	serveStderr = &logs
+	t.Cleanup(func() { serveStderr = previous })
+	stop := startServe(t)
+	_, info, ok, err := daemonconn.Find(t.Context(), vault)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.True(t, info.OK)
+	stop()
+	var warningFound bool
+	for line := range strings.SplitSeq(logs.String(), "\n") {
+		if strings.Contains(line, "blob staging file retained") {
+			warningFound = true
+			var record struct {
+				Error string `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(line), &record))
+			assert.Contains(t, record.Error, stuck)
+			assert.NotContains(t, record.Error, "\n")
+		}
+	}
+	require.True(t, warningFound, "blob staging warning was not logged")
 }

@@ -512,7 +512,7 @@ func TestOpenStreamDetectsLooseCorruption(t *testing.T) {
 	require.ErrorIs(t, stream.Close(), packstore.ErrContentMismatch)
 }
 
-func TestRemoveAndCleanTmp(t *testing.T) {
+func TestRemove(t *testing.T) {
 	bs := newTestBlobStore(t)
 	hash, _, err := bs.WriteContext(t.Context(), strings.NewReader("bye"))
 	require.NoError(t, err)
@@ -523,12 +523,36 @@ func TestRemoveAndCleanTmp(t *testing.T) {
 	assert.False(t, ok)
 	// Removing a missing blob is not an error (GC re-run reconciles).
 	require.NoError(t, bs.Remove(hash))
+}
 
-	// CleanTmp clears stragglers from crashed writes.
-	stray := filepath.Join(bs.dir, "tmp", "blob-123456")
+func TestCleanTmpKeepsGoingPastUnremovableEntry(t *testing.T) {
+	bs := newTestBlobStore(t)
+	stray := filepath.Join(bs.dir, "tmp", "blob-1")
+	stuck := filepath.Join(bs.dir, "tmp", "a-stuck")
+	second := filepath.Join(bs.dir, "tmp", "b-blocked")
 	require.NoError(t, os.WriteFile(stray, []byte("partial"), 0o600))
-	require.NoError(t, bs.CleanTmp())
+	// A non-empty directory stands in for a file held open on Windows.
+	for _, path := range []string{stuck, second} {
+		require.NoError(t, os.Mkdir(path, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(path, "inner"), []byte("partial"), 0o600))
+	}
+
+	retained, err := bs.CleanTmp()
+	require.NoError(t, err)
+	require.ErrorContains(t, retained, stuck)
+	require.ErrorContains(t, retained, second)
 	_, err = os.Stat(stray)
+	assert.True(t, os.IsNotExist(err))
+
+	for _, path := range []string{stuck, second} {
+		require.NoError(t, os.Remove(filepath.Join(path, "inner")))
+	}
+	retained, err = bs.CleanTmp()
+	require.NoError(t, err)
+	require.NoError(t, retained)
+	_, err = os.Stat(stuck)
+	assert.True(t, os.IsNotExist(err))
+	_, err = os.Stat(second)
 	assert.True(t, os.IsNotExist(err))
 }
 
@@ -610,8 +634,9 @@ func TestCleanTmpRefusesSymlinkedTmpDir(t *testing.T) {
 	require.NoError(t, os.RemoveAll(tmp))
 	require.NoError(t, os.Symlink(outside, tmp))
 
-	require.Error(t, bs.CleanTmp())
-	_, err := os.Stat(victim)
+	_, err := bs.CleanTmp()
+	require.Error(t, err)
+	_, err = os.Stat(victim)
 	assert.NoError(t, err, "file behind the symlink must survive")
 }
 
