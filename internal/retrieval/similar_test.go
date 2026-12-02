@@ -1,7 +1,6 @@
 package retrieval
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -72,8 +71,7 @@ func TestSimilarStoredMetricsNoEncoderAndLeaseCleanup(t *testing.T) {
 			generation, err := vectorindex.BuildGeneration(manifest, []document.VectorSetV1{set}, vectorindex.Options{})
 			require.NoError(t, err)
 			backend.authority.VectorSpace.Descriptor = descriptor
-			backend.authority.Opened, err = vectorindex.OpenGeneration(bytes.NewReader(generation.Bytes()), int64(len(generation.Bytes())))
-			require.NoError(t, err)
+			backend.authority.Opened = generation
 			backend.authority.Lease.Generation.IndexManifestChecksum = manifest.Checksum
 			backend.authority.ANNRows = []vectorindex.RowIdentity{{SetID: id, InputKey: "near", InputChecksum: set.InputChecksums[1]}, {SetID: id, InputKey: "far", InputChecksum: set.InputChecksums[2]}}
 			b := &similarBackendStub{retrievalBackendStub: backend, sources: []vectorindex.RowIdentity{{SetID: id, InputKey: "source", InputChecksum: set.InputChecksums[0]}}}
