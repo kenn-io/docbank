@@ -347,30 +347,37 @@ func (c *fakeIndexCatalog) RetireEmptyVectorIndexHead(context.Context, string, t
 
 func TestIndexWorkerRunRetriesTransientErrorsWithBoundedBackoff(t *testing.T) {
 	t.Parallel()
-	for _, failures := range []int{2, 3} {
-		synctest.Test(t, func(t *testing.T) {
-			catalog, _ := newIndexCatalogFixture(t)
-			catalog.spaces = nil
-			catalog.listFailures = failures
-			catalog.listErr = errors.New("synthetic transient discovery failure")
-			worker := newIndexWorkerForTest(t, catalog)
-			worker.retryable = func(err error) bool { return errors.Is(err, catalog.listErr) }
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-			defer cancel()
-			started := time.Now()
-			err := worker.Run(ctx)
-			require.GreaterOrEqual(t, len(catalog.listTimes), 3)
-			require.Equal(t, time.Millisecond, catalog.listTimes[1].Sub(started))
-			require.Equal(t, 3*time.Millisecond, catalog.listTimes[2].Sub(started))
-			if failures == 3 {
-				require.ErrorIs(t, err, catalog.listErr)
-				require.Len(t, catalog.listTimes, 3)
-			} else {
-				require.ErrorIs(t, err, context.DeadlineExceeded)
-				require.Greater(t, len(catalog.listTimes), 3, "the worker continues after a transient error clears")
-			}
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		catalog, space := newIndexCatalogFixture(t)
+		catalog.spaces = nil
+		catalog.listFailures = 18
+		catalog.listErr = errors.New("synthetic transient discovery failure")
+		worker := newIndexWorkerForTest(t, catalog)
+		worker.retryable = func(err error) bool { return errors.Is(err, catalog.listErr) }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started := time.Now()
+		done := make(chan error, 1)
+		go func() { done <- worker.Run(ctx) }()
+		synctest.Wait()
+		catalog.spaces = []string{space}
+		time.Sleep(131071*time.Millisecond + 2*time.Minute)
+		synctest.Wait()
+		require.GreaterOrEqual(t, len(catalog.listTimes), 19)
+		for i := range 18 {
+			require.Equal(t, time.Duration((1<<i)-1)*time.Millisecond, catalog.listTimes[i].Sub(started))
+		}
+		require.Equal(t, 2*time.Minute, catalog.listTimes[18].Sub(catalog.listTimes[17]))
+		lease, err := worker.Acquire(ctx, space, "test-reader")
+		require.NoError(t, err)
+		neighbors, err := lease.Search([]float32{1, 0}, 1)
+		require.NoError(t, err)
+		require.Len(t, neighbors, 1)
+		assert.Equal(t, catalog.source.Members[0].VectorSetID, neighbors[0].SetID)
+		require.NoError(t, lease.Release(ctx))
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
 }
 
 func TestIndexWorkerRunDoesNotHideCleanupFailureBehindMembershipDrift(t *testing.T) {

@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -34,14 +33,15 @@ func TestStartVectorIndexWorkerUsesSupervisorLifecycle(t *testing.T) {
 }
 
 func TestVectorIndexRetryPolicyClassifiesStoreFailures(t *testing.T) {
-	retryable := vectorIndexRetryPolicy(store.DefaultSQLiteDriver().IsBusy)
+	retryable := vectorIndexRetryPolicy()
 	for _, testCase := range []struct {
 		name  string
 		cause error
 		want  bool
 	}{
 		{"temporarily unavailable", fmt.Errorf("reading vector payload: %w", packstore.ErrStoreUnavailable), true},
-		{"physically missing", packstore.ErrPhysicalMissing, false},
+		{"physically missing", packstore.ErrPhysicalMissing, true},
+		{"unclassified storage error", errors.New("storage unavailable"), true},
 		{"corrupt", packstore.ErrPhysicalCorrupt, false},
 		{"fenced", packstore.ErrStoreFenced, false},
 		{"unavailable and corrupt", errors.Join(packstore.ErrStoreUnavailable, packstore.ErrPhysicalCorrupt), false},
