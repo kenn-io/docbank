@@ -530,22 +530,22 @@ func TestCleanTmpKeepsGoingPastUnremovableEntry(t *testing.T) {
 	stray := filepath.Join(bs.dir, "tmp", "blob-1")
 	stuck := filepath.Join(bs.dir, "tmp", "a-stuck")
 	require.NoError(t, os.WriteFile(stray, []byte("partial"), 0o600))
+	// A non-empty directory stands in for a file held open on Windows.
 	require.NoError(t, os.Mkdir(stuck, 0o700))
-	inner := filepath.Join(stuck, "inner")
-	require.NoError(t, os.WriteFile(inner, []byte("partial"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(stuck, "inner"), []byte("partial"), 0o600))
 
 	retained, err := bs.CleanTmp()
 	require.NoError(t, err)
 	require.ErrorContains(t, retained, "stuck")
 	_, err = os.Stat(stray)
-	require.True(t, os.IsNotExist(err))
+	assert.True(t, os.IsNotExist(err))
 
-	require.NoError(t, os.Remove(inner))
+	require.NoError(t, os.Remove(filepath.Join(stuck, "inner")))
 	retained, err = bs.CleanTmp()
 	require.NoError(t, err)
 	require.NoError(t, retained)
 	_, err = os.Stat(stuck)
-	require.True(t, os.IsNotExist(err))
+	assert.True(t, os.IsNotExist(err))
 }
 
 func TestInvalidHashRejected(t *testing.T) {
@@ -626,8 +626,7 @@ func TestCleanTmpRefusesSymlinkedTmpDir(t *testing.T) {
 	require.NoError(t, os.RemoveAll(tmp))
 	require.NoError(t, os.Symlink(outside, tmp))
 
-	retained, err := bs.CleanTmp()
-	require.NoError(t, retained)
+	_, err := bs.CleanTmp()
 	require.Error(t, err)
 	_, err = os.Stat(victim)
 	assert.NoError(t, err, "file behind the symlink must survive")

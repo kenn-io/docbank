@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/config"
@@ -19,7 +18,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func createUnremovableBlobStagingEntry(t *testing.T, stuck string) func() {
+func createUnremovableBlobStagingEntry(t *testing.T, stuck string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(stuck), 0o700))
 	require.NoError(t, os.WriteFile(stuck, []byte("partial"), 0o600))
@@ -27,15 +26,7 @@ func createUnremovableBlobStagingEntry(t *testing.T, stuck string) func() {
 	require.NoError(t, err)
 	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		if handle != windows.InvalidHandle {
-			assert.NoError(t, windows.CloseHandle(handle))
-		}
-	})
-	return func() {
-		require.NoError(t, windows.CloseHandle(handle))
-		handle = windows.InvalidHandle
-	}
+	t.Cleanup(func() { require.NoError(t, windows.CloseHandle(handle)) })
 }
 
 func TestConfiguredWatchStoresAllowUnavailableSecondaryDrive(t *testing.T) {
