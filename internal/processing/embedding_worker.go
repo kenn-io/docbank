@@ -668,14 +668,6 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 	}
 	processed := 0
 	reconciled := false
-	pending, err := worker.catalog.EmbeddingProviderRetryPending(ctx, worker.descriptorFingerprints)
-	if err != nil {
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		return 0, ErrEmbeddingPersistence
-	}
-	worker.reportProviderRetry(ctx, pending)
 	for {
 		if err := ctx.Err(); err != nil {
 			return processed, err
@@ -760,6 +752,14 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			}
 			reconciled = true
 		}
+		pending, err := worker.catalog.EmbeddingProviderRetryPending(ctx, worker.descriptorFingerprints)
+		if err != nil {
+			if ctx.Err() != nil {
+				return processed, ctx.Err()
+			}
+			return processed, ErrEmbeddingPersistence
+		}
+		worker.reportProviderRetry(ctx, pending)
 		held := worker.holds.report(ctx, now)
 		if err := worker.gate.MutateContext(ctx, func() error {
 			var err error
@@ -783,7 +783,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		}
 		processed++
 		jobs.ReportBusy(ctx, true)
-		err := worker.processClaim(ctx, claim, work)
+		err = worker.processClaim(ctx, claim, work)
 		jobs.ReportBusy(ctx, false)
 		if err == nil && len(worker.pendingReleases) == 0 {
 			worker.holds.mu.Lock()
