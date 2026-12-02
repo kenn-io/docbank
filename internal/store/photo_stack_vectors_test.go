@@ -174,8 +174,9 @@ func TestPhotoStackColdReaderUsesOneConnection(t *testing.T) {
 	index.add(record, vector)
 	index.generation(t, "one-connection")
 	f.s.db.SetMaxOpenConns(1)
-	require.NoError(t, f.s.withReadTx(t.Context(), func(tx *sql.Tx) error {
-		reader, err := f.s.newPhotoStackVectorReader(t.Context(), tx)
+	ctx := f.s.snapshotVectorCache(t.Context())
+	require.NoError(t, f.s.withReadTx(ctx, func(tx *sql.Tx) error {
+		reader, err := f.s.newPhotoStackVectorReader(ctx, tx)
 		if err == nil {
 			require.Len(t, reader.indexes, 1)
 		}

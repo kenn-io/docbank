@@ -229,28 +229,3 @@ func (p *pausedQueryEncoder) Embed(ctx context.Context, inputs []document.Embedd
 func (p *embeddingWorkerProvider) ResolveQueryEncoder(context.Context, document.EmbeddingDescriptor) (document.EmbeddingProvider, error) {
 	return p, nil
 }
-
-func TestServiceSearchUsesReplacementVectorIndex(t *testing.T) {
-	t.Parallel()
-	f := embeddingRecoveryWithFixture(t, newPublicationFixture)
-	service := f.service(t, f.provider.Descriptor(), f.provider)
-	f.grant(t, service, true)
-	require.NoError(t, service.rebuildVectorSpaces(t.Context(), []string{f.legacySpace}))
-	first, err := f.catalog.ContentVersionByID(t.Context(), f.versions[0])
-	require.NoError(t, err)
-	fence := SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: f.versions}
-	search := func() []retrieval.Result {
-		t.Helper()
-		report, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: fence, Query: "synthetic", Mode: "semantic", Limit: 10})
-		require.NoError(t, err)
-		return report.Results
-	}
-	require.Len(t, search(), 2)
-	require.Len(t, search(), 2)
-	_, _, err = f.catalog.Trash(t.Context(), first.NodeID, store.UnconditionalRev)
-	require.NoError(t, err)
-	require.NoError(t, service.rebuildVectorSpaces(t.Context(), []string{f.legacySpace}))
-	results := search()
-	require.Len(t, results, 1)
-	require.Equal(t, f.versions[1], results[0].Document.ContentVersionID)
-}

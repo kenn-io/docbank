@@ -926,21 +926,10 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	_, err := s.AcquireSemanticSearchAuthority(t.Context(), profile.Fingerprint,
 		record.BindingID, "unindexed-reader", time.Now().UTC(), time.Minute, SearchOptions{})
 	require.ErrorIs(t, err, ErrVectorIndexUnavailable)
-	set, _, err := document.DecodeVectorSetV1(record.VectorSet.Payload, document.VectorBounds{
-		MaxRows: 100, MaxDimension: record.VectorSpace.Descriptor.Dimension,
-		MaxBytes: len(record.VectorSet.Payload),
-	})
-	require.NoError(t, err)
-	manifest, err := vectorindex.NewManifest([]string{record.VectorSet.ID})
-	require.NoError(t, err)
-	generation, err := vectorindex.BuildGeneration(manifest, []document.VectorSetV1{set}, vectorindex.Options{})
-	require.NoError(t, err)
 	source, err := s.CaptureVectorIndexSource(t.Context(), record.VectorSpace.ID)
 	require.NoError(t, err)
-	stored := VectorIndexGenerationRecord{ID: hashVectorIndexTest("semantic-search-generation"),
-		VectorSpaceID: record.VectorSpace.ID, SourceManifestChecksum: source.ManifestChecksum,
-		IndexManifestChecksum: generation.Metadata().Manifest.Checksum, Bytes: generation.Bytes(),
-		RowCount: generation.Metadata().RowCount, BuiltAt: embeddingCatalogTime}
+	stored := semanticIndexFixture(t, "semantic-search-generation", record, source, time.Now().UTC())
+	stored.BuiltAt = embeddingCatalogTime
 	require.NoError(t, putVectorIndexGenerationForTest(t, s, stored))
 	var byteLoads atomic.Int64
 	ready := make(chan struct{})
@@ -993,9 +982,6 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID,
 		authority.Lease.FencingToken, now))
 
-	s.photoStackVectorsMu.Lock()
-	s.photoStackVectors = nil
-	s.photoStackVectorsMu.Unlock()
 	stored.ID = hashVectorIndexTest("corrupt-semantic-search-generation")
 	stored.Bytes = []byte("corrupt")
 	require.NoError(t, putVectorIndexGenerationForTest(t, s, stored))
