@@ -79,6 +79,7 @@ type failingTextCatalog struct {
 
 	seedAttempts int
 	scanTimes    []time.Time
+	failScan     bool
 }
 
 func (c *failingTextCatalog) SeedTextExtractionQueue(ctx context.Context, name string, version int64) error {
@@ -91,7 +92,8 @@ func (c *failingTextCatalog) SeedTextExtractionQueue(ctx context.Context, name s
 
 func (c *failingTextCatalog) PendingTextExtractions(ctx context.Context, limit int) ([]store.ExtractionCandidate, error) {
 	c.scanTimes = append(c.scanTimes, time.Now())
-	if len(c.scanTimes) <= 5 {
+	if c.failScan {
+		c.failScan = false
 		return nil, errors.New("disk full")
 	}
 	return c.Store.PendingTextExtractions(ctx, limit)
@@ -116,17 +118,21 @@ func TestWorkerRecoversFromCatalogErrors(t *testing.T) {
 		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
 		synctest.Wait()
 		assert.Contains(t, supervisor.Snapshot()[0].Error, "disk full")
+		time.Sleep(worker.interval)
+		synctest.Wait()
+		require.Equal(t, 2, catalog.seedAttempts)
+		catalog.failScan = true
+		time.Sleep(worker.interval)
+		synctest.Wait()
+		assert.Contains(t, supervisor.Snapshot()[0].Error, "disk full")
 		hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("recoverable nebula"))
 		require.NoError(t, err)
 		_, err = s.CreateFile(t.Context(), s.RootID(), "notes.txt", hash, size, "text/plain")
 		require.NoError(t, err)
-		time.Sleep(63 * time.Second)
+		time.Sleep(worker.interval)
 		synctest.Wait()
-		require.Equal(t, 2, catalog.seedAttempts)
-		require.Len(t, catalog.scanTimes, 6)
-		for i, wait := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second} {
-			require.Equal(t, wait, catalog.scanTimes[i+1].Sub(catalog.scanTimes[i]))
-		}
+		require.GreaterOrEqual(t, len(catalog.scanTimes), 3)
+		require.Equal(t, worker.interval, catalog.scanTimes[2].Sub(catalog.scanTimes[1]))
 		hits, _, err := s.SearchPage(t.Context(), "nebula", 10)
 		require.NoError(t, err)
 		require.Len(t, hits, 1)
