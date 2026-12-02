@@ -13,13 +13,13 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 )
 
-func skillsTestServer(t *testing.T, options ServerOptions) *Server {
+func skillsTestServer(t *testing.T) *Server {
 	t.Helper()
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		t.Error("guide operation attempted daemon access")
 		return nil, errors.New("synthetic unavailable daemon")
 	}, func(*daemonconn.Connection) error { return nil })
-	return newServerWithOptionsAndDaemon(testImplementation(), options, lease)
+	return newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 }
 
 func skillsCall(t *testing.T, server *Server, arguments map[string]any) map[string]any {
@@ -30,7 +30,7 @@ func skillsCall(t *testing.T, server *Server, arguments map[string]any) map[stri
 }
 
 func TestSkillsCatalogAndGuidesWithoutDaemon(t *testing.T) {
-	server := skillsTestServer(t, ServerOptions{})
+	server := skillsTestServer(t)
 	catalog := skillsCall(t, server, map[string]any{})
 	entries, ok := objectField(t, catalog, "structuredContent")["skills"].([]any)
 	require.True(t, ok)
@@ -60,13 +60,13 @@ func TestSkillsCatalogAndGuidesWithoutDaemon(t *testing.T) {
 }
 
 func TestSkillsUnknownName(t *testing.T) {
-	server := skillsTestServer(t, ServerOptions{})
+	server := skillsTestServer(t)
 	result := skillsCall(t, server, map[string]any{"name": "unknown"})
 	require.Equal(t, true, result["isError"])
 }
 
 func TestSkillsRejectMalformedArguments(t *testing.T) {
-	server := skillsTestServer(t, ServerOptions{})
+	server := skillsTestServer(t)
 	for _, args := range []map[string]any{{"name": false}, {"path": "workflow"}} {
 		response := exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "docbank_skills", "arguments": args}))
 		wireErr := decodeWireError(t, response)
@@ -76,7 +76,7 @@ func TestSkillsRejectMalformedArguments(t *testing.T) {
 }
 
 func TestSkillsHTTPAuthenticatedCall(t *testing.T) {
-	server := skillsTestServer(t, ServerOptions{})
+	server := skillsTestServer(t)
 	handler, err := server.HTTPTransportHandler(HTTPOptions{BearerToken: testMCPBearer})
 	require.NoError(t, err)
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1/mcp",
