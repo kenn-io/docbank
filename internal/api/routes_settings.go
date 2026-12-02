@@ -51,7 +51,7 @@ func registerSettingsRoutes(api huma.API, d Deps, _ *gate) {
 		}
 	}
 	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, _ *struct{}) (*restartOutput, error) {
-		if err := requireLoopbackPeer(ctx, "Docbank can only be restarted on this computer"); err != nil {
+		if err := requireLoopbackPeer(ctx, "Run docbank daemon restart on the computer running Docbank, then sign in again."); err != nil {
 			return nil, err
 		}
 		var status LocalTextStatus

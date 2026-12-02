@@ -57,11 +57,33 @@
       history.replaceState(history.state, "", `${location.pathname}${location.search}#${active}`);
   });
 
+  // The selected category past the narrow strip's edge scrolls into view.
+  let page = $state<HTMLDivElement>();
+  $effect(() => {
+    void active;
+    page
+      ?.querySelector(`[aria-current="true"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+
+  // A scrolled strip fades its start edge too, so a cut label reads as more to scroll.
+  let navScrolled = $state(false);
+  $effect(() => {
+    const nav = page?.querySelector<HTMLElement>(".kit-settings__nav");
+    if (!nav) return;
+    const update = () => (navScrolled = nav.scrollLeft > 0);
+    update();
+    nav.addEventListener("scroll", update, { passive: true });
+    return () => nav.removeEventListener("scroll", update);
+  });
+
   const meaning = $derived(searchByMeaning.status);
   const meaningRow = $derived(rowState(meaning, searchByMeaning.pending));
   let restarting = $state(false);
   let restartError = $state("");
   let restartStarted = $state(false);
+  // Set when the server only restarts for the computer running Docbank.
+  let restartHint = $state("");
 
   $effect(() => {
     if (active === "search-by-meaning") return untrack(onreadsearchbymeaning);
@@ -83,6 +105,7 @@
   async function restart(): Promise<void> {
     restarting = true;
     restartError = "";
+    restartHint = "";
     restartStarted = false;
     try {
       await generated.restartForSettings({ session });
@@ -91,6 +114,8 @@
       if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
       else if (cause instanceof APIError && cause.code === "restart_not_required")
         onreadsearchbymeaning();
+      else if (cause instanceof APIError && cause.code === "loopback_only")
+        restartHint = errorText(cause);
       else restartError = errorText(cause);
     } finally {
       restarting = false;
@@ -98,7 +123,7 @@
   }
 </script>
 
-<div class="settings-page">
+<div class="settings-page" class:nav-scrolled={navScrolled} bind:this={page}>
   <SettingsLayout {categories} bind:active>
     {#snippet panel(id)}
       {#if id === "backups"}
@@ -122,11 +147,13 @@
   <SettingsSection title="Search by meaning">
     <div class="meaning">
       {#if meaningRow}
-        <div class="row">
+        <div class="row" class:restart={meaning?.restart_required}>
           <SearchByMeaningRow
             state={meaningRow}
             itemNoun="documents"
-            labels={meaning?.restart_required ? { on: "Restart required" } : { keepsIndex: "" }}
+            labels={meaning?.restart_required
+              ? { name: "", on: "Restart required" }
+              : { name: "", keepsIndex: "" }}
             readonly={meaningRow.kind === "ollama"}
             onturnon={onturnonsearchbymeaning}
             onusebuiltin={() => {}}
@@ -143,14 +170,22 @@
         <Button size="sm" onclick={() => onreadsearchbymeaning()}>Try again</Button>
       {/if}
       {#if meaning?.restart_required}
-        <Button
-          tone="info"
-          surface="soft"
-          busy={restarting}
-          busyLabel="Restarting"
-          disabled={restartStarted}
-          onclick={() => void restart()}>Restart Docbank</Button
-        >
+        {#if restartHint}
+          <p class="hint" role="status">
+            {#each restartHint.split("docbank daemon restart") as part, i}{#if i}<code
+                  >docbank daemon restart</code
+                >{/if}{part}{/each}
+          </p>
+        {:else}
+          <Button
+            tone="info"
+            surface="soft"
+            busy={restarting}
+            busyLabel="Restarting"
+            disabled={restartStarted}
+            onclick={() => void restart()}>Restart Docbank</Button
+          >
+        {/if}
         {#if restartStarted}
           <p class="status" role="status">Continuing in a new window</p>
         {/if}
@@ -180,21 +215,27 @@
     justify-self: stretch;
   }
 
+  /* The section title names the setting, so the row leads with its state. */
   .row :global(.kit-search-by-meaning) {
-    grid-template-columns: minmax(9rem, 13rem) max-content max-content;
+    grid-template-columns: max-content max-content;
     justify-content: start;
+    align-items: baseline;
     column-gap: var(--space-6);
   }
 
   .row :global(.kit-search-by-meaning__name) {
-    font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-medium);
+    display: none;
   }
 
-  .row :global(.kit-search-by-meaning__line),
-  .row :global(.kit-search-by-meaning__warning),
-  .row :global(.kit-search-by-meaning__progress) {
-    grid-column: 2 / -1;
+  .row :global(.kit-search-by-meaning__action) {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  /* A pending restart is an action still owed, not a healthy state. */
+  .restart :global(.kit-chip--tone-success) {
+    background: color-mix(in srgb, var(--accent-amber) 15%, transparent);
+    color: color-mix(in srgb, var(--accent-amber) 65%, var(--text-primary));
   }
 
   .row :global(.kit-chip--tone-muted) {
@@ -202,23 +243,48 @@
   }
 
   @media (max-width: 760px) {
-    .row :global(.kit-search-by-meaning) {
-      grid-template-columns: max-content max-content;
+    /* Keep the heading on its own row so only the categories scroll. */
+    .settings-page :global(.kit-settings__sidebar) {
+      flex-direction: column;
+      align-items: stretch;
+      gap: var(--space-3);
+      overflow-x: hidden;
     }
 
-    .row :global(.kit-search-by-meaning__name) {
-      grid-column: 1 / -1;
+    /* The strip runs to the sidebar's edges and fades out at both ends, so a
+       label cut by either edge dissolves instead of stopping short. Each fade is
+       wide enough that a cut category visibly trails off, and the scroll padding
+       keeps a selected category clear of both. Nothing shows in the outer gutter,
+       so a sliver of a cut letter can't sit alone at either edge. Unscrolled,
+       the start fade only covers the padding, so the first label shows whole. */
+    .settings-page :global(.kit-settings__nav) {
+      --fade: calc(2 * var(--space-8));
+      --fade-start: var(--space-5);
+      gap: var(--space-1);
+      margin-inline: calc(-1 * var(--space-5));
+      padding-inline: var(--space-5) var(--fade);
+      scroll-padding-inline: var(--fade);
+      overflow-x: auto;
+      scrollbar-width: none;
+      mask-image: linear-gradient(
+        to right,
+        transparent var(--space-5),
+        #000 var(--fade-start),
+        #000 calc(100% - var(--fade)),
+        transparent calc(100% - var(--space-5))
+      );
     }
 
-    .row :global(.kit-search-by-meaning__action) {
-      grid-column: 2;
-      grid-row: auto;
+    .nav-scrolled :global(.kit-settings__nav) {
+      --fade-start: var(--fade);
     }
 
-    .row :global(.kit-search-by-meaning__line),
-    .row :global(.kit-search-by-meaning__warning),
-    .row :global(.kit-search-by-meaning__progress) {
-      grid-column: 1 / -1;
+    .settings-page :global(.kit-settings__nav-item) {
+      padding-inline: var(--space-3);
+    }
+
+    .settings-page :global(.kit-settings__nav::-webkit-scrollbar) {
+      display: none;
     }
   }
 
@@ -241,5 +307,18 @@
 
   .error {
     color: var(--accent-red);
+  }
+
+  .hint {
+    color: var(--text-secondary);
+    line-height: 1.6;
+  }
+
+  .hint code {
+    padding: 0.1em 0.4em;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-hover);
+    font-size: 0.85em;
+    white-space: nowrap;
   }
 </style>

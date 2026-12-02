@@ -9,6 +9,7 @@
     TextInput,
   } from "@kenn-io/kit-ui";
   import * as generated from "./generated/docbank.js";
+  import { createBackupSnapshot } from "./generated/docbank.js";
   import { APIError } from "./api-transport.js";
   import { formatDate } from "./format.js";
   import SettingsField from "./SettingsField.svelte";
@@ -93,7 +94,7 @@
     backupError = "";
     backup = { folder: folder ?? "", at: "" };
     try {
-      const snapshot = await generated.createBackupSnapshot({}, { session });
+      const snapshot = await createBackupSnapshot({ expected_backup_folder: folder }, { session });
       backup.at = formatDate(snapshot.created_at);
     } catch (cause) {
       backupError = failure(cause);

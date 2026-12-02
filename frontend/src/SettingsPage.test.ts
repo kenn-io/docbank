@@ -124,8 +124,12 @@ it("retries a failed Search by meaning status read", async () => {
 it("opens Protected folders from a direct link", async () => {
   serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
   open("protected-folders");
+  expect(await screen.findByText("No folders are protected")).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(location.hash).toBe("#protected-folders");
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  const selected = within(nav).getByRole("button", { name: "Protected folders" });
+  expect(vi.mocked(selected.scrollIntoView).mock.contexts).toContain(selected);
 });
 
 it("restarts Docbank when Search by meaning needs it", async () => {
@@ -141,6 +145,28 @@ it("restarts Docbank when Search by meaning needs it", async () => {
   expect(await screen.findByText("Continuing in a new window")).toBeTruthy();
   expect(restart.hasAttribute("disabled")).toBe(true);
   expect(fetch).toHaveBeenCalledOnce();
+});
+
+it("shows the server's remote restart instructions", async () => {
+  const detail = "Run docbank daemon restart on the computer running Docbank, then sign in again.";
+  serve({
+    "POST /api/v1/settings/restart": () =>
+      Response.json({ code: "loopback_only", detail }, { status: 403 }),
+  });
+  open("search-by-meaning", { status: restartPending });
+  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
+  await fireEvent.click(restart);
+  const code = await screen.findByText("docbank daemon restart", { selector: "code" });
+  expect(code.closest("[role=status]")?.textContent).toBe(detail);
+  expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("does not repeat the section heading in the restart required row", async () => {
+  open("search-by-meaning", { status: restartPending });
+  const row = (await screen.findByText("Restart required")).closest(".row");
+  expect(row).not.toBeNull();
+  expect(within(row as HTMLElement).queryByText("Search by meaning", { exact: true })).toBeNull();
 });
 
 it("shows a failed restart and re-reads status when none is pending", async () => {
@@ -196,7 +222,9 @@ it("sets up a folder and shows backup status only for that folder", async () => 
   const status = await screen.findByText(/^Backed up /);
   expect(status.textContent).not.toMatch(/files|snap/);
   const post = fetch.mock.calls.find(([, init]) => init?.method === "POST");
-  expect(JSON.parse(String(post?.[1]?.body))).toEqual({});
+  expect(JSON.parse(String(post?.[1]?.body))).toEqual({
+    expected_backup_folder: "/srv/backups/docbank",
+  });
   const snapshot = () => Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z" });
   async function setFolder(value: string) {
     await fireEvent.input(screen.getByLabelText("Folder"), {
@@ -212,6 +240,26 @@ it("sets up a folder and shows backup status only for that folder", async () => 
   await setFolder("/srv/c");
   finish(snapshot());
   await screen.findByRole("button", { name: "Back up now" });
+  expect(screen.queryByText(/^Backed up /)).toBeNull();
+});
+
+it("shows the server's error when the folder changed in another window", async () => {
+  const detail = "Backup folder changed. Refresh settings and try again.";
+  let current = "/srv/a";
+  serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "POST /api/v1/backup/snapshots": (body) =>
+      body.expected_backup_folder === current
+        ? Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z" })
+        : Response.json({ code: "backup_folder_changed", detail }, { status: 409 }),
+  });
+  open();
+  await screen.findByRole("button", { name: "Back up now" });
+  current = "/srv/b";
+  await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(detail);
   expect(screen.queryByText(/^Backed up /)).toBeNull();
 });
 

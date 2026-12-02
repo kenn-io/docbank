@@ -45,6 +45,25 @@ func TestBrowserRestart(t *testing.T) {
 	}
 }
 
+func TestBrowserRestartTellsRemotePeerHowToRestart(t *testing.T) {
+	t.Parallel()
+	ts, live := newTestServer(t, nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/settings/restart", nil)
+	request.Header.Set("X-Api-Key", testAPIKey)
+	request.RemoteAddr = "192.0.2.47:12345"
+
+	response := httptest.NewRecorder()
+	live.Server.Handler().ServeHTTP(response, request)
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	var result struct {
+		Code   string `json:"code"`
+		Detail string `json:"detail"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+	require.Equal(t, "loopback_only", result.Code)
+	require.Equal(t, "Run docbank daemon restart on the computer running Docbank, then sign in again.", result.Detail)
+}
+
 func TestSettingsRejectsBackupFolders(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"vault", "blobs", "parent", "alias", "newer reader", "nonempty"} {
