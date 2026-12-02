@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import {
     Button,
     SearchByMeaningRow,
@@ -52,18 +52,46 @@
     { id: "watched-folders", label: "Watched folders", icon: FolderIcon },
     { id: "protected-folders", label: "Protected folders", icon: ShieldCheckIcon },
   ];
+  let page = $state<HTMLDivElement>();
+  function revealActiveCategory() {
+    if (window.innerWidth <= 760)
+      page
+        ?.querySelector<HTMLElement>('.kit-settings__nav-item[aria-current="true"]')
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  $effect(() => {
+    if (section) void tick().then(revealActiveCategory);
+  });
   $effect(() => {
     if (location.hash !== `#${section}`)
       history.replaceState(history.state, "", `${location.pathname}${location.search}#${section}`);
   });
 
-  // The selected category past the narrow strip's edge scrolls into view.
-  let page = $state<HTMLDivElement>();
+  // Edge state for the narrow strip's fades. A category cut by the start edge
+  // fades up to its own end, so a whole category after it keeps full contrast.
+  // The end fade drops once nothing follows, so the last category shows whole.
   $effect(() => {
-    void section;
-    page
-      ?.querySelector(`[aria-current="true"]`)
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const nav = page?.querySelector<HTMLElement>(".kit-settings__nav");
+    if (!nav) return;
+    const update = () => {
+      const edge = nav.getBoundingClientRect().left;
+      const cut = [...nav.querySelectorAll(".kit-settings__nav-item")]
+        .map((item) => item.getBoundingClientRect())
+        .find((item) => item.left < edge && item.right > edge);
+      if (cut) nav.style.setProperty("--fade-start", `${cut.right - edge}px`);
+      else nav.style.removeProperty("--fade-start");
+      if (nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 1)
+        nav.style.setProperty("--fade-end", "0px");
+      else nav.style.removeProperty("--fade-end");
+    };
+    update();
+    const resize = new ResizeObserver(update);
+    resize.observe(nav);
+    nav.addEventListener("scroll", update, { passive: true });
+    return () => {
+      resize.disconnect();
+      nav.removeEventListener("scroll", update);
+    };
   });
 
   const meaning = $derived(searchByMeaning.status);
@@ -117,6 +145,8 @@
     }
   }
 </script>
+
+<svelte:window onresize={revealActiveCategory} />
 
 <div class="settings-page" bind:this={page}>
   <SettingsLayout {categories} bind:active={section}>

@@ -160,6 +160,7 @@ it.each([
   [
     "accepted",
     async (props: ReturnType<typeof open>, restart: HTMLElement) => {
+      expect(screen.queryByText(/daemon restart/)).toBeNull();
       vi.useFakeTimers();
       await fireEvent.click(restart);
       await tick();
@@ -608,11 +609,27 @@ it("adds a watched folder and offers a restart", async () => {
   await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
   await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Inbox" } });
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  expect((await screen.findAllByText("Restart required")).length).toBe(2);
+  expect(await screen.findByText("Changes pending")).toBeTruthy();
+  expect(screen.getByText("Restart required")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
   await fireEvent.click(screen.getByRole("button", { name: "Remove folder" }));
   expect(screen.getByText("Remove inbox? Archived documents stay in Docbank.")).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: /^Remove$/ }));
   expect(await screen.findByText("No watched folders")).toBeTruthy();
+});
+
+it("reveals the active category on a narrow screen", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], restart_required: false, pending_names: [] }),
+    "GET /api/v1/watches": () => Response.json({ items: [] }),
+    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
+  });
+  open("watched-folders");
+  const category = screen.getByRole("button", { name: "Watched folders" });
+  await waitFor(() =>
+    expect(category.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" }),
+  );
 });

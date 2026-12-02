@@ -196,11 +196,13 @@
       {#if saved.items.length === 0}<p>No watched folders</p>{/if}
       {#each saved.items as watch (watch.name)}
         <div class="watch">
-          <strong>{watch.name}</strong><span>{watch.source} → {watch.destination}</span><span
-            >{watch.tags.join(", ")}</span
-          ><span>{[...watch.exclude, ...watch.exclude_patterns].join(", ")}</span><span
+          <strong>{watch.name}</strong><span
+            ><span>{watch.source}</span> → {watch.destination}</span
+          ><span>{watch.tags.join(", ")}</span><span
+            >{[...watch.exclude, ...watch.exclude_patterns].join(", ")}</span
+          ><span
             >{saved.pending_names.includes(watch.name)
-              ? "Restart required"
+              ? "Changes pending"
               : (running.find((item) => item.name === watch.name)?.job?.status ??
                 "Not running")}</span
           ><Button size="sm" onclick={() => edit(watch)}>Edit</Button>
