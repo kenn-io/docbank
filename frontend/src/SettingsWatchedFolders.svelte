@@ -474,6 +474,10 @@
     border-top: 1px solid var(--border-muted);
     padding-top: var(--space-4);
   }
+  /* Chip text sits about 1px above the pill's center; the extra top padding lowers it. */
+  .restart :global(.kit-chip) {
+    padding-top: var(--space-2);
+  }
   p {
     margin: 0;
   }
