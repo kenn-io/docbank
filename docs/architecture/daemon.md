@@ -237,7 +237,7 @@ Its presence in `docbank jobs` means the daemon can process renditions.
 When a scan or a rendition claim fails, such as on a full disk,
 `extract:plain-text`, `process:vector-indexes`, and `process:renditions` retry
 at a doubling interval up to two minutes.
-If a catalog error stops a claimed conversion, the worker stops renewing its lease; after it expires, the store decides whether to retry the conversion.
+For a claimed conversion, retryable catalog errors retry while the worker renews the lease; a nonretryable error stops the worker.
 `process:vector-indexes` also retries a missing vector payload; only a corrupt
 or fenced pack store stops it as failed.
 Configured watched inboxes add one `watch:<name>` runner each.

@@ -467,6 +467,8 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				if point == "claim" {
 					catalog.claimFailures.Store(1)
 				} else {
+					catalogErr = errSyntheticTransientCatalog
+					catalog.workError = catalogErr
 					catalog.workFailures.Store(1)
 				}
 				worker, err := NewRenditionWorker(RenditionWorkerConfig{
@@ -492,6 +494,40 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRenditionWorkerStopsOnFatalClaimedWorkError(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	profile := workerProcessingProfile(t, provider.Descriptor())
+	fixture.profile = profile
+	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, request)
+	now := time.Now().UTC()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now))
+		queued, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
+		fatalErr := errors.New("synthetic fatal catalog failure")
+		catalog := &transientRenditionCatalog{Store: fixture.catalog, workError: fatalErr}
+		catalog.workFailures.Store(1)
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: newTestOperationGate(), Owner: "rendition-fatal", LeaseDuration: time.Minute, IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("process:renditions", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		synctest.Wait()
+		current, err := fixture.catalog.RenditionJobByID(t.Context(), queued.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.RenditionJobRunning, current.State)
+		state := supervisor.Snapshot()[0]
+		assert.Equal(t, jobs.StatusFailed, state.Status)
+		assert.Contains(t, state.Error, fatalErr.Error())
+	})
 }
 
 func TestRenditionWorkerPreservesWorkErrorAcrossLeaseRetry(t *testing.T) {
