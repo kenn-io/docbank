@@ -93,12 +93,6 @@ func (s *Store) RenditionJobErrorRetryable(err error) bool {
 	return pgconn.SafeToRetry(err) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn)
 }
 
-// RenditionJobCommitUncertain reports a PostgreSQL commit without a server response.
-func (s *Store) RenditionJobCommitUncertain(err error) bool {
-	var state interface{ SQLState() string }
-	return s != nil && s.postgresSchema != "" && errors.Is(err, errCommitTx) && !errors.As(err, &state)
-}
-
 // RenditionJobRequest joins one authorized version/profile waiter to the
 // immutable shared build identity.
 type RenditionJobRequest struct {

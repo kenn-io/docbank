@@ -424,7 +424,7 @@ func TestRenditionWorkerTransientCatalogRetryCancelsCleanly(t *testing.T) {
 
 func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 	t.Parallel()
-	for _, point := range []string{"claim", "claimed read", "uncertain commit"} {
+	for _, point := range []string{"claim", "claimed read", "uncertain claim commit", "uncertain claimed commit"} {
 		t.Run(point, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			provider := newWorkerProvider(t)
@@ -458,8 +458,12 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				case "claimed read":
 					catalog.workError = catalogErr
 					catalog.workFailures.Store(1)
-				case "uncertain commit":
-					catalog.uncertain = true
+				case "uncertain claim commit":
+					catalogErr = errors.New("synthetic uncertain commit")
+					catalog.claimError = catalogErr
+					catalog.claimFailures.Store(1)
+				case "uncertain claimed commit":
+					catalogErr = errors.New("synthetic uncertain commit")
 					catalog.workError = catalogErr
 					catalog.workFailures.Store(1)
 				}
@@ -474,10 +478,6 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				synctest.Wait()
 				state := supervisor.Snapshot()[0]
 				require.Contains(t, state.Error, catalogErr.Error())
-				if point == "uncertain commit" {
-					require.Equal(t, jobs.StatusFailed, state.Status)
-					return
-				}
 				require.Equal(t, jobs.StatusRunning, state.Status)
 				require.Equal(t, "Last attempt failed; retrying automatically.", state.ErrorSummary)
 				time.Sleep(worker.leaseDuration + 2*worker.idleDelay)
@@ -493,6 +493,50 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRenditionWorkerKeepsErrorDuringEmptyPolls(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	profile := workerProcessingProfile(t, provider.Descriptor())
+	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, request)
+	now := time.Now().UTC()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now))
+		_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
+		catalogErr := errors.New("synthetic catalog failure")
+		catalog := &transientRenditionCatalog{Store: fixture.catalog, workError: catalogErr}
+		catalog.workFailures.Store(2)
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: newTestOperationGate(), Owner: "rendition-error", LeaseDuration: time.Minute, IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("process:renditions", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		synctest.Wait()
+		require.Contains(t, supervisor.Snapshot()[0].Error, catalogErr.Error())
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Contains(t, supervisor.Snapshot()[0].Error, catalogErr.Error())
+		time.Sleep(worker.leaseDuration - 2*time.Second + 250*time.Millisecond)
+		synctest.Wait()
+		require.Zero(t, catalog.workFailures.Load())
+		attempts := catalog.claimAttempts.Load()
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		require.Equal(t, attempts, catalog.claimAttempts.Load())
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		require.Greater(t, catalog.claimAttempts.Load(), attempts)
+		time.Sleep(worker.leaseDuration)
+		synctest.Wait()
+		require.Empty(t, supervisor.Snapshot()[0].Error)
+	})
 }
 
 func TestRenditionWorkerStopsLeaseWhileRenewalRetries(t *testing.T) {
@@ -1530,7 +1574,6 @@ type transientRenditionCatalog struct {
 
 	workFailures        atomic.Int32
 	workError           error
-	uncertain           bool
 	claimFailures       atomic.Int32
 	recordFailures      atomic.Int32
 	claimAttempts       atomic.Int32
@@ -1545,10 +1588,6 @@ type transientRenditionCatalog struct {
 	failRecordsForever  bool
 	failRenewalsForever bool
 	claimError          error
-}
-
-func (catalog *transientRenditionCatalog) RenditionJobCommitUncertain(err error) bool {
-	return catalog.uncertain || catalog.Store.RenditionJobCommitUncertain(err)
 }
 
 func (catalog *transientRenditionCatalog) RenditionJobWorkByClaim(

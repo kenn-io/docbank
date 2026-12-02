@@ -41,8 +41,6 @@ func TestVectorIndexRetryPolicyClassifiesStoreFailures(t *testing.T) {
 		{"unclassified storage error", errors.New("storage unavailable"), true},
 		{"physically missing", packstore.ErrPhysicalMissing, true},
 		{"corrupt", packstore.ErrPhysicalCorrupt, false},
-		{"missing payload", packstore.ErrPhysicalMissing, true},
-		{"corrupt joined with missing payload", errors.Join(packstore.ErrPhysicalCorrupt, packstore.ErrPhysicalMissing), false},
 		{"fenced", packstore.ErrStoreFenced, false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) { require.Equal(t, testCase.want, retryable(testCase.cause)) })

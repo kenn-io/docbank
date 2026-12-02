@@ -226,7 +226,6 @@ type renditionWorkerCatalog interface {
 	PublishPhotoDescription(ctx context.Context, claim store.RenditionJobClaim,
 		result *document.RenditionResult, at time.Time) (store.RenditionJobPublication, error)
 	RenditionJobErrorRetryable(err error) bool
-	RenditionJobCommitUncertain(err error) bool
 }
 
 type targetedRenditionWorkerCatalog interface {
@@ -353,9 +352,9 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		jobs.ReportError(ctx, nil)
-		delay = initialDelay
 		if processed {
+			jobs.ReportError(ctx, nil)
+			delay = initialDelay
 			found = true
 			continue
 		}
@@ -720,7 +719,7 @@ func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func(
 			return struct{}{}, backoff.Permanent(ctx.Err())
 		}
 		if !worker.catalog.RenditionJobErrorRetryable(err) {
-			return struct{}{}, backoff.Permanent(worker.catalogError(err))
+			return struct{}{}, backoff.Permanent(&renditionWorkerRetryableError{cause: err})
 		}
 		return struct{}{}, err
 	}, backoff.WithBackOff(backoff.NewConstantBackOff(delay)), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
@@ -741,13 +740,6 @@ func (worker *RenditionWorker) catalogOnce(ctx context.Context, operation func()
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
-	}
-	return worker.catalogError(err)
-}
-
-func (worker *RenditionWorker) catalogError(err error) error {
-	if worker.catalog.RenditionJobCommitUncertain(err) {
-		return renditionWorkerFatal(err)
 	}
 	return &renditionWorkerRetryableError{cause: err}
 }
