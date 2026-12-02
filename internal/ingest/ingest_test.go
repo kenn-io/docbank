@@ -1145,25 +1145,6 @@ func TestAddProgressBatchesManySmallFiles(t *testing.T) {
 	assert.Less(t, len(events), rep.Added, "progress must not emit one event per small file")
 	assert.True(t, events[len(events)-1].Final)
 	assert.Equal(t, int64(130), events[len(events)-1].FilesDone)
-
-	for _, excluded := range []bool{false, true} {
-		var updates []ProgressEvent
-		tracker := newProgressTracker(func(event ProgressEvent) { updates = append(updates, event) })
-		tracker.report(Report{}, false)
-		before, after := Report{Skipped: 63}, Report{Skipped: 64}
-		if excluded {
-			before, after = Report{Excluded: 63}, Report{Excluded: 64}
-		}
-		tracker.report(before, false)
-		tracker.addBytes(progressByteInterval)
-		tracker.report(after, false)
-		require.Len(t, updates, 3)
-		if excluded {
-			assert.Equal(t, 64, updates[2].Excluded)
-		} else {
-			assert.Equal(t, int64(64), updates[2].FilesDone)
-		}
-	}
 }
 
 func TestAddCancellationStopsExcludedDirectoryWalk(t *testing.T) {

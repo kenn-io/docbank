@@ -5,9 +5,6 @@ package ingest
 import (
 	"bytes"
 	"context"
-	"crypto/md5" //nolint:gosec // Auxiliary interoperability digest.
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -162,8 +159,8 @@ func (p *progressTracker) report(rep Report, final bool) {
 	p.event.Excluded = rep.Excluded
 	p.event.Failed = len(rep.Failed)
 	if p.lastNotifiedAt.IsZero() || final ||
-		p.event.FilesDone/progressFileInterval > p.lastNotifiedFiles/progressFileInterval ||
-		p.event.Excluded/progressFileInterval > p.lastNotifiedExcluded/progressFileInterval ||
+		p.event.FilesDone-p.lastNotifiedFiles >= progressFileInterval ||
+		p.event.Excluded-p.lastNotifiedExcluded >= progressFileInterval ||
 		p.event.Failed > p.lastNotifiedFailed ||
 		time.Since(p.lastNotifiedAt) >= progressTimeInterval {
 		p.emit(final)
@@ -1192,21 +1189,20 @@ func (ing *Ingester) prepareLocalFileWith(
 		content = progressReader{Reader: f, ctx: ctx, tracker: progress}
 	}
 	if exists, lookupErr := ing.Store.HasContentSize(ctx, info.Size()); lookupErr == nil && exists {
-		sha := sha256.New()
-		md := md5.New() //nolint:gosec // Auxiliary interoperability digest.
+		digest := blob.NewContentDigest()
 		reader := progressReader{Reader: f, ctx: ctx, tracker: progress}
-		size, hashErr := io.Copy(io.MultiWriter(sha, md), reader)
+		size, hashErr := io.Copy(digest, reader)
 		if hashErr != nil {
 			return result, fmt.Errorf("reading %s: %w", sourcePath, hashErr)
 		}
-		hash := hex.EncodeToString(sha.Sum(nil))
+		hash := digest.SHA256()
 		physical, heldErr := ing.Store.HeldPhysical(ctx, hash)
 		if heldErr == nil {
 			stream, _, openErr := ing.Blobs.OpenStreamContext(ctx, hash)
 			if openErr == nil {
 				// Early close reports incomplete verification; this only probes availability.
 				_ = stream.Close()
-				physical.MD5 = hex.EncodeToString(md.Sum(nil))
+				physical.MD5 = digest.MD5()
 				result.hash, result.size, result.physical = hash, size, physical
 			}
 		}

@@ -2,8 +2,6 @@ package ingest
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +15,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -53,7 +52,7 @@ type FolderFile struct {
 // Digest hashes the opened source and records the bytes observed by its scanner.
 // It leaves the file at EOF and rejects metadata changes during the read.
 func (file FolderFile) Digest(ctx context.Context) (string, error) {
-	hash := sha256.New()
+	hash := blob.NewSHA256Digest()
 	n, err := io.Copy(hash, progressReader{ctx: ctx, Reader: file.File, onBytes: func(n int) error {
 		if file.Progress != nil {
 			return file.Progress(int64(n))
@@ -76,7 +75,7 @@ func (file FolderFile) Digest(ctx context.Context) (string, error) {
 	if after.Size() != file.Info.Size() || !after.ModTime().Equal(file.Info.ModTime()) {
 		return "", ErrSourceChanged
 	}
-	digest := hex.EncodeToString(hash.Sum(nil))
+	digest := hash.SHA256()
 	if file.digest != nil {
 		*file.digest = digest
 	}
