@@ -35,6 +35,14 @@ import (
 	"uuid"
 )
 
+type recordingPushWriter struct {
+	*httptest.ResponseRecorder
+
+	underlying http.ResponseWriter
+}
+
+func (w *recordingPushWriter) Unwrap() http.ResponseWriter { return w.underlying }
+
 type fixture struct {
 	connection *daemonconn.Connection
 	baseURL    string
@@ -171,7 +179,7 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 			}
 			if hook := f.afterUpload.Swap(nil); hook != nil {
 				recorded := httptest.NewRecorder()
-				server.Handler().ServeHTTP(recorded, r)
+				server.Handler().ServeHTTP(&recordingPushWriter{ResponseRecorder: recorded, underlying: w}, r)
 				(*hook)(recorded)
 				maps.Copy(w.Header(), recorded.Header())
 				w.WriteHeader(recorded.Code)
@@ -182,7 +190,7 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 			truncateReceipt := f.truncateReceipt.Swap(false)
 			if f.drop.Swap(false) || truncateReceipt {
 				recorded := httptest.NewRecorder()
-				server.Handler().ServeHTTP(recorded, r)
+				server.Handler().ServeHTTP(&recordingPushWriter{ResponseRecorder: recorded, underlying: w}, r)
 				if hook := f.afterDroppedCommit.Swap(nil); hook != nil {
 					(*hook)(recorded.Code)
 				}
