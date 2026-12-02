@@ -351,7 +351,7 @@ func (worker *IndexWorker) Restore(ctx context.Context) (IndexRestoreReport, err
 	report := IndexRestoreReport{}
 	for _, space := range spaces {
 		record, err := worker.Rebuild(ctx, space)
-		if errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) || errors.Is(err, vectorindex.ErrGenerationTooManySets) {
+		if errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) {
 			coverage, checkErr := worker.restoreUnavailableCoverage(ctx, space)
 			if checkErr != nil {
 				return report, checkErr
@@ -511,7 +511,7 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 	var skipped []string
 	for _, space := range spaces {
 		err := worker.refresh(ctx, space)
-		if errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) || errors.Is(err, vectorindex.ErrGenerationTooManySets) {
+		if errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) {
 			refusals = append(refusals, fmt.Errorf("vector space %s: %w", space, err))
 			skipped = append(skipped, space)
 			continue
