@@ -622,6 +622,28 @@ it("adds a watched folder and offers a restart", async () => {
   expect(await screen.findByText("No watched folders")).toBeTruthy();
 });
 
+it("adds a watched folder without the built-in exclusions", async () => {
+  const save = vi.fn((_body: Record<string, unknown>) =>
+    Response.json({ items: [], restart_required: true }),
+  );
+  serve({
+    "GET /api/v1/settings/watches": () => Response.json({ items: [], restart_required: false }),
+    "GET /api/v1/tags?limit=1000&offset=0": () => Response.json({ items: [], total: 0 }),
+    "POST /api/v1/settings/watches": save,
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Inbox" } });
+  await fireEvent.click(
+    screen.getByRole("checkbox", { name: "Exclude partial and conflict files" }),
+  );
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save.mock.calls[0]?.[0]).toMatchObject({ default_excludes: false });
+});
+
 it.each([
   [
     "Inbox",
