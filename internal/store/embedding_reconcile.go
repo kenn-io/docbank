@@ -42,6 +42,8 @@ type ImageReconcilePosition struct {
 // EmbeddingReconcileRequest bounds one durable discovery page. Descriptor
 // fingerprints are process-local executable authority, never catalog intent.
 type EmbeddingReconcileRequest struct {
+	// WatchNames limits watch-lane recovery to watches currently routed to the profile.
+	WatchNames             []string
 	SkipGenerations        bool
 	SkipImages             bool
 	ImageRejections        map[ImagePreparationRejectionKey]struct{}
@@ -225,7 +227,7 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 						}
 					}
 					if lane[0] == WatchRenditionChunkInputClass {
-						eligible, err := watchSourceMatchesGenerationTx(ctx, tx, generation)
+						eligible, err := watchSourceMatchesGenerationTx(ctx, tx, generation, request.WatchNames, s.postgresSchema != "")
 						if err != nil {
 							return err
 						}
@@ -354,13 +356,22 @@ func exactEmbeddingHeadExistsTx(ctx context.Context, tx *sql.Tx, versionID, prof
 // Watch recovery requires a matching source cursor and watch consent. The
 // immutable generation bytes may be reused by explicit and watch jobs, with
 // each job bound to its own consent grant.
-func watchSourceMatchesGenerationTx(ctx context.Context, tx *sql.Tx, generation EmbeddingInputGenerationRecord) (bool, error) {
+func watchSourceMatchesGenerationTx(ctx context.Context, tx *sql.Tx, generation EmbeddingInputGenerationRecord, watchNames []string, postgres bool) (bool, error) {
+	args := []any{generation.SourceVersionID}
+	filter := ""
+	if len(watchNames) != 0 {
+		placeholders := numberedPlaceholders(len(watchNames), 1)
+		filter = " AND w.watch_name IN (" + placeholders + ")"
+	}
+	for _, name := range watchNames {
+		args = append(args, storedString(postgres, name))
+	}
 	var matched bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM content_versions v
 		JOIN watch_sources w ON w.node_id=v.node_id AND w.blob_hash=v.blob_hash AND w.size=v.size
-		WHERE v.version_id=$1
-	)`, generation.SourceVersionID).Scan(&matched)
+		WHERE v.version_id=$1`+filter+`
+	)`, args...).Scan(&matched)
 	return matched, err
 }
 
@@ -380,7 +391,7 @@ func generationHasConsentLaneJobTx(ctx context.Context, tx *sql.Tx, generationID
 func canReconcileChunkGeneration(ctx context.Context, tx *sql.Tx, generation EmbeddingInputGenerationRecord,
 	binding document.EmbeddingBindingV1, at time.Time,
 ) (bool, error) {
-	matched, err := watchSourceMatchesGenerationTx(ctx, tx, generation)
+	matched, err := watchSourceMatchesGenerationTx(ctx, tx, generation, nil, false)
 	if err != nil || !matched {
 		return false, err
 	}

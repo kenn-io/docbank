@@ -146,7 +146,7 @@ var releasedStorageSchemas = []releasedStorageSchema{
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
 			return exportReleasedMetadataSnapshot(ctx, source, dst, 48)
 		},
-		restoreSourceState:         restoreV41SourceState,
+		restoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
 	},
 }
@@ -867,6 +867,37 @@ func restoreV41SourceState(ctx context.Context, source metadataQuerier, target *
 	}
 	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
 		return replaceImportedTables(ctx, source, tx, []string{"photo_checkouts", "photo_checkout_entries"})
+	})
+}
+
+// restoreV48SourceState retains machine-local state introduced in v0.17.0.
+// Metadata import intentionally omits these observations and pending requests.
+func restoreV48SourceState(ctx context.Context, source metadataQuerier, target *Store) error {
+	if err := restoreV41SourceState(ctx, source, target); err != nil {
+		return err
+	}
+	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := replaceImportedTables(ctx, source, tx, []string{"photo_description_explicit_waiters"}); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watch_source_absences`); err != nil {
+			return err
+		}
+		rows, err := source.QueryContext(ctx, `SELECT watch_name,source_ref,absent_since FROM watch_source_absences`)
+		if err != nil {
+			return fmt.Errorf("reading released watch_source_absences: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var watch, ref, since string
+			if err := rows.Scan(&watch, &ref, &since); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO watch_source_absences(watch_name,source_ref,absent_since) VALUES(?,?,?)`, watch, ref, since); err != nil {
+				return err
+			}
+		}
+		return rows.Err()
 	})
 }
 
