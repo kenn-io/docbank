@@ -147,7 +147,10 @@ func newProcessingWatchConsentCommand() *cobra.Command {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Automatic watch text-chunk embedding consent granted for %s.\n", profile)
-			return err
+			if err != nil {
+				return fmt.Errorf("write consent status: %w", err)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&profile, "profile", "", "watch-routed processing profile")

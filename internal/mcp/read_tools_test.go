@@ -245,7 +245,8 @@ func TestProcessingPlanToolReportsWatchEmbeddingConsent(t *testing.T) {
 		"node_id": 7, "content_version_id": testVersionID, "profile": "local",
 	})
 	require.NoError(t, err)
-	consent := structuredMap(t, result.StructuredContent)["watch_embedding_consent"].(map[string]any)
+	consent, ok := structuredMap(t, result.StructuredContent)["watch_embedding_consent"].(map[string]any)
+	require.True(t, ok, "watch_embedding_consent must be an object")
 	assert.Equal(t, strings.Repeat("c", 64), consent["fingerprint"])
 	assert.Equal(t, "required", consent["state"])
 	assert.Equal(t, "watch:inbox", consent["scope"])
