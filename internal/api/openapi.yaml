@@ -20189,8 +20189,11 @@ components:
           type: array
         restart_required:
           type: boolean
+        revision:
+          type: string
       required:
         - items
+        - revision
         - restart_required
       type: object
     SealExportSourceRequest:
@@ -33398,6 +33401,11 @@ paths:
   /api/v1/settings/watches:
     delete:
       operationId: removeSettingsWatch
+      parameters:
+        - in: header
+          name: If-Match
+          schema:
+            type: string
       requestBody:
         content:
           application/json:
@@ -33411,6 +33419,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/SavedWatches"
           description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
         default:
           content:
             application/problem+json:
@@ -33427,6 +33439,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/SavedWatches"
           description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
         default:
           content:
             application/problem+json:
@@ -33436,6 +33452,11 @@ paths:
       summary: Read saved watched folders
     post:
       operationId: addSettingsWatch
+      parameters:
+        - in: header
+          name: If-Match
+          schema:
+            type: string
       requestBody:
         content:
           application/json:
@@ -33449,6 +33470,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/SavedWatches"
           description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
         default:
           content:
             application/problem+json:
@@ -33458,6 +33483,11 @@ paths:
       summary: add a watched folder
     put:
       operationId: updateSettingsWatch
+      parameters:
+        - in: header
+          name: If-Match
+          schema:
+            type: string
       requestBody:
         content:
           application/json:
@@ -33471,6 +33501,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/SavedWatches"
           description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
         default:
           content:
             application/problem+json:

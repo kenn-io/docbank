@@ -89,7 +89,7 @@ func checkPushName(d Deps, name string) *Error {
 	if err := store.ValidatePushName(name); err != nil {
 		return NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 	}
-	watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches)
+	watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches, d.Settings)
 	if err != nil {
 		return NewError(http.StatusUnprocessableEntity, "push_configuration_stale", err.Error())
 	}

@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	_ "time/tzdata"
 
@@ -70,8 +72,10 @@ exclude = ["cache"]
 [web]
 enabled = true
 `
+	source := filepath.Join(t.TempDir(), "inbox")
+	original = strings.ReplaceAll(original, `"/tmp/inbox"`, strconv.Quote(source))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
-	edit := WatchSettings{Name: "inbox", Source: "/tmp/inbox", Destination: "/New", Exclude: []string{"cache"}, DefaultExcludes: true}
+	edit := WatchSettings{Name: "inbox", Source: source, Destination: "/New", Exclude: []string{"cache"}, DefaultExcludes: true}
 	candidate, cfg, err := PrepareWatchSettings(root, "update", "inbox", edit)
 	require.NoError(t, err)
 	require.Contains(t, string(candidate), "# keep this rule")
@@ -98,8 +102,11 @@ func TestWatchSettingsCaseInsensitiveKeys(t *testing.T) {
 	} {
 		t.Run(original[:5], func(t *testing.T) {
 			root := t.TempDir()
+			one, two := filepath.Join(root, "one"), filepath.Join(root, "two")
+			original = strings.ReplaceAll(original, `"/tmp/one"`, strconv.Quote(one))
+			original = strings.ReplaceAll(original, `"/tmp/two"`, strconv.Quote(two))
 			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
-			edit := WatchSettings{Source: "/tmp/two", Destination: "/Changed", DefaultExcludes: true}
+			edit := WatchSettings{Source: two, Destination: "/Changed", DefaultExcludes: true}
 			candidate, cfg, err := PrepareWatchSettings(root, "update", "two", edit)
 			require.NoError(t, err)
 			require.Equal(t, "/One", cfg.Watches[0].Destination)
@@ -113,13 +120,39 @@ func TestWatchSettingsCaseInsensitiveKeys(t *testing.T) {
 	}
 }
 
+func TestWatchSettingsRemoveSeparatedSubtable(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	one, two, three := filepath.Join(root, "one"), filepath.Join(root, "two"), filepath.Join(root, "three")
+	original := "[[watch]]\nname = \"one\"\nsource = " + strconv.Quote(one) + "\ndestination = \"/One\"\n" +
+		"[[watch]]\nname = \"two\"\nsource = " + strconv.Quote(two) + "\ndestination = \"/Two\"\n" +
+		"[web]\nenabled = true\n[watch.profiles]\n[[watch]]\nname = \"three\"\nsource = " + strconv.Quote(three) + "\ndestination = \"/Three\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
+	_, cfg, err := PrepareWatchSettings(root, "remove", "two", WatchSettings{})
+	require.NoError(t, err)
+	require.Len(t, cfg.Watches, 2)
+	require.Equal(t, "one", cfg.Watches[0].Name)
+	require.Nil(t, cfg.Watches[0].Profiles)
+	require.Equal(t, "three", cfg.Watches[1].Name)
+	require.True(t, cfg.Web.Enabled)
+	sole := "[[watch]]\nname = \"one\"\nsource = " + strconv.Quote(one) + "\ndestination = \"/One\"\n[web]\nenabled = true\n[watch.profiles]\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(sole), 0o600))
+	_, cfg, err = PrepareWatchSettings(root, "remove", "one", WatchSettings{})
+	require.NoError(t, err)
+	require.Empty(t, cfg.Watches)
+	require.True(t, cfg.Web.Enabled)
+}
+
 func TestWatchSettingsInlineArray(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	path := filepath.Join(root, "config.toml")
 	original := "watch = [\n  # keep sibling\n  {name = \"one\", source = \"/tmp/one\", destination = \"/One\", settle_time = \"2m\", profiles = {}},\n  {name = \"two\", source = \"/tmp/two\", destination = \"/Two\"},\n]\n"
+	one, two, three := filepath.Join(root, "one"), filepath.Join(root, "two"), filepath.Join(root, "three")
+	original = strings.ReplaceAll(original, `"/tmp/one"`, strconv.Quote(one))
+	original = strings.ReplaceAll(original, `"/tmp/two"`, strconv.Quote(two))
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
-	edit := WatchSettings{Source: "/tmp/one", Destination: "/Changed", DefaultExcludes: true}
+	edit := WatchSettings{Source: one, Destination: "/Changed", DefaultExcludes: true}
 	candidate, cfg, err := PrepareWatchSettings(root, "update", "one", edit)
 	require.NoError(t, err)
 	require.Equal(t, "/Changed", cfg.Watches[0].Destination)
@@ -147,7 +180,7 @@ func TestWatchSettingsInlineArray(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, candidate, unchanged)
 	third := edit
-	third.Source = "/tmp/three"
+	third.Source = three
 	candidate, cfg, err = PrepareWatchSettings(root, "add", "three", third)
 	require.NoError(t, err)
 	require.Len(t, cfg.Watches, 3)
@@ -172,6 +205,7 @@ func TestWatchSettingsInlineArray(t *testing.T) {
 func TestWatchSettingsPreservePortableSource(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	for _, original := range []string{
 		"[[watch]]\nname = \"inbox\"\nsource = \"~/imports\"\ndestination = \"/Inbox\"\n",
 		"watch = [{name = \"inbox\", source = \"~/imports\", destination = \"/Inbox\"}]\n",
@@ -190,7 +224,9 @@ func TestWatchSettingsPreservePortableSource(t *testing.T) {
 			edit.Source = filepath.Join(home, "other")
 			candidate, _, err = PrepareWatchSettings(root, "update", "inbox", edit)
 			require.NoError(t, err)
-			require.Contains(t, string(candidate), edit.Source)
+			parsed, err = parseBytes(root, candidate)
+			require.NoError(t, err)
+			require.Equal(t, edit.Source, parsed.Watches[0].Source)
 		})
 	}
 }

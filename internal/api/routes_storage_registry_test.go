@@ -429,9 +429,11 @@ func TestStorageRegistrationRejectsWatchSavedAfterPreview(t *testing.T) {
 	t.Parallel()
 	source := t.TempDir()
 	namespace := filepath.Join(source, "archive")
+	unrelated := filepath.Join(t.TempDir(), "archive")
 	ts, live := newTestServer(t, func(d *api.Deps) {
 		d.Cfg.StoreBindings = map[string]config.StoreBindingConfig{
-			"archive": {Kind: "filesystem", Path: namespace},
+			"archive":   {Kind: "filesystem", Path: namespace},
+			"unrelated": {Kind: "filesystem", Path: unrelated},
 		}
 		d.BlobRegistry = blob.NewRegistry(t.Context(), d.Store.VaultID(), d.Cfg.StoreBindings, nil)
 		t.Cleanup(func() { require.NoError(t, d.BlobRegistry.Close()) })
@@ -443,6 +445,9 @@ func TestStorageRegistrationRejectsWatchSavedAfterPreview(t *testing.T) {
 	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"), []byte("invalid = ["), 0o600))
+	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "other", "binding": "unrelated"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores", nil, map[string]any{"preview_token": preview.PreviewToken})
 	require.Equal(t, http.StatusConflict, resp.StatusCode, body)

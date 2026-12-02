@@ -30,6 +30,7 @@ type PhotoCheckoutService struct {
 	Blobs         *blob.Store
 	VaultRoot     string
 	Config        config.Config
+	Settings      *LiveSettings
 	Mutate        func(context.Context, func() error) error
 	ActivityBegin func()
 	ActivityEnd   func()
@@ -121,7 +122,7 @@ func (s PhotoCheckoutService) protectedRoots(ctx context.Context, destination, e
 			roots = append(roots, b.Path)
 		}
 	}
-	watches, err := protectedWatches(s.VaultRoot, s.Config.Watches)
+	watches, err := protectedWatches(s.VaultRoot, s.Config.Watches, s.Settings)
 	if err != nil {
 		return nil, err
 	}

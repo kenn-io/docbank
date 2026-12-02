@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 
@@ -28,7 +30,8 @@ func TestSavedWatchReservesCheckoutDestination(t *testing.T) { //nolint:parallel
 	source := t.TempDir()
 	cfg := s.Config
 	cfg.Server.APIKey = "test-key"
-	server := NewServer(Deps{Store: s.Store, Blobs: s.Blobs, VaultRoot: s.VaultRoot, Cfg: cfg, Settings: NewLiveSettings(cfg), Gate: NewOperationGate()})
+	s.Settings = NewLiveSettings(cfg)
+	server := NewServer(Deps{Store: s.Store, Blobs: s.Blobs, VaultRoot: s.VaultRoot, Cfg: cfg, Settings: s.Settings, Gate: NewOperationGate()})
 	t.Cleanup(server.Close)
 	data, err := json.Marshal(config.WatchSettings{Name: "inbox", Source: source, Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true})
 	require.NoError(t, err)
@@ -39,12 +42,16 @@ func TestSavedWatchReservesCheckoutDestination(t *testing.T) { //nolint:parallel
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, req)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.NoError(t, os.WriteFile(filepath.Join(s.VaultRoot, "config.toml"), []byte("invalid = ["), 0o600))
 	attempt, _, _, root, err := s.Prepare(t.Context(), selection, source, 0)
 	require.ErrorContains(t, err, "destination overlaps")
 	require.Empty(t, attempt.ID)
 	require.Nil(t, root)
 	_, _, err = s.PrepareOperation(t.Context(), checkout.ID, store.StorageOperationKindPhotoCheckoutRebind, source)
 	require.ErrorContains(t, err, "destination overlaps")
+	_, _, _, allowed, err := s.Prepare(t.Context(), selection, t.TempDir(), 0)
+	require.NoError(t, err)
+	require.NoError(t, allowed.Close())
 }
 
 func TestWatchSaveWaitsForCheckout(t *testing.T) { //nolint:paralleltest // shares the process-wide checkout semaphore from a synctest bubble
