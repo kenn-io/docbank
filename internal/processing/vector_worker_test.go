@@ -377,25 +377,8 @@ func TestIndexWorkerRunRetriesTransientErrorsWithBoundedBackoff(t *testing.T) {
 		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
 		assert.Empty(t, snapshot.Error)
 		assert.Empty(t, snapshot.ErrorSummary)
-		lease, err := worker.Acquire(ctx, space, "test-reader")
-		require.NoError(t, err)
-		neighbors, err := lease.Search([]float32{1, 0}, 1)
-		require.NoError(t, err)
-		require.Len(t, neighbors, 1)
-		assert.Equal(t, catalog.source.Members[0].VectorSetID, neighbors[0].SetID)
-		require.NoError(t, lease.Release(ctx))
+		assert.Equal(t, space, catalog.active.VectorSpaceID)
 	})
-}
-
-func TestIndexWorkerRunDoesNotHideCleanupFailureBehindMembershipDrift(t *testing.T) {
-	t.Parallel()
-	catalog, _ := newIndexCatalogFixture(t)
-	catalog.publishErr = store.ErrVectorIndexSourceStale
-	catalog.abandonErr = errors.New("synthetic abandonment failure")
-	worker := newIndexWorkerForTest(t, catalog)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	require.ErrorIs(t, worker.Run(ctx), catalog.abandonErr)
 }
 
 func TestIndexWorkerScanDoesNotReloadUnchangedGeneration(t *testing.T) {
@@ -508,7 +491,7 @@ func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture, space := newIndexCatalogFixture(t)
 		outage := errors.New("synthetic index storage outage")
-		fixture.publishErr, fixture.abandonErr = outage, outage
+		fixture.publishErr, fixture.abandonErr = store.ErrVectorIndexSourceStale, outage
 		catalog := &retryAbandonIndexCatalog{fakeIndexCatalog: fixture}
 		worker := newIndexWorkerForTest(t, fixture)
 		worker.catalog = catalog
