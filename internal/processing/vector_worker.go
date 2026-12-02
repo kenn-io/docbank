@@ -427,7 +427,7 @@ const workerRetryMaxDelay = 2 * time.Minute
 // waitRetry shows err on the supervised job, waits *delay, then doubles it up
 // to workerRetryMaxDelay.
 func waitRetry(ctx context.Context, err error, delay *time.Duration) error {
-	jobs.ReportError(ctx, err)
+	jobs.ReportErrorSummary(ctx, err, "Last attempt failed; retrying automatically.")
 	if err := jobs.Wait(ctx, *delay); err != nil {
 		return err
 	}

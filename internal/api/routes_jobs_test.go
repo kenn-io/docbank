@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 )
@@ -179,6 +180,50 @@ func TestBrowserJobListRedactsPrivateBackendErrors(t *testing.T) {
 	assert.Equal(t, "background job failed; inspect with the Docbank CLI for details", byName["other"].Error)
 	assert.Equal(t, "Processing couldn't be queued; retrying automatically.", byName["watch:inbox"].Error)
 	assert.Equal(t, "storage operation failed; inspect with the Docbank CLI for details", byName["storage:"+operation.ID].Error)
+}
+
+type failingVectorIndexCatalog struct {
+	processing.VectorIndexCatalog
+
+	err error
+}
+
+func (c failingVectorIndexCatalog) ListVectorIndexSpaces(context.Context) ([]string, error) {
+	return nil, c.err
+}
+
+func TestBrowserJobListShowsWorkerRetry(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		catalogErr := errors.New("synthetic private catalog error")
+		worker, err := processing.NewIndexWorker(processing.IndexWorkerConfig{
+			Mutate:        func(_ context.Context, run func() error) error { return run() },
+			Retryable:     func(err error) bool { return errors.Is(err, catalogErr) },
+			ReadVectorSet: func(context.Context, store.VectorIndexMember) ([]byte, error) { return nil, catalogErr },
+			Catalog:       failingVectorIndexCatalog{err: catalogErr},
+			Owner:         "test", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Minute,
+		})
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		t.Cleanup(func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) })
+		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
+		synctest.Wait()
+		ts, _ := newBubbleTestServer(t, func(d *api.Deps) { d.Jobs = supervisor })
+
+		resp, body := do(t, ts, http.MethodPost, "/api/daemon/web-session", nil, nil)
+		require.Equal(t, http.StatusCreated, resp.StatusCode, body)
+		var issued struct {
+			Token string `json:"token"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(body), &issued))
+		resp, body = get(t, ts, "/api/v1/jobs", map[string]string{"X-Api-Key": "", api.WebSessionHeader: issued.Token})
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		var got api.JobList
+		require.NoError(t, json.Unmarshal([]byte(body), &got))
+		require.Len(t, got.Items, 1)
+		assert.Equal(t, "running", got.Items[0].Status)
+		assert.Equal(t, "Last attempt failed; retrying automatically.", got.Items[0].Error)
+	})
 }
 
 func TestBrowserJobListWatchTags(t *testing.T) {
