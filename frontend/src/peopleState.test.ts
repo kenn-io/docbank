@@ -914,15 +914,20 @@ it.each(["initial load", "refresh"])(
     try {
       await vi.advanceTimersByTimeAsync(29_999);
       expect(locked).toBe(false);
-      expect(fetcher.mock.calls[0]![1].signal!.aborted).toBe(false);
+      expect(
+        fetcher.mock.calls.find(([url]) => url.includes("face-candidates"))![1].signal!.aborted,
+      ).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(locked).toBe(true);
-      expect(fetcher.mock.calls[0]![1].signal!.aborted).toBe(true);
+      expect(
+        fetcher.mock.calls.find(([url]) => url.includes("face-candidates"))![1].signal!.aborted,
+      ).toBe(true);
       expect(people.items).toEqual([ada]);
       expect(people.suggestions.loading).toBe(false);
       expect(people.suggestions.error).toContain("Timed out");
       expect(people.suggestions.items).toEqual(entry === "refresh" ? [isAda] : []);
       expect(fetcher.mock.calls.map(([url]) => url.split("?")[0])).toEqual([
+        ...(entry === "initial load" ? ["/api/v1/processing/faces/plans"] : []),
         "/api/v1/people/face-candidates",
         "/api/v1/photos/hidden/lock",
       ]);

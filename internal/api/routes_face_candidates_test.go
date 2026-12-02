@@ -154,7 +154,7 @@ func TestFaceSetupBrowserProcessesPhotosIntoSuggestions(t *testing.T) {
 		service, err = processing.NewService(ctx, processing.ServiceConfig{Catalog: deps.Store, Blobs: deps.Blobs, Gate: api.NewOperationGate(), Lifecycle: ctx, SpoolDirectory: t.TempDir(), Profiles: map[string]processing.ProfileConfig{config.LocalFacesProfile: {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{config.LocalFacesProfile: provider}}}})
 		require.NoError(t, err)
 		t.Cleanup(service.Stop)
-		deps.Faces = &processing.FaceSetup{Service: service, Startup: func(context.Context, bool, int64) error { return nil }}
+		deps.Faces = &processing.FaceSetup{Service: service, Startup: func(context.Context) error { return nil }}
 		deps.FaceDownloadBytes = func(context.Context) (int64, error) { return 0, nil }
 	})
 	for i, name := range []string{"first.jpg", "second.jpg"} {
@@ -174,7 +174,7 @@ func TestFaceSetupBrowserProcessesPhotosIntoSuggestions(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	var plan api.LocalTextPlan
 	require.NoError(t, json.Unmarshal([]byte(body), &plan))
-	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", browser, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes})
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", browser, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	worker, err := processing.NewEmbeddingWorker(processing.EmbeddingWorkerConfig{Catalog: db.Store, Authority: db.Store, Blobs: db.Blobs, GenerationBlobs: db.Blobs, Runtime: service.EmbeddingRuntimes(), Gate: api.NewOperationGate(), Owner: "browser-face-test", RetryLimit: 1, RetryBaseDelay: time.Millisecond, MaxRetryDelay: time.Second, AttemptLifetime: time.Minute, MaxRows: 100, MaxDimensions: 512, MaxVectorBlobBytes: 1 << 20, LeaseDuration: time.Minute, IdleDelay: time.Millisecond, DescriptorFingerprints: []string{descriptor.Fingerprint}})
 	require.NoError(t, err)
@@ -247,10 +247,10 @@ func TestFaceCandidateBrowserWithholdsUnreadableReferenceMatch(t *testing.T) {
 	require.NoError(t, err)
 	face, _, err := s.CreatePhotoFace(ctx, nodes[2].CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
 	require.NoError(t, err)
-	setup := processing.FaceSetup{Service: service, Startup: func(context.Context, bool, int64) error { return nil }}
+	setup := processing.FaceSetup{Service: service, Startup: func(context.Context) error { return nil }}
 	plan, err := setup.Plan(ctx)
 	require.NoError(t, err)
-	_, err = setup.Apply(ctx, plan.Fingerprint, false, 0)
+	_, err = setup.Apply(ctx, plan.Fingerprint)
 	require.NoError(t, err)
 	worker, err := processing.NewEmbeddingWorker(processing.EmbeddingWorkerConfig{Catalog: s.Store, Authority: s.Store, Blobs: s.Blobs, GenerationBlobs: s.Blobs, Runtime: service.EmbeddingRuntimes(), Gate: api.NewOperationGate(), Owner: "browser-face-test", RetryLimit: 1, RetryBaseDelay: time.Millisecond, MaxRetryDelay: time.Second, AttemptLifetime: time.Minute, MaxRows: 100, MaxDimensions: 512, MaxVectorBlobBytes: 1 << 20, LeaseDuration: time.Minute, IdleDelay: time.Millisecond, DescriptorFingerprints: []string{descriptor.Fingerprint}})
 	require.NoError(t, err)

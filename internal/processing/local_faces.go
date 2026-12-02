@@ -3,24 +3,17 @@ package processing
 import (
 	"context"
 	"encoding/json/v2"
-	"fmt"
 	"sync"
 
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
 )
 
-// FaceSetupStartupError reports a failure before face consent is granted.
-type FaceSetupStartupError struct{ Cause error }
-
-func (err *FaceSetupStartupError) Error() string { return fmt.Sprintf("face setup: %v", err.Cause) }
-func (err *FaceSetupStartupError) Unwrap() error { return err.Cause }
-
 // FaceSetup reviews and grants the existing processing consent for local faces.
 // Its runtime callback runs only after the reviewed plan is accepted.
 type FaceSetup struct {
 	Service   *Service
-	Startup   func(context.Context, bool, int64) error
+	Startup   func(context.Context) error
 	OnEnabled func() error
 	mu        sync.Mutex
 }
@@ -42,7 +35,7 @@ func (setup *FaceSetup) Plan(ctx context.Context) (LocalTextPlan, error) {
 	plan.Fingerprint = workerHashBytes(data)
 	return plan, nil
 }
-func (setup *FaceSetup) Apply(ctx context.Context, fingerprint string, restart bool, downloadBytes int64) (LocalTextPlan, error) {
+func (setup *FaceSetup) Apply(ctx context.Context, fingerprint string) (LocalTextPlan, error) {
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
 	plan, err := setup.Plan(ctx)
@@ -52,8 +45,8 @@ func (setup *FaceSetup) Apply(ctx context.Context, fingerprint string, restart b
 	if fingerprint == "" || fingerprint != plan.Fingerprint {
 		return plan, ErrPlanChanged
 	}
-	if err := setup.Startup(ctx, restart, downloadBytes); err != nil {
-		return plan, &FaceSetupStartupError{Cause: err}
+	if err := setup.Startup(ctx); err != nil {
+		return plan, err
 	}
 	if err := setup.Service.grantProfileConsent(ctx, setup.Service.profiles[config.LocalFacesProfile], nil); err != nil {
 		return plan, err

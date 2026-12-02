@@ -471,7 +471,10 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 
 	faces := &processing.FaceSetup{Service: processingService,
-		Startup: faceSetupStartup(localEmbeddingOrigin, stopOldEmbeddingServer),
+		Startup: func(ctx context.Context) error {
+			_, err := localEmbeddingOrigin(ctx, embedlocal.FaceModel, func(context.Context, int64) (bool, error) { return true, nil })
+			return err
+		},
 		OnEnabled: func() error {
 			err := jobSupervisor.StartWorker("process:face-suggestions", func(ctx context.Context) error { return processingService.FaceSuggestionBackfill(ctx, logger) })
 			if err != nil && !errors.Is(err, jobs.ErrDuplicate) {

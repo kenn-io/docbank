@@ -414,8 +414,6 @@ export class FaceSetup {
   plan = $state.raw<LocalTextPlan>();
   error = $state("");
   busy = $state(false);
-  restarting = $state(false);
-  restartNeeded = $state(false);
   private controller = new AbortController();
   private epoch = 0;
   private visible = false;
@@ -425,7 +423,6 @@ export class FaceSetup {
     this.epoch++;
     this.plan = undefined;
     this.error = "";
-    this.restartNeeded = false;
   }
   async load() {
     this.visible = true;
@@ -443,44 +440,28 @@ export class FaceSetup {
         this.error = this.people.failure(cause);
     }
   }
-  async turnOn(restart = false) {
+  async turnOn() {
     if (!this.plan || this.busy) return;
     this.busy = true;
-    this.restarting = restart;
     this.error = "";
     try {
       await applyFaces(
         {
           plan_fingerprint: this.plan.fingerprint,
           consent: true,
-          download_bytes: this.plan.download_bytes ?? 0,
-          ...(restart ? { restart_server: true } : {}),
         },
         { session: this.people.session, signal: this.controller.signal },
       );
       if (!this.controller.signal.aborted && this.visible) {
-        this.restartNeeded = false;
-        const loading = this.load();
-        const epoch = this.epoch;
-        await loading;
-        if (this.visible && epoch === this.epoch) await this.people.suggestions.load();
+        await this.load();
       }
     } catch (cause) {
       if (!this.controller.signal.aborted && this.visible) {
-        if (cause instanceof APIError && cause.code === "processing_plan_changed") {
-          const loading = this.load();
-          const epoch = this.epoch;
-          await loading;
-          if (!this.visible || epoch !== this.epoch) return;
-        }
-        if (cause instanceof APIError && cause.code === "embedding_restart_required")
-          this.restartNeeded = true;
         this.error ||= this.people.failure(cause);
       }
     } finally {
       if (!this.controller.signal.aborted) {
         this.busy = false;
-        this.restarting = false;
       }
     }
   }

@@ -7410,15 +7410,9 @@ components:
           type: string
         consent:
           type: boolean
-        download_bytes:
-          format: int64
-          minimum: 0
-          type: integer
         plan_fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
-        restart_server:
-          type: boolean
       required:
         - plan_fingerprint
         - consent
@@ -8722,8 +8716,6 @@ components:
           items:
             $ref: "#/components/schemas/LocalTextProfilePlan"
           type: array
-        restart_available:
-          type: boolean
         retained:
           items:
             type: string

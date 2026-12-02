@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
 	"image/color"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +12,6 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"uuid"
 
@@ -24,7 +22,6 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/processing"
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
@@ -58,25 +55,9 @@ func TestFaceSetupApprovesMissingModelDownload(t *testing.T) {
 	_, err := origin(t.Context(), embedlocal.FaceModel, nil)
 	require.ErrorContains(t, err, "download needs approval")
 	require.False(t, installed)
-	require.NoError(t, faceSetupStartup(origin, nil)(t.Context(), false, 1234))
+	_, err = origin(t.Context(), embedlocal.FaceModel, func(context.Context, int64) (bool, error) { return true, nil })
+	require.NoError(t, err)
 	require.True(t, installed)
-}
-
-func TestFaceSetupRestartsOnlyOnRequest(t *testing.T) {
-	var stopped int
-	old := true
-	origin := func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error) {
-		if old {
-			return "", &embedlocal.RestartRequiredError{PID: 123}
-		}
-		return "http://localhost", nil
-	}
-	stop := func(_ context.Context, pid int) error { require.Equal(t, 123, pid); stopped++; old = false; return nil }
-	startup := faceSetupStartup(origin, stop)
-	require.Error(t, startup(t.Context(), false, 0))
-	require.Zero(t, stopped)
-	require.NoError(t, startup(t.Context(), true, 0))
-	require.Equal(t, 1, stopped)
 }
 
 func seedFaceBundle(t *testing.T, dir string) string {
@@ -98,7 +79,7 @@ func seedFaceBundle(t *testing.T, dir string) string {
 
 func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
 	dir := t.TempDir()
-	executable := seedFaceBundle(t, dir)
+	seedFaceBundle(t, dir)
 	modelDir := filepath.Join(dir, embedlocal.FaceModel, "af6d057c9b0ec4071d4c49c80e3539258798b609")
 	require.NoError(t, os.MkdirAll(modelDir, 0700))
 	corrupt, err := os.Create(filepath.Join(modelDir, "yunet.onnx"))
@@ -110,107 +91,7 @@ func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
 	reviewed, err := faceDownloadBytesInDir(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, advisory.DownloadBytes+232589, reviewed)
-	// The helper bundle disappears after review; the installer must stop before downloading.
-	require.NoError(t, os.Remove(executable))
-	origin := func(ctx context.Context, _ string, confirm func(context.Context, int64) (bool, error)) (string, error) {
-		_, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.FaceModel, Confirm: confirm})
-		if err != nil {
-			return "", fmt.Errorf("install embeddings: %w", err)
-		}
-		return "", nil
-	}
-	err = faceSetupStartup(origin, nil)(t.Context(), false, reviewed)
-	require.ErrorIs(t, err, processing.ErrPlanChanged)
-	updated, err := faceDownloadBytesInDir(t.Context(), dir)
-	require.NoError(t, err)
-	require.Greater(t, updated, reviewed)
-}
 
-func TestFaceSetupRouteRefreshesChangedDownload(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("DO_NOT_TRACK", "1")
-	root := t.TempDir()
-	t.Setenv("DOCBANK_HOME", root)
-	dir, err := embedlocal.DefaultDir()
-	require.NoError(t, err)
-	executable := seedFaceBundle(t, dir)
-	startServe(t)
-	record := waitForDaemon(t, root)
-	client := daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
-	defer func() { require.NoError(t, client.Close()) }()
-	plan, err := client.API().PlanFaces(t.Context())
-	require.NoError(t, err)
-	require.False(t, *plan.Enabled)
-	require.NoError(t, os.Remove(executable))
-	_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes}})
-	require.Error(t, err)
-	status, ok := daemonconn.ResponseStatus(err)
-	require.True(t, ok)
-	require.Equal(t, http.StatusConflict, status)
-	updated, err := client.API().PlanFaces(t.Context())
-	require.NoError(t, err)
-	require.False(t, *updated.Enabled)
-	require.Greater(t, *updated.DownloadBytes, *plan.DownloadBytes)
-}
-
-func TestFacesCLIKeepsReviewedFingerprint(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
-	first, changed := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	plans := 0
-	var applied api.FaceSetupApplyRequest
-	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method + " " + r.URL.Path {
-		case "POST /api/v1/processing/faces/plans":
-			plans++
-			fingerprint := first
-			if plans > 1 {
-				fingerprint = changed
-			}
-			assert.NoError(t, json.MarshalWrite(w, api.LocalTextPlan{Fingerprint: fingerprint, DownloadBytes: new(int64)}))
-		case "POST /api/v1/processing/faces/setup":
-			if !assert.NoError(t, json.UnmarshalRead(r.Body, &applied)) {
-				return
-			}
-			w.WriteHeader(http.StatusConflict)
-			assert.NoError(t, json.MarshalWrite(w, api.Error{Status: http.StatusConflict, Code: "processing_plan_changed", Detail: "processing plan changed"}))
-		default:
-			http.NotFound(w, r)
-		}
-	})
-	server := httptest.NewServer(localTextDiscoveryHandler(embedlocal.FaceModel))
-	t.Cleanup(server.Close)
-	dir, err := embedlocal.DefaultDir()
-	require.NoError(t, err)
-	endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
-	require.NoError(t, err)
-	_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
-	require.NoError(t, err)
-	_, err = runCLI(t, "processing", "faces")
-	require.Error(t, err)
-	require.Equal(t, 2, plans)
-	require.Equal(t, first, applied.PlanFingerprint)
-}
-
-func TestStopOldEmbeddingServerRejectsChangedProcess(t *testing.T) {
-	dir := t.TempDir()
-	mux := http.NewServeMux()
-	mux.Handle(kitdaemon.DefaultPingPath, kitdaemon.NewPingHandler(kitdaemon.PingHandlerOptions{Service: embedlocal.Service, Version: embedlocal.Version}))
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	rec := kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, kitdaemon.Endpoint{Network: kitdaemon.NetworkTCP, Address: server.Listener.Addr().String()})
-	store := kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}
-	_, err := store.Write(rec)
-	require.NoError(t, err)
-	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID+1), "changed")
-	// An unknown identity cannot authorize signaling even when the PID matches.
-	rec.ProcessIdentity, rec.ProcessIdentityV2 = "", ""
-	_, err = store.Write(rec)
-	require.NoError(t, err)
-	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID), "recorded process identity")
 }
 
 func TestServeFaceSuggestionsFollowSetupAndRestart(t *testing.T) {
@@ -241,7 +122,7 @@ func TestServeFaceSuggestionsFollowSetupAndRestart(t *testing.T) {
 	require.NoError(t, err)
 	// Repeated setup must succeed when the worker is already registered.
 	for range 2 {
-		_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes}})
+		_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
 		require.NoError(t, err)
 	}
 	list, err = client.API().ListJobs(t.Context())
@@ -300,7 +181,7 @@ func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T)
 	plan, err := client.API().PlanFaces(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "local-faces", plan.Profile)
-	_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes}})
+	_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
 	require.NoError(t, err)
 	require.NoError(t, client.Close())
 	stop()

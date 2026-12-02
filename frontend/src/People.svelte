@@ -305,34 +305,11 @@
             : "The model is already on this computer."}
         </p>
         <p>{people.faceSetup.plan.scope}</p>
-        {#if !people.faceSetup.restartNeeded || people.faceSetup.plan.restart_available}
-          <Button disabled={people.faceSetup.busy} onclick={() => void people.faceSetup.turnOn()}>
-            {#if people.faceSetup.busy && !people.faceSetup.restarting}<Spinner />Turning on…{:else}Turn
-              on{/if}
-          </Button>
-        {/if}
-        {#if people.faceSetup.restartNeeded}
-          {#if people.faceSetup.plan.restart_available}
-            <p>
-              Another app is using an older embeddings helper. Restarting it can interrupt embedding
-              requests in other apps.
-            </p>
-            <Button
-              disabled={people.faceSetup.busy}
-              onclick={() => void people.faceSetup.turnOn(true)}
-              >{#if people.faceSetup.restarting}<Spinner />Restarting…{:else}Restart and turn on{/if}</Button
-            >
-          {:else}
-            <p role="alert">
-              An older embeddings helper is running. Open Docbank on the computer running it to
-              restart the helper and turn on face suggestions.
-            </p>
-          {/if}
-        {/if}
+        <Button disabled={people.faceSetup.busy} onclick={() => void people.faceSetup.turnOn()}>
+          {#if people.faceSetup.busy}<Spinner />Turning on…{:else}Turn on{/if}
+        </Button>
       {/if}
-      {#if people.faceSetup.error && !(people.faceSetup.restartNeeded && people.faceSetup.plan && !people.faceSetup.plan.restart_available)}<p
-          role="alert"
-        >
+      {#if people.faceSetup.error}<p role="alert">
           {people.faceSetup.error}{#if !people.faceSetup.plan}
             <Button size="sm" onclick={() => void people.faceSetup.load()}>Retry</Button>{/if}
         </p>{/if}

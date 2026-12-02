@@ -57,82 +57,8 @@ it("reviews the scope and download before turning on face suggestions", async ()
   expect(apply.mock.calls[0]![0]).toEqual({
     plan_fingerprint: plan.fingerprint,
     consent: true,
-    download_bytes: 90000000,
   });
-  expect(api.listFaceCandidates).toHaveBeenCalledTimes(2);
-  people.dispose();
-  await cache.dispose();
-});
-
-it("retries the consent read when setup succeeds but refresh fails", async () => {
-  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  const plan = { fingerprint: "a".repeat(64), scope: "Reviewed scope" } as api.LocalTextPlan;
-  vi.mocked(api.planFaces)
-    .mockResolvedValueOnce(plan)
-    .mockRejectedValueOnce(new Error("Read failed"))
-    .mockResolvedValue({ ...plan, enabled: true });
-  vi.spyOn(api, "applyFaces").mockResolvedValue(plan);
-  const people = new People("session", vi.fn());
-  const cache = new PhotoPreviewCache("session", vi.fn());
-  render(PeopleView, { people, cache, onperson: vi.fn() });
-  await act(() => people.load());
-  await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-  await screen.findByText(/Read failed/);
-  expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
-  await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByText(/Face suggestions are on/);
-  people.dispose();
-  await cache.dispose();
-});
-
-it("requires another click after the reviewed face plan changes", async () => {
-  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  const first = { fingerprint: "a".repeat(64), scope: "First scope" } as api.LocalTextPlan;
-  const next = { fingerprint: "b".repeat(64), scope: "Updated scope" } as api.LocalTextPlan;
-  vi.mocked(api.planFaces)
-    .mockResolvedValueOnce(first)
-    .mockResolvedValueOnce(next)
-    .mockResolvedValue({ ...next, enabled: true });
-  const apply = vi
-    .spyOn(api, "applyFaces")
-    .mockRejectedValueOnce(new APIError("Plan changed", 409, "processing_plan_changed"))
-    .mockResolvedValueOnce(next);
-  const people = new People("session", vi.fn());
-  const cache = new PhotoPreviewCache("session", vi.fn());
-  render(PeopleView, { people, cache, onperson: vi.fn() });
-  await act(() => people.load());
-  await screen.findByText("First scope");
-  expect(screen.getByText("The model is already on this computer.")).toBeTruthy();
-  await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
-  await screen.findByText("Updated scope");
-  expect((await screen.findByRole("alert")).textContent).toContain("Plan changed");
-  expect(apply).toHaveBeenCalledTimes(1);
-  await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-  await screen.findByText(/Face suggestions are on/);
-  expect(apply.mock.calls[1]![0].plan_fingerprint).toBe(next.fingerprint);
-  people.dispose();
-  await cache.dispose();
-});
-
-it("retries when a changed plan cannot be refreshed", async () => {
-  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  const plan = { fingerprint: "a".repeat(64), scope: "Reviewed scope" } as api.LocalTextPlan;
-  vi.mocked(api.planFaces)
-    .mockResolvedValueOnce(plan)
-    .mockRejectedValueOnce(new Error("Read failed"))
-    .mockResolvedValue(plan);
-  vi.spyOn(api, "applyFaces").mockRejectedValueOnce(
-    new APIError("Plan changed", 409, "processing_plan_changed"),
-  );
-  const people = new People("session", vi.fn());
-  const cache = new PhotoPreviewCache("session", vi.fn());
-  render(PeopleView, { people, cache, onperson: vi.fn() });
-  await act(() => people.load());
-  await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-  await screen.findByText(/Read failed/);
-  expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
-  await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByText("Reviewed scope");
+  expect(api.listFaceCandidates).toHaveBeenCalledTimes(1);
   people.dispose();
   await cache.dispose();
 });
@@ -171,6 +97,7 @@ it("does not restore a success message after leaving during setup", async () => 
   render(PeopleView, { people, cache, onperson: vi.fn() });
   await act(() => people.load());
   await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
+  vi.mocked(api.planFaces).mockResolvedValue({ ...plan, enabled: true });
   await act(() => people.conceal());
   await act(() => finish(plan));
   expect(screen.queryByText(/Face suggestions are on/)).toBeNull();
@@ -213,68 +140,6 @@ it.each(["success", "failure"])(
     await cache.dispose();
   },
 );
-
-it("shows how to resume when the shared face server needs restarting", async () => {
-  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  const plan = {
-    fingerprint: "a".repeat(64),
-    scope: "Reviewed scope",
-    restart_available: true,
-  } as api.LocalTextPlan;
-  vi.mocked(api.planFaces).mockResolvedValue(plan);
-  const apply = vi
-    .spyOn(api, "applyFaces")
-    .mockRejectedValueOnce(
-      new APIError(
-        "An older embeddings helper must be restarted.",
-        409,
-        "embedding_restart_required",
-      ),
-    );
-  const people = new People("session", vi.fn());
-  const cache = new PhotoPreviewCache("session", vi.fn());
-  render(PeopleView, { people, cache, onperson: vi.fn() });
-  await act(() => people.load());
-  await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "An older embeddings helper must be restarted.",
-  );
-  expect(screen.getByRole("button", { name: "Turn on" })).toBeTruthy();
-  apply.mockResolvedValue(plan);
-  vi.mocked(api.planFaces).mockResolvedValue({ ...plan, enabled: true });
-  await fireEvent.click(screen.getByRole("button", { name: "Restart and turn on" }));
-  await screen.findByText(/Face suggestions are on/);
-  expect(apply.mock.calls[1]![0].restart_server).toBe(true);
-  people.dispose();
-  await cache.dispose();
-});
-
-it("directs remote users to the computer running Docbank when restart is needed", async () => {
-  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  const plan = {
-    fingerprint: "a".repeat(64),
-    scope: "Reviewed scope",
-    restart_available: false,
-  } as api.LocalTextPlan;
-  vi.mocked(api.planFaces).mockResolvedValue(plan);
-  vi.spyOn(api, "applyFaces").mockRejectedValue(
-    new APIError("Restart required", 409, "embedding_restart_required"),
-  );
-  const people = new People("session", vi.fn());
-  const cache = new PhotoPreviewCache("session", vi.fn());
-  render(PeopleView, { people, cache, onperson: vi.fn() });
-  await act(() => people.load());
-  await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain(
-    "An older embeddings helper is running. Open Docbank on the computer running it",
-  );
-  expect(screen.getAllByRole("alert")).toHaveLength(1);
-  expect(screen.queryByRole("button", { name: "Restart and turn on" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
-  people.dispose();
-  await cache.dispose();
-});
 
 it("retries a failed face plan read", async () => {
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });

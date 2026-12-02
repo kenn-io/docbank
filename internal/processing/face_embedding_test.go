@@ -99,10 +99,10 @@ func faceEmbeddingFixtureWithPhoto(t *testing.T, unmatched bool, f *photoDescrip
 }
 func (x *faceEmbeddingFixture) enable(t *testing.T) {
 	t.Helper()
-	setup := FaceSetup{Service: x.service, Startup: func(context.Context, bool, int64) error { return nil }}
+	setup := FaceSetup{Service: x.service, Startup: func(context.Context) error { return nil }}
 	plan, err := setup.Plan(t.Context())
 	require.NoError(t, err)
-	_, err = setup.Apply(t.Context(), plan.Fingerprint, false, 0)
+	_, err = setup.Apply(t.Context(), plan.Fingerprint)
 	require.NoError(t, err)
 }
 
@@ -701,7 +701,7 @@ func checkFaceSetupDisclosesScopeAndRequiresCurrentConsent(t *testing.T, open fa
 	t.Helper()
 	x := open(t, false)
 	starts := 0
-	setup := FaceSetup{Service: x.service, Startup: func(context.Context, bool, int64) error {
+	setup := FaceSetup{Service: x.service, Startup: func(context.Context) error {
 		starts++
 		return nil
 	}}
@@ -713,7 +713,7 @@ func checkFaceSetupDisclosesScopeAndRequiresCurrentConsent(t *testing.T, open fa
 	require.NoError(t, err)
 	require.Zero(t, n)
 	require.Zero(t, x.calls)
-	_, err = setup.Apply(t.Context(), "stale", true, 0)
+	_, err = setup.Apply(t.Context(), "stale")
 	require.ErrorIs(t, err, ErrPlanChanged)
 	require.Zero(t, starts, "a stale plan must not start the runtime")
 	x.worker.reconcileAt = time.Time{}
@@ -721,7 +721,7 @@ func checkFaceSetupDisclosesScopeAndRequiresCurrentConsent(t *testing.T, open fa
 	require.NoError(t, err)
 	require.Zero(t, n)
 	require.Zero(t, x.calls)
-	_, err = setup.Apply(t.Context(), reviewed.Fingerprint, false, 0)
+	_, err = setup.Apply(t.Context(), reviewed.Fingerprint)
 	require.NoError(t, err)
 	require.Equal(t, 1, starts)
 	x.worker.reconcileAt = time.Time{}

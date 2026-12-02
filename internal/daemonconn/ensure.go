@@ -805,11 +805,6 @@ func stopRecord(ctx context.Context, rec kitdaemon.RuntimeRecord) error {
 	return signalStopRecord(ctx, rec)
 }
 
-// StopRuntimeRecord stops a process only while its recorded identity matches.
-func StopRuntimeRecord(ctx context.Context, rec kitdaemon.RuntimeRecord) error {
-	return signalStopRecord(ctx, rec)
-}
-
 func signalStopRecord(ctx context.Context, rec kitdaemon.RuntimeRecord) error {
 	// Older records without a token, and definitive HTTP rejections, need the
 	// platform's graceful signal. Windows has no process-scoped equivalent for a

@@ -36,11 +36,6 @@ func TestWebSessionProcessingSurfaceIsNarrowlyAllowed(t *testing.T) {
 	}
 	for _, test := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/processing/local/status?x=1"},
-		{http.MethodGet, "/api/v1/processing/faces/status?x=1"},
-		{http.MethodPost, "/api/v1/processing/faces/plans?x=1"},
-		{http.MethodPost, "/api/v1/processing/faces/setup?x=1"},
-		{http.MethodPost, "/api/v1/processing/faces/status"},
-		{http.MethodGet, "/api/v1/processing/faces/setup"},
 		{http.MethodPost, "/api/v1/processing/local/plans?x=1"},
 		{http.MethodPost, "/api/v1/processing/local/setup?x=1"},
 		{http.MethodPost, "/api/v1/processing/local/status"},
