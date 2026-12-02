@@ -301,6 +301,8 @@ func (service *Service) ContinueMediaProcessing(ctx context.Context, continuatio
 		return service.failMediaProcessing(ctx, continuation, err)
 	}
 	switch {
+	case status.State == "retry_wait" && status.FailureCode == string(store.EmbeddingFailureProviderUnavailable):
+		return errEmbeddingProviderWaiting
 	case status.State == statusCompleted || status.Phase == "embedding":
 		if len(profile.portable.Embeddings) != 0 {
 			if _, runErr := service.runEmbeddings(ctx, version, profile,
