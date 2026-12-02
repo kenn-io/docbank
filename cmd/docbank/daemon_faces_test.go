@@ -90,7 +90,7 @@ func TestStopOldEmbeddingServerRejectsChangedProcess(t *testing.T) {
 	rec.ProcessIdentity, rec.ProcessIdentityV2 = "", ""
 	_, err = store.Write(rec)
 	require.NoError(t, err)
-	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID), "changed")
+	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID), "recorded process identity")
 }
 
 func TestServeFaceSuggestionsFollowSetupAndRestart(t *testing.T) {

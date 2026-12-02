@@ -418,15 +418,18 @@ export class FaceSetup {
   restartNeeded = $state(false);
   private controller = new AbortController();
   private epoch = 0;
+  private visible = false;
   constructor(readonly people: People) {}
   conceal() {
+    this.visible = false;
     this.epoch++;
     this.plan = undefined;
     this.error = "";
     this.restartNeeded = false;
   }
   async load() {
-    const epoch = this.epoch;
+    this.visible = true;
+    const epoch = ++this.epoch;
     this.error = "";
     this.plan = undefined;
     try {
@@ -445,7 +448,6 @@ export class FaceSetup {
     this.busy = true;
     this.restarting = restart;
     this.error = "";
-    const epoch = this.epoch;
     try {
       await applyFaces(
         {
@@ -455,18 +457,24 @@ export class FaceSetup {
         },
         { session: this.people.session, signal: this.controller.signal },
       );
-      if (!this.controller.signal.aborted && epoch === this.epoch) {
+      if (!this.controller.signal.aborted && this.visible) {
         this.restartNeeded = false;
-        await this.load();
-        await this.people.suggestions.load();
+        const loading = this.load();
+        const epoch = this.epoch;
+        await loading;
+        if (this.visible && epoch === this.epoch) await this.people.suggestions.load();
       }
     } catch (cause) {
-      if (!this.controller.signal.aborted && epoch === this.epoch) {
-        if (cause instanceof APIError && cause.code === "processing_plan_changed")
-          await this.load();
+      if (!this.controller.signal.aborted && this.visible) {
+        if (cause instanceof APIError && cause.code === "processing_plan_changed") {
+          const loading = this.load();
+          const epoch = this.epoch;
+          await loading;
+          if (!this.visible || epoch !== this.epoch) return;
+        }
         if (cause instanceof APIError && cause.code === "embedding_restart_required")
           this.restartNeeded = true;
-        if (epoch === this.epoch) this.error ||= this.people.failure(cause);
+        this.error ||= this.people.failure(cause);
       }
     } finally {
       if (!this.controller.signal.aborted) {

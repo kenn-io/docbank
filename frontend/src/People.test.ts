@@ -174,6 +174,42 @@ it("does not restore a success message after leaving during setup", async () => 
   await cache.dispose();
 });
 
+it.each(["success", "failure"])(
+  "updates People when setup finishes after return: %s",
+  async (outcome) => {
+    vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada, grace] });
+    const plan = { fingerprint: "a".repeat(64), scope: "Reviewed scope" } as api.LocalTextPlan;
+    vi.mocked(api.planFaces).mockResolvedValue(plan);
+    let finish!: (plan: api.LocalTextPlan) => void;
+    let fail!: (cause: Error) => void;
+    vi.spyOn(api, "applyFaces").mockReturnValue(
+      new Promise((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+      }),
+    );
+    const people = new People("session", vi.fn());
+    const cache = new PhotoPreviewCache("session", vi.fn());
+    render(PeopleView, { people, cache, onperson: vi.fn() });
+    await act(() => people.load());
+    await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
+    await act(() => people.conceal());
+    await act(() => people.load());
+    await screen.findByText("Reviewed scope");
+    if (outcome === "success") {
+      vi.mocked(api.planFaces).mockResolvedValue({ ...plan, enabled: true });
+      await act(() => finish(plan));
+      await screen.findByText(/Face suggestions are on/);
+    } else {
+      await act(() => fail(new Error("Download failed")));
+      expect((await screen.findByRole("alert")).textContent).toContain("Download failed");
+      expect(screen.getByRole("button", { name: "Turn on" })).toBeTruthy();
+    }
+    people.dispose();
+    await cache.dispose();
+  },
+);
+
 it("shows how to resume when the shared face server needs restarting", async () => {
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
   const plan = { fingerprint: "a".repeat(64), scope: "Reviewed scope" } as api.LocalTextPlan;

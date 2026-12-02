@@ -69,7 +69,7 @@ func stopOldEmbeddingServerInDir(ctx context.Context, dir string, pid int) error
 	if err != nil {
 		return err
 	}
-	if !ok || rec.Service != embedlocal.Service || rec.PID != pid || kitdaemon.CompareRuntimeProcessIdentity(rec) != kitdaemon.ProcessIdentityMatch {
+	if !ok || rec.Service != embedlocal.Service || rec.PID != pid {
 		return fmt.Errorf("embeddings helper changed; retry setup")
 	}
 	return daemonconn.StopRuntimeRecord(ctx, rec)
