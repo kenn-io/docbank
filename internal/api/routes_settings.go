@@ -67,7 +67,7 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		if d.RestartForSettings == nil {
 			return nil, processingUnavailable()
 		}
-		_, err := d.RestartForSettings(ctx)
+		_, err = d.RestartForSettings(ctx)
 		if err != nil {
 			return nil, NewError(http.StatusBadGateway, "restart_launch_failed", err.Error())
 		}
