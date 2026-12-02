@@ -1733,6 +1733,7 @@ type unavailableEmbeddingStore struct {
 	beforeClaim                                   func()
 	publishFailures                               int
 	beforePublish                                 func()
+	failedReleaseID                               string
 }
 
 func (s *unavailableEmbeddingStore) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time,
@@ -1761,6 +1762,7 @@ func (s *unavailableEmbeddingStore) RenewEmbeddingWork(ctx context.Context, clai
 
 func (s *unavailableEmbeddingStore) ReleaseEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time) error {
 	if s.releaseErr != nil {
+		s.failedReleaseID = claim.AttemptID
 		return s.releaseErr
 	}
 	return s.Store.ReleaseEmbeddingWork(ctx, claim, at)
@@ -2044,7 +2046,14 @@ func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
 					require.NoError(t, err)
 					secondStatus, err := fixture.catalog.EmbeddingJobByID(t.Context(), second.ID)
 					require.NoError(t, err)
-					assert.Contains(t, []string{firstStatus.State, secondStatus.State}, "completed")
+					require.Contains(t, []string{job.ID, second.ID}, catalog.failedReleaseID)
+					if catalog.failedReleaseID == job.ID {
+						assert.Equal(t, "running", firstStatus.State)
+						assert.Equal(t, "completed", secondStatus.State)
+					} else {
+						assert.Equal(t, "completed", firstStatus.State)
+						assert.Equal(t, "running", secondStatus.State)
+					}
 				}
 				if waits > 1 {
 					now = now.Add(worker.leaseDuration + time.Second)
