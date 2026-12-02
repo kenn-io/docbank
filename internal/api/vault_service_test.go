@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -53,4 +55,39 @@ func TestVaultServiceRefusesARouteOfADisabledCapability(t *testing.T) {
 	deps := vaultServiceDeps(t, VaultRead)
 	_, err := newVaultService(deps, registerUploadOpenAPI)
 	require.ErrorContains(t, err, `POST /api/v1/uploads needs capability "upload"`)
+}
+
+// The daemon asks a provider for the access a vault route needs. Its answer
+// must agree with the capability every served route is classified under, so a
+// new upload route cannot be forwarded with read access.
+func TestHostedForwardingAsksForTheAccessEachVaultRouteNeeds(t *testing.T) {
+	t.Parallel()
+	service, err := NewVaultService(vaultServiceDeps(t, VaultRead, VaultUpload))
+	require.NoError(t, err)
+	require.NotEmpty(t, service.Routes())
+	for _, route := range service.Routes() {
+		require.Equal(t, route.Capability == VaultUpload, hostedvault.NeedsUpload(route.Method, route.Path),
+			"%s %s", route.Method, route.Path)
+	}
+}
+
+// A request to a hosted vault may run as long as the same request to the
+// daemon's own vault, so verifying or downloading a large file through the
+// daemon is not cut off where the native request would not be.
+func TestHostedForwardingKeepsEachVaultRouteTimeout(t *testing.T) {
+	t.Parallel()
+	service, err := NewVaultService(vaultServiceDeps(t, VaultRead, VaultUpload))
+	require.NoError(t, err)
+	exempt := 0
+	for _, route := range service.Routes() {
+		native := httptest.NewRequestWithContext(t.Context(), route.Method, "/", nil)
+		native.URL.Path = route.Path
+		hosted := native.Clone(t.Context())
+		hosted.URL.Path = hostedvault.Prefix + "/work/22222222-2222-4222-8222-222222222222" + route.Path
+		require.Equal(t, timeoutExemptRequest(native), timeoutExemptRequest(hosted), "%s %s", route.Method, route.Path)
+		if timeoutExemptRequest(native) {
+			exempt++
+		}
+	}
+	require.Positive(t, exempt)
 }

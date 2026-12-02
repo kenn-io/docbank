@@ -111,6 +111,9 @@ later are within the
 - Search an embedded vault for the words in its plain-text files. A vault
   opened from the Go library now reads their text in the background, as the
   daemon does.
+- Access hosted vaults through the running daemon, which serves them at
+  `/hosted/<provider>/<vault ID>/api/v1` using the daemon API key. See
+  [Use a hosted vault](usage/providers.md#use-a-hosted-vault).
 
 ### Improvements
 

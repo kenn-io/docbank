@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
@@ -98,6 +99,10 @@ type Deps struct {
 	RemoveUncommittedUpload func(ctx context.Context, hash string) error
 	Exports                 *processing.ExportWorker
 	TelemetryCapture        telemetry.CaptureEndpoint // nil leaves POST /api/daemon/telemetry/events unregistered
+
+	// Hosted serves vaults a hosting service holds, below hostedvault.Prefix.
+	// It is behind the same sign-in as the API. Nil serves none.
+	Hosted http.Handler
 }
 
 // Server is docbank's HTTP API: a huma-described /api/v1 surface plus a
@@ -243,6 +248,9 @@ func NewServer(d Deps) *Server {
 	registerBackupRoutes(humaAPI, d, g)
 	registerJobRoutes(humaAPI, d)
 	registerWatchRoutes(humaAPI, d)
+	if d.Hosted != nil {
+		mux.Handle(hostedvault.Prefix+"/", d.Hosted)
+	}
 	registerUploadRoute(mux, humaAPI, d, g)
 	registerMailboxRoutes(mux, humaAPI, d, g)
 	registerContentWriteRoute(mux, humaAPI, d, g)

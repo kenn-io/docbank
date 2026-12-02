@@ -41,6 +41,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/mailbox"
@@ -801,8 +802,19 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			logger.Warn("telemetry heartbeat not started", "error", err)
 		}
 	}
+	hostedVaults := hostedvault.New(hostedvault.Options{Providers: loadProviders, Logger: logger})
+	// Ends every hosted vault open after the last request has finished.
+	defer func() {
+		// Runs after sigCtx ends, so it must not inherit that cancellation.
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), daemonconn.HostedReleaseTimeout)
+		defer cancel()
+		if err := hostedVaults.Close(releaseCtx); err != nil {
+			logger.Warn("hosted vault opens were not all ended", "error", err)
+		}
+	}()
 	srv := api.NewServer(api.Deps{
-		Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
+		Hosted: hostedVaults,
+		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
 		RequestEmailPDF:           requestEmailPDF,
 		EmailPDFUnavailableReason: emailPDFUnavailableReason,
 		StartedAt:                 time.Now(), ShutdownToken: shutdownToken, Shutdown: stop, Tracker: tracker,
