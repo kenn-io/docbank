@@ -225,20 +225,12 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	firstRequest := embeddingJobTestRequest(t, s, versionID, profile, "target-first")
 	secondRequest := embeddingJobTestRequest(t, s, versionID, profile, "target-second")
-	credential := workerOptionalEmbeddingBinding(t, profile).CredentialBinding
 	first, err := s.EnqueueEmbeddingJob(t.Context(), firstRequest)
 	require.NoError(t, err)
 	second, err := s.EnqueueEmbeddingJob(t.Context(), secondRequest)
 	require.NoError(t, err)
-	require.NotEmpty(t, credential)
-	excluded := EmbeddingCredential{Provider: firstRequest.Descriptor.ID, Binding: credential}
-	_, _, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
-		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint}, excluded)
-	require.NoError(t, err)
-	require.False(t, found)
-
 	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
-		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint}, EmbeddingCredential{Provider: excluded.Provider, Binding: "credential:other"})
+		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, second.ID, claim.AttemptID)

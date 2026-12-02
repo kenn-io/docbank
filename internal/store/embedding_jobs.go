@@ -365,12 +365,12 @@ func (s *Store) ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner strin
 // ClaimEmbeddingWork claims only the requested job using the queue's runtime,
 // lease, retry, and publication fences.
 func (s *Store) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time,
-	lease time.Duration, fingerprints []string, excluded ...EmbeddingCredential,
+	lease time.Duration, fingerprints []string,
 ) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
 	if err := validateCatalogSHA256(jobID, "embedding job ID"); err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
-	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints, nil, excluded)
+	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints, nil, nil)
 }
 
 func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints, excludedIDs []string, excluded []EmbeddingCredential) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {

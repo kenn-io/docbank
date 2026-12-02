@@ -1979,6 +1979,14 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			return jobIDs, err
 		}
 		for {
+			status, statusErr := service.catalog.EmbeddingJobByID(ctx, jobID)
+			if statusErr != nil {
+				return jobIDs, statusErr
+			}
+			if status.State == "completed" {
+				vectorSpaces = append(vectorSpaces, profile.vectorSpaces[binding.Name])
+				break
+			}
 			if worker.holds.held(credentialForBinding(binding), service.clock()) {
 				return jobIDs, errEmbeddingAuthorizationHeld
 			}
@@ -1989,7 +1997,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 				}
 				return jobIDs, runErr
 			}
-			status, statusErr := service.catalog.EmbeddingJobByID(ctx, jobID)
+			status, statusErr = service.catalog.EmbeddingJobByID(ctx, jobID)
 			if statusErr != nil {
 				return jobIDs, statusErr
 			}

@@ -723,6 +723,7 @@ func TestMediaProcessingTransientStorageErrorKeepsReceiptQueued(t *testing.T) {
 	require.Len(t, targets, 1)
 	transient := fmt.Errorf("reading processing status: %w", sql.ErrConnDone)
 	require.ErrorIs(t, f.service.failMediaProcessing(t.Context(), targets[0], transient), sql.ErrConnDone)
+	require.ErrorIs(t, f.service.failMediaProcessing(t.Context(), targets[0], errEmbeddingAuthorizationHeld), errEmbeddingAuthorizationHeld)
 	targets, err = f.service.MediaProcessingTargets(t.Context(), "", 10)
 	require.NoError(t, err)
 	require.Len(t, targets, 1, "the backfill retries the receipt")

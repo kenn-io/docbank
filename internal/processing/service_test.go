@@ -226,6 +226,34 @@ func TestProcessingServiceSharesEmbeddingAuthorizationHold(t *testing.T) {
 	})
 }
 
+func TestProcessingServiceCompletedEmbeddingSurvivesAuthorizationHold(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, fake, _, request := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
+		provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: request.Descriptor}
+		runtime, err := NewProviderEmbeddingRuntime(provider, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
+		require.NoError(t, err)
+		var portable document.ProcessingProfileV1
+		require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &portable))
+		_, fingerprints, err := document.CanonicalProfile(portable)
+		require.NoError(t, err)
+		profile := configuredProfile{vectorSpaces: fingerprints.VectorSpace, portable: portable, record: request.Profile,
+			embedders:         map[string]document.EmbeddingProvider{request.BindingID: provider},
+			embeddingRuntimes: map[string]*ProviderEmbeddingRuntime{request.BindingID: runtime}}
+		service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: fake.gate,
+			clock: func() time.Time { return time.Now().UTC().Add(time.Second) }, embeddings: NewEmbeddingRuntimeRegistry()}
+		version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
+		require.NoError(t, err)
+		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
+		require.NoError(t, err)
+		require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
+		service.embeddings.holds.hold(credentialForBinding(portable.Embeddings[0]), service.clock().Add(time.Hour))
+		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
+		require.NoError(t, err)
+		require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
+	})
+}
+
 func TestProcessingServiceWaitsForEmbeddingRetryAndHonorsCancellation(t *testing.T) {
 	t.Parallel()
 	// Retry delays and the service poll run on the bubble's clock.
