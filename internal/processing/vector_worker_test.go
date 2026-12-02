@@ -478,6 +478,7 @@ func TestIndexWorkerRestoresAndSearchesLargeDimensionVectors(t *testing.T) {
 
 type retryAbandonIndexCatalog struct {
 	*fakeIndexCatalog
+
 	reserved  bool
 	abandoned int
 }
