@@ -11,6 +11,12 @@ export const settingsSections = [
 ] as const;
 export type SettingsSectionID = (typeof settingsSections)[number];
 
+/** The section a Settings URL fragment names, else the first. */
+export function settingsSectionFromHash(hash: string): SettingsSectionID {
+  const id = hash.slice(1).replace(/=$/, "");
+  return settingsSections.find((section) => section === id) ?? "backups";
+}
+
 /** Search by meaning setup outlasts the page, so the app session owns it. */
 export type SearchByMeaningSetup = {
   status?: LocalTextStatus;

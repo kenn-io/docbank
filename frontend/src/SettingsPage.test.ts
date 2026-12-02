@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import SettingsPage from "./SettingsPage.svelte";
-import type { SearchByMeaningSetup } from "./settingsOptions.js";
+import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
 
 type Handler = (body: Record<string, unknown>, init?: RequestInit) => Response | Promise<Response>;
 
@@ -38,6 +38,7 @@ const localOff = {
 const restartPending = { ...localOff, download_bytes: 0, restart_required: true } as const;
 
 function open(section = "backups", searchByMeaning: Partial<SearchByMeaningSetup> = {}) {
+  // The kit's dropdowns observe resizes and scroll their selected option into view.
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -52,6 +53,7 @@ function open(section = "backups", searchByMeaning: Partial<SearchByMeaningSetup
   });
   history.replaceState(null, "", `/settings#${section}`);
   const props = {
+    section: settingsSectionFromHash(`#${section}`),
     session: "synthetic",
     searchByMeaning: { readError: "", pending: false, error: "", ...searchByMeaning },
     onauthfailure: vi.fn(),

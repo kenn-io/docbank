@@ -305,3 +305,47 @@ it("opens Settings from the header gear", async () => {
   history.back();
   await screen.findByText("No documents yet");
 });
+
+it("opens Backups from the gear again and restores sections through browser history", async () => {
+  serveSettings(start());
+  await screen.findByText("No documents yet");
+  const gear = screen.getByRole("button", { name: "Settings" });
+  await fireEvent.click(gear);
+  const settings = await screen.findByRole("main", { name: "Settings" });
+  const current = () => within(settings).getByRole("button", { current: true }).textContent?.trim();
+  expect(current()).toBe("Backups");
+  await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
+  expect(current()).toBe("Photos");
+  await fireEvent.click(gear);
+  expect(current()).toBe("Backups");
+  expect(location.hash).toBe("#backups");
+
+  history.back();
+  await waitFor(() => expect(current()).toBe("Photos"));
+  expect(location.hash).toBe("#photos");
+  history.forward();
+  await waitFor(() => expect(current()).toBe("Backups"));
+  expect(location.hash).toBe("#backups");
+});
+
+it("reopens the section a System link names after another category is selected", async () => {
+  serveSettings(start());
+  await screen.findByText("No documents yet");
+  const openFromSystem = async () => {
+    await fireEvent.click(screen.getByRole("button", { name: "System" }));
+    const system = await screen.findByRole("dialog", { name: "System" });
+    const links = within(within(system).getByRole("navigation", { name: "Settings" }));
+    await fireEvent.click(links.getByRole("link", { name: "Search by meaning" }));
+    return screen.findByRole("main", { name: "Settings" });
+  };
+  const settings = await openFromSystem();
+  const current = () => within(settings).getByRole("button", { current: true }).textContent?.trim();
+  expect(current()).toBe("Search by meaning");
+  await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
+  expect(current()).toBe("Photos");
+  expect(location.hash).toBe("#photos");
+
+  await openFromSystem();
+  expect(current()).toBe("Search by meaning");
+  expect(location.hash).toBe("#search-by-meaning");
+});

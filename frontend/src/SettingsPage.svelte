@@ -21,18 +21,20 @@
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
     errorText,
-    settingsSections,
     type SearchByMeaningSetup,
     type SettingsSectionID,
   } from "./settingsOptions.js";
 
   let {
+    section = $bindable(),
     session,
     searchByMeaning,
     onauthfailure,
     onreadsearchbymeaning,
     onturnonsearchbymeaning,
   }: {
+    /** The App owns the selection, so a link into Settings can change it. */
+    section: SettingsSectionID;
     session: string;
     searchByMeaning: SearchByMeaningSetup;
     onauthfailure: (cause: unknown) => void;
@@ -47,20 +49,15 @@
     { id: "search-by-meaning", label: "Search by meaning", icon: ScanSearchIcon },
     { id: "protected-folders", label: "Protected folders", icon: ShieldCheckIcon },
   ];
-  const fromHash = () => {
-    const id = location.hash.slice(1).replace(/=$/, "");
-    return settingsSections.includes(id as SettingsSectionID) ? id : "backups";
-  };
-  let active = $state(fromHash());
   $effect(() => {
-    if (location.hash !== `#${active}`)
-      history.replaceState(history.state, "", `${location.pathname}${location.search}#${active}`);
+    if (location.hash !== `#${section}`)
+      history.replaceState(history.state, "", `${location.pathname}${location.search}#${section}`);
   });
 
   // The selected category past the narrow strip's edge scrolls into view.
   let page = $state<HTMLDivElement>();
   $effect(() => {
-    void active;
+    void section;
     page
       ?.querySelector(`[aria-current="true"]`)
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -102,7 +99,7 @@
   let restartHint = $state("");
 
   $effect(() => {
-    if (active === "search-by-meaning") return untrack(onreadsearchbymeaning);
+    if (section === "search-by-meaning") return untrack(onreadsearchbymeaning);
   });
 
   function rowState(
@@ -140,7 +137,7 @@
 </script>
 
 <div class="settings-page" bind:this={page}>
-  <SettingsLayout {categories} bind:active>
+  <SettingsLayout {categories} bind:active={section}>
     {#snippet panel(id)}
       {#if id === "backups"}
         <SettingsBackups {session} {onauthfailure} />

@@ -4,7 +4,7 @@
   import ToolPage from "./ToolPage.svelte";
   import SettingsPage from "./SettingsPage.svelte";
   import { provideSettingsNavigation } from "./settingsNavigation.js";
-  import type { SearchByMeaningSetup } from "./settingsOptions.js";
+  import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
   import ExportMenu from "./ExportMenu.svelte";
   import { reportAction, reportFailure, reportSearch } from "./action-events.js";
   import PhotoSearch from "./PhotoSearch.svelte";
@@ -539,6 +539,7 @@
     pushPhotoHistory(null, `${page ? `/${page}` : "/"}${location.search}${location.hash}`);
   }
   const leavePage = () => openDocsPage(null);
+  let settingsSection = $state(settingsSectionFromHash(location.hash));
   function openSettings(section = "backups") {
     if (photoMode && retainedPhotoEditor() && !retainedPhotoEditor()!.canChangeTarget()) return;
     closePanel(activePanel)();
@@ -551,13 +552,15 @@
       photoID = "";
       photoMode = false;
     }
-    pushPhotoHistory(null, `/settings${location.search}#${section}`);
+    settingsSection = settingsSectionFromHash(`#${section}`);
+    pushPhotoHistory(null, `/settings${location.search}#${settingsSection}`);
   }
   provideSettingsNavigation(openSettings);
   function syncPhotoLocation() {
     if (photoNavigation.blocked()) return;
     nodeVersionHash = location.hash;
     if (!isPhotoPath(webPath())) docsPage = pageAt(webPath());
+    if (docsPage === "settings") settingsSection = settingsSectionFromHash(location.hash);
     clearPhotoNotice();
     const id = new URLSearchParams(location.hash.slice(1)).get("photo") ?? "",
       path = webPath();
@@ -1622,6 +1625,7 @@
       photoNavigation.replace(history.state, url.href);
     } else if (!nodeVersionSelection && savedQueryDraft) replaceQueryURL(savedQueryDraft);
     nodeVersionHash = location.hash;
+    settingsSection = settingsSectionFromHash(location.hash);
     photoNavigation.accept();
     if (session) activateBrowserSession(session);
     else
@@ -4622,13 +4626,14 @@
           {:else if docsPage === "trash"}
             {@render trash(() => {})}
           {:else if docsPage === "settings"}
-            {#key nodeVersionHash}<SettingsPage
-                session={webSession}
-                searchByMeaning={localText}
-                onauthfailure={handleFailure}
-                onreadsearchbymeaning={readLocalTextStatus}
-                onturnonsearchbymeaning={turnOnLocalText}
-              />{/key}
+            <SettingsPage
+              bind:section={settingsSection}
+              session={webSession}
+              searchByMeaning={localText}
+              onauthfailure={handleFailure}
+              onreadsearchbymeaning={readLocalTextStatus}
+              onturnonsearchbymeaning={turnOnLocalText}
+            />
           {/if}
         </ToolPage>
       {:else}
