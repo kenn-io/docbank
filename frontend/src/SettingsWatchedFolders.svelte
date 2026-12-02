@@ -317,8 +317,9 @@
       {#if saved.restart_required}<div class="restart">
           <Chip size="xs" uppercase={false} tone="warning">Restart required</Chip>
           <Button
+            size="sm"
             tone="info"
-            surface="soft"
+            surface="solid"
             busy={restarting}
             busyLabel="Restarting"
             disabled={restartStarted}
@@ -423,26 +424,41 @@
   .tags:empty {
     display: none;
   }
+  /* The tag and its remove control share one pill. */
   .assigned-tag {
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
     min-width: 0;
+    padding-right: 3px;
+    border: 1px solid var(--border-default);
+    border-radius: 999px;
+    background: var(--bg-surface);
+  }
+  .assigned-tag :global(.tag-label__visual) {
+    padding-right: 0;
+    border: 0;
+    background: none;
   }
   .remove-tag {
     display: grid;
+    flex: 0 0 auto;
     place-items: center;
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
     padding: 0;
-    border: 1px solid var(--border-default);
+    border: 0;
     border-radius: 50%;
-    background: var(--bg-surface);
-    color: var(--text-primary);
+    background: none;
+    color: var(--text-secondary);
     cursor: pointer;
   }
   .remove-tag:hover {
     background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .remove-tag:focus-visible {
+    outline: 1px solid var(--accent-blue);
   }
   form :global(.kit-checkbox) {
     min-height: 28px;
