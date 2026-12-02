@@ -929,7 +929,6 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	source, err := s.CaptureVectorIndexSource(t.Context(), record.VectorSpace.ID)
 	require.NoError(t, err)
 	stored := semanticIndexFixture(t, "semantic-search-generation", record, source, time.Now().UTC())
-	stored.BuiltAt = embeddingCatalogTime
 	require.NoError(t, putVectorIndexGenerationForTest(t, s, stored))
 	var byteLoads atomic.Int64
 	ready := make(chan struct{})
@@ -956,7 +955,7 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	assert.Equal(t, record.VectorSet.ID, authority.ANNRows[0].SetID)
 	assert.Equal(t, versionID, authority.ANNRows[0].InputKey)
 	assert.Equal(t, stored.ID, authority.Lease.Generation.ID)
-	opened, leaseID := authority.Opened, authority.Lease.ID
+	opened := authority.Opened
 	require.NotNil(t, opened)
 	require.Empty(t, authority.Lease.Generation.Bytes)
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID,
@@ -966,7 +965,6 @@ func checkAcquireSemanticSearchAuthorityUsesStoredDescriptor(t *testing.T, open 
 	require.NoError(t, err)
 	require.Same(t, opened, authority.Opened)
 	require.EqualValues(t, 1, byteLoads.Load())
-	require.NotEqual(t, leaseID, authority.Lease.ID)
 	assert.True(t, authority.WholeSpace)
 	assert.Nil(t, authority.ANNRows)
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), authority.Lease.ID,

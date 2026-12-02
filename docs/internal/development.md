@@ -940,8 +940,7 @@ opened index while acquiring their own leases and checking current membership.
 A committed publication or retirement releases the replaced cache entry, while
 in-flight readers can finish with their existing reference. The Store retains
 at most one opened index per accessed vector space until replacement, local
-retirement, or shutdown. An older snapshot can finish using its selected
-generation without retaining it after a publication.
+retirement, or shutdown.
 
 The source checksum cache reads a per-space membership revision in the same
 repeatable-read snapshot as its members. PostgreSQL advances affected revisions

@@ -57,9 +57,6 @@ func vectorHeads(ctx context.Context, q metadataQuerier, kind string) (heads map
 }
 
 func (s *Store) newPhotoStackVectorReader(ctx context.Context, q metadataQuerier) (*photoStackVectorReader, error) {
-	if q == s.db {
-		ctx = s.snapshotVectorCache(ctx)
-	}
 	heads, err := vectorHeads(ctx, q, "image")
 	if err != nil {
 		return nil, err
@@ -93,9 +90,6 @@ func (s *Store) snapshotVectorCache(ctx context.Context) context.Context {
 
 // openVectorGeneration reuses an opened generation without holding the cache lock during I/O.
 func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, space, id string) (photoStackOpenedGeneration, error) {
-	if err := ctx.Err(); err != nil {
-		return photoStackOpenedGeneration{}, err
-	}
 	s.photoStackVectorsMu.Lock()
 	if opened := s.photoStackVectors[space]; opened.id == id {
 		s.photoStackVectorsMu.Unlock()
