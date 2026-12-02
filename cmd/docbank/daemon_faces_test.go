@@ -77,8 +77,8 @@ func TestFaceSetupRestartsOnlyOnRequest(t *testing.T) {
 	require.Equal(t, 1, stopped)
 }
 
-func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
-	dir := t.TempDir()
+func seedFaceBundle(t *testing.T, dir string) string {
+	t.Helper()
 	bundle := filepath.Join(dir, "bin", "v0.48.2-face.7")
 	require.NoError(t, os.MkdirAll(bundle, 0700))
 	files := []string{"kennembed", "libonnxruntime.so.1.23.2"}
@@ -91,6 +91,12 @@ func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
 	for _, name := range files {
 		require.NoError(t, os.WriteFile(filepath.Join(bundle, name), []byte("synthetic"), 0700))
 	}
+	return filepath.Join(bundle, files[0])
+}
+
+func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
+	dir := t.TempDir()
+	executable := seedFaceBundle(t, dir)
 	modelDir := filepath.Join(dir, embedlocal.FaceModel, "af6d057c9b0ec4071d4c49c80e3539258798b609")
 	require.NoError(t, os.MkdirAll(modelDir, 0700))
 	corrupt, err := os.Create(filepath.Join(modelDir, "yunet.onnx"))
@@ -103,7 +109,7 @@ func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, advisory.DownloadBytes+232589, reviewed)
 	// The helper bundle disappears after review; the installer must stop before downloading.
-	require.NoError(t, os.Remove(filepath.Join(bundle, files[0])))
+	require.NoError(t, os.Remove(executable))
 	origin := func(ctx context.Context, _ string, confirm func(context.Context, int64) (bool, error)) (string, error) {
 		_, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.FaceModel, Confirm: confirm})
 		return "", err
@@ -113,6 +119,35 @@ func TestFaceDownloadReviewTracksVerifiedCache(t *testing.T) {
 	updated, err := faceDownloadBytesInDir(t.Context(), dir)
 	require.NoError(t, err)
 	require.Greater(t, updated, reviewed)
+}
+
+func TestFaceSetupRouteRefreshesChangedDownload(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("DO_NOT_TRACK", "1")
+	root := t.TempDir()
+	t.Setenv("DOCBANK_HOME", root)
+	dir, err := embedlocal.DefaultDir()
+	require.NoError(t, err)
+	executable := seedFaceBundle(t, dir)
+	startServe(t)
+	record := waitForDaemon(t, root)
+	client := daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
+	defer func() { require.NoError(t, client.Close()) }()
+	plan, err := client.API().PlanFaces(t.Context())
+	require.NoError(t, err)
+	require.False(t, *plan.Enabled)
+	require.NoError(t, os.Remove(executable))
+	_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: *plan.DownloadBytes}})
+	require.Error(t, err)
+	status, ok := daemonconn.ResponseStatus(err)
+	require.True(t, ok)
+	require.Equal(t, http.StatusConflict, status)
+	updated, err := client.API().PlanFaces(t.Context())
+	require.NoError(t, err)
+	require.False(t, *updated.Enabled)
+	require.Greater(t, *updated.DownloadBytes, *plan.DownloadBytes)
 }
 
 func TestStopOldEmbeddingServerRejectsChangedProcess(t *testing.T) {
