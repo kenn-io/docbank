@@ -278,7 +278,9 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		case "/api/v1/settings", "/api/v1/backup/schedule":
 			return r.Method == http.MethodGet || r.Method == http.MethodPut
 		case "/api/v1/backup/snapshots":
-			return r.Method == http.MethodGet || r.Method == http.MethodPost
+			if r.Method == http.MethodPost {
+				return true
+			}
 		}
 	}
 	if r.URL.Path == "/api/v1/photos/browser-imports" {

@@ -179,6 +179,47 @@ func TestBackupSchedulePrunesOnlyAfterForgetting(t *testing.T) {
 	})
 }
 
+func TestBackupSchedulePrunesNewRepository(t *testing.T) {
+	t.Parallel()
+	warmPackEncoders()
+	synctest.Test(t, func(t *testing.T) {
+		d := scheduledDeps(t)
+		d.Settings = NewLiveSettings(d.Cfg)
+		_, err := backup.Init(d.Cfg.Backup.Repo)
+		require.NoError(t, err)
+		secondPath := filepath.Join(t.TempDir(), "second")
+		second, err := backup.Init(secondPath)
+		require.NoError(t, err)
+		appender := backup.NewPackAppender(second, map[pack.BlobID]backup.IndexEntry{}, pack.DefaultZstdLevel, nil, packstore.PackExt)
+		t.Cleanup(appender.Abort)
+		_, _, err = appender.Add([]byte("unused backup content"))
+		require.NoError(t, err)
+		packs, entries, err := appender.Finish()
+		require.NoError(t, err)
+		_, err = second.WriteIndex(entries)
+		require.NoError(t, err)
+		unusedPack := second.Path("packs", packs[0][:2], packs[0]+packstore.PackExt)
+		d.Jobs = jobs.New(t.Context(), d.Logger)
+		defer func() { require.NoError(t, d.Jobs.Shutdown(t.Context())) }()
+		require.NoError(t, d.Jobs.Start("backup:scheduled", func(ctx context.Context) error {
+			return RunBackupSchedule(ctx, d)
+		}))
+		synctest.Wait()
+		_, err = os.Stat(unusedPack)
+		require.NoError(t, err)
+		d.Settings.mu.Lock()
+		d.Settings.backupFolder = secondPath
+		d.Settings.mu.Unlock()
+		d.BackupScheduleWake <- struct{}{}
+		synctest.Wait()
+		points, err := second.ListSnapshots()
+		require.NoError(t, err)
+		require.Len(t, points, 1)
+		_, err = os.Stat(unusedPack)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+}
+
 // A restored copy can claim the repository after the original captures. The
 // original's retention policy must then leave the claimed history alone, even
 // when the claim lands after retention has selected points to forget.

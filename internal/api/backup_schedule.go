@@ -73,6 +73,7 @@ func runBackupSchedule(ctx context.Context, d Deps, schedule *backupSchedule) er
 	defer hold(false)
 	captureDue := false
 	lastFailure := ""
+	lastRepo := d.backupConfig().Repo
 	reportFailure := func(err error, retry time.Duration) {
 		jobs.ReportError(ctx, err)
 		if failure := err.Error(); failure != lastFailure {
@@ -98,6 +99,12 @@ func runBackupSchedule(ctx context.Context, d Deps, schedule *backupSchedule) er
 			continue
 		}
 		cfg := effectiveBackupConfig(d.backupConfig(), settings)
+		if cfg.Repo != lastRepo {
+			schedule.pruned = false
+			schedule.cleanupErr = nil
+			schedule.stale = false
+			lastRepo = cfg.Repo
+		}
 		interval := cfg.Interval.Std()
 		if err := cfg.ValidateSchedule(); err != nil {
 			// A schedule that cannot run, such as a restored vault's interval
