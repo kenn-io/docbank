@@ -13,13 +13,13 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 )
 
-func skillsTestServer(t *testing.T) *Server {
+func skillsTestServer(t *testing.T, options ServerOptions) *Server {
 	t.Helper()
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		t.Error("guide operation attempted daemon access")
 		return nil, errors.New("synthetic unavailable daemon")
 	}, func(*daemonconn.Connection) error { return nil })
-	return newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
+	return newServerWithOptionsAndDaemon(testImplementation(), options, lease)
 }
 
 func skillsCall(t *testing.T, server *Server, arguments map[string]any) map[string]any {
@@ -30,7 +30,7 @@ func skillsCall(t *testing.T, server *Server, arguments map[string]any) map[stri
 }
 
 func TestSkillsCatalogAndGuidesWithoutDaemon(t *testing.T) {
-	server := skillsTestServer(t)
+	server := skillsTestServer(t, ServerOptions{})
 	catalog := skillsCall(t, server, map[string]any{})
 	entries, ok := objectField(t, catalog, "structuredContent")["skills"].([]any)
 	require.True(t, ok)
@@ -59,14 +59,33 @@ func TestSkillsCatalogAndGuidesWithoutDaemon(t *testing.T) {
 	require.Equal(t, catalog["structuredContent"], withoutArguments["structuredContent"])
 }
 
+func TestSkillsRegisteredAcrossEveryOptionCombination(t *testing.T) {
+	for mask := range 64 {
+		options := ServerOptions{
+			AllowProcessing: mask&1 != 0, AllowPackageWrites: mask&2 != 0,
+			AllowPhotoEdits: mask&4 != 0, AllowExportWrites: mask&8 != 0,
+			AllowReportWrites: mask&16 != 0, AllowKataWrites: mask&32 != 0,
+		}
+		server := skillsTestServer(t, options)
+		before := decodeResult(t, exchangeRaw(t, server, requestFor("tools/list", nil)))
+		count := 0
+		for _, name := range listedToolNames(t, before) {
+			if name == "docbank_skills" {
+				count++
+			}
+		}
+		require.Equal(t, 1, count, "option mask %d", mask)
+	}
+}
+
 func TestSkillsUnknownName(t *testing.T) {
-	server := skillsTestServer(t)
+	server := skillsTestServer(t, ServerOptions{})
 	result := skillsCall(t, server, map[string]any{"name": "unknown"})
 	require.Equal(t, true, result["isError"])
 }
 
 func TestSkillsRejectMalformedArguments(t *testing.T) {
-	server := skillsTestServer(t)
+	server := skillsTestServer(t, ServerOptions{})
 	for _, args := range []map[string]any{{"name": false}, {"path": "workflow"}} {
 		response := exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "docbank_skills", "arguments": args}))
 		wireErr := decodeWireError(t, response)
@@ -76,7 +95,7 @@ func TestSkillsRejectMalformedArguments(t *testing.T) {
 }
 
 func TestSkillsHTTPAuthenticatedCall(t *testing.T) {
-	server := skillsTestServer(t)
+	server := skillsTestServer(t, ServerOptions{})
 	handler, err := server.HTTPTransportHandler(HTTPOptions{BearerToken: testMCPBearer})
 	require.NoError(t, err)
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1/mcp",
