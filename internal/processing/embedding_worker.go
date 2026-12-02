@@ -623,6 +623,12 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		jobs.ReportBusy(ctx, true)
 		err := worker.processClaim(ctx, claim, work)
 		jobs.ReportBusy(ctx, false)
+		if err == nil && len(worker.pendingReleases) == 0 {
+			worker.holds.mu.Lock()
+			worker.holds.storageErr = nil
+			worker.holds.mu.Unlock()
+			worker.holds.report(ctx, worker.clock().UTC())
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return processed, err

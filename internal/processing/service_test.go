@@ -670,7 +670,11 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 				case "expired-before", "expired-during":
 					require.ErrorIs(t, err, store.ErrProcessingConsentExpired)
 				default:
-					require.NoError(t, err)
+					if phase == "provider-authorization" {
+						require.ErrorIs(t, err, errEmbeddingAuthorizationHeld)
+					} else {
+						require.NoError(t, err)
+					}
 					status, statusErr := service.Status(t.Context(), job.ID)
 					require.NoError(t, statusErr)
 					if phase == "allowed" {
