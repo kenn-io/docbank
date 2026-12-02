@@ -119,6 +119,12 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 		(binding.InputKind != document.EmbeddingInputRenditionChunk || authority.inputsJSON != watchRenditionChunkInputClassesJSON) {
 		return EmbeddingJob{}, errors.New("enqueueing embedding job: watch consent requires rendition chunks")
 	}
+	if binding.InputKind == document.EmbeddingInputRenditionChunk && authority.inputsJSON == watchRenditionChunkInputClassesJSON {
+		// Keep the durable generation authority aligned with the consent lane
+		// even when a caller builds the request directly instead of using the
+		// processing service's watch admission helper.
+		request.InputGeneration.AdmissionOrigin = EmbeddingAdmissionOriginAutomaticWatch
+	}
 	vectorID := request.VectorSpaceID
 	contract := EmbeddingVectorSpaceContractV1
 	if vectorID == "" {

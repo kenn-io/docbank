@@ -336,6 +336,9 @@ func canReconcileChunkGeneration(ctx context.Context, tx *sql.Tx, generation Emb
 		SELECT 1 FROM processing_consent_grants g
 		JOIN current_processing_incarnation c ON c.incarnation_id=g.incarnation_id
 		WHERE g.profile_fingerprint=$1 AND g.disclosure_fingerprint=$2 AND g.input_classes_json=$3
+		AND g.revocation_fence=COALESCE((SELECT MAX(r.fence) FROM processing_consent_revocations r
+			WHERE r.vault_uid=g.vault_uid AND r.incarnation_id=g.incarnation_id
+			  AND r.principal=g.principal AND r.scope=g.scope),0)
 		AND (g.expires_at IS NULL OR g.expires_at>$4)
 		AND ($5='' OR EXISTS (
 			SELECT 1 FROM content_versions v JOIN watch_sources w ON w.node_id=v.node_id

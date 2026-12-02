@@ -141,7 +141,7 @@ var releasedStorageSchemas = []releasedStorageSchema{
 			if err != nil {
 				return err
 			}
-			return requireReleasedColumns(columns, []string{"generation_id", "generation_blob_hash", "generation_encoded_size", "generation_checksum", "source_version_id", "profile_fingerprint", "evidence_fingerprint", "tokenizer_fingerprint", "chunk_policy_fingerprint", "formatter_fingerprint", "attachment_context_fingerprint", "attachment_id", "input_count", "created_at"})
+			return requireReleasedColumns(columns, []string{"attachment_context_fingerprint", "attachment_id", "chunk_policy_fingerprint", "created_at", "evidence_fingerprint", "formatter_fingerprint", "generation_blob_hash", "generation_checksum", "generation_encoded_size", "generation_id", "input_count", "profile_fingerprint", "source_version_id", "tokenizer_fingerprint"})
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
 			return exportReleasedMetadataSnapshot(ctx, source, dst, 48)

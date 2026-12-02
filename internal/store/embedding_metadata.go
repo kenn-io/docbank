@@ -57,7 +57,7 @@ type metadataEmbeddingGeneration struct {
 	AttachmentID                 *string `json:"attachment_id"`
 	InputCount                   int     `json:"input_count"`
 	CreatedAt                    string  `json:"created_at"`
-	AdmissionOrigin              *string `json:"admission_origin,omitzero"`
+	AdmissionOrigin              *string `json:"admission_origin,omitempty"`
 }
 
 type metadataEmbeddingInput struct {
@@ -185,10 +185,19 @@ var embeddingMetadataTables = []metadataRecordCodec{
 }
 
 func exportEmbeddingGenerations(ctx context.Context, tx metadataQuerier, write metadataWrite) error {
-	rows, err := tx.QueryContext(ctx, `SELECT generation_id,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,
+	hasOrigin, err := embeddingInputGenerationHasAdmissionOrigin(ctx, tx)
+	if err != nil {
+		return err
+	}
+	query := `SELECT generation_id,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,
 		profile_fingerprint,evidence_fingerprint,tokenizer_fingerprint,chunk_policy_fingerprint,
 		formatter_fingerprint,attachment_context_fingerprint,attachment_id,
-		input_count,created_at,admission_origin FROM embedding_input_generations ORDER BY generation_id`)
+		input_count,created_at`
+	if hasOrigin {
+		query += `,admission_origin`
+	}
+	query += ` FROM embedding_input_generations ORDER BY generation_id`
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return err
 	}
@@ -197,11 +206,15 @@ func exportEmbeddingGenerations(ctx context.Context, tx metadataQuerier, write m
 		value := metadataEmbeddingGeneration{Type: metadataEmbeddingGenerationType}
 		var generationBlob sql.NullString
 		var attachment sql.NullString
-		if err := rows.Scan(&value.ID, &generationBlob, &value.GenerationEncodedSize, &value.GenerationChecksum, &value.SourceVersionID,
+		values := []any{&value.ID, &generationBlob, &value.GenerationEncodedSize, &value.GenerationChecksum, &value.SourceVersionID,
 			&value.ProfileFingerprint, &value.EvidenceFingerprint, &value.TokenizerFingerprint,
 			&value.ChunkPolicyFingerprint, &value.FormatterFingerprint,
 			&value.AttachmentContextFingerprint, &attachment,
-			&value.InputCount, &value.CreatedAt, &value.AdmissionOrigin); err != nil {
+			&value.InputCount, &value.CreatedAt}
+		if hasOrigin {
+			values = append(values, &value.AdmissionOrigin)
+		}
+		if err := rows.Scan(values...); err != nil {
 			return err
 		}
 		if attachment.Valid {

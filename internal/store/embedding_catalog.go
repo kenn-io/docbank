@@ -238,7 +238,11 @@ func stageEmbeddingSetTx(ctx context.Context, tx *sql.Tx, record EmbeddingSetRec
 		if record.VectorSpace.ContractVersion == EmbeddingVectorSpaceContractV2 && sameEmbeddingVectorSemantics(stored.VectorSpace.Descriptor, record.VectorSpace.Descriptor) {
 			record.VectorSpace = stored.VectorSpace
 		}
-		if !reflect.DeepEqual(stored, record) {
+		storedComparable := stored
+		recordComparable := record
+		storedComparable.InputGeneration.AdmissionOrigin = ""
+		recordComparable.InputGeneration.AdmissionOrigin = ""
+		if !reflect.DeepEqual(storedComparable, recordComparable) {
 			return fmt.Errorf("embedding set %s names different immutable authority", record.ID)
 		}
 	}
@@ -1153,23 +1157,41 @@ func insertInputGenerationTx(ctx context.Context, tx *sql.Tx, record EmbeddingIn
 	if record.AttachmentID != "" {
 		attachment = record.AttachmentID
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO embedding_input_generations(
+	hasOrigin, err := embeddingInputGenerationHasAdmissionOrigin(ctx, tx)
+	if err != nil {
+		return err
+	}
+	columns := `INSERT INTO embedding_input_generations(
 		generation_id,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,profile_fingerprint,
 		evidence_fingerprint,tokenizer_fingerprint,chunk_policy_fingerprint,
 		formatter_fingerprint,attachment_context_fingerprint,attachment_id,
-		input_count,created_at,admission_origin
-	) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING`, record.ID, nullableCatalogString(record.GenerationBlobHash), record.GenerationEncodedSize, record.GenerationChecksum,
+		input_count,created_at`
+	values := `) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`
+	args := []any{record.ID, nullableCatalogString(record.GenerationBlobHash), record.GenerationEncodedSize, record.GenerationChecksum,
 		record.SourceVersionID, record.ProcessingProfileFingerprint, record.EvidenceFingerprint,
 		record.TokenizerFingerprint, record.ChunkPolicyFingerprint, record.FormatterFingerprint,
 		record.AttachmentContextFingerprint, attachment,
-		len(record.Inputs), record.CreatedAt, record.AdmissionOrigin)
+		len(record.Inputs), record.CreatedAt}
+	if hasOrigin {
+		columns += `,admission_origin`
+		values = `) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`
+		args = append(args, record.AdmissionOrigin)
+	}
+	result, err := tx.ExecContext(ctx, columns+values+` ON CONFLICT DO NOTHING`, args...)
 	if err != nil {
 		return fmt.Errorf("inserting embedding input generation: %w", err)
 	}
 	inserted, _ := result.RowsAffected()
 	if inserted == 0 {
 		stored, err := loadInputGenerationTx(ctx, tx, record.ID)
-		if err != nil || !reflect.DeepEqual(stored, record) {
+		// Admission origin belongs to the consent authority of a job, not to
+		// the immutable E2 bytes. Explicit processing may resume a generation
+		// first admitted by the watch lane; preserve the stored origin.
+		storedComparable := stored
+		recordComparable := record
+		storedComparable.AdmissionOrigin = ""
+		recordComparable.AdmissionOrigin = ""
+		if err != nil || !reflect.DeepEqual(storedComparable, recordComparable) {
 			return fmt.Errorf("embedding input generation %s names different immutable authority", record.ID)
 		}
 		return nil
@@ -1350,12 +1372,25 @@ func loadInputGenerationsTx(ctx context.Context, tx metadataQuerier, ids []strin
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	records := map[string]EmbeddingInputGenerationRecord{}
 	counts := map[string]int{}
-	err := queryInChunks(ctx, tx, `SELECT generation_id,COALESCE(generation_blob_hash,''),generation_encoded_size,generation_checksum,source_version_id,
+	hasOrigin, err := embeddingInputGenerationHasAdmissionOrigin(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	columns := `SELECT generation_id,COALESCE(generation_blob_hash,''),generation_encoded_size,generation_checksum,source_version_id,
  profile_fingerprint,evidence_fingerprint,tokenizer_fingerprint,chunk_policy_fingerprint,formatter_fingerprint,attachment_context_fingerprint,
-	COALESCE(attachment_id,''),input_count,created_at,admission_origin FROM embedding_input_generations WHERE generation_id IN (`, ids, func(rows *sql.Rows) error {
+	COALESCE(attachment_id,''),input_count,created_at`
+	if hasOrigin {
+		columns += `,admission_origin`
+	}
+	columns += ` FROM embedding_input_generations WHERE generation_id IN (`
+	err = queryInChunks(ctx, tx, columns, ids, func(rows *sql.Rows) error {
 		var r EmbeddingInputGenerationRecord
 		var count int
-		if err := rows.Scan(&r.ID, &r.GenerationBlobHash, &r.GenerationEncodedSize, &r.GenerationChecksum, &r.SourceVersionID, &r.ProcessingProfileFingerprint, &r.EvidenceFingerprint, &r.TokenizerFingerprint, &r.ChunkPolicyFingerprint, &r.FormatterFingerprint, &r.AttachmentContextFingerprint, &r.AttachmentID, &count, &r.CreatedAt, &r.AdmissionOrigin); err != nil {
+		values := []any{&r.ID, &r.GenerationBlobHash, &r.GenerationEncodedSize, &r.GenerationChecksum, &r.SourceVersionID, &r.ProcessingProfileFingerprint, &r.EvidenceFingerprint, &r.TokenizerFingerprint, &r.ChunkPolicyFingerprint, &r.FormatterFingerprint, &r.AttachmentContextFingerprint, &r.AttachmentID, &count, &r.CreatedAt}
+		if hasOrigin {
+			values = append(values, &r.AdmissionOrigin)
+		}
+		if err := rows.Scan(values...); err != nil {
 			return err
 		}
 		records[r.ID], counts[r.ID] = r, count
@@ -1389,6 +1424,27 @@ func loadInputGenerationsTx(ctx context.Context, tx metadataQuerier, ids []strin
 		}
 	}
 	return records, nil
+}
+
+// Released SQLite layouts before v0.17.0 have no admission_origin column.
+// PostgreSQL has no pragma table info; a failed probe there means the current
+// catalog is in use.
+func embeddingInputGenerationHasAdmissionOrigin(ctx context.Context, query metadataQuerier) (bool, error) {
+	rows, err := query.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, "embedding_input_generations")
+	if err != nil {
+		return true, nil
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, err
+		}
+		if name == "admission_origin" {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func loadVectorSetTx(ctx context.Context, tx metadataQuerier, id string) (EmbeddingVectorSetRecord, error) {
