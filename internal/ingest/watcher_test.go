@@ -1458,9 +1458,16 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 	}
 	at := time.Unix(1_700_000_000, 0)
+	var completed int
 	scanFresh := func() {
 		t.Helper()
-		watcher, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
+		watcher, err := NewWatcher(ing, t.TempDir(), cfg, func(ctx context.Context, fn func() error) error {
+			err := fn()
+			if err == nil {
+				completed++
+			}
+			return err
+		}, slog.New(slog.DiscardHandler))
 		require.NoError(t, err)
 		root := openWatcherRoot(t, watcher)
 		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
@@ -1469,6 +1476,7 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 		at = at.Add(time.Second)
 	}
 	scanFresh()
+	require.Equal(t, 5, completed)
 	edited := paths[0]
 	destination := "/archive/" + filepath.Base(edited)
 	before, err := ing.Store.NodeByPath(t.Context(), destination)
@@ -1476,6 +1484,7 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 
 	restore := blockStaging(t, fixture.staging)
 	scanFresh()
+	require.Equal(t, 10, completed)
 	unchanged, err := ing.Store.NodeByPath(t.Context(), destination)
 	require.NoError(t, err)
 	assert.Equal(t, before, unchanged)
