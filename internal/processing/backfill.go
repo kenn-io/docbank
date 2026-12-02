@@ -82,8 +82,10 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 		maxIdleDelay = backfillMaxIdleDelay
 	}
 	listFailures := 0
-	// Track attempts for Settle and successes for catalog scan settling.
-	passFound, passSucceeded := false, false
+	// passFound records whether the scan since the cursor last reset attempted
+	// any target.
+	passFound := false
+	passSucceeded := false
 	var settled bool
 	var revision, settledRevision uint64
 	for {
@@ -132,15 +134,17 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 			if err := jobs.Idle(ctx, retries.waitDelay(b.now(), idleDelay), passFound); err != nil {
 				return err
 			}
-			passFound, passSucceeded = false, false
+			passFound = false
+			passSucceeded = false
 			idleDelay = min(idleDelay*2, maxIdleDelay)
 			continue
 		}
 		attempted, succeeded, err := b.processPage(ctx, targets, retries)
+		passFound = passFound || attempted > 0
+		passSucceeded = passSucceeded || succeeded > 0
 		if attempted > 0 {
 			idleDelay = b.IdleDelay
 		}
-		passFound, passSucceeded = passFound || attempted > 0, passSucceeded || succeeded > 0
 		// A failed control read can stop mid-page; relist it instead of skipping the rest.
 		if !errors.Is(err, errBackfillControl) {
 			cursor = b.Key(targets[len(targets)-1])
