@@ -1084,6 +1084,8 @@ rewrite eligible sparse packs and retire their old files.
 
 ## Change settings
 
+Choose **Settings → Watched folders** to add or edit local import folders. Restart Docbank after saving a change. Removing a folder leaves its archived documents in place. Destination and tag changes apply to new imports.
+
 Choose the gear in the header to open **Settings**, or link to a section at
 `/settings#backups`, `/settings#date-search`, or `/settings#photos`. Each change
 saves when you make it and takes effect without restarting Docbank.
