@@ -98,6 +98,7 @@ func startSettingsRestart(ctx context.Context, root string) (string, <-chan stru
 type restartWindow struct {
 	mu             sync.Mutex
 	state, failure string
+	url            string
 	running        bool
 	seen           chan struct{}
 	seenOnce       sync.Once
@@ -170,6 +171,7 @@ func (w *restartWindow) serve(prefix string) http.Handler {
 		case r.URL.Path == prefix+"handoff" && r.Method == http.MethodPost:
 			w.mu.Lock()
 			ready := w.state == "ready" && !w.running
+			url := w.url
 			if ready {
 				w.running = true
 			}
@@ -178,7 +180,10 @@ func (w *restartWindow) serve(prefix string) http.Handler {
 				http.Error(out, "Not ready", http.StatusConflict)
 				return
 			}
-			url, err := w.signin(r.Context())
+			var err error
+			if url == "" {
+				url, err = w.signin(r.Context())
+			}
 			if err != nil {
 				w.mu.Lock()
 				w.running = false
@@ -188,7 +193,7 @@ func (w *restartWindow) serve(prefix string) http.Handler {
 				return
 			}
 			w.mu.Lock()
-			w.running = false
+			w.url, w.running = url, false
 			w.mu.Unlock()
 			out.Header().Set("Content-Type", "application/json")
 			_ = json.MarshalWrite(out, map[string]string{"url": url})

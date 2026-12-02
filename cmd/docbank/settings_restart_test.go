@@ -51,8 +51,10 @@ func TestSettingsRestartWindowRetryAndHandoff(t *testing.T) {
 		out := request(http.MethodPost, "/secret/handoff")
 		require.Equal(t, http.StatusOK, out.Code)
 		require.Contains(t, out.Body.String(), "web_session=synthetic")
-		require.Equal(t, http.StatusOK, request(http.MethodPost, "/secret/handoff").Code)
-		require.Equal(t, 3, signings)
+		replayed := request(http.MethodPost, "/secret/handoff")
+		require.Equal(t, http.StatusOK, replayed.Code)
+		require.Equal(t, out.Body.String(), replayed.Body.String())
+		require.Equal(t, 2, signings)
 	})
 }
 
