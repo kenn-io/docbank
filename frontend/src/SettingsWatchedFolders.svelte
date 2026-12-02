@@ -161,13 +161,15 @@
           </div>
           <TagPicker
             value=""
+            {session}
+            {onauthfailure}
             {tags}
             title="Add tag"
             placeholder="Add tag"
-            onchange={(id) => {
-              const tag = tags.find((item) => item.id === id);
-              if (tag && form && !form.tags.includes(tag.name))
-                form.tags = [...form.tags, tag.name];
+            onchange={() => {}}
+            onpick={(tag, created) => {
+              if (created) tags = [...tags, tag];
+              if (form && !form.tags.includes(tag.name)) form.tags = [...form.tags, tag.name];
             }}
           />
         </SettingsField>

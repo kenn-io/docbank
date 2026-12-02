@@ -688,3 +688,41 @@ it("shows a tag error without a running job", async () => {
   open("watched-folders");
   expect(await screen.findByText("Current watch tag error: Tag missing")).toBeTruthy();
 });
+
+it("searches existing tags when adding a watched folder", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], restart_required: false, pending_names: [] }),
+    "GET /api/v1/watches": () => Response.json({ items: [] }),
+    "POST /api/v1/tags": (body) =>
+      Response.json({ id: "tag-c", name: body.name, revision: 1, assignment_count: 0 }),
+    "GET /api/v1/tags?limit=1000&offset=0": () =>
+      Response.json({
+        items: [
+          { id: "tag-a", name: "Receipts", revision: 1, assignment_count: 0 },
+          { id: "tag-b", name: "Travel", revision: 1, assignment_count: 0 },
+        ],
+        total: 2,
+      }),
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  await fireEvent.input(screen.getByRole("combobox", { name: "Add tag" }), {
+    target: { value: "rece" },
+  });
+  expect(await screen.findByRole("option", { name: /Receipts/ })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: /Travel/ })).toBeNull();
+  await fireEvent.click(screen.getByRole("option", { name: /Receipts/ }));
+  expect(screen.getByRole("button", { name: "Remove Receipts" })).toBeTruthy();
+  await fireEvent.input(screen.getByRole("combobox", { name: "Add tag" }), {
+    target: { value: "Projects" },
+  });
+  await fireEvent.click(await screen.findByRole("option", { name: "Create “Projects”" }));
+  expect(await screen.findByRole("button", { name: "Remove Projects" })).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
+  await fireEvent.input(screen.getByRole("combobox", { name: "Add tag" }), {
+    target: { value: "Projects" },
+  });
+  expect(await screen.findByRole("option", { name: /Projects/ })).toBeTruthy();
+});

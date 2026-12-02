@@ -131,6 +131,17 @@ func (d Deps) validateSavedWatch(ctx context.Context, watch config.WatchConfig) 
 	if overlap {
 		return fmt.Errorf("source must be outside the vault")
 	}
+	checkouts, err := d.Store.ListPhotoCheckouts(ctx)
+	if err != nil {
+		return err
+	}
+	checkoutID, overlap, err := ingest.CheckoutPathOverlap(ctx, checkouts, watch.Source)
+	if err != nil {
+		return err
+	}
+	if overlap {
+		return fmt.Errorf("source overlaps reserved checkout %s", checkoutID)
+	}
 	stores, err := d.Store.BlobStores(ctx)
 	if err != nil {
 		return err

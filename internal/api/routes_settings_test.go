@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/pack"
 )
 
@@ -274,4 +276,50 @@ func TestSettingsWatchedFolders(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "[[watch]]")
+}
+
+func TestSettingsWatchedFoldersRejectCheckout(t *testing.T) {
+	t.Parallel()
+	source := t.TempDir()
+	ts, live := newTestServer(t, nil)
+	node, err := live.CreateFile(t.Context(), live.RootID(), "photo.jpg", strings.Repeat("a", 64), 20, "image/jpeg")
+	require.NoError(t, err)
+	asset, err := live.PhotoAssetForNode(t.Context(), node.ID)
+	require.NoError(t, err)
+	checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, source, "", 0)
+	require.NoError(t, err)
+	require.NoError(t, live.FinishPhotoCheckout(t.Context(), checkout.ID, operation.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
+	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+	require.Contains(t, body, checkout.ID)
+	_, err = os.Stat(filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestSettingsWatchedFoldersKeepPortableSource(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	source := filepath.Join(home, "imports")
+	require.NoError(t, os.Mkdir(source, 0o700))
+	ts, live := newTestServer(t, func(d *api.Deps) {
+		config := "[[watch]]\nname = \"inbox\"\nsource = \"~/imports\"\ndestination = \"/Inbox\"\n"
+		require.NoError(t, os.WriteFile(filepath.Join(d.VaultRoot, "config.toml"), []byte(config), 0o600))
+	})
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	res, body := do(t, ts, http.MethodGet, "/api/v1/settings/watches", headers, nil)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	var saved struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &saved))
+	require.Len(t, saved.Items, 1)
+	require.Equal(t, source, saved.Items[0]["source"])
+	saved.Items[0]["destination"] = "/Changed"
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, saved.Items[0])
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
+	require.NoError(t, err)
+	require.Contains(t, string(data), `source = "~/imports"`)
 }

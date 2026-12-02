@@ -72,6 +72,18 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 			}
 		}
 	}
+	if action == "update" {
+		// Settings displays resolved paths, but an unchanged source should keep
+		// the portable spelling from the file.
+		resolved := original.Watches[watchIndex]
+		cfg := Config{Watches: []WatchConfig{resolved}}
+		if err := resolveWatches(&cfg); err != nil {
+			return nil, Config{}, err
+		}
+		if value.Source == cfg.Watches[0].Source {
+			value.Source = original.Watches[watchIndex].Source
+		}
+	}
 	if action == "remove" && arrayKV != nil {
 		array := arrayKV.Value.X.(parser.Array)
 		index := 0
