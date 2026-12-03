@@ -316,23 +316,34 @@ const embeddingRejectedKeyRetry = time.Hour
 type embeddingCredential struct {
 	Provider   string
 	Binding    string
+	Endpoint   string
 	Descriptor string
-}
-
-func credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredential {
-	return embeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding, Descriptor: binding.Descriptor.Fingerprint}
 }
 
 type embeddingAuthorizationHolds struct {
 	mu            sync.Mutex
 	items         map[embeddingCredential]time.Time
 	hidden        map[embeddingCredential]time.Time
+	endpoints     map[string]string
 	reportChanged func()
 	storageErr    error
 }
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
-	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time), hidden: make(map[embeddingCredential]time.Time)}
+	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time), hidden: make(map[embeddingCredential]time.Time), endpoints: make(map[string]string)}
+}
+
+func (holds *embeddingAuthorizationHolds) credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredential {
+	holds.mu.Lock()
+	endpoint := holds.endpoints[binding.Descriptor.Fingerprint]
+	holds.mu.Unlock()
+	return embeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding, Endpoint: endpoint, Descriptor: binding.Descriptor.Fingerprint}
+}
+
+func (holds *embeddingAuthorizationHolds) registerEndpoint(descriptor, endpoint string) {
+	holds.mu.Lock()
+	holds.endpoints[descriptor] = endpoint
+	holds.mu.Unlock()
 }
 
 func (holds *embeddingAuthorizationHolds) held(key embeddingCredential, now time.Time) bool {
@@ -438,8 +449,7 @@ type embeddingReconcileState struct {
 	eligible                 map[embeddingCredential]bool
 }
 
-func (state *embeddingReconcileState) observe(binding document.EmbeddingBindingV1) {
-	key := credentialForBinding(binding)
+func (state *embeddingReconcileState) observe(key embeddingCredential) {
 	if _, ok := state.holds[key]; ok {
 		state.eligible[key] = true
 	}
@@ -667,7 +677,9 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 				SkipGenerations: worker.reconcileTextDone, SkipImages: worker.reconcileImageDone,
 				ImageRejections:        worker.imageRejections,
 				DescriptorFingerprints: worker.descriptorFingerprints, VectorSpaces: spaces,
-				ObserveEligibleBinding: worker.reconcile.observe,
+				ObserveEligibleBinding: func(binding document.EmbeddingBindingV1) {
+					worker.reconcile.observe(worker.holds.credentialForBinding(binding))
+				},
 				HydrateGeneration: func(ctx context.Context, generation store.EmbeddingInputGenerationRecord) (store.EmbeddingInputGenerationRecord, error) {
 					hydrated, err := hydrateEmbeddingGeneration(ctx, worker.generationBlobs, generation)
 					worker.reconcile.inputError(err)
@@ -879,7 +891,7 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 		if isEmbeddingConsentFailure(err) {
 			code = store.EmbeddingFailureAuthorization
 		}
-	} else if err == nil && worker.holds.held(credentialForBinding(work.Binding), worker.clock().UTC()) {
+	} else if err == nil && worker.holds.held(worker.holds.credentialForBinding(work.Binding), worker.clock().UTC()) {
 		code, err = store.EmbeddingFailureAuthorization, errors.New("embedding provider key retry is delayed")
 	} else if err == nil {
 		result, authorization, code, err = worker.executeBatches(attemptCtx, claim, work, &materializedGeneration, &receipt, started)
@@ -974,7 +986,7 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork,
 	materializedGeneration *store.EmbeddingInputGenerationRecord, receipt *EmbeddingAttemptReceipt, started time.Time,
 ) (document.EmbeddingResult, store.ProviderOperationAuthorization, store.EmbeddingFailureCode, error) {
-	key := credentialForBinding(work.Binding)
+	key := worker.holds.credentialForBinding(work.Binding)
 	batchSize := min(work.Binding.MaxBatchItems, worker.maxRows)
 	if work.Binding.InputKind == document.EmbeddingInputFace {
 		// Match Kit's eight-box face requests without holding a photo's worth of uploads.

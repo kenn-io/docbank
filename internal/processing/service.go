@@ -92,15 +92,17 @@ type ServiceConfig struct {
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
-	Principal         string
-	Scope             string
-	SpoolDirectory    string
-	Clock             func() time.Time
-	Lifecycle         context.Context
-	MediaMaxBytes     int64
-	MediaOrigins      map[string]MediaOriginPolicy
-	MediaOriginProbes map[string]MediaOriginProbe
-	MediaTokenKey     [32]byte
+	// EmbeddingHoldsFrom shares credential retry waits with another service for the same vault.
+	EmbeddingHoldsFrom *Service
+	Principal          string
+	Scope              string
+	SpoolDirectory     string
+	Clock              func() time.Time
+	Lifecycle          context.Context
+	MediaMaxBytes      int64
+	MediaOrigins       map[string]MediaOriginPolicy
+	MediaOriginProbes  map[string]MediaOriginProbe
+	MediaTokenKey      [32]byte
 }
 
 type configuredProfile struct {
@@ -450,6 +452,12 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		visionLocks:         make(map[string]chan struct{}),
 		visionProbeTimeout:  visionProbeTimeout,
 		mediaTokenKey:       config.MediaTokenKey}
+	if config.EmbeddingHoldsFrom != nil {
+		if config.EmbeddingHoldsFrom.catalog != config.Catalog {
+			return nil, errors.New("embedding retry holds require the same catalog")
+		}
+		service.embeddings.holds = config.EmbeddingHoldsFrom.embeddings.holds
+	}
 	for id, probe := range service.mediaOriginProbes {
 		if _, ok := service.mediaOrigins[id]; !ok {
 			return nil, errors.New("processing service media origin probe has no registered origin")
@@ -601,6 +609,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 					name, binding.Name, disclosureErr)
 			}
 			configured.embedDisclosures[binding.Name] = disclosure
+			service.embeddings.holds.registerEndpoint(descriptor.Fingerprint, disclosure.Endpoint)
 			classifier, customClassifier := supplied.EmbeddingClassifiers[binding.Name]
 			if !customClassifier || classifier == nil {
 				classifier = classifyEmbeddingProviderError
@@ -2003,7 +2012,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 				if consentErr != nil {
 					return jobIDs, consentErr
 				}
-				if service.embeddings.holds.held(credentialForBinding(binding), service.clock()) {
+				if service.embeddings.holds.held(service.embeddings.holds.credentialForBinding(binding), service.clock()) {
 					if binding.Activation == document.EmbeddingRequired {
 						heldErr = ErrEmbeddingAuthorizationHeld
 					}

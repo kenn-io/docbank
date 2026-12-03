@@ -702,6 +702,21 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 							require.Equal(t, "partial", status.State)
 						}
 					}
+					if phase == "provider-authorization" {
+						config.EmbeddingHoldsFrom = service
+						candidate, candidateErr := NewService(t.Context(), config)
+						require.NoError(t, candidateErr)
+						receipt, writeErr := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
+						require.NoError(t, writeErr)
+						node, createErr := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "candidate.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
+						require.NoError(t, createErr)
+						selector = Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "direct"}
+						plan, candidateErr = candidate.Plan(t.Context(), selector)
+						require.NoError(t, candidateErr)
+						_, candidateErr = candidate.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+						require.ErrorIs(t, candidateErr, ErrEmbeddingAuthorizationHeld)
+						require.Equal(t, 1, fake.runtime.calls())
+					}
 				}
 				if phase == "missing" || phase == "revoked" || phase == "expired-before" {
 					require.Empty(t, jobs)

@@ -111,7 +111,7 @@ func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
 	require.NoError(t, err)
 	var p document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &p))
-	worker.holds.hold(credentialForBinding(p.Embeddings[0]), worker.clock().Add(time.Hour))
+	worker.holds.hold(worker.holds.credentialForBinding(p.Embeddings[0]), worker.clock().Add(time.Hour))
 	processed, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 3, processed)
@@ -123,8 +123,9 @@ func TestEmbeddingHoldScopesProviderRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		status         int
+		otherEndpoint  bool
 		otherModelRuns bool
-	}{{"forbidden", 403, true}, {"unauthorized", 401, false}} {
+	}{{"forbidden", 403, false, true}, {"unauthorized", 401, false, false}, {"other endpoint", 401, true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newEmbeddingWorkerFixture(t)
@@ -146,6 +147,12 @@ func TestEmbeddingHoldScopesProviderRefusal(t *testing.T) {
 			f.catalog.enqueue(bad, good)
 			f.runtimeRegistry = authorizationTestRuntime{EmbeddingRuntime: f.runtime, reached: make(chan struct{}), release: make(chan struct{}), status: tc.status}
 			worker := f.worker(t)
+			worker.holds.registerEndpoint(bad.Binding.Descriptor.Fingerprint, "https://one.example.test")
+			endpoint := "https://one.example.test"
+			if tc.otherEndpoint {
+				endpoint = "https://two.example.test"
+			}
+			worker.holds.registerEndpoint(good.Binding.Descriptor.Fingerprint, endpoint)
 			_, err = worker.ScanOnce(t.Context())
 			require.NoError(t, err)
 			_, found := f.catalog.heads[headKey(good)]
@@ -161,7 +168,7 @@ func TestEmbeddingHoldSurvivesTransientProbe(t *testing.T) {
 	fixture.runtime.failures[work.Binding.Name] = []error{embeddingTransientError{}}
 	worker := fixture.worker(t)
 	worker.retryLimit = 1
-	key := credentialForBinding(work.Binding)
+	key := worker.holds.credentialForBinding(work.Binding)
 	deadline := fixture.now.Add(-time.Minute)
 	worker.holds.hold(key, deadline)
 	generation := work.InputGeneration
@@ -189,7 +196,7 @@ func TestEmbeddingHoldInstalledDuringAuthorizationStopsCall(t *testing.T) {
 	work := fixture.work("authorization-race", document.EmbeddingInputRenditionChunk, "authorization-race")
 	worker := fixture.worker(t)
 	worker.catalog = holdDuringAuthorizationCatalog{embeddingWorkerCatalog: worker.catalog, hold: func() {
-		worker.holds.hold(credentialForBinding(work.Binding), fixture.now.Add(time.Hour))
+		worker.holds.hold(worker.holds.credentialForBinding(work.Binding), fixture.now.Add(time.Hour))
 	}}
 	generation := work.InputGeneration
 	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
@@ -285,7 +292,7 @@ func checkEmbeddingHoldHidesAfterConsentRevoked(t *testing.T, makeFixture public
 	require.NoError(t, err)
 	var profile document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &profile))
-	key := credentialForBinding(profile.Embeddings[0])
+	key := worker.holds.credentialForBinding(profile.Embeddings[0])
 	key.Descriptor = ""
 	require.False(t, worker.holds.deadline(key).IsZero())
 	now = now.Add(time.Minute)
