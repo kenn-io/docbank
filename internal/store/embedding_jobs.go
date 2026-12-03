@@ -346,23 +346,17 @@ func (s *Store) embeddingJobsForVersionProfile(ctx context.Context, versionID,
 	return result, rows.Err()
 }
 
-type EmbeddingCredential struct {
-	Provider   string `json:"provider"`
-	Binding    string `json:"binding"`
-	Descriptor string `json:"descriptor"`
-}
-
 func (s *Store) ClaimNextEmbeddingWork(ctx context.Context, owner string, at time.Time,
 	lease time.Duration, fingerprints []string,
 ) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
-	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, nil, nil)
+	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, nil)
 }
 
 // ClaimNextEmbeddingWorkExcluding skips jobs whose prior claims await release.
 func (s *Store) ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time,
-	lease time.Duration, fingerprints, excluded []string, credentials ...EmbeddingCredential,
+	lease time.Duration, fingerprints, excluded []string,
 ) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
-	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, excluded, credentials)
+	return s.claimEmbeddingWork(ctx, "", owner, at, lease, fingerprints, excluded)
 }
 
 // ClaimEmbeddingWork claims only the requested job using the queue's runtime,
@@ -373,10 +367,10 @@ func (s *Store) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	if err := validateCatalogSHA256(jobID, "embedding job ID"); err != nil {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, err
 	}
-	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints, nil, nil)
+	return s.claimEmbeddingWork(ctx, jobID, owner, at, lease, fingerprints, nil)
 }
 
-func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string, credentials []EmbeddingCredential) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
+func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingJobClaim, EmbeddingJobWork, bool, error) {
 	if !validRenditionWorkerOwner(owner) || at.IsZero() || lease <= 0 || len(fingerprints) == 0 {
 		return EmbeddingJobClaim{}, EmbeddingJobWork{}, false, errors.New("embedding claim is invalid")
 	}
@@ -396,48 +390,8 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 		if err != nil {
 			return err
 		}
-		type excludedBinding struct {
-			Profile string `json:"profile"`
-			Name    string `json:"name"`
-		}
-		held := []excludedBinding{}
-		if len(credentials) > 0 {
-			rows, err := tx.QueryContext(ctx, `SELECT profile_fingerprint,canonical_profile FROM processing_profiles`)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var fingerprint string
-				var raw []byte
-				if err := rows.Scan(&fingerprint, &raw); err != nil {
-					return err
-				}
-				var profile document.ProcessingProfileV1
-				if err := json.Unmarshal(raw, &profile); err != nil {
-					return err
-				}
-				for _, binding := range profile.Embeddings {
-					if slices.ContainsFunc(credentials, func(key EmbeddingCredential) bool {
-						return key.Provider == binding.Descriptor.ID && key.Binding == binding.CredentialBinding && (key.Descriptor == "" || key.Descriptor == binding.Descriptor.Fingerprint)
-					}) {
-						held = append(held, excludedBinding{Profile: fingerprint, Name: binding.Name})
-					}
-				}
-			}
-			if err := rows.Close(); err != nil {
-				return err
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-		}
-		heldJSON, err := json.Marshal(held)
-		if err != nil {
-			return err
-		}
 		var claimedID string
-		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(spaces), string(executable), string(heldJSON), string(exclusions)}
+		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(spaces), string(executable), string(exclusions)}
 		for {
 			var state string
 			var count int
@@ -575,10 +529,7 @@ func (s *Store) embeddingClaimSQL(targeted bool) string {
 			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=` + storedStringSQL(s.postgresSchema != "", "j.job_id") + `
 			    AND r.active=1 AND r.expires_at>$5)
 			AND ` + s.embeddingJobEligibleSQL("$7", "$6") + `
-			AND NOT EXISTS(SELECT 1 FROM ` + d.arrayValues("$8") + `
-			      WHERE ` + d.text("value", "profile") + `=j.profile_fingerprint
-			        AND ` + d.text("value", "name") + `=j.binding_id)
-			AND j.job_id NOT IN (SELECT value FROM ` + d.arrayValues("$9") + `)
+			AND j.job_id NOT IN (SELECT value FROM ` + d.arrayValues("$8") + `)
 			ORDER BY j.available_at,j.job_id LIMIT 1`
 }
 

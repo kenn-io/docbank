@@ -51,7 +51,7 @@ type embeddingWorkerCatalog interface {
 	FindReusableEmbeddingSet(ctx context.Context, work store.EmbeddingJobWork, after, semanticID string) (store.EmbeddingSetRecord, error)
 	WriteRevision() uint64
 	ReconcileEmbeddingJobs(ctx context.Context, request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error)
-	ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string, credentials ...store.EmbeddingCredential) (EmbeddingWorkClaim, EmbeddingWork, bool, error)
+	ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error)
 	EmbeddingProviderRetryPending(ctx context.Context, fingerprints []string) (bool, error)
 	RenewEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time, lease time.Duration) (EmbeddingWorkClaim, error)
 	ReleaseEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time) error
@@ -471,23 +471,6 @@ func (holds *embeddingAuthorizationHolds) resolveOutage(fingerprint string) {
 	delete(holds.outages, fingerprint)
 }
 
-func (holds *embeddingAuthorizationHolds) exclusions(fingerprints []string, now time.Time) []store.EmbeddingCredential {
-	holds.mu.Lock()
-	defer holds.mu.Unlock()
-	var active []store.EmbeddingCredential
-	for key, deadline := range holds.items {
-		if !now.Before(deadline) || holds.hidden[key].Equal(deadline) {
-			continue
-		}
-		for _, fingerprint := range fingerprints {
-			if holds.endpoints[fingerprint] == key.Endpoint {
-				active = append(active, store.EmbeddingCredential{Provider: key.Provider, Binding: key.Binding, Descriptor: fingerprint})
-			}
-		}
-	}
-	return active
-}
-
 // report shows rejected credentials until a retry resolves them.
 func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) {
 	holds.mu.Lock()
@@ -803,8 +786,6 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			return processed, ErrEmbeddingPersistence
 		}
 		worker.reportProviderRetry(ctx, pending)
-		worker.holds.report(ctx, now)
-		held := worker.holds.exclusions(worker.descriptorFingerprints, now)
 		ready := worker.holds.readyDescriptors(worker.descriptorFingerprints, worker.clock().UTC())
 		if len(ready) == 0 {
 			if len(worker.pendingReleases) > 0 {
@@ -815,7 +796,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		if err := worker.gate.MutateContext(ctx, func() error {
 			var err error
 			claim, work, found, err = worker.catalog.ClaimNextEmbeddingWorkExcluding(
-				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, ready, worker.releaseIDs(), held...)
+				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, ready, worker.releaseIDs())
 			if err != nil {
 				return ErrEmbeddingPersistence
 			}
