@@ -214,7 +214,7 @@ func newIndexCatalogFixture(t *testing.T) (*fakeIndexCatalog, string) {
 	source := store.VectorIndexSource{VectorSpaceID: space, Dimensions: 2, Metric: document.VectorMetricDotProduct, Normalization: document.VectorNormalizationNone,
 		ManifestChecksum: indexWorkerHash("source-manifest"), Members: []store.VectorIndexMember{{
 			EmbeddingSetID: indexWorkerHash("embedding-set"), VectorSetID: setID,
-			PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload)), RowCount: 2, Dimensions: 2,
+			PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload)), RowCount: 2,
 		}}}
 	return &fakeIndexCatalog{source: source, sources: map[string]store.VectorIndexSource{space: source},
 		spaces: []string{space}, payloads: map[string][]byte{payloadHash: payload},
@@ -483,7 +483,7 @@ func TestIndexWorkerRestoresAndSearchesLargeDimensionVectors(t *testing.T) {
 	catalog.source.Dimensions = dimension
 	catalog.source.Members = []store.VectorIndexMember{{
 		EmbeddingSetID: indexWorkerHash("large-dimension-embedding"), VectorSetID: setID,
-		PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload)), RowCount: 1, Dimensions: dimension,
+		PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload)), RowCount: 1,
 	}}
 	catalog.sources[space] = catalog.source
 	worker := newIndexWorkerForTest(t, catalog)
@@ -580,7 +580,11 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		catalog, healthy := newIndexCatalogFixture(t)
 		worker := newIndexWorkerForTest(t, catalog)
-		worker.buildBounds = vectorindex.Options{MaxRows: 2}
+		member := catalog.source.Members[0]
+		size, err := vectorindex.PreflightSource(healthy, catalog.source.Metric, catalog.source.Normalization, catalog.source.Dimensions,
+			[]vectorindex.SourceSetSize{{Rows: member.RowCount, PayloadSize: member.PayloadSize}}, vectorindex.Options{})
+		require.NoError(t, err)
+		worker.buildBounds = vectorindex.Options{MaxRows: 2, MaxBytes: int64(size)}
 		var spaces []string
 		for i := range 2 {
 			space := indexWorkerHash(fmt.Sprintf("oversized-%d", i))
@@ -613,6 +617,8 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 		synctest.Wait()
 		job := supervisor.Snapshot()[0]
 		require.NotContains(t, job.Error, "\n")
+		require.Contains(t, job.Error, "row limit")
+		require.Contains(t, job.Error, "byte (")
 		for _, space := range spaces {
 			require.Contains(t, job.Error, space)
 		}
