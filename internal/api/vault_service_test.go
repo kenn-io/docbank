@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/require"
@@ -26,7 +28,7 @@ func TestVaultServiceUploadWithoutDeadlineSupport(t *testing.T) {
 	t.Parallel()
 	deps := vaultServiceDeps(t, VaultUpload)
 	var logs bytes.Buffer
-	deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	deps.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	service, err := NewVaultService(deps)
 	require.NoError(t, err)
 	body := "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.txt\"\r\n\r\nhello\r\n--test--\r\n"
@@ -117,4 +119,41 @@ func TestHostedForwardingKeepsEachVaultRouteTimeout(t *testing.T) {
 		}
 	}
 	require.Positive(t, exempt)
+}
+
+func TestVaultServiceRejectsStalledBodyWithoutDeadlineSupport(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		deps := vaultServiceDeps(t, VaultUpload)
+		service, err := NewVaultService(deps)
+		require.NoError(t, err)
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			service.Handler().ServeHTTP(opaqueResponseWriter{w}, r)
+		}))
+		reader, writer := io.Pipe()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("http://example.com/api/v1/uploads?parent_id=%d&name=test.txt", deps.Store.RootID()), reader)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+		req.Header.Set(BlobHashHeader, fmt.Sprintf("%x", sha256.Sum256([]byte("hello"))))
+		req.Header.Set(BlobSizeHeader, "5")
+		done := make(chan *http.Response, 1)
+		go func() { resp, _ := server.Client().Do(req); done <- resp }()
+		_, err = io.WriteString(writer, "--test\r\n")
+		require.NoError(t, err)
+		synctest.Wait()
+		select {
+		case resp := <-done:
+			require.NotNil(t, resp)
+			require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+			_ = resp.Body.Close()
+			_ = writer.Close()
+		default:
+			_ = writer.Close()
+			resp := <-done
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			t.Fatal("server waited for the rest of the request body")
+		}
+	})
 }

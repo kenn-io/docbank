@@ -31,6 +31,7 @@ func limitUploadInactivity(w http.ResponseWriter, r *http.Request, logger *slog.
 	controller := http.NewResponseController(w)
 	if err := controller.SetReadDeadline(time.Time{}); err != nil {
 		logger.Warn("upload inactivity limit unavailable", "route", r.URL.Path, "bytes", 0, "error", err)
+		w.Header().Set("Connection", "close")
 		writeError(w, NewError(http.StatusServiceUnavailable, "unavailable", "upload inactivity limit unavailable"))
 		return nil
 	}

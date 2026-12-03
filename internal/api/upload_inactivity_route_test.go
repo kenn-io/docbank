@@ -43,7 +43,9 @@ func TestUploadInactivityDeadlineFailure(t *testing.T) {
 	for _, failure := range []string{"probe", "install", "clear"} {
 		t.Run(failure, func(t *testing.T) {
 			var logs bytes.Buffer
-			server, key := newTestAPIServer(t, func(d *api.Deps) { d.Logger = slog.New(slog.NewTextHandler(&logs, nil)) })
+			server, key := newTestAPIServer(t, func(d *api.Deps) {
+				d.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			})
 			body := "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.txt\"\r\n\r\nhello\r\n--test--\r\n"
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("http://127.0.0.1/api/v1/uploads?parent_id=%d&name=test.txt", server.RootID()), strings.NewReader(body))
 			req.Header.Set("X-Api-Key", key)
@@ -78,7 +80,9 @@ func TestUploadInactivityRoutes(t *testing.T) {
 			t.Run(kind+"/"+name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					var logs bytes.Buffer
-					server, catalog := newBubbleTestServer(t, func(d *api.Deps) { d.Logger = slog.New(slog.NewTextHandler(&logs, nil)) })
+					server, catalog := newBubbleTestServer(t, func(d *api.Deps) {
+						d.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+					})
 					raw := "Subject: Synthetic\r\n\r\nBody\r\n"
 					hash := testHash(raw)
 					method, path := http.MethodPut, ""
