@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -293,9 +294,15 @@ func TestVaultServiceRejectsStalledMismatchedFilename(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		deps := vaultServiceDeps(t, VaultUpload)
-		finished := make(chan struct{})
+		var mu sync.Mutex
+		entered := make(chan struct{}, 1)
 		deps.Mutate = func(_ context.Context, fn func() error) error {
-			defer close(finished)
+			mu.Lock()
+			defer mu.Unlock()
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
 			return fn()
 		}
 		service, err := NewVaultService(deps)
@@ -314,6 +321,9 @@ func TestVaultServiceRejectsStalledMismatchedFilename(t *testing.T) {
 		go func() { resp, _ := server.Client().Do(req); done <- resp }()
 		_, err = fmt.Fprintf(writer, "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n\r\nhello", filename)
 		require.NoError(t, err)
+		<-entered
+		competingWrite := make(chan error, 1)
+		go func() { competingWrite <- deps.Mutate(t.Context(), func() error { return nil }) }()
 		synctest.Wait()
 		select {
 		case resp := <-done:
@@ -329,9 +339,10 @@ func TestVaultServiceRejectsStalledMismatchedFilename(t *testing.T) {
 			t.Fatal("server waited for the unfinished request body")
 		}
 		select {
-		case <-finished:
+		case err := <-competingWrite:
+			require.NoError(t, err)
 		default:
-			t.Fatal("upload held the mutation lock after rejection")
+			t.Fatal("competing write remained blocked after rejection")
 		}
 	})
 }
