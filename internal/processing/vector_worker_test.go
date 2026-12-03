@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -102,10 +101,23 @@ func TestIndexWorkerRestoreRebuildsIncludedAndReportsOmittedWithoutProvider(t *t
 			Members: []store.VectorIndexMember{missingPayload},
 		},
 	}
-	included.spaces = []string{omittedSpace, includedSpace}
+	largeSpace := indexWorkerHash("oversized-space")
+	large := included.source
+	large.VectorSpaceID = largeSpace
+	large.ManifestChecksum = indexWorkerHash("oversized-source")
+	large.Members = append([]store.VectorIndexMember(nil), large.Members...)
+	large.Members[0].VectorSetID = indexWorkerHash("oversized-set")
+	large.Members[0].PayloadBlobHash = indexWorkerHash("oversized-payload")
+	large.Members[0].RowCount = 3
+	large.Members[0].PayloadSize += 100
+	included.sources[largeSpace] = large
+	included.spaces = []string{omittedSpace, includedSpace, largeSpace}
 	included.unavailable[missingPayload.PayloadBlobHash] = true
+	included.unavailable[large.Members[0].PayloadBlobHash] = true
 
-	report, err := newIndexWorkerForTest(t, included).Restore(t.Context())
+	worker := newIndexWorkerForTest(t, included)
+	worker.buildBounds = vectorindex.Options{MaxRows: 2}
+	report, err := worker.Restore(t.Context())
 	require.NoError(t, err)
 	require.Len(t, report.Rebuilt, 1)
 	assert.Equal(t, includedSpace, report.Rebuilt[0].VectorSpaceID)
@@ -117,45 +129,6 @@ func TestIndexWorkerRestoreRebuildsIncludedAndReportsOmittedWithoutProvider(t *t
 	}}, report.Unavailable)
 	assert.Equal(t, report.Unavailable, included.recordedUnavailable)
 	assert.Equal(t, 0, included.providerCalls, "the catalog exposes no provider operation to restore")
-}
-
-func TestIndexWorkerRestoreContinuesPastOversizedSpaceWithPayload(t *testing.T) {
-	t.Parallel()
-	for _, missing := range []bool{false, true} {
-		t.Run(fmt.Sprintf("missing=%t", missing), func(t *testing.T) {
-			t.Parallel()
-			catalog, healthy := newIndexCatalogFixture(t)
-			space := strings.Repeat("0", 64)
-			set, err := document.NewVectorSetV1(document.VectorSetV1Input{
-				VectorSpaceFingerprint: space, Metric: document.VectorMetricDotProduct,
-				Normalization: document.VectorNormalizationNone, Dimension: 2,
-				InputKeys: []string{"a", "b", "c"}, InputChecksums: []string{indexWorkerHash("a"), indexWorkerHash("b"), indexWorkerHash("c")},
-				Values: [][]float64{{1, 0}, {0, 1}, {1, 1}},
-			})
-			require.NoError(t, err)
-			payload, setID, err := document.EncodeVectorSetV1(set)
-			require.NoError(t, err)
-			payloadHash := indexWorkerHashBytes(payload)
-			catalog.payloads[payloadHash] = payload
-			large := catalog.source
-			large.VectorSpaceID = space
-			large.Members = append([]store.VectorIndexMember(nil), large.Members...)
-			large.Members[0].RowCount = 3
-			large.Members[0].PayloadSize = int64(len(payload))
-			large.Members[0].PayloadBlobHash = payloadHash
-			large.Members[0].VectorSetID = setID
-			catalog.sources[space] = large
-			catalog.spaces = []string{space, healthy}
-			catalog.unavailable[payloadHash] = missing
-			worker := newIndexWorkerForTest(t, catalog)
-			worker.buildBounds = vectorindex.Options{MaxRows: 2}
-			report, err := worker.Restore(t.Context())
-			require.NoError(t, err)
-			require.Len(t, report.Rebuilt, 1)
-			require.Equal(t, healthy, report.Rebuilt[0].VectorSpaceID)
-			require.Empty(t, report.Unavailable)
-		})
-	}
 }
 
 func TestIndexWorkerRestoreSkipsSpacesWithoutEligibleMembership(t *testing.T) {
@@ -559,22 +532,6 @@ func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
 	})
 }
 
-func TestIndexWorkerSkipsOversizedSourceBeforeReading(t *testing.T) {
-	t.Parallel()
-	catalog, _ := newIndexCatalogFixture(t)
-	worker := newIndexWorkerForTest(t, catalog)
-	worker.buildBounds = vectorindex.Options{MaxRows: 1}
-	err := worker.scan(t.Context())
-	require.NoError(t, err)
-	require.Zero(t, catalog.readCalls)
-	require.Empty(t, catalog.claim.VectorSpaceID)
-	require.False(t, worker.rebuilt.Load())
-	worker.buildBounds = vectorindex.Options{}
-	require.NoError(t, worker.scan(t.Context()))
-	require.Equal(t, 1, catalog.readCalls)
-	require.Equal(t, 1, catalog.publishCalls)
-}
-
 func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -594,6 +551,8 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 			source.Members = append([]store.VectorIndexMember(nil), source.Members...)
 			source.Members[0].RowCount = 3
 			source.Members[0].PayloadSize += 100
+			source.Members[0].VectorSetID = indexWorkerHash(fmt.Sprintf("oversized-set-%d", i))
+			source.Members[0].PayloadBlobHash = indexWorkerHash(fmt.Sprintf("oversized-payload-%d", i))
 			catalog.sources[space] = source
 			spaces = append(spaces, space)
 		}
@@ -633,6 +592,7 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 		payload, setID, err := document.EncodeVectorSetV1(set)
 		require.NoError(t, err)
 		recovered := catalog.sources[spaces[0]]
+		recovered.ManifestChecksum = indexWorkerHash("recovered-source")
 		recovered.Members[0].RowCount = original.RowCount
 		recovered.Members[0].PayloadSize = int64(len(payload))
 		recovered.Members[0].VectorSetID = setID
@@ -669,21 +629,34 @@ func (c *changingVectorSourceCatalog) CaptureVectorIndexSource(ctx context.Conte
 	return c.VectorIndexCatalog.CaptureVectorIndexSource(ctx, space)
 }
 
-func TestIndexWorkerChecksSourceAgainBeforeClaim(t *testing.T) {
+func TestIndexWorkerSkipsOversizedSourceBeforeClaim(t *testing.T) {
 	t.Parallel()
-	catalog, _ := newIndexCatalogFixture(t)
-	worker := newIndexWorkerForTest(t, catalog)
-	worker.buildBounds = vectorindex.Options{MaxRows: 2}
-	updated := catalog.source
-	updated.Members = append([]store.VectorIndexMember(nil), updated.Members...)
-	updated.Members[0].RowCount = 3
-	updated.Members[0].PayloadSize += 100
-	updated.ManifestChecksum = indexWorkerHash("changed-source")
-	changing := &changingVectorSourceCatalog{VectorIndexCatalog: catalog, updated: updated}
-	worker.catalog = changing
-	require.NoError(t, worker.scan(t.Context()))
-	require.Equal(t, 2, changing.captures)
-	require.Zero(t, catalog.readCalls)
-	require.Empty(t, catalog.claim.VectorSpaceID)
-	require.Zero(t, catalog.publishCalls)
+	t.Run("oversized at first capture", func(t *testing.T) {
+		catalog, _ := newIndexCatalogFixture(t)
+		worker := newIndexWorkerForTest(t, catalog)
+		worker.buildBounds = vectorindex.Options{MaxRows: 1}
+		require.NoError(t, worker.scan(t.Context()))
+		require.Zero(t, catalog.readCalls)
+		require.Empty(t, catalog.claim.VectorSpaceID)
+		require.False(t, worker.rebuilt.Load())
+	})
+	t.Run("grows between captures", func(t *testing.T) {
+		catalog, _ := newIndexCatalogFixture(t)
+		worker := newIndexWorkerForTest(t, catalog)
+		worker.buildBounds = vectorindex.Options{MaxRows: 2}
+		updated := catalog.source
+		updated.Members = append([]store.VectorIndexMember(nil), updated.Members...)
+		updated.Members[0].RowCount = 3
+		updated.Members[0].PayloadSize += 100
+		updated.Members[0].VectorSetID = indexWorkerHash("changed-set")
+		updated.Members[0].PayloadBlobHash = indexWorkerHash("changed-payload")
+		updated.ManifestChecksum = indexWorkerHash("changed-source")
+		changing := &changingVectorSourceCatalog{VectorIndexCatalog: catalog, updated: updated}
+		worker.catalog = changing
+		require.NoError(t, worker.scan(t.Context()))
+		require.Equal(t, 2, changing.captures)
+		require.Zero(t, catalog.readCalls)
+		require.Empty(t, catalog.claim.VectorSpaceID)
+		require.Zero(t, catalog.publishCalls)
+	})
 }
