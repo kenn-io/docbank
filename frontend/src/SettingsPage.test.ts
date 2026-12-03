@@ -152,12 +152,7 @@ it("restarts Docbank when Search by meaning needs it", async () => {
   expect(screen.getByRole("alert").textContent).toContain(
     "open Docbank from Kenn or run docbank web",
   );
-  expect(restart.hasAttribute("disabled")).toBe(false);
-  await fireEvent.click(restart);
-  await tick();
-  expect(fetch).toHaveBeenCalledTimes(2);
-  expect(screen.getByText("Continuing in a new window")).toBeTruthy();
-  expect(screen.queryByRole("alert")).toBeNull();
+  expect(restart.hasAttribute("disabled")).toBe(true);
 });
 
 it("keeps the next folder typed while setup is pending", async () => {
