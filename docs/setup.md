@@ -16,8 +16,9 @@ Windows on amd64 and arm64 processors.
 If you install a release archive, you do not need a build toolchain. To build
 from source, you also need:
 
-- Go 1.27.4 or newer with CGO enabled, since the store uses
-  [mattn/go-sqlite3](https://github.com/mattn/go-sqlite3)
+- Go 1.27.4 or newer with CGO enabled. On Linux and macOS the store uses
+  [mattn/go-sqlite3](https://github.com/mattn/go-sqlite3); on Windows it uses
+  the pure-Go [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite)
 - A C compiler, such as Xcode command-line tools on macOS, `gcc` or `clang` on
   Linux, or a MinGW-compatible compiler on Windows
 - On Linux, the SQLite development header `sqlite3.h`, such as Debian's and

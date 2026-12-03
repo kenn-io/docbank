@@ -2028,9 +2028,9 @@ SOFTWARE.
 
 ----------------------------------------------------------------------
 
-sqlite-vec v0.1.6, https://github.com/asg017/sqlite-vec, is compiled into CGO
-builds. Windows builds compile the copy in sqlite/mattn; other platforms
-compile it through github.com/asg017/sqlite-vec-go-bindings. It is
+sqlite-vec v0.1.6, https://github.com/asg017/sqlite-vec, is compiled into
+Docbank: through github.com/asg017/sqlite-vec-go-bindings in CGO builds on
+Linux and macOS, and through modernc.org/sqlite/vec elsewhere. It is
 dual-licensed under the MIT License or the Apache License 2.0; Docbank uses it
 under the MIT License.
 

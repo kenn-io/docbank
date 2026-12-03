@@ -52,7 +52,3 @@ internal/mcp/assets/*.png binary
 # Embedded guidance keeps canonical bytes across platforms.
 internal/mcp/agentguide/*.md text eol=lf
 internal/mcp/agentguide/*.txt text eol=lf
-# Upstream sqlite-vec and SQLite sources that Windows CGO builds compile.
-sqlite/mattn/sqlite-vec_windows.c linguist-vendored=true
-sqlite/mattn/sqlite-vec.h linguist-vendored=true
-sqlite/mattn/sqlite3.h linguist-vendored=true

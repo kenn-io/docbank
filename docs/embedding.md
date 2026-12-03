@@ -1424,8 +1424,10 @@ to resume each bounded pass.
 By default, Docbank chooses the SQLite adapter to preserve performance where
 CGO is available:
 
-- CGO builds use `github.com/mattn/go-sqlite3`.
-- `CGO_ENABLED=0` builds use `modernc.org/sqlite`.
+- CGO builds on Linux and macOS use `github.com/mattn/go-sqlite3`.
+- Windows and `CGO_ENABLED=0` builds use `modernc.org/sqlite`. On Windows,
+  the cgo sqlite-vec binding needs a system SQLite header that Windows
+  toolchains lack, while modernc includes sqlite-vec in pure Go.
 
 You can select either adapter explicitly when opening a vault:
 
@@ -1441,8 +1443,8 @@ vault, err := docbank.New(ctx, docbank.Config{
 })
 ```
 
-In a CGO build, pass `sqlite/mattn.Driver` to select the CGO adapter
-explicitly. Docbank selects the adapter when opening the vault, and query and
+In a CGO build on Linux or macOS, pass `sqlite/mattn.Driver` to select the
+CGO adapter explicitly. Docbank selects the adapter when opening the vault, and query and
 transaction operations run directly on that driver's `database/sql` pool.
 Standalone backup and restore paths use the same adapter boundary rather than
 silently switching SQLite implementations.
@@ -1460,8 +1462,8 @@ library also load the `vec0` module: with `modernc.org/sqlite` once Docbank's
 adapter is linked in, and with `github.com/mattn/go-sqlite3` after the first
 vault open.
 
-In a CGO build, the first vault opened through the mattn adapter, the default
-there, turns off SQLite memory statistics for the whole process, removing a
+In a CGO build on Linux or macOS, the first vault opened through the mattn
+adapter, the default there, turns off SQLite memory statistics for the whole process, removing a
 global lock from every SQLite allocation. SQLite enforces
 `PRAGMA soft_heap_limit` and `hard_heap_limit` only while those statistics are
 on. If your application relies on a heap limit, open its own SQLite connection
