@@ -2092,11 +2092,11 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	require.NoError(t, err)
 	require.Equal(t, 3, processed)
 	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-	now = now.Add(embeddingRejectedKeyRetry - time.Minute)
+	now = now.Add(embeddingRejectedKeyRetry - time.Second)
 	_, err = restarted.ScanOnce(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-	now = now.Add(time.Minute)
+	now = now.Add(time.Second)
 	processed, err = restarted.ScanOnce(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 3, processed)
@@ -2104,6 +2104,52 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	metadata.Reset()
 	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
 	require.Equal(t, 3, strings.Count(metadata.String(), `"type":"embedding_head"`))
+}
+
+func TestEmbeddingWorkerConcurrentExpiredAuthorizationRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := newEmbeddingWorkerFixture(t)
+		second := newEmbeddingWorkerFixture(t)
+		work := first.work("first", document.EmbeddingInputRenditionChunk, "semantic")
+		first.catalog.enqueue(work)
+		second.catalog.enqueue(second.work("second", document.EmbeddingInputRenditionChunk, "semantic"))
+		first.runtime.failures["semantic"] = []error{embeddingTransientError{}}
+		entered, release := make(chan struct{}), make(chan struct{})
+		first.runtime.inspectInputs = func([]document.EmbeddingInput) {
+			if first.runtime.callCount("semantic") == 1 {
+				close(entered)
+				<-release
+			}
+		}
+		worker1, worker2 := first.worker(t), second.worker(t)
+		worker2.runtime, worker2.holds = worker1.runtime, worker1.holds
+		key := worker1.holds.credentialForBinding(work.Binding)
+		worker1.holds.hold(key, time.Now())
+		done := make(chan error, 1)
+		go func() { _, err := worker1.ScanOnce(t.Context()); done <- err }()
+		<-entered
+		_, err := worker2.ScanOnce(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 1, first.runtime.callCount("semantic"))
+		close(release)
+		require.NoError(t, <-done)
+		require.Equal(t, 2, first.runtime.callCount("semantic"))
+		require.Contains(t, first.catalog.heads, headKey(work))
+	})
+}
+
+func TestEmbeddingWorkerIdleUntilAuthorizationRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newEmbeddingWorkerFixture(t)
+		worker := fixture.worker(t)
+		worker.injectedWait = false
+		worker.clock = time.Now
+		worker.idleDelay = time.Minute
+		worker.reconcileAt = time.Now().Add(time.Second)
+		start := time.Now()
+		require.NoError(t, worker.idle(t.Context(), false))
+		require.Equal(t, time.Second, time.Since(start))
+	})
 }
 
 func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {

@@ -390,20 +390,51 @@ func (holds *embeddingAuthorizationHolds) deadline(key embeddingCredential) time
 	return holds.items[key]
 }
 
-func (holds *embeddingAuthorizationHolds) resolve(key embeddingCredential, deadline, started time.Time) {
-	if deadline.IsZero() || started.Before(deadline) {
+func (holds *embeddingAuthorizationHolds) claim(key embeddingCredential, now time.Time) (time.Time, time.Time, bool) {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	deadline := holds.items[key]
+	if now.Before(deadline) {
+		return time.Time{}, time.Time{}, false
+	}
+	if deadline.IsZero() {
+		return time.Time{}, time.Time{}, true
+	}
+	reserved := now.Add(embeddingRejectedKeyRetry)
+	holds.items[key] = reserved
+	delete(holds.hidden, key)
+	return deadline, reserved, true
+}
+
+func (holds *embeddingAuthorizationHolds) resolve(key embeddingCredential, deadline, reserved time.Time, success bool) {
+	if reserved.IsZero() {
 		return
 	}
 	holds.mu.Lock()
-	if holds.items[key].Equal(deadline) {
-		delete(holds.items, key)
-		delete(holds.hidden, key)
+	if holds.items[key].Equal(reserved) {
+		if success {
+			delete(holds.items, key)
+			delete(holds.hidden, key)
+		} else {
+			holds.items[key] = deadline
+		}
 	}
 	report := holds.reportChanged
 	holds.mu.Unlock()
 	if report != nil {
 		report()
 	}
+}
+
+func (holds *embeddingAuthorizationHolds) nextRetry(next time.Time) time.Time {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	for key, deadline := range holds.items {
+		if !holds.hidden[key].Equal(deadline) && (next.IsZero() || deadline.Before(next)) {
+			next = deadline
+		}
+	}
+	return next
 }
 
 // report shows rejected credentials until a retry resolves them.
@@ -607,10 +638,14 @@ func (worker *EmbeddingWorker) Run(ctx context.Context) error {
 // idle waits for the next scan. found reports whether a scan since the last
 // wait processed work.
 func (worker *EmbeddingWorker) idle(ctx context.Context, found bool) error {
-	if worker.injectedWait {
-		return worker.wait(ctx, worker.idleDelay)
+	delay := worker.idleDelay
+	if !worker.reconcileAt.IsZero() {
+		delay = min(delay, max(0, worker.reconcileAt.Sub(worker.clock())))
 	}
-	return jobs.Idle(ctx, worker.idleDelay, found)
+	if worker.injectedWait {
+		return worker.wait(ctx, delay)
+	}
+	return jobs.Idle(ctx, delay, found)
 }
 
 // ScanOnce drains the currently eligible queue snapshot. Each claim is a
@@ -631,9 +666,12 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		found := false
 
 		now := worker.clock()
+		nextRetry := worker.holds.nextRetry(time.Time{})
+		worker.reconcileAt = worker.holds.nextRetry(worker.reconcileAt)
 		if !reconciled && !now.Before(worker.reconcileAt) && worker.reconcile.settled &&
-			worker.catalog.WriteRevision() == worker.reconcile.revision && (worker.reconcile.expiry.IsZero() || now.Before(worker.reconcile.expiry)) {
-			worker.reconcileAt = now.Add(time.Minute)
+			worker.catalog.WriteRevision() == worker.reconcile.revision && (worker.reconcile.expiry.IsZero() || now.Before(worker.reconcile.expiry)) &&
+			(nextRetry.IsZero() || nextRetry.After(now)) {
+			worker.reconcileAt = worker.holds.nextRetry(now.Add(time.Minute))
 		}
 		if !reconciled && !now.Before(worker.reconcileAt) {
 			if !worker.reconcile.sweeping {
@@ -695,7 +733,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			if worker.reconcileTextDone && worker.reconcileImageDone {
 				worker.clearUnusedHolds(ctx)
 				worker.reconcileTextDone, worker.reconcileImageDone = false, false
-				worker.reconcileAt = worker.clock().Add(time.Minute)
+				worker.reconcileAt = worker.holds.nextRetry(worker.clock().Add(time.Minute))
 				worker.reconcile.sweeping = false
 				worker.reconcile.settled = !worker.reconcile.retry
 			}
@@ -1063,21 +1101,29 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, "", err
 			}
 			prior = authorized
-			if worker.holds.held(key, worker.clock().UTC()) {
+			deadline, reserved, admitted := worker.holds.claim(key, worker.clock().UTC())
+			if !admitted {
 				fence.Close()
 				closeEmbeddingInputs(execution.Inputs)
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, ErrEmbeddingAuthorizationHeld
 			}
 			receipt.ProviderCalls++
-			callStarted := worker.clock().UTC()
-			deadline := worker.holds.deadline(key)
 			batchResult, err = func() (document.EmbeddingResult, error) {
 				defer fence.Close()
 				return document.ExecuteEmbedding(ctx, execution.Provider, batch, authorization)
 			}()
 			closeEmbeddingInputs(execution.Inputs)
+			var classification EmbeddingProviderFailure
+			var retryAfter time.Duration
+			if err != nil && ctx.Err() == nil && !errors.Is(err, document.ErrEmbeddingInvalidResult) {
+				classification, retryAfter = execution.Classify(err)
+			}
+			if err != nil && classification == EmbeddingProviderAuthorization {
+				worker.holds.hold(key, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
+			} else {
+				worker.holds.resolve(key, deadline, reserved, err == nil)
+			}
 			if err == nil {
-				worker.holds.resolve(key, deadline, callStarted)
 				batchResult = normalizeEmbeddingProviderResult(batch, batchResult)
 				break
 			}
@@ -1087,7 +1133,6 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			if errors.Is(err, document.ErrEmbeddingInvalidResult) {
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInvalidResponse, err
 			}
-			classification, retryAfter := execution.Classify(err)
 			if classification == EmbeddingProviderInvalidResponse {
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInvalidResponse, err
 			}
@@ -1104,7 +1149,6 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
 			}
 			if classification == EmbeddingProviderAuthorization {
-				worker.holds.hold(key, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, err
 			}
 			if classification != EmbeddingProviderTransient {
