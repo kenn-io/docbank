@@ -309,12 +309,24 @@ release, from a breaking change to `feat` to `fix`.
   surface is status, pack, and repack. Do not expose Kit's unpack primitive as
   a general API or CLI command; reserve it for tests, migrations, or a
   purpose-built emergency recovery workflow with a demonstrated need.
-- Do not add SQL `CHECK` constraints to SQLite or PostgreSQL schemas or
-  migrations. Validate values in Go before writing, with shared validation for
-  normal writes, imports, restores and audits. Keep database constraints to
-  permanent structural relationships such as nullability, primary/foreign keys
-  and uniqueness. Existing released constraints stay until a separately
-  approved, compatible schema change removes them.
+- Keep application rules in Go. Use database grants to bound credential access.
+  Use keys, foreign keys, uniqueness, and nullability for structural integrity.
+  Keep user authorization, business rules, lifecycle decisions, enums, and other
+  closed value lists out of grants, `CHECK` constraints, triggers, and row-level
+  policies in either SQL schema. Share Go value validation across writes,
+  imports, restores, and audits. Existing released SQLite `CHECK` constraints
+  stay until a forward schema change removes them. The existing
+  genesis-uniqueness index is a narrow
+  [structural exception](docs/internal/development.md#postgresql-schema-lifecycle).
+  Apply JSON and text size limits at input boundaries in Go before parsing or
+  allocation; do not bake evolving contract limits into SQLite.
+- Author forward database migrations directly in a pull request; review and CI
+  gate the change. Treat migrations on `origin/main`, a tag, a release branch,
+  or any retained database as immutable. Never edit, rename, renumber, squash,
+  or delete a shipped migration. Add at most one new migration per database per
+  pull request, amended in place until merge, with no compatibility shims for
+  unshipped schema. Never run branch builds or migrations against live or
+  production databases; test upgrades on isolated scratch copies or backups.
 - Before extending PostgreSQL support, review AgentsView's shared query and
   backend-parity patterns, then msgvault and Kata. The development guide's
   [reference implementations](docs/internal/development.md#postgresql-reference-implementations)
@@ -335,16 +347,14 @@ release, from a breaking change to `feat` to `fix`.
   Logical PostgreSQL import uses the schema owner and a pristine target. Never
   grant runtime credentials identity writes for restore; verify physical bytes
   before publishing a restored vault.
-  Scope runtime grants to catalog access. Keep workflow rules in Go.
   PostgreSQL retained history starts at numbered migration 1. Update the
   canonical DDL and add one forward migration for each schema change, including
-  indexes and defaults. A port that changes only Go or queries needs none.
-  Never edit, rename, or remove a migration once it reaches main. CI compares
-  catalogs installed from canonical DDL and from the entire forward chain.
-  Setup applies pending migrations as the owner. Runtime requires the current
-  version and matching migration history. Recreate only disposable schemas
-  left by pre-baseline builds. This does not change SQLite's migration policy.
-  The [PostgreSQL guide](docs/internal/development.md#postgresql-schema-lifecycle)
+  indexes and defaults. A port that changes only Go or queries needs none. CI
+  compares catalogs installed from canonical DDL and from the entire forward
+  chain. Setup applies pending migrations as the owner. Runtime requires the
+  current version and matching migration history. Recreate only disposable
+  schemas left by pre-baseline builds. This does not change SQLite's migration
+  policy. The [PostgreSQL guide](docs/internal/development.md#postgresql-schema-lifecycle)
   owns the concrete contracts and intentional differences.
 - Register PostgreSQL operation tests in `internal/store/backend_contract_test.go`;
   `make backend-coverage` reports that executable inventory. Keep schema
@@ -362,13 +372,6 @@ release, from a breaking change to `feat` to `fix`.
   queries, validation, side effects and tests needed for an operation in one
   pull request, rather than splitting them into prerequisite-only changes.
   State the resulting capability and the remaining public API boundary.
-- Never encode enums or other closed value lists in either SQL schema, including
-  states, phases, kinds, formats, and statuses. Store the value as text and
-  reject unknown values in Go. The existing genesis-uniqueness index is a narrow
-  [structural exception](docs/internal/development.md#postgresql-schema-lifecycle).
-  Apply JSON and text size limits at input
-  boundaries in Go before parsing or allocation; do not bake evolving contract
-  limits into SQLite.
 - Documentation is not the implementation tracker. User- and agent-facing
   pages describe the behavior included in their target release snapshot and
   its current limitations. Architecture and internal pages may preserve
