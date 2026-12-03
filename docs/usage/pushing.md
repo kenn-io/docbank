@@ -54,7 +54,8 @@ client and the daemon is not trusted, use HTTPS.
 A long-running `--watch` also requires the target daemon to stay available. An
 automatically started daemon with no configured `[[watch]]`, scheduled packing,
 or scheduled backups shuts down after `[server] idle_timeout`, which defaults to
-30 minutes, when no API requests arrive. Because push sends no requests while
+30 minutes, when no API requests arrive. Pending embedding provider retries keep
+the daemon running until they finish or are retired. Because push sends no requests while
 your folder is unchanged, it cannot wake a daemon that has already stopped.
 Before you start a push watch, run `docbank daemon restart`, set
 `[server] idle_timeout = "0"`, or run `docbank daemon run` in the foreground.

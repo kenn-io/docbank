@@ -722,53 +722,69 @@ func (provider *waitingRenditionProvider) Render(ctx context.Context, upload doc
 
 func TestEmbeddedProcessingRunsDirectEmbeddingsAndSemanticSearch(t *testing.T) {
 	t.Parallel()
-	renditionProvider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
-	require.NoError(t, err)
-	embeddingProvider := newSyntheticEmbeddingProvider(t)
-	profile := embeddedProcessingProfile(t, renditionProvider.Descriptor())
-	profile.Embeddings = []document.EmbeddingBindingV1{syntheticEmbeddingBinding(embeddingProvider.descriptor)}
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
-		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
-			"private": {Profile: profile, RenditionProvider: renditionProvider,
-				EmbeddingProviders: map[string]document.EmbeddingProvider{"direct": embeddingProvider}},
-		}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
-	receipt, err := vault.Put(t.Context(), "/private.txt", strings.NewReader("semantic needle"),
-		docbank.PutOptions{MediaType: "text/plain"})
-	require.NoError(t, err)
-	selector := docbank.ProcessingSelector{NodeID: receipt.Node.ID,
-		ContentVersionID: receipt.Version.ID, Profile: "private"}
-	plan, err := vault.PlanProcessing(t.Context(), docbank.ProcessingPlanRequest{Selector: selector})
-	require.NoError(t, err)
-	job, err := vault.StartProcessing(t.Context(), docbank.StartProcessingRequest{
-		PlanRequest: docbank.ProcessingPlanRequest{Selector: selector}, PlanFingerprint: plan.Fingerprint, Consent: true})
-	require.NoError(t, err)
-	require.Len(t, job.EmbeddingJobIDs, 1)
-	require.Equal(t, []string{""}, embeddingProvider.filenames)
-	aggregate, err := vault.ProcessingStatus(t.Context(), docbank.ProcessingStatusRequest{JobID: job.ID})
-	require.NoError(t, err)
-	require.Equal(t, "completed", aggregate.State)
-	require.Equal(t, 1, aggregate.CompletedBindings)
-	require.Equal(t, job.EmbeddingJobIDs, aggregate.EmbeddingJobIDs)
-	embeddingStatus, err := vault.ProcessingStatus(t.Context(),
-		docbank.ProcessingStatusRequest{JobID: job.EmbeddingJobIDs[0]})
-	require.NoError(t, err)
-	require.Equal(t, "completed", embeddingStatus.State)
+	synctest.Test(t, func(t *testing.T) {
+		renditionProvider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+		require.NoError(t, err)
+		embeddingProvider := newSyntheticEmbeddingProvider(t)
+		profile := embeddedProcessingProfile(t, renditionProvider.Descriptor())
+		profile.Embeddings = []document.EmbeddingBindingV1{syntheticEmbeddingBinding(embeddingProvider.descriptor)}
+		root := t.TempDir()
+		vault, err := docbank.New(t.Context(), docbank.Config{Root: root,
+			Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
+				"private": {Profile: profile, RenditionProvider: renditionProvider,
+					EmbeddingProviders: map[string]document.EmbeddingProvider{"direct": embeddingProvider}},
+			}}})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		receipt, err := vault.Put(t.Context(), "/private.txt", strings.NewReader("semantic needle"),
+			docbank.PutOptions{MediaType: "text/plain"})
+		require.NoError(t, err)
+		selector := docbank.ProcessingSelector{NodeID: receipt.Node.ID,
+			ContentVersionID: receipt.Version.ID, Profile: "private"}
+		plan, err := vault.PlanProcessing(t.Context(), docbank.ProcessingPlanRequest{Selector: selector})
+		require.NoError(t, err)
+		job, err := vault.StartProcessing(t.Context(), docbank.StartProcessingRequest{
+			PlanRequest: docbank.ProcessingPlanRequest{Selector: selector}, PlanFingerprint: plan.Fingerprint, Consent: true})
+		require.NoError(t, err)
+		require.Len(t, job.EmbeddingJobIDs, 1)
+		require.Equal(t, []string{""}, embeddingProvider.filenames)
+		aggregate, err := vault.ProcessingStatus(t.Context(), docbank.ProcessingStatusRequest{JobID: job.ID})
+		require.NoError(t, err)
+		require.Equal(t, "completed", aggregate.State)
+		require.Equal(t, 1, aggregate.CompletedBindings)
+		require.Equal(t, job.EmbeddingJobIDs, aggregate.EmbeddingJobIDs)
+		embeddingStatus, err := vault.ProcessingStatus(t.Context(),
+			docbank.ProcessingStatusRequest{JobID: job.EmbeddingJobIDs[0]})
+		require.NoError(t, err)
+		require.Equal(t, "completed", embeddingStatus.State)
 
-	fence := docbank.DocumentSourceFence{VaultUID: vault.ID(), ContentVersionIDs: []string{receipt.Version.ID}}
-	coverage, err := vault.DocumentCoverage(t.Context(), docbank.CoverageRequest{Profile: "private", Fence: fence})
-	require.NoError(t, err)
-	require.Len(t, coverage.Embeddings, 1)
-	require.Equal(t, "complete", coverage.Embeddings[0].State)
-	require.Zero(t, coverage.Embeddings[0].Rebuilding)
-	require.Zero(t, coverage.Embeddings[0].PreviousGenerationServing)
-	report, err := vault.SearchDocuments(t.Context(), docbank.DocumentSearchRequest{
-		Query: "needle", Mode: docbank.DocumentSearchSemantic, Profile: "private", BindingID: "direct", Fence: fence})
-	require.NoError(t, err)
-	require.Equal(t, docbank.DocumentSearchSemantic, report.ActualMode)
-	require.Len(t, report.Results, 1)
-	require.Equal(t, receipt.Version.ID, report.Results[0].ContentVersionID)
+		fence := docbank.DocumentSourceFence{VaultUID: vault.ID(), ContentVersionIDs: []string{receipt.Version.ID}}
+		coverage, err := vault.DocumentCoverage(t.Context(), docbank.CoverageRequest{Profile: "private", Fence: fence})
+		require.NoError(t, err)
+		require.Len(t, coverage.Embeddings, 1)
+		require.Equal(t, "complete", coverage.Embeddings[0].State)
+		require.Zero(t, coverage.Embeddings[0].Rebuilding)
+		require.Zero(t, coverage.Embeddings[0].PreviousGenerationServing)
+		report, err := vault.SearchDocuments(t.Context(), docbank.DocumentSearchRequest{
+			Query: "needle", Mode: docbank.DocumentSearchSemantic, Profile: "private", BindingID: "direct", Fence: fence})
+		require.NoError(t, err)
+		require.Equal(t, docbank.DocumentSearchSemantic, report.ActualMode)
+		require.Len(t, report.Results, 1)
+		require.Equal(t, receipt.Version.ID, report.Results[0].ContentVersionID)
+		db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, db.Close()) }()
+		_, err = db.ExecContext(t.Context(), `DELETE FROM vector_index_heads`)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			var count int
+			return db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_heads`).Scan(&count) == nil && count == 1
+		}, 10*time.Second, 25*time.Millisecond)
+		report, err = vault.SearchDocuments(t.Context(), docbank.DocumentSearchRequest{
+			Query: "needle", Mode: docbank.DocumentSearchSemantic, Profile: "private", BindingID: "direct", Fence: fence})
+		require.NoError(t, err)
+		require.Len(t, report.Results, 1)
+	})
 }
 
 func TestEmbeddedProcessingReturnsStatusWhenOptionalEmbeddingFails(t *testing.T) {

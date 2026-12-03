@@ -276,7 +276,7 @@ type Plan struct {
 	RenditionIneligibleReason string `json:",omitzero"`
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly bool }
 
 type pdfPasswordKey struct{}
 
@@ -1940,11 +1940,24 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	bindings := make([]document.EmbeddingBindingV1, 0, len(profile.portable.Embeddings))
 	vectorSpaces := make([]string, 0, len(profile.portable.Embeddings))
 	var ineligibleErr, heldErr error
+	existing := make(map[string]bool)
+	if options.missingOnly {
+		jobs, err := service.catalog.EmbeddingJobsForVersionProfileConsentSet(ctx, version.ID, profile.record.Fingerprint, consentSetGrantID)
+		if err != nil {
+			return nil, err
+		}
+		for _, job := range jobs {
+			existing[job.BindingID] = true
+		}
+	}
 	skipped, err := service.mediaSkippedBindings(ctx, version, profile)
 	if err != nil {
 		return nil, err
 	}
 	for _, binding := range profile.portable.Embeddings {
+		if existing[binding.Name] {
+			continue
+		}
 		if options.directOnly && binding.InputKind != document.EmbeddingInputOriginalFile {
 			continue
 		}
@@ -2065,7 +2078,8 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 					heldErr = ErrEmbeddingAuthorizationHeld
 				}
 			}
-			if status.State == "completed" || status.State == "failed" {
+			if status.State == "completed" || status.State == "failed" ||
+				(status.State == "retry_wait" && status.FailureCode == store.EmbeddingFailureProviderUnavailable && status.ClaimCount >= store.EmbeddingJobMaxClaims) {
 				if status.State == "completed" {
 					vectorSpaces = append(vectorSpaces, profile.vectorSpaces[binding.Name])
 				}

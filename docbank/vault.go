@@ -452,6 +452,20 @@ func openVaultWithCatalog(
 		Key:           func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
 		Process:       processingService.ContinueMediaProcessing,
 	}
+	indexWorker, err := internalprocessing.NewIndexWorker(internalprocessing.IndexWorkerConfig{
+		Catalog: metadata, Mutate: embeddedMutationGate{vault: vault}.MutateContext,
+		Retryable: func(err error) bool {
+			return !errors.Is(err, packstore.ErrPhysicalCorrupt) && !errors.Is(err, packstore.ErrStoreFenced)
+		},
+		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+			return metadata.ReadVectorIndexVectorSet(ctx, blobs, member)
+		},
+		Owner: "embedded-vector-index-" + metadata.VaultID(), BuildLease: 30 * time.Minute,
+		ReaderLease: 5 * time.Minute, IdleDelay: time.Second,
+	})
+	if err != nil {
+		return nil, err
+	}
 	// Plain text becomes searchable without a processing profile.
 	textWorker, err := internalprocessing.NewTextExtractWorker(
 		metadata, blobs, embeddedMutationGate{vault: vault}.MutateContext)
@@ -462,6 +476,7 @@ func openVaultWithCatalog(
 	vault.startProcessingWorker(workerContext, packageWorker.Run)
 	vault.startProcessingWorker(workerContext, worker.Run)
 	vault.startProcessingWorker(workerContext, mediaContinuations.Run)
+	vault.startProcessingWorker(workerContext, indexWorker.Run)
 	if embeddingWorker != nil {
 		vault.startProcessingWorker(workerContext, embeddingWorker.Run)
 	}

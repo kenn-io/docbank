@@ -148,6 +148,7 @@ func TestEmbeddingHoldScopesProviderRefusal(t *testing.T) {
 				endpoint = "https://two.example.test"
 			}
 			worker.holds.registerEndpoint(good.Binding.Descriptor.Fingerprint, endpoint)
+			worker.descriptorFingerprints = append(worker.descriptorFingerprints, otherDescriptor.Fingerprint)
 			_, err = worker.ScanOnce(t.Context())
 			require.NoError(t, err)
 			_, found := f.catalog.heads[headKey(good)]

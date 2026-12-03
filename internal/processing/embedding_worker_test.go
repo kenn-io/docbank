@@ -329,9 +329,12 @@ func TestEmbeddingWorkerBoundsRetriesAndRejectsCapacity(t *testing.T) {
 	fixture.runtime.failures[capacity.Binding.Name] = []error{embeddingCapacityError{}}
 	fixture.catalog.enqueue(retry, capacity)
 
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
+	worker := fixture.worker(t)
+	_, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, 2, processed)
+	fixture.now = fixture.now.Add(time.Minute)
+	_, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
 	assert.Equal(t, 3, fixture.runtime.callCount(retry.Binding.Name))
 	assert.Equal(t, store.EmbeddingFailureProviderUnavailable, fixture.catalog.failures[headKey(retry)])
 	assert.Equal(t, store.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(capacity)])
@@ -734,14 +737,22 @@ func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, r
 	}
 	return store.EmbeddingReconcileResult{}, nil
 }
-func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, _ []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
+func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, "claim")
-	for len(c.queue) > 0 {
-		work := c.queue[0]
-		c.queue = c.queue[1:]
+	for i := 0; i < len(c.queue); {
+		work := c.queue[i]
+		if !slices.Contains(fingerprints, work.Descriptor.Fingerprint) {
+			i++
+			continue
+		}
 		key := headKey(work)
+		if slices.Contains(excluded, workerHash(key)) {
+			i++
+			continue
+		}
+		c.queue = slices.Delete(c.queue, i, i+1)
 		if _, done := c.heads[key]; done {
 			continue
 		}
@@ -749,6 +760,9 @@ func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.C
 		return EmbeddingWorkClaim{AttemptID: workerHash(key), Owner: owner, Epoch: c.nextEpoch, LeaseExpiresAt: now.Add(lease)}, work, true, nil
 	}
 	return EmbeddingWorkClaim{}, EmbeddingWork{}, false, nil
+}
+func (c *embeddingWorkerFakeCatalog) EmbeddingProviderRetryPending(context.Context, []string) (bool, error) {
+	return false, nil
 }
 func (c *embeddingWorkerFakeCatalog) catalogEvents() []string {
 	c.mu.Lock()
@@ -906,7 +920,7 @@ func (r *embeddingWorkerFakeRuntime) Classify(err error) (EmbeddingProviderFailu
 	switch {
 	case errors.As(err, &transient):
 		return EmbeddingProviderTransient, transient.retryAfter
-	case errors.As(err, &embeddingCapacityError{}):
+	case errors.As(err, &embeddingCapacityError{}), errors.As(err, &embeddingTimeoutError{}):
 		return EmbeddingProviderCapacity, 0
 	default:
 		return EmbeddingProviderPermanent, 0
@@ -1099,6 +1113,12 @@ func (e embeddingTransientError) Error() string { return "synthetic transient" }
 type embeddingPermanentError struct{}
 
 func (embeddingPermanentError) Error() string { return "synthetic permanent" }
+
+type embeddingTimeoutError struct{}
+
+func (embeddingTimeoutError) Error() string   { return "synthetic timeout" }
+func (embeddingTimeoutError) Timeout() bool   { return true }
+func (embeddingTimeoutError) Temporary() bool { return true }
 
 type embeddingCapacityError struct{}
 
@@ -1569,6 +1589,67 @@ func (c *embeddingWorkerFakeCatalog) ReleaseEmbeddingWork(context.Context, Embed
 	return nil
 }
 
+func TestEmbeddingWorkerOutageDoesNotDelayAnotherProvider(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		failure error
+		calls   int
+	}{
+		{"transient", embeddingTransientError{}, 3},
+		{"timeout", embeddingTimeoutError{}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkEmbeddingWorkerOutageDoesNotDelayAnotherProvider(t, tc.failure, tc.calls)
+		})
+	}
+}
+
+func checkEmbeddingWorkerOutageDoesNotDelayAnotherProvider(t *testing.T, failure error, calls int) {
+	t.Helper()
+	fixture := newEmbeddingWorkerFixture(t)
+	var down []EmbeddingWork
+	for i := range 30 {
+		down = append(down, fixture.work(fmt.Sprintf("outage-%d", i), document.EmbeddingInputRenditionChunk, "down"))
+	}
+	healthy := fixture.work("healthy", document.EmbeddingInputRenditionChunk, "healthy")
+	descriptor := fixture.descriptor
+	descriptor.ID = "synthetic.other-embedding"
+	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
+	require.NoError(t, err)
+	healthy.Descriptor = descriptor
+	healthy = mutateEmbeddingWorkerBinding(t, healthy, func(binding *document.EmbeddingBindingV1) {
+		binding.Descriptor.ID = descriptor.ID
+		binding.Descriptor.Fingerprint = descriptor.Fingerprint
+	})
+	fixture.catalog.enqueue(down...)
+	fixture.catalog.enqueue(healthy)
+	fixture.runtime.failures["down"] = make([]error, 90)
+	for i := range fixture.runtime.failures["down"] {
+		fixture.runtime.failures["down"][i] = failure
+	}
+	fixture.runtime.inspectInputs = func(inputs []document.EmbeddingInput) {
+		if inputs[0].Key != healthy.Inputs[0].Key {
+			fixture.now = fixture.now.Add(10 * time.Second)
+		}
+	}
+	worker := fixture.worker(t)
+	worker.descriptorFingerprints = append(worker.descriptorFingerprints, descriptor.Fingerprint)
+	started := fixture.now
+	_, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Contains(t, fixture.catalog.heads, headKey(healthy))
+	require.Less(t, fixture.now.Sub(started), 10*time.Minute)
+	require.Equal(t, calls, fixture.runtime.callCount("down"), "one probe must hold the failed provider")
+	require.Len(t, fixture.catalog.queue, 29)
+	fixture.now = fixture.now.Add(time.Minute)
+	fixture.runtime.failures["down"] = nil
+	_, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, fixture.catalog.queue, "the hold ends after the provider recovers")
+}
+
 func TestEmbeddingWorkerReleasesMaintenanceGateDuringRetryDelay(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -1652,6 +1733,41 @@ func TestEmbeddingWorkerRetriesTimedOutAttemptAndPublishesSibling(t *testing.T) 
 		require.True(t, found)
 		require.Equal(t, request.ContentVersionID, retry.ContentVersionID)
 		require.Equal(t, int64(2), claim.Epoch)
+	})
+}
+
+func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		// Keep SQLite's pool goroutines and cleanup in the same synctest bubble.
+		fixture, fake, worker, request := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
+		worker.idleDelay = 5 * time.Second
+		fake.runtime.failures[request.BindingID] = []error{
+			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
+			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
+			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+		t.Cleanup(func() {
+			cancel()
+			require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
+		})
+		require.NoError(t, supervisor.StartWorker("embedding", worker.Run))
+
+		time.Sleep(2*time.Minute + 10*time.Second)
+		synctest.Wait()
+		snapshot := supervisor.Snapshot()[0]
+		require.Equal(t, "Waiting on the embedding provider; retrying automatically.", snapshot.ErrorSummary)
+		// It indexes once the provider answers, with no user action.
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		status, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), request.ContentVersionID, request.Profile.Fingerprint)
+		require.NoError(t, err)
+		require.Equal(t, "completed", status[0].State)
+		snapshot = supervisor.Snapshot()[0]
+		require.Empty(t, snapshot.ErrorSummary)
+		require.Empty(t, snapshot.Error)
 	})
 }
 
@@ -1996,22 +2112,23 @@ func TestEmbeddingWorkerExcludesPendingRelease(t *testing.T) {
 		defer cancel()
 		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
 		waits := 0
+		var lookupErr error
 		worker.injectedWait = true
 		worker.wait = func(ctx context.Context, _ time.Duration) error {
 			waits++
 			if waits <= 5 {
 				assert.NotEmpty(t, supervisor.Snapshot()[0].ErrorSummary)
 				if waits >= 2 {
-					require.Contains(t, []string{first.ID, second.ID}, catalog.failedReleaseID)
+					assert.Contains(t, []string{first.ID, second.ID}, catalog.failedReleaseID)
 					failed, err := fixture.catalog.EmbeddingJobByID(t.Context(), catalog.failedReleaseID)
-					require.NoError(t, err)
+					lookupErr = errors.Join(lookupErr, err)
 					assert.Equal(t, "running", failed.State)
 					siblingID := first.ID
 					if siblingID == catalog.failedReleaseID {
 						siblingID = second.ID
 					}
 					sibling, err := fixture.catalog.EmbeddingJobByID(t.Context(), siblingID)
-					require.NoError(t, err)
+					lookupErr = errors.Join(lookupErr, err)
 					assert.Equal(t, "completed", sibling.State)
 					now = now.Add(worker.leaseDuration + time.Second)
 				}
@@ -2027,6 +2144,7 @@ func TestEmbeddingWorkerExcludesPendingRelease(t *testing.T) {
 		require.NoError(t, supervisor.Start("process:embeddings", worker.Run))
 		synctest.Wait()
 		require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
+		require.NoError(t, lookupErr)
 		for _, id := range []string{first.ID, second.ID} {
 			status, err := fixture.catalog.EmbeddingJobByID(t.Context(), id)
 			require.NoError(t, err)

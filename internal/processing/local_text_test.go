@@ -429,7 +429,12 @@ func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- setup.Backfill(ctx, nil) }()
-		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+		defer func() {
+			cancel()
+			if done != nil {
+				require.ErrorIs(t, <-done, context.Canceled)
+			}
+		}()
 		profile := setup.Service.profiles["pdf"]
 		// Provider retries back off on the bubble's clock, so advance it until
 		// the job settles.
@@ -450,12 +455,20 @@ func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 			require.FailNow(t, "embedding job never settled")
 			return store.EmbeddingJobStatus{}
 		}
-		job := settledJob(func(job store.EmbeddingJobStatus) bool { return job.State == "failed" })
+		job := settledJob(func(job store.EmbeddingJobStatus) bool {
+			return job.State == "retry_wait" && job.FailureCode == store.EmbeddingFailureProviderUnavailable && job.ClaimCount >= store.EmbeddingJobMaxClaims
+		})
 		require.Equal(t, store.EmbeddingFailureProviderUnavailable, job.FailureCode)
+		before := calls.Load()
 		time.Sleep(time.Minute)
 		synctest.Wait()
+		require.Equal(t, before, calls.Load(), "backfill must not reopen an exhausted retry")
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		done = nil
 		ready.Store(true)
-		settledJob(func(job store.EmbeddingJobStatus) bool { return job.State == "completed" })
+		require.ErrorContains(t, setup.rebuildTarget(t.Context(), setup.Service, "pdf"), "invalid_response")
+		require.Greater(t, calls.Load(), before, "an explicit move retries immediately")
 	})
 }
 

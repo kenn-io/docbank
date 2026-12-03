@@ -225,14 +225,18 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 			ArtifactRoles:     []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
 		})
 		require.NoError(t, err)
-		renderer := &mediaWorkerProvider{workerProvider: &workerProvider{descriptor: descriptor}}
+		renderer := &mediaWorkerProvider{workerProvider: &workerProvider{descriptor: descriptor}, text: "synthetic transcript"}
 		embeddingFixture := newEmbeddingWorkerFixture(t)
 		var embeddingProfile document.ProcessingProfileV1
 		require.NoError(t, json.Unmarshal(embeddingFixture.profile.CanonicalProfile, &embeddingProfile))
-		var direct document.EmbeddingBindingV1
+		var direct, chunk document.EmbeddingBindingV1
 		for _, binding := range embeddingProfile.Embeddings {
-			if binding.InputKind == document.EmbeddingInputOriginalFile {
+			switch binding.InputKind {
+			case document.EmbeddingInputOriginalFile:
 				direct = binding
+			case document.EmbeddingInputRenditionChunk:
+				chunk = binding
+			default:
 			}
 		}
 		require.NotEmpty(t, direct.Name)
@@ -240,7 +244,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		var portable document.ProcessingProfileV1
 		require.NoError(t, json.Unmarshal(record.CanonicalProfile, &portable))
 		portable.Rendition.TrustBoundary = string(renderer.Descriptor().TrustBoundary)
-		portable.Embeddings = []document.EmbeddingBindingV1{direct}
+		portable.Embeddings = []document.EmbeddingBindingV1{direct, chunk}
 		// Required, so an abandoned job is not reported as an optional partial result.
 		portable.Embeddings[0].Activation = document.EmbeddingRequired
 		embedder := &embeddingWorkerProvider{runtime: embeddingFixture.runtime,
@@ -253,9 +257,11 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 				Principal: "operator:cancel-restart", Scope: "document-processing",
 				Profiles: map[string]ProfileConfig{"speech": {
 					Profile: portable, RenditionProvider: renderer,
-					EmbeddingProviders: map[string]document.EmbeddingProvider{direct.Name: embedder},
+					EmbeddingProviders: map[string]document.EmbeddingProvider{direct.Name: embedder, chunk.Name: embedder},
+					Tokenizers:         map[string]document.Tokenizer{chunk.Name: embeddingIntegrationTokenizer{}},
 					EmbeddingClassifiers: map[string]func(error) (EmbeddingProviderFailure, time.Duration){
 						direct.Name: embeddingFixture.runtime.Classify,
+						chunk.Name:  embeddingFixture.runtime.Classify,
 					},
 				}},
 			})
@@ -331,7 +337,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		runContext, stopRun := context.WithTimeout(t.Context(), 10*time.Second)
 		finished := make(chan struct{})
 		go func() {
-			err = service.ContinueMediaProcessing(runContext, target)
+			_, err = service.runEmbeddings(runContext, version, service.profiles["speech"], target.ProcessingPrincipal, target.ProcessingScope, target.ProcessingAuthorization.PriorAuthorization.GrantID, nil, processingRunOptions{directOnly: true})
 			close(finished)
 		}()
 		t.Cleanup(func() { stopRun(); <-finished })
@@ -341,6 +347,14 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		retrying, statusErr := service.Status(t.Context(), receipt.JobID)
 		require.NoError(t, statusErr)
 		require.Equal(t, "retry_wait", retrying.State)
+		revision := catalog.WriteRevision()
+		probe, cancelProbe := context.WithTimeout(t.Context(), time.Second)
+		defer cancelProbe()
+		require.ErrorIs(t, service.ContinueMediaProcessing(probe, target), errEmbeddingProviderWaiting)
+		require.Greater(t, catalog.WriteRevision(), revision, "missing chunk job must be saved")
+		revision = catalog.WriteRevision()
+		require.ErrorIs(t, service.ContinueMediaProcessing(probe, target), errEmbeddingProviderWaiting)
+		require.Equal(t, revision, catalog.WriteRevision(), "waiting must not rewrite saved jobs")
 		pending, readErr := service.MediaProcessingTargets(t.Context(), "", 10)
 		require.NoError(t, readErr)
 		require.Len(t, pending, 1, "retrying embeddings must not finish the media intent")
@@ -351,9 +365,17 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		// A fenced attempt abandons the embedding job. Re-running embeddings reopens it.
 		waiting, err := service.Status(t.Context(), receipt.JobID)
 		require.NoError(t, err)
-		require.Len(t, waiting.EmbeddingJobIDs, 1)
+		require.Len(t, waiting.EmbeddingJobIDs, 2)
 		at := service.clock()
-		claim, _, claimed, err := catalog.ClaimEmbeddingWork(t.Context(), waiting.EmbeddingJobIDs[0], "fenced-worker",
+		jobs, err := catalog.EmbeddingJobsForVersionProfileConsentSet(t.Context(), version.ID, service.profiles["speech"].record.Fingerprint, target.ProcessingAuthorization.PriorAuthorization.GrantID)
+		require.NoError(t, err)
+		var directJob string
+		for _, job := range jobs {
+			if job.BindingID == direct.Name {
+				directJob = job.ID
+			}
+		}
+		claim, _, claimed, err := catalog.ClaimEmbeddingWork(t.Context(), directJob, "fenced-worker",
 			at, time.Minute, []string{embeddingFixture.descriptor.Fingerprint})
 		require.NoError(t, err)
 		require.True(t, claimed)
@@ -368,7 +390,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		status, err := service.Status(t.Context(), receipt.JobID)
 		require.NoError(t, err)
 		require.Equal(t, "completed", status.State)
-		require.Equal(t, 1, status.CompletedBindings)
+		require.Equal(t, 2, status.CompletedBindings)
 		pending, err = service.MediaProcessingTargets(t.Context(), "", 10)
 		require.NoError(t, err)
 		require.Empty(t, pending)

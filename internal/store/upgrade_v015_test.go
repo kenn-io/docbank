@@ -617,11 +617,11 @@ func TestUpgradeReleasedV0150KeepsFailedEmbeddingJobs(t *testing.T) {
 				return ensureProcessingProfileTx(ctx, tx, profile, legacy.postgresSchema != "")
 			}))
 			request := embeddingJobTestRequest(t, legacy, versions[0], profile, "upgrade-failed")
-			_, err := legacy.EnqueueEmbeddingJob(ctx, request)
+			job, err := legacy.EnqueueEmbeddingJob(ctx, request)
 			require.NoError(t, err)
 			at := time.Now().UTC()
 			fingerprints := []string{request.Descriptor.Fingerprint}
-			claim, work, found, err := legacy.ClaimNextEmbeddingWork(ctx, "worker:released", at, time.Minute, fingerprints)
+			claim, work, found, err := legacy.ClaimEmbeddingWork(ctx, job.ID, "worker:released", at, time.Minute, fingerprints)
 			require.NoError(t, err)
 			require.True(t, found)
 			require.NoError(t, legacy.FailEmbeddingWork(ctx, claim, work, EmbeddingFailureInputRejected,

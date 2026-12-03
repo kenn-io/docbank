@@ -100,7 +100,8 @@ func TestEmbeddingWorkerKitTimeoutAndCapacity(t *testing.T) {
 					work.InputGeneration.Inputs[i].RenderedChecksum = workerHash(work.Binding.ModelInput.EncodeDocument(work.Inputs[i].Text))
 				}
 				fixture.catalog.enqueue(work)
-				_, err = fixture.worker(t).ScanOnce(t.Context())
+				worker := fixture.worker(t)
+				_, err = worker.ScanOnce(t.Context())
 				require.NoError(t, err)
 				mu.Lock()
 				defer mu.Unlock()
