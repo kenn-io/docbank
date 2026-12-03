@@ -142,33 +142,37 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 	if upload == nil {
 		return false
 	}
+	reject := func(problem *Error) {
+		w.Header().Set("Connection", "close")
+		writeError(w, problem)
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, payload.expectedSize+uploadMultipartOverhead)
 	multipartReader, readErr := r.MultipartReader()
 	if readErr != nil {
-		writeError(w, NewError(http.StatusUnsupportedMediaType, "validation",
+		reject(NewError(http.StatusUnsupportedMediaType, "validation",
 			"upload requires multipart/form-data: "+readErr.Error()))
 		return false
 	}
 	part, readErr := multipartReader.NextPart()
 	if readErr = upload.readError(readErr); readErr != nil {
-		writeError(w, uploadMultipartReadError(readErr, "upload requires exactly one file part"))
+		reject(uploadMultipartReadError(readErr, "upload requires exactly one file part"))
 		return false
 	}
 	defer func() { _ = part.Close() }()
 	if part.FormName() != "file" || part.FileName() == "" {
-		writeError(w, NewError(http.StatusUnprocessableEntity, "validation",
+		reject(NewError(http.StatusUnprocessableEntity, "validation",
 			"first multipart part must be a file field named \"file\""))
 		return false
 	}
 	partName, normalizeErr := store.NormalizeName(part.FileName())
 	if normalizeErr != nil || partName != payload.name {
-		writeError(w, NewError(http.StatusUnprocessableEntity, "validation",
+		reject(NewError(http.StatusUnprocessableEntity, "validation",
 			fmt.Sprintf("multipart filename %q must equal requested name %q", part.FileName(), payload.name)))
 		return false
 	}
 	mimeType, mimeErr := uploadMediaType(part.Header.Get("Content-Type"))
 	if mimeErr != nil {
-		writeError(w, NewError(http.StatusUnprocessableEntity, "validation", mimeErr.Error()))
+		reject(NewError(http.StatusUnprocessableEntity, "validation", mimeErr.Error()))
 		return false
 	}
 	opErr := g.mutate(r.Context(), func() error {
@@ -189,7 +193,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 		})
 	})
 	if opErr != nil {
-		writeError(w, uploadError(upload.readError(opErr)))
+		reject(uploadError(upload.readError(opErr)))
 		return false
 	}
 	return true
