@@ -65,16 +65,35 @@ func TestVectorIndexPublicationPendingSkipsOversizedSource(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, pending)
 
-	// Simulate catalog metadata for a payload too large to index without allocating it.
+	var nodes []int64
+	for i := range 8 {
+		hash := hashVectorIndexTest(fmt.Sprintf("oversized-source-%d", i))
+		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("oversized-source-%d.pdf", i), hash, 20, "application/pdf")
+		require.NoError(t, err)
+		member := embeddingSetFixture(t.Context(), s, node.CurrentVersionID, record.ProcessingProfileFingerprint, document.EmbeddingInputOriginalFile, record.BindingID, "")
+		require.NoError(t, s.StageEmbeddingSet(t.Context(), member))
+		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
+			FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: member.BindingID, InputKind: member.InputKind},
+			SetID: member.ID, VectorSpaceID: member.VectorSpace.ID, ProcessingProfileFingerprint: member.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
+		}))
+		nodes = append(nodes, node.ID)
+	}
+	source, err = s.CaptureVectorIndexSource(t.Context(), source.VectorSpaceID)
+	require.NoError(t, err)
+	require.Len(t, source.Members, 9)
+
+	// Simulate large payload metadata without allocating the payloads.
 	_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER embedding_vector_sets_immutable_update`)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_vector_sets SET payload_size=? WHERE vector_set_id=?`, int64(512<<20)+source.Members[0].PayloadSize, record.VectorSet.ID)
-	require.NoError(t, err)
+	for _, member := range source.Members {
+		_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_vector_sets SET payload_size=? WHERE vector_set_id=?`, 60<<20, member.VectorSetID)
+		require.NoError(t, err)
+	}
 	pending, err = s.VectorIndexPublicationPending(t.Context(), source.VectorSpaceID)
 	require.NoError(t, err)
 	require.False(t, pending)
 
-	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_vector_sets SET payload_size=? WHERE vector_set_id=?`, source.Members[0].PayloadSize, record.VectorSet.ID)
+	_, _, err = s.Trash(t.Context(), nodes[0], UnconditionalRev)
 	require.NoError(t, err)
 	pending, err = s.VectorIndexPublicationPending(t.Context(), source.VectorSpaceID)
 	require.NoError(t, err)
