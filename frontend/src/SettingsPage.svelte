@@ -68,11 +68,18 @@
   let restarting = $state(false);
   let restartError = $state("");
   let restartStarted = $state(false);
+  let restartTimedOut = $state(false);
   // Set when the server only restarts for the computer running Docbank.
   let restartHint = $state("");
 
   $effect(() => {
     if (section === "search-by-meaning") return untrack(onreadsearchbymeaning);
+  });
+
+  $effect(() => {
+    if (!restartStarted) return;
+    const timer = setTimeout(() => (restartTimedOut = true), 15_000);
+    return () => clearTimeout(timer);
   });
 
   function rowState(
@@ -172,7 +179,11 @@
             onclick={() => void restart()}>Restart Docbank</Button
           >
         {/if}
-        {#if restartStarted}
+        {#if restartTimedOut}
+          <p class="error" role="alert">
+            If a new window didn't open, open Docbank from Kenn or run <code>docbank web</code>.
+          </p>
+        {:else if restartStarted}
           <p class="status" role="status">Continuing in a new window</p>
         {/if}
         {#if restartError}

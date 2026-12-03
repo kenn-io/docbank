@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { tick } from "svelte";
 import SettingsPage from "./SettingsPage.svelte";
 import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
 
@@ -10,6 +11,7 @@ afterEach(() => {
   history.replaceState(null, "", "/");
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -145,6 +147,22 @@ it("restarts Docbank when Search by meaning needs it", async () => {
   expect(await screen.findByText("Continuing in a new window")).toBeTruthy();
   expect(restart.hasAttribute("disabled")).toBe(true);
   expect(fetch).toHaveBeenCalledOnce();
+});
+
+it("offers a way back if the new window does not open", async () => {
+  serve({ "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }) });
+  open("search-by-meaning", { status: restartPending });
+  expect(await screen.findByText("Restart required")).toBeTruthy();
+  vi.useFakeTimers();
+  await fireEvent.click(screen.getByRole("button", { name: "Restart Docbank" }));
+  await tick();
+  expect(screen.getByText("Continuing in a new window")).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(15_000);
+  await tick();
+  expect(screen.queryByText("Continuing in a new window")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain(
+    "open Docbank from Kenn or run docbank web",
+  );
 });
 
 it("shows the server's remote restart instructions", async () => {
