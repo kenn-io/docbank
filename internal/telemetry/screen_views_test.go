@@ -112,6 +112,7 @@ func TestScreenClaimsAcrossInterfacesRestartsAndDays(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	require.Equal(t, 202, postEvent(t, handler, screenBody("settings", "web")).Code)
 	require.Equal(t, 202, postEvent(t, handler, screenBody("search", "tui")).Code)
 	require.NoError(t, reporter.Close())
 	reporter, handler = makeHandler()
@@ -133,13 +134,14 @@ func TestScreenClaimsAcrossInterfacesRestartsAndDays(t *testing.T) {
 	require.NoError(t, reporter.Close())
 	mu.Lock()
 	defer mu.Unlock()
-	require.Len(t, events, 6)
-	assert.Equal(t, "browse", events[5]["screen"])
-	assert.Equal(t, "web", events[5]["surface"])
+	require.Len(t, events, 7)
+	assert.Equal(t, "browse", events[6]["screen"])
+	assert.Equal(t, "web", events[6]["surface"])
 	assert.Equal(t, "browse", events[0]["screen"])
 	assert.Equal(t, "web", events[0]["surface"])
 	assert.Equal(t, "browse", events[1]["screen"])
 	assert.Equal(t, "tui", events[1]["surface"])
+	assert.Equal(t, "settings", events[2]["screen"])
 	for _, props := range events {
 		assert.NotContains(t, props, "query")
 	}

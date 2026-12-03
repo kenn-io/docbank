@@ -1793,6 +1793,8 @@ it("reports tag and query screens", async () => {
   await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("tags"));
   await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
   await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("search"));
+  await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("settings"));
 });
 
 it("ignores a folder lookup that finishes after a newer navigation", async () => {

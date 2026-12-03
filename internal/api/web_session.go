@@ -271,6 +271,18 @@ func (r *webSessionRegistry) waitRevocations() {
 }
 
 func webSessionRequestAllowed(r *http.Request) bool {
+	if r.URL.RawQuery == "" {
+		switch r.URL.Path {
+		case "/api/v1/settings/restart":
+			return r.Method == http.MethodPost
+		case "/api/v1/settings", "/api/v1/backup/schedule":
+			return r.Method == http.MethodGet || r.Method == http.MethodPut
+		case "/api/v1/backup/snapshots":
+			if r.Method == http.MethodPost {
+				return true
+			}
+		}
+	}
 	if r.URL.Path == "/api/v1/photos/browser-imports" {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		_, invalid := uuid.Parse(values.Get("source_id"))

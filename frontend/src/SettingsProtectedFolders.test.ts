@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
-import AuditEvidenceDrawer from "./AuditEvidenceDrawer.svelte";
+import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
 import type { AuditStatus } from "./generated/docbank.js";
 
 const evidence = {
@@ -60,7 +60,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("audit evidence drawer", () => {
+describe("protected folders settings", () => {
   it("shows independently verified authority and protected content", async () => {
     verifyMock.mockResolvedValueOnce(
       new Response(
@@ -75,9 +75,8 @@ describe("audit evidence drawer", () => {
       ),
     );
 
-    render(AuditEvidenceDrawer, {
+    render(SettingsProtectedFolders, {
       session: "short-lived",
-      onclose: vi.fn(),
       onauthfailure: vi.fn(),
     });
 
@@ -117,19 +116,18 @@ describe("audit evidence drawer", () => {
         );
       }
 
-      render(AuditEvidenceDrawer, {
+      render(SettingsProtectedFolders, {
         session: "short-lived",
-        onclose: vi.fn(),
         onauthfailure: vi.fn(),
       });
 
-      expect(await screen.findByText(/No folders are protected/)).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Copy audit enable command" }).title).toBe(
+      expect((await screen.findByText(/No folders are protected/)).textContent).toBe(
+        "No folders are protected",
+      );
+      expect(screen.getByRole("button", { name: "Copy command" }).textContent).toContain(
         "docbank audit enable /folder",
       );
-      expect(
-        screen.queryByRole("button", { name: "Run permanent audit verification again" }),
-      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Verify again" })).toBeNull();
       expect(statusMock).toHaveBeenCalledTimes(1);
       expect(verifyMock).toHaveBeenCalledTimes(source === "status" ? 0 : 1);
     },
@@ -163,18 +161,13 @@ describe("audit evidence drawer", () => {
         ),
       );
 
-    render(AuditEvidenceDrawer, {
+    render(SettingsProtectedFolders, {
       session: "short-lived",
-      onclose: vi.fn(),
       onauthfailure: vi.fn(),
     });
 
     expect(await screen.findByText("Protected history and content agree")).toBeTruthy();
-    await fireEvent.click(
-      screen.getByRole("button", {
-        name: "Run permanent audit verification again",
-      }),
-    );
+    await fireEvent.click(screen.getByRole("button", { name: "Verify again" }));
 
     expect(await screen.findByText("Protected history needs attention")).toBeTruthy();
     expect(screen.getByText("corrupt")).toBeTruthy();
@@ -203,18 +196,13 @@ describe("audit evidence drawer", () => {
       )
       .mockReturnValueOnce(refreshResponse);
 
-    render(AuditEvidenceDrawer, {
+    render(SettingsProtectedFolders, {
       session: "short-lived",
-      onclose: vi.fn(),
       onauthfailure: vi.fn(),
     });
 
     expect(await screen.findByText("Protected history and content agree")).toBeTruthy();
-    await fireEvent.click(
-      screen.getByRole("button", {
-        name: "Run permanent audit verification again",
-      }),
-    );
+    await fireEvent.click(screen.getByRole("button", { name: "Verify again" }));
 
     expect(screen.getByText("Verifying…")).toBeTruthy();
     expect(screen.queryByText("Protected history and content agree")).toBeNull();
@@ -242,32 +230,29 @@ describe("audit evidence drawer", () => {
         { status: 200 },
       ),
     );
-    render(AuditEvidenceDrawer, {
+    render(SettingsProtectedFolders, {
       session: "short-lived",
-      onclose: vi.fn(),
       onauthfailure: vi.fn(),
     });
     expect(await screen.findByText("Protected history needs attention")).toBeTruthy();
     expect(screen.getByText("audit scope chain does not match its head")).toBeTruthy();
     expect(screen.queryByText(/No folders are protected/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Verify again" })).toBeTruthy();
     expect(verifyMock).toHaveBeenCalledTimes(1);
   });
 
-  it("closes and requests sign-in when status returns unauthorized", async () => {
+  it("requests sign-in when status returns unauthorized", async () => {
     statusMock.mockResolvedValueOnce(new Response("Unauthorized", { status: 401 }));
-    const onclose = vi.fn(),
-      onauthfailure = vi.fn();
-    render(AuditEvidenceDrawer, { session: "short-lived", onclose, onauthfailure });
+    const onauthfailure = vi.fn();
+    render(SettingsProtectedFolders, { session: "short-lived", onauthfailure });
     await waitFor(() => expect(onauthfailure).toHaveBeenCalledTimes(1));
-    expect(onclose).toHaveBeenCalledTimes(1);
     expect(verifyMock).not.toHaveBeenCalled();
   });
 
-  it("cancels the pending status request on close", async () => {
+  it("cancels the pending status request on leaving", async () => {
     statusMock.mockReturnValueOnce(new Promise<Response>(() => {}));
-    const { unmount } = render(AuditEvidenceDrawer, {
+    const { unmount } = render(SettingsProtectedFolders, {
       session: "short-lived",
-      onclose: vi.fn(),
       onauthfailure: vi.fn(),
     });
     await waitFor(() => expect(statusMock).toHaveBeenCalledTimes(1));

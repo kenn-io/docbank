@@ -36,6 +36,7 @@ export default defineConfig({
         fetch: { includeHttpResponseReturnType: false, arrayFormat: "repeat" },
         mutator: { path: "src/api-transport.ts", name: "sessionJSON" },
         operations: {
+          restartForSettings: { mutator: { path: "src/api-transport.ts", name: "sessionEmpty" } },
           shutdownDaemon: { mutator: { path: "src/api-transport.ts", name: "sessionEmpty" } },
           readPhotoPreview: {
             mutator: { path: "src/api-transport.ts", name: "sessionPhotoPreview", inferred: true },

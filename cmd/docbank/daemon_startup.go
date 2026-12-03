@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 
@@ -532,6 +533,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 
 	backupScheduleWake := make(chan struct{}, 1)
+	liveSettings := api.NewLiveSettings(cfg)
 	hostedVaults := hostedvault.New(hostedvault.Options{Providers: loadProviders, Logger: logger})
 	// Ends every hosted vault open after the last request has finished.
 	addCleanup(func(ctx context.Context) {
@@ -541,9 +543,12 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			logger.Warn("hosted vault opens were not all ended", "error", err)
 		}
 	})
+	restartForSettings := settingsRestartLauncher(layout.Root, kitdaemon.StartDetached)
 	srv := api.NewServer(api.Deps{
 		Hosted: hostedVaults,
 		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
+		Settings:           liveSettings,
+		RestartForSettings: restartForSettings,
 		EmailPDFStatus:     emailPDF.status,
 		StartedAt:          p.startedAt,
 		ShutdownToken:      p.shutdownToken,
@@ -715,7 +720,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil, fmt.Errorf("starting automatic packing: %w", err)
 		}
 	}
-	if err := api.StartBackupSchedule(p.rootCtx, api.Deps{Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Gate: operationGate, Logger: logger, Jobs: jobSupervisor, Tracker: tracker, BackupScheduleWake: backupScheduleWake}); err != nil {
+	if err := api.StartBackupSchedule(p.rootCtx, api.Deps{Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Settings: liveSettings, Gate: operationGate, Logger: logger, Jobs: jobSupervisor, Tracker: tracker, BackupScheduleWake: backupScheduleWake}); err != nil {
 		return nil, fmt.Errorf("starting scheduled backups: %w", err)
 	}
 	photoImports := api.NewPhotoImportRunner(api.Deps{Store: s, Blobs: blobs, Gate: operationGate, Tracker: tracker})

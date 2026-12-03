@@ -669,6 +669,11 @@ export interface BackupCreateEvent {
 export interface BackupCreateRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /**
+     * Reject capture if the configured backup folder has changed.
+     * @nullable
+     */
+  expected_backup_folder?: string | null;
   force_unlock?: boolean;
   /** @minimum 0 */
   jobs?: number;
@@ -8711,6 +8716,15 @@ export interface SetPhotoSettingsRequest {
   reset_preference?: boolean;
 }
 
+export interface SetSettingsRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @nullable */
+  backup_folder?: string | null;
+  /** @nullable */
+  date_search_timezone?: string | null;
+}
+
 export interface SourceRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -8996,6 +9010,7 @@ export const TelemetryEventPropertiesScreen = {
   document: 'document',
   packages: 'packages',
   operations: 'operations',
+  settings: 'settings',
 } as const;
 
 export type TelemetryEventPropertiesSearchType = typeof TelemetryEventPropertiesSearchType[keyof typeof TelemetryEventPropertiesSearchType];
@@ -9407,6 +9422,13 @@ export interface WebSignInRecord {
 export interface WebTabSession {
   token: string;
   upload_secret: string;
+}
+
+export interface WindowSettings {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  backup_folder: string;
+  date_search_timezone: string;
 }
 
 export type WorkspaceQueryCreateRequestDisclosure = typeof WorkspaceQueryCreateRequestDisclosure[keyof typeof WorkspaceQueryCreateRequestDisclosure];
@@ -21406,6 +21428,92 @@ return sessionJSON<DocumentSearchValidation>(getValidateDocumentSearchUrl(),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(documentSearchValidationRequest)
+  }
+);}
+
+
+
+export const getGetSettingsUrl = () => {
+
+
+
+
+  return `/api/v1/settings`
+}
+
+/**
+ * @summary Read machine-local settings
+ */
+export const getSettings = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<WindowSettings> => {
+
+  return sessionJSON<WindowSettings>(getGetSettingsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getSetSettingsUrl = () => {
+
+
+
+
+  return `/api/v1/settings`
+}
+
+/**
+ * @summary Save machine-local settings
+ */
+export const setSettings = async (setSettingsRequest: SetSettingsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<WindowSettings> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<WindowSettings>(getSetSettingsUrl(),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(setSettingsRequest)
+  }
+);}
+
+
+
+export const getRestartForSettingsUrl = () => {
+
+
+
+
+  return `/api/v1/settings/restart`
+}
+
+/**
+ * @summary Restart Docbank after changing search by meaning
+ */
+export const restartForSettings = async ( options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
+
+  return sessionEmpty<void>(getRestartForSettingsUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
   }
 );}
 

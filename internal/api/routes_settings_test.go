@@ -1,0 +1,250 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/kit/pack"
+)
+
+func TestBrowserRestart(t *testing.T) {
+	t.Parallel()
+	for _, pending := range []bool{false, true} {
+		t.Run(strconv.FormatBool(pending), func(t *testing.T) {
+			called := false
+			ts, _ := newTestServer(t, func(d *api.Deps) {
+				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+					return api.LocalTextStatus{RestartRequired: pending}, nil
+				}
+				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
+			})
+			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
+			if !pending {
+				require.Equal(t, http.StatusConflict, res.StatusCode, body)
+			} else {
+				require.Equal(t, http.StatusAccepted, res.StatusCode, body)
+				require.Empty(t, body)
+			}
+			require.Equal(t, pending, called)
+		})
+	}
+	t.Run("remote", func(t *testing.T) {
+		ts, live := newTestServer(t, nil)
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/settings/restart", nil)
+		request.Header.Set("X-Api-Key", testAPIKey)
+		request.RemoteAddr = "192.0.2.47:12345"
+
+		response := httptest.NewRecorder()
+		live.Server.Handler().ServeHTTP(response, request)
+		require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+		var result struct {
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		require.Equal(t, "loopback_only", result.Code)
+		require.Equal(t, "Run docbank daemon restart on the computer running Docbank, then sign in again.", result.Detail)
+	})
+}
+
+func TestSettingsRejectsBackupFolders(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"vault", "blobs", "parent", "alias", "newer reader", "nonempty"} {
+		t.Run(name, func(t *testing.T) {
+			ts, live := newTestServer(t, nil)
+			root := filepath.Dir(live.DBPath)
+			var folder, message string
+			switch name {
+			case "vault":
+				folder = root
+			case "blobs":
+				folder = filepath.Join(root, "blobs", "backup")
+			case "parent":
+				folder = filepath.Dir(root)
+			case "alias":
+				if runtime.GOOS == "windows" {
+					t.Skip("symlink creation may require privileges")
+				}
+				folder = filepath.Join(t.TempDir(), "vault-alias")
+				require.NoError(t, os.Symlink(root, folder))
+			case "newer reader":
+				folder = filepath.Join(t.TempDir(), "backup")
+				require.NoError(t, os.Mkdir(folder, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(folder, "config.toml"), []byte("min_reader_version = 999999\n"), 0o600))
+				message = "upgrade the reader"
+			case "nonempty":
+				folder = t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(folder, "existing.txt"), []byte("data"), 0o600))
+				message = "empty folder"
+			}
+			res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": folder})
+			require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+			if name == "vault" || name == "blobs" || name == "parent" || name == "alias" {
+				require.Contains(t, body, "outside the vault")
+			}
+			if message != "" {
+				require.Contains(t, body, message)
+			}
+			require.NoFileExists(t, filepath.Join(root, "config.toml"))
+			if name == "nonempty" {
+				require.NoFileExists(t, filepath.Join(folder, "config.toml"))
+			}
+		})
+	}
+	t.Run("other vault", func(t *testing.T) {
+		repo := filepath.Join(t.TempDir(), "backup")
+		first, _ := newTestServer(t, nil)
+		res, body := do(t, first, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
+		require.Equal(t, http.StatusOK, res.StatusCode, body)
+		second, _ := newTestServer(t, nil)
+		res, body = do(t, second, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
+		require.Equal(t, http.StatusConflict, res.StatusCode, body)
+	})
+	t.Run("remote", func(t *testing.T) {
+		ts, live := newTestServer(t, nil)
+		repo := filepath.Join(t.TempDir(), "backup")
+		data, err := json.Marshal(map[string]string{"backup_folder": repo})
+		require.NoError(t, err)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, ts.URL+"/api/v1/settings", bytes.NewReader(data))
+		r.RemoteAddr = "192.0.2.1:1234"
+		r.Header.Set("X-Api-Key", testAPIKey)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		live.Server.Handler().ServeHTTP(w, r)
+		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		require.NoDirExists(t, repo)
+	})
+}
+
+func TestBrowserBackupRejectsStaleFolder(t *testing.T) {
+	t.Parallel()
+	first := filepath.Join(t.TempDir(), "first")
+	second := filepath.Join(t.TempDir(), "second")
+	ts, _ := newTestServer(t, nil)
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	for _, folder := range []string{first, second} {
+		res, body := do(t, ts, http.MethodPut, "/api/v1/settings", headers, map[string]any{"backup_folder": folder})
+		require.Equal(t, http.StatusOK, res.StatusCode, body)
+	}
+	for _, tc := range []struct {
+		path    string
+		headers map[string]string
+	}{{"/api/v1/backup/snapshots", headers}, {"/api/v1/backup/snapshots/stream", nil}} {
+		res, body := do(t, ts, http.MethodPost, tc.path, tc.headers, map[string]any{"expected_backup_folder": first})
+		require.Equal(t, http.StatusConflict, res.StatusCode, body)
+		require.Contains(t, body, "backup_folder_changed")
+	}
+	res, body := do(t, ts, http.MethodGet, "/api/v1/backup/snapshots", headers, nil)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	var list api.BackupSnapshotList
+	require.NoError(t, json.Unmarshal([]byte(body), &list))
+	require.Empty(t, list.Items)
+	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"expected_backup_folder": second})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"repo": second})
+	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
+	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"force_unlock": true})
+	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
+}
+
+func TestSettingsRetriesAfterConfigSaveFails(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation may require privileges")
+	}
+	ts, live := newTestServer(t, nil)
+	root := filepath.Dir(live.DBPath)
+	path := filepath.Join(root, "config.toml")
+	target := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(target, []byte("[web]\nenabled = true\n"), 0o600))
+	require.NoError(t, os.Symlink(target, path))
+	repo := filepath.Join(t.TempDir(), "backup")
+	res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
+	require.Equal(t, http.StatusInternalServerError, res.StatusCode, body)
+	require.FileExists(t, filepath.Join(repo, "config.toml"))
+	require.NoError(t, os.Remove(path))
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+}
+
+func TestSettingsInitializesConfiguredEmptyFolder(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	ts, live := newTestServer(t, func(d *api.Deps) { d.Cfg.Backup.Repo = repo })
+	res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	require.NoFileExists(t, filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil, map[string]any{})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+}
+
+func TestSettingsRejectsInvalidCandidateBeforeCreatingFolder(t *testing.T) {
+	t.Parallel()
+	ts, live := newTestServer(t, nil)
+	root := filepath.Dir(live.DBPath)
+	path := filepath.Join(root, "config.toml")
+	config := "[web\n"
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	res, before := do(t, ts, http.MethodGet, "/api/v1/settings", nil, nil)
+	require.Equal(t, http.StatusOK, res.StatusCode, before)
+	folder := filepath.Join(t.TempDir(), "new-backup")
+	res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": folder, "date_search_timezone": "UTC"})
+	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+	require.NoDirExists(t, folder)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, config, string(data))
+	res, after := do(t, ts, http.MethodGet, "/api/v1/settings", nil, nil)
+	require.Equal(t, http.StatusOK, res.StatusCode, after)
+	require.JSONEq(t, before, after)
+}
+
+func TestSettingsFolderWakesBackupSchedule(t *testing.T) {
+	t.Parallel()
+	pack.EncodeFrame([]byte("synthetic"), pack.DefaultZstdLevel)
+	synctest.Test(t, func(t *testing.T) {
+		logger := slog.New(slog.DiscardHandler)
+		supervisor := jobs.New(t.Context(), logger)
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		ts, _ := newBubbleTestServer(t, func(d *api.Deps) {
+			d.Cfg.Backup.Interval = config.Duration(time.Hour)
+			d.Cfg.Backup.KeepLast = 1
+			d.BackupScheduleWake = make(chan struct{}, 1)
+			d.Logger = logger
+			d.Jobs = supervisor
+			d.Gate = api.NewOperationGate()
+			d.Settings = api.NewLiveSettings(d.Cfg)
+			require.NoError(t, api.StartBackupSchedule(t.Context(), *d))
+		})
+		folder := filepath.Join(t.TempDir(), "first")
+		res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": folder})
+		require.Equal(t, http.StatusOK, res.StatusCode, body)
+		synctest.Wait()
+		res, body = do(t, ts, http.MethodGet, "/api/v1/backup/snapshots", nil, nil)
+		require.Equal(t, http.StatusOK, res.StatusCode, body)
+		var snapshots api.BackupSnapshotList
+		require.NoError(t, json.Unmarshal([]byte(body), &snapshots))
+		require.Len(t, snapshots.Items, 1)
+	})
+}

@@ -1,0 +1,60 @@
+import type { SelectDropdownOption } from "@kenn-io/kit-ui";
+import { APIError } from "./api-transport.js";
+import type { LocalTextStatus } from "./generated/docbank.js";
+
+export const settingsSections = [
+  "backups",
+  "date-search",
+  "photos",
+  "search-by-meaning",
+  "protected-folders",
+] as const;
+export type SettingsSectionID = (typeof settingsSections)[number];
+
+/** The section a Settings URL fragment names, else the first. */
+export function settingsSectionFromHash(hash: string): SettingsSectionID {
+  const id = hash.slice(1).replace(/=$/, "");
+  return settingsSections.find((section) => section === id) ?? "backups";
+}
+
+/** Search by meaning setup outlasts the page, so the app session owns it. */
+export type SearchByMeaningSetup = {
+  status?: LocalTextStatus;
+  readError: string;
+  pending: boolean;
+  error: string;
+};
+
+/** Keeps a value set elsewhere, such as in config.toml, selectable. */
+export function withCurrent(
+  options: SelectDropdownOption[],
+  value: string,
+  label: string,
+): SelectDropdownOption[] {
+  return options.some((option) => option.value === value)
+    ? options
+    : [...options, { value, label }];
+}
+
+export function formatSeconds(seconds: number): string {
+  for (const [size, unit] of [
+    [604800, "week"],
+    [86400, "day"],
+    [3600, "hour"],
+    [60, "minute"],
+  ] as const) {
+    if (seconds >= size && seconds % size === 0) {
+      const count = seconds / size;
+      return count === 1 ? `1 ${unit}` : `${count} ${unit}s`;
+    }
+  }
+  return seconds === 1 ? "1 second" : `${seconds} seconds`;
+}
+
+export function errorText(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+export const staleWrite = "Changed in another window.";
+
+export const isStale = (cause: unknown) => cause instanceof APIError && cause.status === 412;

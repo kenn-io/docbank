@@ -878,6 +878,11 @@ components:
           format: uri
           readOnly: true
           type: string
+        expected_backup_folder:
+          description: Reject capture if the configured backup folder has changed.
+          type:
+            - string
+            - "null"
         force_unlock:
           type: boolean
         jobs:
@@ -20500,6 +20505,25 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    SetSettingsRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/SetSettingsRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        backup_folder:
+          type:
+            - string
+            - "null"
+        date_search_timezone:
+          type:
+            - string
+            - "null"
+      type: object
     Sort:
       additionalProperties: false
       properties:
@@ -21672,6 +21696,7 @@ components:
             - document
             - packages
             - operations
+            - settings
           type: string
         search_type:
           enum:
@@ -22806,6 +22831,24 @@ components:
       required:
         - token
         - upload_secret
+      type: object
+    WindowSettings:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/WindowSettings.json
+          format: uri
+          readOnly: true
+          type: string
+        backup_folder:
+          type: string
+        date_search_timezone:
+          type: string
+      required:
+        - backup_folder
+        - date_search_timezone
       type: object
     WorkspaceFacetValue:
       additionalProperties: false
@@ -31544,6 +31587,18 @@ paths:
               schema:
                 $ref: "#/components/schemas/PushUploadReceipt"
           description: New file node created
+        "408":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Upload stopped after inactivity
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Upload temporarily unavailable
         default:
           content:
             application/problem+json:
@@ -33208,6 +33263,58 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Validate document-search semantics without executing a search
+  /api/v1/settings:
+    get:
+      operationId: getSettings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowSettings"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Read machine-local settings
+    put:
+      operationId: setSettings
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetSettingsRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowSettings"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Save machine-local settings
+  /api/v1/settings/restart:
+    post:
+      operationId: restartForSettings
+      responses:
+        "202":
+          description: Accepted
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Restart Docbank after changing search by meaning
   /api/v1/storage:
     get:
       operationId: storageStatus
@@ -34261,6 +34368,18 @@ paths:
               schema:
                 $ref: "#/components/schemas/UploadReceipt"
           description: New file node created
+        "408":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Upload stopped after inactivity
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Upload temporarily unavailable
         default:
           content:
             application/problem+json:

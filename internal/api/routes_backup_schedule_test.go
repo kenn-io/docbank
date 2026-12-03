@@ -40,10 +40,10 @@ func TestBackupScheduleAPI(t *testing.T) {
 
 	headers := map[string]string{"If-Match": `"2"`}
 	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts), "If-Match": `"2"`}
-	for _, method := range []string{http.MethodGet, http.MethodPut} {
-		res, body = do(t, ts, method, "/api/v1/backup/schedule", browser, map[string]any{"keep_last": 2})
-		require.Equal(t, http.StatusForbidden, res.StatusCode, body)
-	}
+	res, body = do(t, ts, http.MethodGet, "/api/v1/backup/schedule", browser, nil)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	res, body = do(t, ts, http.MethodPut, "/api/v1/backup/schedule", browser, map[string]any{})
+	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
 	res, body = do(t, ts, http.MethodPut, "/api/v1/backup/schedule", nil, map[string]any{"keep_last": 2})
 	require.Equal(t, http.StatusPreconditionRequired, res.StatusCode, body)
 	for _, request := range []map[string]any{{}, {"interval_seconds": nil}, {"keep_last": 2, "reset_keep_last": true}, {"repo": "/synthetic"}} {

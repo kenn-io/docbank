@@ -1,38 +1,23 @@
 <script lang="ts">
   import { setContext, untrack } from "svelte";
-  import {
-    Button,
-    CopyButton,
-    SearchByMeaningRow,
-    Spinner,
-    type SearchByMeaningState,
-  } from "@kenn-io/kit-ui";
-  import DrawerShell from "./DrawerShell.svelte";
+  import ArrowUpRightIcon from "@lucide/svelte/icons/arrow-up-right";
   import BackupDrawer from "./BackupDrawer.svelte";
   import StorageDrawer from "./StorageDrawer.svelte";
   import JobsDrawer from "./JobsDrawer.svelte";
-  import AuditEvidenceDrawer from "./AuditEvidenceDrawer.svelte";
   import TabStrip from "./TabStrip.svelte";
   import { drawerNavigation } from "./drawerNavigation.js";
-  import type { SearchByMeaningSetup } from "./searchByMeaning.js";
-  import type { LocalTextStatus } from "./generated/docbank.js";
+  import { settingsLink } from "./settingsNavigation.js";
 
   let {
     session,
     initialTab = "storage",
-    searchByMeaning,
     onclose,
     onauthfailure,
-    onreadsearchbymeaning,
-    onturnonsearchbymeaning,
   }: {
     session: string;
     initialTab?: string;
-    searchByMeaning: SearchByMeaningSetup;
     onclose: () => void;
     onauthfailure: (cause: unknown) => void;
-    onreadsearchbymeaning: () => () => void;
-    onturnonsearchbymeaning: () => void;
   } = $props();
   let tab = $state(untrack(() => initialTab));
   let switched = false;
@@ -40,8 +25,10 @@
     { value: "storage", label: "Disk use" },
     { value: "jobs", label: "Running now" },
     { value: "backups", label: "Backups" },
-    { value: "auditEvidence", label: "Protected folders" },
-    { value: "searchByMeaning", label: "Search by meaning" },
+  ];
+  const settingsLinks = [
+    { label: "Search by meaning", link: settingsLink("search-by-meaning") },
+    { label: "Protected folders", link: settingsLink("protected-folders") },
   ];
   export function sectionLabel() {
     return options.find((option) => option.value === tab)?.label ?? "System";
@@ -57,103 +44,53 @@
     switched = true;
     tab = value;
   }
-
-  const meaning = $derived(searchByMeaning.status);
-  const meaningRow = $derived(rowState(meaning, searchByMeaning.pending));
-
-  $effect(() => {
-    if (tab === "searchByMeaning") return untrack(onreadsearchbymeaning);
-  });
-
-  function rowState(
-    status: LocalTextStatus | undefined,
-    pending: boolean,
-  ): SearchByMeaningState | undefined {
-    if (pending) return { kind: "downloading", doneBytes: 0, totalBytes: 0 };
-    if (!status) return undefined;
-    if (status.restart_required) return { kind: "on" };
-    if (status.active) return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
-    return status.download_bytes > 0
-      ? { kind: "off", downloadBytes: status.download_bytes }
-      : { kind: "downloaded" };
-  }
 </script>
 
 {#snippet tabs()}
-  <TabStrip tabs={options} value={tab} ariaLabel="System sections" onchange={select} />
+  <div class="navigation">
+    <TabStrip tabs={options} value={tab} ariaLabel="System sections" onchange={select} />
+    <nav class="settings-links" aria-label="Settings">
+      {#each settingsLinks as { label, link } (label)}
+        <a {...link}>{label}<ArrowUpRightIcon size="14" aria-hidden="true" /></a>
+      {/each}
+    </nav>
+  </div>
 {/snippet}
 
 {#if tab === "backups"}
   <BackupDrawer {session} {onclose} {onauthfailure} />
 {:else if tab === "storage"}
   <StorageDrawer {session} {onclose} {onauthfailure} />
-{:else if tab === "auditEvidence"}
-  <AuditEvidenceDrawer {session} {onclose} {onauthfailure} />
-{:else if tab === "jobs"}
-  <JobsDrawer {session} {onclose} {onauthfailure} />
 {:else}
-  <DrawerShell title="Search by meaning" {onclose}>
-    <section class="meaning" aria-label="Search by meaning">
-      {#if meaningRow}
-        <div class="row">
-          <SearchByMeaningRow
-            state={meaningRow}
-            itemNoun="documents"
-            labels={meaning?.restart_required ? { on: "Restart required" } : { keepsIndex: "" }}
-            readonly={meaningRow.kind === "ollama"}
-            onturnon={onturnonsearchbymeaning}
-            onusebuiltin={() => {}}
-          />
-        </div>
-      {:else if !searchByMeaning.readError}
-        <p class="loading"><Spinner size={16} /> Reading search status…</p>
-      {/if}
-      {#if searchByMeaning.error}
-        <p class="error" role="alert">{searchByMeaning.error}</p>
-      {/if}
-      {#if searchByMeaning.readError}
-        <p class="error" role="alert">{searchByMeaning.readError}</p>
-        <Button size="sm" onclick={() => onreadsearchbymeaning()}>Try again</Button>
-      {/if}
-      {#if meaning?.restart_required}
-        <div class="restart">
-          <p>Run <code>docbank daemon restart</code> to finish.</p>
-          <CopyButton text="docbank daemon restart" ariaLabel="Copy restart command" />
-        </div>
-      {/if}
-    </section>
-  </DrawerShell>
+  <JobsDrawer {session} {onclose} {onauthfailure} />
 {/if}
 
 <style>
-  .meaning {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-5);
-    padding: var(--space-5);
+  .navigation {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-4);
+    min-width: 0;
+  }
+
+  .settings-links {
+    display: flex;
+    gap: var(--space-4);
     font-size: var(--font-size-sm);
   }
-  .row {
-    justify-self: stretch;
-    max-width: 72ch;
-  }
-  p {
-    margin: 0;
-    max-width: 72ch;
-    color: var(--text-primary);
-  }
-  .loading {
-    display: flex;
+
+  .settings-links a {
+    display: inline-flex;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-1);
     color: var(--text-secondary);
+    text-decoration: none;
+    white-space: nowrap;
   }
-  .restart {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  .error {
-    color: var(--accent-red);
+
+  .settings-links a:hover {
+    color: var(--accent-blue);
   }
 </style>

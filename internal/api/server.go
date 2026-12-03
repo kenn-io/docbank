@@ -56,7 +56,9 @@ type PublishEmailDocumentsFunc func(context.Context, *store.Store, *blob.Store, 
 
 // Deps assembles everything a Server needs to build its routes.
 type Deps struct {
+	Settings              *LiveSettings
 	LocalTextStatus       func(context.Context) (LocalTextStatus, error)
+	RestartForSettings    func(context.Context) (string, error)
 	LocalText             *processing.LocalTextSetup
 	Faces                 *processing.FaceSetup
 	Store                 *store.Store
@@ -168,6 +170,9 @@ func newHumaConfig() huma.Config {
 // NewServer wires all routes and middleware onto a fresh mux. The handler
 // is safe to mount under httptest; nothing here binds a socket.
 func NewServer(d Deps) *Server {
+	if d.Settings == nil {
+		d.Settings = NewLiveSettings(d.Cfg)
+	}
 	if d.Cfg.Server.APIKey == "" {
 		// A serving daemon always has an effective key (configured or
 		// ephemeral; see cmd/docbank/daemon.go). An empty key here means
@@ -266,6 +271,7 @@ func NewServer(d Deps) *Server {
 	registerStorageRegistryRoutes(humaAPI, d, g)
 	registerStoragePlacementRoutes(humaAPI, d, g)
 	registerBackupRoutes(humaAPI, d, g)
+	registerSettingsRoutes(humaAPI, d)
 	registerJobRoutes(humaAPI, d)
 	registerWatchRoutes(humaAPI, d)
 	if d.Hosted != nil {
@@ -340,7 +346,8 @@ func NewServer(d Deps) *Server {
 
 	queryHandler := photoHiddenMiddleware(http.Handler(mux))
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		queryHandler.ServeHTTP(w, r.WithContext(store.WithQueryDefaultTimezone(r.Context(), d.Cfg.Web.TimelineTimezone)))
+		_, zone := d.Settings.values(d.Cfg)
+		queryHandler.ServeHTTP(w, r.WithContext(store.WithQueryDefaultTimezone(r.Context(), zone)))
 	})
 	h = authMiddleware(h, d.Cfg.Server.APIKey, s.webSessions, s.masterOwner)
 	h = webHostMiddleware(h, s.webSessions.login)

@@ -1,0 +1,582 @@
+import { afterEach, expect, it, vi } from "vite-plus/test";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { tick } from "svelte";
+import SettingsPage from "./SettingsPage.svelte";
+import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
+
+type Handler = (body: Record<string, unknown>, init?: RequestInit) => Response | Promise<Response>;
+
+afterEach(() => {
+  cleanup();
+  history.replaceState(null, "", "/");
+  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const schedule = (fields: Record<string, unknown> = {}) => ({
+  effective_interval_seconds: 0,
+  effective_keep_last: 0,
+  revision: 3,
+  ...fields,
+});
+
+function serve(routes: Record<string, Handler>) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const key = `${init?.method ?? "GET"} ${String(input)}`;
+    const handler = routes[key];
+    if (!handler) throw new Error(`unexpected ${key}`);
+    return handler(
+      init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {},
+      init,
+    );
+  });
+}
+
+const localOff = {
+  active: false,
+  provider: "",
+  download_bytes: 290000000,
+  restart_required: false,
+} as const;
+const restartPending = { ...localOff, download_bytes: 0, restart_required: true } as const;
+
+function open(section = "backups", searchByMeaning: Partial<SearchByMeaningSetup> = {}) {
+  // The kit's dropdowns observe resizes and scroll their selected option into view.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  history.replaceState(null, "", `/settings#${section}`);
+  const props = {
+    section: settingsSectionFromHash(`#${section}`),
+    session: "synthetic",
+    searchByMeaning: { readError: "", pending: false, error: "", ...searchByMeaning },
+    onauthfailure: vi.fn(),
+    onreadsearchbymeaning: vi.fn(() => vi.fn()),
+    onturnonsearchbymeaning: vi.fn(),
+  };
+  render(SettingsPage, props);
+  return props;
+}
+
+async function choose(group: string, option: string) {
+  const field = await screen.findByRole("group", { name: group });
+  await fireEvent.click(within(field).getByRole("combobox"));
+  await fireEvent.click(await screen.findByRole("option", { name: option }));
+}
+
+const offLine = "Downloads 290 MB once, shared by all Kenn apps";
+
+it.each<
+  [
+    string,
+    Partial<SearchByMeaningSetup>,
+    string,
+    boolean,
+    ((props: ReturnType<typeof open>) => Promise<void>)?,
+  ]
+>([
+  [
+    "off with the download size",
+    { status: localOff },
+    offLine,
+    true,
+    async (props) => {
+      await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
+      expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
+    },
+  ],
+  [
+    "off with the server downloaded",
+    { status: { ...localOff, download_bytes: 0 } },
+    "Already on this computer",
+    true,
+  ],
+  ["off after a failed setup", { status: localOff, error: "Download failed" }, offLine, true],
+  ["turning on", { status: localOff, pending: true }, "Turning on", false],
+  [
+    "restart required",
+    { status: restartPending },
+    "Restart required",
+    false,
+    async () => {
+      const row = screen.getByText("Restart required").closest(".row");
+      expect(row).not.toBeNull();
+      expect(
+        within(row as HTMLElement).queryByText("Search by meaning", { exact: true }),
+      ).toBeNull();
+    },
+  ],
+  [
+    "on",
+    { status: { ...localOff, active: true, provider: "local", download_bytes: 0 } },
+    "On",
+    false,
+  ],
+  [
+    "on Ollama",
+    { status: { ...localOff, active: true, provider: "ollama", download_bytes: 0 } },
+    "On · Ollama",
+    false,
+  ],
+])("shows Search by meaning %s", async (_name, setup, text, turnOn, check) => {
+  const props = open("search-by-meaning", setup);
+  expect(await screen.findByText(text)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Turn on" }) !== null).toBe(turnOn);
+  expect(screen.queryByRole("button", { name: "Restart Docbank" }) !== null).toBe(
+    !!setup.status?.restart_required,
+  );
+  expect(screen.queryByRole("alert")?.textContent ?? "").toBe(setup.error ?? "");
+  await check?.(props);
+});
+
+it("retries a failed Search by meaning status read", async () => {
+  const props = open("search-by-meaning", { readError: "Daemon busy" });
+  expect((await screen.findByRole("alert")).textContent).toBe("Daemon busy");
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(2);
+});
+
+it("renders Protected folders and scrolls its category into view", async () => {
+  serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
+  open("protected-folders");
+  expect(await screen.findByText("No folders are protected")).toBeTruthy();
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  const selected = within(nav).getByRole("button", { name: "Protected folders" });
+  expect(vi.mocked(selected.scrollIntoView).mock.contexts).toContain(selected);
+});
+
+it.each([
+  [
+    "accepted",
+    async (props: ReturnType<typeof open>, restart: HTMLElement) => {
+      vi.useFakeTimers();
+      await fireEvent.click(restart);
+      await tick();
+      expect(screen.getByText("Continuing in a new window")).toBeTruthy();
+      expect(restart.hasAttribute("disabled")).toBe(true);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await tick();
+      expect(screen.queryByText("Continuing in a new window")).toBeNull();
+      expect(screen.getByRole("alert").textContent).toContain(
+        "open Docbank from Kenn or run docbank web",
+      );
+      expect(restart.hasAttribute("disabled")).toBe(true);
+    },
+    () => new Response(null, { status: 202 }),
+  ],
+  [
+    "remote",
+    async (_props: ReturnType<typeof open>, restart: HTMLElement) => {
+      await fireEvent.click(restart);
+      const code = await screen.findByText("docbank daemon restart", { selector: "code" });
+      expect(code.closest("[role=status]")?.textContent).toBe(
+        "Run docbank daemon restart on the computer running Docbank, then sign in again.",
+      );
+      expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+    () =>
+      Response.json(
+        {
+          code: "loopback_only",
+          detail: "Run docbank daemon restart on the computer running Docbank, then sign in again.",
+        },
+        { status: 403 },
+      ),
+  ],
+  [
+    "launch failure",
+    async (props: ReturnType<typeof open>, restart: HTMLElement) => {
+      await fireEvent.click(restart);
+      expect((await screen.findByRole("alert")).textContent).toBe("Failed to launch restart.");
+      await fireEvent.click(restart);
+      await waitFor(() => expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+    (() => {
+      let calls = 0;
+      return () =>
+        ++calls === 1
+          ? Response.json(
+              { code: "restart_launch_failed", detail: "Failed to launch restart." },
+              { status: 502 },
+            )
+          : Response.json(
+              { code: "restart_not_required", detail: "No restart is required." },
+              { status: 409 },
+            );
+    })(),
+  ],
+] as const)("handles restart reply: %s", async (_name, check, reply) => {
+  serve({ "POST /api/v1/settings/restart": reply });
+  const props = open("search-by-meaning", { status: restartPending });
+  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
+  await check(props, restart);
+});
+
+it("keeps the next folder typed while setup is pending", async () => {
+  let finish: (response: Response) => void = () => {};
+  serve({
+    "GET /api/v1/settings": () => Response.json({ backup_folder: "", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "PUT /api/v1/settings": () => new Promise((resolve) => (finish = resolve)),
+  });
+  open();
+  const folder = (await screen.findByLabelText("Folder")) as HTMLInputElement;
+  await fireEvent.input(folder, { target: { value: "/srv/a" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Set up folder" }));
+  await fireEvent.input(folder, { target: { value: "/srv/b" } });
+  finish(Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Set up folder" }).hasAttribute("disabled")).toBe(
+      false,
+    ),
+  );
+  expect(folder.value).toBe("/srv/b");
+  expect(screen.queryByText("Ready for backups")).toBeNull();
+});
+
+it("resolves a folder when setting it up", async () => {
+  const fetch = serve({
+    "GET /api/v1/settings": () => Response.json({ backup_folder: "", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "PUT /api/v1/settings": (body) =>
+      Response.json({
+        backup_folder:
+          body.backup_folder === "~/Backups/docbank" ? "/srv/backups/docbank" : body.backup_folder,
+        date_search_timezone: "",
+      }),
+  });
+  open();
+  const backUp = await screen.findByRole("button", { name: "Back up now" });
+  expect(backUp.hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Set up folder" }).hasAttribute("disabled")).toBe(true);
+
+  await fireEvent.input(screen.getByLabelText("Folder"), {
+    target: { value: "~/Backups/docbank" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Set up folder" }));
+  await waitFor(() =>
+    expect((screen.getByLabelText("Folder") as HTMLInputElement).value).toBe(
+      "/srv/backups/docbank",
+    ),
+  );
+  const put = fetch.mock.calls.find(([, init]) => init?.method === "PUT");
+  expect(JSON.parse(String(put?.[1]?.body))).toEqual({
+    backup_folder: "~/Backups/docbank",
+  });
+});
+
+it("clears completed backup status when the configured folder changes", async () => {
+  let finish: (response: Response) => void = () => {};
+  const fetch = serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "PUT /api/v1/settings": (body) =>
+      Response.json({ backup_folder: body.backup_folder, date_search_timezone: "" }),
+    "POST /api/v1/backup/snapshots": () => new Promise((resolve) => (finish = resolve)),
+  });
+  open();
+  await screen.findByRole("button", { name: "Back up now" });
+  await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
+  finish(Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z", files: 3 }));
+  const status = await screen.findByText(/^Backed up /);
+  expect(status.textContent).not.toMatch(/files|snap/);
+  const post = fetch.mock.calls.find(([, init]) => init?.method === "POST");
+  expect(JSON.parse(String(post?.[1]?.body))).toEqual({
+    expected_backup_folder: "/srv/a",
+  });
+  async function setFolder(value: string) {
+    await fireEvent.input(screen.getByLabelText("Folder"), {
+      target: { value },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Set up folder" }));
+    await screen.findByText("Ready for backups");
+  }
+  await setFolder("/srv/b");
+  expect(screen.queryByText(/^Backed up /)).toBeNull();
+});
+
+it("names the configured folder beside Back up now while another is being typed", async () => {
+  serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "POST /api/v1/backup/snapshots": () =>
+      Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z", files: 3 }),
+  });
+  open();
+  await screen.findByRole("button", { name: "Back up now" });
+  expect(screen.getByText("Backs up to /srv/a")).toBeTruthy();
+  await fireEvent.input(screen.getByLabelText("Folder"), { target: { value: "/srv/b" } });
+  expect(screen.getByText("Backs up to /srv/a until you set up the new folder")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
+  expect((await screen.findByText(/^Backed up /)).textContent).toMatch(/ to \/srv\/a$/);
+});
+
+it("discards an in-flight backup result after the folder changes", async () => {
+  let finish: (response: Response) => void = () => {};
+  serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "PUT /api/v1/settings": (body) =>
+      Response.json({ backup_folder: body.backup_folder, date_search_timezone: "" }),
+    "POST /api/v1/backup/snapshots": () => new Promise((resolve) => (finish = resolve)),
+  });
+  open();
+  await screen.findByRole("button", { name: "Back up now" });
+  await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
+  const snapshot = () => Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z" });
+  async function setFolder(value: string) {
+    await fireEvent.input(screen.getByLabelText("Folder"), {
+      target: { value },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Set up folder" }));
+    await screen.findByText("Ready for backups");
+  }
+  await setFolder("/srv/b");
+  finish(snapshot());
+  await screen.findByRole("button", { name: "Back up now" });
+  expect(screen.queryByText(/^Backed up /)).toBeNull();
+});
+
+it("keeps Set up folder enabled for a configured folder and shows the server's error", async () => {
+  serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "/srv/empty", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "PUT /api/v1/settings": () =>
+      Response.json(
+        {
+          code: "backup_repository",
+          detail: "Choose an empty folder or an existing backup repository",
+        },
+        { status: 422 },
+      ),
+  });
+  open();
+  const setUp = await screen.findByRole("button", { name: "Set up folder" });
+  expect(setUp.hasAttribute("disabled")).toBe(false);
+  await fireEvent.click(setUp);
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Choose an empty folder or an existing backup repository",
+  );
+});
+
+it("shows a conflict when the backup folder changed", async () => {
+  const detail = "Backup folder changed. Refresh settings and try again.";
+  let current = "/srv/a";
+  serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "POST /api/v1/backup/snapshots": (body) =>
+      body.expected_backup_folder === current
+        ? Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z" })
+        : Response.json({ code: "backup_folder_changed", detail }, { status: 409 }),
+  });
+  open();
+  await screen.findByRole("button", { name: "Back up now" });
+  current = "/srv/b";
+  await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(detail);
+  expect(screen.queryByText(/^Backed up /)).toBeNull();
+});
+
+it("keeps 14 scheduled backups when turning on a schedule with none set", async () => {
+  const fetch = serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "/srv/backups", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "PUT /api/v1/backup/schedule": (body) =>
+      Response.json(
+        schedule({
+          effective_interval_seconds: body.interval_seconds,
+          effective_keep_last: body.keep_last,
+          revision: 4,
+        }),
+      ),
+  });
+  open();
+  const keep = (await screen.findByLabelText("Scheduled backups kept")) as HTMLInputElement;
+  expect(keep.value).toBe("");
+  expect(keep.placeholder).toBe("14");
+  expect(
+    screen.getByText(
+      "A schedule keeps 14 unless you set another number. Manual backups stay until you delete them.",
+    ),
+  ).toBeTruthy();
+  await choose("Schedule", "Every day");
+  await waitFor(() =>
+    expect((screen.getByLabelText("Scheduled backups kept") as HTMLInputElement).value).toBe("14"),
+  );
+  const put = fetch.mock.calls.find(([, init]) => init?.method === "PUT")!;
+  expect(JSON.parse(String(put[1]?.body))).toEqual({ interval_seconds: 86400, keep_last: 14 });
+  expect(new Headers(put[1]?.headers).get("If-Match")).toBe('"3"');
+});
+
+it("reloads the schedule after a change in another window", async () => {
+  let revision = 3;
+  serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "/srv/backups", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () =>
+      Response.json(
+        schedule({
+          effective_interval_seconds: revision === 3 ? 0 : 7200,
+          effective_keep_last: revision === 3 ? 0 : 14,
+          revision,
+        }),
+      ),
+    "PUT /api/v1/backup/schedule": () => {
+      revision = 5;
+      return Response.json({ code: "stale_revision", detail: "stale" }, { status: 412 });
+    },
+  });
+  open();
+  await choose("Schedule", "Every hour");
+  expect(await screen.findByText("Changed in another window.")).toBeTruthy();
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole("group", { name: "Schedule" })).getByRole("combobox").textContent,
+    ).toContain("Every 2 hours"),
+  );
+});
+
+function serveZone(current: string) {
+  return serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "", date_search_timezone: current }),
+    "PUT /api/v1/settings": (body) =>
+      Response.json({ backup_folder: "", date_search_timezone: body.date_search_timezone }),
+  });
+}
+
+async function findZone(trigger: string, query: string) {
+  await fireEvent.click(await screen.findByRole("button", { name: `Time zone: ${trigger}` }));
+  await fireEvent.input(screen.getByRole("combobox", { name: "Time zone" }), {
+    target: { value: query },
+  });
+}
+
+async function savedZone(fetch: ReturnType<typeof serve>) {
+  await waitFor(() =>
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true),
+  );
+  const put = fetch.mock.calls.find(([, init]) => init?.method === "PUT")!;
+  return JSON.parse(String(put[1]?.body)) as Record<string, unknown>;
+}
+
+it.each([
+  [
+    "",
+    "UTC",
+    "new_york",
+    "America/New York",
+    "America/New_York",
+    async (pick: string) => {
+      expect(screen.getAllByRole("option").map((option) => option.textContent?.trim())).toEqual([
+        pick,
+      ]);
+      await fireEvent.input(screen.getByRole("combobox", { name: "Time zone" }), {
+        target: { value: "new york" },
+      });
+      await fireEvent.keyDown(screen.getByRole("combobox", { name: "Time zone" }), {
+        key: "Enter",
+      });
+    },
+  ],
+  [
+    "Pacific/Chatham",
+    "Pacific/Chatham",
+    "utc",
+    "UTC",
+    "",
+    async (pick: string) => {
+      await fireEvent.mouseDown(screen.getByRole("option", { name: pick }));
+    },
+  ],
+  [
+    "US/Pacific",
+    "US/Pacific",
+    "us/pac",
+    "US/Pacific",
+    "US/Pacific",
+    async (pick: string) => {
+      await fireEvent.mouseDown(screen.getByRole("option", { name: pick }));
+    },
+  ],
+])("finds and saves a zone from %s", async (current, trigger, query, pick, saved, select) => {
+  const fetch = serveZone(current);
+  open("date-search");
+  await findZone(trigger, query);
+  await select(pick);
+  expect(await savedZone(fetch)).toEqual({ date_search_timezone: saved });
+  expect(await screen.findByRole("button", { name: `Time zone: ${pick}` })).toBeTruthy();
+});
+
+it("saves the photo display and Hidden photos stay unlocked for", async () => {
+  let revision = 2;
+  let preference: unknown = null;
+  const fetch = serve({
+    "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision }),
+    "PUT /api/v1/photos/settings": (body) => {
+      revision += 1;
+      preference = body.preference ?? preference;
+      return Response.json({
+        burst_gap_seconds: 3,
+        revision,
+        preference,
+        hidden_unlock_lifetime_seconds: body.hidden_unlock_lifetime_seconds ?? null,
+      });
+    },
+  });
+  open("photos");
+  await fireEvent.click(await screen.findByRole("radio", { name: "RAW" }));
+  await waitFor(() =>
+    expect(screen.getByRole("radio", { name: "RAW" }).getAttribute("aria-checked")).toBe("true"),
+  );
+  await choose("Hidden photos stay unlocked for", "15 minutes");
+  await waitFor(() =>
+    expect(fetch.mock.calls.filter(([, i]) => i?.method === "PUT")).toHaveLength(2),
+  );
+  const puts = fetch.mock.calls.filter(([, init]) => init?.method === "PUT");
+  expect(JSON.parse(String(puts[0][1]?.body))).toEqual({ preference: "raw" });
+  expect(new Headers(puts[0][1]?.headers).get("If-Match")).toBe('"2"');
+  expect(JSON.parse(String(puts[1][1]?.body))).toEqual({ hidden_unlock_lifetime_seconds: 900 });
+  expect(new Headers(puts[1][1]?.headers).get("If-Match")).toBe('"3"');
+});
+
+it("keeps other sections usable when one fails to load", async () => {
+  let failing = true;
+  serve({
+    "GET /api/v1/settings": () => Response.json({ backup_folder: "", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () =>
+      failing
+        ? Response.json({ detail: "Schedule unavailable" }, { status: 500 })
+        : Response.json(schedule()),
+    "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision: 1 }),
+  });
+  open();
+  expect((await screen.findByRole("alert")).textContent).toBe("Schedule unavailable");
+  await fireEvent.click(screen.getByRole("button", { name: "Photos" }));
+  expect(await screen.findByRole("radio", { name: "Automatic" })).toBeTruthy();
+  expect(location.hash).toBe("#photos");
+  await fireEvent.click(screen.getByRole("button", { name: "Backups" }));
+  failing = false;
+  await fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("button", { name: "Back up now" })).toBeTruthy();
+});

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -176,8 +177,8 @@ func TestSavedDateRunUsesSameSafeDisclosureAsWorkspace(t *testing.T) {
 	}
 }
 
-func TestTermReportDateZoneAndSafeDisclosure(t *testing.T) {
-	t.Parallel()
+func dateZoneFixture(t *testing.T) *httptest.Server {
+	t.Helper()
 	ts, s := newTestServer(t, nil)
 	ctx := t.Context()
 	hash, size, err := s.Blobs.WriteContext(ctx, strings.NewReader("synthetic letter"))
@@ -212,6 +213,12 @@ func TestTermReportDateZoneAndSafeDisclosure(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.PublishDocumentEvents(ctx, target, store.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, raw)
 	require.NoError(t, err)
+	return ts
+}
+
+func TestTermReportDateZoneAndSafeDisclosure(t *testing.T) {
+	t.Parallel()
+	ts := dateZoneFixture(t)
 	for _, tc := range []struct {
 		name, zone, expression string
 		want                   int64
@@ -235,4 +242,22 @@ func TestTermReportDateZoneAndSafeDisclosure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSettingsChangeWorkspaceQueryDateZone(t *testing.T) {
+	t.Parallel()
+	ts := dateZoneFixture(t)
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	search := func() int64 {
+		t.Helper()
+		resp, body := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", headers, map[string]any{"query": map[string]any{"syntax": "advanced", "text": "date_kind:modified date:2020-03-05"}})
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		var result api.WorkspaceQueryResponse
+		require.NoError(t, json.Unmarshal([]byte(body), &result))
+		return result.Total
+	}
+	require.Zero(t, search())
+	resp, body := do(t, ts, http.MethodPut, "/api/v1/settings", headers, map[string]any{"date_search_timezone": "Asia/Singapore"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.EqualValues(t, 1, search())
 }

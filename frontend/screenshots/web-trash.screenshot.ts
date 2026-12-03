@@ -729,9 +729,9 @@ trust_boundary = "local_process"
     ).toContainText(/^1 ·/);
     await packedStorage.getByRole("button", { name: "Close System" }).click();
 
-    await page.getByRole("button", { name: "System", exact: true }).click();
-    await page.getByRole("tab", { name: "Protected folders", exact: true }).click();
-    const auditEvidence = page.getByRole("dialog", { name: "System" });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const auditEvidence = page.getByRole("main", { name: "Settings" });
+    await auditEvidence.getByRole("button", { name: "Protected folders", exact: true }).click();
     await expect(auditEvidence).toContainText("Protected history and content agree");
     await expect(auditEvidence).toContainText("Verified 5 of 5 files");
     await page.screenshot({
@@ -739,7 +739,8 @@ trust_boundary = "local_process"
       fullPage: true,
       animations: "disabled",
     });
-    await auditEvidence.getByRole("button", { name: "Close System" }).click();
+    await page.goBack();
+    await expect(page.getByRole("table", { name: "Documents" })).toBeVisible();
 
     await page.getByRole("combobox", { name: /^Browse or filter by tag:/ }).click();
     await page.getByRole("button", { name: "Manage tags", exact: true }).click();
