@@ -397,6 +397,32 @@ func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T)
 	}
 }
 
+func TestRenditionWorkerRetriesArtifactCatalogErrorAfterProviderSuccess(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	profile := workerProcessingProfile(t, provider.Descriptor())
+	fixture.profile = profile
+	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, request)
+	job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+	require.NoError(t, err)
+	catalog := &transientRenditionCatalog{Store: fixture.catalog, catalogError: errors.New("synthetic catalog write error")}
+	catalog.recordFailures.Store(1)
+	worker, err := NewRenditionWorker(RenditionWorkerConfig{
+		Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+		Gate: newTestOperationGate(), Owner: "rendition-artifact-retry", LeaseDuration: time.Minute, IdleDelay: time.Millisecond,
+	})
+	require.NoError(t, err)
+	processed, err := worker.RunOne(t.Context())
+	require.NoError(t, err)
+	require.True(t, processed)
+	current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.RenditionJobCompleted, current.State)
+	assert.Equal(t, 1, provider.calls)
+}
+
 func TestRenditionWorkerTransientCatalogRetryCancelsCleanly(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
@@ -1583,6 +1609,9 @@ func (catalog *transientRenditionCatalog) RecordRenditionBlob(
 ) error {
 	catalog.recordAttempts.Add(1)
 	if catalog.failRecordsForever || catalog.recordFailures.Add(-1) >= 0 {
+		if catalog.catalogError != nil {
+			return catalog.catalogError
+		}
 		return errSyntheticTransientCatalog
 	}
 	return catalog.Store.RecordRenditionBlob(ctx, hash, size, physical)

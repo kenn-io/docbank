@@ -709,6 +709,10 @@ func (worker *RenditionWorker) mutate(ctx context.Context, operation func() erro
 }
 
 func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func() error) error {
+	return worker.retryCatalogWrite(ctx, operation, false)
+}
+
+func (worker *RenditionWorker) retryCatalogWrite(ctx context.Context, operation func() error, retryOtherErrors bool) error {
 	delay := min(worker.idleDelay, 250*time.Millisecond)
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		err := operation()
@@ -718,7 +722,7 @@ func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func(
 		if ctx.Err() != nil {
 			return struct{}{}, backoff.Permanent(ctx.Err())
 		}
-		if !worker.catalog.RenditionJobErrorRetryable(err) {
+		if !worker.catalog.RenditionJobErrorRetryable(err) && !retryOtherErrors {
 			return struct{}{}, backoff.Permanent(&renditionWorkerRetryableError{cause: err})
 		}
 		return struct{}{}, err
@@ -773,10 +777,11 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 						physical.MD5 = receipt.MD5
 						staged.Build.Artifacts[index].MD5 = receipt.MD5
 					}
-					if err := worker.retryCatalog(ctx, func() error {
+					// Recording the same receipt again is safe even if the first commit succeeded.
+					if err := worker.retryCatalogWrite(ctx, func() error {
 						return worker.catalog.RecordRenditionBlob(
 							ctx, receipt.Hash, receipt.Size, physical)
-					}); err != nil {
+					}, true); err != nil {
 						return errors.Join(writeErr, err)
 					}
 				}
