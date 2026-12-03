@@ -163,6 +163,7 @@
           {onauthfailure}
           {restarting}
           {restartStarted}
+          {restartTimedOut}
           {watchRefresh}
           onrestart={restart}
         />
