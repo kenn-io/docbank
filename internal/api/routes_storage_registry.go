@@ -646,17 +646,10 @@ func blobStoreSpec(item store.BlobStore) blob.StoreSpec {
 
 func protectedWatches(vaultRoot string, startup []config.WatchConfig) ([]config.WatchConfig, error) {
 	cfg, err := config.Load(vaultRoot)
-	saved := cfg.Watches
-	watches := make([]config.WatchConfig, 0, len(startup)+len(saved))
-	seen := make(map[[2]string]bool)
-	for _, watch := range append(slices.Clone(startup), saved...) {
-		key := [2]string{watch.Name, watch.Source}
-		if !seen[key] {
-			seen[key] = true
-			watches = append(watches, watch)
-		}
+	if err != nil {
+		return nil, err
 	}
-	return watches, err
+	return append(slices.Clone(startup), cfg.Watches...), nil
 }
 
 func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBindingConfig) ([]string, error) {
