@@ -188,7 +188,7 @@ for how to operate stores and what each one is trusted with.
 
 - Discover the running daemon and authenticate over loopback.
 - Connect local agents with `docbank agent setup` or `docbank mcp`, and read
-  bundled workflow, search, and processing guides through `docbank.skills`.
+  bundled workflow, search, and processing guides through `docbank_skills`.
   Processing, report, export, and package writes stay off until you pass the
   matching opt-in flag.
 - Resolve a saved citation to the exact text it cited through HTTP or Go. If a
