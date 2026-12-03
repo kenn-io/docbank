@@ -152,6 +152,34 @@ it("restarts Docbank when Search by meaning needs it", async () => {
   expect(screen.getByRole("alert").textContent).toContain(
     "open Docbank from Kenn or run docbank web",
   );
+  expect(restart.hasAttribute("disabled")).toBe(false);
+  await fireEvent.click(restart);
+  await tick();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("Continuing in a new window")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("keeps the next folder typed while setup is pending", async () => {
+  let finish: (response: Response) => void = () => {};
+  serve({
+    "GET /api/v1/settings": () => Response.json({ backup_folder: "", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "PUT /api/v1/settings": () => new Promise((resolve) => (finish = resolve)),
+  });
+  open();
+  const folder = (await screen.findByLabelText("Folder")) as HTMLInputElement;
+  await fireEvent.input(folder, { target: { value: "/srv/a" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Set up folder" }));
+  await fireEvent.input(folder, { target: { value: "/srv/b" } });
+  finish(Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Set up folder" }).hasAttribute("disabled")).toBe(
+      false,
+    ),
+  );
+  expect(folder.value).toBe("/srv/b");
+  expect(screen.queryByText("Ready for backups")).toBeNull();
 });
 
 it("shows remote restart instructions", async () => {

@@ -75,13 +75,17 @@
   }
 
   async function saveFolder(): Promise<void> {
+    const submitted = draft;
     folderSaving = true;
     folderError = "";
     folderSaved = false;
     try {
-      const saved = await generated.setSettings({ backup_folder: draft.trim() }, { session });
-      folder = draft = saved.backup_folder;
-      folderSaved = true;
+      const saved = await generated.setSettings({ backup_folder: submitted.trim() }, { session });
+      folder = saved.backup_folder;
+      if (draft === submitted) {
+        draft = saved.backup_folder;
+        folderSaved = true;
+      }
     } catch (cause) {
       folderError = failure(cause);
     } finally {
@@ -165,7 +169,7 @@
           class="row"
           onsubmit={(event) => {
             event.preventDefault();
-            if (draft.trim()) void saveFolder();
+            if (draft.trim() && !folderSaving) void saveFolder();
           }}
         >
           <TextInput

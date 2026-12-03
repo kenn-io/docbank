@@ -97,6 +97,8 @@
 
   async function restart(): Promise<void> {
     restarting = true;
+    restartStarted = false;
+    restartTimedOut = false;
     restartError = "";
     restartHint = "";
     try {
@@ -174,7 +176,7 @@
             surface="soft"
             busy={restarting}
             busyLabel="Restarting"
-            disabled={restartStarted}
+            disabled={restartStarted && !restartTimedOut}
             onclick={() => void restart()}>Restart Docbank</Button
           >
         {/if}

@@ -71,6 +71,7 @@ func settingsRestartLauncher(root string, start func(context.Context, kitdaemon.
 		err := start(ctx, kitdaemon.StartDetachedOptions{
 			Args: []string{"daemon", "restart", "--open-web"},
 			Env:  append(os.Environ(), "DOCBANK_HOME="+root), Stderr: os.Stderr,
+			Exited: func(error) { started.Store(false) },
 		})
 		if err != nil {
 			started.Store(false)
