@@ -345,11 +345,11 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 			candidates[plan.Profile] = targetCandidate{name: plan.Profile, service: service}
 		}
 	}
-	return LocalTextLaneReport{Lanes: setup.reportLaneRows(ctx, candidates), Reason: refusal}, nil
+	return LocalTextLaneReport{Lanes: setup.reportLaneRows(ctx, candidates, refusal), Reason: refusal}, nil
 }
 
 // reportLaneRows lists current lanes, plus the lanes of a profile setup would add.
-func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[string]targetCandidate) []LocalTextLane {
+func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[string]targetCandidate, refusal string) []LocalTextLane {
 	rows := make([]LocalTextLane, 0)
 	names := slices.AppendSeq(slices.Collect(maps.Keys(setup.Service.profiles)), maps.Keys(candidates))
 	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
@@ -389,7 +389,7 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 			case len(notes) > 0 && (!row.Moves || fallback):
 				row.Reason = strings.Join(notes, "; ")
 			case !row.Moves:
-				row.Reason = "setup leaves this lane as it is"
+				row.Reason = cmp.Or(refusal, "setup leaves this lane as it is")
 			}
 			rows = append(rows, row)
 		}
