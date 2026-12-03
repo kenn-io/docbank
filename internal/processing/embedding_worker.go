@@ -8,7 +8,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"reflect"
@@ -326,43 +325,25 @@ func credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredenti
 type embeddingAuthorizationHolds struct {
 	mu            sync.Mutex
 	items         map[embeddingCredential]time.Time
-	hidden        map[embeddingCredential]time.Time
 	reportChanged func()
 	storageErr    error
 }
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
-	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time), hidden: make(map[embeddingCredential]time.Time)}
+	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time)}
 }
 
 func (holds *embeddingAuthorizationHolds) held(key embeddingCredential, now time.Time) bool {
 	holds.mu.Lock()
+	defer holds.mu.Unlock()
 	global := key
 	global.Descriptor = ""
-	held := false
-	changed := false
-	for _, candidate := range []embeddingCredential{key, global} {
-		deadline := holds.items[candidate]
-		if now.Before(deadline) {
-			held = true
-			if holds.hidden[candidate].Equal(deadline) {
-				delete(holds.hidden, candidate)
-				changed = true
-			}
-		}
-	}
-	report := holds.reportChanged
-	holds.mu.Unlock()
-	if changed && report != nil {
-		report()
-	}
-	return held
+	return now.Before(holds.items[key]) || now.Before(holds.items[global])
 }
 
 func (holds *embeddingAuthorizationHolds) hold(key embeddingCredential, until time.Time) {
 	holds.mu.Lock()
 	holds.items[key] = until
-	delete(holds.hidden, key)
 	report := holds.reportChanged
 	holds.mu.Unlock()
 	if report != nil {
@@ -370,21 +351,9 @@ func (holds *embeddingAuthorizationHolds) hold(key embeddingCredential, until ti
 	}
 }
 
-func (holds *embeddingAuthorizationHolds) deadline(key embeddingCredential) time.Time {
+func (holds *embeddingAuthorizationHolds) clear(key embeddingCredential) {
 	holds.mu.Lock()
-	defer holds.mu.Unlock()
-	return holds.items[key]
-}
-
-func (holds *embeddingAuthorizationHolds) resolve(key embeddingCredential, deadline, started time.Time) {
-	if deadline.IsZero() || started.Before(deadline) {
-		return
-	}
-	holds.mu.Lock()
-	if holds.items[key].Equal(deadline) {
-		delete(holds.items, key)
-		delete(holds.hidden, key)
-	}
+	delete(holds.items, key)
 	report := holds.reportChanged
 	holds.mu.Unlock()
 	if report != nil {
@@ -404,11 +373,8 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 	}
 	hasHolds := false
 	for key, next := range holds.items {
-		if holds.hidden[key].Equal(next) {
-			if !now.Before(next) {
-				delete(holds.items, key)
-				delete(holds.hidden, key)
-			}
+		if !now.Before(next) {
+			delete(holds.items, key)
 			continue
 		}
 		hasHolds = true
@@ -434,52 +400,6 @@ type embeddingReconcileState struct {
 	sweeping, settled, retry bool
 	revision                 uint64
 	expiry                   time.Time
-	holds                    map[embeddingCredential]time.Time
-	eligible                 map[embeddingCredential]bool
-}
-
-func (state *embeddingReconcileState) observe(binding document.EmbeddingBindingV1) {
-	key := credentialForBinding(binding)
-	if _, ok := state.holds[key]; ok {
-		state.eligible[key] = true
-	}
-	key.Descriptor = ""
-	if _, ok := state.holds[key]; ok {
-		state.eligible[key] = true
-	}
-}
-
-func (worker *EmbeddingWorker) beginHoldReconciliation() {
-	// A partial runtime scan cannot rule out work on another model sharing the key.
-	registry, ok := worker.runtime.(*EmbeddingRuntimeRegistry)
-	if !ok {
-		return
-	}
-	fingerprints := slices.Clone(worker.descriptorFingerprints)
-	slices.Sort(fingerprints)
-	if !slices.Equal(fingerprints, registry.Fingerprints()) {
-		return
-	}
-	worker.holds.mu.Lock()
-	worker.reconcile.holds = maps.Clone(worker.holds.items)
-	worker.holds.mu.Unlock()
-	worker.reconcile.eligible = make(map[embeddingCredential]bool)
-}
-
-func (worker *EmbeddingWorker) clearUnusedHolds(ctx context.Context) {
-	state := &worker.reconcile
-	// A write during the paged scan can introduce work on an already scanned page.
-	if state.retry || worker.catalog.WriteRevision() != state.revision {
-		return
-	}
-	worker.holds.mu.Lock()
-	for key, deadline := range state.holds {
-		if !state.eligible[key] && worker.holds.items[key].Equal(deadline) {
-			worker.holds.hidden[key] = deadline
-		}
-	}
-	worker.holds.mu.Unlock()
-	worker.holds.report(ctx, worker.clock())
 }
 
 // Input failures that can recover without a catalog write need another sweep.
@@ -635,7 +555,6 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		if !reconciled && !now.Before(worker.reconcileAt) {
 			if !worker.reconcile.sweeping {
 				worker.reconcile = embeddingReconcileState{sweeping: true, revision: worker.catalog.WriteRevision()}
-				worker.beginHoldReconciliation()
 			}
 			var spaces map[string]store.EmbeddingVectorSpaceRecord
 			if runtime, ok := worker.runtime.(interface {
@@ -667,7 +586,6 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 				SkipGenerations: worker.reconcileTextDone, SkipImages: worker.reconcileImageDone,
 				ImageRejections:        worker.imageRejections,
 				DescriptorFingerprints: worker.descriptorFingerprints, VectorSpaces: spaces,
-				ObserveEligibleBinding: worker.reconcile.observe,
 				HydrateGeneration: func(ctx context.Context, generation store.EmbeddingInputGenerationRecord) (store.EmbeddingInputGenerationRecord, error) {
 					hydrated, err := hydrateEmbeddingGeneration(ctx, worker.generationBlobs, generation)
 					worker.reconcile.inputError(err)
@@ -688,7 +606,6 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			worker.reconcileTextDone = result.Next == ""
 			worker.reconcileImageDone = result.ImageNext == (store.ImageReconcilePosition{})
 			if worker.reconcileTextDone && worker.reconcileImageDone {
-				worker.clearUnusedHolds(ctx)
 				worker.reconcileTextDone, worker.reconcileImageDone = false, false
 				worker.reconcileAt = worker.clock().Add(time.Minute)
 				worker.reconcile.sweeping = false
@@ -894,14 +811,6 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 		if code == "" {
 			return ErrEmbeddingPersistence
 		}
-		if code == store.EmbeddingFailureAuthorization {
-			if err := stopLease(); err != nil {
-				return err
-			}
-			writeCtx, cancel := context.WithTimeout(ctx, worker.attemptLifetime)
-			defer cancel()
-			return worker.failClaim(writeCtx, claim, work, code, &receipt, started)
-		}
 		return worker.failClaim(attemptCtx, claim, work, code, &receipt, started)
 	}
 	if err := worker.catalog.ValidateEmbeddingWork(attemptCtx, claim, work, worker.clock().UTC()); err != nil {
@@ -1062,25 +971,17 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, "", err
 			}
 			prior = authorized
-			if worker.holds.held(key, worker.clock().UTC()) {
-				fence.Close()
-				closeEmbeddingInputs(execution.Inputs)
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, ErrEmbeddingAuthorizationHeld
-			}
 			receipt.ProviderCalls++
-			callStarted := worker.clock().UTC()
-			deadline := worker.holds.deadline(key)
 			global := key
 			global.Descriptor = ""
-			globalDeadline := worker.holds.deadline(global)
 			batchResult, err = func() (document.EmbeddingResult, error) {
 				defer fence.Close()
 				return document.ExecuteEmbedding(ctx, execution.Provider, batch, authorization)
 			}()
 			closeEmbeddingInputs(execution.Inputs)
 			if err == nil {
-				worker.holds.resolve(key, deadline, callStarted)
-				worker.holds.resolve(global, globalDeadline, callStarted)
+				worker.holds.clear(key)
+				worker.holds.clear(global)
 				batchResult = normalizeEmbeddingProviderResult(batch, batchResult)
 				break
 			}

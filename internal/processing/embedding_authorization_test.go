@@ -168,39 +168,12 @@ func TestEmbeddingHoldSurvivesTransientProbe(t *testing.T) {
 	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
 	require.Error(t, err)
 	require.Equal(t, store.EmbeddingFailureProviderUnavailable, code)
-	require.Equal(t, deadline, worker.holds.deadline(key))
+	require.Equal(t, deadline, worker.holds.items[key])
 }
 
-type holdDuringAuthorizationCatalog struct {
-	embeddingWorkerCatalog
-
-	hold func()
-}
-
-func (c holdDuringAuthorizationCatalog) BeginEmbeddingProviderEgress(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, prior *store.ProviderOperationAuthorization, now time.Time) (store.ProviderOperationAuthorization, *store.ProviderEgressFence, error) {
-	authorization, fence, err := c.embeddingWorkerCatalog.BeginEmbeddingProviderEgress(ctx, claim, work, prior, now)
-	c.hold()
-	return authorization, fence, err
-}
-
-func TestEmbeddingHoldInstalledDuringAuthorizationStopsCall(t *testing.T) {
+func TestEmbeddingHoldSurvivesConsentRevocation(t *testing.T) {
 	t.Parallel()
-	fixture := newEmbeddingWorkerFixture(t)
-	work := fixture.work("authorization-race", document.EmbeddingInputRenditionChunk, "authorization-race")
-	worker := fixture.worker(t)
-	worker.catalog = holdDuringAuthorizationCatalog{embeddingWorkerCatalog: worker.catalog, hold: func() {
-		worker.holds.hold(credentialForBinding(work.Binding), fixture.now.Add(time.Hour))
-	}}
-	generation := work.InputGeneration
-	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
-	require.Error(t, err)
-	require.Equal(t, store.EmbeddingFailureAuthorization, code)
-	require.Zero(t, fixture.runtime.callCount(work.Binding.Name))
-}
-
-func TestEmbeddingHoldHidesAfterConsentRevoked(t *testing.T) {
-	t.Parallel()
-	checkEmbeddingHoldHidesAfterConsentRevoked(t, newPublicationFixture)
+	checkEmbeddingHoldSurvivesConsentRevocation(t, newPublicationFixture)
 }
 
 func TestEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T) {
@@ -243,7 +216,7 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 		now = now.Add(time.Minute)
 		wake <- struct{}{}
 		synctest.Wait()
-		require.Empty(t, supervisor.Snapshot()[0].ErrorSummary)
+		require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, "embedding provider")
 		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
 		require.NoError(t, err)
 		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "new.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
@@ -270,7 +243,7 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 	})
 }
 
-func checkEmbeddingHoldHidesAfterConsentRevoked(t *testing.T, makeFixture publicationFixtureFactory) {
+func checkEmbeddingHoldSurvivesConsentRevocation(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture, fake, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
 	fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic refusal")}
@@ -287,16 +260,16 @@ func checkEmbeddingHoldHidesAfterConsentRevoked(t *testing.T, makeFixture public
 	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &profile))
 	key := credentialForBinding(profile.Embeddings[0])
 	key.Descriptor = ""
-	require.False(t, worker.holds.deadline(key).IsZero())
+	require.True(t, worker.holds.held(key, now))
 	now = now.Add(time.Minute)
 	_, err = worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.False(t, worker.holds.deadline(key).IsZero(), "consented work still depends on the hold")
+	require.True(t, worker.holds.held(key, now), "consented work still depends on the hold")
 	require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
 	_, err = fixture.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
 	require.NoError(t, err)
 	now = now.Add(time.Minute)
 	_, err = worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.True(t, worker.holds.deadline(key).After(now), "the key remains held after consent is revoked")
+	require.True(t, worker.holds.held(key, now), "the key remains held after consent is revoked")
 }
