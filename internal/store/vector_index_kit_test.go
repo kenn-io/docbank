@@ -631,10 +631,9 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 
 // checkVectorIndexConcurrencyAndIsolation verifies:
 // 1. A fenced worker's RemoveVectorIndexSets cannot delete rows published by a replacement worker.
-// 2. A full rebuild that removes a set leaves an active leased generation's rows intact.
-// 3. ReclaimVectorIndexGenerations reserves candidates atomically so builders cannot resume or publish them.
-// 4. An active leased reader detects in-place mutations (including trash+restore ABA) as ErrVectorIndexSourceStale.
-// 5. RowVectorsTx reads identities and vectors from one consistent snapshot and set_key is monotonic.
+// 2. An active leased reader detects in-place mutations (including trash+restore ABA) as ErrVectorIndexSourceStale.
+// 3. RowVectorsTx reads identities and vectors from one consistent snapshot and set_key is monotonic.
+// 4. A generation reserved for reclamation (reclaiming=1) cannot be resumed or published.
 func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
@@ -742,35 +741,18 @@ func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T)
 	require.Contains(t, snapRows, extraRow, "RowVectorsTx must preserve snapshot consistency across concurrent updates")
 	require.NoError(t, d.s.ReleaseVectorIndexGeneration(ctx, lease.ID, lease.FencingToken, now.Add(5*time.Second)))
 
-	// 3. Full rebuild with a removed set keeps the old leased generation's removed set readable.
-	lease2, err := d.s.AcquireVectorIndexGeneration(ctx, d.space, "rebuild-reader", now.Add(5*time.Second), time.Hour)
-	require.NoError(t, err)
-	oldView, err := d.s.OpenVectorIndexView(ctx, lease2.Generation)
-	require.NoError(t, err)
-	_, _, err = d.s.Trash(ctx, extraNode.ID, UnconditionalRev)
-	require.NoError(t, err)
-	rebuilt := publishVectorIndexForTest(t, d.s, d.space, now.Add(6*time.Second), vectorIndexPublish{Rebuild: true, Vectors: baseVectors})
-	require.NotEqual(t, lease2.Generation.ID, rebuilt.ID)
-	oldHits, err := oldView.SearchRows(ctx, vectorIndexQuery(0.6, 0.8), []vectorindex.RowIdentity{extraRow})
-	require.NoError(t, err, "full rebuild removing a set must not disturb an active leased generation")
-	require.Len(t, oldHits, 1)
-	require.NoError(t, d.s.ReleaseVectorIndexGeneration(ctx, lease2.ID, lease2.FencingToken, now.Add(7*time.Second)))
-	removed, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(8*time.Second))
-	require.NoError(t, err)
-	assert.GreaterOrEqual(t, removed, 1)
-
-	// 4. A generation reserved for reclamation (reclaiming=1) cannot be resumed or published.
+	// 3. A generation reserved for reclamation (reclaiming=1) cannot be resumed or published.
 	src, err := d.s.CaptureVectorIndexSource(ctx, d.space)
 	require.NoError(t, err)
-	claim, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, src.ManifestChecksum, "reclaim-race", now.Add(9*time.Second), time.Hour)
+	claim, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, src.ManifestChecksum, "reclaim-race", now.Add(6*time.Second), time.Hour)
 	require.NoError(t, err)
 	require.True(t, claimed)
-	staged := stageVectorIndexForTest(t, d.s, claim, src, now.Add(9*time.Second), vectorIndexPublish{Rebuild: true, Vectors: baseVectors})
+	staged := stageVectorIndexForTest(t, d.s, claim, src, now.Add(6*time.Second), vectorIndexPublish{Rebuild: true, Vectors: baseVectors})
 	_, err = d.s.writeDB.ExecContext(ctx, `UPDATE vector_index_generations SET reclaiming=1 WHERE generation_id=$1`, staged.GenerationID)
 	require.NoError(t, err)
-	_, err = d.s.PublishVectorIndexGeneration(ctx, claim, staged.GenerationID, now.Add(9*time.Second))
+	_, err = d.s.PublishVectorIndexGeneration(ctx, claim, staged.GenerationID, now.Add(6*time.Second))
 	require.ErrorIs(t, err, ErrVectorIndexBuildFenced, "reserved reclaiming generation must not be publishable")
-	nextPlan, err := d.s.PrepareVectorIndexUpdate(ctx, claim, src, true, now.Add(9*time.Second))
+	nextPlan, err := d.s.PrepareVectorIndexUpdate(ctx, claim, src, true, now.Add(6*time.Second))
 	require.NoError(t, err)
 	assert.NotEqual(t, staged.GenerationID, nextPlan.GenerationID, "PrepareVectorIndexUpdate must not resume a reclaiming generation")
 }

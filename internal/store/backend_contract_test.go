@@ -528,6 +528,13 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkVectorIndexConcurrencyAndIsolation(t, newPostgresQueryStore)
 		}},
+		{"VectorIndexLifecycleConform", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexLifecycleConform(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexLifecycleConform(t, newPostgresQueryStore)
+		}},
 		{"VectorIndexWithoutPgvector", nil, checkVectorIndexWithoutPgvectorPostgres},
 	}},
 
