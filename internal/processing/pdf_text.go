@@ -236,13 +236,13 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 			if node.CurrentVersionID != version.ID {
 				return nil
 			}
-			var capability media.CapabilityRecord
-			capability, err = s.inspectPlannedRendition(ctx, node, version, p)
-			if err == nil && capability.Reason == media.CapabilityReasonPDFPasswordRequired {
+			var prepared preparedRendition
+			prepared, err = s.prepareRendition(ctx, node, version, p)
+			if err == nil && prepared.capabilityReason == media.CapabilityReasonPDFPasswordRequired {
 				err = ErrPDFPasswordRequired
 			}
 			if err == nil {
-				_, _, err = s.enqueueRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false)
+				_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false, &prepared)
 			}
 		}
 	}

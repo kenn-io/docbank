@@ -396,3 +396,26 @@ func TestPDFTextPasswordAdmissionReusesInspection(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, inspectionsAtEnqueue)
 }
+
+//nolint:paralleltest // PDFium accounts for process-wide RSS.
+func TestPDFTextBackfillReusesInspection(t *testing.T) {
+	fixture := newPublicationFixture(t)
+	_, profile, err := NewPDFTextProfile()
+	require.NoError(t, err)
+	provider := &passwordCountingProvider{RenditionProvider: profile.RenditionProvider, passwords: []string{}, supported: true}
+	profile.RenditionProvider = provider
+	service := newPDFTextService(t, fixture, profile)
+	runner := &PDFTextRunner{Service: service}
+	require.NoError(t, runner.Initialize(t.Context()))
+	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "", "owner", 128)
+	require.NoError(t, err)
+	node := replacePDFSource(t, fixture, data)
+	require.NoError(t, runner.process(t.Context(), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID}))
+	require.Equal(t, 2, provider.calls)
+	pending, err := runner.Pending(t.Context())
+	require.NoError(t, err)
+	require.True(t, pending)
+	items, err := runner.targets(t.Context(), "", 50)
+	require.NoError(t, err)
+	require.Empty(t, items)
+}

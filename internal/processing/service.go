@@ -2305,8 +2305,9 @@ func (service *Service) resolve(ctx context.Context, selector Selector) (store.N
 }
 
 type preparedRendition struct {
-	identity       document.RenditionExecutionIdentityV1
-	capturedPolicy jsontext.Value
+	identity         document.RenditionExecutionIdentityV1
+	capturedPolicy   jsontext.Value
+	capabilityReason media.CapabilityReason
 }
 
 func (service *Service) prepareExecutableRendition(ctx context.Context, node store.Node, version store.ContentVersion,
@@ -2413,7 +2414,7 @@ func (service *Service) prepareRendition(ctx context.Context, node store.Node, v
 		return preparedRendition{}, err
 	}
 	policy, err := capturedPolicy(profile.portable)
-	return preparedRendition{identity: identity, capturedPolicy: policy}, err
+	return preparedRendition{identity: identity, capturedPolicy: policy, capabilityReason: execution.capabilityReason}, err
 }
 
 type providerRenditionRuntime struct {
@@ -2502,7 +2503,8 @@ func (runtime *providerRenditionRuntime) ResumeProvider(_ context.Context, _ sto
 type providerExecution struct {
 	RenditionExecution
 
-	metadata document.AuthorizedUploadMetadata
+	metadata         document.AuthorizedUploadMetadata
+	capabilityReason media.CapabilityReason
 }
 
 func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *blob.Store, spool string,
@@ -2559,6 +2561,7 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 	if err != nil {
 		return providerExecution{}, err
 	}
+	result.capabilityReason = capability.Reason
 	if withUpload {
 		source, size, err := blobs.OpenStreamContext(ctx, version.BlobHash)
 		if err != nil {
