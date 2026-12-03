@@ -77,8 +77,9 @@ type IndexWorker struct {
 	idleDelay     time.Duration
 	clock         func() time.Time
 
-	mu       sync.Mutex
-	inflight map[string]*indexBuildCall
+	mu              sync.Mutex
+	inflight        map[string]*indexBuildCall
+	pendingAbandons []store.VectorIndexBuildClaim
 	// rebuilt records that a scan started an index rebuild since Run last
 	// waited between scans.
 	rebuilt atomic.Bool
@@ -197,6 +198,9 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string) (_
 				defer cancel()
 				return worker.catalog.AbandonVectorIndexBuild(cleanupCtx, claim, worker.clock().UTC())
 			}); cleanupErr != nil {
+				worker.mu.Lock()
+				worker.pendingAbandons = append(worker.pendingAbandons, claim)
+				worker.mu.Unlock()
 				// Keep cleanup failure authoritative; lifecycle errors must not hide it.
 				retErr = fmt.Errorf("abandoning failed vector index build (%v): %w", retErr, cleanupErr) //nolint:errorlint // Only cleanup remains classifiable.
 			}
@@ -428,15 +432,17 @@ func (worker *IndexWorker) Run(ctx context.Context) error {
 		}
 		if err != nil {
 			failures++
-			if worker.retryable == nil || !worker.retryable(err) || failures >= 3 {
+			if worker.retryable == nil || !worker.retryable(err) {
 				return err
 			}
-			delay := min(worker.idleDelay*time.Duration(1<<(failures-1)), 30*time.Second)
+			jobs.ReportErrorSummary(ctx, err, "Last attempt failed; retrying automatically.")
+			delay := min(worker.idleDelay*time.Duration(1<<min(failures-1, 15)), 30*time.Second)
 			if err := jobs.Wait(ctx, delay); err != nil {
 				return err
 			}
 			continue
 		}
+		jobs.ReportError(ctx, nil)
 		failures = 0
 		if err := jobs.Idle(ctx, worker.idleDelay, worker.rebuilt.Swap(false)); err != nil {
 			return err
@@ -445,6 +451,19 @@ func (worker *IndexWorker) Run(ctx context.Context) error {
 }
 
 func (worker *IndexWorker) scan(ctx context.Context) error {
+	worker.mu.Lock()
+	pending := append([]store.VectorIndexBuildClaim(nil), worker.pendingAbandons...)
+	worker.mu.Unlock()
+	for _, claim := range pending {
+		if err := worker.mutate(ctx, func() error {
+			return worker.catalog.AbandonVectorIndexBuild(ctx, claim, worker.clock().UTC())
+		}); err != nil {
+			return fmt.Errorf("abandoning failed vector index build: %w", err)
+		}
+		worker.mu.Lock()
+		worker.pendingAbandons = worker.pendingAbandons[1:]
+		worker.mu.Unlock()
+	}
 	spaces, err := worker.catalog.ListVectorIndexSpaces(ctx)
 	if err != nil {
 		return fmt.Errorf("listing vector index spaces: %w", err)

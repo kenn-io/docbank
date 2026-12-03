@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -345,43 +346,39 @@ func (c *fakeIndexCatalog) RetireEmptyVectorIndexHead(context.Context, string, t
 	return nil
 }
 
-func TestIndexWorkerRunRetriesTransientErrorsWithBoundedBackoff(t *testing.T) {
+func TestIndexWorkerRunRetriesTransientErrorsWithCappedBackoff(t *testing.T) {
 	t.Parallel()
-	for _, failures := range []int{2, 3} {
-		synctest.Test(t, func(t *testing.T) {
-			catalog, _ := newIndexCatalogFixture(t)
-			catalog.spaces = nil
-			catalog.listFailures = failures
-			catalog.listErr = errors.New("synthetic transient discovery failure")
-			worker := newIndexWorkerForTest(t, catalog)
-			worker.retryable = func(err error) bool { return errors.Is(err, catalog.listErr) }
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-			defer cancel()
-			started := time.Now()
-			err := worker.Run(ctx)
-			require.GreaterOrEqual(t, len(catalog.listTimes), 3)
-			require.Equal(t, time.Millisecond, catalog.listTimes[1].Sub(started))
-			require.Equal(t, 3*time.Millisecond, catalog.listTimes[2].Sub(started))
-			if failures == 3 {
-				require.ErrorIs(t, err, catalog.listErr)
-				require.Len(t, catalog.listTimes, 3)
-			} else {
-				require.ErrorIs(t, err, context.DeadlineExceeded)
-				require.Greater(t, len(catalog.listTimes), 3, "the worker continues after a transient error clears")
-			}
-		})
-	}
-}
-
-func TestIndexWorkerRunDoesNotHideCleanupFailureBehindMembershipDrift(t *testing.T) {
-	t.Parallel()
-	catalog, _ := newIndexCatalogFixture(t)
-	catalog.publishErr = store.ErrVectorIndexSourceStale
-	catalog.abandonErr = errors.New("synthetic abandonment failure")
-	worker := newIndexWorkerForTest(t, catalog)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	require.ErrorIs(t, worker.Run(ctx), catalog.abandonErr)
+	synctest.Test(t, func(t *testing.T) {
+		catalog, space := newIndexCatalogFixture(t)
+		catalog.spaces = nil
+		catalog.listFailures = 16
+		catalog.listErr = errors.New("synthetic transient discovery failure")
+		worker := newIndexWorkerForTest(t, catalog)
+		worker.retryable = func(err error) bool { return errors.Is(err, catalog.listErr) }
+		ctx := t.Context()
+		supervisor := jobs.New(ctx, nil)
+		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
+		started := time.Now()
+		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
+		synctest.Wait()
+		snapshot := supervisor.Snapshot()[0]
+		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
+		assert.Contains(t, snapshot.Error, catalog.listErr.Error())
+		assert.Equal(t, "Last attempt failed; retrying automatically.", snapshot.ErrorSummary)
+		catalog.spaces = []string{space}
+		time.Sleep(32767*time.Millisecond + 30*time.Second)
+		synctest.Wait()
+		require.GreaterOrEqual(t, len(catalog.listTimes), 17)
+		for i := range 16 {
+			require.Equal(t, time.Duration((1<<i)-1)*time.Millisecond, catalog.listTimes[i].Sub(started))
+		}
+		require.Equal(t, 30*time.Second, catalog.listTimes[16].Sub(catalog.listTimes[15]))
+		snapshot = supervisor.Snapshot()[0]
+		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
+		assert.Empty(t, snapshot.Error)
+		assert.Empty(t, snapshot.ErrorSummary)
+		assert.Equal(t, space, catalog.active.VectorSpaceID)
+	})
 }
 
 func TestIndexWorkerScanDoesNotReloadUnchangedGeneration(t *testing.T) {
@@ -460,4 +457,60 @@ func TestIndexWorkerRestoresAndSearchesLargeDimensionVectors(t *testing.T) {
 	require.Equal(t, setID, neighbors[0].SetID)
 	require.InDelta(t, float64(1), neighbors[0].Score, 1e-12)
 	require.NoError(t, lease.Release(t.Context()))
+}
+
+type retryAbandonIndexCatalog struct {
+	*fakeIndexCatalog
+
+	reserved  bool
+	abandoned int
+}
+
+func (c *retryAbandonIndexCatalog) ClaimVectorIndexBuild(ctx context.Context, space, source, owner string, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, bool, error) {
+	if c.reserved {
+		return store.VectorIndexBuildClaim{}, false, nil
+	}
+	claim, claimed, err := c.fakeIndexCatalog.ClaimVectorIndexBuild(ctx, space, source, owner, at, lease)
+	c.reserved = claimed
+	return claim, claimed, err
+}
+
+func (c *retryAbandonIndexCatalog) AbandonVectorIndexBuild(_ context.Context, claim store.VectorIndexBuildClaim, _ time.Time) error {
+	if c.abandonErr != nil {
+		return c.abandonErr
+	}
+	if claim == c.claim {
+		c.reserved = false
+	}
+	c.abandoned++
+	return nil
+}
+
+func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, space := newIndexCatalogFixture(t)
+		outage := errors.New("synthetic index storage outage")
+		fixture.publishErr, fixture.abandonErr = store.ErrVectorIndexSourceStale, outage
+		catalog := &retryAbandonIndexCatalog{fakeIndexCatalog: fixture}
+		worker := newIndexWorkerForTest(t, fixture)
+		worker.catalog = catalog
+		worker.retryable = func(err error) bool { return errors.Is(err, outage) }
+		ctx := t.Context()
+		supervisor := jobs.New(ctx, nil)
+		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
+		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
+		synctest.Wait()
+		require.True(t, catalog.reserved)
+		assert.Contains(t, supervisor.Snapshot()[0].Error, outage.Error())
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		assert.Contains(t, supervisor.Snapshot()[0].Error, outage.Error())
+		fixture.publishErr, fixture.abandonErr = nil, nil
+		time.Sleep(2 * time.Millisecond)
+		synctest.Wait()
+		assert.Equal(t, 1, catalog.abandoned)
+		assert.Equal(t, space, catalog.active.VectorSpaceID)
+		assert.Empty(t, supervisor.Snapshot()[0].Error)
+	})
 }

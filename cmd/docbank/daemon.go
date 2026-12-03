@@ -113,12 +113,12 @@ func startVectorIndexWorker(starter embeddingJobStarter,
 	return starter.StartWorker("process:vector-indexes", worker.Run)
 }
 
-func vectorIndexRetryPolicy(isBusy func(error) bool) func(error) bool {
+func vectorIndexRetryPolicy() func(error) bool {
 	return func(err error) bool {
 		if errors.Is(err, packstore.ErrPhysicalCorrupt) || errors.Is(err, packstore.ErrStoreFenced) {
 			return false
 		}
-		return isBusy(err) || errors.Is(err, packstore.ErrStoreUnavailable)
+		return true
 	}
 }
 
@@ -595,7 +595,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	if err := startVectorIndexWorker(jobSupervisor, func() (embeddingJobRunner, error) {
 		worker, workerErr := processing.NewIndexWorker(processing.IndexWorkerConfig{
 			Mutate:    operationGate.MutateContext,
-			Retryable: vectorIndexRetryPolicy(s.SQLiteDriver().IsBusy),
+			Retryable: vectorIndexRetryPolicy(),
 			ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 				return s.ReadVectorIndexVectorSet(ctx, blobs, member)
 			},
