@@ -3855,6 +3855,12 @@
       : breadcrumbs.map((crumb) => ({ key: crumb.path, ...crumb })),
   );
 
+  function openAllFiles(): void {
+    navOpen = false;
+    leavePage();
+    void openPath("/");
+  }
+
   async function openPath(path: string): Promise<void> {
     const request = ++generation;
     const session = webSession;
@@ -4150,11 +4156,7 @@
             aria-current={!docsPage && !snapshotActive && !activeQuery && !tagBrowse
               ? "page"
               : undefined}
-            onclick={() => {
-              navOpen = false;
-              leavePage();
-              void openPath("/");
-            }}
+            onclick={openAllFiles}
           >
             <HouseIcon size="16" aria-hidden="true" />All files
           </button>
@@ -4599,6 +4601,7 @@
               session={webSession}
               onclose={() => {}}
               onauthfailure={handleFailure}
+              onallfiles={openAllFiles}
               onopenmember={openCollectionMember}
               onqualityquery={openQueryEditor}
               onnewquery={(id) =>

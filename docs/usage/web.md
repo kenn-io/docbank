@@ -1110,6 +1110,8 @@ Select an import to see its source paths (each with a copy button), browse its
 current live members, and open a document by its node identity. Counts show
 current membership rather than a historical import total.
 
+When there are no imports, choose **Go to All files**, then **Add**.
+
 Labels belong to the import group, not its documents. You can rename or clear a
 label under its inspected revision. If another client changes it first, the
 page keeps your draft and reports the conflict; reload the label before
