@@ -226,9 +226,10 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
-				recoverableAuthorization := state == "failed" && failure.Valid &&
+				const failedState = "failed"
+				recoverableAuthorization := state == failedState && failure.Valid &&
 					EmbeddingFailureCode(failure.String) == EmbeddingFailureAuthorization
-				if request.ObserveEligibleBinding != nil && (state != "failed" || recoverableAuthorization) && state != "completed" {
+				if request.ObserveEligibleBinding != nil && (state != failedState || recoverableAuthorization) && state != "completed" {
 					request.ObserveEligibleBinding(binding)
 				}
 				if err == nil && state != "abandoned" && !recoverableAuthorization {

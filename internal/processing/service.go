@@ -2,7 +2,6 @@ package processing
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -2031,7 +2030,10 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	if len(vectorSpaces) == 0 || options.deferIndex {
 		return jobIDs, heldErr
 	}
-	return jobIDs, cmp.Or(service.rebuildVectorSpaces(ctx, vectorSpaces), heldErr)
+	if err := service.rebuildVectorSpaces(ctx, vectorSpaces); err != nil {
+		return jobIDs, err
+	}
+	return jobIDs, heldErr
 }
 
 func (service *Service) kitMediaEligible(ctx context.Context, version store.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {
