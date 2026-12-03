@@ -234,7 +234,6 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 		profile.RetentionDisclosure.RetainProviderMarkdown = false
 		provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: original.BindingID, descriptor: original.Descriptor}
-		fake.runtime.failures[original.BindingID] = []error{errors.New("synthetic credential denied")}
 		config := ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 			Principal: original.Authorization.Principal, Scope: original.Authorization.Scope,
 			Profiles: map[string]ProfileConfig{"direct": {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{original.BindingID: provider}, EmbeddingClassifiers: map[string]func(error) (EmbeddingProviderFailure, time.Duration){original.BindingID: func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }}}}}
@@ -245,15 +244,29 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
 		plan, err := service.Plan(t.Context(), selector)
 		require.NoError(t, err)
+		completedJob, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		require.NoError(t, err)
+		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), completedJob.EmbeddingJobIDs[0])
+		require.NoError(t, err)
+		require.Equal(t, "completed", status.State)
+		fake.runtime.failures[original.BindingID] = []error{nil, errors.New("synthetic credential denied")}
+		completedSelector, completedPlan := selector, plan
+		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
+		require.NoError(t, err)
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "refused.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		selector = Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "direct"}
+		plan, err = service.Plan(t.Context(), selector)
+		require.NoError(t, err)
 		_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 		require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
-		require.Equal(t, 1, fake.runtime.calls())
+		require.Equal(t, 2, fake.runtime.calls())
 		config.EmbeddingHoldsFrom = service
 		candidate, err := NewService(t.Context(), config)
 		require.NoError(t, err)
-		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
+		receipt, err = fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
 		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "candidate.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
+		node, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "candidate.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
 		require.NoError(t, err)
 		selector = Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "direct"}
 		plan, err = candidate.Plan(t.Context(), selector)
@@ -262,11 +275,15 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		_, err = candidate.StartWithProgress(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}, func(Job) { announced = true })
 		require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
 		require.False(t, announced, "held required work must fail before announcing a stream")
-		require.Equal(t, 1, fake.runtime.calls())
+		require.Equal(t, 2, fake.runtime.calls())
+		announced = false
+		_, err = candidate.StartWithProgress(t.Context(), StartRequest{Selector: completedSelector, PlanFingerprint: completedPlan.Fingerprint, Consent: true}, func(Job) { announced = true })
+		require.NoError(t, err)
+		require.True(t, announced, "completed work must still be announced while the key is held")
+		require.Equal(t, 2, fake.runtime.calls(), "completed work should not call the provider again")
 	})
 	synctest.Test(t, func(t *testing.T) {
 		fixture, fake, request, profile, service, version := authorizationServiceFixture(t)
-		service.lifecycle = t.Context()
 		_, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 		require.NoError(t, err)
 		require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
@@ -280,10 +297,8 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		_, err = service.runEmbeddings(t.Context(), heldVersion, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 		require.NoError(t, err)
 		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-		announced := false
-		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", func([]string) { announced = true }, processingRunOptions{})
+		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 		require.NoError(t, err)
-		require.True(t, announced, "completed work must still be announced while the key is held")
 		require.Equal(t, 2, fake.runtime.callCount(request.BindingID), "completed work should not call the provider again")
 	})
 }
