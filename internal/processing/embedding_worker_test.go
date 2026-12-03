@@ -2027,7 +2027,6 @@ func checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T, makeF
 			require.Contains(t, metadata.String(), `"type":"embedding_head"`)
 		})
 	}
-
 }
 func TestEmbeddingWorkerRecoversStorageRetries(t *testing.T) {
 	t.Parallel()
