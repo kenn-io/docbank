@@ -924,7 +924,7 @@ func (r *embeddingWorkerFakeRuntime) Classify(err error) (EmbeddingProviderFailu
 	switch {
 	case errors.As(err, &transient):
 		return EmbeddingProviderTransient, transient.retryAfter
-	case errors.As(err, &embeddingCapacityError{}):
+	case errors.As(err, &embeddingCapacityError{}), errors.As(err, &embeddingTimeoutError{}):
 		return EmbeddingProviderCapacity, 0
 	default:
 		return EmbeddingProviderPermanent, 0
@@ -1117,6 +1117,12 @@ func (e embeddingTransientError) Error() string { return "synthetic transient" }
 type embeddingPermanentError struct{}
 
 func (embeddingPermanentError) Error() string { return "synthetic permanent" }
+
+type embeddingTimeoutError struct{}
+
+func (embeddingTimeoutError) Error() string   { return "synthetic timeout" }
+func (embeddingTimeoutError) Timeout() bool   { return true }
+func (embeddingTimeoutError) Temporary() bool { return true }
 
 type embeddingCapacityError struct{}
 
@@ -1589,6 +1595,23 @@ func (c *embeddingWorkerFakeCatalog) ReleaseEmbeddingWork(context.Context, Embed
 
 func TestEmbeddingWorkerOutageDoesNotDelayAnotherProvider(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		failure error
+		calls   int
+	}{
+		{"transient", embeddingTransientError{}, 3},
+		{"timeout", embeddingTimeoutError{}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkEmbeddingWorkerOutageDoesNotDelayAnotherProvider(t, tc.failure, tc.calls)
+		})
+	}
+}
+
+func checkEmbeddingWorkerOutageDoesNotDelayAnotherProvider(t *testing.T, failure error, calls int) {
+	t.Helper()
 	fixture := newEmbeddingWorkerFixture(t)
 	var down []EmbeddingWork
 	for i := range 30 {
@@ -1608,7 +1631,7 @@ func TestEmbeddingWorkerOutageDoesNotDelayAnotherProvider(t *testing.T) {
 	fixture.catalog.enqueue(healthy)
 	fixture.runtime.failures["down"] = make([]error, 90)
 	for i := range fixture.runtime.failures["down"] {
-		fixture.runtime.failures["down"][i] = embeddingTransientError{}
+		fixture.runtime.failures["down"][i] = failure
 	}
 	fixture.runtime.inspectInputs = func(inputs []document.EmbeddingInput) {
 		if inputs[0].Key != healthy.Inputs[0].Key {
@@ -1622,7 +1645,7 @@ func TestEmbeddingWorkerOutageDoesNotDelayAnotherProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, fixture.catalog.heads, headKey(healthy))
 	require.Less(t, fixture.now.Sub(started), 10*time.Minute)
-	require.Equal(t, 3, fixture.runtime.callCount("down"), "one probe must hold the failed provider")
+	require.Equal(t, calls, fixture.runtime.callCount("down"), "one probe must hold the failed provider")
 	require.Len(t, fixture.catalog.queue, 29)
 	fixture.now = fixture.now.Add(time.Minute)
 	fixture.runtime.failures["down"] = nil
