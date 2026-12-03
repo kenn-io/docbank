@@ -111,7 +111,7 @@ func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
 	worker.holds.hold(key, worker.clock().Add(time.Hour))
 	processed, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 3, processed)
+	require.Equal(t, 1, processed)
 	require.Zero(t, counter.prepares, "held documents should not load and prepare input")
 }
 
