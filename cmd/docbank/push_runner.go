@@ -59,7 +59,7 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 	if connection == nil {
 		return report, errors.New("push requires a daemon connection")
 	}
-	p := &pusher{connection: connection, opts: opts, report: &report}
+	p := &pusher{connection: connection, opts: opts, report: &report, trashed: map[string]struct{}{}}
 	scanner, err := ingest.NewFolderScanner(opts.Folder, p.process, p.reject)
 	if err != nil {
 		return report, err
@@ -94,6 +94,7 @@ type pusher struct {
 	cursorErr  error
 	runScan    uint64
 	runID      string
+	trashed    map[string]struct{}
 	uploads    map[string]chan struct{} // First digest byte bounds this to 256 slots.
 }
 
@@ -132,6 +133,10 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if _, reported := p.trashed[file.Ref]; reported {
+		delete(p.trashed, file.Ref)
+		p.report.Failed--
+	}
 	switch outcome {
 	case "added":
 		p.report.Added++
@@ -166,6 +171,18 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 		}
 		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, changed)
 	}
+	if p.opts.Watch && errors.Is(err, store.ErrPushSourceTrashed) {
+		p.mu.Lock()
+		_, reported := p.trashed[file.Ref]
+		p.trashed[file.Ref] = struct{}{}
+		p.mu.Unlock()
+		if !reported {
+			if rejectErr := p.reject(ctx, file.Ref, err); rejectErr != nil {
+				return rejectErr
+			}
+		}
+		return &ingest.RetryAfterError{After: max(p.opts.Folder.SettleTime.Std(), time.Second), Err: err}
+	}
 	return p.reject(ctx, file.Ref, err)
 }
 
@@ -198,15 +215,15 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 			return "", err
 		}
 	}
-	digest, err := file.Digest(ctx)
-	if err != nil {
-		return "", err
-	}
 	p.mu.Lock()
 	cursor, known := p.cursors[file.Ref]
 	p.mu.Unlock()
 	if known && cursor.Trashed {
-		return "", fmt.Errorf("archived document %d is in trash; restore it to push this file", cursor.NodeID)
+		return "", fmt.Errorf("archived document %d is in trash; restore it to push this file: %w", cursor.NodeID, store.ErrPushSourceTrashed)
+	}
+	digest, err := file.Digest(ctx)
+	if err != nil {
+		return "", err
 	}
 	if known && cursor.Hash == digest && cursor.Size == file.Info.Size() {
 		return "skipped", nil
