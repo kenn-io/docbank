@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,21 +47,25 @@ func TestPDFTextPasswordFileChanges(t *testing.T) {
 	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "open", "owner", 128)
 	require.NoError(t, err)
 	replacePDFSource(t, fixture, data)
-	items, err := runner.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	require.NoError(t, runner.process(t.Context(), items[0]))
-	items, err = runner.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.Empty(t, items)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runner.Backfill(ctx, slog.New(slog.DiscardHandler)) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	require.Eventually(t, func() bool {
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		return len(runner.skips) == 1
+	}, 10*time.Second, 10*time.Millisecond)
+	// Let the empty scan settle before changing the file, with no catalog writes.
+	time.Sleep(3 * time.Second)
 	require.NoError(t, os.WriteFile(path, []byte("open\n"), 0600))
-	items, err = runner.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	require.NoError(t, runner.process(t.Context(), items[0]))
-	jobs, err := fixture.catalog.PDFTextTargetsAfter(t.Context(), service.profiles[name].record.Fingerprint, "", PDFTextMaxDocumentBytes, 50, false)
-	require.NoError(t, err)
-	require.Empty(t, jobs)
+	require.Eventually(t, func() bool {
+		items, err := fixture.catalog.PDFTextTargetsAfter(t.Context(), service.profiles[name].record.Fingerprint, "", PDFTextMaxDocumentBytes, 50, false)
+		return err == nil && len(items) == 0
+	}, 5*time.Second, 50*time.Millisecond)
 }
 
 //nolint:paralleltest // PDFium accounts for process-wide RSS.

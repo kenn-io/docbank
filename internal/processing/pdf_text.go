@@ -163,12 +163,13 @@ func (service *Service) PDFPageGaps(ctx context.Context, fence SourceFence) ([]P
 
 // PDFTextRunner admits automatic PDFs through the shared rendition lifecycle.
 type PDFTextRunner struct {
-	Service         *Service
-	mu              sync.Mutex
-	skips           map[string]bool
-	skipWarned      bool
-	passwordFile    os.FileInfo
-	passwordFileErr string
+	Service          *Service
+	mu               sync.Mutex
+	skips            map[string]bool
+	skipWarned       bool
+	passwordFile     os.FileInfo
+	passwordFileErr  string
+	passwordRevision uint64
 }
 
 // Initialize grants local consent only when no prior decision exists.
@@ -196,25 +197,8 @@ func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int
 	if err != nil || !active {
 		return nil, err
 	}
+	r.checkPasswordFile()
 	p := r.Service.profiles[PDFTextProfileName]
-	if provider, ok := p.provider.(interface{ PDFPasswordsRevision() (os.FileInfo, error) }); ok {
-		info, statErr := provider.PDFPasswordsRevision()
-		errText := ""
-		if statErr != nil {
-			errText = statErr.Error()
-		}
-		r.mu.Lock()
-		changed := errText != r.passwordFileErr || (info == nil) != (r.passwordFile == nil)
-		if info != nil && r.passwordFile != nil {
-			changed = changed || !os.SameFile(info, r.passwordFile) || info.Size() != r.passwordFile.Size() || info.Mode() != r.passwordFile.Mode() || !info.ModTime().Equal(r.passwordFile.ModTime())
-		}
-		if changed {
-			clear(r.skips)
-			r.skipWarned = false
-		}
-		r.passwordFile, r.passwordFileErr = info, errText
-		r.mu.Unlock()
-	}
 	var out []store.DocumentSummary
 	for len(out) < limit {
 		const pageSize = 1000
@@ -241,6 +225,32 @@ func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int
 		after = items[len(items)-1].ContentVersionID
 	}
 	return out, nil
+}
+
+func (r *PDFTextRunner) checkPasswordFile() uint64 {
+	p := r.Service.profiles[PDFTextProfileName]
+	if provider, ok := p.provider.(interface{ PDFPasswordsRevision() (os.FileInfo, error) }); ok {
+		info, statErr := provider.PDFPasswordsRevision()
+		errText := ""
+		if statErr != nil {
+			errText = statErr.Error()
+		}
+		r.mu.Lock()
+		changed := errText != r.passwordFileErr || (info == nil) != (r.passwordFile == nil)
+		if info != nil && r.passwordFile != nil {
+			changed = changed || !os.SameFile(info, r.passwordFile) || info.Size() != r.passwordFile.Size() || info.Mode() != r.passwordFile.Mode() || !info.ModTime().Equal(r.passwordFile.ModTime())
+		}
+		if changed {
+			clear(r.skips)
+			r.skipWarned = false
+			r.passwordRevision++
+		}
+		r.passwordFile, r.passwordFileErr = info, errText
+		revision := r.passwordRevision
+		r.mu.Unlock()
+		return revision
+	}
+	return 0
 }
 
 func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary) error {
@@ -317,6 +327,6 @@ func (r *PDFTextRunner) Pending(ctx context.Context) (bool, error) {
 }
 
 func (r *PDFTextRunner) Backfill(ctx context.Context, logger *slog.Logger) error {
-	lane := Backfill[store.DocumentSummary]{Name: "pdf-text", Page: 50, IdleDelay: time.Second, MaxIdleDelay: time.Second, Logger: logger, WriteRevision: r.Service.catalog.WriteRevision, List: r.targets, Key: func(v store.DocumentSummary) string { return v.ContentVersionID }, Process: r.process}
+	lane := Backfill[store.DocumentSummary]{Name: "pdf-text", Page: 50, IdleDelay: time.Second, MaxIdleDelay: time.Second, Logger: logger, WriteRevision: func() uint64 { return r.Service.catalog.WriteRevision() + r.checkPasswordFile() }, List: r.targets, Key: func(v store.DocumentSummary) string { return v.ContentVersionID }, Process: r.process}
 	return lane.Run(ctx)
 }
