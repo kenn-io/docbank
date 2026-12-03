@@ -8,6 +8,7 @@ import { randomUUID } from "./crypto.js";
 import { type BrowserSession } from "./browser-session.js";
 import { photoImportContentHashExtensions } from "./generated/photoSourceExtensions.js";
 import type { UploadReceipt } from "./generated/docbank.js";
+import { detectUploadMediaType } from "./uploadMediaType.js";
 
 const hashChunkBytes = 1024 * 1024;
 const uploadSocketPath = "/api/daemon/web-upload";
@@ -317,12 +318,14 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     const name = file.name.normalize("NFC");
     let readyForBytes = false;
     try {
+      const mimeType = await detectUploadMediaType(file, signal);
+      throwIfAborted(signal);
       this.send({
         type: "begin",
         request_id: requestID,
         parent_id: parentID,
         name,
-        mime_type: file.type || "application/octet-stream",
+        mime_type: mimeType,
         expected_hash: expectedHash,
         expected_size: file.size,
         check_existing: checkExisting,

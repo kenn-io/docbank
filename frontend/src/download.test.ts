@@ -443,4 +443,76 @@ describe("exact selected-source preview", () => {
     expect(result).toEqual({ kind: "image", url: "blob:verified-original", mediaType: mimeType });
     expect(URL.createObjectURL).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ["application/x-ndjson", '{"seq":1}\n{"seq":2}\n'],
+    ["application/jsonl", '{"seq":1}\n{"seq":2}\n'],
+    ["application/xml", '<?xml version="1.0"?><root/>'],
+    ["application/yaml", "name: studio\n"],
+    ["application/x-tex", "\\documentclass{article}\n"],
+  ])("previews detected %s text files as verified text", async (mimeType, text) => {
+    const bytes = new TextEncoder().encode(text);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const typedSource: SelectedSource = {
+      ...source,
+      mimeType,
+      blobHash: hash,
+      size: bytes.length,
+    };
+    const readyResponse = new Response(
+      `${JSON.stringify({
+        phase: "ready",
+        received: typedSource.size,
+        total: typedSource.size,
+        url: "/api/daemon/web-download/file?ticket=detected-text",
+        name: typedSource.name,
+        version_id: typedSource.versionID,
+        blob_hash: typedSource.blobHash,
+      })}\n`,
+      { status: 200, headers: { "Content-Type": "application/x-ndjson" } },
+    );
+    const bodyResponse = new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": mimeType,
+        "Content-Length": String(typedSource.size),
+        "Content-Digest": `sha-256=:${createHash("sha256").update(bytes).digest("base64")}:`,
+        "X-Docbank-Content-Version": typedSource.versionID,
+        "X-Docbank-Blob-Hash": typedSource.blobHash,
+        "X-Docbank-Blob-Size": String(typedSource.size),
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(readyResponse).mockResolvedValueOnce(bodyResponse),
+    );
+
+    await expect(
+      readVerifiedPreview(
+        "browser-session",
+        typedSource,
+        11,
+        new AbortController().signal,
+        () => undefined,
+      ),
+    ).resolves.toEqual({ kind: "text", text, mediaType: mimeType });
+  });
+
+  it.each([
+    ["application/yaml; charset=latin1", "unsupported character set"],
+    ["application/xml; charset=latin1", "unsupported character set"],
+    ["application/xhtml+xml", "no preview"],
+    ["application/rtf", "no preview"],
+    ["text/html", "no preview"],
+  ])("keeps preview restrictions for %s", async (mimeType, expectedError) => {
+    await expect(
+      readVerifiedPreview(
+        "browser-session",
+        { ...source, mimeType },
+        11,
+        new AbortController().signal,
+        () => undefined,
+      ),
+    ).rejects.toThrow(expectedError);
+  });
 });
