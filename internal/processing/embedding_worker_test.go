@@ -2095,7 +2095,9 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	config.Runtime = registry
 	worker, err := NewEmbeddingWorker(config)
 	require.NoError(t, err)
-	now := worker.clock()
+	// EnqueueEmbeddingJob timestamps rediscovered jobs with the wall clock.
+	// Keep the worker's fake clock ahead while the fixture performs database work.
+	now := worker.clock().Add(24 * time.Hour)
 	worker.clock = func() time.Time { return now }
 	processed, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
