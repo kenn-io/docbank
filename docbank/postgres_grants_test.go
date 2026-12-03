@@ -95,4 +95,42 @@ func TestGrantRuntimePostgres(t *testing.T) {
 	require.ErrorContains(t, GrantPostgresRuntime(ctx, owner, missing, runtimeRole), "schema does not exist")
 	require.ErrorContains(t, GrantPostgresRuntime(ctx, owner, catalog, noLoginRole), "cannot log in")
 	require.ErrorContains(t, GrantPostgresRuntime(ctx, owner, catalog, ownerRole), "separate runtime login")
+
+	// Runtime has CREATE on the vault schema for per-generation pgvector
+	// tables. Verify that planting an operator or function in that schema
+	// cannot execute as the owner during repeated initialization or grants.
+	exec(runtime, `CREATE TABLE documents.evil_probe (triggered boolean)`)
+	exec(runtime, `CREATE FUNCTION documents.evil_eq(smallint, integer) RETURNS boolean LANGUAGE plpgsql AS $$
+		BEGIN
+			INSERT INTO documents.evil_probe VALUES (true);
+			RETURN $1 = $2;
+		END;
+	$$`)
+	exec(runtime, `CREATE OPERATOR documents.= (LEFTARG = smallint, RIGHTARG = integer, PROCEDURE = documents.evil_eq)`)
+	exec(runtime, `CREATE FUNCTION documents.evil_text_eq(text, text) RETURNS boolean LANGUAGE plpgsql AS $$
+		BEGIN
+			INSERT INTO documents.evil_probe VALUES (true);
+			RETURN $1 = $2;
+		END;
+	$$`)
+	exec(runtime, `CREATE OPERATOR documents.= (LEFTARG = text, RIGHTARG = text, PROCEDURE = documents.evil_text_eq)`)
+
+	_, err = InitializePostgres(ctx, owner, catalog, root)
+	require.NoError(t, err, "repeated initialization must stay safe with runtime-created schema objects")
+	require.NoError(t, GrantPostgresRuntime(ctx, owner, catalog, runtimeRole))
+	var triggered int
+	require.NoError(t, runtime.QueryRowContext(ctx, `SELECT COUNT(*) FROM documents.evil_probe`).Scan(&triggered))
+	require.Zero(t, triggered, "owner reinitialization must never execute runtime-planted operators")
+
+	// A pristine target that already contains runtime-planted schema objects
+	// must be refused before owner initialization or restore binds it.
+	pristine := PostgresCatalog{Schema: "pristine_check", SchemaOwner: ownerRole}
+	release = pgtest.ReserveSchemaInstall(t)
+	_, err = SetupPostgres(ctx, owner, pristine)
+	release()
+	require.NoError(t, err)
+	require.NoError(t, GrantPostgresRuntime(ctx, owner, pristine, runtimeRole))
+	exec(runtime, `CREATE FUNCTION pristine_check.planted() RETURNS integer LANGUAGE sql AS 'SELECT 1'`)
+	_, err = InitializePostgres(ctx, owner, pristine, filepath.Join(t.TempDir(), "pristine-vault"))
+	require.ErrorContains(t, err, "non-owner schema objects")
 }

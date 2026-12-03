@@ -283,29 +283,38 @@ The daemon's vector-index worker keeps each published generation current:
 3. It publishes the generation against the membership it read. A change that
    arrives meanwhile fences the update, and the next scan picks it up.
 
-Searches refuse a generation while an update changes it in place. They report
-`stale_index` until the update publishes, rather than read half-updated rows.
+Searches refuse a generation whose revision changed during an in-place update.
+They report `stale_index` until the update publishes, rather than read
+half-updated rows or stale snapshots across an update.
 When the stored generation cannot be updated, for example after its Kit rows
-were lost, the worker builds a replacement generation. Searches keep the old
-head until the replacement publishes. Reader leases keep a replaced generation
-readable until the queries using it end; the worker then drops its rows. A
-space that fails for any other non-transient reason is skipped and reported on
-the worker job, so other spaces keep indexing.
+were lost, the worker builds a replacement generation with its own generation-scoped
+set rows. Searches keep the old head until the replacement publishes. Reader
+leases keep a replaced generation readable until the queries using it end; the
+worker then reserves and drops its rows. A space whose dimensions exceed the
+backend limit (8,192 on SQLite, 4,000 on PostgreSQL) or that fails for any
+other non-transient reason is skipped and reported on the worker job, so other
+spaces keep indexing.
 
 Search reads the index this way:
 
 - An unscoped semantic search asks for the nearest rows in a window that starts
-  at four times the result limit, and at least 64 rows. The window doubles only
-  when the rows it returned resolve to too few documents. On SQLite one window
-  holds at most 4,096 rows; a search that needs more reports `truncated`.
+  at four times the result limit, and at least 64 rows. The window doubles when
+  the rows it returned resolve to too few documents or when a full page still
+  needs to confirm whether another eligible document exists past the window. On
+  SQLite one KNN window holds at most 4,096 rows; a search that needs more
+  reports `truncated`, while cutoff ties past 4,096 rows fall back to exact
+  scoring so tie-breaking stays deterministic.
 - A scoped search, similar documents, and duplicate grouping score exactly the
-  rows they name. They read those rows' vectors by key.
+  rows they name. They read those rows' vectors by key inside a single
+  consistent read transaction.
 - Cosine, L2, and dot-product spaces each rank by their own metric, and equal
   scores are ordered by row identity.
 
-Restore rebuilds indexes from retained vector sets without calling a provider.
-Sets whose payload is missing are reported as unavailable coverage that needs
-external re-embedding. Portable metadata never includes the index.
+Restore rebuilds supported indexes from retained vector sets without calling a
+provider. Spaces above the backend dimension limit are skipped and reported as
+unsupported so supported spaces still restore. Sets whose payload is missing
+are reported as unavailable coverage that needs external re-embedding. Portable
+metadata never includes the index.
 
 On PostgreSQL, setup installs the `vector` extension when the server allows it
 and creates Kit's tables. Each generation then gets its own table and HNSW
@@ -313,7 +322,7 @@ index, so an unscoped semantic search reads the nearest rows from that index
 instead of scanning every vector, and its results are approximate. This needs
 pgvector 0.8.0 or later for iterative index scans. SQLite searches exactly.
 Without pgvector, semantic and similar-document search
-report `index_unavailable` and the worker builds nothing. pgvector stores
+report `vector_backend_unavailable` and the worker builds nothing. pgvector stores
 half-precision values, so face matching reads exact vectors from the retained
 sets instead.
 

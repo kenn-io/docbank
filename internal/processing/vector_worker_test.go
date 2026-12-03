@@ -328,6 +328,7 @@ type fakeIndexCatalog struct {
 	claim                   store.VectorIndexBuildClaim
 	publishErr              error
 	publishErrs             map[string]error
+	prepareErrBySpace       map[string]error
 	failGeneration          string
 	saveErr                 error
 	prepared                []bool
@@ -494,6 +495,9 @@ func (c *fakeIndexCatalog) PrepareVectorIndexUpdate(_ context.Context, claim sto
 	if err := c.requireClaim(claim, at); err != nil {
 		return store.VectorIndexUpdate{}, err
 	}
+	if err := c.prepareErrBySpace[source.VectorSpaceID]; err != nil {
+		return store.VectorIndexUpdate{}, err
+	}
 	c.prepared = append(c.prepared, rebuild)
 	update := store.VectorIndexUpdate{GenerationID: c.active[source.VectorSpaceID].ID}
 	if update.GenerationID == "" || rebuild {
@@ -519,7 +523,7 @@ func (c *fakeIndexCatalog) PrepareVectorIndexUpdate(_ context.Context, claim sto
 	return update, nil
 }
 
-func (c *fakeIndexCatalog) RemoveVectorIndexSets(_ context.Context, claim store.VectorIndexBuildClaim, setIDs []string, at time.Time) error {
+func (c *fakeIndexCatalog) RemoveVectorIndexSets(_ context.Context, claim store.VectorIndexBuildClaim, generationID string, setIDs []string, at time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.requireClaim(claim, at); err != nil {
@@ -527,9 +531,7 @@ func (c *fakeIndexCatalog) RemoveVectorIndexSets(_ context.Context, claim store.
 	}
 	for _, setID := range setIDs {
 		c.removed = append(c.removed, setID)
-		for _, generation := range c.generations {
-			delete(generation, setID)
-		}
+		delete(c.generations[generationID], setID)
 	}
 	return nil
 }
@@ -797,4 +799,27 @@ func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
 		assert.Contains(t, catalog.active, space)
 		assert.Empty(t, supervisor.Snapshot()[0].Error)
 	})
+}
+
+func TestIndexWorkerRestoreSkipsUnsupportedDimensionsAndFailsOnCorruption(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	catalog, okSpace, wideSpace, _ := newTwoSpaceCatalog(t)
+	catalog.prepareErrBySpace = map[string]error{
+		wideSpace: fmt.Errorf("%w: 16384 dimensions exceeds sqlite-vec limit of 8192", store.ErrVectorIndexSpaceUnsupported),
+	}
+	worker := newIndexWorkerForTest(t, catalog)
+
+	report, err := worker.Restore(ctx)
+	require.NoError(t, err, "unsupported index dimensions must not fail backup restore")
+	require.Len(t, report.Rebuilt, 1)
+	assert.Equal(t, okSpace, report.Rebuilt[0].VectorSpaceID)
+	require.Len(t, report.Unsupported, 1)
+	assert.Equal(t, wideSpace, report.Unsupported[0].VectorSpaceID)
+
+	// Genuine corruption in retained payloads must still fail restore fatally.
+	delete(catalog.active, okSpace)
+	catalog.payloads[catalog.sources[okSpace].Members[0].PayloadBlobHash] = []byte("corrupt-vector-set")
+	_, err = worker.Restore(ctx)
+	require.ErrorIs(t, err, ErrVectorIndexCandidateInvalid, "corrupt canonical vector payload must remain fatal during restore")
 }

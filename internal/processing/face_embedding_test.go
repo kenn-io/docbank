@@ -29,23 +29,26 @@ import (
 )
 
 type faceEmbeddingFixture struct {
-	f            *photoDescriptionFixture
-	service      *Service
-	worker       *EmbeddingWorker
-	calls        int
-	boxes        []embedclient.FaceBox
-	inputs       []store.PhotoFace
-	unmatched    bool
-	matchAll     bool
-	vectorForBox func(embedclient.FaceBox) []float32
-	onRequest    func()
+	f                  *photoDescriptionFixture
+	service            *Service
+	worker             *EmbeddingWorker
+	calls              int
+	boxes              []embedclient.FaceBox
+	inputs             []store.PhotoFace
+	unmatched          bool
+	matchAll           bool
+	expectExactVectors bool
+	vectorForBox       func(embedclient.FaceBox) []float32
+	onRequest          func()
 }
 
 type faceEmbeddingFixtureFactory func(*testing.T, bool) *faceEmbeddingFixture
 
 func newFaceEmbeddingFixture(t *testing.T, unmatched bool) *faceEmbeddingFixture {
 	t.Helper()
-	return faceEmbeddingFixtureWithPhoto(t, unmatched, newPhotoDescriptionFixture(t))
+	x := faceEmbeddingFixtureWithPhoto(t, unmatched, newPhotoDescriptionFixture(t))
+	x.expectExactVectors = true
+	return x
 }
 
 func faceEmbeddingFixtureWithPhoto(t *testing.T, unmatched bool, f *photoDescriptionFixture) *faceEmbeddingFixture {
@@ -472,16 +475,19 @@ func checkFacePickerPayloadScopeAndIndexFreshness(t *testing.T, open faceEmbeddi
 			require.NoError(t, err)
 			view, err := x.f.catalog.OpenVectorIndexView(ctx, published)
 			require.NoError(t, err)
-			// PostgreSQL stores half-precision rows, so face matching reads the
-			// canonical payloads there instead of the index.
-			exact := view.ExactVectors()
+			// Derive expected exactness independently from the fixture backend
+			// (SQLite holds exact float32 vectors; PostgreSQL stores halfvec,
+			// so face matching reads canonical payloads there).
+			require.Equal(t, x.expectExactVectors, view.ExactVectors(), "backend exact-vector capability")
 			if scenario == "indexed exactness" {
 				reader.opens = 0
 				indexed, _, err := x.f.catalog.PeopleByDisplayName(ctx, "", "", "", 24, false, options)
 				require.NoError(t, err)
 				require.Equal(t, people, indexed, "the index preserves exact ordering and continuation")
-				if exact {
-					require.Zero(t, reader.opens, "all current rows are in the built index")
+				if x.expectExactVectors {
+					require.Zero(t, reader.opens, "all current rows are in the built SQLite index")
+				} else {
+					require.Equal(t, 4, reader.opens, "PostgreSQL reads canonical vector payloads instead of half-precision index rows")
 				}
 				return
 			}
@@ -499,8 +505,10 @@ func checkFacePickerPayloadScopeAndIndexFreshness(t *testing.T, open faceEmbeddi
 			current, _, err := x.f.catalog.PeopleByDisplayName(ctx, "", "", "", 24, false, options)
 			require.NoError(t, err)
 			require.Equal(t, newPerson.PersonID, current[0].PersonID, "the unindexed named face contributes immediately")
-			if exact {
-				require.Equal(t, 1, reader.opens, "only the photo missing from the index reads its file")
+			if x.expectExactVectors {
+				require.Equal(t, 1, reader.opens, "only the photo missing from the SQLite index reads its file")
+			} else {
+				require.Equal(t, 5, reader.opens, "PostgreSQL reads all canonical vector payloads including the newly named photo")
 			}
 		})
 	}

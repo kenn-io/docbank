@@ -21,9 +21,15 @@ var ErrVectorIndexCandidateInvalid = errors.New("vector index candidate is inval
 type UnavailableVectorSet = store.VectorIndexUnavailableSet
 type UnavailableVectorCoverage = store.VectorIndexUnavailableCoverage
 
+type UnsupportedVectorSpace struct {
+	VectorSpaceID string
+	Reason        string
+}
+
 type IndexRestoreReport struct {
 	Rebuilt     []store.VectorIndexGenerationRecord
 	Unavailable []UnavailableVectorCoverage
+	Unsupported []UnsupportedVectorSpace
 }
 
 type VectorIndexCatalog interface {
@@ -35,7 +41,7 @@ type VectorIndexCatalog interface {
 	ClaimVectorIndexBuild(ctx context.Context, vectorSpaceID, sourceChecksum, owner string, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, bool, error)
 	RenewVectorIndexBuild(ctx context.Context, claim store.VectorIndexBuildClaim, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, error)
 	PrepareVectorIndexUpdate(ctx context.Context, claim store.VectorIndexBuildClaim, source store.VectorIndexSource, rebuild bool, at time.Time) (store.VectorIndexUpdate, error)
-	RemoveVectorIndexSets(ctx context.Context, claim store.VectorIndexBuildClaim, setIDs []string, at time.Time) error
+	RemoveVectorIndexSets(ctx context.Context, claim store.VectorIndexBuildClaim, generationID string, setIDs []string, at time.Time) error
 	SaveVectorIndexSets(ctx context.Context, claim store.VectorIndexBuildClaim, generationID string, sets []store.IndexedVectorSet, at time.Time) error
 	PublishVectorIndexGeneration(ctx context.Context, claim store.VectorIndexBuildClaim, generationID string, at time.Time) (store.VectorIndexGenerationRecord, error)
 	ActiveVectorIndexHead(ctx context.Context, vectorSpaceID string) (store.VectorIndexHead, error)
@@ -227,9 +233,11 @@ func (worker *IndexWorker) rebuildAfter(ctx context.Context, err error) bool {
 	if _, missing := errors.AsType[*unavailableVectorSourceError](err); missing {
 		return false
 	}
-	// A payload that is not its canonical vector set fails a rebuild the same way.
+	// A payload that is not its canonical vector set, or a space whose shape
+	// the backend cannot index, fails a rebuild the same way.
 	for _, target := range []error{store.ErrVectorIndexBuildFenced, store.ErrVectorIndexSourceStale,
-		store.ErrVectorIndexBuildInProgress, store.ErrVectorIndexBackendUnavailable, ErrVectorIndexCandidateInvalid} {
+		store.ErrVectorIndexBuildInProgress, store.ErrVectorIndexBackendUnavailable,
+		store.ErrVectorIndexSpaceUnsupported, ErrVectorIndexCandidateInvalid} {
 		if errors.Is(err, target) {
 			return false
 		}
@@ -257,7 +265,7 @@ func (worker *IndexWorker) update(ctx context.Context, claim *store.VectorIndexB
 		return store.VectorIndexGenerationRecord{}, inPlace, err
 	}
 	if err := worker.mutate(ctx, func() error {
-		return worker.catalog.RemoveVectorIndexSets(ctx, *claim, plan.Remove, worker.clock().UTC())
+		return worker.catalog.RemoveVectorIndexSets(ctx, *claim, plan.GenerationID, plan.Remove, worker.clock().UTC())
 	}); err != nil {
 		return store.VectorIndexGenerationRecord{}, inPlace, err
 	}
@@ -368,6 +376,15 @@ func (worker *IndexWorker) Restore(ctx context.Context) (IndexRestoreReport, err
 		}
 		if unavailable, ok := errors.AsType[*unavailableVectorSourceError](err); ok {
 			report.Unavailable = append(report.Unavailable, unavailable.coverage)
+			continue
+		}
+		if errors.Is(err, store.ErrVectorIndexSpaceUnsupported) {
+			// Retained vectors remain valid even when a space exceeds this
+			// backend's index dimension ceiling. Skip only the disposable
+			// index so restore finishes and rebuilds supported spaces.
+			report.Unsupported = append(report.Unsupported, UnsupportedVectorSpace{
+				VectorSpaceID: space, Reason: err.Error(),
+			})
 			continue
 		}
 		if err != nil {

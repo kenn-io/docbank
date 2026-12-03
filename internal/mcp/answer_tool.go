@@ -120,6 +120,7 @@ var answerErrorMessages = map[string]string{
 	"reranking_failed":               "Document reranking failed; check the daemon log before retrying.",
 	"stale_index":                    "The selected index needs rebuilding.",
 	"index_unavailable":              "The selected index needs building.",
+	"vector_backend_unavailable":     "Semantic search requires the pgvector extension in PostgreSQL; install pgvector and rerun owner setup.",
 }
 
 func selectAnswerSearch(profiles []api.ProcessingProfileSummary, input answerInput) (api.ProcessingProfileSummary, []daemonconn.SearchCandidate, error) {

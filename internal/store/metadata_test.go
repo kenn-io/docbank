@@ -1144,8 +1144,10 @@ func TestImportMetadataRejectsOperationalRestoreState(t *testing.T) {
 		},
 		{
 			name: "vector index set",
-			insert: `INSERT INTO vector_index_sets(vector_set_id,vector_space_id)
-				VALUES('` + metadataHashCurrent + `','` + metadataHashCurrent + `')`,
+			insert: `INSERT INTO vector_index_generations(generation_id,vector_space_id,created_at)
+				VALUES('` + metadataHashCurrent + `','` + metadataHashCurrent + `','2026-01-01T00:00:00.000000000Z');
+				INSERT INTO vector_index_sets(generation_id,vector_set_id,vector_space_id)
+				VALUES('` + metadataHashCurrent + `','` + metadataHashCurrent + `','` + metadataHashCurrent + `')`,
 			countQuery: `SELECT COUNT(*) FROM vector_index_sets`,
 			input:      header + root,
 		},

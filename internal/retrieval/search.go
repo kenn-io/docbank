@@ -495,6 +495,9 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 		exhausted = window >= generation.RowCount()
 		if window > 0 {
 			neighbors, err = generation.Search(ctx, queryVector, window)
+			if err == nil && len(neighbors) < window {
+				exhausted = true
+			}
 		}
 	} else {
 		neighbors, err = generation.SearchRows(ctx, queryVector, authority.ANNRows)
@@ -511,9 +514,16 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 	pageLimit := query.VectorLimit
 	for {
 		seenBefore := len(seen)
+		resolveLimit := pageLimit
+		if len(candidates) == query.VectorLimit {
+			// Candidates are full, but unread neighbors remain beyond the
+			// current window: probe for a single additional eligible document
+			// so truncated is accurate.
+			resolveLimit = 1
+		}
 		resolution, err := backend.ResolveSemanticCandidates(ctx, query.ProcessingProfileFingerprint,
 			query.BindingID, authority.InputKind, authority.VectorSpace.ID, stored.SourceManifestChecksum,
-			neighbors, pageLimit, query.Scope, seen)
+			neighbors, resolveLimit, query.Scope, seen)
 		if err != nil {
 			return nil, coverage, false, err
 		}
@@ -557,7 +567,7 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 				Rank: len(candidates) + 1, Score: item.Score, Path: item.Path, VectorSpaceID: item.VectorSpaceID,
 				Excerpt: item.Excerpt, Evidence: []EvidenceReference{reference}, photoBlobHash: photoFusionBlob(query.Scope, item.BlobHash)})
 		}
-		if len(candidates) == query.VectorLimit {
+		if len(candidates) == query.VectorLimit && (truncated || exhausted) {
 			break
 		}
 		if resolution.Truncated {
@@ -582,8 +592,8 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 			truncated = true
 			break
 		}
-		// Resolution used the whole window without filling the page: widen it
-		// and continue past the rows already resolved.
+		// Resolution used the whole window without exhausting eligible rows:
+		// widen it and continue past the rows already resolved.
 		for _, neighbor := range neighbors {
 			passed[neighbor.RowIdentity] = struct{}{}
 		}
@@ -592,6 +602,9 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 		widened, err := generation.Search(ctx, queryVector, window)
 		if err != nil {
 			return nil, coverage, false, err
+		}
+		if len(widened) < window {
+			exhausted = true
 		}
 		widened, trimmed := aboveMinimum(widened)
 		exhausted = exhausted || trimmed

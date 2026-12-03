@@ -55,11 +55,12 @@ func TestPhotoStackCursorSurvivesIndexPublication(t *testing.T) {
 				return stackPhoto(t, s, run, source, stamp, document.SourceMetadataPrecisionSecond)
 			})
 			index := newCursorIndexFixture(f)
+			var before VectorIndexGenerationRecord
 			if len(sc.indexed) > 0 {
 				for _, id := range sc.indexed {
 					index.publish(t, id, []float64{1, 0, 0, 0, 0, 0, 0, 0})
 				}
-				index.generation(t, "cursor-generation-before")
+				before = index.generation(t, "cursor-generation-before")
 			}
 			cursors := make([]*PhotoBrowsePosition, len(sc.directions))
 			for i, d := range sc.directions {
@@ -78,7 +79,10 @@ func TestPhotoStackCursorSurvivesIndexPublication(t *testing.T) {
 			for _, id := range sc.published {
 				index.publish(t, id, []float64{0, 1, 0, 0, 0, 0, 0, 0})
 			}
-			index.generation(t, "cursor-generation-after")
+			after := index.replaceGeneration(t, "cursor-generation-after")
+			if before.ID != "" {
+				require.NotEqual(t, before.ID, after.ID, "replacement must publish a new generation")
+			}
 			for i, d := range sc.directions {
 				t.Run(d.name, func(t *testing.T) {
 					request := captureRequest(t, d.name)
@@ -132,9 +136,21 @@ func (x *cursorIndexFixture) add(record EmbeddingSetRecord, vector document.Vect
 // accumulated vectors for the sets they name.
 func (x *cursorIndexFixture) generation(t *testing.T, label string) VectorIndexGenerationRecord {
 	t.Helper()
+	return x.publishGeneration(t, label, false)
+}
+
+// replaceGeneration builds and publishes a new generation ID rather than
+// updating the current head in place.
+func (x *cursorIndexFixture) replaceGeneration(t *testing.T, label string) VectorIndexGenerationRecord {
+	t.Helper()
+	return x.publishGeneration(t, label, true)
+}
+
+func (x *cursorIndexFixture) publishGeneration(t *testing.T, label string, rebuild bool) VectorIndexGenerationRecord {
+	t.Helper()
 	vectors := make(map[string][][]float32, len(x.vectors))
 	for i, set := range x.vectors {
 		vectors[x.checksums[i]] = set.Vectors
 	}
-	return publishVectorIndexForTest(t, x.f.s, x.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors, Owner: label})
+	return publishVectorIndexForTest(t, x.f.s, x.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors, Rebuild: rebuild, Owner: label})
 }

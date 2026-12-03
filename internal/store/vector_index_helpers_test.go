@@ -46,7 +46,7 @@ func stageVectorIndexForTest(tb testing.TB, s *Store, claim VectorIndexBuildClai
 	ctx := tb.Context()
 	plan, err := s.PrepareVectorIndexUpdate(ctx, claim, source, options.Rebuild, at)
 	require.NoError(tb, err)
-	require.NoError(tb, s.RemoveVectorIndexSets(ctx, claim, plan.Remove, at))
+	require.NoError(tb, s.RemoveVectorIndexSets(ctx, claim, plan.GenerationID, plan.Remove, at))
 	sets := make([]IndexedVectorSet, 0, len(plan.Add))
 	for _, member := range plan.Add {
 		rows, ok := options.Vectors[member.VectorSetID]

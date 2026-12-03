@@ -198,7 +198,7 @@ func checkVectorIndexUpdatesPublishedGenerationInPlace(t *testing.T, open func(*
 	assert.Equal(t, published.ID, plan.GenerationID)
 	assert.Empty(t, plan.Add)
 	assert.Equal(t, []string{added.VectorSet.ID}, plan.Remove)
-	require.NoError(t, d.s.RemoveVectorIndexSets(t.Context(), claim, plan.Remove, now))
+	require.NoError(t, d.s.RemoveVectorIndexSets(t.Context(), claim, plan.GenerationID, plan.Remove, now))
 	var sets int
 	require.NoError(t, d.s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_sets WHERE vector_set_id=$1`, added.VectorSet.ID).Scan(&sets))
 	assert.Zero(t, sets)
@@ -439,8 +439,432 @@ func checkVectorIndexWithoutPgvectorPostgres(t *testing.T) {
 	require.ErrorIs(t, err, ErrVectorIndexBackendUnavailable)
 	_, err = s.AcquireSemanticSearchAuthority(t.Context(), record.ProcessingProfileFingerprint, record.BindingID,
 		"reader", now, time.Minute, SearchOptions{})
-	require.ErrorIs(t, err, ErrVectorIndexUnavailable)
+	require.ErrorIs(t, err, ErrVectorIndexBackendUnavailable)
 	var tables int
 	require.NoError(t, setup.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pg_tables WHERE schemaname='documents' AND tablename LIKE 'vector_store%'`).Scan(&tables))
 	assert.Zero(t, tables, "the store never creates pgvector tables at runtime")
+}
+
+// TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit verifies that when more
+// than 4,096 rows tie at the cutoff score on SQLite, Search still orders all
+// tied rows deterministically by RowIdentity even when the lowest identity was
+// inserted last.
+func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := newTestStore(t)
+	now := time.Now().UTC()
+
+	// Create two files with genuine VectorSetV1 payloads where setLow.ID < setHigh.ID
+	// lexicographically, and give setHigh 4,096 identical rows while setLow has 1 row.
+	s, _, profile, _ := seedEmbeddingCatalog(t, s)
+	nodeHigh, err := s.CreateFile(ctx, s.RootID(), "high.pdf", hashVectorIndexTest("tie-high"), 20, "application/pdf")
+	require.NoError(t, err)
+	nodeLow, err := s.CreateFile(ctx, s.RootID(), "low.pdf", hashVectorIndexTest("tie-low"), 20, "application/pdf")
+	require.NoError(t, err)
+	var profileV1 document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &profileV1))
+	_, fingerprints, err := document.CanonicalProfile(profileV1)
+	require.NoError(t, err)
+	var chunkBinding document.EmbeddingBindingV1
+	for _, b := range profileV1.Embeddings {
+		if b.Name == "chunk" {
+			chunkBinding = b
+		}
+	}
+	inputPolicy, err := document.NewInputPolicy(chunkBinding, embeddingCatalogTokenizer{}, fingerprints.EvidenceLexical, nil)
+	require.NoError(t, err)
+	evPolicy, err := document.NewEvidencePolicy(1 << 20)
+	require.NoError(t, err)
+	unit64 := []float64{1, 0, 0, 0, 0, 0, 0, 0}
+	unit := vectorIndexQuery(1, 0)
+
+	type preparedChunkSet struct {
+		evidence  document.NormalizedEvidenceV1
+		generated document.EmbeddingInputGeneration
+		payload   []byte
+		setID     string
+	}
+	prepareChunkSet := func(texts []string) preparedChunkSet {
+		units := make([]document.SourceEvidenceUnitV1, len(texts))
+		for i, text := range texts {
+			units[i] = document.SourceEvidenceUnitV1{
+				Order: i, Text: text,
+				Locator: document.SourceEvidenceLocatorV1{
+					Kind: document.EvidenceLocatorPage, IndexOrigin: document.EvidenceIndexOriginOne,
+					Start: int64(i + 1), End: int64(i + 1),
+				},
+			}
+		}
+		evidence, err := document.NormalizeEvidenceV1(document.SourceEvidenceV1{
+			ContractVersion: document.SourceEvidenceContractV1, Completeness: document.EvidenceComplete,
+			Family: "pdf", UnitKind: document.EvidenceUnitPage, Units: units,
+		}, evPolicy)
+		require.NoError(t, err)
+		generated, err := document.BuildEmbeddingInputs(evidence, inputPolicy, document.GenerationLimits{
+			MaxInputs:              len(texts) + 16,
+			MaxTotalContentTokens:  int64(len(texts)+16) * 16,
+			MaxTotalRenderedTokens: int64(len(texts)+16) * 64,
+			MaxTotalContentBytes:   int64(len(texts)+16) * 64,
+			MaxTotalRenderedBytes:  int64(len(texts)+16) * 256,
+			MaxFittingWorkTokens:   int64(len(texts)+16) * 256,
+			MaxFittingWorkBytes:    int64(len(texts)+16) * 1024,
+		})
+		require.NoError(t, err)
+		require.Len(t, generated.Inputs, len(texts))
+		keys := make([]string, len(generated.Inputs))
+		checksums := make([]string, len(generated.Inputs))
+		values := make([][]float64, len(generated.Inputs))
+		for i, inp := range generated.Inputs {
+			keys[i], checksums[i], values[i] = inp.Key, inp.Checksum, unit64
+		}
+		canonicalVectors, err := document.NewVectorSetV1(document.VectorSetV1Input{
+			VectorSpaceFingerprint: fingerprints.VectorSpace["chunk"],
+			Metric:                 chunkBinding.Metric,
+			Normalization:          chunkBinding.Normalization,
+			Dimension:              chunkBinding.Dimensions,
+			InputKeys:              keys, InputChecksums: checksums, Values: values,
+		})
+		require.NoError(t, err)
+		payload, setID, err := document.EncodeVectorSetV1(canonicalVectors)
+		require.NoError(t, err)
+		return preparedChunkSet{evidence: evidence, generated: generated, payload: payload, setID: setID}
+	}
+	stagePreparedChunkSet := func(versionID, sourceBlobHash string, prep preparedChunkSet) EmbeddingSetRecord {
+		build := catalogRenditionBuild(s, profile)
+		build.ID = testSHA256([]byte("tie-build\x00" + versionID))
+		build.SourceSHA256 = sourceBlobHash
+		build.EvidenceChecksum = prep.evidence.Checksum
+		for i := range build.Artifacts {
+			build.Artifacts[i].ID = "artifact_" + testSHA256([]byte(fmt.Sprintf("tie-art\x00%s\x00%d", versionID, i)))
+		}
+		require.NoError(t, s.StageRenditionBuild(ctx, build))
+		att := RenditionAttachmentRecord{
+			ID: testSHA256([]byte("tie-att\x00" + versionID)), VaultID: s.VaultID(), ContentVersionID: versionID,
+			BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime,
+		}
+		require.NoError(t, publishRenditionForTest(t, s, att, embeddingCatalogTime, testSHA256([]byte("tie-lex\x00"+versionID))))
+
+		evidenceJSON, _, err := document.MarshalNormalizedEvidenceV1(prep.evidence)
+		require.NoError(t, err)
+		genJSON, err := document.MarshalEmbeddingInputGeneration(prep.generated)
+		require.NoError(t, err)
+		genBlobHash := testSHA256(genJSON)
+		evBlobHash := testSHA256(evidenceJSON)
+		payloadHash := testSHA256(prep.payload)
+		require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			if err := s.EnsureBlobTx(ctx, tx, evBlobHash, int64(len(evidenceJSON))); err != nil {
+				return err
+			}
+			if err := s.EnsureBlobTx(ctx, tx, genBlobHash, int64(len(genJSON))); err != nil {
+				return err
+			}
+			return s.EnsureBlobTx(ctx, tx, payloadHash, int64(len(prep.payload)))
+		}))
+		refs := make([]EmbeddingInputReference, len(prep.generated.Inputs))
+		for i, inp := range prep.generated.Inputs {
+			refs[i] = EmbeddingInputReference{ID: inp.Key, RenderedChecksum: inp.Checksum}
+		}
+		rec := embeddingSetFixture(ctx, s, versionID, profile.Fingerprint, document.EmbeddingInputRenditionChunk, "chunk", att.ID)
+		rec.InputGeneration.ID = testSHA256([]byte("embedding-generation-attachment/v1\x00" + prep.generated.Checksum + "\x00" + att.ID))
+		rec.InputGeneration.AttachmentID = att.ID
+		rec.InputGeneration.EvidenceJSON = evidenceJSON
+		rec.InputGeneration.GenerationJSON = genJSON
+		rec.InputGeneration.GenerationBlobHash = genBlobHash
+		rec.InputGeneration.GenerationEncodedSize = int64(len(genJSON))
+		rec.InputGeneration.GenerationChecksum = prep.generated.Checksum
+		rec.InputGeneration.Inputs = refs
+		rec.VectorSet = EmbeddingVectorSetRecord{
+			ID: prep.setID, ContractVersion: EmbeddingVectorSetContractV1, VectorSpaceID: rec.VectorSpace.ID,
+			PayloadBlobHash: payloadHash, PayloadChecksum: prep.setID, Payload: prep.payload,
+		}
+		rec.ID = testSHA256([]byte("tie-es\x00" + prep.setID))
+		require.NoError(t, s.StageEmbeddingSet(ctx, rec))
+		require.NoError(t, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{
+			FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: rec.BindingID, InputKind: rec.InputKind},
+			SetID: rec.ID, VectorSpaceID: rec.VectorSpace.ID, ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
+		}))
+		return rec
+	}
+
+	highTexts := make([]string, sqliteVectorSearchLimit)
+	for i := range highTexts {
+		highTexts[i] = fmt.Sprintf("h%d", i)
+	}
+	highPrep := prepareChunkSet(highTexts)
+	setHighID := highPrep.setID
+	highSet := stagePreparedChunkSet(nodeHigh.CurrentVersionID, hashVectorIndexTest("tie-high"), highPrep)
+
+	// Publish setHigh FIRST so its 4,096 rows occupy vec0 rowids 1..4096.
+	highVecs := make([][]float32, sqliteVectorSearchLimit)
+	for i := range highVecs {
+		highVecs[i] = unit
+	}
+	publishVectorIndexForTest(t, s, highSet.VectorSpace.ID, now, vectorIndexPublish{
+		Vectors: map[string][][]float32{setHighID: highVecs},
+	})
+
+	// Now add setLow LAST with a deterministic payload whose set_id < setHighID,
+	// so its single identical vector occupies vec0 rowid 4097 yet must win tie-breaking.
+	var lowPrep preparedChunkSet
+	for attempt := range 1000 {
+		lowPrep = prepareChunkSet([]string{fmt.Sprintf("low%d", attempt)})
+		if lowPrep.setID < setHighID {
+			break
+		}
+	}
+	setLowID := lowPrep.setID
+	require.Less(t, setLowID, setHighID, "failed to find low vector set ID smaller than high ID")
+	_ = stagePreparedChunkSet(nodeLow.CurrentVersionID, hashVectorIndexTest("tie-low"), lowPrep)
+	published := publishVectorIndexForTest(t, s, highSet.VectorSpace.ID, now.Add(time.Second), vectorIndexPublish{
+		Vectors: map[string][][]float32{setLowID: {unit}},
+	})
+	require.Equal(t, sqliteVectorSearchLimit+1, published.RowCount)
+
+	view, err := s.OpenVectorIndexView(ctx, published)
+	require.NoError(t, err)
+	neighbors, err := view.Search(ctx, unit, 1)
+	require.NoError(t, err)
+	require.Len(t, neighbors, 1)
+	assert.Equal(t, setLowID, neighbors[0].SetID, "lowest identity inserted past 4,096 tied rows must win deterministic tie-break")
+}
+
+// checkVectorIndexConcurrencyAndIsolation verifies:
+// 1. A fenced worker's RemoveVectorIndexSets cannot delete rows published by a replacement worker.
+// 2. A full rebuild that removes a set leaves an active leased generation's rows intact.
+// 3. ReclaimVectorIndexGenerations reserves candidates atomically so builders cannot resume or publish them.
+// 4. An active leased reader detects in-place mutations (including trash+restore ABA) as ErrVectorIndexSourceStale.
+// 5. RowVectorsTx reads identities and vectors from one consistent snapshot and set_key is monotonic.
+func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	d := newVectorIndexDocuments(t, open, 2)
+	extraNode, err := d.s.CreateFile(ctx, d.s.RootID(), "ephemeral.pdf", hashVectorIndexTest("ephemeral"), 20, "application/pdf")
+	require.NoError(t, err)
+	extra := embeddingSetFixture(ctx, d.s, extraNode.CurrentVersionID, d.first.ProcessingProfileFingerprint, d.first.InputKind, d.first.BindingID, "")
+	require.NoError(t, d.s.StageEmbeddingSet(ctx, extra))
+	require.NoError(t, d.s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{
+		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: extraNode.CurrentVersionID, BindingID: extra.BindingID, InputKind: extra.InputKind},
+		SetID: extra.ID, VectorSpaceID: extra.VectorSpace.ID, ProcessingProfileFingerprint: extra.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
+	}))
+	extraRow := vectorindex.RowIdentity{SetID: extra.VectorSet.ID, InputKey: extra.InputGeneration.Inputs[0].ID, InputChecksum: extra.InputGeneration.Inputs[0].RenderedChecksum}
+	baseVectors := map[string][][]float32{
+		d.rows[0].SetID: {vectorIndexQuery(1, 0)},
+		d.rows[1].SetID: {vectorIndexQuery(0, 1)},
+		extraRow.SetID:  {vectorIndexQuery(0.6, 0.8)},
+	}
+	publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{Vectors: baseVectors})
+
+	// 1. Fenced worker cannot remove rows after a replacement worker takes over.
+	_, _, err = d.s.Trash(ctx, extraNode.ID, UnconditionalRev)
+	require.NoError(t, err)
+	trashedSource, err := d.s.CaptureVectorIndexSource(ctx, d.space)
+	require.NoError(t, err)
+	oldClaim, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, trashedSource.ManifestChecksum, "old-worker", now, time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	oldPlan, err := d.s.PrepareVectorIndexUpdate(ctx, oldClaim, trashedSource, false, now)
+	require.NoError(t, err)
+	require.Equal(t, []string{extra.VectorSet.ID}, oldPlan.Remove)
+
+	// Restore the document and let a replacement worker claim and publish first.
+	_, _, err = d.s.Restore(ctx, extraNode.ID, UnconditionalRev)
+	require.NoError(t, err)
+	restored := publishVectorIndexForTest(t, d.s, d.space, now.Add(time.Second), vectorIndexPublish{Owner: "new-worker", Vectors: baseVectors})
+	require.Equal(t, 3, restored.RowCount)
+	err = d.s.RemoveVectorIndexSets(ctx, oldClaim, oldPlan.GenerationID, oldPlan.Remove, now.Add(time.Second))
+	require.ErrorIs(t, err, ErrVectorIndexBuildFenced, "fenced worker must not delete restored vectors")
+	view, err := d.s.OpenVectorIndexView(ctx, restored)
+	require.NoError(t, err)
+	hits, err := view.SearchRows(ctx, vectorIndexQuery(0.6, 0.8), []vectorindex.RowIdentity{extraRow})
+	require.NoError(t, err)
+	require.Len(t, hits, 1, "restored set must stay searchable after fenced removal attempt")
+
+	// 2. Leased reader detects in-place removal and ABA restore as ErrVectorIndexSourceStale.
+	lease, err := d.s.AcquireVectorIndexGeneration(ctx, d.space, "active-reader", now.Add(2*time.Second), time.Hour)
+	require.NoError(t, err)
+	leasedView, err := d.s.OpenVectorIndexView(ctx, lease.Generation)
+	require.NoError(t, err)
+
+	// Also hold a read snapshot tx for RowVectorsTx before trash/remove/restore.
+	var snapRows map[vectorindex.RowIdentity][]float32
+	snapStarted := make(chan struct{})
+	releaseSnap := make(chan struct{})
+	snapDone := make(chan error, 1)
+	go func() {
+		snapDone <- d.s.withReadTx(ctx, func(tx *sql.Tx) error {
+			// Take a read snapshot by reading vector_index_generations before concurrent mutations.
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_index_generations`).Scan(&count); err != nil {
+				return err
+			}
+			close(snapStarted)
+			<-releaseSnap
+			unpinned, err := d.s.openVectorIndexView(ctx, tx, d.space, lease.Generation.ID, 0, 0)
+			if err != nil {
+				return err
+			}
+			snapRows, err = unpinned.RowVectorsTx(ctx, tx, []vectorindex.RowIdentity{extraRow})
+			return err
+		})
+	}()
+	<-snapStarted
+
+	// Record max set_key before deletion so we can assert monotonic non-reuse.
+	var maxKeyBefore int64
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT MAX(set_key) FROM vector_index_sets`).Scan(&maxKeyBefore))
+
+	_, _, err = d.s.Trash(ctx, extraNode.ID, UnconditionalRev)
+	require.NoError(t, err)
+	afterTrash := publishVectorIndexForTest(t, d.s, d.space, now.Add(3*time.Second), vectorIndexPublish{Vectors: baseVectors})
+	require.Equal(t, 2, afterTrash.RowCount)
+	// Scoped search on the leased view must classify the concurrent removal as stale_index, not missing-row HTTP 500.
+	_, err = leasedView.SearchRows(ctx, vectorIndexQuery(0.6, 0.8), []vectorindex.RowIdentity{extraRow})
+	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+
+	// Restore back to the exact same source checksum (ABA!) and re-publish in place.
+	_, _, err = d.s.Restore(ctx, extraNode.ID, UnconditionalRev)
+	require.NoError(t, err)
+	afterRestore := publishVectorIndexForTest(t, d.s, d.space, now.Add(4*time.Second), vectorIndexPublish{Vectors: baseVectors})
+	require.Equal(t, lease.Generation.SourceManifestChecksum, afterRestore.SourceManifestChecksum)
+	require.Greater(t, afterRestore.Revision, lease.Generation.Revision)
+	_, err = leasedView.Search(ctx, vectorIndexQuery(0.6, 0.8), 1)
+	require.ErrorIs(t, err, ErrVectorIndexSourceStale, "ABA restore must still invalidate a view opened at an older revision")
+	var maxKeyAfter int64
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT MAX(set_key) FROM vector_index_sets`).Scan(&maxKeyAfter))
+	assert.Greater(t, maxKeyAfter, maxKeyBefore, "deleted set_key must never be reused")
+
+	// Release snapshot reader: it still observed extraRow consistently from before the trash.
+	close(releaseSnap)
+	require.NoError(t, <-snapDone)
+	require.Contains(t, snapRows, extraRow, "RowVectorsTx must preserve snapshot consistency across concurrent updates")
+	require.NoError(t, d.s.ReleaseVectorIndexGeneration(ctx, lease.ID, lease.FencingToken, now.Add(5*time.Second)))
+
+	// 3. Full rebuild with a removed set keeps the old leased generation's removed set readable.
+	lease2, err := d.s.AcquireVectorIndexGeneration(ctx, d.space, "rebuild-reader", now.Add(5*time.Second), time.Hour)
+	require.NoError(t, err)
+	oldView, err := d.s.OpenVectorIndexView(ctx, lease2.Generation)
+	require.NoError(t, err)
+	_, _, err = d.s.Trash(ctx, extraNode.ID, UnconditionalRev)
+	require.NoError(t, err)
+	rebuilt := publishVectorIndexForTest(t, d.s, d.space, now.Add(6*time.Second), vectorIndexPublish{Rebuild: true, Vectors: baseVectors})
+	require.NotEqual(t, lease2.Generation.ID, rebuilt.ID)
+	oldHits, err := oldView.SearchRows(ctx, vectorIndexQuery(0.6, 0.8), []vectorindex.RowIdentity{extraRow})
+	require.NoError(t, err, "full rebuild removing a set must not disturb an active leased generation")
+	require.Len(t, oldHits, 1)
+	require.NoError(t, d.s.ReleaseVectorIndexGeneration(ctx, lease2.ID, lease2.FencingToken, now.Add(7*time.Second)))
+	removed, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(8*time.Second))
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, removed, 1)
+
+	// 4. A generation reserved for reclamation (reclaiming=1) cannot be resumed or published.
+	src, err := d.s.CaptureVectorIndexSource(ctx, d.space)
+	require.NoError(t, err)
+	claim, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, src.ManifestChecksum, "reclaim-race", now.Add(9*time.Second), time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	staged := stageVectorIndexForTest(t, d.s, claim, src, now.Add(9*time.Second), vectorIndexPublish{Rebuild: true, Vectors: baseVectors})
+	_, err = d.s.writeDB.ExecContext(ctx, `UPDATE vector_index_generations SET reclaiming=1 WHERE generation_id=$1`, staged.GenerationID)
+	require.NoError(t, err)
+	_, err = d.s.PublishVectorIndexGeneration(ctx, claim, staged.GenerationID, now.Add(9*time.Second))
+	require.ErrorIs(t, err, ErrVectorIndexBuildFenced, "reserved reclaiming generation must not be publishable")
+	nextPlan, err := d.s.PrepareVectorIndexUpdate(ctx, claim, src, true, now.Add(9*time.Second))
+	require.NoError(t, err)
+	assert.NotEqual(t, staged.GenerationID, nextPlan.GenerationID, "PrepareVectorIndexUpdate must not resume a reclaiming generation")
+}
+
+// TestVectorIndexClassifiesOversizedDimensionsUnsupported verifies that a valid
+// retained vector space above the backend's dimension limit is classified as
+// ErrVectorIndexSpaceUnsupported instead of leaving an orphan generation.
+func TestVectorIndexClassifiesOversizedDimensionsUnsupported(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := newTestStore(t)
+	s, versionID, baseProfile, _ := seedEmbeddingCatalog(t, s)
+	wideDims := maxSQLiteVectorDimensions + 1
+	wideDescriptor := embeddingCatalogDescriptor()
+	wideDescriptor.Dimension = wideDims
+	wideDescriptor.Fingerprint = ""
+	wideDescriptor, err := document.NewEmbeddingDescriptor(wideDescriptor)
+	require.NoError(t, err)
+	var wideProfileV1 document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(baseProfile.CanonicalProfile, &wideProfileV1))
+	foundOptional := false
+	for i := range wideProfileV1.Embeddings {
+		if wideProfileV1.Embeddings[i].Name == "optional" {
+			wideProfileV1.Embeddings[i].Dimensions = wideDims
+			wideProfileV1.Embeddings[i].Descriptor.Fingerprint = wideDescriptor.Fingerprint
+			wideProfileV1.Embeddings[i].CompatibilityID = wideDescriptor.CompatibilityID
+			foundOptional = true
+		}
+	}
+	require.True(t, foundOptional)
+	wideCanonical, wideFingerprints, err := document.CanonicalProfile(wideProfileV1)
+	require.NoError(t, err)
+	wideProfile := ProcessingProfileRecord{
+		Fingerprint:                    wideFingerprints.Profile,
+		CanonicalProfile:               wideCanonical,
+		RenditionRequestFingerprint:    wideFingerprints.RenditionRequest,
+		EvidenceLexicalFingerprint:     wideFingerprints.EvidenceLexical,
+		RetentionDisclosureFingerprint: wideFingerprints.RetentionDisclosure,
+		AttachmentPolicyFingerprint:    wideProfileV1.RetentionDisclosure.AttachmentPolicyFingerprint,
+		ConsentFingerprint:             wideProfileV1.RetentionDisclosure.ConsentFingerprint,
+		RenditionDisclosureFingerprint: wideProfileV1.Rendition.DisclosureFingerprint,
+		TrustBoundary:                  wideProfileV1.RetentionDisclosure.TrustBoundary,
+	}
+	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		return ensureProcessingProfileTx(ctx, tx, wideProfile, false)
+	}))
+	wide := embeddingSetFixture(ctx, s, versionID, baseProfile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
+	wide.ProcessingProfileFingerprint = wideProfile.Fingerprint
+	wide.EmbeddingInputFingerprint = wideFingerprints.EmbeddingInput["optional"]
+	wide.VectorSpace = EmbeddingVectorSpaceRecord{
+		ID:                    wideFingerprints.VectorSpace["optional"],
+		ContractVersion:       EmbeddingVectorSpaceContractV1,
+		Descriptor:            wideDescriptor,
+		DescriptorFingerprint: wideDescriptor.Fingerprint,
+		CompatibilityID:       wideDescriptor.CompatibilityID,
+		Dimensions:            wideDims,
+	}
+	wide.InputGeneration.ID = hashVectorIndexTest("wide-input-gen")
+	wide.InputGeneration.ProcessingProfileFingerprint = wideProfile.Fingerprint
+	values := make([]float64, wideDims)
+	values[0] = 1
+	canonicalVectors, err := document.NewVectorSetV1(document.VectorSetV1Input{
+		VectorSpaceFingerprint: wide.VectorSpace.ID,
+		Metric:                 wideDescriptor.Metric,
+		Normalization:          wideDescriptor.Normalization,
+		Dimension:              wideDims,
+		InputKeys:              []string{wide.InputGeneration.Inputs[0].ID},
+		InputChecksums:         []string{wide.InputGeneration.Inputs[0].RenderedChecksum},
+		Values:                 [][]float64{values},
+	})
+	require.NoError(t, err)
+	payload, payloadChecksum, err := document.EncodeVectorSetV1(canonicalVectors)
+	require.NoError(t, err)
+	payloadHash := testSHA256(payload)
+	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error { return s.EnsureBlobTx(ctx, tx, payloadHash, int64(len(payload))) }))
+	wide.VectorSet = EmbeddingVectorSetRecord{
+		ID: payloadChecksum, ContractVersion: EmbeddingVectorSetContractV1, VectorSpaceID: wide.VectorSpace.ID,
+		PayloadBlobHash: payloadHash, PayloadChecksum: payloadChecksum, Payload: payload,
+	}
+	wide.ID = hashVectorIndexTest("wide-embedding-set")
+	require.NoError(t, s.StageEmbeddingSet(ctx, wide))
+	require.NoError(t, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{
+		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: wide.BindingID, InputKind: wide.InputKind},
+		SetID: wide.ID, VectorSpaceID: wide.VectorSpace.ID, ProcessingProfileFingerprint: wideProfile.Fingerprint, PublishedAt: embeddingCatalogTime,
+	}))
+	source, err := s.CaptureVectorIndexSource(ctx, wide.VectorSpace.ID)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	claim, claimed, err := s.ClaimVectorIndexBuild(ctx, wide.VectorSpace.ID, source.ManifestChecksum, "oversized", now, time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	_, err = s.PrepareVectorIndexUpdate(ctx, claim, source, false, now)
+	require.ErrorIs(t, err, ErrVectorIndexSpaceUnsupported)
+	var generations int
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_index_generations WHERE vector_space_id=$1`, wide.VectorSpace.ID).Scan(&generations))
+	assert.Zero(t, generations, "refused oversized space must not leave an empty generation behind")
 }

@@ -813,6 +813,11 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 	if err != nil {
 		return SemanticSearchAuthority{}, err
 	}
+	if available, err := s.VectorIndexAvailable(ctx); err != nil {
+		return SemanticSearchAuthority{}, err
+	} else if !available {
+		return SemanticSearchAuthority{}, ErrVectorIndexBackendUnavailable
+	}
 	binding, fingerprints, err := embeddingProfileBindingAuthority(ctx, s.db, profileFingerprint, bindingID)
 	if errors.Is(err, ErrNotFound) && fingerprints.Profile == "" {
 		// A configured profile can be searched before processing persists it.
@@ -860,9 +865,6 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 	opened, err := s.OpenVectorIndexView(ctx, lease.Generation)
 	if err != nil {
 		release()
-		if errors.Is(err, ErrVectorIndexBackendUnavailable) {
-			return SemanticSearchAuthority{}, ErrVectorIndexUnavailable
-		}
 		return SemanticSearchAuthority{}, err
 	}
 	current, annRows, wholeSpace, err := s.semanticSearchAuthorityFence(ctx,

@@ -468,12 +468,16 @@ DDL or the migration chain. After migrations, setup runs
 extension exists, applies `pgschema/vector_store.sql` into the vault schema.
 A server without pgvector still sets up and opens; the Store then reports
 `ErrVectorIndexBackendUnavailable`, and semantic search reports
-`index_unavailable`. Kit's pgvector store creates a
+`vector_backend_unavailable`. Kit's pgvector store creates a
 `vector_store_chunks_g<id>` table with a fixed-length `halfvec` column and an
 HNSW index when the worker registers a generation, and drops it on reclaim.
 The runtime role runs that DDL, so `GrantPostgresRuntime` grants it schema
-`CREATE` and `REFERENCES` on `vector_index_sets`. It owns only those tables;
-PostgreSQL lets only an owner alter or drop the rest of the catalog.
+`CREATE` and `REFERENCES` on `vector_index_sets`, and scopes table/routine
+grants to objects owned by the schema owner so re-running grants skips
+runtime-owned chunk tables. Owner sessions (`Setup`, `GrantPostgresRuntime`,
+primary initialization, and logical metadata import) pin
+`search_path = pg_catalog, pg_temp` and explicitly schema-qualify catalog
+tables, and logical import rejects non-owner objects in the target schema.
 `vector_index_sets` is Kit's documents table and is
 part of the canonical DDL, so catalog validation does not depend on the
 extension. See [Vector index](../architecture/document-processing.md#vector-index)

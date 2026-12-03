@@ -65,7 +65,7 @@ func (s *Store) newPhotoStackVectorReader(ctx context.Context, q metadataQuerier
 func (s *Store) openVectorReader(ctx context.Context, q metadataQuerier, heads map[string]string) (*photoStackVectorReader, error) {
 	reader := &photoStackVectorReader{heads: heads}
 	for _, space := range slices.Sorted(maps.Keys(heads)) {
-		view, err := s.openVectorIndexView(ctx, q, space, heads[space], 0)
+		view, err := s.openVectorIndexView(ctx, q, space, heads[space], 0, 0)
 		if errors.Is(err, ErrVectorIndexBackendUnavailable) {
 			return reader, nil
 		}
@@ -122,7 +122,7 @@ func hydratePhotoStackVectorSpace(ctx context.Context, q metadataQuerier, index 
 	// Multiple bindings may publish different vectors for one asset in this
 	// space. Pick the lowest indexed row identity before hydrating its frame.
 	slices.SortFunc(selected, vectorindex.CompareIdentity)
-	vectors, err := index.RowVectors(ctx, selected)
+	vectors, err := index.RowVectorsTx(ctx, q, selected)
 	if err != nil {
 		return err
 	}

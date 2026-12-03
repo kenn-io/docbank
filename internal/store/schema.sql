@@ -1718,11 +1718,16 @@ CREATE TABLE IF NOT EXISTS rendition_lexical_superseded (
 -- them from current logical embedding authority and retained vector-set blobs.
 --
 -- One generation indexes one vector space through Kit's sqlitevec store.
--- Its generation_id is also the Kit generation key.
+-- Its generation_id is also the Kit generation key. revision increments before
+-- each in-place mutation so active readers can detect overlapping changes;
+-- reclaiming=1 atomically reserves an abandoned generation for reclamation so
+-- no builder can resume or publish it while its vectors are dropped.
 CREATE TABLE IF NOT EXISTS vector_index_generations (
     generation_id    TEXT PRIMARY KEY,
     vector_space_id  TEXT NOT NULL,
-    created_at       TEXT NOT NULL
+    created_at       TEXT NOT NULL,
+    revision         INTEGER NOT NULL DEFAULT 1,
+    reclaiming       INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS vector_index_generations_space
@@ -1738,22 +1743,26 @@ CREATE TABLE IF NOT EXISTS vector_index_heads (
     row_count                INTEGER NOT NULL
 );
 
--- Kit's documents table: one row per indexed canonical vector set. Rows are
--- chunks of the set in row order. content stays empty because vectors come
--- from retained vector sets, never from an encoder; revision never changes
--- because vector sets are immutable. embed_gen is the newest generation the
--- set was saved to.
+-- Kit's documents table: one row per (generation_id, vector_set_id). Scoping
+-- rows per generation keeps rebuilds and deletions isolated from any active or
+-- leased generation, and AUTOINCREMENT prevents deleted set_keys from ever
+-- being reused across concurrent snapshots. content stays empty because
+-- vectors come from retained vector sets, never from an encoder; revision
+-- never changes because vector sets are immutable. embed_gen is the newest
+-- generation the set was saved to.
 CREATE TABLE IF NOT EXISTS vector_index_sets (
-    set_key          INTEGER PRIMARY KEY,
-    vector_set_id    TEXT NOT NULL UNIQUE,
+    set_key          INTEGER PRIMARY KEY AUTOINCREMENT,
+    generation_id    TEXT NOT NULL REFERENCES vector_index_generations(generation_id) ON DELETE CASCADE,
+    vector_set_id    TEXT NOT NULL,
     vector_space_id  TEXT NOT NULL,
     content          TEXT NOT NULL DEFAULT '',
     revision         INTEGER NOT NULL DEFAULT 1,
-    embed_gen        TEXT
+    embed_gen        TEXT,
+    UNIQUE (generation_id, vector_set_id)
 );
 
-CREATE INDEX IF NOT EXISTS vector_index_sets_space
-    ON vector_index_sets(vector_space_id, set_key);
+CREATE INDEX IF NOT EXISTS vector_index_sets_generation
+    ON vector_index_sets(generation_id, set_key);
 
 -- Kit sqlitevec bookkeeping for the vector_store prefix. Kit creates the same
 -- tables and indexes when absent. Each generation also owns a vec0 virtual

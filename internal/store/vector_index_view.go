@@ -17,23 +17,29 @@ import (
 
 // VectorIndexView reads one generation of a vector space. Hits map back to
 // logical rows through the vector set's catalog rows, so a view never returns
-// a row whose identity the catalog no longer records.
+// a row whose identity the catalog no longer records. When opened from a
+// published record with a positive Revision, every read verifies that the
+// generation's revision is unchanged and not reclaiming inside the same read
+// snapshot, returning ErrVectorIndexSourceStale if an in-place update
+// intervened.
 type VectorIndexView struct {
-	store        *Store
-	backend      *vectorStore
-	generationID string
-	space        EmbeddingVectorSpaceRecord
-	metric       vector.Metric
-	rowCount     int
+	store            *Store
+	backend          *vectorStore
+	generationID     string
+	expectedRevision int64
+	space            EmbeddingVectorSpaceRecord
+	metric           vector.Metric
+	rowCount         int
 }
 
-// OpenVectorIndexView reads a published generation. The caller holds a reader
-// lease, or accepts that the rows may change while it reads them.
+// OpenVectorIndexView reads a published generation. Readers opened from a
+// leased or active generation record verify its mutation revision on every
+// read snapshot.
 func (s *Store) OpenVectorIndexView(ctx context.Context, generation VectorIndexGenerationRecord) (*VectorIndexView, error) {
-	return s.openVectorIndexView(ctx, s.db, generation.VectorSpaceID, generation.ID, generation.RowCount)
+	return s.openVectorIndexView(ctx, s.db, generation.VectorSpaceID, generation.ID, generation.RowCount, generation.Revision)
 }
 
-func (s *Store) openVectorIndexView(ctx context.Context, q metadataQuerier, spaceID, generationID string, rowCount int) (*VectorIndexView, error) {
+func (s *Store) openVectorIndexView(ctx context.Context, q metadataQuerier, spaceID, generationID string, rowCount int, expectedRevision int64) (*VectorIndexView, error) {
 	backend, err := s.vectorStore(ctx)
 	if err != nil {
 		return nil, err
@@ -46,8 +52,8 @@ func (s *Store) openVectorIndexView(ctx context.Context, q metadataQuerier, spac
 	if err != nil {
 		return nil, err
 	}
-	return &VectorIndexView{store: s, backend: backend, generationID: generationID, space: space,
-		metric: metric, rowCount: rowCount}, nil
+	return &VectorIndexView{store: s, backend: backend, generationID: generationID,
+		expectedRevision: expectedRevision, space: space, metric: metric, rowCount: rowCount}, nil
 }
 
 func (v *VectorIndexView) VectorSpaceID() string { return v.space.ID }
@@ -68,6 +74,19 @@ func (v *VectorIndexView) validateQuery(query []float32) error {
 	return vectorindex.ValidateQuery(v.space.Metric, v.space.Normalization, v.space.Dimensions, query)
 }
 
+func (v *VectorIndexView) checkRevisionTx(ctx context.Context, q metadataQuerier) error {
+	if v.expectedRevision <= 0 {
+		return nil
+	}
+	var revision, reclaiming int64
+	err := q.QueryRowContext(ctx, `SELECT revision,reclaiming FROM vector_index_generations WHERE generation_id=$1`,
+		v.generationID).Scan(&revision, &reclaiming)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (reclaiming != 0 || revision != v.expectedRevision)) {
+		return ErrVectorIndexSourceStale
+	}
+	return err
+}
+
 // SearchLimit is the largest limit Search accepts, or zero when it has no
 // limit. sqlite-vec answers at most 4096 neighbors per KNN query.
 func (v *VectorIndexView) SearchLimit() int {
@@ -85,33 +104,47 @@ func (v *VectorIndexView) Search(ctx context.Context, query []float32, limit int
 	if limit < 1 || v.SearchLimit() > 0 && limit > v.SearchLimit() {
 		return nil, fmt.Errorf("vector index search limit %d is outside 1..%d", limit, v.SearchLimit())
 	}
-	// The stores order equal distances arbitrarily. Fetch past the limit until
-	// the last hit ranks strictly below the cutoff, so every row tied at the
-	// cutoff is present and the identity order decides which ones fit. At
-	// SQLite's search limit no wider fetch exists; ties there stay arbitrary.
-	fetch := limit + 1
-	for {
-		if v.SearchLimit() > 0 {
-			fetch = min(fetch, v.SearchLimit())
+	var result []vectorindex.Neighbor
+	err := v.store.withReadTx(ctx, func(tx *sql.Tx) error {
+		if err := v.checkRevisionTx(ctx, tx); err != nil {
+			return err
 		}
-		hits, err := v.backend.search(ctx, v.store.db, v.generationID, v.metric, query, nil, fetch)
-		if err != nil {
-			return nil, err
+		// The stores order equal distances arbitrarily. Fetch past the limit
+		// until the last hit ranks strictly below the cutoff, so every row
+		// tied at the cutoff is present and identity order decides which ones
+		// fit. When a SQLite tie spans at least sqliteVectorSearchLimit rows,
+		// switch to an exact scan (BuildFilteredQuery) which has no 4,096 cap.
+		fetch := limit + 1
+		exact := false
+		for {
+			if v.SearchLimit() > 0 && !exact {
+				fetch = min(fetch, v.SearchLimit())
+			}
+			hits, err := v.backend.search(ctx, tx, v.generationID, v.metric, query, nil, fetch, exact)
+			if err != nil {
+				return err
+			}
+			neighbors, err := v.neighborsTx(ctx, tx, hits, nil)
+			if err != nil {
+				return err
+			}
+			vectorindex.SortNeighbors(v.space.Metric, neighbors)
+			if len(neighbors) <= limit {
+				result = neighbors
+				return nil
+			}
+			last := neighbors[len(neighbors)-1]
+			if len(hits) < fetch || vectorindex.Better(v.space.Metric, neighbors[limit-1], last) {
+				result = neighbors[:limit]
+				return nil
+			}
+			if v.SearchLimit() > 0 && !exact && fetch == v.SearchLimit() {
+				exact = true
+			}
+			fetch *= 2
 		}
-		neighbors, err := v.neighbors(ctx, hits, nil)
-		if err != nil {
-			return nil, err
-		}
-		vectorindex.SortNeighbors(v.space.Metric, neighbors)
-		if len(neighbors) <= limit {
-			return neighbors, nil
-		}
-		last := neighbors[len(neighbors)-1]
-		if len(hits) < fetch || fetch == v.SearchLimit() || vectorindex.Better(v.space.Metric, neighbors[limit-1], last) {
-			return neighbors[:limit], nil
-		}
-		fetch *= 2
-	}
+	})
+	return result, err
 }
 
 // SearchRows scores exactly the supplied rows and returns all of them, best
@@ -127,7 +160,15 @@ func (v *VectorIndexView) SearchRows(ctx context.Context, query []float32, rows 
 	if err != nil {
 		return nil, err
 	}
-	neighbors, err := v.searchSelected(ctx, query, selected)
+	var neighbors []vectorindex.Neighbor
+	err = v.store.withReadTx(ctx, func(tx *sql.Tx) error {
+		if err := v.checkRevisionTx(ctx, tx); err != nil {
+			return err
+		}
+		var err error
+		neighbors, err = v.searchSelectedTx(ctx, tx, query, selected)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -135,23 +176,40 @@ func (v *VectorIndexView) SearchRows(ctx context.Context, query []float32, rows 
 	return neighbors, nil
 }
 
-// searchSelected scores query against every selected row in one filtered
-// query over the rows' vector sets.
-func (v *VectorIndexView) searchSelected(ctx context.Context, query []float32, selected map[vectorindex.RowIdentity]struct{}) ([]vectorindex.Neighbor, error) {
-	located, sets, rowsInSets, err := v.locateRows(ctx, slices.Collect(maps.Keys(selected)))
+// searchSelectedTx scores query against every selected row in one filtered
+// query over the rows' vector sets inside tx.
+func (v *VectorIndexView) searchSelectedTx(ctx context.Context, tx *sql.Tx, query []float32, selected map[vectorindex.RowIdentity]struct{}) ([]vectorindex.Neighbor, error) {
+	located, err := v.locateRowsTx(ctx, tx, slices.Collect(maps.Keys(selected)))
 	if err != nil {
 		return nil, err
 	}
-	if len(located) != len(selected) {
+	if len(located.rows) != len(selected) {
 		return nil, errors.New("vector index selected row is absent from generation")
 	}
-	hits, err := v.backend.search(ctx, v.store.db, v.generationID, v.metric, query, sets, rowsInSets)
+	return v.scoreLocatedTx(ctx, tx, query, located, selected)
+}
+
+func (v *VectorIndexView) scoreLocatedTx(ctx context.Context, tx *sql.Tx, query []float32, located locatedVectorRows,
+	selected map[vectorindex.RowIdentity]struct{},
+) ([]vectorindex.Neighbor, error) {
+	hits, err := v.backend.search(ctx, tx, v.generationID, v.metric, query, located.sets, located.rowsInSets, false)
 	if err != nil {
 		return nil, err
 	}
-	neighbors, err := v.neighbors(ctx, hits, selected)
-	if err != nil {
-		return nil, err
+	neighbors := make([]vectorindex.Neighbor, 0, len(selected))
+	for _, hit := range hits {
+		identity, ok := located.byLocation[vectorRowLocation{setKey: hit.Doc, row: hit.ChunkIndex}]
+		if !ok {
+			return nil, fmt.Errorf("vector index row %d of set %d has no catalog row", hit.ChunkIndex, hit.Doc)
+		}
+		if _, wanted := selected[identity]; !wanted {
+			continue
+		}
+		neighbor := vectorindex.Neighbor{RowIdentity: identity, Score: float64(hit.Score)}
+		if v.space.Metric == document.VectorMetricL2 {
+			neighbor.Score, neighbor.Distance = 0, -float64(hit.Score)
+		}
+		neighbors = append(neighbors, neighbor)
 	}
 	if len(neighbors) != len(selected) {
 		return nil, errors.New("vector index selected row is absent from generation")
@@ -175,59 +233,99 @@ func (v *VectorIndexView) SearchSimilarRows(ctx context.Context, sources, candid
 	if len(selected) > 0 && len(sources) > vectorindex.MaxSimilarScoringPairs/len(selected) {
 		return nil, vectorindex.ErrSimilarSearchScoringBudgetExceeded
 	}
-	vectors, err := v.RowVectors(ctx, sources)
-	if err != nil {
-		return nil, err
-	}
-	if len(vectors) != len(sources) {
-		return nil, errors.New("vector index source row is absent from generation")
-	}
-	if len(selected) == 0 {
-		return []vectorindex.Neighbor{}, nil
-	}
-	ordered := slices.SortedFunc(slices.Values(sources), vectorindex.CompareIdentity)
-	best := make(map[vectorindex.RowIdentity]vectorindex.Neighbor, len(selected))
-	for _, source := range ordered {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	var neighbors []vectorindex.Neighbor
+	err = v.store.withReadTx(ctx, func(tx *sql.Tx) error {
+		if err := v.checkRevisionTx(ctx, tx); err != nil {
+			return err
 		}
-		scored, err := v.searchSelected(ctx, vectors[source], selected)
+		vectors, err := v.rowVectorsTx(ctx, tx, sources)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		for _, candidate := range scored {
-			candidate.SourceRow = source
-			// Sources run in identity order, so an equal score keeps the
-			// lower source row.
-			if prior, seen := best[candidate.RowIdentity]; !seen || vectorindex.Better(v.space.Metric, candidate, prior) {
-				best[candidate.RowIdentity] = candidate
+		if len(vectors) != len(sources) {
+			return errors.New("vector index source row is absent from generation")
+		}
+		if len(selected) == 0 {
+			neighbors = []vectorindex.Neighbor{}
+			return nil
+		}
+		located, err := v.locateRowsTx(ctx, tx, slices.Collect(maps.Keys(selected)))
+		if err != nil {
+			return err
+		}
+		if len(located.rows) != len(selected) {
+			return errors.New("vector index selected row is absent from generation")
+		}
+		ordered := slices.SortedFunc(slices.Values(sources), vectorindex.CompareIdentity)
+		best := make(map[vectorindex.RowIdentity]vectorindex.Neighbor, len(selected))
+		for _, source := range ordered {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			scored, err := v.scoreLocatedTx(ctx, tx, vectors[source], located, selected)
+			if err != nil {
+				return err
+			}
+			for _, candidate := range scored {
+				candidate.SourceRow = source
+				// Sources run in identity order, so an equal score keeps the
+				// lower source row.
+				if prior, seen := best[candidate.RowIdentity]; !seen || vectorindex.Better(v.space.Metric, candidate, prior) {
+					best[candidate.RowIdentity] = candidate
+				}
 			}
 		}
-	}
-	neighbors := slices.Collect(maps.Values(best))
-	vectorindex.SortNeighbors(v.space.Metric, neighbors)
-	return neighbors, ctx.Err()
+		neighbors = slices.Collect(maps.Values(best))
+		vectorindex.SortNeighbors(v.space.Metric, neighbors)
+		return ctx.Err()
+	})
+	return neighbors, err
 }
 
-// RowVectors returns the stored vectors of the rows this generation indexes.
-// Rows it does not index are absent from the result. On PostgreSQL the values
-// are half precision; unit-length spaces are renormalized after reading.
+// RowVectors returns the stored vectors of the rows this generation indexes,
+// reading identities and vectors in one consistent read transaction. Rows it
+// does not index are absent from the result. On PostgreSQL the values are half
+// precision; unit-length spaces are renormalized after reading.
 func (v *VectorIndexView) RowVectors(ctx context.Context, rows []vectorindex.RowIdentity) (map[vectorindex.RowIdentity][]float32, error) {
-	located, _, _, err := v.locateRows(ctx, rows)
-	if err != nil || len(located) == 0 {
+	if len(rows) == 0 {
+		return map[vectorindex.RowIdentity][]float32{}, nil
+	}
+	var result map[vectorindex.RowIdentity][]float32
+	err := v.store.withReadTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		result, err = v.rowVectorsTx(ctx, tx, rows)
+		return err
+	})
+	return result, err
+}
+
+// RowVectorsTx reads RowVectors inside the caller's existing transaction or
+// query handle q. Pass a *sql.Tx so identity lookup and vector reads share one
+// snapshot; if q is not a transaction, it opens a read transaction.
+func (v *VectorIndexView) RowVectorsTx(ctx context.Context, q metadataQuerier, rows []vectorindex.RowIdentity) (map[vectorindex.RowIdentity][]float32, error) {
+	if len(rows) == 0 {
+		return map[vectorindex.RowIdentity][]float32{}, nil
+	}
+	if _, isTx := q.(*sql.Tx); isTx {
+		return v.rowVectorsTx(ctx, q, rows)
+	}
+	return v.RowVectors(ctx, rows)
+}
+
+func (v *VectorIndexView) rowVectorsTx(ctx context.Context, q metadataQuerier, rows []vectorindex.RowIdentity) (map[vectorindex.RowIdentity][]float32, error) {
+	if err := v.checkRevisionTx(ctx, q); err != nil {
+		return nil, err
+	}
+	located, err := v.locateRowsTx(ctx, q, rows)
+	if err != nil || len(located.rows) == 0 {
 		return map[vectorindex.RowIdentity][]float32{}, err
 	}
-	keys := make([]int64, 0, len(located))
-	for _, at := range located {
-		keys = append(keys, at.setKey)
-	}
-	keys = uniqueSorted(keys)
-	stored, err := v.backend.setVectors(ctx, v.store.db, v.generationID, keys)
+	stored, err := v.backend.setVectors(ctx, q, v.generationID, located.sets)
 	if err != nil {
 		return nil, err
 	}
-	result := make(map[vectorindex.RowIdentity][]float32, len(located))
-	for identity, at := range located {
+	result := make(map[vectorindex.RowIdentity][]float32, len(located.rows))
+	for identity, at := range located.rows {
 		set := stored[at.setKey]
 		if at.row >= len(set) {
 			continue
@@ -264,10 +362,18 @@ type vectorRowLocation struct {
 	row    int
 }
 
-// locateRows finds the indexed rows among identities. It also returns the
-// keys of the vector sets holding them and how many rows those sets hold in
-// total, which bounds an exact search over the sets.
-func (v *VectorIndexView) locateRows(ctx context.Context, identities []vectorindex.RowIdentity) (map[vectorindex.RowIdentity]vectorRowLocation, []int64, int, error) {
+type locatedVectorRows struct {
+	rows       map[vectorindex.RowIdentity]vectorRowLocation
+	sets       []int64
+	byLocation map[vectorRowLocation]vectorindex.RowIdentity
+	rowsInSets int
+}
+
+// locateRowsTx finds the indexed rows among identities in this generation
+// inside q. It also returns the keys of the vector sets holding them, the
+// reverse location-to-identity map for all rows in those sets, and how many
+// rows those sets hold in total.
+func (v *VectorIndexView) locateRowsTx(ctx context.Context, q metadataQuerier, identities []vectorindex.RowIdentity) (locatedVectorRows, error) {
 	wanted := make(map[vectorindex.RowIdentity]struct{}, len(identities))
 	var setIDs []string
 	for _, identity := range identities {
@@ -275,32 +381,36 @@ func (v *VectorIndexView) locateRows(ctx context.Context, identities []vectorind
 		setIDs = append(setIDs, identity.SetID)
 	}
 	setIDs = uniqueSorted(setIDs)
-	located := make(map[vectorindex.RowIdentity]vectorRowLocation, len(identities))
+	out := locatedVectorRows{
+		rows:       make(map[vectorindex.RowIdentity]vectorRowLocation, len(identities)),
+		byLocation: make(map[vectorRowLocation]vectorindex.RowIdentity, len(identities)),
+	}
 	var indexedSets []int64
-	total := 0
-	err := queryInChunks(ctx, v.store.db, `SELECT d.set_key, d.vector_set_id, r.row_order, r.input_id, r.checksum
+	err := queryInChunks(ctx, q, `SELECT d.set_key, d.vector_set_id, r.row_order, r.input_id, r.checksum
 		FROM vector_index_sets d JOIN embedding_vector_rows r ON r.vector_set_id=d.vector_set_id
-		WHERE d.vector_space_id=$1 AND d.vector_set_id IN (`, setIDs, func(rows *sql.Rows) error {
+		WHERE d.generation_id=$1 AND d.vector_set_id IN (`, setIDs, func(rows *sql.Rows) error {
 		var at vectorRowLocation
 		var identity vectorindex.RowIdentity
 		if err := rows.Scan(&at.setKey, &identity.SetID, &at.row, &identity.InputKey, &identity.InputChecksum); err != nil {
 			return err
 		}
-		total++
+		out.rowsInSets++
+		out.byLocation[at] = identity
 		if len(indexedSets) == 0 || indexedSets[len(indexedSets)-1] != at.setKey {
 			indexedSets = append(indexedSets, at.setKey)
 		}
 		if _, ok := wanted[identity]; ok {
-			located[identity] = at
+			out.rows[identity] = at
 		}
 		return nil
-	}, v.space.ID)
-	return located, uniqueSorted(indexedSets), total, err
+	}, v.generationID)
+	out.sets = uniqueSorted(indexedSets)
+	return out, err
 }
 
-// neighbors maps Kit hits to logical rows. With selected set, hits outside
-// it are dropped.
-func (v *VectorIndexView) neighbors(ctx context.Context, hits []vector.Hit[int64], selected map[vectorindex.RowIdentity]struct{}) ([]vectorindex.Neighbor, error) {
+// neighborsTx maps Kit hits to logical rows inside q. With selected set, hits
+// outside it are dropped.
+func (v *VectorIndexView) neighborsTx(ctx context.Context, q metadataQuerier, hits []vector.Hit[int64], selected map[vectorindex.RowIdentity]struct{}) ([]vectorindex.Neighbor, error) {
 	if len(hits) == 0 {
 		return []vectorindex.Neighbor{}, nil
 	}
@@ -310,9 +420,9 @@ func (v *VectorIndexView) neighbors(ctx context.Context, hits []vector.Hit[int64
 	}
 	keys = uniqueSorted(keys)
 	identities := make(map[vectorRowLocation]vectorindex.RowIdentity, len(hits))
-	err := queryInChunks(ctx, v.store.db, `SELECT d.set_key, r.row_order, r.vector_set_id, r.input_id, r.checksum
+	err := queryInChunks(ctx, q, `SELECT d.set_key, r.row_order, r.vector_set_id, r.input_id, r.checksum
 		FROM vector_index_sets d JOIN embedding_vector_rows r ON r.vector_set_id=d.vector_set_id
-		WHERE d.set_key IN (`, keys, func(rows *sql.Rows) error {
+		WHERE d.generation_id=$1 AND d.set_key IN (`, keys, func(rows *sql.Rows) error {
 		var at vectorRowLocation
 		var identity vectorindex.RowIdentity
 		if err := rows.Scan(&at.setKey, &at.row, &identity.SetID, &identity.InputKey, &identity.InputChecksum); err != nil {
@@ -320,7 +430,7 @@ func (v *VectorIndexView) neighbors(ctx context.Context, hits []vector.Hit[int64
 		}
 		identities[at] = identity
 		return nil
-	})
+	}, v.generationID)
 	if err != nil {
 		return nil, err
 	}

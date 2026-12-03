@@ -6,7 +6,6 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 
 	"go.kenn.io/docbank/document"
@@ -18,8 +17,8 @@ import (
 
 // The vector index stores rows through Kit's vector stores: sqlitevec vec0
 // tables on SQLite, and on PostgreSQL one pgvector table with an HNSW index
-// per generation. One Kit document is one canonical vector set; its chunks are
-// the set's rows in row order.
+// per generation. One Kit document is one canonical vector set in one
+// generation; its chunks are the set's rows in row order.
 const (
 	vectorStorePrefix    = "vector_store"
 	vectorIndexSetsTable = "vector_index_sets"
@@ -34,9 +33,24 @@ const vectorStoreChunkSize = 64
 // returns.
 const sqliteVectorSearchLimit = 4096
 
+// Backend dimension ceilings for disposable vector indexes. Retained canonical
+// vector sets can exceed these limits; such spaces are classified as
+// ErrVectorIndexSpaceUnsupported instead of corrupting restores or stopping
+// other vector spaces.
+const (
+	maxSQLiteVectorDimensions   = 8192
+	maxPostgresVectorDimensions = 4000
+)
+
 // ErrVectorIndexBackendUnavailable reports a PostgreSQL vault whose server has
 // no pgvector extension. Semantic search reports the index as unavailable.
 var ErrVectorIndexBackendUnavailable = errors.New("vector index storage needs the pgvector extension")
+
+// ErrVectorIndexSpaceUnsupported reports a valid retained vector space whose
+// shape (such as dimension count) exceeds what the active index backend can
+// index. Retained canonical vectors remain intact, and restore/background
+// scans skip only the unsupported space.
+var ErrVectorIndexSpaceUnsupported = errors.New("vector space exceeds backend index limits")
 
 // vectorStore is the Store's Kit backend. On SQLite, writes and lifecycle
 // changes go through the writer pool and reads through the reader pool, so a
@@ -126,9 +140,29 @@ func vectorStoreModel(space EmbeddingVectorSpaceRecord) (vector.Generation, erro
 	return vector.Generation{Model: space.ID, Dimensions: space.Dimensions, Metric: metric}, nil
 }
 
+// validateSpaceShape checks whether this backend can index model before
+// registering a generation.
+func (v *vectorStore) validateSpaceShape(model vector.Generation) error {
+	if v.pg != nil {
+		if model.Dimensions <= 0 || model.Dimensions > maxPostgresVectorDimensions {
+			return fmt.Errorf("%w: %d dimensions exceeds PostgreSQL halfvec HNSW limit of %d",
+				ErrVectorIndexSpaceUnsupported, model.Dimensions, maxPostgresVectorDimensions)
+		}
+		return nil
+	}
+	if model.Dimensions <= 0 || model.Dimensions > maxSQLiteVectorDimensions {
+		return fmt.Errorf("%w: %d dimensions exceeds sqlite-vec limit of %d",
+			ErrVectorIndexSpaceUnsupported, model.Dimensions, maxSQLiteVectorDimensions)
+	}
+	return nil
+}
+
 // ensureGeneration registers a generation in Kit, or confirms an existing one
 // has the same model and sets its state.
 func (v *vectorStore) ensureGeneration(ctx context.Context, generationID string, model vector.Generation, state vector.State) error {
+	if err := v.validateSpaceShape(model); err != nil {
+		return err
+	}
 	var err error
 	if v.pg != nil {
 		err = v.pg.EnsureGeneration(ctx, generationID, model, state)
@@ -189,16 +223,26 @@ func chunkVectors(set document.VectorSetV1) []vector.ChunkVector {
 	return chunks
 }
 
-// saveSQLite writes the sets in one Kit transaction, which also stamps each
-// set as covered by the generation. A failed batch saves nothing, and the
-// next update retries it.
-func (v *vectorStore) saveSQLite(ctx context.Context, generationID string, sets []indexedVectorSet) error {
+// saveSQLiteTx writes the sets inside the caller's write transaction, so
+// build-claim fencing and vector writes commit atomically.
+func (v *vectorStore) saveSQLiteTx(ctx context.Context, tx *sql.Tx, generationID string, sets []indexedVectorSet) error {
 	documents := make([]sqlitevec.Document[int64], len(sets))
 	for i, item := range sets {
 		documents[i] = sqlitevec.Document[int64]{Doc: item.setKey, Vectors: chunkVectors(item.set)}
 	}
-	if err := v.sqliteWriter.SaveDocuments(ctx, generationID, documents); err != nil {
+	if err := v.sqliteWriter.SaveDocumentsTx(ctx, tx, generationID, documents); err != nil {
 		return fmt.Errorf("saving vector sets: %w", err)
+	}
+	return nil
+}
+
+// deleteSQLiteTx removes the listed vector sets' vectors, chunk rows, and
+// stamps inside the caller's write transaction.
+func (v *vectorStore) deleteSQLiteTx(ctx context.Context, tx *sql.Tx, keys []int64) error {
+	for _, key := range keys {
+		if err := v.sqliteWriter.DeleteVectorsTx(ctx, tx, key); err != nil {
+			return fmt.Errorf("deleting vector set %d: %w", key, err)
+		}
 	}
 	return nil
 }
@@ -219,23 +263,24 @@ func (v *vectorStore) savePostgres(ctx context.Context, tx *sql.Tx, generationID
 	return nil
 }
 
-// search ranks the generation's current chunks. setKeys limits the search to
-// those vector sets; nil searches the whole generation. Hits come back best
-// first. A whole-generation SQLite search uses vec0 KNN; a limited search
-// looks up the listed sets' chunks and scores each one exactly.
-func (v *vectorStore) search(ctx context.Context, q sqlquery.Queryer, generationID string, metric vector.Metric,
-	query []float32, setKeys []int64, limit int,
+// search ranks the generation's current chunks inside the caller's read
+// transaction tx. setKeys limits the search to those vector sets; nil searches
+// the whole generation. When exact is true on SQLite, the query scans all
+// current rows with BuildFilteredQuery instead of capping at vec0's KNN limit
+// (used to resolve cutoff ties spanning more than 4,096 rows).
+func (v *vectorStore) search(ctx context.Context, tx *sql.Tx, generationID string, metric vector.Metric,
+	query []float32, setKeys []int64, limit int, exact bool,
 ) ([]vector.Hit[int64], error) {
-	var predicate sqlquery.Predicate
-	if setKeys != nil {
-		encoded, err := json.Marshal(setKeys)
-		if err != nil {
-			return nil, err
-		}
-		predicate = sqlquery.Predicate{SQL: "d.set_key IN (SELECT jsonb_array_elements_text(?::jsonb)::bigint)", Args: []any{string(encoded)}}
-	}
 	if v.pg != nil {
-		hits, err := v.pg.QueryGenerationWithPredicate(ctx, generationID, query, limit, predicate)
+		var predicate sqlquery.Predicate
+		if setKeys != nil {
+			encoded, err := json.Marshal(setKeys)
+			if err != nil {
+				return nil, err
+			}
+			predicate = sqlquery.Predicate{SQL: "d.set_key IN (SELECT jsonb_array_elements_text(?::jsonb)::bigint)", Args: []any{string(encoded)}}
+		}
+		hits, err := v.pg.QueryGenerationWithPredicateTx(ctx, tx, generationID, query, limit, predicate)
 		if err != nil {
 			return nil, fmt.Errorf("searching vector index: %w", err)
 		}
@@ -243,21 +288,24 @@ func (v *vectorStore) search(ctx context.Context, q sqlquery.Queryer, generation
 	}
 	var built sqlquery.Query
 	var err error
-	if setKeys == nil {
-		built, err = v.sqliteReader.BuildCandidateQuery(ctx, q, generationID, query,
+	if setKeys == nil && !exact {
+		built, err = v.sqliteReader.BuildCandidateQuery(ctx, tx, generationID, query,
 			sqlitevec.CandidateQuery{CandidateLimit: limit, ResultLimit: limit})
 	} else {
-		documents := make([]any, len(setKeys))
-		for i, key := range setKeys {
-			documents[i] = key
+		filtered := sqlitevec.FilteredQuery{ResultLimit: limit}
+		if setKeys != nil {
+			documents := make([]any, len(setKeys))
+			for i, key := range setKeys {
+				documents[i] = key
+			}
+			filtered.Documents = documents
 		}
-		built, err = v.sqliteReader.BuildFilteredQuery(ctx, q, generationID, query,
-			sqlitevec.FilteredQuery{ResultLimit: limit, Documents: documents})
+		built, err = v.sqliteReader.BuildFilteredQuery(ctx, tx, generationID, query, filtered)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("building vector index query: %w", err)
 	}
-	hits, err := built.All(ctx, q, func(rows *sql.Rows) (vector.Hit[int64], error) {
+	hits, err := built.All(ctx, tx, func(rows *sql.Rows) (vector.Hit[int64], error) {
 		var hit vector.Hit[int64]
 		var distance float64
 		if err := rows.Scan(&hit.Doc, &hit.ChunkIndex, &hit.Revision, &distance); err != nil {
@@ -274,64 +322,40 @@ func (v *vectorStore) search(ctx context.Context, q sqlquery.Queryer, generation
 	return hits, nil
 }
 
-// setVectors reads the stored rows of each set, in row order. PostgreSQL
-// returns the half-precision values pgvector stores; cosine generations hold
-// them scaled so the largest component is one.
+// setVectors reads the stored rows of each set, in row order, using q so the
+// read shares the caller's transaction snapshot. PostgreSQL returns the
+// half-precision values pgvector stores; cosine generations hold them scaled
+// so the largest component is one.
 func (v *vectorStore) setVectors(ctx context.Context, q metadataQuerier, generationID string, setKeys []int64) (map[int64][][]float32, error) {
 	result := make(map[int64][][]float32, len(setKeys))
+	if len(setKeys) == 0 {
+		return result, nil
+	}
 	if v.pg != nil {
-		indexed := make(map[int64]map[int][]float32)
-		// Kit names each generation's chunk table after its generation ID and
-		// drops it when the generation is reclaimed.
-		var table sql.NullString
-		err := q.QueryRowContext(ctx, `SELECT to_regclass(format('%s_chunks_g%s', $1::text, id))::text
-			FROM vector_store_generations WHERE gen_key=$2`, vectorStorePrefix, generationID).Scan(&table)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && !table.Valid {
+		byDoc, err := v.pg.ReadChunks(ctx, q, generationID, setKeys)
+		if errors.Is(err, vector.ErrGenerationNotFound) {
 			return result, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("reading pgvector chunks for generation %s: %w", generationID, err)
 		}
-		err = queryInChunks(ctx, q, `SELECT c.doc_key, c.chunk_index, c.embedding::text FROM `+table.String+` c
-			WHERE c.doc_key IN (`, setKeys, func(rows *sql.Rows) error {
-			var key int64
-			var index int
-			var literal string
-			if err := rows.Scan(&key, &index, &literal); err != nil {
-				return err
-			}
-			row, err := parseVectorLiteral(literal)
-			if err != nil {
-				return err
-			}
-			if indexed[key] == nil {
-				indexed[key] = make(map[int][]float32)
-			}
-			indexed[key][index] = row
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		for key, byIndex := range indexed {
-			rows := make([][]float32, len(byIndex))
-			for index, row := range byIndex {
-				if index < 0 || index >= len(rows) {
-					return nil, fmt.Errorf("vector set %d has a gap before row %d", key, index)
+		for key, chunks := range byDoc {
+			rows := make([][]float32, len(chunks))
+			for i, chunk := range chunks {
+				if chunk.ChunkIndex != i {
+					return nil, fmt.Errorf("vector set %d has a gap at row %d", key, i)
 				}
-				rows[index] = row
+				rows[i] = chunk.Vector
 			}
 			result[key] = rows
 		}
 		return result, nil
 	}
-	snapshot, err := v.sqliteReader.Snapshot(ctx, generationID)
-	if err != nil {
-		return nil, fmt.Errorf("opening vector index snapshot: %w", err)
-	}
-	defer func() { _ = snapshot.Close() }()
 	for _, key := range setKeys {
-		chunks, err := snapshot.Chunks(ctx, key)
+		chunks, err := v.sqliteReader.ReadChunks(ctx, q, generationID, key)
+		if errors.Is(err, vector.ErrGenerationNotFound) {
+			return result, nil
+		}
 		if err != nil {
 			return nil, fmt.Errorf("reading vector set %d: %w", key, err)
 		}
@@ -348,26 +372,4 @@ func (v *vectorStore) setVectors(ctx context.Context, q metadataQuerier, generat
 		result[key] = rows
 	}
 	return result, nil
-}
-
-// parseVectorLiteral reads pgvector's text form, such as "[1,0.5,-2]".
-func parseVectorLiteral(literal string) ([]float32, error) {
-	trimmed := strings.TrimSpace(literal)
-	if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
-		return nil, fmt.Errorf("malformed vector literal %q", literal)
-	}
-	body := trimmed[1 : len(trimmed)-1]
-	if body == "" {
-		return nil, nil
-	}
-	parts := strings.Split(body, ",")
-	row := make([]float32, len(parts))
-	for i, part := range parts {
-		var value float32
-		if _, err := fmt.Sscan(strings.TrimSpace(part), &value); err != nil {
-			return nil, fmt.Errorf("malformed vector component %q: %w", part, err)
-		}
-		row[i] = value
-	}
-	return row, nil
 }

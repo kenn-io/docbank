@@ -755,3 +755,75 @@ func TestSearcherWholeSpaceReportsTruncationAtSearchLimit(t *testing.T) {
 	assert.Empty(t, report.Results)
 	assert.True(t, report.Truncated, "rows past the search limit were never scored")
 }
+
+func TestSearcherWholeSpaceReportsTruncationWhenOneDocumentFillsFirstWindow(t *testing.T) {
+	t.Parallel()
+	t.Run("another eligible document sits past the first window", func(t *testing.T) {
+		t.Parallel()
+		searcher, backend, descriptor := widenedSearchFixture(t)
+		doc1 := backend.semantic[0]
+		doc2 := doc1
+		doc2.NodeID = doc1.NodeID + 1
+		doc2.ContentVersionID = "ver-doc-2"
+		doc2.Path = "/doc-2.txt"
+		// Rows 0..63 all belong to doc1; row 64 belongs to doc2.
+		backend.resolve = func(neighbors []vectorindex.Neighbor, limit int) store.SemanticSearchResolution {
+			resolution := store.SemanticSearchResolution{NextNeighbor: len(neighbors)}
+			seen := make(map[int64]bool)
+			for _, neighbor := range neighbors {
+				candidate := doc1
+				if neighbor.InputKey >= "row-064" {
+					candidate = doc2
+				}
+				candidate.InputID = neighbor.InputKey
+				candidate.Score = neighbor.Score
+				if seen[candidate.NodeID] {
+					continue
+				}
+				seen[candidate.NodeID] = true
+				resolution.Candidates = append(resolution.Candidates, candidate)
+				if len(resolution.Candidates) > limit {
+					resolution.Candidates = resolution.Candidates[:limit]
+					resolution.Truncated = true
+					break
+				}
+			}
+			return resolution
+		}
+
+		report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+			ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
+			Authorization: retrievalAuthorization(descriptor)})
+
+		require.NoError(t, err)
+		require.Len(t, report.Results, 1)
+		assert.Equal(t, doc1.NodeID, report.Results[0].Document.NodeID)
+		assert.True(t, report.Truncated, "doc2 at row 64 must mark the 1-document page truncated")
+	})
+
+	t.Run("no other document exists past the first window", func(t *testing.T) {
+		t.Parallel()
+		searcher, backend, descriptor := widenedSearchFixture(t)
+		doc1 := backend.semantic[0]
+		// All 100 rows belong to doc1, so the 1-document page is complete.
+		backend.resolve = func(neighbors []vectorindex.Neighbor, _ int) store.SemanticSearchResolution {
+			resolution := store.SemanticSearchResolution{NextNeighbor: len(neighbors)}
+			if len(neighbors) > 0 && neighbors[0].InputKey == "row-000" {
+				candidate := doc1
+				candidate.InputID = neighbors[0].InputKey
+				candidate.Score = neighbors[0].Score
+				resolution.Candidates = []store.SemanticSearchCandidate{candidate}
+			}
+			return resolution
+		}
+
+		report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+			ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
+			Authorization: retrievalAuthorization(descriptor)})
+
+		require.NoError(t, err)
+		require.Len(t, report.Results, 1)
+		assert.Equal(t, doc1.NodeID, report.Results[0].Document.NodeID)
+		assert.False(t, report.Truncated, "exhausting all rows for the only document must report complete")
+	})
+}

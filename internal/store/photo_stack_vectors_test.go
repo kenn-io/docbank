@@ -51,27 +51,43 @@ func TestPhotoStackVectorReaderFollowsPublishedHeads(t *testing.T) {
 
 func TestPhotoStackDecisionKeepsUnchangedStackAcrossIndexPublication(t *testing.T) {
 	t.Parallel()
-	f := newImageEmbeddingCatalogFixture(t)
-	ids := burstPhotos(t, f.s, 2)
-	index := newCursorIndexFixture(f)
-	for _, id := range ids {
-		index.publish(t, id, []float64{1, 0, 0, 0, 0, 0, 0, 0})
+	for _, tc := range []struct {
+		name    string
+		rebuild bool
+	}{
+		{name: "in-place update", rebuild: false},
+		{name: "generation replacement", rebuild: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newImageEmbeddingCatalogFixture(t)
+			ids := burstPhotos(t, f.s, 2)
+			index := newCursorIndexFixture(f)
+			for _, id := range ids {
+				index.publish(t, id, []float64{1, 0, 0, 0, 0, 0, 0, 0})
+			}
+			before := index.generation(t, "unchanged-before")
+			targets := preparedPhotoTargets(t.Context(), t, f.s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets})
+			vectors, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+			require.NoError(t, err)
+			run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic unrelated photo")
+			require.NoError(t, err)
+			unrelated := stackPhoto(t, f.s, run, "/other/unrelated.jpg", "2024-06-11T12:00:00Z", document.SourceMetadataPrecisionSecond)
+			index.publish(t, unrelated, []float64{1, 0, 0, 0, 0, 0, 0, 0})
+			decision := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: targets, Decision: "current", CurrentID: ids[0]}
+			after := index.publishGeneration(t, "unchanged-after", tc.rebuild)
+			if tc.rebuild {
+				require.NotEqual(t, before.ID, after.ID, "replacement must publish a new generation ID")
+			} else {
+				require.Equal(t, before.ID, after.ID, "in-place update keeps the generation ID")
+			}
+			_, err = f.s.decidePhotoStack(t.Context(), decision, vectors)
+			require.NoError(t, err)
+			flags, err := f.s.LookupPhotoFlags(t.Context(), ids)
+			require.NoError(t, err)
+			require.ElementsMatch(t, []PhotoFlagRow{{AssetID: ids[0], Flag: "pick"}, {AssetID: ids[1], Flag: "reject"}}, flags)
+		})
 	}
-	index.generation(t, "unchanged-before")
-	targets := preparedPhotoTargets(t.Context(), t, f.s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets})
-	vectors, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
-	require.NoError(t, err)
-	run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic unrelated photo")
-	require.NoError(t, err)
-	unrelated := stackPhoto(t, f.s, run, "/other/unrelated.jpg", "2024-06-11T12:00:00Z", document.SourceMetadataPrecisionSecond)
-	index.publish(t, unrelated, []float64{1, 0, 0, 0, 0, 0, 0, 0})
-	decision := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: targets, Decision: "current", CurrentID: ids[0]}
-	index.generation(t, "unchanged-after")
-	_, err = f.s.decidePhotoStack(t.Context(), decision, vectors)
-	require.NoError(t, err)
-	flags, err := f.s.LookupPhotoFlags(t.Context(), ids)
-	require.NoError(t, err)
-	require.ElementsMatch(t, []PhotoFlagRow{{AssetID: ids[0], Flag: "pick"}, {AssetID: ids[1], Flag: "reject"}}, flags)
 }
 
 func TestPhotoStackKeeperSuggestionsForImageSimilarity(t *testing.T) {

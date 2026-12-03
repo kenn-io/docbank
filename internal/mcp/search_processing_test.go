@@ -224,3 +224,10 @@ func TestSearchDocumentsValidatesBeforeSemanticGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchFailureGuidanceForMissingPgvector(t *testing.T) {
+	t.Parallel()
+	guidance := searchFailureGuidance("vector_backend_unavailable")
+	require.Contains(t, guidance, "pgvector")
+	require.NotContains(t, guidance, "--consent", "missing pgvector must not advise building indexes with --consent")
+}
