@@ -18,6 +18,7 @@ type uploadBody struct {
 	io.ReadCloser
 
 	controller *http.ResponseController
+	response   http.ResponseWriter
 	logger     *slog.Logger
 	route      string
 	bytes      int64
@@ -28,9 +29,8 @@ func limitUploadInactivity(w http.ResponseWriter, r *http.Request, logger *slog.
 	if body, ok := r.Body.(*uploadBody); ok {
 		return body
 	}
-	body := &uploadBody{ReadCloser: r.Body, controller: http.NewResponseController(w), logger: logger, route: r.URL.Path}
+	body := &uploadBody{ReadCloser: r.Body, controller: http.NewResponseController(w), response: w, logger: logger, route: r.URL.Path}
 	if err := body.setReadDeadline(time.Time{}); err != nil {
-		w.Header().Set("Connection", "close")
 		writeError(w, uploadError(err))
 		return nil
 	}
@@ -68,6 +68,7 @@ func (b *uploadBody) readError(err error) error {
 
 func (b *uploadBody) setReadDeadline(deadline time.Time) error {
 	if err := b.controller.SetReadDeadline(deadline); err != nil {
+		b.response.Header().Set("Connection", "close")
 		b.logger.Warn("upload inactivity limit unavailable", "route", b.route, "bytes", b.bytes, "error", err)
 		return fmt.Errorf("%w: %w", NewError(http.StatusServiceUnavailable, "unavailable", "upload inactivity limit unavailable"), err)
 	}

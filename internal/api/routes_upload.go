@@ -182,6 +182,9 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 			if err := upload.readError(requireUploadEnvelopeEnd(multipartReader)); err != nil {
 				return errors.Join(err, prepared.Discard(r.Context()))
 			}
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				return errors.Join(err, prepared.Discard(r.Context()))
+			}
 			return commitUpload(r.Context(), d, prepared, payload.commit)
 		})
 	})
