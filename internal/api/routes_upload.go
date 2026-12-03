@@ -71,17 +71,28 @@ func registerUploadOpenAPI(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": response("Idempotent retry converged on the existing node"),
 			"201": response("New file node created"),
+			"408": {Description: "Upload stopped after inactivity", Content: map[string]*huma.MediaType{
+				redactionProblemMediaType: {Schema: errorSchema},
+			}},
+			"503": {Description: "Upload temporarily unavailable", Content: map[string]*huma.MediaType{
+				redactionProblemMediaType: {Schema: errorSchema},
+			}},
 			"default": {Description: "Error", Content: map[string]*huma.MediaType{
-				"application/problem+json": {Schema: errorSchema},
+				redactionProblemMediaType: {Schema: errorSchema},
 			}},
 		},
 	})
 }
 
+func rejectUpload(w http.ResponseWriter, problem *Error) {
+	w.Header().Set("Connection", "close")
+	writeError(w, problem)
+}
+
 func handleUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 	parentID, name, expectedHash, expectedSize, identityErr := parseUploadIdentity(r)
 	if identityErr != nil {
-		writeError(w, identityErr)
+		rejectUpload(w, identityErr)
 		return
 	}
 	var fetch *ingest.URLFetch
@@ -89,7 +100,7 @@ func handleUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 	if raw != "" {
 		fetch = ingest.ParseURLFetch("url", raw)
 		if fetch == nil {
-			writeError(w, NewError(http.StatusUnprocessableEntity, "validation", "invalid URL fetch evidence"))
+			rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation", "invalid URL fetch evidence"))
 			return
 		}
 	}
@@ -138,33 +149,36 @@ type uploadPayload struct {
 // receiveUpload reads one multipart file and runs payload's steps under the
 // mutation gate. It writes any error response and reports whether commit ran.
 func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payload uploadPayload) bool {
+	upload := limitUploadInactivity(w, r, d.Logger)
+	if upload == nil {
+		return false
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, payload.expectedSize+uploadMultipartOverhead)
 	multipartReader, readErr := r.MultipartReader()
 	if readErr != nil {
-		writeError(w, NewError(http.StatusUnsupportedMediaType, "validation",
+		rejectUpload(w, NewError(http.StatusUnsupportedMediaType, "validation",
 			"upload requires multipart/form-data: "+readErr.Error()))
 		return false
 	}
 	part, readErr := multipartReader.NextPart()
-	if readErr != nil {
-		writeError(w, uploadMultipartReadError(readErr, "upload requires exactly one file part"))
+	if readErr = upload.readError(readErr); readErr != nil {
+		rejectUpload(w, uploadMultipartReadError(readErr, "upload requires exactly one file part"))
 		return false
 	}
-	defer func() { _ = part.Close() }()
 	if part.FormName() != "file" || part.FileName() == "" {
-		writeError(w, NewError(http.StatusUnprocessableEntity, "validation",
+		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation",
 			"first multipart part must be a file field named \"file\""))
 		return false
 	}
 	partName, normalizeErr := store.NormalizeName(part.FileName())
 	if normalizeErr != nil || partName != payload.name {
-		writeError(w, NewError(http.StatusUnprocessableEntity, "validation",
+		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation",
 			fmt.Sprintf("multipart filename %q must equal requested name %q", part.FileName(), payload.name)))
 		return false
 	}
 	mimeType, mimeErr := uploadMediaType(part.Header.Get("Content-Type"))
 	if mimeErr != nil {
-		writeError(w, NewError(http.StatusUnprocessableEntity, "validation", mimeErr.Error()))
+		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation", mimeErr.Error()))
 		return false
 	}
 	opErr := g.mutate(r.Context(), func() error {
@@ -175,14 +189,17 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 			if prepareErr != nil {
 				return prepareErr
 			}
-			if err := requireUploadEnvelopeEnd(multipartReader); err != nil {
+			if err := upload.readError(requireUploadEnvelopeEnd(multipartReader)); err != nil {
+				return errors.Join(err, prepared.Discard(r.Context()))
+			}
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
 				return errors.Join(err, prepared.Discard(r.Context()))
 			}
 			return commitUpload(r.Context(), d, prepared, payload.commit)
 		})
 	})
 	if opErr != nil {
-		writeError(w, uploadError(opErr))
+		rejectUpload(w, uploadError(upload.readError(opErr)))
 		return false
 	}
 	return true
@@ -249,6 +266,9 @@ func requireUploadEnvelopeEnd(multipartReader *multipart.Reader) error {
 }
 
 func uploadMultipartReadError(err error, detail string) *Error {
+	if problem, ok := errors.AsType[*Error](err); ok {
+		return problem
+	}
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return NewError(http.StatusRequestEntityTooLarge, "too_large", detail+": "+err.Error())
 	}

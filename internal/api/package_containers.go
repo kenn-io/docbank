@@ -45,6 +45,10 @@ func packageOwnedContainer(r *http.Request, d Deps) (store.MailboxContainer, err
 }
 
 func writePackageContainerError(w http.ResponseWriter, err error) {
+	if problem, ok := errors.AsType[*Error](err); ok {
+		writeError(w, problem)
+		return
+	}
 	if errors.Is(err, store.ErrMailboxInvalid) || errors.Is(err, store.ErrMailboxLimit) || errors.Is(err, store.ErrMailboxConflict) || errors.Is(err, store.ErrNotFound) {
 		writeMailboxError(w, err)
 		return
@@ -96,6 +100,9 @@ func registerPackageContainerRoutes(mux *http.ServeMux, d Deps, g *gate) {
 		size, err := strconv.ParseInt(r.Header.Get(BlobSizeHeader), 10, 64)
 		if err != nil || size < 1 || size > store.MailboxChunkBytes {
 			writePackageContainerError(w, store.ErrMailboxInvalid)
+			return
+		}
+		if limitUploadInactivity(w, r, d.Logger) == nil {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, size+1)

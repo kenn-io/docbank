@@ -35,6 +35,14 @@ import (
 	"uuid"
 )
 
+type recordingPushWriter struct {
+	*httptest.ResponseRecorder
+
+	underlying http.ResponseWriter
+}
+
+func (w *recordingPushWriter) Unwrap() http.ResponseWriter { return w.underlying }
+
 type fixture struct {
 	connection *daemonconn.Connection
 	baseURL    string
@@ -59,7 +67,7 @@ type fixture struct {
 	// afterDroppedCommit runs once the daemon has answered a dropped upload,
 	// with that answer's status, and before the connection is closed.
 	afterDroppedCommit atomic.Pointer[func(status int)]
-	// unavailable answers that many upcoming push uploads with 503.
+	// unavailable is the status for the next refused upload.
 	unavailable atomic.Int64
 	// impostor makes the endpoint behave like a listener that captured the
 	// port: it cannot prove the key and records what it receives.
@@ -164,14 +172,15 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 			if hook := f.onUpload.Swap(nil); hook != nil {
 				(*hook)()
 			}
-			if f.unavailable.Load() > 0 {
-				f.unavailable.Add(-1)
-				http.Error(w, "synthetic outage", http.StatusServiceUnavailable)
+			if status := f.unavailable.Swap(0); status != 0 {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(int(status))
+				_, _ = fmt.Fprintf(w, `{"status":%d,"code":"upload_timeout","detail":"upload stopped after inactivity"}`, status)
 				return
 			}
 			if hook := f.afterUpload.Swap(nil); hook != nil {
 				recorded := httptest.NewRecorder()
-				server.Handler().ServeHTTP(recorded, r)
+				server.Handler().ServeHTTP(&recordingPushWriter{ResponseRecorder: recorded, underlying: w}, r)
 				(*hook)(recorded)
 				maps.Copy(w.Header(), recorded.Header())
 				w.WriteHeader(recorded.Code)
@@ -182,7 +191,7 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 			truncateReceipt := f.truncateReceipt.Swap(false)
 			if f.drop.Swap(false) || truncateReceipt {
 				recorded := httptest.NewRecorder()
-				server.Handler().ServeHTTP(recorded, r)
+				server.Handler().ServeHTTP(&recordingPushWriter{ResponseRecorder: recorded, underlying: w}, r)
 				if hook := f.afterDroppedCommit.Swap(nil); hook != nil {
 					(*hook)(recorded.Code)
 				}
@@ -744,27 +753,32 @@ func TestPushContinuesPastARejectedFile(t *testing.T) {
 
 func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		f.unavailable.Store(1)
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
-		opts := options(dir)
-		opts.Watch = true
-		opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
-		opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
-		events := make(chan string, 4)
-		opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
-		assert.Equal(t, "added", next(t, events, "an upload"))
-		assert.EqualValues(t, 2, f.uploads.Load(), "the refused upload is retried")
-		assert.Empty(t, done, "an unavailable daemon does not end watch mode")
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
-	})
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusRequestTimeout} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				f.unavailable.Store(int64(status))
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+				opts := options(dir)
+				opts.Watch = true
+				opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
+				opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
+				events := make(chan string, 4)
+				opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+				assert.Equal(t, "added", next(t, events, "an upload"))
+				assert.EqualValues(t, 2, f.uploads.Load(), "the refused upload is retried")
+				assert.Empty(t, done, "a failed upload does not end watch mode")
+				cancel()
+				require.ErrorIs(t, <-done, context.Canceled)
+			})
+		})
+	}
 }
 
 func TestPushRefusesTheNameOfAConfiguredDaemonWatch(t *testing.T) {

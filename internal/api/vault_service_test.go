@@ -2,10 +2,18 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/require"
@@ -14,6 +22,8 @@ import (
 	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/store"
 )
+
+type opaqueResponseWriter struct{ http.ResponseWriter }
 
 func vaultServiceDeps(t *testing.T, capabilities ...VaultCapability) VaultServiceDeps {
 	t.Helper()
@@ -90,4 +100,295 @@ func TestHostedForwardingKeepsEachVaultRouteTimeout(t *testing.T) {
 		}
 	}
 	require.Positive(t, exempt)
+}
+
+func TestVaultServiceRejectsStalledBodyWithoutDeadlineSupport(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		deps := vaultServiceDeps(t, VaultUpload)
+		service, err := NewVaultService(deps)
+		require.NoError(t, err)
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			service.Handler().ServeHTTP(opaqueResponseWriter{w}, r)
+		}))
+		reader, writer := io.Pipe()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("http://example.com/api/v1/uploads?parent_id=%d&name=test.txt", deps.Store.RootID()), reader)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+		req.Header.Set(BlobHashHeader, fmt.Sprintf("%x", sha256.Sum256([]byte("hello"))))
+		req.Header.Set(BlobSizeHeader, "5")
+		done := make(chan *http.Response, 1)
+		go func() { resp, _ := server.Client().Do(req); done <- resp }()
+		_, err = io.WriteString(writer, "--test\r\n")
+		require.NoError(t, err)
+		synctest.Wait()
+		select {
+		case resp := <-done:
+			require.NotNil(t, resp)
+			require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+			_ = resp.Body.Close()
+			_ = writer.Close()
+		default:
+			_ = writer.Close()
+			resp := <-done
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			t.Fatal("server waited for the rest of the request body")
+		}
+	})
+}
+
+type rejectingUploadDeadlineWriter struct{ http.ResponseWriter }
+
+func (w rejectingUploadDeadlineWriter) SetReadDeadline(deadline time.Time) error {
+	if !deadline.IsZero() {
+		return errors.New("cannot set read deadline")
+	}
+	return http.NewResponseController(w.ResponseWriter).SetReadDeadline(deadline)
+}
+
+func TestVaultServiceRejectsStalledBodyWhenDeadlineInstallationFails(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		deps := vaultServiceDeps(t, VaultUpload)
+		service, err := NewVaultService(deps)
+		require.NoError(t, err)
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			service.Handler().ServeHTTP(rejectingUploadDeadlineWriter{w}, r)
+		}))
+		reader, writer := io.Pipe()
+		defer func() { _ = writer.Close() }()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("http://example.com/api/v1/uploads?parent_id=%d&name=test.txt", deps.Store.RootID()), reader)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+		req.Header.Set(BlobHashHeader, fmt.Sprintf("%x", sha256.Sum256([]byte("hello"))))
+		req.Header.Set(BlobSizeHeader, "5")
+		done := make(chan *http.Response, 1)
+		go func() { resp, _ := server.Client().Do(req); done <- resp }()
+		_, err = io.WriteString(writer, "--test\r\n")
+		require.NoError(t, err)
+		synctest.Wait()
+		select {
+		case resp := <-done:
+			require.NotNil(t, resp)
+			require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+			_ = resp.Body.Close()
+		default:
+			_ = writer.Close()
+			resp := <-done
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			t.Fatal("server waited for the rest of the request body")
+		}
+	})
+}
+
+func TestVaultServiceTimesOutAfterMultipartEndWithoutFinalChunk(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		deps := vaultServiceDeps(t, VaultUpload)
+		service, err := NewVaultService(deps)
+		require.NoError(t, err)
+		server := httptest.NewTestServer(t, service.Handler())
+		reader, writer := io.Pipe()
+		defer func() { _ = writer.Close() }()
+		name := strings.Repeat("a", 4000)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("http://example.com/api/v1/uploads?parent_id=%d&name=%s", deps.Store.RootID(), name), reader)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+		req.Header.Set(BlobHashHeader, fmt.Sprintf("%x", sha256.Sum256([]byte("hello"))))
+		req.Header.Set(BlobSizeHeader, "5")
+		done := make(chan *http.Response, 1)
+		go func() { resp, _ := server.Client().Do(req); done <- resp }()
+		_, err = fmt.Fprintf(writer, "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n\r\nhello\r\n--test--\r\n", name)
+		require.NoError(t, err)
+		synctest.Wait()
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		select {
+		case resp := <-done:
+			require.NotNil(t, resp)
+			require.Equal(t, http.StatusRequestTimeout, resp.StatusCode)
+			_ = resp.Body.Close()
+		default:
+			_ = writer.Close()
+			resp := <-done
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			t.Fatal("server waited for the final HTTP chunk")
+		}
+	})
+}
+
+func TestVaultServiceAcceptsCompletedMultipartWithLongName(t *testing.T) {
+	t.Parallel()
+	deps := vaultServiceDeps(t, VaultUpload)
+	service, err := NewVaultService(deps)
+	require.NoError(t, err)
+	server := httptest.NewServer(service.Handler())
+	t.Cleanup(server.Close)
+	name := strings.Repeat("a", 4000)
+	body := fmt.Sprintf("--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n\r\nhello\r\n--test--\r\n", name)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("%s/api/v1/uploads?parent_id=%d&name=%s", server.URL, deps.Store.RootID(), name), strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+	req.Header.Set(BlobHashHeader, fmt.Sprintf("%x", sha256.Sum256([]byte("hello"))))
+	req.Header.Set(BlobSizeHeader, "5")
+	resp, err := server.Client().Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+}
+
+func TestVaultServiceRejectsStalledMismatchedLongFilename(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		deps := vaultServiceDeps(t, VaultUpload)
+		finished := make(chan struct{})
+		deps.Mutate = func(_ context.Context, fn func() error) error {
+			defer close(finished)
+			return fn()
+		}
+		service, err := NewVaultService(deps)
+		require.NoError(t, err)
+		server := httptest.NewTestServer(t, service.Handler())
+		reader, writer := io.Pipe()
+		defer func() { _ = writer.Close() }()
+		name := strings.Repeat("a", 4000)
+		filename := strings.Repeat("b", 4000)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("http://example.com/api/v1/uploads?parent_id=%d&name=%s", deps.Store.RootID(), name), reader)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+		req.Header.Set(BlobHashHeader, fmt.Sprintf("%x", sha256.Sum256([]byte("hello"))))
+		req.Header.Set(BlobSizeHeader, "5")
+		done := make(chan *http.Response, 1)
+		go func() { resp, _ := server.Client().Do(req); done <- resp }()
+		_, err = fmt.Fprintf(writer, "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n\r\nhello\r\n--test--\r\n", filename)
+		require.NoError(t, err)
+		synctest.Wait()
+		select {
+		case resp := <-done:
+			require.NotNil(t, resp)
+			require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+			_ = resp.Body.Close()
+		case <-time.After(5 * time.Minute):
+			_ = writer.Close()
+			resp := <-done
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			t.Fatal("server waited for the unfinished request body")
+		}
+		select {
+		case <-finished:
+		default:
+			t.Fatal("upload held the mutation lock after rejection")
+		}
+	})
+}
+
+func TestVaultServiceRejectsStalledMismatchedFilename(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		deps := vaultServiceDeps(t, VaultUpload)
+		var mu sync.Mutex
+		entered := make(chan struct{}, 1)
+		deps.Mutate = func(_ context.Context, fn func() error) error {
+			mu.Lock()
+			defer mu.Unlock()
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			return fn()
+		}
+		service, err := NewVaultService(deps)
+		require.NoError(t, err)
+		server := httptest.NewTestServer(t, service.Handler())
+		reader, writer := io.Pipe()
+		defer func() { _ = writer.Close() }()
+		name := "a.txt"
+		filename := "b.txt"
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("http://example.com/api/v1/uploads?parent_id=%d&name=%s", deps.Store.RootID(), name), reader)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+		req.Header.Set(BlobHashHeader, fmt.Sprintf("%x", sha256.Sum256([]byte("hello"))))
+		req.Header.Set(BlobSizeHeader, "5")
+		done := make(chan *http.Response, 1)
+		go func() { resp, _ := server.Client().Do(req); done <- resp }()
+		_, err = fmt.Fprintf(writer, "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n\r\nhello", filename)
+		require.NoError(t, err)
+		<-entered
+		competingWrite := make(chan error, 1)
+		go func() { competingWrite <- deps.Mutate(t.Context(), func() error { return nil }) }()
+		synctest.Wait()
+		select {
+		case resp := <-done:
+			require.NotNil(t, resp)
+			require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+			_ = resp.Body.Close()
+		case <-time.After(time.Second):
+			_ = writer.Close()
+			resp := <-done
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			t.Fatal("server waited for the unfinished request body")
+		}
+		select {
+		case err := <-competingWrite:
+			require.NoError(t, err)
+		default:
+			t.Fatal("competing write remained blocked after rejection")
+		}
+	})
+}
+
+func TestVaultServiceRejectsStalledInvalidLongName(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		deps := vaultServiceDeps(t, VaultUpload)
+		finished := make(chan struct{})
+		deps.Mutate = func(_ context.Context, fn func() error) error {
+			defer close(finished)
+			return fn()
+		}
+		service, err := NewVaultService(deps)
+		require.NoError(t, err)
+		server := httptest.NewTestServer(t, service.Handler())
+		reader, writer := io.Pipe()
+		defer func() { _ = writer.Close() }()
+		name := strings.Repeat("a", 4000) + "%2Fbad"
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("http://example.com/api/v1/uploads?parent_id=%d&name=%s", deps.Store.RootID(), name), reader)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+		req.Header.Set(BlobHashHeader, fmt.Sprintf("%x", sha256.Sum256([]byte("hello"))))
+		req.Header.Set(BlobSizeHeader, "5")
+		done := make(chan *http.Response, 1)
+		go func() { resp, _ := server.Client().Do(req); done <- resp }()
+		_, err = io.WriteString(writer, "--test\r\n")
+		require.NoError(t, err)
+		synctest.Wait()
+		select {
+		case resp := <-done:
+			require.NotNil(t, resp)
+			require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+			_ = resp.Body.Close()
+		case <-time.After(5 * time.Minute):
+			_ = writer.Close()
+			resp := <-done
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			t.Fatal("server waited for the unfinished request body")
+		}
+		select {
+		case <-finished:
+		default:
+			t.Fatal("upload held the mutation lock after rejection")
+		}
+	})
 }

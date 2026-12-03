@@ -163,6 +163,9 @@ func registerMailboxRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 			writeMailboxError(w, store.ErrMailboxInvalid)
 			return
 		}
+		if limitUploadInactivity(w, r, d.Logger) == nil {
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, size)
 		err = g.mutate(r.Context(), func() error {
 			return service.UploadChunk(r.Context(), mailboxOwner(d), r.PathValue("id"), index, r.Header.Get(BlobHashHeader), size, r.Body)
@@ -326,6 +329,9 @@ func registerMailboxTransferRoutes(mux *http.ServeMux, d Deps, g *gate, service 
 		}
 		if err != nil || request.Size < 1 || request.Size > 128<<20 {
 			writeMailboxError(w, store.ErrMailboxInvalid)
+			return
+		}
+		if limitUploadInactivity(w, r, d.Logger) == nil {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, request.Size)
