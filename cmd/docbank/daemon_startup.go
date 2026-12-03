@@ -569,6 +569,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	vault := &daemonVault{
 		srv: srv,
 		pendingIdle: func(ctx context.Context) (bool, error) {
+			if processingService.PendingEmbeddingRetries() {
+				return true, nil
+			}
 			for _, lane := range lanes {
 				pending, err := lane.Pending(ctx)
 				if pending || err != nil {

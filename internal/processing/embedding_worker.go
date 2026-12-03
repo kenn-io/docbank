@@ -346,6 +346,19 @@ func (holds *embeddingAuthorizationHolds) registerEndpoint(descriptor, endpoint 
 	holds.mu.Unlock()
 }
 
+// PendingEmbeddingRetries reports credential waits with eligible work.
+func (service *Service) PendingEmbeddingRetries() bool {
+	holds := service.embeddings.holds
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	for key, deadline := range holds.items {
+		if !holds.hidden[key].Equal(deadline) {
+			return true
+		}
+	}
+	return false
+}
+
 func (holds *embeddingAuthorizationHolds) held(key embeddingCredential, now time.Time) bool {
 	holds.mu.Lock()
 	global := key

@@ -224,6 +224,7 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 		require.NoError(t, err)
 		registry := NewEmbeddingRuntimeRegistry()
 		require.NoError(t, registry.Register(request.Descriptor.Fingerprint, runtime))
+		service := &Service{embeddings: registry}
 		config.Runtime = registry
 		now := time.Now().UTC().Add(time.Second)
 		config.Clock = func() time.Time { return now }
@@ -243,6 +244,7 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 		synctest.Wait()
 		require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
 		require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, "embedding provider")
+		require.True(t, service.PendingEmbeddingRetries(), "a rejected key keeps the daemon alive for its retry")
 		version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
 		require.NoError(t, err)
 		_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
@@ -251,6 +253,7 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 		wake <- struct{}{}
 		synctest.Wait()
 		require.Empty(t, supervisor.Snapshot()[0].ErrorSummary)
+		require.False(t, service.PendingEmbeddingRetries(), "retiring the only eligible document permits idle shutdown")
 		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
 		require.NoError(t, err)
 		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "new.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
@@ -266,6 +269,7 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 		synctest.Wait()
 		require.Equal(t, 1, fake.runtime.callCount(request.BindingID), "a new document must respect the existing hold")
 		require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, "embedding provider")
+		require.True(t, service.PendingEmbeddingRetries())
 		now = now.Add(time.Hour)
 		wake <- struct{}{}
 		synctest.Wait()
@@ -273,6 +277,7 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
 		require.NoError(t, err)
 		require.Equal(t, "completed", status.State)
+		require.False(t, service.PendingEmbeddingRetries(), "a successful retry permits idle shutdown")
 		require.NoError(t, supervisor.Shutdown(t.Context()))
 	})
 }
