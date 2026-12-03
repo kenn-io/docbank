@@ -1484,7 +1484,7 @@ func configureProcessingTestServiceWithProviders(t *testing.T, rendition documen
 		deps.Gate = gate
 		classifiers := map[string]func(error) (processing.EmbeddingProviderFailure, time.Duration){}
 		if classifier, ok := embedding.(interface {
-			Classify(error) (processing.EmbeddingProviderFailure, time.Duration)
+			Classify(err error) (processing.EmbeddingProviderFailure, time.Duration)
 		}); ok {
 			classifiers["semantic"] = classifier.Classify
 		}
