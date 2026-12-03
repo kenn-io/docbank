@@ -923,3 +923,51 @@ it("shows restart recovery instructions for watched folders", async () => {
     "open Docbank from Kenn or run docbank web",
   );
 });
+
+it.each(["save", "remove"])("keeps the form open during a pending %s", async (action) => {
+  const folder = {
+    name: "inbox",
+    source: "/imports",
+    destination: "/Inbox",
+    tags: [],
+    exclude: [],
+    exclude_patterns: [],
+    default_excludes: true,
+  };
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => (finish = resolve));
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [folder], revision: "one", restart_required: false }),
+    "PUT /api/v1/settings/watches": () => pending,
+    "DELETE /api/v1/settings/watches": () => pending,
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.click(
+    screen.getByRole("button", { name: action === "save" ? "Save" : "Remove folder" }),
+  );
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", true);
+  finish(
+    Response.json({
+      items: action === "save" ? [folder] : [],
+      revision: "two",
+      restart_required: true,
+    }),
+  );
+  expect(await screen.findByText("Restart required")).toBeTruthy();
+});
+
+it("explains reused watched-folder names when adding", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: false }),
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  expect(
+    screen.getByText(
+      "Reusing a name can update documents with matching paths. Use a new name for an unrelated folder.",
+    ),
+  ).toBeTruthy();
+});
