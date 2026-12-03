@@ -14,9 +14,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/web"
 )
 
 func TestRestartOpenWebOpensSignedInWindow(t *testing.T) {
+	if !web.Available() {
+		t.Skip("frontend assets are not embedded")
+	}
 	bin := buildDocbank(t)
 	root := t.TempDir()
 	openerDir := t.TempDir()
