@@ -105,7 +105,7 @@ func TestAutomaticWatchReconciliationRejectsRevokedWatchConsent(t *testing.T) {
 		t.Helper()
 		tx, txErr := s.db.BeginTx(t.Context(), nil)
 		require.NoError(t, txErr)
-		got, checkErr := canReconcileChunkGeneration(t.Context(), tx, record.InputGeneration, binding, time.Now().UTC())
+		got, checkErr := canReconcileChunkGeneration(t.Context(), tx, record.InputGeneration, binding, []string{"watch"}, time.Now().UTC())
 		require.NoError(t, errors.Join(checkErr, tx.Rollback()))
 		assert.Equal(t, want, got)
 	}

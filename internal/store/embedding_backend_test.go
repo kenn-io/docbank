@@ -83,6 +83,7 @@ func checkEmbeddingWatchReconciliationRespectsCurrentRoutingAndConsentPostgres(t
 		return result.Enqueued
 	}
 
+	require.Zero(t, reconcile(nil), "the global worker has no current routed watch names and must fail closed")
 	require.Zero(t, reconcile([]string{"inbox"}), "revoked watch consent must block recovery")
 	_, err = s.GrantConsent(ctx, grantRequestForAuthorization(authorization, nil))
 	require.NoError(t, err)

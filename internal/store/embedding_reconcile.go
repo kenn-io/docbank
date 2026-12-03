@@ -357,6 +357,9 @@ func exactEmbeddingHeadExistsTx(ctx context.Context, tx *sql.Tx, versionID, prof
 // immutable generation bytes may be reused by explicit and watch jobs, with
 // each job bound to its own consent grant.
 func watchSourceMatchesGenerationTx(ctx context.Context, tx *sql.Tx, generation EmbeddingInputGenerationRecord, watchNames []string, postgres bool) (bool, error) {
+	if len(watchNames) == 0 {
+		return false, nil
+	}
 	args := []any{generation.SourceVersionID}
 	filter := ""
 	if len(watchNames) != 0 {
@@ -389,9 +392,9 @@ func generationHasConsentLaneJobTx(ctx context.Context, tx *sql.Tx, generationID
 // canReconcileChunkGeneration is retained for catalog-level checks and tests.
 // Recovery itself selects each grant lane independently in ReconcileEmbeddingJobs.
 func canReconcileChunkGeneration(ctx context.Context, tx *sql.Tx, generation EmbeddingInputGenerationRecord,
-	binding document.EmbeddingBindingV1, at time.Time,
+	binding document.EmbeddingBindingV1, watchNames []string, at time.Time,
 ) (bool, error) {
-	matched, err := watchSourceMatchesGenerationTx(ctx, tx, generation, nil, false)
+	matched, err := watchSourceMatchesGenerationTx(ctx, tx, generation, watchNames, false)
 	if err != nil || !matched {
 		return false, err
 	}
