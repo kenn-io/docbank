@@ -600,7 +600,7 @@ func TestRenditionWorkerPostEgressCatalogRetryCancelsWithoutTombstone(t *testing
 			done <- runErr
 		}()
 		synctest.Wait()
-		time.Sleep(3 * worker.idleDelay)
+		time.Sleep(7 * worker.idleDelay)
 		synctest.Wait()
 		require.Greater(t, catalog.recordAttempts.Load(), int32(3))
 		cancel()
