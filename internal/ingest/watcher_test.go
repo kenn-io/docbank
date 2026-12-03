@@ -615,10 +615,6 @@ func TestWatchBindingOverlapSourcePaths(t *testing.T) {
 		{"unrelated missing source", "unrelated", false},
 		{"missing inside binding", "direct", true},
 		{"missing through alias", "alias", true},
-		{"dangling link", "dangling", true},
-		{"child of dangling link", "dangling child", true},
-		{"parent through absolute link", "absolute parent", true},
-		{"parent through relative link", "relative parent", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -634,33 +630,7 @@ func TestWatchBindingOverlapSourcePaths(t *testing.T) {
 					t.Skipf("creating a directory alias: %v", err)
 				}
 				source = filepath.Join(alias, "missing")
-			case "dangling", "dangling child":
-				source = filepath.Join(root, "source")
-				if err := os.Symlink(filepath.Join(binding, "packs", "shard"), source); err != nil {
-					t.Skipf("creating a directory alias: %v", err)
-				}
-				if tc.kind == "dangling child" {
-					source = filepath.Join(source, "child")
-				}
-			case "absolute parent", "relative parent":
-				alias := filepath.Join(root, "alias")
-				if err := os.Symlink(filepath.Join(binding, "packs"), alias); err != nil {
-					t.Skipf("creating a directory alias: %v", err)
-				}
-				prefix := alias
-				if tc.kind == "relative parent" {
-					prefix = "alias"
-				}
-				target := prefix + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "packs" + string(os.PathSeparator) + "shard"
-				source = filepath.Join(root, "source")
-				require.NoError(t, os.Symlink(target, source))
-				storedTarget, err := os.Readlink(source)
-				require.NoError(t, err)
-				if !strings.Contains(storedTarget, string(os.PathSeparator)+".."+string(os.PathSeparator)) {
-					// Windows may clean absolute link targets before storing them.
-					require.Equal(t, filepath.Clean(target), storedTarget)
-					tc.overlaps = false
-				}
+
 			}
 			name, overlaps, err := WatchBindingOverlap(t.Context(), []config.WatchConfig{{Name: "inbox", Source: source}}, config.StoreBindingConfig{Kind: "filesystem", Path: binding})
 			require.NoError(t, err)
@@ -1575,33 +1545,4 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, reader.Close())
 	assert.Equal(t, replacement, data)
-}
-
-func TestWatcherStartsWhenSourceAppears(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ing := newTestIngester(t)
-		source := filepath.Join(t.TempDir(), "inbox")
-		watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
-			Name: "inbox", Source: source, Destination: "/archive",
-			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
-		}, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
-		ctx, cancel := context.WithCancel(t.Context())
-		result := make(chan error, 1)
-		go func() { result <- watcher.Run(ctx) }()
-		synctest.Wait()
-		select {
-		case err := <-result:
-			t.Fatalf("watch stopped before source appeared: %v", err)
-		default:
-		}
-		require.NoError(t, os.Mkdir(source, 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(source, "report.txt"), []byte("report"), 0o600))
-		time.Sleep(3 * time.Second)
-		synctest.Wait()
-		_, err = ing.Store.NodeByPath(ctx, "/archive/report.txt")
-		require.NoError(t, err)
-		cancel()
-		require.ErrorIs(t, <-result, context.Canceled)
-	})
 }

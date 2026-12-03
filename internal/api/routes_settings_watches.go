@@ -119,7 +119,6 @@ func registerSettingsWatches(api huma.API, d Deps) {
 			if err := config.PublishWindowSettings(d.VaultRoot, candidate); err != nil {
 				return nil, err
 			}
-			d.Settings.rememberWatches(cfg.Watches)
 			result := watchSettingsResult(cfg, d.Cfg)
 			return &savedWatchesOutput{ETag: `"` + result.Revision + `"`, Body: result}, nil
 		})

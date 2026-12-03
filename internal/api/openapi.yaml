@@ -31535,7 +31535,7 @@ paths:
       summary: Resolve exact current live document search authority
   /api/v1/push/sources:
     get:
-      description: Pages through one push name's cursors in source_ref byte order. Before a push accepts a source, the cursor of a daemon watch with the same name and source_ref stands in for it. A cursor can differ from its node's current version. A push name that matches a saved or running watch is refused with push_name_in_use.
+      description: Pages through one push name's cursors in source_ref byte order. Before a push accepts a source, the cursor of a daemon watch with the same name and source_ref stands in for it. A cursor can differ from its node's current version. A push name that matches a configured daemon watch is refused with push_name_in_use.
       operationId: listPushSources
       parameters:
         - explode: false
