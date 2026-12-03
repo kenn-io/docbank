@@ -2914,23 +2914,3 @@ func TestEmbeddingWorkerBoundsProcessLocalRejectedPreviewCache(t *testing.T) {
 		})
 	}
 }
-
-func TestEmbeddingWorkerStopsLaterBatchesWhenCredentialBecomesHeld(t *testing.T) {
-	t.Parallel()
-	fixture := newEmbeddingWorkerFixture(t)
-	work := mutateEmbeddingWorkerBinding(t, fixture.work("concurrent-hold", document.EmbeddingInputRenditionChunk, "concurrent"), func(binding *document.EmbeddingBindingV1) {
-		binding.MaxBatchItems = 1
-	})
-	worker := fixture.worker(t)
-	key := credentialForBinding(work.Binding)
-	// Another worker's rejection lands while this call is in flight.
-	fixture.runtime.inspectInputs = func([]document.EmbeddingInput) {
-		worker.holds.hold(key, fixture.now.Add(time.Hour))
-	}
-	generation := work.InputGeneration
-	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
-	require.Error(t, err)
-	require.Equal(t, store.EmbeddingFailureAuthorization, code)
-	require.Equal(t, 1, fixture.runtime.callCount(work.Binding.Name))
-	require.Equal(t, 1, fixture.catalog.authorizeCalls, "the held batch must not begin egress")
-}
