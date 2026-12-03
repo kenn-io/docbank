@@ -271,6 +271,7 @@ func (err *renditionWorkerFatalError) Error() string     { return err.cause.Erro
 func (err *renditionWorkerFatalError) Unwrap() error     { return err.cause }
 func (err *renditionWorkerRetryableError) Error() string { return err.cause.Error() }
 func (err *renditionWorkerRetryableError) Unwrap() error { return err.cause }
+func (err *renditionArtifactCatalogError) Unwrap() error { return err.error }
 
 func renditionWorkerFatal(err error) error {
 	if err == nil {
@@ -648,14 +649,14 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		if err == nil {
 			break
 		}
+		if errors.Is(err, store.ErrRenditionJobFenced) {
+			return true, err
+		}
 		if _, ok := errors.AsType[*renditionArtifactCatalogError](err); ok {
 			if err := waitRetry(ctx, err, &delay); err != nil {
 				return true, err
 			}
 			continue
-		}
-		if errors.Is(err, store.ErrRenditionJobFenced) {
-			return true, err
 		}
 		if isRenditionWorkerFatal(err) || isRenditionWorkerRetryable(err) {
 			return true, err
@@ -805,10 +806,14 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 			if err := store.ValidateRenditionBuildRecord(staged.Build); err != nil {
 				return err
 			}
-			return worker.retryCatalog(ctx, func() error {
+			err := worker.catalogOnce(ctx, func() error {
 				return worker.catalog.StageRenditionJobBuild(
 					ctx, claim, staged.Build, worker.clock().UTC())
 			})
+			if err != nil {
+				return &renditionArtifactCatalogError{err}
+			}
+			return nil
 		})
 	})
 }
