@@ -1516,7 +1516,10 @@ CREATE INDEX IF NOT EXISTS embedding_jobs_ready
     ON embedding_jobs(state,available_at,job_id);
 
 CREATE INDEX IF NOT EXISTS embedding_jobs_failure_state
-    ON embedding_jobs(failure_code,state,available_at,job_id);
+    ON embedding_jobs(vector_space_id,failure_code,state,available_at,job_id);
+
+CREATE INDEX IF NOT EXISTS embedding_jobs_vector_state_ready
+    ON embedding_jobs(vector_space_id,state,available_at,job_id);
 
 CREATE INDEX IF NOT EXISTS embedding_jobs_generation
     ON embedding_jobs(generation_id);

@@ -495,6 +495,91 @@ func checkEmbeddingProviderRetryPendingPlan(t *testing.T, open func(*testing.T) 
 	require.NoError(t, err)
 }
 
+func checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
+	request := embeddingJobTestRequest(t, s, version, profile, "stale-retry-lookup")
+	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	idExpression := "printf('%064x',i)"
+	if s.postgresSchema != "" {
+		idExpression = "lpad(to_hex(i),64,'0')"
+	}
+	_, err = s.db.ExecContext(t.Context(), `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<20000)
+		INSERT INTO embedding_jobs (job_id,vault_uid,content_version_id,profile_fingerprint,binding_id,input_kind,generation_id,
+			vector_space_id,principal,scope,authorization_grant_id,authorization_incarnation_id,authorization_revocation_fence,
+			state,available_at,failure_code,created_at,updated_at)
+		SELECT `+idExpression+`,vault_uid,content_version_id,profile_fingerprint,binding_id,input_kind,generation_id,
+			vector_space_id,principal,scope,authorization_grant_id,authorization_incarnation_id,authorization_revocation_fence+i,
+			'failed',available_at,'provider_unavailable',created_at,updated_at
+		FROM seq CROSS JOIN embedding_jobs WHERE job_id=$1`, job.ID)
+	require.NoError(t, err)
+	fingerprints := []string{testSHA256([]byte("different runtime"))}
+	pending, err := s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
+	require.NoError(t, err)
+	require.False(t, pending)
+	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "stale-probe", time.Now().UTC(), time.Minute, fingerprints)
+	require.NoError(t, err)
+	require.False(t, found)
+	err = s.withReadTx(t.Context(), func(tx *sql.Tx) error {
+		prefix := "EXPLAIN QUERY PLAN "
+		if s.postgresSchema != "" {
+			if _, err := tx.ExecContext(t.Context(), "SET LOCAL enable_seqscan=off"); err != nil {
+				return err
+			}
+			prefix = "EXPLAIN (COSTS OFF) "
+		}
+		executable := `["` + fingerprints[0] + `"]`
+		now := time.Now().UTC().Format(timestampLayout)
+		for _, query := range []struct {
+			name string
+			sql  string
+			args []any
+		}{
+			{"status", s.embeddingProviderRetryPendingSQL(), []any{executable}},
+			{"claim", s.embeddingClaimSQL(false), []any{"", "", now, now, now, executable, `[]`}},
+		} {
+			rows, err := tx.QueryContext(t.Context(), prefix+query.sql, query.args...)
+			if err != nil {
+				return err
+			}
+			var lines []string
+			for rows.Next() {
+				var line string
+				if s.postgresSchema != "" {
+					err = rows.Scan(&line)
+				} else {
+					var id, parent, unused int
+					err = rows.Scan(&id, &parent, &unused, &line)
+				}
+				if err != nil {
+					_ = rows.Close()
+					return err
+				}
+				lines = append(lines, line)
+			}
+			err = rows.Err()
+			_ = rows.Close()
+			if err != nil {
+				return err
+			}
+			index := "embedding_jobs_failure_state"
+			if query.name == "claim" && s.postgresSchema == "" {
+				index = "embedding_jobs_vector_state_ready"
+			}
+			plan := strings.Join(lines, "\n")
+			assert.Contains(t, plan, index, "%s must narrow jobs by executable vector space", query.name)
+			if s.postgresSchema != "" {
+				assert.Regexp(t, `Index Cond:.*vector_space_id`, plan)
+			} else {
+				assert.Contains(t, plan, "vector_space_id=?")
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+}
+
 func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()

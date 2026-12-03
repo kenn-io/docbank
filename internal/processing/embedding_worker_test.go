@@ -329,9 +329,14 @@ func TestEmbeddingWorkerBoundsRetriesAndRejectsCapacity(t *testing.T) {
 	fixture.runtime.failures[capacity.Binding.Name] = []error{embeddingCapacityError{}}
 	fixture.catalog.enqueue(retry, capacity)
 
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
+	worker := fixture.worker(t)
+	processed, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, 2, processed)
+	assert.Equal(t, 1, processed)
+	fixture.now = fixture.now.Add(time.Minute)
+	processed, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, processed)
 	assert.Equal(t, 3, fixture.runtime.callCount(retry.Binding.Name))
 	assert.Equal(t, store.EmbeddingFailureProviderUnavailable, fixture.catalog.failures[headKey(retry)])
 	assert.Equal(t, store.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(capacity)])
@@ -738,9 +743,13 @@ func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.C
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, "claim")
-	for len(c.queue) > 0 {
-		work := c.queue[0]
-		c.queue = c.queue[1:]
+	for i := 0; i < len(c.queue); {
+		work := c.queue[i]
+		if !slices.Contains(fingerprints, work.Descriptor.Fingerprint) {
+			i++
+			continue
+		}
+		c.queue = slices.Delete(c.queue, i, i+1)
 		key := headKey(work)
 		if _, done := c.heads[key]; done {
 			continue
@@ -1570,6 +1579,50 @@ func (c *embeddingWorkerFakeCatalog) AbandonEmbeddingWork(context.Context, Embed
 
 func (c *embeddingWorkerFakeCatalog) ReleaseEmbeddingWork(context.Context, EmbeddingWorkClaim, time.Time) error {
 	return nil
+}
+
+func TestEmbeddingWorkerOutageDoesNotDelayAnotherProvider(t *testing.T) {
+	t.Parallel()
+	fixture := newEmbeddingWorkerFixture(t)
+	var down []EmbeddingWork
+	for i := range 30 {
+		down = append(down, fixture.work(fmt.Sprintf("outage-%d", i), document.EmbeddingInputRenditionChunk, "down"))
+	}
+	healthy := fixture.work("healthy", document.EmbeddingInputRenditionChunk, "healthy")
+	descriptor := fixture.descriptor
+	descriptor.ID = "synthetic.other-embedding"
+	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
+	require.NoError(t, err)
+	healthy.Descriptor = descriptor
+	healthy = mutateEmbeddingWorkerBinding(t, healthy, func(binding *document.EmbeddingBindingV1) {
+		binding.Descriptor.ID = descriptor.ID
+		binding.Descriptor.Fingerprint = descriptor.Fingerprint
+	})
+	fixture.catalog.enqueue(down...)
+	fixture.catalog.enqueue(healthy)
+	fixture.runtime.failures["down"] = make([]error, 90)
+	for i := range fixture.runtime.failures["down"] {
+		fixture.runtime.failures["down"][i] = embeddingTransientError{}
+	}
+	fixture.runtime.inspectInputs = func(inputs []document.EmbeddingInput) {
+		if inputs[0].Key != healthy.Inputs[0].Key {
+			fixture.now = fixture.now.Add(10 * time.Second)
+		}
+	}
+	worker := fixture.worker(t)
+	worker.descriptorFingerprints = append(worker.descriptorFingerprints, descriptor.Fingerprint)
+	started := fixture.now
+	_, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Contains(t, fixture.catalog.heads, headKey(healthy))
+	require.Less(t, fixture.now.Sub(started), 10*time.Minute)
+	require.Equal(t, 3, fixture.runtime.callCount("down"), "one probe must hold the failed provider")
+	require.Len(t, fixture.catalog.queue, 29)
+	fixture.now = fixture.now.Add(time.Minute)
+	fixture.runtime.failures["down"] = nil
+	_, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, fixture.catalog.queue, "the hold ends after the provider recovers")
 }
 
 func TestEmbeddingWorkerReleasesMaintenanceGateDuringRetryDelay(t *testing.T) {

@@ -313,6 +313,7 @@ type EmbeddingWorker struct {
 }
 
 const embeddingRejectedKeyRetry = time.Hour
+const embeddingOutageProbeDelay = time.Minute
 
 type embeddingCredential struct {
 	Provider string
@@ -325,6 +326,7 @@ type embeddingAuthorizationHolds struct {
 	items         map[embeddingCredential]time.Time
 	hidden        map[embeddingCredential]time.Time
 	endpoints     map[string]string
+	outages       map[string]time.Time
 	reportChanged func()
 	storageErr    error
 	providerRetry bool
@@ -440,6 +442,33 @@ func (holds *embeddingAuthorizationHolds) nextRetry(now, next time.Time) time.Ti
 		}
 	}
 	return next
+}
+
+func (holds *embeddingAuthorizationHolds) readyDescriptors(fingerprints []string, now time.Time) []string {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	var ready []string
+	for _, fingerprint := range fingerprints {
+		if !now.Before(holds.outages[fingerprint]) {
+			ready = append(ready, fingerprint)
+		}
+	}
+	return ready
+}
+
+func (holds *embeddingAuthorizationHolds) holdOutage(fingerprint string, until time.Time) {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	if holds.outages == nil {
+		holds.outages = make(map[string]time.Time)
+	}
+	holds.outages[fingerprint] = until
+}
+
+func (holds *embeddingAuthorizationHolds) resolveOutage(fingerprint string) {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	delete(holds.outages, fingerprint)
 }
 
 // report shows rejected credentials until a retry resolves them.
@@ -761,10 +790,17 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		}
 		worker.reportProviderRetry(ctx, pending)
 		held := worker.holds.report(ctx, now)
+		ready := worker.holds.readyDescriptors(worker.descriptorFingerprints, worker.clock().UTC())
+		if len(ready) == 0 {
+			if len(worker.pendingReleases) > 0 {
+				return processed, ErrEmbeddingPersistence
+			}
+			return processed, nil
+		}
 		if err := worker.gate.MutateContext(ctx, func() error {
 			var err error
 			claim, work, found, err = worker.catalog.ClaimNextEmbeddingWorkExcluding(
-				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, worker.descriptorFingerprints, worker.releaseIDs(), held...)
+				ctx, worker.owner, worker.clock().UTC(), worker.leaseDuration, ready, worker.releaseIDs(), held...)
 			if err != nil {
 				return ErrEmbeddingPersistence
 			}
@@ -974,7 +1010,12 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 			defer cancel()
 			return worker.failClaim(writeCtx, claim, work, code, &receipt, started)
 		}
-		return worker.failClaim(attemptCtx, claim, work, code, &receipt, started)
+		cause := err
+		err = worker.failClaim(attemptCtx, claim, work, code, &receipt, started)
+		if err == nil && errors.Is(cause, errEmbeddingProviderWaiting) {
+			worker.holds.holdOutage(work.Descriptor.Fingerprint, worker.clock().UTC().Add(embeddingOutageProbeDelay))
+		}
+		return err
 	}
 	if err := worker.catalog.ValidateEmbeddingWork(attemptCtx, claim, work, worker.clock().UTC()); err != nil {
 		if isEmbeddingWorkFence(err) {
@@ -1153,6 +1194,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				worker.holds.resolve(key, deadline, reserved, err == nil)
 			}
 			if err == nil {
+				worker.holds.resolveOutage(work.Descriptor.Fingerprint)
 				batchResult = normalizeEmbeddingProviderResult(batch, batchResult)
 				break
 			}
@@ -1185,7 +1227,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			}
 			transientAttempts++
 			if transientAttempts == worker.retryLimit {
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureProviderUnavailable, err
+				return document.EmbeddingResult{}, prior, store.EmbeddingFailureProviderUnavailable, errors.Join(errEmbeddingProviderWaiting, err)
 			}
 			receipt.Retries++
 			delay := min(worker.retryBaseDelay*(1<<(transientAttempts-1)), worker.maxRetryDelay)
