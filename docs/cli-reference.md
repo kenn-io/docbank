@@ -2018,7 +2018,9 @@ client access.
 Start, restart, and automatic startup also replace an incompatible daemon. If
 its version or API protocol differs from the invoking binary, the CLI stops it,
 starts the matching one, and prints
-`replaced daemon <old> (pid N) with <new>: ...`. See
+`replaced daemon <old> (pid N) with <new>: ...`. If both are releases and the
+running daemon is newer, start and automatic startup leave it running and exit
+with an error naming both versions; update the binary. See
 [Daemon](architecture/daemon.md).
 
 ## docbank jobs

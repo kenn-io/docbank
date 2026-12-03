@@ -484,6 +484,7 @@ at 1 KiB and a stable code:
 - `scope_too_large`
 - `cursor_expired`
 - `daemon_unavailable`
+- `daemon_version_order`
 - `invalid_document_cursor`
 - `invalid_rendition_window`
 - `invalid_rendition_encoding`

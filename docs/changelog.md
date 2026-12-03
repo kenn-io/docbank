@@ -187,6 +187,8 @@ See the [full contribution history](https://github.com/kenn-io/docbank/compare/v
 
 ### Upgrading
 
+- Release binaries from this release leave newer release daemons running.
+  Earlier binaries retain their old behavior.
 - Watches now skip Syncthing partial files, Syncthing conflict copies
   (`*.sync-conflict-*`), and incomplete Chrome downloads (`*.crdownload`).
   Conflict copies are finished files, so existing watches capture fewer files.

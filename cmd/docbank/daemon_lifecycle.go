@@ -16,8 +16,8 @@ import (
 )
 
 var daemonCmd = &cobra.Command{
-	Long: `Data commands start the daemon automatically and replace one from a different
-binary version. Use daemon restart to keep an automatic daemon running until
+	Long: `Data commands start the daemon automatically and replace an older daemon.
+Use daemon restart to keep an automatic daemon running until
 daemon stop.`,
 	GroupID: groupOperations,
 	Use:     "daemon",
@@ -48,10 +48,11 @@ var daemonStartCmd = &cobra.Command{
 	Example: `  docbank daemon start`,
 	Use:     "start",
 	Short:   "Start the daemon in the background",
-	Long: `Start a daemon for this vault in the background, replacing a running daemon
-whose version or protocol does not match this binary. Reuse a compatible
-daemon with its existing idle policy. A new daemon stays running until
-docbank daemon stop; use daemon restart to keep an automatic daemon running.`,
+	Long: `Start a daemon for this vault in the background, replacing an older daemon
+or one with an incompatible protocol. Leave a newer release daemon running.
+Reuse a compatible daemon with its existing idle policy. A new daemon stays
+running until docbank daemon stop; use daemon restart to keep an automatic
+daemon running.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		layout, err := home.Resolve()
