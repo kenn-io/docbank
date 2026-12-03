@@ -507,8 +507,6 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 		if err == nil && head.SourceManifestChecksum == source.ManifestChecksum {
 			return nil
 		}
-	}
-	if err == nil {
 		if err := source.Preflight(worker.buildBounds); err != nil {
 			return err
 		}
