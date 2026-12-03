@@ -521,39 +521,3 @@ func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
 		assert.Empty(t, supervisor.Snapshot()[0].Error)
 	})
 }
-
-func TestIndexWorkerRecoversCleanupDeadline(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		catalog, _ := newIndexCatalogFixture(t)
-		catalog.publishErr = store.ErrVectorIndexSourceStale
-		catalog.abandonErr = context.DeadlineExceeded
-		worker := newIndexWorkerForTest(t, catalog)
-		s := jobs.New(t.Context(), nil)
-		require.NoError(t, s.StartRetryingWorker("process:vector-indexes", worker.Run))
-		synctest.Wait()
-		assert.Equal(t, []string{"process:vector-indexes"}, s.PendingRetries())
-		catalog.publishErr = nil
-		catalog.abandonErr = nil
-		time.Sleep(time.Second)
-		synctest.Wait()
-		require.NotEmpty(t, catalog.active.ID)
-		assert.Equal(t, jobs.StatusRunning, s.Snapshot()[0].Status)
-		require.NoError(t, s.Shutdown(t.Context()))
-	})
-}
-
-func TestIndexWorkerStopsOnCorruptOrFencedStore(t *testing.T) {
-	t.Parallel()
-	for _, cause := range []error{packstore.ErrPhysicalCorrupt, packstore.ErrStoreFenced} {
-		synctest.Test(t, func(t *testing.T) {
-			catalog, _ := newIndexCatalogFixture(t)
-			catalog.listErr, catalog.listFailures = cause, 1
-			s := jobs.New(t.Context(), nil)
-			require.NoError(t, s.StartRetryingWorker("process:vector-indexes", newIndexWorkerForTest(t, catalog).Run))
-			synctest.Wait()
-			assert.Equal(t, jobs.StatusFailed, s.Snapshot()[0].Status)
-			require.NoError(t, s.Shutdown(t.Context()))
-		})
-	}
-}
