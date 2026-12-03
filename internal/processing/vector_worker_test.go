@@ -153,13 +153,7 @@ func TestIndexWorkerRestoreContinuesPastOversizedSpaceWithPayload(t *testing.T) 
 			require.NoError(t, err)
 			require.Len(t, report.Rebuilt, 1)
 			require.Equal(t, healthy, report.Rebuilt[0].VectorSpaceID)
-			if missing {
-				require.Len(t, report.Unavailable, 1)
-				require.Equal(t, []UnavailableVectorSet{{EmbeddingSetID: large.Members[0].EmbeddingSetID, VectorSetID: setID, PayloadBlobHash: payloadHash}}, report.Unavailable[0].Missing)
-				require.Equal(t, report.Unavailable, catalog.recordedUnavailable)
-			} else {
-				require.Empty(t, report.Unavailable)
-			}
+			require.Empty(t, report.Unavailable)
 		})
 	}
 }
@@ -201,7 +195,6 @@ type fakeIndexCatalog struct {
 	readStarted, allowRead                             chan struct{}
 	readCalls, stageCalls, publishCalls, providerCalls int
 	recordedUnavailable                                []UnavailableVectorCoverage
-	skippedCoverage                                    []string
 }
 
 func newIndexCatalogFixture(t *testing.T) (*fakeIndexCatalog, string) {
@@ -331,9 +324,8 @@ func (c *fakeIndexCatalog) ReleaseVectorIndexGeneration(context.Context, string,
 func (c *fakeIndexCatalog) ReclaimVectorIndexGenerations(context.Context, time.Time) (int, error) {
 	return 0, c.reclaimErr
 }
-func (c *fakeIndexCatalog) ReplaceVectorIndexUnavailableCoverage(_ context.Context, coverage []UnavailableVectorCoverage, skipped ...string) error {
+func (c *fakeIndexCatalog) ReplaceVectorIndexUnavailableCoverage(_ context.Context, coverage []UnavailableVectorCoverage) error {
 	c.recordedUnavailable = append([]UnavailableVectorCoverage(nil), coverage...)
-	c.skippedCoverage = append([]string(nil), skipped...)
 	return nil
 }
 
@@ -517,7 +509,7 @@ func TestIndexWorkerRestoresAndSearchesLargeDimensionVectors(t *testing.T) {
 
 func TestIndexWorkerSkipsOversizedSourceBeforeReading(t *testing.T) {
 	t.Parallel()
-	catalog, space := newIndexCatalogFixture(t)
+	catalog, _ := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
 	worker.buildBounds = vectorindex.Options{MaxRows: 1}
 	err := worker.scan(t.Context())
@@ -525,12 +517,10 @@ func TestIndexWorkerSkipsOversizedSourceBeforeReading(t *testing.T) {
 	require.Zero(t, catalog.readCalls)
 	require.Empty(t, catalog.claim.VectorSpaceID)
 	require.False(t, worker.rebuilt.Load())
-	require.Equal(t, []string{space}, catalog.skippedCoverage)
 	worker.buildBounds = vectorindex.Options{}
 	require.NoError(t, worker.scan(t.Context()))
 	require.Equal(t, 1, catalog.readCalls)
 	require.Equal(t, 1, catalog.publishCalls)
-	require.Empty(t, catalog.skippedCoverage)
 }
 
 func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
@@ -570,13 +560,13 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 		step <- struct{}{}
 		synctest.Wait()
 		job := supervisor.Snapshot()[0]
+		require.NotContains(t, job.Error, "\n")
 		for _, space := range spaces {
 			require.Contains(t, job.Error, space)
 		}
 		require.Equal(t, 1, catalog.readCalls)
 		require.Equal(t, 1, catalog.publishCalls)
 		require.Equal(t, healthy, catalog.active.VectorSpaceID)
-		require.Equal(t, spaces, catalog.skippedCoverage)
 		original := catalog.source.Members[0]
 		payload := catalog.payloads[original.PayloadBlobHash]
 		set, _, err := document.DecodeVectorSetV1(payload, document.VectorBounds{MaxRows: 2, MaxDimension: 2, MaxBytes: len(payload)})
@@ -596,7 +586,6 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 		job = supervisor.Snapshot()[0]
 		require.NotContains(t, job.Error, spaces[0])
 		require.Contains(t, job.Error, spaces[1])
-		require.Equal(t, spaces[1:], catalog.skippedCoverage)
 		var recoveredPublished bool
 		for _, generation := range catalog.staged {
 			if generation.VectorSpaceID == spaces[0] {

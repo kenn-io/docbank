@@ -235,8 +235,8 @@ func preflightBuildProjection(manifest Manifest, sets []document.VectorSetV1, bo
 
 // SourceSetSize describes a distinct canonical set without loading its payload.
 type SourceSetSize struct {
-	Rows, Dimensions int
-	PayloadSize      int64
+	Rows        int
+	PayloadSize int64
 }
 
 // PreflightSource checks the exact encoded generation size from catalog metadata.
@@ -245,13 +245,10 @@ func PreflightSource(space, metric, normalization string, dimension int, sets []
 	if err != nil {
 		return 0, err
 	}
-	if !validFingerprint(space) || !document.IsValidVectorMetric(metric) || !validNormalization(normalization) || dimension < 1 || dimension > bounds.MaxDimension {
-		return 0, errors.New("vector index source has an invalid descriptor")
-	}
 	var metadata, rows uint64
 	header := document.VectorSetV1HeaderLength(space, metric, normalization)
 	for _, set := range sets {
-		if set.Rows < 1 || set.Dimensions != dimension || set.PayloadSize < 1 {
+		if set.Rows < 0 || dimension < 0 || set.PayloadSize < 0 {
 			return 0, errors.New("vector index source has invalid set metadata")
 		}
 		vectors, ok := checkedProduct(uint64(set.Rows), uint64(dimension), 4)
