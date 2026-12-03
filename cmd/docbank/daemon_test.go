@@ -221,6 +221,22 @@ func TestConfiguredWatchStoresRejectOverlapBeforeDaemonStartup(t *testing.T) {
 	assert.Contains(t, err.Error(), "overlaps filesystem store")
 }
 
+func TestConfiguredWatchStoresAllowMissingSource(t *testing.T) {
+	cfg := config.Default()
+	cfg.Watches = []config.WatchConfig{{
+		Name: "inbox", Source: filepath.Join(t.TempDir(), "missing"), Destination: "/inbox",
+	}}
+	cfg.StoreBindings = map[string]config.StoreBindingConfig{
+		"archive": {Kind: "filesystem", Path: t.TempDir()},
+	}
+	stores := []store.BlobStore{{
+		ID: "10000000-0000-4000-8000-000000000001", Name: "archive",
+		Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "archive",
+	}}
+
+	require.NoError(t, validateConfiguredWatchStores(t.Context(), cfg, stores))
+}
+
 func TestServeLocksExistingAncestorBeforeCreatingVault(t *testing.T) {
 	parent := filepath.Join(t.TempDir(), "restore-target")
 	require.NoError(t, os.Mkdir(parent, 0o700))
