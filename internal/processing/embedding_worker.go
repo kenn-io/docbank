@@ -460,13 +460,7 @@ func (state *embeddingReconcileState) observe(key embeddingCredential) {
 
 func (worker *EmbeddingWorker) beginHoldReconciliation() {
 	// A partial runtime scan cannot rule out work on another model sharing the key.
-	registry, ok := worker.runtime.(*EmbeddingRuntimeRegistry)
-	if !ok {
-		return
-	}
-	fingerprints := slices.Clone(worker.descriptorFingerprints)
-	slices.Sort(fingerprints)
-	if !slices.Equal(fingerprints, registry.Fingerprints()) {
+	if _, ok := worker.runtime.(*EmbeddingRuntimeRegistry); !ok {
 		return
 	}
 	worker.holds.mu.Lock()

@@ -2089,8 +2089,7 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	fixture, fake, _, request, config := embeddingWorkerWithDescriptorFixture(t, makeFixture, document.EmbeddingInputOriginalFile, nil)
 	enqueueEmbeddingSiblings(t, fixture, request)
 	fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic credential unavailable"), errors.New("synthetic credential unavailable")}
-	runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: fake.descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
-	require.NoError(t, err)
+	runtime := rejectingEmbeddingRuntime(t, fixture, fake, request)
 	registry := NewEmbeddingRuntimeRegistry()
 	require.NoError(t, registry.Register(fake.descriptor.Fingerprint, runtime))
 	config.Runtime = registry
@@ -2140,8 +2139,7 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
 		fake.runtime.failures[request.BindingID] = []error{errors.New("secret provider response")}
-		runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: fake.descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
-		require.NoError(t, err)
+		runtime := rejectingEmbeddingRuntime(t, fixture, fake, request)
 		worker.runtime = runtime
 		now := time.Now()
 		worker.clock = func() time.Time { return now }

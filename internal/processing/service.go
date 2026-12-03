@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -453,9 +454,6 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		visionProbeTimeout:  visionProbeTimeout,
 		mediaTokenKey:       config.MediaTokenKey}
 	if config.EmbeddingHoldsFrom != nil {
-		if config.EmbeddingHoldsFrom.catalog != config.Catalog {
-			return nil, errors.New("embedding retry holds require the same catalog")
-		}
 		service.embeddings.holds = config.EmbeddingHoldsFrom.embeddings.holds
 	}
 	for id, probe := range service.mediaOriginProbes {
@@ -2012,11 +2010,8 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 				if consentErr != nil {
 					return jobIDs, consentErr
 				}
-				if service.embeddings.holds.held(service.embeddings.holds.credentialForBinding(binding), service.clock()) {
-					if binding.Activation == document.EmbeddingRequired {
-						heldErr = ErrEmbeddingAuthorizationHeld
-					}
-					break
+				if service.embeddings.holds.held(service.embeddings.holds.credentialForBinding(binding), service.clock()) && binding.Activation == document.EmbeddingRequired {
+					heldErr = ErrEmbeddingAuthorizationHeld
 				}
 			}
 			if status.State == "completed" || status.State == "failed" {
@@ -2033,12 +2028,10 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			}
 		}
 	}
-	if len(vectorSpaces) != 0 && !options.deferIndex {
-		if err := service.rebuildVectorSpaces(ctx, vectorSpaces); err != nil {
-			return jobIDs, err
-		}
+	if len(vectorSpaces) == 0 || options.deferIndex {
+		return jobIDs, heldErr
 	}
-	return jobIDs, heldErr
+	return jobIDs, cmp.Or(service.rebuildVectorSpaces(ctx, vectorSpaces), heldErr)
 }
 
 func (service *Service) kitMediaEligible(ctx context.Context, version store.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {

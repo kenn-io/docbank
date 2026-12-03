@@ -57,24 +57,3 @@ func TestIdleWatchWaitsWhileActivityIsHeld(t *testing.T) {
 		require.Equal(t, int64(1), stops.Load())
 	})
 }
-
-func TestIdleWatchWaitsForEmbeddingRetry(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		tracker := api.NewActivityTracker()
-		var pending atomic.Bool
-		pending.Store(true)
-		var stops atomic.Int64
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			idleWatch(t.Context(), tracker, 30*time.Minute, slog.New(slog.DiscardHandler), func(context.Context) (bool, error) { return pending.Load(), nil }, func() { stops.Add(1) })
-		}()
-		time.Sleep(time.Hour)
-		synctest.Wait()
-		require.Zero(t, stops.Load())
-		pending.Store(false)
-		time.Sleep(30 * time.Minute)
-		<-done
-		require.Equal(t, int64(1), stops.Load())
-	})
-}

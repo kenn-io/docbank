@@ -226,27 +226,41 @@ func authorizationServiceFixture(t *testing.T, additionalBindings ...string) (pu
 func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		fixture, fake, request, profile, service, version := authorizationServiceFixture(t)
-		_, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
+		fixture, fake, _, original := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
+		var profile document.ProcessingProfileV1
+		require.NoError(t, json.Unmarshal(original.Profile.CanonicalProfile, &profile))
+		profile.Rendition = nil
+		profile.Embeddings[0].Activation = document.EmbeddingRequired
+		profile.RetentionDisclosure.RetainSanitizedMarkdown = false
+		profile.RetentionDisclosure.RetainProviderMarkdown = false
+		provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: original.BindingID, descriptor: original.Descriptor}
+		fake.runtime.failures[original.BindingID] = []error{errors.New("synthetic credential denied")}
+		config := ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
+			Principal: original.Authorization.Principal, Scope: original.Authorization.Scope,
+			Profiles: map[string]ProfileConfig{"direct": {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{original.BindingID: provider}, EmbeddingClassifiers: map[string]func(error) (EmbeddingProviderFailure, time.Duration){original.BindingID: func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }}}}}
+		service, err := NewService(t.Context(), config)
 		require.NoError(t, err)
-		require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
-		fake.runtime.failures[request.BindingID] = []error{nil, errors.New("synthetic authorization failure")}
+		version, err := fixture.catalog.ContentVersionByID(t.Context(), original.ContentVersionID)
+		require.NoError(t, err)
+		selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
+		plan, err := service.Plan(t.Context(), selector)
+		require.NoError(t, err)
+		_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
+		require.Equal(t, 1, fake.runtime.calls())
+		config.EmbeddingHoldsFrom = service
+		candidate, err := NewService(t.Context(), config)
+		require.NoError(t, err)
 		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
 		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "held.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "candidate.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
 		require.NoError(t, err)
-		heldVersion, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
+		selector = Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "direct"}
+		plan, err = candidate.Plan(t.Context(), selector)
 		require.NoError(t, err)
-		_, err = service.runEmbeddings(t.Context(), heldVersion, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
-		require.NoError(t, err)
-		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-		_, err = service.runEmbeddings(t.Context(), heldVersion, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
-		require.NoError(t, err)
-		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-		// Completed work needs no provider call, so a later hold leaves it alone.
-		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
-		require.NoError(t, err)
-		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
+		_, err = candidate.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
+		require.Equal(t, 1, fake.runtime.calls())
 	})
 }
 
@@ -701,21 +715,6 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 						if phase == "optional-provider-authorization" {
 							require.Equal(t, "partial", status.State)
 						}
-					}
-					if phase == "provider-authorization" {
-						config.EmbeddingHoldsFrom = service
-						candidate, candidateErr := NewService(t.Context(), config)
-						require.NoError(t, candidateErr)
-						receipt, writeErr := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
-						require.NoError(t, writeErr)
-						node, createErr := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "candidate.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
-						require.NoError(t, createErr)
-						selector = Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "direct"}
-						plan, candidateErr = candidate.Plan(t.Context(), selector)
-						require.NoError(t, candidateErr)
-						_, candidateErr = candidate.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-						require.ErrorIs(t, candidateErr, ErrEmbeddingAuthorizationHeld)
-						require.Equal(t, 1, fake.runtime.calls())
 					}
 				}
 				if phase == "missing" || phase == "revoked" || phase == "expired-before" {

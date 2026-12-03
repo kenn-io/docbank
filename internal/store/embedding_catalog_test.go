@@ -1939,7 +1939,7 @@ func checkEmbeddingReconciliationSkipsExistingTerminalJob(t *testing.T, open fun
 		require.NoError(t, err)
 		require.Zero(t, result.Enqueued)
 		require.Zero(t, mutations)
-		require.Equal(t, 1, observed, "only the other eligible generation should be observed")
+		require.Equal(t, 1, observed, "the chunk-alt binding on the seeded rendition should be observed")
 	}
 }
 
