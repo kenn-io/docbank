@@ -56,7 +56,6 @@ func TestEmbeddingWorkerStopsLaterBatchesWhenCredentialBecomesHeld(t *testing.T)
 	})
 	worker := fixture.worker(t)
 	key := worker.holds.credentialForBinding(work.Binding)
-	key.Descriptor = ""
 	// Another worker's rejection lands while this call is in flight.
 	fixture.runtime.inspectInputs = func([]document.EmbeddingInput) {
 		worker.holds.hold(key, fixture.now.Add(time.Hour))

@@ -112,7 +112,6 @@ func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
 	var p document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &p))
 	key := worker.holds.credentialForBinding(p.Embeddings[0])
-	key.Descriptor = ""
 	worker.holds.hold(key, worker.clock().Add(time.Hour))
 	processed, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
@@ -171,7 +170,6 @@ func TestEmbeddingHoldSurvivesTransientProbe(t *testing.T) {
 	worker := fixture.worker(t)
 	worker.retryLimit = 1
 	key := worker.holds.credentialForBinding(work.Binding)
-	key.Descriptor = ""
 	deadline := fixture.now.Add(-time.Minute)
 	worker.holds.hold(key, deadline)
 	generation := work.InputGeneration
@@ -199,7 +197,6 @@ func TestEmbeddingHoldInstalledDuringAuthorizationStopsCall(t *testing.T) {
 	work := fixture.work("authorization-race", document.EmbeddingInputRenditionChunk, "authorization-race")
 	worker := fixture.worker(t)
 	key := worker.holds.credentialForBinding(work.Binding)
-	key.Descriptor = ""
 	worker.catalog = holdDuringAuthorizationCatalog{embeddingWorkerCatalog: worker.catalog, hold: func() {
 		worker.holds.hold(key, fixture.now.Add(time.Hour))
 	}}
@@ -303,7 +300,6 @@ func checkEmbeddingHoldHidesAfterConsentRevoked(t *testing.T, makeFixture public
 	var profile document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &profile))
 	key := worker.holds.credentialForBinding(profile.Embeddings[0])
-	key.Descriptor = ""
 	require.False(t, worker.holds.deadline(key).IsZero())
 	now = now.Add(time.Minute)
 	_, err = worker.ScanOnce(t.Context())

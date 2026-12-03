@@ -312,10 +312,9 @@ type EmbeddingWorker struct {
 const embeddingRejectedKeyRetry = time.Hour
 
 type embeddingCredential struct {
-	Provider   string
-	Binding    string
-	Endpoint   string
-	Descriptor string
+	Provider string
+	Binding  string
+	Endpoint string
 }
 
 type embeddingAuthorizationHolds struct {
@@ -335,7 +334,7 @@ func (holds *embeddingAuthorizationHolds) credentialForBinding(binding document.
 	holds.mu.Lock()
 	endpoint := holds.endpoints[binding.Descriptor.Fingerprint]
 	holds.mu.Unlock()
-	return embeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding, Endpoint: endpoint, Descriptor: binding.Descriptor.Fingerprint}
+	return embeddingCredential{Provider: binding.Descriptor.ID, Binding: binding.CredentialBinding, Endpoint: endpoint}
 }
 
 func (holds *embeddingAuthorizationHolds) registerEndpoint(descriptor, endpoint string) {
@@ -359,19 +358,12 @@ func (service *Service) PendingEmbeddingRetries() bool {
 
 func (holds *embeddingAuthorizationHolds) held(key embeddingCredential, now time.Time) bool {
 	holds.mu.Lock()
-	global := key
-	global.Descriptor = ""
-	held := false
+	deadline := holds.items[key]
+	held := now.Before(deadline)
 	changed := false
-	for _, candidate := range []embeddingCredential{key, global} {
-		deadline := holds.items[candidate]
-		if now.Before(deadline) {
-			held = true
-			if holds.hidden[candidate].Equal(deadline) {
-				delete(holds.hidden, candidate)
-				changed = true
-			}
-		}
+	if held && holds.hidden[key].Equal(deadline) {
+		delete(holds.hidden, key)
+		changed = true
 	}
 	report := holds.reportChanged
 	holds.mu.Unlock()
@@ -461,10 +453,6 @@ type embeddingReconcileState struct {
 }
 
 func (state *embeddingReconcileState) observe(key embeddingCredential) {
-	if _, ok := state.holds[key]; ok {
-		state.eligible[key] = true
-	}
-	key.Descriptor = ""
 	if _, ok := state.holds[key]; ok {
 		state.eligible[key] = true
 	}
@@ -1093,9 +1081,6 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			receipt.ProviderCalls++
 			callStarted := worker.clock().UTC()
 			deadline := worker.holds.deadline(key)
-			global := key
-			global.Descriptor = ""
-			globalDeadline := worker.holds.deadline(global)
 			batchResult, err = func() (document.EmbeddingResult, error) {
 				defer fence.Close()
 				return document.ExecuteEmbedding(ctx, execution.Provider, batch, authorization)
@@ -1103,7 +1088,6 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			closeEmbeddingInputs(execution.Inputs)
 			if err == nil {
 				worker.holds.resolve(key, deadline, callStarted)
-				worker.holds.resolve(global, globalDeadline, callStarted)
 				batchResult = normalizeEmbeddingProviderResult(batch, batchResult)
 				break
 			}
@@ -1130,7 +1114,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
 			}
 			if classification == EmbeddingProviderAuthorization {
-				worker.holds.hold(global, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
+				worker.holds.hold(key, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, err
 			}
 			if classification != EmbeddingProviderTransient {
