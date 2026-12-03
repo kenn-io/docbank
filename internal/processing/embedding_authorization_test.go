@@ -111,7 +111,9 @@ func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
 	require.NoError(t, err)
 	var p document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &p))
-	worker.holds.hold(worker.holds.credentialForBinding(p.Embeddings[0]), worker.clock().Add(time.Hour))
+	key := worker.holds.credentialForBinding(p.Embeddings[0])
+	key.Descriptor = ""
+	worker.holds.hold(key, worker.clock().Add(time.Hour))
 	processed, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 3, processed)
@@ -169,6 +171,7 @@ func TestEmbeddingHoldSurvivesTransientProbe(t *testing.T) {
 	worker := fixture.worker(t)
 	worker.retryLimit = 1
 	key := worker.holds.credentialForBinding(work.Binding)
+	key.Descriptor = ""
 	deadline := fixture.now.Add(-time.Minute)
 	worker.holds.hold(key, deadline)
 	generation := work.InputGeneration
@@ -195,8 +198,10 @@ func TestEmbeddingHoldInstalledDuringAuthorizationStopsCall(t *testing.T) {
 	fixture := newEmbeddingWorkerFixture(t)
 	work := fixture.work("authorization-race", document.EmbeddingInputRenditionChunk, "authorization-race")
 	worker := fixture.worker(t)
+	key := worker.holds.credentialForBinding(work.Binding)
+	key.Descriptor = ""
 	worker.catalog = holdDuringAuthorizationCatalog{embeddingWorkerCatalog: worker.catalog, hold: func() {
-		worker.holds.hold(worker.holds.credentialForBinding(work.Binding), fixture.now.Add(time.Hour))
+		worker.holds.hold(key, fixture.now.Add(time.Hour))
 	}}
 	generation := work.InputGeneration
 	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)

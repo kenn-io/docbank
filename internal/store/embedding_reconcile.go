@@ -212,9 +212,6 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 				if !found {
 					continue
 				}
-				if request.ObserveEligibleBinding != nil {
-					request.ObserveEligibleBinding(binding)
-				}
 				prior := consent.PriorAuthorization
 				if prior == nil {
 					return errors.New("embedding reconciliation consent lacks admission authority")
@@ -231,6 +228,9 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 				}
 				recoverableAuthorization := state == "failed" && failure.Valid &&
 					EmbeddingFailureCode(failure.String) == EmbeddingFailureAuthorization
+				if request.ObserveEligibleBinding != nil && (state != "failed" || recoverableAuthorization) && state != "completed" {
+					request.ObserveEligibleBinding(binding)
+				}
 				if err == nil && state != "abandoned" && !recoverableAuthorization {
 					continue
 				}

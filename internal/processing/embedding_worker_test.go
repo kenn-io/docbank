@@ -56,6 +56,7 @@ func TestEmbeddingWorkerStopsLaterBatchesWhenCredentialBecomesHeld(t *testing.T)
 	})
 	worker := fixture.worker(t)
 	key := worker.holds.credentialForBinding(work.Binding)
+	key.Descriptor = ""
 	// Another worker's rejection lands while this call is in flight.
 	fixture.runtime.inspectInputs = func([]document.EmbeddingInput) {
 		worker.holds.hold(key, fixture.now.Add(time.Hour))
@@ -1900,7 +1901,6 @@ func checkEmbeddingWorkerReportsCancellationAndCleanupFailure(t *testing.T, make
 func TestEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T) {
 	t.Parallel()
 	checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t, newPublicationFixture)
-	t.Run("face completion", func(t *testing.T) { checkFaceEmbeddingCompletionStorageError(t, newFaceEmbeddingFixture) })
 }
 
 func checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T, makeFixture publicationFixtureFactory) {

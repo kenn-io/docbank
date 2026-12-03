@@ -1927,9 +1927,11 @@ func checkEmbeddingReconciliationSkipsExistingTerminalJob(t *testing.T, open fun
 	require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureInputRejected, EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
 	for range 2 {
 		mutations := 0
+		observed := 0
 		result, err := s.ReconcileEmbeddingJobs(t.Context(), EmbeddingReconcileRequest{
 			At: at, Limit: 100, DescriptorFingerprints: []string{record.VectorSpace.Descriptor.Fingerprint},
-			Mutate: func(_ context.Context, fn func() error) error { mutations++; return fn() },
+			ObserveEligibleBinding: func(document.EmbeddingBindingV1) { observed++ },
+			Mutate:                 func(_ context.Context, fn func() error) error { mutations++; return fn() },
 			HydrateGeneration: func(_ context.Context, g EmbeddingInputGenerationRecord) (EmbeddingInputGenerationRecord, error) {
 				return HydrateEmbeddingInputGeneration(g, record.InputGeneration.GenerationJSON, record.InputGeneration.EvidenceJSON)
 			},
@@ -1937,6 +1939,7 @@ func checkEmbeddingReconciliationSkipsExistingTerminalJob(t *testing.T, open fun
 		require.NoError(t, err)
 		require.Zero(t, result.Enqueued)
 		require.Zero(t, mutations)
+		require.Equal(t, 1, observed, "only the other eligible generation should be observed")
 	}
 }
 
