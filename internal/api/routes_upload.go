@@ -72,13 +72,13 @@ func registerUploadOpenAPI(api huma.API) {
 			"200": response("Idempotent retry converged on the existing node"),
 			"201": response("New file node created"),
 			"408": {Description: "Upload stopped after inactivity", Content: map[string]*huma.MediaType{
-				"application/problem+json": {Schema: errorSchema},
+				redactionProblemMediaType: {Schema: errorSchema},
 			}},
 			"503": {Description: "Upload temporarily unavailable", Content: map[string]*huma.MediaType{
-				"application/problem+json": {Schema: errorSchema},
+				redactionProblemMediaType: {Schema: errorSchema},
 			}},
 			"default": {Description: "Error", Content: map[string]*huma.MediaType{
-				"application/problem+json": {Schema: errorSchema},
+				redactionProblemMediaType: {Schema: errorSchema},
 			}},
 		},
 	})
