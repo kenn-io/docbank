@@ -437,14 +437,12 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
 				require.NoError(t, err)
 				catalogErr := errors.New("synthetic catalog failure")
-				catalog := &transientRenditionCatalog{Store: fixture.catalog}
+				catalog := &transientRenditionCatalog{Store: fixture.catalog, catalogError: catalogErr}
 				switch point {
 				case "uncertain claim":
-					catalog.claimError = catalogErr
 					catalog.claimFailures.Store(1)
 					catalog.commitFailedClaim = point == "uncertain claim"
 				case "claimed read":
-					catalog.workError = catalogErr
 					catalog.workFailures.Store(2)
 				}
 				worker, err := NewRenditionWorker(RenditionWorkerConfig{
@@ -1507,7 +1505,6 @@ type transientRenditionCatalog struct {
 	*store.Store
 
 	workFailures        atomic.Int32
-	workError           error
 	claimFailures       atomic.Int32
 	recordFailures      atomic.Int32
 	claimAttempts       atomic.Int32
@@ -1522,14 +1519,14 @@ type transientRenditionCatalog struct {
 	commitFailedClaim   bool
 	failRecordsForever  bool
 	failRenewalsForever bool
-	claimError          error
+	catalogError        error
 }
 
 func (catalog *transientRenditionCatalog) RenditionJobWorkByClaim(
 	ctx context.Context, claim store.RenditionJobClaim, at time.Time,
 ) (store.RenditionJobWork, error) {
-	if catalog.workError != nil && catalog.workFailures.Add(-1) >= 0 {
-		return store.RenditionJobWork{}, catalog.workError
+	if catalog.catalogError != nil && catalog.workFailures.Add(-1) >= 0 {
+		return store.RenditionJobWork{}, catalog.catalogError
 	}
 	work, err := catalog.Store.RenditionJobWorkByClaim(ctx, claim, at)
 	if err == nil && catalog.mutateWork != nil {
@@ -1574,8 +1571,8 @@ func (catalog *transientRenditionCatalog) ClaimNextRenditionJob(
 				return store.RenditionJobClaim{}, false, err
 			}
 		}
-		if catalog.claimError != nil {
-			return store.RenditionJobClaim{}, false, catalog.claimError
+		if catalog.catalogError != nil {
+			return store.RenditionJobClaim{}, false, catalog.catalogError
 		}
 		return store.RenditionJobClaim{}, false, errSyntheticTransientCatalog
 	}
