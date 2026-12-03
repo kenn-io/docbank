@@ -444,8 +444,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil, err
 		}
 		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: profiles,
-			MediaMaxBytes: cfg.Media.MaxSourceBytes,
-			Principal:     "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
+			EmbeddingHoldsFrom: processingService,
+			MediaMaxBytes:      cfg.Media.MaxSourceBytes,
+			Principal:          "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
 		return service, err
 	}
 	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []string, error) {
@@ -458,7 +459,8 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil, retained, err
 		}
 		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: profiles,
-			MediaMaxBytes: cfg.Media.MaxSourceBytes, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
+			EmbeddingHoldsFrom: processingService,
+			MediaMaxBytes:      cfg.Media.MaxSourceBytes, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
 		return service, retained, err
 	}
 	lanes := []*processing.LocalTextSetup{localText}
@@ -570,6 +572,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	vault := &daemonVault{
 		srv: srv,
 		pendingIdle: func(ctx context.Context) (bool, error) {
+			if processingService.PendingEmbeddingRetries() {
+				return true, nil
+			}
 			for _, lane := range lanes {
 				pending, err := lane.Pending(ctx)
 				if pending || err != nil {

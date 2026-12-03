@@ -377,7 +377,7 @@ func (service *Service) recordMediaProcessingJob(
 }
 
 func (service *Service) mediaProcessingRetryable(err error) bool {
-	return service.catalog.RenditionJobErrorRetryable(err) || errors.Is(err, ErrEmbeddingPersistence)
+	return service.catalog.RenditionJobErrorRetryable(err) || errors.Is(err, ErrEmbeddingPersistence) || errors.Is(err, ErrEmbeddingAuthorizationHeld)
 }
 
 func (service *Service) failMediaProcessing(

@@ -111,6 +111,7 @@ func TestEmbeddingPhotoWorkersPostgres(t *testing.T) {
 		{"EmbeddingWorkerReportsCancellationAndCleanupFailure", checkEmbeddingWorkerReportsCancellationAndCleanupFailure},
 		{"EmbeddingWorkerStorageErrorsLeaveClaimsRecoverable", checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable},
 		{"EmbeddingWorkerRecoversProviderAuthorization", checkEmbeddingWorkerRecoversProviderAuthorization},
+		{"EmbeddingHoldSurvivesAnEmptyQueue", checkEmbeddingHoldSurvivesAnEmptyQueue},
 		{"EmbeddingWorkerRecordsClassifiedInvalidProviderResponse", checkEmbeddingWorkerRecordsClassifiedInvalidProviderResponse},
 		{"EmbeddingWorkerWakesForConsentAndExpiry", checkEmbeddingWorkerWakesForConsentAndExpiry},
 		{"EmbeddingWorkerRecoversBlobOperationContextErrors", checkEmbeddingWorkerRecoversBlobOperationContextErrors},
@@ -199,6 +200,7 @@ func TestFaceWorkersPostgres(t *testing.T) {
 		check func(*testing.T, faceEmbeddingFixtureFactory)
 	}{
 		{"FaceEmbeddingBoxesAndNilResults", checkFaceEmbeddingBoxesAndNilResults},
+		{"FaceEmbeddingCompletionStorageError", checkFaceEmbeddingCompletionStorageError},
 		{"FaceMatchingInputsRejectTrashedPhoto", checkFaceMatchingInputsRejectTrashedPhoto},
 		{"FaceProfileKeepsSourceEligibility", checkFaceProfileKeepsSourceEligibility},
 		{"FaceSuggestionBatchesPublishThenCatchUp", checkFaceSuggestionBatchesPublishThenCatchUp},

@@ -14,6 +14,7 @@ later are within the
 
 ### Bug fixes
 
+- Retry a rejected embedding provider key hourly and show the error in jobs.
 - Retry a stalled or interrupted cursor answer during `docbank push --watch`. A
   one-shot push now reports the interruption.
 - End uploads after five minutes without data, so a stalled sender cannot block

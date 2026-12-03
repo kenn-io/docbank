@@ -1482,12 +1482,18 @@ func configureProcessingTestServiceWithProviders(t *testing.T, rendition documen
 		}}
 		gate := api.NewOperationGate()
 		deps.Gate = gate
+		classifiers := map[string]func(error) (processing.EmbeddingProviderFailure, time.Duration){}
+		if classifier, ok := embedding.(interface {
+			Classify(err error) (processing.EmbeddingProviderFailure, time.Duration)
+		}); ok {
+			classifiers["semantic"] = classifier.Classify
+		}
 		service, err := processing.NewService(t.Context(), processing.ServiceConfig{
 			Catalog: deps.Store, Blobs: deps.Blobs, Gate: gate,
 			SpoolDirectory: filepath.Join(deps.VaultRoot, "blobs", "tmp"),
 			Profiles: map[string]processing.ProfileConfig{name: {
 				Profile: profile, RenditionProvider: renditionProvider,
-				EmbeddingProviders: map[string]document.EmbeddingProvider{"semantic": embedding},
+				EmbeddingProviders: map[string]document.EmbeddingProvider{"semantic": embedding}, EmbeddingClassifiers: classifiers,
 			}},
 		})
 		require.NoError(t, err)
@@ -1497,6 +1503,43 @@ func configureProcessingTestServiceWithProviders(t *testing.T, rendition documen
 
 type processingTestEmbeddingProvider struct {
 	descriptor document.EmbeddingDescriptor
+}
+
+type rejectingProcessingEmbeddingProvider struct{ document.EmbeddingProvider }
+
+func (provider rejectingProcessingEmbeddingProvider) Embed(context.Context, []document.EmbeddingInput, document.EmbeddingAuthorization) (document.EmbeddingResult, error) {
+	return document.EmbeddingResult{}, errors.New("synthetic authorization failure")
+}
+
+func (provider rejectingProcessingEmbeddingProvider) Classify(error) (processing.EmbeddingProviderFailure, time.Duration) {
+	return processing.EmbeddingProviderAuthorization, 0
+}
+
+func TestProcessingStartReturnsUnavailableForHeldRequiredEmbedding(t *testing.T) {
+	t.Parallel()
+	for _, withRendition := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rendition=%t", withRendition), func(t *testing.T) {
+			provider := rejectingProcessingEmbeddingProvider{newProcessingTestEmbeddingProvider(t)}
+			rendition, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+			require.NoError(t, err)
+			ts, catalog := newTestServer(t, configureProcessingTestServiceWithProviders(t, rendition, provider, withRendition, document.EmbeddingRequired))
+			start := func(path string) (int, string) {
+				node := createFileWithContent(t, ts, catalog, path, path)
+				selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "private"}
+				response, body := do(t, ts, http.MethodPost, "/api/v1/processing/plans", nil, api.ProcessingPlanRequest{Selector: selector})
+				require.Equal(t, http.StatusOK, response.StatusCode, body)
+				var plan api.ProcessingPlan
+				require.NoError(t, json.Unmarshal([]byte(body), &plan))
+				response, body = do(t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+				return response.StatusCode, body
+			}
+			status, _ := start("/first.txt")
+			require.Equal(t, http.StatusOK, status)
+			status, body := start("/held.txt")
+			require.Equal(t, http.StatusServiceUnavailable, status, body)
+			require.Contains(t, body, "embedding_authorization_held")
+		})
+	}
 }
 
 func newProcessingTestEmbeddingProvider(t *testing.T) processingTestEmbeddingProvider {

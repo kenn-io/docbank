@@ -1556,6 +1556,25 @@ func checkEmbeddingJobReconciliationCreatesSuccessorForFreshGrant(t *testing.T, 
 	fence.Close()
 }
 
+func checkEmbeddingAuthorizationRequeueResetsClaimCount(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
+	request := embeddingJobTestRequest(t, s, version, profile, "authorization-retry")
+	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	at := time.Now().UTC()
+	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureAuthorization, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
+	_, err = s.EnqueueEmbeddingJob(t.Context(), request)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT claim_count FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&count))
+	require.Zero(t, count)
+}
+
 func TestEmbeddingValidationPreservesReadErrors(t *testing.T) {
 	t.Parallel()
 	s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
@@ -1908,9 +1927,11 @@ func checkEmbeddingReconciliationSkipsExistingTerminalJob(t *testing.T, open fun
 	require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureInputRejected, EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
 	for range 2 {
 		mutations := 0
+		var observed []string
 		result, err := s.ReconcileEmbeddingJobs(t.Context(), EmbeddingReconcileRequest{
 			At: at, Limit: 100, DescriptorFingerprints: []string{record.VectorSpace.Descriptor.Fingerprint},
-			Mutate: func(_ context.Context, fn func() error) error { mutations++; return fn() },
+			ObserveEligibleBinding: func(binding document.EmbeddingBindingV1) { observed = append(observed, binding.Name) },
+			Mutate:                 func(_ context.Context, fn func() error) error { mutations++; return fn() },
 			HydrateGeneration: func(_ context.Context, g EmbeddingInputGenerationRecord) (EmbeddingInputGenerationRecord, error) {
 				return HydrateEmbeddingInputGeneration(g, record.InputGeneration.GenerationJSON, record.InputGeneration.EvidenceJSON)
 			},
@@ -1918,6 +1939,7 @@ func checkEmbeddingReconciliationSkipsExistingTerminalJob(t *testing.T, open fun
 		require.NoError(t, err)
 		require.Zero(t, result.Enqueued)
 		require.Zero(t, mutations)
+		require.NotContains(t, observed, "chunk", "the terminal binding must not be observed")
 	}
 }
 

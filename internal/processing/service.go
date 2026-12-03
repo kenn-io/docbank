@@ -101,15 +101,17 @@ type ServiceConfig struct {
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
-	Principal         string
-	Scope             string
-	SpoolDirectory    string
-	Clock             func() time.Time
-	Lifecycle         context.Context
-	MediaMaxBytes     int64
-	MediaOrigins      map[string]MediaOriginPolicy
-	MediaOriginProbes map[string]MediaOriginProbe
-	MediaTokenKey     [32]byte
+	// EmbeddingHoldsFrom shares credential retry waits with another service for the same vault.
+	EmbeddingHoldsFrom *Service
+	Principal          string
+	Scope              string
+	SpoolDirectory     string
+	Clock              func() time.Time
+	Lifecycle          context.Context
+	MediaMaxBytes      int64
+	MediaOrigins       map[string]MediaOriginPolicy
+	MediaOriginProbes  map[string]MediaOriginProbe
+	MediaTokenKey      [32]byte
 }
 
 type configuredProfile struct {
@@ -464,6 +466,9 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		visionLocks:         make(map[string]chan struct{}),
 		visionProbeTimeout:  visionProbeTimeout,
 		mediaTokenKey:       config.MediaTokenKey}
+	if config.EmbeddingHoldsFrom != nil {
+		service.embeddings.holds = config.EmbeddingHoldsFrom.embeddings.holds
+	}
 	for id, probe := range service.mediaOriginProbes {
 		if _, ok := service.mediaOrigins[id]; !ok {
 			return nil, errors.New("processing service media origin probe has no registered origin")
@@ -615,6 +620,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 					name, binding.Name, disclosureErr)
 			}
 			configured.embedDisclosures[binding.Name] = disclosure
+			service.embeddings.holds.registerEndpoint(descriptor.Fingerprint, disclosure.Endpoint)
 			classifier, customClassifier := supplied.EmbeddingClassifiers[binding.Name]
 			if !customClassifier || classifier == nil {
 				classifier = classifyEmbeddingProviderError
@@ -956,6 +962,14 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	principal, scope := service.principal, service.scope
 	processingJobID, renditionJobID, attachmentID, consentSetGrantID := "", "", "", ""
 	announced := Job{}
+	heldAtStart := slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
+		return binding.Activation == document.EmbeddingRequired && service.embeddings.holds.held(service.embeddings.holds.credentialForBinding(binding), service.clock())
+	})
+	if onEnqueued != nil && heldAtStart {
+		var cancel context.CancelFunc
+		ctx, cancel = service.continueRun(ctx)
+		defer cancel()
+	}
 	notify := func(job Job) {
 		if announced.ID != "" {
 			return
@@ -966,7 +980,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 		}
 	}
 	var renditionProgress func(renditionRun)
-	if onEnqueued != nil {
+	if onEnqueued != nil && !heldAtStart {
 		renditionProgress = func(run renditionRun) {
 			notify(Job{ID: run.waiterID, RenditionJobID: run.jobID, AttachmentID: resultAttachmentID(photo, run),
 				EmbeddingJobIDs: []string{}, ProfileFingerprint: profile.record.Fingerprint,
@@ -997,7 +1011,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 		consentSetGrantID = renditionRun.authorizationGrantID
 	}
 	var embeddingProgress func([]string)
-	if onEnqueued != nil {
+	if onEnqueued != nil && !heldAtStart {
 		embeddingProgress = func(jobIDs []string) {
 			if len(jobIDs) == 0 {
 				return
@@ -1925,7 +1939,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	jobIDs := make([]string, 0, len(profile.portable.Embeddings))
 	bindings := make([]document.EmbeddingBindingV1, 0, len(profile.portable.Embeddings))
 	vectorSpaces := make([]string, 0, len(profile.portable.Embeddings))
-	var ineligibleErr error
+	var ineligibleErr, heldErr error
 	skipped, err := service.mediaSkippedBindings(ctx, version, profile)
 	if err != nil {
 		return nil, err
@@ -2010,6 +2024,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	for index, jobID := range jobIDs {
 		binding := bindings[index]
 		worker, err := NewEmbeddingWorker(EmbeddingWorkerConfig{
+			holds:   service.embeddings.holds,
 			Catalog: service.catalog, Authority: service.catalog, Blobs: service.blobs,
 			GenerationBlobs: service.blobs, Runtime: profile.embeddingRuntimes[binding.Name], Gate: service.gate,
 			Owner: "embedded-embedding-worker", LeaseDuration: 5 * time.Minute, IdleDelay: time.Millisecond,
@@ -2046,6 +2061,9 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 				if consentErr != nil {
 					return jobIDs, consentErr
 				}
+				if service.embeddings.holds.held(service.embeddings.holds.credentialForBinding(binding), service.clock()) && binding.Activation == document.EmbeddingRequired {
+					heldErr = ErrEmbeddingAuthorizationHeld
+				}
 			}
 			if status.State == "completed" || status.State == "failed" {
 				if status.State == "completed" {
@@ -2062,9 +2080,12 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		}
 	}
 	if len(vectorSpaces) == 0 || options.deferIndex {
-		return jobIDs, nil
+		return jobIDs, heldErr
 	}
-	return jobIDs, service.rebuildVectorSpaces(ctx, vectorSpaces)
+	if err := service.rebuildVectorSpaces(ctx, vectorSpaces); err != nil {
+		return jobIDs, err
+	}
+	return jobIDs, heldErr
 }
 
 func (service *Service) kitMediaEligible(ctx context.Context, version store.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {

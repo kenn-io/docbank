@@ -1438,6 +1438,9 @@ credential_binding = "credential:embedding-primary"
 
 A missing or empty secret leaves ordinary document operations available, while
 affected embedding jobs record an authorization failure and can recover later.
+After an embedding provider rejects access, Docbank waits an hour before
+retrying. `docbank jobs` names the affected credential. Restart the daemon to
+retry immediately after fixing it.
 Startup still fails for an undefined legacy credential binding, invalid runtime
 configuration, or mismatched descriptor.
 

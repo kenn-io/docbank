@@ -597,6 +597,12 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		}
 		if status.State == "failed" {
 			switch status.FailureCode {
+			case store.EmbeddingFailureAuthorization:
+				if setup.strict && slices.Contains(slices.Collect(maps.Values(profile.mediaFallbackBindings)), status.BindingID) {
+					skipCode = string(status.FailureCode)
+				} else {
+					err = errors.Join(err, fmt.Errorf("local text embedding job %s failed: %s", id, status.FailureCode))
+				}
 			case store.EmbeddingFailureInvalidResponse:
 				if setup.strict {
 					err = errors.Join(err, fmt.Errorf("embedding job %s failed: %s", id, status.FailureCode))
