@@ -70,7 +70,7 @@ func TestInspectionAndPrepareReadPasswordsOnlyForEncryptedPDF(t *testing.T) {
 			require.NoError(t, err)
 			version, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
 			require.NoError(t, err)
-			capability, err := inspectRenditionSource(t.Context(), fixture.blobs, node, version, profile)
+			capability, err := inspectRenditionSource(t.Context(), fixture.blobs, node, version, profile, false)
 			if tc.err != nil {
 				require.ErrorIs(t, err, ErrPDFPasswordsUnreadable)
 				require.ErrorIs(t, err, tc.err)

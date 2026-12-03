@@ -40,7 +40,7 @@ func TestRenditionReadinessPreservesMalformedJSONForPlaintext(t *testing.T) {
 	require.NoError(t, err)
 	version, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
 	require.NoError(t, err)
-	capability, err := inspectRenditionSource(t.Context(), fixture.blobs, node, version, profile)
+	capability, err := inspectRenditionSource(t.Context(), fixture.blobs, node, version, profile, false)
 	require.NoError(t, err)
 	require.False(t, capability.Eligible)
 	require.Equal(t, media.CapabilityReasonMalformed, capability.Reason)

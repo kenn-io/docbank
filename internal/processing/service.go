@@ -2549,7 +2549,7 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 	if profileRenditionInput(profile) == document.RenditionInputDerivedUpload {
 		return preparePhotoDescription(ctx, catalog, blobs, version, profile, spool, clock, withUpload)
 	}
-	capability, err := inspectRenditionSource(ctx, blobs, node, version, profile)
+	capability, err := inspectRenditionSource(ctx, blobs, node, version, profile, false)
 	if err != nil {
 		return providerExecution{}, err
 	}
@@ -2656,7 +2656,7 @@ func runtimeVersion(work store.RenditionJobWork) store.ContentVersion {
 // InspectCapability treats an empty or oversized source as an invalid policy,
 // so the stored size classifies those sources before inspection.
 func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.Node,
-	version store.ContentVersion, profile configuredProfile,
+	version store.ContentVersion, profile configuredProfile, allowUnreadablePasswords bool,
 ) (media.CapabilityRecord, error) {
 	policy := renditionInspectionPolicy(node, version, profile)
 	switch {
@@ -2698,15 +2698,13 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 			if inspectErr != nil || closeErr != nil {
 				return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
 			}
-			if capability.Reason != media.CapabilityReasonPDFPasswordRequired {
-				goto inspected
-			}
+			goto inspected
 		}
 		passwords, supported, passwordErr := provider.PDFPasswords()
 		if !supported {
 			return capability, nil
 		}
-		if passwordErr != nil {
+		if passwordErr != nil && !allowUnreadablePasswords {
 			return media.CapabilityRecord{}, fmt.Errorf("%w: %w: %w", ErrRenditionOperatorRequired, ErrPDFPasswordsUnreadable, passwordErr)
 		}
 		reader, _, err := blobs.OpenStreamContext(ctx, version.BlobHash)

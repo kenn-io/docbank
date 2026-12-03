@@ -81,9 +81,12 @@ func TestPDFTextTypedPasswordBypassesUnreadableFile(t *testing.T) {
 	require.NoError(t, err)
 	node := replacePDFSource(t, fixture, data)
 	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
+	require.NoError(t, os.Remove(path))
 	plan, err := service.Plan(t.Context(), selector)
 	require.NoError(t, err)
-	require.NoError(t, os.Remove(path))
+	require.Equal(t, "pdf_password_required", plan.RenditionIneligibleReason)
+	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, PDFPassword: "wrong"})
+	require.ErrorIs(t, err, ErrPDFPasswordIncorrect)
 	job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, PDFPassword: "open"})
 	require.NoError(t, err)
 	status, err := service.Status(t.Context(), job.ID)
