@@ -155,6 +155,8 @@ type Service struct {
 	mediaEvidence       *retrieval.MediaEvidenceResolver
 	runsMu              sync.Mutex
 	runs                int
+	pdfPasswordsMu      sync.Mutex
+	pdfPasswords        map[string]map[*string]struct{}
 	nativePDFOperation  string
 	redactionPreviews   redactionPreviewStore
 	recipientPackages   recipientPackageStore
@@ -558,7 +560,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			runtime := &providerRenditionRuntime{provider: supplied.RenditionProvider,
 				catalog: config.Catalog, blobs: config.Blobs, spoolDirectory: config.SpoolDirectory, clock: config.Clock,
 				mediaMaxBytes: service.mediaMaxBytes, visionReadiness: service.requireVisionFingerprint,
-				visionProviderFailed: service.invalidateVisionReadiness}
+				visionProviderFailed: service.invalidateVisionReadiness, service: service}
 			if existing, exists := registeredRenditions[descriptor.Fingerprint]; !exists {
 				if err := service.renditions.Register(descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q: %w", name, err)
@@ -1272,6 +1274,25 @@ type renditionRun struct{ jobID, waiterID, attachmentID, authorizationGrantID st
 func (service *Service) runRendition(ctx context.Context, node store.Node, version store.ContentVersion,
 	profileName string, profile configuredProfile, principal, scope string, prepared *preparedRendition, onEnqueued func(renditionRun),
 ) (renditionRun, error) {
+	if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
+		service.pdfPasswordsMu.Lock()
+		if service.pdfPasswords == nil {
+			service.pdfPasswords = make(map[string]map[*string]struct{})
+		}
+		if service.pdfPasswords[version.BlobHash] == nil {
+			service.pdfPasswords[version.BlobHash] = make(map[*string]struct{})
+		}
+		service.pdfPasswords[version.BlobHash][&password] = struct{}{}
+		service.pdfPasswordsMu.Unlock()
+		defer func() {
+			service.pdfPasswordsMu.Lock()
+			delete(service.pdfPasswords[version.BlobHash], &password)
+			if len(service.pdfPasswords[version.BlobHash]) == 0 {
+				delete(service.pdfPasswords, version.BlobHash)
+			}
+			service.pdfPasswordsMu.Unlock()
+		}()
+	}
 	var source mediaSourceBinding
 	if _, supplied := suppliedInputKind(profileName); supplied {
 		var err error
@@ -2420,6 +2441,7 @@ func (service *Service) prepareRendition(ctx context.Context, node store.Node, v
 }
 
 type providerRenditionRuntime struct {
+	service              *Service
 	catalog              *store.Store
 	mediaMaxBytes        int64
 	provider             document.RenditionProvider
@@ -2456,6 +2478,14 @@ func (upload *boundAuthorizedUpload) CapabilityProof() document.UploadCapability
 func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store.RenditionJobWork,
 	_ time.Time,
 ) (RenditionExecution, error) {
+	if runtime.service != nil {
+		runtime.service.pdfPasswordsMu.Lock()
+		for password := range runtime.service.pdfPasswords[work.Job.SourceSHA256] {
+			ctx = context.WithValue(ctx, pdfPasswordKey{}, *password)
+			break
+		}
+		runtime.service.pdfPasswordsMu.Unlock()
+	}
 	var portable document.ProcessingProfileV1
 	if err := json.Unmarshal(work.Profile.CanonicalProfile, &portable, json.RejectUnknownMembers(true)); err != nil {
 		return RenditionExecution{}, err

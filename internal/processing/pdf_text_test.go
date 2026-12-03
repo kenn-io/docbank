@@ -430,10 +430,17 @@ func TestPDFTextPasswordRun(t *testing.T) {
 	start("owner")
 	second := <-started
 	require.Equal(t, first.RenditionJobID, second.RenditionJobID)
+	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		Runtime: service.renditions, Gate: service.gate, Owner: "daemon-test", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
+	require.NoError(t, err)
+	processed, err := worker.RunJob(t.Context(), first.RenditionJobID)
 	close(release)
+	require.NoError(t, err)
+	require.True(t, processed)
 	one, two := <-finished, <-finished
 	require.NoError(t, one.err)
 	require.NoError(t, two.err)
+	require.Empty(t, service.pdfPasswords)
 	job := one.job
 	status, err := service.Status(t.Context(), job.ID)
 	require.NoError(t, err)
