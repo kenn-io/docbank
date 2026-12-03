@@ -937,6 +937,10 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	principal, scope := service.principal, service.scope
 	processingJobID, renditionJobID, attachmentID, consentSetGrantID := "", "", "", ""
 	announced := Job{}
+	var deferredRendition Job
+	checkHeld := slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
+		return binding.Activation == document.EmbeddingRequired && service.embeddings.holds.held(service.embeddings.holds.credentialForBinding(binding), service.clock())
+	})
 	notify := func(job Job) {
 		if announced.ID != "" {
 			return
@@ -949,15 +953,20 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	var renditionProgress func(renditionRun)
 	if onEnqueued != nil {
 		renditionProgress = func(run renditionRun) {
-			notify(Job{ID: run.waiterID, RenditionJobID: run.jobID, AttachmentID: resultAttachmentID(photo, run),
+			job := Job{ID: run.waiterID, RenditionJobID: run.jobID, AttachmentID: resultAttachmentID(photo, run),
 				EmbeddingJobIDs: []string{}, ProfileFingerprint: profile.record.Fingerprint,
-				ContentVersionID: version.ID})
+				ContentVersionID: version.ID}
+			if checkHeld {
+				deferredRendition = job
+			} else {
+				notify(job)
+			}
 		}
 	}
 	if profile.portable.Rendition != nil && !request.runOptions.directOnly {
 		var renditionRun renditionRun
 		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, renditionProgress)
-		if announced.ID != "" {
+		if announced.ID != "" || deferredRendition.ID != "" {
 			var cancel context.CancelFunc
 			ctx, cancel = service.continueRun(ctx)
 			defer cancel()
@@ -981,6 +990,10 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	if onEnqueued != nil {
 		embeddingProgress = func(jobIDs []string) {
 			if len(jobIDs) == 0 {
+				return
+			}
+			if deferredRendition.ID != "" {
+				notify(deferredRendition)
 				return
 			}
 			notify(Job{ID: jobIDs[0], EmbeddingJobIDs: slices.Clone(jobIDs),
@@ -1888,6 +1901,14 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	bindings := make([]document.EmbeddingBindingV1, 0, len(profile.portable.Embeddings))
 	vectorSpaces := make([]string, 0, len(profile.portable.Embeddings))
 	var ineligibleErr, heldErr error
+	checkHeld := slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
+		return binding.Activation == document.EmbeddingRequired && service.embeddings.holds.held(service.embeddings.holds.credentialForBinding(binding), service.clock())
+	})
+	announce := func() {
+		if onEnqueued != nil {
+			onEnqueued(slices.Clone(jobIDs))
+		}
+	}
 	skipped, err := service.mediaSkippedBindings(ctx, version, profile)
 	if err != nil {
 		return nil, err
@@ -1959,15 +1980,30 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		}
 		jobIDs = append(jobIDs, job.ID)
 		bindings = append(bindings, binding)
-		if len(jobIDs) == 1 && onEnqueued != nil {
-			onEnqueued(slices.Clone(jobIDs))
+		if len(jobIDs) == 1 && !checkHeld && onEnqueued != nil {
+			announce()
 			var cancel context.CancelFunc
 			ctx, cancel = service.continueRun(ctx) //nolint:fatcontext // runs once, after the first job is enqueued
 			defer cancel()
 		}
+		if binding.Activation == document.EmbeddingRequired && service.embeddings.holds.held(service.embeddings.holds.credentialForBinding(binding), service.clock()) {
+			status, statusErr := service.catalog.EmbeddingJobByID(ctx, job.ID)
+			if statusErr != nil {
+				return jobIDs, statusErr
+			}
+			if status.State != "completed" {
+				heldErr = ErrEmbeddingAuthorizationHeld
+			}
+		}
 	}
 	if len(jobIDs) == 0 && profile.portable.Rendition == nil && ineligibleErr != nil {
 		return jobIDs, &ImageSourceIneligibleError{Err: ineligibleErr}
+	}
+	if len(jobIDs) != 0 && onEnqueued != nil && checkHeld && heldErr == nil {
+		announce()
+		var cancel context.CancelFunc
+		ctx, cancel = service.continueRun(ctx)
+		defer cancel()
 	}
 	for index, jobID := range jobIDs {
 		binding := bindings[index]

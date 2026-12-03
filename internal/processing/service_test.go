@@ -258,12 +258,15 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		selector = Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "direct"}
 		plan, err = candidate.Plan(t.Context(), selector)
 		require.NoError(t, err)
-		_, err = candidate.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		announced := false
+		_, err = candidate.StartWithProgress(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}, func(Job) { announced = true })
 		require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
+		require.False(t, announced, "held required work must fail before announcing a stream")
 		require.Equal(t, 1, fake.runtime.calls())
 	})
 	synctest.Test(t, func(t *testing.T) {
 		fixture, fake, request, profile, service, version := authorizationServiceFixture(t)
+		service.lifecycle = t.Context()
 		_, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 		require.NoError(t, err)
 		require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
@@ -277,8 +280,10 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		_, err = service.runEmbeddings(t.Context(), heldVersion, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 		require.NoError(t, err)
 		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
+		announced := false
+		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", func([]string) { announced = true }, processingRunOptions{})
 		require.NoError(t, err)
+		require.True(t, announced, "completed work must still be announced while the key is held")
 		require.Equal(t, 2, fake.runtime.callCount(request.BindingID), "completed work should not call the provider again")
 	})
 }
