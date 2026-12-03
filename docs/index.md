@@ -31,6 +31,7 @@ If you are new to Docbank, start with [setup](setup.md) and work through the
 | Import review packages or stamp PDF pages | [Web package import](usage/web.md#import-load-files) · [Bates export](usage/web.md#stamp-selected-pages-with-bates-labels) |
 | Export search counts for a date range, with evidence | [Search exports](usage/search-exports.md) |
 | Work in a browser or terminal | [Web application](usage/web.md) · [Terminal browser](usage/tui.md) |
+| Connect to hosted vaults | [Hosted vault providers](usage/providers.md) |
 | Restore a deleted document or reclaim space | [Trash, garbage collection, and repack](usage/trash-and-gc.md) |
 | Create and test a backup | [Backup and restore](usage/backup.md) |
 | Keep a permanent record of changes | [Audited history](usage/audited-history.md) |

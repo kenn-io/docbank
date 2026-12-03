@@ -383,8 +383,10 @@ Recovery works after a restart without the review files or a configured page
 renderer. Downloads check file integrity against the retained record and do not
 repeat the mask and approved-text checks. See the
 [numbered delivery verification scopes](document-processing.md#deliver-one-reviewed-pdf-with-bates-numbers)
-for a full check with your review files. The browser returns the PDF, not the
-render ZIP, text sidecar, or review inputs.
+for a full check with your review files. **Download PDF** returns only the
+retained PDF. For a completed numbered redaction, choose **Recipient ZIP** and
+supply your saved private preparation, masks, and review files to build and
+download a verified recipient ZIP with approved text and DAT/OPT load files.
 
 ## Assign and remove tags
 
