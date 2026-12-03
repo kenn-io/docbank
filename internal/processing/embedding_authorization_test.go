@@ -174,6 +174,21 @@ func TestEmbeddingHoldSurvivesTransientProbe(t *testing.T) {
 	require.Equal(t, deadline, worker.holds.deadline(key))
 }
 
+func TestEmbeddingHoldExpiresForClaimsButKeepsWarning(t *testing.T) {
+	t.Parallel()
+	holds := newEmbeddingAuthorizationHolds()
+	key := embeddingCredential{Provider: "provider", Binding: "credential:key", Endpoint: "endpoint"}
+	holds.registerEndpoint("descriptor", key.Endpoint)
+	deadline := time.Now().Add(time.Hour)
+	holds.hold(key, deadline)
+	require.Len(t, holds.exclusions([]string{"descriptor"}, deadline.Add(-time.Second)), 1)
+	holds.report(t.Context(), deadline)
+	require.Empty(t, holds.exclusions([]string{"descriptor"}, deadline))
+	require.Equal(t, deadline, holds.deadline(key))
+	holds.resolve(key, deadline, deadline)
+	require.True(t, holds.deadline(key).IsZero())
+}
+
 type holdDuringAuthorizationCatalog struct {
 	embeddingWorkerCatalog
 

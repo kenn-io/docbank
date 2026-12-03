@@ -469,7 +469,11 @@ func checkEmbeddingProviderRetryPendingPlan(t *testing.T, open func(*testing.T) 
 		if s.postgresSchema != "" {
 			prefix = "EXPLAIN (COSTS OFF) "
 		}
-		rows, err := tx.QueryContext(t.Context(), prefix+s.embeddingProviderRetryPendingSQL(), `["`+request.Descriptor.Fingerprint+`"]`)
+		spaces, err := embeddingExecutableSpaces(t.Context(), tx, fingerprints)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(t.Context(), prefix+s.embeddingProviderRetryPendingSQL(), string(spaces), `["`+request.Descriptor.Fingerprint+`"]`)
 		if err != nil {
 			return err
 		}
@@ -540,8 +544,8 @@ func checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t *testing.T, open func(*te
 			sql  string
 			args []any
 		}{
-			{"status", s.embeddingProviderRetryPendingSQL(), []any{executable}},
-			{"claim", s.embeddingClaimSQL(false), []any{"", "", now, now, now, executable, `[]`, `[]`}},
+			{"status", s.embeddingProviderRetryPendingSQL(), []any{`[]`, executable}},
+			{"claim", s.embeddingClaimSQL(false), []any{"", "", now, now, now, `[]`, executable, `[]`, `[]`}},
 		} {
 			rows, err := tx.QueryContext(t.Context(), prefix+query.sql, query.args...)
 			if err != nil {

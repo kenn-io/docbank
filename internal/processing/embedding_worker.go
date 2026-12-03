@@ -471,11 +471,27 @@ func (holds *embeddingAuthorizationHolds) resolveOutage(fingerprint string) {
 	delete(holds.outages, fingerprint)
 }
 
-// report shows rejected credentials until a retry resolves them.
-func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) []store.EmbeddingCredential {
+func (holds *embeddingAuthorizationHolds) exclusions(fingerprints []string, now time.Time) []store.EmbeddingCredential {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
 	var active []store.EmbeddingCredential
+	for key, deadline := range holds.items {
+		if !now.Before(deadline) || holds.hidden[key].Equal(deadline) {
+			continue
+		}
+		for _, fingerprint := range fingerprints {
+			if holds.endpoints[fingerprint] == key.Endpoint && (key.Descriptor == "" || key.Descriptor == fingerprint) {
+				active = append(active, store.EmbeddingCredential{Provider: key.Provider, Binding: key.Binding, Descriptor: fingerprint})
+			}
+		}
+	}
+	return active
+}
+
+// report shows rejected credentials until a retry resolves them.
+func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.Time) {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
 	var details []string
 	var summaries []string
 	if holds.storageErr != nil {
@@ -495,7 +511,6 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 			}
 			continue
 		}
-		active = append(active, store.EmbeddingCredential{Provider: key.Provider, Binding: key.Binding, Descriptor: key.Descriptor})
 		hasHolds = true
 		details = append(details, fmt.Sprintf("embedding provider %s (%s) refused access or lacks a key; next try after %s", key.Provider, key.Binding, next.Format(time.RFC3339)))
 	}
@@ -505,10 +520,9 @@ func (holds *embeddingAuthorizationHolds) report(ctx context.Context, now time.T
 	slices.Sort(details)
 	if len(details) == 0 {
 		jobs.ReportError(ctx, nil)
-		return active
+		return
 	}
 	jobs.ReportErrorSummary(ctx, errors.New(strings.Join(details, "; ")), strings.Join(summaries, " "))
-	return active
 }
 
 const embeddingAuthorizationSummary = "An embedding provider refused access or lacks a key. Docbank tries again hourly, or at once after a daemon restart."
@@ -789,7 +803,8 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			return processed, ErrEmbeddingPersistence
 		}
 		worker.reportProviderRetry(ctx, pending)
-		held := worker.holds.report(ctx, now)
+		worker.holds.report(ctx, now)
+		held := worker.holds.exclusions(worker.descriptorFingerprints, now)
 		ready := worker.holds.readyDescriptors(worker.descriptorFingerprints, worker.clock().UTC())
 		if len(ready) == 0 {
 			if len(worker.pendingReleases) > 0 {

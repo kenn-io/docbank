@@ -392,6 +392,10 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	var work EmbeddingJobWork
 	found := false
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		spaces, err := embeddingExecutableSpaces(ctx, tx, fingerprints)
+		if err != nil {
+			return err
+		}
 		type excludedBinding struct {
 			Profile string `json:"profile"`
 			Name    string `json:"name"`
@@ -433,7 +437,7 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			return err
 		}
 		var claimedID string
-		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(executable), string(heldJSON), string(exclusions)}
+		args := []any{jobID, jobID, at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), string(spaces), string(executable), string(heldJSON), string(exclusions)}
 		for {
 			var state string
 			var count int
@@ -493,6 +497,71 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 	return claim, work, found, err
 }
 
+// embeddingExecutableSpaces narrows the indexed job scan to plausible spaces.
+// The claim query still matches each job's binding to an executable descriptor;
+// enqueueing already checks the binding's authority over its selected space.
+func embeddingExecutableSpaces(ctx context.Context, tx *sql.Tx, fingerprints []string) ([]byte, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT canonical_profile FROM processing_profiles`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var bindings []document.EmbeddingBindingV1
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		var profile document.ProcessingProfileV1
+		if err := json.Unmarshal(raw, &profile); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		for _, binding := range profile.Embeddings {
+			if slices.Contains(fingerprints, binding.Descriptor.Fingerprint) {
+				bindings = append(bindings, binding)
+			}
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT vector_space_id,contract_version,descriptor_json FROM embedding_vector_spaces`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	spaces := []string{}
+	for rows.Next() {
+		var id, contract string
+		var raw []byte
+		if err := rows.Scan(&id, &contract, &raw); err != nil {
+			return nil, err
+		}
+		var descriptor document.EmbeddingDescriptor
+		if err := json.Unmarshal(raw, &descriptor); err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(bindings, func(binding document.EmbeddingBindingV1) bool {
+			return descriptor.Fingerprint == binding.Descriptor.Fingerprint || contract == EmbeddingVectorSpaceContractV2 &&
+				descriptor.ID == binding.Descriptor.ID && descriptor.Model == binding.Model && descriptor.CompatibilityID == binding.CompatibilityID &&
+				descriptor.Dimension == binding.Dimensions && descriptor.Metric == binding.Metric && descriptor.Normalization == binding.Normalization &&
+				descriptor.ScalarEncoding == binding.ScalarEncoding && descriptor.DocumentFormatter == binding.DocumentFormatter &&
+				descriptor.QueryFormatter == binding.QueryFormatter && descriptor.ModelInput.Fingerprint == binding.ModelInput.Fingerprint
+		}) {
+			spaces = append(spaces, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(spaces)
+}
+
 func (s *Store) embeddingClaimSQL(targeted bool) string {
 	d := metadataJSONDialect{s.postgresSchema != ""}
 	jobs := "embedding_jobs j"
@@ -505,23 +574,23 @@ func (s *Store) embeddingClaimSQL(targeted bool) string {
 			AND (j.state<>'running' OR j.lease_expires_at<=$4)
 			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=` + storedStringSQL(s.postgresSchema != "", "j.job_id") + `
 			    AND r.active=1 AND r.expires_at>$5)
-			AND ` + s.embeddingJobEligibleSQL("$6") + `
-			AND NOT EXISTS(SELECT 1 FROM ` + d.arrayValues("$7") + `
+			AND ` + s.embeddingJobEligibleSQL("$7", "$6") + `
+			AND NOT EXISTS(SELECT 1 FROM ` + d.arrayValues("$8") + `
 			      WHERE ` + d.text("value", "profile") + `=j.profile_fingerprint
 			        AND ` + d.text("value", "name") + `=j.binding_id)
-			AND j.job_id NOT IN (SELECT value FROM ` + d.arrayValues("$8") + `)
+			AND j.job_id NOT IN (SELECT value FROM ` + d.arrayValues("$9") + `)
 			ORDER BY j.available_at,j.job_id LIMIT 1`
 }
 
 // embeddingJobEligibleSQL selects jobs j whose head is not yet published and
 // whose binding has an executable descriptor among the JSON array in arg.
-func (s *Store) embeddingJobEligibleSQL(arg string) string {
+func (s *Store) embeddingJobEligibleSQL(arg, spaceArg string) string {
 	d := metadataJSONDialect{s.postgresSchema != ""}
 	bindings := "json_each(CAST(p.canonical_profile AS TEXT),'$.embeddings') b"
 	if d.postgres {
 		bindings = "jsonb_array_elements(p.embedding_bindings_json::jsonb) AS b(value)"
 	}
-	spaces := `SELECT vector_space_id FROM embedding_vector_spaces WHERE descriptor_fingerprint IN (SELECT value FROM ` + d.arrayValues(arg) + `)`
+	spaces := `SELECT value FROM ` + d.arrayValues(spaceArg)
 	spaceFilter := `j.vector_space_id IN (` + spaces + `)`
 	if d.postgres {
 		spaceFilter = `j.vector_space_id = ANY(ARRAY(` + spaces + `))`
@@ -546,14 +615,20 @@ func (s *Store) EmbeddingProviderRetryPending(ctx context.Context, fingerprints 
 		return false, err
 	}
 	var pending bool
-	err = s.db.QueryRowContext(ctx, s.embeddingProviderRetryPendingSQL(), string(executable)).Scan(&pending)
+	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
+		spaces, err := embeddingExecutableSpaces(ctx, tx, fingerprints)
+		if err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, s.embeddingProviderRetryPendingSQL(), string(spaces), string(executable)).Scan(&pending)
+	})
 	return pending, err
 }
 
 func (s *Store) embeddingProviderRetryPendingSQL() string {
 	return `SELECT EXISTS(SELECT 1 FROM (SELECT j.* FROM embedding_jobs j
 		WHERE j.state IN ('failed','retry_wait','running') AND j.failure_code='provider_unavailable'
-		AND ` + s.embeddingJobEligibleSQL("$1") + `
+		AND ` + s.embeddingJobEligibleSQL("$2", "$1") + `
 		ORDER BY j.vector_space_id,j.failure_code,j.state LIMIT 9223372036854775807 OFFSET 0) j
 		WHERE EXISTS(SELECT 1 FROM content_versions v JOIN nodes n ON n.id=v.node_id
 		AND n.current_version_id=v.version_id AND n.trashed_at IS NULL WHERE v.version_id=j.content_version_id))`
