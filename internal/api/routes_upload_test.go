@@ -421,7 +421,6 @@ func TestPushRoutesRefuseTheNameOfAConfiguredWatch(t *testing.T) {
 	blobs, err := s.AllBlobs(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, blobs)
-
 }
 
 func TestUploadURLMapsFetchEvidence(t *testing.T) {

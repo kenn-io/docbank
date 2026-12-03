@@ -630,7 +630,6 @@ func TestWatchBindingOverlapSourcePaths(t *testing.T) {
 					t.Skipf("creating a directory alias: %v", err)
 				}
 				source = filepath.Join(alias, "missing")
-
 			}
 			name, overlaps, err := WatchBindingOverlap(t.Context(), []config.WatchConfig{{Name: "inbox", Source: source}}, config.StoreBindingConfig{Kind: "filesystem", Path: binding})
 			require.NoError(t, err)
