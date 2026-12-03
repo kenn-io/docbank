@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
@@ -901,33 +902,10 @@ func PathsOverlap(ctx context.Context, left, right string) (bool, error) {
 // resolveExistingPathPrefix resolves aliases in the nearest existing prefix
 // while retaining any missing suffix for containment comparisons.
 func resolveExistingPathPrefixContext(ctx context.Context, pathname string) (string, error) {
-	absolute, err := filepath.Abs(pathname)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	current := filepath.Clean(absolute)
-	var missing []string
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		resolved, resolveErr := filepath.EvalSymlinks(current)
-		if resolveErr == nil {
-			for _, v := range slices.Backward(missing) {
-				resolved = filepath.Join(resolved, v)
-			}
-			return filepath.Clean(resolved), nil
-		}
-		if !CheckoutPathMissing(resolveErr) {
-			return "", resolveErr
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return "", resolveErr
-		}
-		missing = append(missing, filepath.Base(current))
-		current = parent
-	}
+	return pathresolve.EvalSymlinksAllowMissing(pathname)
 }
 
 // WatchBindingOverlap reports whether one filesystem store binding can expose

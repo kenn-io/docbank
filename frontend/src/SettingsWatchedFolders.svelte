@@ -41,6 +41,7 @@
     onrestart,
     restarting,
     restartStarted,
+    restartTimedOut,
     watchRefresh,
   }: {
     session: string;
@@ -49,6 +50,7 @@
     onrestart: () => Promise<void>;
     restarting: boolean;
     restartStarted: boolean;
+    restartTimedOut: boolean;
     watchRefresh: number;
   } = $props();
   let saved = $state<api.SavedWatches>();
@@ -290,7 +292,13 @@
             disabled={restartStarted}
             onclick={() => void onrestart()}>Restart Docbank</Button
           >
-          {#if restartStarted}<p class="secondary" role="status">Continuing in a new window</p>{/if}
+          {#if restartTimedOut}
+            <p class="error" role="alert">
+              If a new window didn't open, open Docbank from Kenn or run <code>docbank web</code>.
+            </p>
+          {:else if restartStarted}
+            <p class="secondary" role="status">Continuing in a new window</p>
+          {/if}
         </div>{/if}
     {/if}
   </div>

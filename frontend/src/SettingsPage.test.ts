@@ -903,3 +903,23 @@ it("reloads watched folders changed in another window", async () => {
   expect(await screen.findByText("Changed in another window.")).toBeTruthy();
   expect(screen.getByText("/moved")).toBeTruthy();
 });
+
+it("shows restart recovery instructions for watched folders", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: true }),
+    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
+  });
+  open("watched-folders");
+  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
+  vi.useFakeTimers();
+  await fireEvent.click(restart);
+  await tick();
+  expect(screen.getByText("Continuing in a new window")).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(15_000);
+  await tick();
+  expect(screen.queryByText("Continuing in a new window")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain(
+    "open Docbank from Kenn or run docbank web",
+  );
+});
