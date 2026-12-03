@@ -65,6 +65,8 @@ it.each(["unconfigured", "unprocessed", "failed", "verified_empty"] as const)(
       expect(
         await screen.findByText("Text processing failed for this selected version."),
       ).toBeTruthy();
+      await fireEvent.click(screen.getByRole("button", { name: "Process…" }));
+      expect(onprocess).toHaveBeenCalledOnce();
     } else {
       expect(
         await screen.findByText("Processing verified that this document has no readable text."),
