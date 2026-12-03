@@ -2333,9 +2333,29 @@ type preparedRendition struct {
 	capabilityReason media.CapabilityReason
 }
 
+// withSharedPDFPassword adds the password an active run already proved for
+// this source, so admission, preflight, and the worker see the same lock state.
+func (service *Service) withSharedPDFPassword(ctx context.Context, sourceSHA256 string) context.Context {
+	if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
+		return ctx
+	}
+	var password string
+	service.pdfPasswordsMu.Lock()
+	for candidate := range service.pdfPasswords[sourceSHA256] {
+		password = *candidate
+		break
+	}
+	service.pdfPasswordsMu.Unlock()
+	if password == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, pdfPasswordKey{}, password)
+}
+
 func (service *Service) prepareExecutableRendition(ctx context.Context, node store.Node, version store.ContentVersion,
 	profile configuredProfile, inputBinding string, prior *preparedRendition,
 ) (preparedRendition, error) {
+	ctx = service.withSharedPDFPassword(ctx, version.BlobHash)
 	if profileRenditionInput(profile) == document.RenditionInputDerivedUpload {
 		return service.prepareExecutablePhotoDescription(ctx, version, profile, inputBinding)
 	}
@@ -2479,16 +2499,7 @@ func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store
 	_ time.Time,
 ) (RenditionExecution, error) {
 	if runtime.service != nil {
-		var password string
-		runtime.service.pdfPasswordsMu.Lock()
-		for candidate := range runtime.service.pdfPasswords[work.Job.SourceSHA256] {
-			password = *candidate
-			break
-		}
-		runtime.service.pdfPasswordsMu.Unlock()
-		if password != "" {
-			ctx = context.WithValue(ctx, pdfPasswordKey{}, password)
-		}
+		ctx = runtime.service.withSharedPDFPassword(ctx, work.Job.SourceSHA256)
 	}
 	var portable document.ProcessingProfileV1
 	if err := json.Unmarshal(work.Profile.CanonicalProfile, &portable, json.RejectUnknownMembers(true)); err != nil {
@@ -2708,9 +2719,6 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 		if !supported {
 			return capability, nil
 		}
-		if passwordErr != nil && !allowUnreadablePasswords {
-			return media.CapabilityRecord{}, fmt.Errorf("%w: %w: %w", ErrRenditionOperatorRequired, ErrPDFPasswordsUnreadable, passwordErr)
-		}
 		reader, _, err := blobs.OpenStreamContext(ctx, version.BlobHash)
 		if err != nil {
 			return media.CapabilityRecord{}, err
@@ -2720,6 +2728,11 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 		closeErr = reader.Close()
 		if inspectErr != nil || closeErr != nil {
 			return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
+		}
+		// An owner-only PDF opens without the file, so only a PDF that
+		// still needs a password makes an unreadable file a refusal.
+		if passwordErr != nil && !allowUnreadablePasswords && capability.Reason == media.CapabilityReasonPDFPasswordRequired {
+			return media.CapabilityRecord{}, fmt.Errorf("%w: %w: %w", ErrRenditionOperatorRequired, ErrPDFPasswordsUnreadable, passwordErr)
 		}
 	}
 inspected:

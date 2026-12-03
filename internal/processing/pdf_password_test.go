@@ -90,3 +90,27 @@ func TestInspectionAndPrepareReadPasswordsOnlyForEncryptedPDF(t *testing.T) {
 		})
 	}
 }
+
+func TestInspectionOpensOwnerOnlyPDFWhenPasswordFileUnreadable(t *testing.T) {
+	t.Parallel()
+	ownerOnly, err := mediatest.EncryptedPDF(t.Context(), "", "owner", 128)
+	require.NoError(t, err)
+	fixture := newPublicationFixture(t)
+	provider := &passwordCountingProvider{RenditionProvider: newWorkerProvider(t), passwords: []string{},
+		supported: true, err: errors.New("password file read failed")}
+	stored := workerProcessingProfile(t, provider.Descriptor())
+	var portable document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &portable))
+	profile := configuredProfile{portable: portable, record: stored, provider: provider}
+	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(ownerOnly))
+	require.NoError(t, err)
+	node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "owner-only.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+	require.NoError(t, err)
+	version, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
+	require.NoError(t, err)
+	for _, allow := range []bool{false, true} {
+		capability, err := inspectRenditionSource(t.Context(), fixture.blobs, node, version, profile, allow)
+		require.NoError(t, err)
+		require.Equal(t, media.CapabilityReasonEligible, capability.Reason)
+	}
+}

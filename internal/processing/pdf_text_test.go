@@ -449,6 +449,13 @@ func TestPDFTextPasswordRun(t *testing.T) {
 	start("owner")
 	second := <-started
 	require.Equal(t, first.RenditionJobID, second.RenditionJobID)
+	shared := make(chan error, 1)
+	go func() {
+		noPassword := request
+		noPassword.PDFPassword = ""
+		_, err := service.Start(t.Context(), noPassword)
+		shared <- err
+	}()
 	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 		Runtime: service.renditions, Gate: service.gate, Owner: "daemon-test", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
 	require.NoError(t, err)
@@ -459,6 +466,7 @@ func TestPDFTextPasswordRun(t *testing.T) {
 	one, two := <-finished, <-finished
 	require.NoError(t, one.err)
 	require.NoError(t, two.err)
+	require.NoError(t, <-shared)
 	require.Empty(t, service.pdfPasswords)
 	job := one.job
 	status, err := service.Status(t.Context(), job.ID)
@@ -478,12 +486,29 @@ func TestPDFTextPasswordRun(t *testing.T) {
 	require.Equal(t, "pdf_password_required", plan.RenditionIneligibleReason)
 }
 
+// inspectionCountingProvider counts local inspections of encrypted PDFs: each
+// one asks whether the provider takes passwords exactly once, typed or not.
+type inspectionCountingProvider struct {
+	document.RenditionProvider
+
+	inspections int
+}
+
+func (provider *inspectionCountingProvider) PDFPasswords() ([]string, bool, error) {
+	return []string{}, true, nil
+}
+
+func (provider *inspectionCountingProvider) SupportsPDFPasswords() bool {
+	provider.inspections++
+	return true
+}
+
 //nolint:paralleltest // PDFium accounts for process-wide RSS.
 func TestPDFTextPasswordAdmissionReusesInspection(t *testing.T) {
 	fixture := newPublicationFixture(t)
 	name, profile, err := NewPDFTextProfile()
 	require.NoError(t, err)
-	provider := &passwordCountingProvider{RenditionProvider: profile.RenditionProvider, passwords: []string{}, supported: true}
+	provider := &inspectionCountingProvider{RenditionProvider: profile.RenditionProvider}
 	profile.RenditionProvider = provider
 	service := newPDFTextService(t, fixture, profile)
 	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "open", "owner", 128)
@@ -492,13 +517,13 @@ func TestPDFTextPasswordAdmissionReusesInspection(t *testing.T) {
 	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
 	plan, err := service.Plan(t.Context(), selector)
 	require.NoError(t, err)
-	provider.calls = 0
+	provider.inspections = 0
 	var inspectionsAtEnqueue int
 	_, err = service.StartWithProgress(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, PDFPassword: "open"}, func(Job) {
-		inspectionsAtEnqueue = provider.calls
+		inspectionsAtEnqueue = provider.inspections
 	})
 	require.NoError(t, err)
-	require.Zero(t, inspectionsAtEnqueue)
+	require.Equal(t, 2, inspectionsAtEnqueue)
 }
 
 //nolint:paralleltest // PDFium accounts for process-wide RSS.
@@ -522,4 +547,49 @@ func TestPDFTextBackfillReusesInspection(t *testing.T) {
 	items, err := runner.targets(t.Context(), "", 50)
 	require.NoError(t, err)
 	require.Empty(t, items)
+}
+
+// changingPasswordsProvider rewrites its password file while an inspection
+// reads it, then lets the runner notice the change as a concurrent check would.
+type changingPasswordsProvider struct {
+	document.RenditionProvider
+
+	file    string
+	changed func()
+}
+
+func (provider *changingPasswordsProvider) SupportsPDFPasswords() bool { return true }
+
+func (provider *changingPasswordsProvider) PDFPasswords() ([]string, bool, error) {
+	if provider.changed != nil {
+		changed := provider.changed
+		provider.changed = nil
+		_ = os.WriteFile(provider.file, []byte("open\n"), 0o600)
+		changed()
+	}
+	return []string{}, true, nil
+}
+
+func (provider *changingPasswordsProvider) PDFPasswordsRevision() (os.FileInfo, error) {
+	return os.Stat(provider.file)
+}
+
+//nolint:paralleltest // PDFium accounts for process-wide RSS.
+func TestPDFTextDiscardsFailureFromBeforePasswordFileChange(t *testing.T) {
+	fixture := newPublicationFixture(t)
+	_, profile, err := NewPDFTextProfile()
+	require.NoError(t, err)
+	file := filepath.Join(t.TempDir(), "passwords")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	provider := &changingPasswordsProvider{RenditionProvider: profile.RenditionProvider, file: file}
+	profile.RenditionProvider = provider
+	service := newPDFTextService(t, fixture, profile)
+	runner := &PDFTextRunner{Service: service}
+	require.NoError(t, runner.Initialize(t.Context()))
+	provider.changed = func() { runner.checkPasswordFile() }
+	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "open", "owner", 128)
+	require.NoError(t, err)
+	node := replacePDFSource(t, fixture, data)
+	require.NoError(t, runner.process(t.Context(), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID}))
+	require.Empty(t, runner.skips)
 }

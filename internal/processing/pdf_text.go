@@ -256,6 +256,9 @@ func (r *PDFTextRunner) checkPasswordFile() uint64 {
 func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary) error {
 	s := r.Service
 	p := s.profiles[PDFTextProfileName]
+	r.mu.Lock()
+	revision := r.passwordRevision
+	r.mu.Unlock()
 	node, err := s.catalog.NodeByID(ctx, item.NodeID)
 	if err == nil {
 		if node.TrashedAt != nil {
@@ -291,6 +294,11 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 	}
 	if errors.Is(err, store.ErrRenditionJobStaleAuthority) || errors.Is(err, ErrSourceIneligible) || errors.Is(err, ErrPDFPasswordRequired) || errors.Is(err, ErrPlanChanged) || errors.Is(err, ErrRenditionFailed) || errors.Is(err, ErrRenditionOperatorRequired) || errors.Is(err, ErrConsentRequired) || errors.Is(err, store.ErrProcessingConsentRevoked) || errors.Is(err, store.ErrProcessingConsentExpired) || errors.Is(err, store.ErrNotFound) {
 		r.mu.Lock()
+		defer r.mu.Unlock()
+		if revision != r.passwordRevision {
+			// The password file changed while this inspection ran, so the failure may be stale.
+			return nil
+		}
 		if r.skips == nil {
 			r.skips = make(map[string]bool)
 		}
@@ -300,7 +308,6 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 			slog.Warn("PDF text skip limit reached; additional ineligible files will be inspected again", "limit", localTextSkipLimit)
 			r.skipWarned = true
 		}
-		r.mu.Unlock()
 		return nil
 	}
 	return err
