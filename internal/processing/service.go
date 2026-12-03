@@ -2479,12 +2479,16 @@ func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store
 	_ time.Time,
 ) (RenditionExecution, error) {
 	if runtime.service != nil {
+		var password string
 		runtime.service.pdfPasswordsMu.Lock()
-		for password := range runtime.service.pdfPasswords[work.Job.SourceSHA256] {
-			ctx = context.WithValue(ctx, pdfPasswordKey{}, *password)
+		for candidate := range runtime.service.pdfPasswords[work.Job.SourceSHA256] {
+			password = *candidate
 			break
 		}
 		runtime.service.pdfPasswordsMu.Unlock()
+		if password != "" {
+			ctx = context.WithValue(ctx, pdfPasswordKey{}, password)
+		}
 	}
 	var portable document.ProcessingProfileV1
 	if err := json.Unmarshal(work.Profile.CanonicalProfile, &portable, json.RejectUnknownMembers(true)); err != nil {

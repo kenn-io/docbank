@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,7 @@ import (
 
 type filePasswordProvider struct {
 	document.RenditionProvider
+
 	path string
 }
 
@@ -47,25 +49,29 @@ func TestPDFTextPasswordFileChanges(t *testing.T) {
 	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "open", "owner", 128)
 	require.NoError(t, err)
 	replacePDFSource(t, fixture, data)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- runner.Backfill(ctx, slog.New(slog.DiscardHandler)) }()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-	require.Eventually(t, func() bool {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- runner.Backfill(ctx, slog.New(slog.DiscardHandler)) }()
+		defer func() {
+			cancel()
+			require.ErrorIs(t, <-done, context.Canceled)
+		}()
+		synctest.Wait()
 		runner.mu.Lock()
-		defer runner.mu.Unlock()
-		return len(runner.skips) == 1
-	}, 10*time.Second, 10*time.Millisecond)
-	// Let the empty scan settle before changing the file, with no catalog writes.
-	time.Sleep(3 * time.Second)
-	require.NoError(t, os.WriteFile(path, []byte("open\n"), 0600))
-	require.Eventually(t, func() bool {
+		skipped := len(runner.skips)
+		runner.mu.Unlock()
+		require.Equal(t, 1, skipped)
+		// Let the empty scan settle before changing the file, with no catalog writes.
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		require.NoError(t, os.WriteFile(path, []byte("open\n"), 0600))
+		time.Sleep(time.Second)
+		synctest.Wait()
 		items, err := fixture.catalog.PDFTextTargetsAfter(t.Context(), service.profiles[name].record.Fingerprint, "", PDFTextMaxDocumentBytes, 50, false)
-		return err == nil && len(items) == 0
-	}, 5*time.Second, 50*time.Millisecond)
+		require.NoError(t, err)
+		require.Empty(t, items)
+	})
 }
 
 //nolint:paralleltest // PDFium accounts for process-wide RSS.
@@ -368,6 +374,7 @@ func TestPDFTextOwnerPasswordOnly(t *testing.T) {
 	require.Equal(t, "completed", status.State)
 }
 
+//nolint:paralleltest // PDFium accounts for process-wide RSS.
 func TestPDFTextPasswordRevealsPageLimit(t *testing.T) {
 	fixture := newPublicationFixture(t)
 	name, profile, err := NewPDFTextProfile()

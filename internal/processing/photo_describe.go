@@ -232,7 +232,7 @@ func (service *Service) admitPhotoDescription(ctx context.Context, value photoDe
 	if err != nil {
 		return err
 	}
-	_, _, err = service.enqueueRendition(ctx, node, value.version, profile, service.renditionConsentRequest(profile), binding, false)
+	_, _, err = service.enqueueRendition(ctx, node, value.version, profile, service.renditionConsentRequest(profile), binding)
 	return err
 }
 

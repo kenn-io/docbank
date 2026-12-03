@@ -52,6 +52,7 @@ type configuredRenditionProvider struct {
 
 type pdfTextPasswordsProvider struct {
 	document.RenditionProvider
+
 	passwordFile string
 }
 
@@ -69,7 +70,7 @@ func (provider *pdfTextPasswordsProvider) PDFPasswords() ([]string, bool, error)
 
 func (provider *pdfTextPasswordsProvider) PDFPasswordsRevision() (os.FileInfo, error) {
 	if provider.passwordFile == "" {
-		return nil, nil
+		return nil, nil //nolint:nilnil // No configured file has no revision or error.
 	}
 	return os.Stat(provider.passwordFile)
 }
