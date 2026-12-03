@@ -423,7 +423,7 @@ func TestRenditionWorkerTransientCatalogRetryCancelsCleanly(t *testing.T) {
 
 func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 	t.Parallel()
-	for _, point := range []string{"claim", "claimed read"} {
+	for _, point := range []string{"claim", "uncertain claim", "claimed read"} {
 		t.Run(point, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			provider := newWorkerProvider(t)
@@ -457,6 +457,11 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				case "claim":
 					catalog.claimError = catalogErr
 					catalog.claimFailures.Store(1)
+				case "uncertain claim":
+					catalogErr = errSyntheticUncertainCommit
+					catalog.claimError = catalogErr
+					catalog.claimFailures.Store(1)
+					catalog.commitFailedClaim = true
 				case "claimed read":
 					catalogErr = errSyntheticUncertainCommit
 					catalog.workError = catalogErr
@@ -474,6 +479,18 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				state := supervisor.Snapshot()[0]
 				require.Contains(t, state.Error, catalogErr.Error())
 				require.Equal(t, jobs.StatusRunning, state.Status)
+				if point == "uncertain claim" {
+					second, _, err = fixture.catalog.EnqueueRenditionJob(t.Context(), secondRequest)
+					require.NoError(t, err)
+					time.Sleep(2 * time.Second)
+					synctest.Wait()
+					current, err := fixture.catalog.RenditionJobByID(t.Context(), second.ID)
+					require.NoError(t, err)
+					require.Equal(t, store.RenditionJobCompleted, current.State)
+					current, err = fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+					require.NoError(t, err)
+					require.Equal(t, store.RenditionJobRunning, current.State)
+				}
 				if point == "claimed read" {
 					time.Sleep(2 * time.Second)
 					synctest.Wait()
@@ -1553,6 +1570,7 @@ type transientRenditionCatalog struct {
 	afterBegin          func()
 	mutateWork          func(*store.RenditionJobWork)
 	failClaimsForever   bool
+	commitFailedClaim   bool
 	failRecordsForever  bool
 	failRenewalsForever bool
 	claimError          error
@@ -1606,6 +1624,12 @@ func (catalog *transientRenditionCatalog) ClaimNextRenditionJob(
 ) (store.RenditionJobClaim, bool, error) {
 	catalog.claimAttempts.Add(1)
 	if catalog.failClaimsForever || catalog.claimFailures.Add(-1) >= 0 {
+		if catalog.commitFailedClaim {
+			_, _, err := catalog.Store.ClaimNextRenditionJob(ctx, owner, at, lease)
+			if err != nil {
+				return store.RenditionJobClaim{}, false, err
+			}
+		}
 		if catalog.claimError != nil {
 			return store.RenditionJobClaim{}, false, catalog.claimError
 		}
