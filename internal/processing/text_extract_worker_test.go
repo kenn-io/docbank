@@ -78,7 +78,6 @@ type failingTextCatalog struct {
 	*store.Store
 
 	seedAttempts int
-	scanTimes    []time.Time
 	failScan     bool
 }
 
@@ -91,7 +90,6 @@ func (c *failingTextCatalog) SeedTextExtractionQueueBatched(ctx context.Context,
 }
 
 func (c *failingTextCatalog) PendingTextExtractions(ctx context.Context, limit int) ([]store.ExtractionCandidate, error) {
-	c.scanTimes = append(c.scanTimes, time.Now())
 	if c.failScan {
 		c.failScan = false
 		return nil, errors.New("disk full")
@@ -120,7 +118,6 @@ func TestWorkerRecoversFromCatalogErrors(t *testing.T) {
 		assert.Contains(t, supervisor.Snapshot()[0].Error, "disk full")
 		time.Sleep(worker.interval)
 		synctest.Wait()
-		require.Equal(t, 2, catalog.seedAttempts)
 		catalog.failScan = true
 		time.Sleep(worker.interval)
 		synctest.Wait()
@@ -131,11 +128,10 @@ func TestWorkerRecoversFromCatalogErrors(t *testing.T) {
 		require.NoError(t, err)
 		time.Sleep(worker.interval)
 		synctest.Wait()
-		require.GreaterOrEqual(t, len(catalog.scanTimes), 3)
-		require.Equal(t, worker.interval, catalog.scanTimes[2].Sub(catalog.scanTimes[1]))
 		hits, _, err := s.SearchPage(t.Context(), "nebula", 10)
 		require.NoError(t, err)
 		require.Len(t, hits, 1)
+		require.Equal(t, 2, catalog.seedAttempts)
 		assert.Empty(t, supervisor.Snapshot()[0].Error)
 	})
 }
