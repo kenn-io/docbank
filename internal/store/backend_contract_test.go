@@ -2208,7 +2208,7 @@ var backendSuites = []backendSuite{
 			checkEmbeddingJobReconciliationRequiresExactChunkBindingPolicy(t, newPostgresQueryStore)
 		}},
 		{"EmbeddingJobLeaseCannotRenewAfterExpiry", func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newPostgresQueryStore) }},
-		{"EmbeddingJobUnavailableRecovery", func(t *testing.T) { t.Helper(); checkEmbeddingJobUnavailableRecovery(t, newTestStore) }, nil},
+		{"EmbeddingJobUnavailableRecovery", func(t *testing.T) { t.Helper(); checkEmbeddingJobUnavailableRecovery(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobUnavailableRecovery(t, newPostgresQueryStore) }},
 		{"EmbeddingRetryLookupSkipsStaleVectorSpaces", func(t *testing.T) { t.Helper(); checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t, newPostgresQueryStore)
