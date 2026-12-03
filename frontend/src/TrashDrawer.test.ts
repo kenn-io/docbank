@@ -51,6 +51,7 @@ it("keeps the next item reachable when another client restores a preceding item"
   ids = ids.filter((id) => id !== 101);
   await fireEvent.click(screen.getByRole("button", { name: "Next" }));
   expect(await screen.findByText("Item 1")).toBeTruthy();
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
 });
 
 it("returns straight to page 1 when a later page is empty", async () => {
