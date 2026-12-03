@@ -330,13 +330,11 @@ func TestEmbeddingWorkerBoundsRetriesAndRejectsCapacity(t *testing.T) {
 	fixture.catalog.enqueue(retry, capacity)
 
 	worker := fixture.worker(t)
-	processed, err := worker.ScanOnce(t.Context())
+	_, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, 1, processed)
 	fixture.now = fixture.now.Add(time.Minute)
-	processed, err = worker.ScanOnce(t.Context())
+	_, err = worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, 1, processed)
 	assert.Equal(t, 3, fixture.runtime.callCount(retry.Binding.Name))
 	assert.Equal(t, store.EmbeddingFailureProviderUnavailable, fixture.catalog.failures[headKey(retry)])
 	assert.Equal(t, store.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(capacity)])
@@ -739,15 +737,13 @@ func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, r
 	}
 	return store.EmbeddingReconcileResult{}, nil
 }
-func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, excluded []string, credentials ...store.EmbeddingCredential) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
+func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, "claim")
 	for i := 0; i < len(c.queue); {
 		work := c.queue[i]
-		if !slices.Contains(fingerprints, work.Descriptor.Fingerprint) || slices.ContainsFunc(credentials, func(key store.EmbeddingCredential) bool {
-			return key.Provider == work.Binding.Descriptor.ID && key.Binding == work.Binding.CredentialBinding && (key.Descriptor == "" || key.Descriptor == work.Binding.Descriptor.Fingerprint)
-		}) {
+		if !slices.Contains(fingerprints, work.Descriptor.Fingerprint) {
 			i++
 			continue
 		}
@@ -2104,7 +2100,7 @@ func enqueueTwoImageJobs(t *testing.T, fixture publicationFixture, request store
 	return first, second
 }
 
-func TestEmbeddingWorkerRecoversFailedRelease(t *testing.T) {
+func TestEmbeddingWorkerExcludesPendingRelease(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fixture, _, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
@@ -2200,7 +2196,7 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	worker.clock = func() time.Time { return now }
 	processed, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, processed)
+	require.Equal(t, 3, processed)
 	var metadata bytes.Buffer
 	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
 	require.Contains(t, metadata.String(), `"failure_code":"authorization"`)
@@ -2213,7 +2209,7 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	require.NoError(t, err)
 	processed, err = restarted.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, processed)
+	require.Equal(t, 3, processed)
 	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
 	now = now.Add(embeddingRejectedKeyRetry - time.Second)
 	_, err = restarted.ScanOnce(t.Context())

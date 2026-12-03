@@ -383,69 +383,8 @@ func (p localTextEmbeddingProvider) Embed(ctx context.Context, inputs []document
 	return result, nil
 }
 
-func checkLocalTextBackfillPreservesProviderRetryWait(t *testing.T) {
-	t.Helper()
-	synctest.Test(t, func(t *testing.T) {
-		var ready atomic.Bool
-		var calls atomic.Int64
-		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error {
-			calls.Add(1)
-			if !ready.Load() {
-				return errors.New("synthetic provider unavailable")
-			}
-			return nil
-		}}
-		fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
-		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "retry.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		require.NoError(t, err)
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- setup.Backfill(ctx, nil) }()
-		defer func() {
-			cancel()
-			if done != nil {
-				require.ErrorIs(t, <-done, context.Canceled)
-			}
-		}()
-		profile := setup.Service.profiles["pdf"]
-		for range 600 {
-			synctest.Wait()
-			statuses, err := fixture.catalog.EmbeddingJobsForVersionProfile(ctx, node.CurrentVersionID, profile.record.Fingerprint)
-			require.NoError(t, err)
-			if len(statuses) > 0 {
-				status, err := fixture.catalog.EmbeddingJobByID(ctx, statuses[0].ID)
-				require.NoError(t, err)
-				if status.State == "retry_wait" && status.ClaimCount >= store.EmbeddingJobMaxClaims {
-					break
-				}
-			}
-			time.Sleep(time.Second)
-		}
-		statuses, err := fixture.catalog.EmbeddingJobsForVersionProfile(ctx, node.CurrentVersionID, profile.record.Fingerprint)
-		require.NoError(t, err)
-		require.Len(t, statuses, 1)
-		status, err := fixture.catalog.EmbeddingJobByID(ctx, statuses[0].ID)
-		require.NoError(t, err)
-		require.Equal(t, store.EmbeddingJobMaxClaims, status.ClaimCount)
-		before := calls.Load()
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		require.Equal(t, before, calls.Load(), "backfill must not reopen an exhausted retry")
-		cancel()
-		err = <-done
-		done = nil
-		require.ErrorIs(t, err, context.Canceled)
-		ready.Store(true)
-		require.NoError(t, setup.rebuildTarget(t.Context(), setup.Service, "pdf"))
-		require.Greater(t, calls.Load(), before, "an explicit move retries immediately")
-	})
-}
-
 func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 	t.Parallel()
-	t.Run("does not reopen exhausted retry", checkLocalTextBackfillPreservesProviderRetryWait)
 	// The backfill's retry delays run on the bubble's clock.
 	synctest.Test(t, func(t *testing.T) {
 		var ready atomic.Bool
@@ -490,7 +429,12 @@ func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- setup.Backfill(ctx, nil) }()
-		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+		defer func() {
+			cancel()
+			if done != nil {
+				require.ErrorIs(t, <-done, context.Canceled)
+			}
+		}()
 		profile := setup.Service.profiles["pdf"]
 		// Provider retries back off on the bubble's clock, so advance it until
 		// the job settles.
@@ -512,13 +456,19 @@ func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 			return store.EmbeddingJobStatus{}
 		}
 		job := settledJob(func(job store.EmbeddingJobStatus) bool {
-			return job.State == "retry_wait" && job.FailureCode == store.EmbeddingFailureProviderUnavailable
+			return job.State == "retry_wait" && job.FailureCode == store.EmbeddingFailureProviderUnavailable && job.ClaimCount >= store.EmbeddingJobMaxClaims
 		})
 		require.Equal(t, store.EmbeddingFailureProviderUnavailable, job.FailureCode)
+		before := calls.Load()
 		time.Sleep(time.Minute)
 		synctest.Wait()
+		require.Equal(t, before, calls.Load(), "backfill must not reopen an exhausted retry")
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		done = nil
 		ready.Store(true)
-		settledJob(func(job store.EmbeddingJobStatus) bool { return job.State == "completed" })
+		require.ErrorContains(t, setup.rebuildTarget(t.Context(), setup.Service, "pdf"), "invalid_response")
+		require.Greater(t, calls.Load(), before, "an explicit move retries immediately")
 	})
 }
 

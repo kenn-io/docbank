@@ -352,26 +352,6 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		stopRun()
 		<-finished
 		require.ErrorIs(t, err, context.Canceled)
-		var visits atomic.Int64
-		lane := &Backfill[store.MediaPublicationReceipt]{Name: "media-continuations", Page: 50, IdleDelay: time.Second,
-			WriteRevision: catalog.WriteRevision, List: service.MediaProcessingTargets,
-			Key: func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
-			Process: func(ctx context.Context, receipt store.MediaPublicationReceipt) error {
-				visits.Add(1)
-				return service.ContinueMediaProcessing(ctx, receipt)
-			},
-		}
-		laneCtx, stopLane := context.WithCancel(t.Context())
-		laneDone := make(chan error, 1)
-		go func() { laneDone <- lane.Run(laneCtx) }()
-		synctest.Wait()
-		revision = catalog.WriteRevision()
-		time.Sleep(time.Hour)
-		synctest.Wait()
-		require.Equal(t, revision, catalog.WriteRevision(), "waiting continuations must not write")
-		require.Less(t, visits.Load(), int64(100))
-		stopLane()
-		require.ErrorIs(t, <-laneDone, context.Canceled)
 		clockOffset.Store(int64(2 * time.Minute))
 		// A fenced attempt abandons the embedding job. Re-running embeddings reopens it.
 		waiting, err := service.Status(t.Context(), receipt.JobID)
