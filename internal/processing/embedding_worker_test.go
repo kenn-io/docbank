@@ -1739,6 +1739,41 @@ type unavailableEmbeddingStore struct {
 	failedReleaseID                   string
 }
 
+type delayedFailedEmbeddingStore struct {
+	*store.Store
+
+	afterFail func()
+}
+
+func (s *delayedFailedEmbeddingStore) FailEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, code store.EmbeddingFailureCode, receipt EmbeddingAttemptReceipt, at time.Time) error {
+	err := s.Store.FailEmbeddingWork(ctx, claim, work, code, receipt, at)
+	s.afterFail()
+	return err
+}
+
+func TestEmbeddingWorkerHeldFailureDoesNotFenceRun(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+		job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+		require.NoError(t, err)
+		worker.leaseDuration = 3 * time.Second
+		worker.catalog = &delayedFailedEmbeddingStore{Store: fixture.catalog, afterFail: func() {
+			// Allow a lease renewal to run after the terminal write and before it returns.
+			time.Sleep(2 * time.Second)
+		}}
+		worker.gate = newTestOperationGate()
+		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, worker.clock().Add(time.Hour))
+		processed, err := worker.RunJob(t.Context(), job.ID)
+		require.True(t, processed)
+		require.NoError(t, err)
+		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
+		require.NoError(t, err)
+		require.Equal(t, "failed", status.State)
+		require.Equal(t, store.EmbeddingFailureAuthorization, status.FailureCode)
+	})
+}
+
 func (s *unavailableEmbeddingStore) ClaimEmbeddingWork(ctx context.Context, jobID, owner string, at time.Time,
 	lease time.Duration, fingerprints []string,
 ) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
@@ -2131,8 +2166,8 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		synctest.Wait()
 		snapshot = supervisor.Snapshot()[0]
 		require.NotContains(t, snapshot.Error, "credential:synthetic")
-		require.NotContains(t, snapshot.Error, "provider-two")
-		require.Empty(t, snapshot.ErrorSummary)
+		require.Contains(t, snapshot.Error, "provider-two")
+		require.Equal(t, embeddingAuthorizationSummary, snapshot.ErrorSummary)
 		require.NoError(t, supervisor.Shutdown(t.Context()))
 	})
 	t.Run("storage and authorization", func(t *testing.T) {
@@ -2888,13 +2923,9 @@ func TestEmbeddingWorkerStopsLaterBatchesWhenCredentialBecomesHeld(t *testing.T)
 	})
 	worker := fixture.worker(t)
 	key := credentialForBinding(work.Binding)
-	holdInstalled := false
-	worker.clock = func() time.Time {
-		if !holdInstalled && fixture.runtime.callCount(work.Binding.Name) > 0 {
-			holdInstalled = true
-			worker.holds.hold(key, fixture.now.Add(time.Hour))
-		}
-		return fixture.now
+	// Another worker's rejection lands while this call is in flight.
+	fixture.runtime.inspectInputs = func([]document.EmbeddingInput) {
+		worker.holds.hold(key, fixture.now.Add(time.Hour))
 	}
 	generation := work.InputGeneration
 	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)

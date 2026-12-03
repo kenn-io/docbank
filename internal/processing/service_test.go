@@ -238,10 +238,10 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		heldVersion, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
 		require.NoError(t, err)
 		_, err = service.runEmbeddings(t.Context(), heldVersion, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
-		require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
+		require.NoError(t, err)
 		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
 		_, err = service.runEmbeddings(t.Context(), heldVersion, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
-		require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
+		require.NoError(t, err)
 		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
 		// Completed work needs no provider call, so a later hold leaves it alone.
 		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
@@ -622,7 +622,7 @@ func TestProcessingServiceRejectsRevokedRenditionWaiter(t *testing.T) {
 
 func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 	t.Parallel()
-	for _, phase := range []string{"missing", "revoked", "expired-before", "expired-during", "allowed", "provider-authorization"} {
+	for _, phase := range []string{"missing", "revoked", "expired-before", "expired-during", "allowed", "provider-authorization", "optional-provider-authorization"} {
 		t.Run(phase, func(t *testing.T) {
 			t.Parallel()
 			// Consent expiry is measured on the bubble's clock.
@@ -631,13 +631,16 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 				var profile document.ProcessingProfileV1
 				require.NoError(t, json.Unmarshal(original.Profile.CanonicalProfile, &profile))
 				profile.Rendition = nil
+				if phase == "provider-authorization" {
+					profile.Embeddings[0].Activation = document.EmbeddingRequired
+				}
 				profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 				profile.RetentionDisclosure.RetainProviderMarkdown = false
 				provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: original.BindingID, descriptor: original.Descriptor}
 				config := ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 					Principal: original.Authorization.Principal, Scope: original.Authorization.Scope,
 					Profiles: map[string]ProfileConfig{"direct": {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{original.BindingID: provider}}}}
-				if phase == "provider-authorization" {
+				if phase == "provider-authorization" || phase == "optional-provider-authorization" {
 					fake.runtime.failures[original.BindingID] = []error{errors.New("synthetic credential denied")}
 					configured := config.Profiles["direct"]
 					configured.EmbeddingClassifiers = map[string]func(error) (EmbeddingProviderFailure, time.Duration){original.BindingID: func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }}
@@ -695,6 +698,9 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 						require.Equal(t, "completed", status.State)
 					} else {
 						require.Equal(t, "authorization", status.FailureCode)
+						if phase == "optional-provider-authorization" {
+							require.Equal(t, "partial", status.State)
+						}
 					}
 				}
 				if phase == "missing" || phase == "revoked" || phase == "expired-before" {
@@ -1003,7 +1009,7 @@ func TestProcessingServiceContinuesAfterHeldBinding(t *testing.T) {
 	fixture, fake, request, profile, service, version := authorizationServiceFixture(t, "later")
 	fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic refusal")}
 	_, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
-	require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
+	require.NoError(t, err)
 	require.Equal(t, 1, fake.runtime.callCount("later"))
 	_, err = fixture.catalog.ActiveVectorIndexGeneration(t.Context(), profile.vectorSpaces["later"])
 	require.NoError(t, err)

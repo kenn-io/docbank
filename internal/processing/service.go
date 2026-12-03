@@ -2004,7 +2004,9 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 					return jobIDs, consentErr
 				}
 				if service.embeddings.holds.held(credentialForBinding(binding), service.clock()) {
-					heldErr = ErrEmbeddingAuthorizationHeld
+					if binding.Activation == document.EmbeddingRequired {
+						heldErr = ErrEmbeddingAuthorizationHeld
+					}
 					break
 				}
 			}

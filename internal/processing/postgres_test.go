@@ -111,7 +111,7 @@ func TestEmbeddingPhotoWorkersPostgres(t *testing.T) {
 		{"EmbeddingWorkerReportsCancellationAndCleanupFailure", checkEmbeddingWorkerReportsCancellationAndCleanupFailure},
 		{"EmbeddingWorkerStorageErrorsLeaveClaimsRecoverable", checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable},
 		{"EmbeddingWorkerRecoversProviderAuthorization", checkEmbeddingWorkerRecoversProviderAuthorization},
-		{"EmbeddingHoldSurvivesConsentRevocation", checkEmbeddingHoldSurvivesConsentRevocation},
+		{"EmbeddingHoldHidesAfterConsentRevoked", checkEmbeddingHoldHidesAfterConsentRevoked},
 		{"EmbeddingHoldSurvivesAnEmptyQueue", checkEmbeddingHoldSurvivesAnEmptyQueue},
 		{"EmbeddingWorkerRecordsClassifiedInvalidProviderResponse", checkEmbeddingWorkerRecordsClassifiedInvalidProviderResponse},
 		{"EmbeddingWorkerWakesForConsentAndExpiry", checkEmbeddingWorkerWakesForConsentAndExpiry},
