@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/emailpdf"
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/api"
@@ -24,9 +28,11 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/telemetry"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -251,16 +257,59 @@ func TestDaemonShutdownDuringReleasedSchemaUpgrade(t *testing.T) {
 
 func TestDaemonFailedInitDoesNotCloseStoreUnderRunningJobs(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("DOCBANK_HOME", dir)
-	watchDir := filepath.Join(t.TempDir(), "inbox")
-	require.NoError(t, os.MkdirAll(watchDir, 0o700))
-	cfgText := fmt.Sprintf("[[watch]]\nname = \"inbox\"\nsource = %q\ndestination = \"/inbox\"\nprofile = \"missing-profile\"\n", watchDir)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfgText), 0o600))
+	layout := home.Layout{Root: dir}
+	require.NoError(t, layout.Ensure())
 
-	ctx, cancel := context.WithTimeout(t.Context(), daemonStartTimeout)
-	defer cancel()
-	err := runServe(ctx)
-	require.ErrorContains(t, err, "missing-profile")
+	cfg, _ := mistralOCRProcessingConfig(t)
+	profile := cfg.RenditionProfiles["documents"]
+	profile.Runtime = nil
+	cfg.RenditionProfiles["documents"] = profile
+	cfg.Watches = []config.WatchConfig{{
+		Name:            "inbox",
+		Source:          t.TempDir(),
+		Destination:     "/inbox",
+		Profile:         "documents",
+		CaptureOnChange: true,
+		SettleTime:      config.Duration(time.Second),
+		ScanInterval:    config.Duration(time.Second),
+	}}
+	// Configuration validation must pass so initialization opens the store and
+	// hits the executable-runtime check inside initializeDaemonVault.
+	require.NoError(t, cfg.Validate())
+
+	supervisor := jobs.New(t.Context(), nil)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), daemonShutdownTimeout)
+		defer cancel()
+		_ = supervisor.Shutdown(ctx)
+	})
+	logger := slog.New(slog.DiscardHandler)
+	reporter := telemetry.New(telemetry.Options{Dir: layout.Root, Logger: logger})
+	t.Cleanup(func() { require.NoError(t, reporter.Close()) })
+	registered := false
+	_, err := initializeDaemonVault(daemonVaultParams{
+		rootCtx:           t.Context(),
+		sigCtx:            t.Context(),
+		layout:            layout,
+		cfg:               cfg,
+		logger:            logger,
+		telemetryReporter: reporter,
+		jobSupervisor:     supervisor,
+		tracker:           api.NewActivityTracker(),
+		startedAt:         time.Now(),
+		shutdownToken:     "test-token",
+		stop:              func() {},
+		apiAddr:           "127.0.0.1:0",
+		registerVault:     func(*daemonVault) { registered = true },
+	})
+	require.ErrorContains(t, err, `watch "inbox" profile "documents" has no executable runtime`)
+	assert.False(t, registered, "failed initialization must not hand off vault ownership")
+	assert.Empty(t, supervisor.Snapshot(), "failed initialization must not launch any supervised worker before closing storage")
+
+	// Confirm the database was created during Phase 1 and cleanly closed on failure.
+	reopened, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	require.NoError(t, reopened.Close())
 }
 
 func TestDaemonBackgroundProbesDoNotBlockReadiness(t *testing.T) {
@@ -401,12 +450,90 @@ sha256 = %q
 		profile.Limiter.Path, profile.Limiter.SHA256)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfgText), 0o600))
 
+	layout := home.Layout{Root: dir}
+	require.NoError(t, layout.Ensure())
+	seedStore, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	seedBlobs, err := blob.New(store.NewPackCatalog(seedStore), layout.BlobsDir())
+	require.NoError(t, err)
+	pdfBytes := redactiontest.PDF(t, []string{"CONFIDENTIAL"}, "")
+	pdfHash, pdfSize, err := seedBlobs.WriteContext(t.Context(), bytes.NewReader(pdfBytes))
+	require.NoError(t, err)
+	pdfNode, err := seedStore.CreateFile(t.Context(), seedStore.RootID(), "secret.pdf", pdfHash, pdfSize, "application/pdf")
+	require.NoError(t, err)
+	require.NoError(t, seedBlobs.Close())
+	require.NoError(t, seedStore.Close())
+
+	origPageQualify := pageRuntimeQualifyFunc
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	t.Cleanup(func() { pageRuntimeQualifyFunc = origPageQualify })
+	pageRuntimeQualifyFunc = func(ctx context.Context, p pagerender.Profile) (*pagerender.Runtime, error) {
+		close(probeStarted)
+		select {
+		case <-releaseProbe:
+			return origPageQualify(ctx, p)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
 	startServe(t)
 	rec := waitForDaemon(t, dir)
-	settleDaemon(t)
+	<-probeStarted
 
 	client := daemonconn.New("http://"+rec.Address, rec.Metadata["api_key"])
 	t.Cleanup(func() { _ = client.Close() })
+
+	// Ordinary routes respond immediately while the page runtime probe is still running.
+	info, err := client.API().VaultInfo(t.Context())
+	require.NoError(t, err)
+	assert.NotEmpty(t, info.VaultID)
+
+	// Immediately issue a redaction prepare request while the probe is still in
+	// flight; the route must wait for qualification rather than returning 503.
+	prepareReqBody, err := json.Marshal(processing.RedactionPreparationRequest{
+		Selection: store.PageBinding{
+			NodeID:   pdfNode.ID,
+			Revision: pdfNode.Revision,
+			Source: document.PageSource{
+				VersionID: pdfNode.CurrentVersionID,
+				SHA256:    pdfHash,
+				Size:      pdfSize,
+			},
+		},
+	})
+	require.NoError(t, err)
+	type prepareOutcome struct {
+		status int
+		body   string
+		err    error
+	}
+	prepareDone := make(chan prepareOutcome, 1)
+	go func() {
+		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+rec.Address+"/api/v1/redaction/prepare", bytes.NewReader(prepareReqBody))
+		if reqErr != nil {
+			prepareDone <- prepareOutcome{err: reqErr}
+			return
+		}
+		req.Header.Set("X-Api-Key", rec.Metadata["api_key"])
+		req.Header.Set("Content-Type", "application/json")
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr != nil {
+			prepareDone <- prepareOutcome{err: doErr}
+			return
+		}
+		raw, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		prepareDone <- prepareOutcome{status: resp.StatusCode, body: string(raw), err: readErr}
+	}()
+
+	close(releaseProbe)
+	outcome := <-prepareDone
+	require.NoError(t, outcome.err)
+	require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+
+	settleDaemon(t)
 	list, err := client.API().ListJobs(t.Context())
 	require.NoError(t, err)
 	jobStatus := map[string]string{}
@@ -450,12 +577,72 @@ func TestDaemonDeferredStoreMaintenanceRunsInBackground(t *testing.T) {
 	staleStage := layout.DBPath() + ".upgrade-v1-staging"
 	require.NoError(t, os.WriteFile(staleStage, []byte("stale"), 0o600))
 
+	// Hold the SQLite writer connection inside maintenance:indexes to verify
+	// runtime record publication and readiness complete before maintenance runs.
+	origEnsure := ensureNonUniqueIndexesFunc
+	maintenanceHoldingWriter := make(chan struct{})
+	releaseMaintenance := make(chan struct{})
+	runtimePublishedBeforeMaintenance := make(chan bool, 1)
+	t.Cleanup(func() { ensureNonUniqueIndexesFunc = origEnsure })
+	ensureNonUniqueIndexesFunc = func(s *store.Store, ctx context.Context, mutate func(context.Context, func() error) error) (int, error) {
+		recs, listErr := daemonconn.RuntimeStore(dir).List()
+		runtimePublishedBeforeMaintenance <- (listErr == nil && len(recs) > 0)
+		if err := mutate(ctx, func() error {
+			lockDB, openErr := store.DefaultSQLiteDriver().Open(layout.DBPath(), docsqlite.OpenOptions{
+				Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
+			})
+			if openErr != nil {
+				return openErr
+			}
+			defer func() { _ = lockDB.Close() }()
+			tx, txErr := lockDB.BeginTx(ctx, nil)
+			if txErr != nil {
+				return txErr
+			}
+			defer func() { _ = tx.Rollback() }()
+			close(maintenanceHoldingWriter)
+			select {
+			case <-releaseMaintenance:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}); err != nil {
+			return 0, err
+		}
+		return origEnsure(s, ctx, mutate)
+	}
+
 	stop := startServe(t)
 	rec := waitForDaemon(t, dir)
-	settleDaemon(t)
+	<-maintenanceHoldingWriter
+	assert.True(t, <-runtimePublishedBeforeMaintenance, "runtime record must be published before deferred store maintenance starts")
+
+	// Readiness, discovery, and jobs must respond immediately while maintenance
+	// holds both the mutation gate and the SQLite writer lock.
+	_, ping, ok, err := daemonconn.Find(t.Context(), dir)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, "docbank", ping.Service)
 
 	client := daemonconn.New("http://"+rec.Address, rec.Metadata["api_key"])
 	t.Cleanup(func() { _ = client.Close() })
+	duringList, err := client.API().ListJobs(t.Context())
+	require.NoError(t, err)
+	var indexJob *api.Job
+	for i := range duringList.Items {
+		if duringList.Items[i].Name == "maintenance:indexes" {
+			indexJob = &duringList.Items[i]
+			break
+		}
+	}
+	require.NotNil(t, indexJob)
+	assert.Equal(t, "running", indexJob.Status)
+	assert.True(t, indexJob.Busy)
+
+	close(releaseMaintenance)
+	settleDaemon(t)
+
 	list, err := client.API().ListJobs(t.Context())
 	require.NoError(t, err)
 	statuses := map[string]string{}

@@ -83,9 +83,10 @@ func (s *daemonStartupStatus) State() (bool, string, string) {
 }
 
 type daemonVault struct {
-	srv         *api.Server
-	pendingIdle func(context.Context) (bool, error)
-	close       func(context.Context)
+	srv              *api.Server
+	pendingIdle      func(context.Context) (bool, error)
+	startMaintenance func() error
+	close            func(context.Context)
 }
 
 type daemonVaultParams struct {
@@ -109,6 +110,8 @@ type daemonVaultParams struct {
 	registerVault func(*daemonVault)
 }
 
+var ensureNonUniqueIndexesFunc = (*store.Store).EnsureNonUniqueIndexes
+
 func startStoreMaintenanceJobs(
 	supervisor *jobs.Supervisor, s *store.Store, gate *api.OperationGate, logger *slog.Logger,
 ) error {
@@ -123,7 +126,7 @@ func startStoreMaintenanceJobs(
 		}
 		jobs.ReportBusy(ctx, true)
 		defer jobs.ReportBusy(ctx, false)
-		created, err := s.EnsureNonUniqueIndexes(ctx, gate.MutateContext)
+		created, err := ensureNonUniqueIndexesFunc(s, ctx, gate.MutateContext)
 		if err != nil {
 			return err
 		}
@@ -281,10 +284,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if err != nil {
 		return nil, err
 	}
-	var pageRuntime *pageRuntimeHolder
-	if cfg.PageRuntime != nil {
-		pageRuntime = &pageRuntimeHolder{}
-	}
+	pageRuntime := newPageRuntimeHolder(cfg.PageRuntime != nil)
 	emailPDF, err := prepareEmailPDFState(cfg, logger)
 	if err != nil {
 		return nil, err
@@ -557,7 +557,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return localTextStatus(ctx, processingProfiles, processingService, restartPending.Load(), inherited, inheritedReady.Load())
 		}, EnsureEmail: processing.EnsureEmailTarget,
 		PublishEmailDocuments: processing.PublishEmailDocuments,
-		PageRuntimeProvider:   pageRuntime.Get,
+		PageRuntimeProvider:   pageRuntime.Wait,
 		Exports:               exportWorker,
 		TelemetryCapture:      telemetry.CaptureHandler(p.telemetryReporter, layout.Root),
 		RepackPage:            daemonRepackPage,
@@ -575,6 +575,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			}
 			return pdfText.Pending(ctx)
 		},
+		startMaintenance: func() error {
+			return startStoreMaintenanceJobs(jobSupervisor, s, operationGate, logger)
+		},
 		close: runCleanups,
 	}
 
@@ -585,11 +588,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		cleanupOwnedByCaller = true
 	}
 
-	// Phase 2: start supervised background jobs.
+	// Phase 2: start supervised background jobs. Store maintenance jobs are
+	// launched by serveDaemon after synchronous initialization and runtime
+	// record publication so heavy DDL/migrations cannot contend for the SQLite
+	// writer connection ahead of readiness.
 	if err := startCheckoutStoreWaits(jobSupervisor, blobRegistry, storeSpecs, cfg, s, logger); err != nil {
-		return nil, err
-	}
-	if err := startStoreMaintenanceJobs(jobSupervisor, s, operationGate, logger); err != nil {
 		return nil, err
 	}
 	if err := startExportWorker(jobSupervisor, exportWorker); err != nil {

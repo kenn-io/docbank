@@ -382,12 +382,14 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	}
 
 	apiHandler := &swappableHandler{}
+	var startDeferredMaintenance func() error
 	if !upgradeStatus.Needed {
 		vault, err := initializeDaemonVault(vaultParams)
 		if err != nil {
 			return err
 		}
 		apiHandler.Store(vault.srv.Handler())
+		startDeferredMaintenance = vault.startMaintenance
 	} else {
 		upgradeState := &daemonStartupStatus{}
 		startupSrv = api.NewStartupServer(api.StartupDeps{
@@ -430,6 +432,11 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 				return err
 			}
 			apiHandler.Store(vault.srv.Handler())
+			if vault.startMaintenance != nil {
+				if err := vault.startMaintenance(); err != nil && !errors.Is(err, jobs.ErrClosed) {
+					logger.Warn("starting deferred store maintenance after upgrade failed", "error", err)
+				}
+			}
 			logger.Info("background released-schema database upgrade completed")
 			return nil
 		}); err != nil {
@@ -458,6 +465,11 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	recPath, err = rtStore.Write(record)
 	if err != nil {
 		return fmt.Errorf("writing daemon runtime record: %w", err)
+	}
+	if startDeferredMaintenance != nil {
+		if err := startDeferredMaintenance(); err != nil {
+			return err
+		}
 	}
 
 	newHTTPServer := func(handler http.Handler) *http.Server {

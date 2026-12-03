@@ -96,7 +96,7 @@ type Deps struct {
 	PageRuntime       *pagerender.Runtime // nil reports optional page rendering unavailable
 	// PageRuntimeProvider, when set, dynamically resolves the current page
 	// runtime while background qualification runs.
-	PageRuntimeProvider func() *pagerender.Runtime
+	PageRuntimeProvider func(context.Context) *pagerender.Runtime
 	// CommitUpload, when set, runs the commit of every upload. See
 	// VaultServiceDeps.CommitUpload.
 	CommitUpload func(ctx context.Context, commit func() error) error
@@ -111,9 +111,9 @@ type Deps struct {
 	Hosted http.Handler
 }
 
-func (d Deps) pageRuntime() *pagerender.Runtime {
+func (d Deps) pageRuntime(ctx context.Context) *pagerender.Runtime {
 	if d.PageRuntimeProvider != nil {
-		return d.PageRuntimeProvider()
+		return d.PageRuntimeProvider(ctx)
 	}
 	return d.PageRuntime
 }

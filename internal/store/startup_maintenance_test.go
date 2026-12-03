@@ -321,20 +321,10 @@ func TestSeedTextExtractionQueueBatchedSplitsMutationGateAndAvoidsTempBTree(t *t
 	ctx := t.Context()
 	s := newTestStore(t)
 
-	// Confirm SQLite drives paged discovery from content_versions' primary key
-	// without scanning nodes or sorting in a temp B-tree.
-	rows, err := s.db.QueryContext(ctx, `EXPLAIN QUERY PLAN
-		SELECT v.version_id, v.blob_hash, COALESCE(v.mime_type, ''),
-		       CASE WHEN e.blob_hash IS NULL OR e.extractor_version < $1 THEN 1 ELSE 0 END
-		FROM content_versions v
-		CROSS JOIN nodes n ON n.id = v.node_id AND n.current_version_id = v.version_id
-		LEFT JOIN extracted_text e
-		  ON e.blob_hash=v.blob_hash AND e.extractor=$2
-		WHERE v.version_id > $3
-		  AND (NOT EXISTS (SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=v.version_id)
-		       OR e.blob_hash IS NULL OR e.extractor_version < $1)
-		ORDER BY v.version_id
-		LIMIT $4`, int64(1), "plain-text", "", 256)
+	// Confirm SQLite drives the production paged discovery query from
+	// content_versions' primary key without scanning nodes or sorting in a temp B-tree.
+	rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+textExtractionSeedDiscoveryQuery,
+		int64(1), "plain-text", "", 256)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var details []string

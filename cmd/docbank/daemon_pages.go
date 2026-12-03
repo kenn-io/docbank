@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	"go.kenn.io/docbank/document/pagerender"
@@ -19,13 +20,36 @@ var pageRuntimeQualifyFunc = pagerender.New
 
 type pageRuntimeHolder struct {
 	current atomic.Pointer[pagerender.Runtime]
+	ready   chan struct{}
+	finish  sync.Once
 }
 
-func (h *pageRuntimeHolder) Get() *pagerender.Runtime {
+func newPageRuntimeHolder(configured bool) *pageRuntimeHolder {
+	h := &pageRuntimeHolder{ready: make(chan struct{})}
+	if !configured {
+		h.markReady()
+	}
+	return h
+}
+
+func (h *pageRuntimeHolder) markReady() {
+	if h != nil {
+		h.finish.Do(func() { close(h.ready) })
+	}
+}
+
+// Wait returns the qualified page runtime once the startup probe completes, or
+// nil when no runtime is configured, qualification failed, or ctx is canceled.
+func (h *pageRuntimeHolder) Wait(ctx context.Context) *pagerender.Runtime {
 	if h == nil {
 		return nil
 	}
-	return h.current.Load()
+	select {
+	case <-h.ready:
+		return h.current.Load()
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 func startPageRuntimeWorker(
@@ -33,9 +57,11 @@ func startPageRuntimeWorker(
 	blobs *blob.Store, gate *api.OperationGate, logger *slog.Logger,
 ) error {
 	if holder == nil || cfg.PageRuntime == nil {
+		holder.markReady()
 		return nil
 	}
-	return supervisor.StartWorker("probe:page-runtime", func(ctx context.Context) error {
+	if err := supervisor.StartWorker("probe:page-runtime", func(ctx context.Context) error {
+		defer holder.markReady()
 		engine, err := pageRuntimeQualifyFunc(ctx, *cfg.PageRuntime)
 		if err != nil {
 			logger.Warn("optional page runtime unavailable", "error", err)
@@ -46,9 +72,14 @@ func startPageRuntimeWorker(
 			return err
 		}
 		holder.current.Store(engine)
+		holder.markReady()
 		if err := supervisor.StartWorker("pages:render", worker.Run); err != nil && !errors.Is(err, jobs.ErrClosed) {
 			return err
 		}
 		return nil
-	})
+	}); err != nil {
+		holder.markReady()
+		return err
+	}
+	return nil
 }

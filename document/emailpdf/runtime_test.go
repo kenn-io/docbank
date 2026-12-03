@@ -40,11 +40,17 @@ func TestRuntimePinRefusesMissingAndUnpinnedChromium(t *testing.T) {
 
 func TestValidateBundleConfigRejectsMalformedPinsWithoutDiskIO(t *testing.T) {
 	validHash := strings.Repeat("a", 64)
-	require.NoError(t, ValidateBundleConfig("/nonexistent/bundle/chrome", "151.0", "/nonexistent/bundle", validHash, "/nonexistent/fonts", validHash))
-	require.Error(t, ValidateBundleConfig("relative/chrome", "151.0", "/nonexistent/bundle", validHash, "/nonexistent/fonts", validHash))
-	require.Error(t, ValidateBundleConfig("/other/chrome", "151.0", "/nonexistent/bundle", validHash, "/nonexistent/fonts", validHash))
-	require.Error(t, ValidateBundleConfig("/nonexistent/bundle/chrome", "151.0", "/nonexistent/bundle", "short", "/nonexistent/fonts", validHash))
-	require.Error(t, ValidateBundleConfig("/nonexistent/bundle/chrome", "", "/nonexistent/bundle", validHash, "/nonexistent/fonts", validHash))
+	missingRoot := filepath.Join(t.TempDir(), "nonexistent")
+	bundle := filepath.Join(missingRoot, "bundle")
+	chromium := filepath.Join(bundle, "chrome")
+	fonts := filepath.Join(missingRoot, "fonts")
+	otherChrome := filepath.Join(missingRoot, "other", "chrome")
+
+	require.NoError(t, ValidateBundleConfig(chromium, "151.0", bundle, validHash, fonts, validHash))
+	require.Error(t, ValidateBundleConfig(filepath.Join("relative", "chrome"), "151.0", bundle, validHash, fonts, validHash))
+	require.Error(t, ValidateBundleConfig(otherChrome, "151.0", bundle, validHash, fonts, validHash))
+	require.Error(t, ValidateBundleConfig(chromium, "151.0", bundle, "short", fonts, validHash))
+	require.Error(t, ValidateBundleConfig(chromium, "", bundle, validHash, fonts, validHash))
 }
 
 func TestReadOutputRefusesLinksOutsideStaging(t *testing.T) {

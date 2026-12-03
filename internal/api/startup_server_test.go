@@ -104,7 +104,7 @@ func TestPublishNumberedPDFUsesPageRuntimeProvider(t *testing.T) {
 		// Intentionally leave d.PageRuntime nil and supply only PageRuntimeProvider
 		// to match daemon startup's background probe wiring.
 		d.PageRuntime = nil
-		d.PageRuntimeProvider = func() *pagerender.Runtime { return rt }
+		d.PageRuntimeProvider = func(context.Context) *pagerender.Runtime { return rt }
 	})
 
 	data := redactiontest.PDF(t, []string{"SECRET KEEP SECRET"}, "")

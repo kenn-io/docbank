@@ -74,10 +74,10 @@ func registerPageRoutes(humaAPI huma.API, d Deps, g *OperationGate) {
 		if err != nil {
 			return nil, pageError(err)
 		}
-		return &struct{ Body PageInventoryResponse }{Body: PageInventoryResponse{RuntimeAvailable: d.pageRuntime() != nil, Inventory: inventory}}, nil
+		return &struct{ Body PageInventoryResponse }{Body: PageInventoryResponse{RuntimeAvailable: d.pageRuntime(ctx) != nil, Inventory: inventory}}, nil
 	})
 	huma.Register(humaAPI, huma.Operation{OperationID: "createPageRenderJob", Method: http.MethodPost, Path: "/api/v1/pages/jobs", Summary: "Request a bounded explicit set of verified page images", MaxBodyBytes: 8192}, func(ctx context.Context, in *struct{ Body PageRenderRequest }) (*struct{ Body store.PageRenderJob }, error) {
-		runtime := d.pageRuntime()
+		runtime := d.pageRuntime(ctx)
 		if runtime == nil {
 			return nil, pageError(pagerender.ErrUnavailable)
 		}

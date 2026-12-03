@@ -199,7 +199,7 @@ func (s *Server) createRedactionPreviewHTTP(w http.ResponseWriter, r *http.Reque
 			return err
 		}
 	}
-	result, err := s.deps.Processing.CreateRedactionPreview(r.Context(), owner, request, s.deps.pageRuntime(), publish)
+	result, err := s.deps.Processing.CreateRedactionPreview(r.Context(), owner, request, s.deps.pageRuntime(r.Context()), publish)
 	if err != nil {
 		problem := redactionProblem(r.Context(), err)
 		logRedactionFailure(r.Context(), s.deps, problem, err)
