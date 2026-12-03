@@ -49,8 +49,6 @@ To use a Kit embedding server instead, such as the address `kenn status`
 prints, pass its URL as printed, the model, and the vector width, without
 `--server`.
 
-Not in the latest release yet.
-
 ```bash
 docbank processing local --embedding-server https://embedding.example.com/api/v1/servers/example --embedding-model gemini-embedding-2 --embedding-dimensions 3072
 ```

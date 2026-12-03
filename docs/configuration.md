@@ -542,6 +542,8 @@ transcripts. Run `docbank processing plan <path-or-id> --profile <name>` to
 review the embedding providers and the watch scope. Use the displayed watch
 embedding fingerprint to opt in.
 
+Not in the latest release yet.
+
 ```bash
 docbank processing consent-watch-embeddings <path-or-id> --profile <name> \
   --plan-fingerprint <watch-embedding-fingerprint> --consent
