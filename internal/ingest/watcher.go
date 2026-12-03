@@ -905,7 +905,11 @@ func resolveExistingPathPrefixContext(ctx context.Context, pathname string) (str
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return pathresolve.EvalSymlinksAllowMissing(pathname)
+	resolved, err := pathresolve.EvalSymlinksAllowMissing(pathname)
+	if err != nil {
+		return "", fmt.Errorf("resolving existing path prefix: %w", err)
+	}
+	return resolved, nil
 }
 
 // WatchBindingOverlap reports whether one filesystem store binding can expose
