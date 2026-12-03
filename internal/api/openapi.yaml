@@ -16815,6 +16815,8 @@ components:
         profile_fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
+        watch_embeddings:
+          type: boolean
       required:
         - plan_fingerprint
         - profile_fingerprint
@@ -16841,6 +16843,9 @@ components:
           type: string
         selector:
           $ref: "#/components/schemas/ProcessingSelector"
+        watch_embeddings:
+          description: Grant automatic watch text-chunk embedding consent using the watch embedding consent fingerprint.
+          type: boolean
       required:
         - selector
         - plan_fingerprint
@@ -17174,6 +17179,8 @@ components:
         vault_uid:
           format: uuid
           type: string
+        watch_embedding_consent:
+          $ref: "#/components/schemas/WatchEmbeddingConsentPlan"
       required:
         - fingerprint
         - vault_uid
@@ -22666,6 +22673,30 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/document/bundle
         name: bundle
+    WatchEmbeddingConsentPlan:
+      additionalProperties: false
+      properties:
+        fingerprint:
+          pattern: ^[0-9a-f]{64}$
+          type: string
+        scope:
+          type: string
+        state:
+          enum:
+            - active
+            - required
+            - expired
+            - revoked
+          type: string
+      required:
+        - fingerprint
+        - state
+        - scope
+      type: object
+      x-go-type: api.WatchEmbeddingConsentPlan
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
     WatchProcessingStatus:
       additionalProperties: false
       properties:

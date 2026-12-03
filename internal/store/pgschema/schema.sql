@@ -1115,7 +1115,8 @@ CREATE TABLE {{schema}}.embedding_input_generations (
     attachment_context_fingerprint TEXT COLLATE "C" NOT NULL,
     attachment_id                  TEXT COLLATE "C",
     input_count                    BIGINT NOT NULL,
-    created_at                     TEXT COLLATE "C" NOT NULL
+    created_at                     TEXT COLLATE "C" NOT NULL,
+    admission_origin               TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 
 CREATE TABLE {{schema}}.embedding_jobs (

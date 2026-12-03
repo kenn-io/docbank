@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -53,6 +54,65 @@ func checkEmbeddingCatalogDeduplicatesExactSetsButFencesAttachmentContext(t *tes
 	assert.NotEqual(t, record.InputGeneration.ID, second.InputGeneration.ID)
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_input_generations`).Scan(&generations))
 	assert.Equal(t, 2, generations, "attachment identities must not share catalog generation authority")
+}
+
+func TestEmbeddingGenerationOriginCanBeReusedAcrossConsentLanes(t *testing.T) {
+	t.Parallel()
+	s, versionID, profile, attachmentID := newEmbeddingCatalogFixture(t)
+
+	automatic := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
+		document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
+	automatic.InputGeneration.AdmissionOrigin = EmbeddingAdmissionOriginAutomaticWatch
+	require.NoError(t, s.StageEmbeddingSet(t.Context(), automatic))
+
+	explicit := automatic
+	explicit.InputGeneration.AdmissionOrigin = EmbeddingAdmissionOriginExplicit
+	require.NoError(t, s.StageEmbeddingSet(t.Context(), explicit),
+		"explicit processing must reuse watch-admitted generation bytes")
+
+	var origin string
+	require.NoError(t, s.db.QueryRowContext(t.Context(),
+		`SELECT admission_origin FROM embedding_input_generations WHERE generation_id=$1`,
+		automatic.InputGeneration.ID).Scan(&origin))
+	assert.Equal(t, EmbeddingAdmissionOriginAutomaticWatch, origin,
+		"reusing a generation must preserve its recorded admission origin")
+}
+
+func TestAutomaticWatchReconciliationRejectsRevokedWatchConsent(t *testing.T) {
+	t.Parallel()
+	s, versionID, profile, attachmentID := newEmbeddingCatalogFixture(t)
+	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
+		document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
+	record.InputGeneration.AdmissionOrigin = EmbeddingAdmissionOriginAutomaticWatch
+	binding := workerProfileEmbeddingBinding(t, profile, "chunk")
+	request := ProviderOperationAuthorizationRequest{
+		Principal: "operator:watch-reconcile", Scope: "embedding:watch",
+		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
+		InputClasses: []string{WatchRenditionChunkInputClass}, RetainedArtifactClasses: []string{"embedding_vector_set"},
+	}
+	var nodeID int64
+	var sourceSize int64
+	require.NoError(t, s.db.QueryRowContext(t.Context(),
+		`SELECT node_id,size FROM content_versions WHERE version_id=$1`, versionID).Scan(&nodeID, &sourceSize))
+	_, err := s.db.ExecContext(t.Context(),
+		`INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size) VALUES($1,$2,$3,$4,$5)`,
+		"watch", "file.txt", nodeID, catalogSourceHash, sourceSize)
+	require.NoError(t, err)
+	_, err = s.GrantConsent(t.Context(), grantRequestForAuthorization(request, nil))
+	require.NoError(t, err)
+
+	check := func(want bool) {
+		t.Helper()
+		tx, txErr := s.db.BeginTx(t.Context(), nil)
+		require.NoError(t, txErr)
+		got, checkErr := canReconcileChunkGeneration(t.Context(), tx, record.InputGeneration, binding, time.Now().UTC())
+		require.NoError(t, errors.Join(checkErr, tx.Rollback()))
+		assert.Equal(t, want, got)
+	}
+	check(true)
+	_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{Principal: request.Principal, Scope: request.Scope})
+	require.NoError(t, err)
+	check(false)
 }
 
 func TestHydrateEmbeddingInputGenerationRequiresExactCanonicalArtifact(t *testing.T) {
@@ -1820,7 +1880,7 @@ func TestEmbeddingPublicationAndJobCompletionAreAtomic(t *testing.T) {
 
 func embeddingTestMutation(_ context.Context, fn func() error) error { return fn() }
 
-func TestEmbeddingSatisfiedHeadSkipsWork(t *testing.T) {
+func TestEmbeddingSatisfiedHeadDoesNotMutateQueuedWork(t *testing.T) {
 	t.Parallel()
 	s, versionID, profile, attachmentID := newEmbeddingCatalogFixture(t)
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
@@ -1847,17 +1907,32 @@ func TestEmbeddingSatisfiedHeadSkipsWork(t *testing.T) {
 	result, err := s.ReconcileEmbeddingJobs(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Enqueued)
-	deleted, err := s.db.ExecContext(t.Context(), `DELETE FROM embedding_jobs WHERE content_version_id=$1 AND binding_id=$2`, versionID, binding.Name)
+	secondConsent := consent
+	secondConsent.Principal = "operator:satisfied-head-duplicate"
+	_, err = s.GrantConsent(t.Context(), grantRequestForAuthorization(secondConsent, nil))
 	require.NoError(t, err)
-	count, err := deleted.RowsAffected()
+	_, err = s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{
+		ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
+		Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: secondConsent,
+	})
 	require.NoError(t, err)
-	require.EqualValues(t, 1, count)
 	require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
 		FencingToken: 1,
 		Key:          EmbeddingHeadKey{versionID, record.BindingID, record.InputKind},
 		SetID:        record.ID, VectorSpaceID: record.VectorSpace.ID,
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
+	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "queued-duplicate-worker", time.Now().UTC(), time.Minute, []string{record.VectorSpace.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.False(t, found)
+	jobs, err := s.EmbeddingJobsForVersionProfile(t.Context(), versionID, profile.Fingerprint)
+	require.NoError(t, err)
+	require.Len(t, jobs, 2)
+	require.NotEqual(t, jobs[0].AuthorizationGrantID, jobs[1].AuthorizationGrantID)
+	for _, job := range jobs {
+		require.Equal(t, "queued", job.State,
+			"claiming must not mutate a queued duplicate merely because its exact head exists")
+	}
 	t.Run("reconcile", func(t *testing.T) {
 		result, err := s.ReconcileEmbeddingJobs(t.Context(), request)
 		require.NoError(t, err)
@@ -1872,7 +1947,8 @@ func TestEmbeddingSatisfiedHeadSkipsWork(t *testing.T) {
 		require.NoError(t, err)
 		status, err := s.EmbeddingJobByID(t.Context(), job.ID)
 		require.NoError(t, err)
-		require.Equal(t, "completed", status.State)
+		require.Equal(t, "queued", status.State,
+			"a queued duplicate remains queued until its own work is explicitly completed")
 	})
 }
 

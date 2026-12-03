@@ -533,10 +533,44 @@ Consent skips and missing or stale document authority end admission quietly, and
 imports stay accepted. A daemon stop between import and queue admission can
 leave a version unprocessed; run explicit processing for that version.
 
-Scheduling happens only at import. Granting consent later or adding a profile
-does not process older imports; run explicit processing for those documents.
-Unchanged rescans add no work. The existing durable workers execute the queued
-rendition, and embedding stages require explicit profile execution.
+Watches queue renditions only at import. If you grant consent or add a profile
+later, use explicit processing for earlier imports that lack a rendition.
+Unchanged rescans add no work.
+
+You can also let a routed profile embed published text, including ASR
+transcripts. Run `docbank processing plan <path-or-id> --profile <name>` to
+review the embedding providers and the watch scope. Use the displayed watch
+embedding fingerprint to opt in.
+
+Not in the latest release yet.
+
+```bash
+docbank processing consent-watch-embeddings <path-or-id> --profile <name> \
+  --plan-fingerprint <watch-embedding-fingerprint> --consent
+```
+
+Build consent still controls rendition admission. The watch grant permits the
+`embed:watch:<profile>` worker to send text chunks to the configured embedding
+providers for current and future matching files. The worker runs
+`rendition_chunk` bindings only. A document qualifies when all of these hold.
+
+- A configured watch imported it, and that watch's current route sends the
+  file to the profile. The worker evaluates the route as configured now, not
+  as it was at import. When the media family comes from the file suffix, it
+  uses the source file name the watch recorded, so renaming the document in
+  the vault doesn't change it.
+- The document's current version has the bytes the watch last recorded for
+  its source. After a manual edit, the document waits until it matches again.
+- That version has a published rendition for the profile.
+
+The watch worker picks up existing qualifying renditions when you grant
+consent or add a route, including renditions created by an explicit build.
+Files added by hand to a watch destination and files routed elsewhere fall
+outside this worker's scope. Vault-wide local text search has its own scope
+and consent. Revoking processing consent through the web app or API stops
+future watch embedding calls. Published embeddings remain available subject
+to the usual search consent. After restoring a vault, renew watch consent to
+resume automatic watch embedding.
 
 Watchers run as jobs named `watch:<name>`. `docbank watch list` and
 `GET /api/v1/watches` pair each runner's state with its effective source,

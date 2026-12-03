@@ -139,6 +139,10 @@ func TestUpgradeReleasedV0160KeepsPhotoCheckoutState(t *testing.T) {
 			s, err := Open(t.Context(), path, driver.driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
+			var importedOrigin string
+			require.NoError(t, s.db.QueryRowContext(ctx,
+				`SELECT COALESCE(MAX(admission_origin),'') FROM embedding_input_generations`).Scan(&importedOrigin))
+			assert.Empty(t, importedOrigin, "missing origin in a released backup defaults to ordinary processing")
 
 			var upgraded strings.Builder
 			for _, table := range []string{"photo_checkouts", "photo_checkout_entries", "storage_operations"} {
@@ -633,6 +637,14 @@ func TestUpgradeReleasedV0150KeepsFailedEmbeddingJobs(t *testing.T) {
 				return result
 			}
 			reconcile(legacy)
+			var legacyMetadata bytes.Buffer
+			tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+			require.NoError(t, err)
+			err = exportEmbeddingGenerations(ctx, tx, newMetadataJSONWriter(&legacyMetadata))
+			require.NoError(t, errors.Join(err, tx.Rollback()),
+				"released SQLite metadata without admission_origin remains exportable")
+			assert.NotContains(t, legacyMetadata.String(), `"admission_origin"`,
+				"old layouts omit the field so current import defaults its origin")
 			var released strings.Builder
 			dumpReleasedTable(t, db, "embedding_jobs", &released)
 			require.NoError(t, db.Close())

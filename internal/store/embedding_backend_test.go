@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -26,6 +27,67 @@ func checkImageEmbeddingPublicationPostgres(t *testing.T) {
 	require.Equal(t, f.request.InputGeneration.EvidenceFingerprint, preview.Checksum)
 	record, _ := f.publish(t)
 	require.Equal(t, record.ID, embeddingHeadSetIDForTest(t, f.s, f.node.CurrentVersionID, f.request.Profile.Fingerprint, f.request.BindingID, document.EmbeddingInputImage))
+}
+
+func checkEmbeddingWatchReconciliationRespectsCurrentRoutingAndConsentPostgres(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	s := newPostgresQueryStore(t)
+	ctx := t.Context()
+	_, versionID, profile, attachmentID := seedEmbeddingCatalog(t, s)
+	record := embeddingSetFixture(ctx, s, versionID, profile.Fingerprint,
+		document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
+	record, err := normalizeEmbeddingSetRecord(record)
+	require.NoError(t, err)
+	binding := workerProfileEmbeddingBinding(t, profile, "chunk")
+	authorization := ProviderOperationAuthorizationRequest{
+		Principal: "operator:watch-reconcile", Scope: "embedding:watch",
+		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
+		InputClasses: []string{WatchRenditionChunkInputClass}, RetainedArtifactClasses: []string{"embedding_vector_set"},
+	}
+	_, err = s.GrantConsent(ctx, grantRequestForAuthorization(authorization, nil))
+	require.NoError(t, err)
+	job, err := s.EnqueueEmbeddingJob(ctx, EmbeddingJobRequest{
+		ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
+		Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: authorization,
+	})
+	require.NoError(t, err)
+	at := time.Now().UTC()
+	claim, work, found, err := s.ClaimEmbeddingWork(ctx, job.ID, "watch-reconcile-worker", at, time.Minute,
+		[]string{record.VectorSpace.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found)
+	_, err = s.RevokeConsent(ctx, ProcessingConsentRevocationRequest{
+		Principal: authorization.Principal, Scope: authorization.Scope,
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.FailEmbeddingWork(ctx, claim, work, EmbeddingFailureAuthorization,
+		EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
+
+	content, err := s.ContentVersionByID(ctx, versionID)
+	require.NoError(t, err)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size) VALUES($1,$2,$3,$4,$5)`,
+		storedString(true, "inbox"), storedString(true, "report.pdf"), content.NodeID, content.BlobHash, content.Size)
+	require.NoError(t, err)
+
+	reconcile := func(watchNames []string) int {
+		t.Helper()
+		result, reconcileErr := s.ReconcileEmbeddingJobs(ctx, EmbeddingReconcileRequest{
+			WatchNames: watchNames, Mutate: embeddingTestMutation, At: time.Now().UTC(), Limit: 100,
+			DescriptorFingerprints: []string{record.VectorSpace.Descriptor.Fingerprint},
+			HydrateGeneration: func(_ context.Context, generation EmbeddingInputGenerationRecord) (EmbeddingInputGenerationRecord, error) {
+				return HydrateEmbeddingInputGeneration(generation, record.InputGeneration.GenerationJSON, record.InputGeneration.EvidenceJSON)
+			},
+		})
+		require.NoError(t, reconcileErr)
+		return result.Enqueued
+	}
+
+	require.Zero(t, reconcile([]string{"inbox"}), "revoked watch consent must block recovery")
+	_, err = s.GrantConsent(ctx, grantRequestForAuthorization(authorization, nil))
+	require.NoError(t, err)
+	require.Zero(t, reconcile([]string{"other"}), "a watch routed to another profile must not recover work")
+	require.Equal(t, 1, reconcile([]string{"inbox"}), "current watch routing and consent must recover the watch lane")
 }
 
 func checkEmbeddingPublicationPostgres(t *testing.T) {

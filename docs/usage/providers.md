@@ -17,8 +17,6 @@ This page explains what that setup saves and how to check it.
 
 ## See your connections and vaults
 
-Not in the latest release yet:
-
 ```sh
 docbank provider list
 docbank provider vaults work
@@ -37,8 +35,6 @@ If the helper reports that you are signed out, sign in to the service's own
 application and run the command again.
 
 ## Check that you can open a vault
-
-Not in the latest release yet:
 
 ```sh
 docbank provider access work "Studio documents"
@@ -195,8 +191,6 @@ go build -o example-helper ./docbank/provider/exampleservice/helper
 
 Connect Docbank to it. Both paths in `helper` must be absolute.
 
-Not in the latest release yet:
-
 ```sh
 docbank provider configure <<EOF
 {"version": 1, "name": "example",
@@ -210,8 +204,6 @@ docbank provider access example "Studio documents" --wait 0
 The last command reports that the provider is waiting for your approval. The
 example service has no web page, so decide from the command line, then check
 again.
-
-Not in the latest release yet:
 
 ```sh
 ./example-helper --state "$PWD/service.json" approve

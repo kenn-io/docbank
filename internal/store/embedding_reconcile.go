@@ -42,6 +42,8 @@ type ImageReconcilePosition struct {
 // EmbeddingReconcileRequest bounds one durable discovery page. Descriptor
 // fingerprints are process-local executable authority, never catalog intent.
 type EmbeddingReconcileRequest struct {
+	// WatchNames limits watch-lane recovery to watches currently routed to the profile.
+	WatchNames             []string
 	SkipGenerations        bool
 	SkipImages             bool
 	ImageRejections        map[ImagePreparationRejectionKey]struct{}
@@ -202,37 +204,79 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 				if err == nil && suppression.active {
 					continue
 				}
-				consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint,
-					binding.DisclosureFingerprint, binding.InputKind, request.At.UTC(), &result.ConsentExpiresAt, s.postgresSchema != "")
-				if err != nil {
-					return err
+				lanes := [][]string{{string(binding.InputKind)}}
+				if binding.InputKind == document.EmbeddingInputRenditionChunk {
+					// A generation is immutable input authority and can be reused by
+					// independent explicit and watch jobs. Recover each consent lane
+					// from its own grant instead of treating the generation origin as
+					// the job's authorization.
+					lanes = [][]string{{string(binding.InputKind)}, {WatchRenditionChunkInputClass}}
 				}
-				if !found {
-					continue
-				}
-				prior := consent.PriorAuthorization
-				if prior == nil {
-					return errors.New("embedding reconciliation consent lacks admission authority")
-				}
-				jobID := embeddingJobID(s.vaultID, generation.SourceVersionID, profile.Fingerprint,
-					binding.Name, binding.InputKind, generation.ID, prior.GrantID,
-					prior.ProcessingIncarnationID, prior.RevocationFence)
-				var state string
-				var failure sql.NullString
-				err = tx.QueryRowContext(ctx, `SELECT state,failure_code
+				for _, lane := range lanes {
+					if lane[0] == string(binding.InputKind) && generation.AdmissionOrigin == EmbeddingAdmissionOriginAutomaticWatch {
+						// A watch-admitted generation may enter the explicit lane only
+						// when a durable explicit job proves that reuse was requested.
+						// This prevents a revoked watch job from silently becoming
+						// ordinary work during recovery.
+						used, err := generationHasConsentLaneJobTx(ctx, tx, generation.ID, binding.Name, lane)
+						if err != nil {
+							return err
+						}
+						if !used {
+							continue
+						}
+					}
+					if lane[0] == WatchRenditionChunkInputClass {
+						eligible, err := watchSourceMatchesGenerationTx(ctx, tx, generation, request.WatchNames, s.postgresSchema != "")
+						if err != nil {
+							return err
+						}
+						if !eligible {
+							continue
+						}
+						// The durable watch job is the catalog's proof that import-time
+						// route evaluation selected this profile. The source cursor then
+						// confirms that the current version still has the accepted bytes.
+						used, err := generationHasConsentLaneJobTx(ctx, tx, generation.ID, binding.Name, lane)
+						if err != nil {
+							return err
+						}
+						if !used {
+							continue
+						}
+					}
+					consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint,
+						binding.DisclosureFingerprint, lane, request.At.UTC(), &result.ConsentExpiresAt, s.postgresSchema != "")
+					if err != nil {
+						return err
+					}
+					if !found {
+						continue
+					}
+					prior := consent.PriorAuthorization
+					if prior == nil {
+						return errors.New("embedding reconciliation consent lacks admission authority")
+					}
+					jobID := embeddingJobID(s.vaultID, generation.SourceVersionID, profile.Fingerprint,
+						binding.Name, binding.InputKind, generation.ID, prior.GrantID,
+						prior.ProcessingIncarnationID, prior.RevocationFence)
+					var state string
+					var failure sql.NullString
+					err = tx.QueryRowContext(ctx, `SELECT state,failure_code
 					FROM embedding_jobs WHERE job_id=$1`, jobID).Scan(&state, &failure)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return err
+					if err != nil && !errors.Is(err, sql.ErrNoRows) {
+						return err
+					}
+					recoverableAuthorization := state == "failed" && failure.Valid &&
+						EmbeddingFailureCode(failure.String) == EmbeddingFailureAuthorization
+					if err == nil && state != "abandoned" && !recoverableAuthorization {
+						continue
+					}
+					candidates = append(candidates, embeddingReconcileCandidate{request: EmbeddingJobRequest{
+						ContentVersionID: generation.SourceVersionID, Profile: profile, BindingID: binding.Name,
+						VectorSpaceID: space.ID, Descriptor: descriptor, InputGeneration: generation, Authorization: consent,
+					}, binding: binding, fingerprints: fingerprints, space: space})
 				}
-				recoverableAuthorization := state == "failed" && failure.Valid &&
-					EmbeddingFailureCode(failure.String) == EmbeddingFailureAuthorization
-				if err == nil && state != "abandoned" && !recoverableAuthorization {
-					continue
-				}
-				candidates = append(candidates, embeddingReconcileCandidate{request: EmbeddingJobRequest{
-					ContentVersionID: generation.SourceVersionID, Profile: profile, BindingID: binding.Name,
-					VectorSpaceID: space.ID, Descriptor: descriptor, InputGeneration: generation, Authorization: consent,
-				}, binding: binding, fingerprints: fingerprints, space: space})
 			}
 			result.Examined++
 		}
@@ -309,10 +353,67 @@ func exactEmbeddingHeadExistsTx(ctx context.Context, tx *sql.Tx, versionID, prof
 	return exists, err
 }
 
+// Watch recovery requires a matching source cursor and watch consent. The
+// immutable generation bytes may be reused by explicit and watch jobs, with
+// each job bound to its own consent grant.
+func watchSourceMatchesGenerationTx(ctx context.Context, tx *sql.Tx, generation EmbeddingInputGenerationRecord, watchNames []string, postgres bool) (bool, error) {
+	args := []any{generation.SourceVersionID}
+	filter := ""
+	if len(watchNames) != 0 {
+		placeholders := numberedPlaceholders(len(watchNames), 1)
+		filter = " AND w.watch_name IN (" + placeholders + ")"
+	}
+	for _, name := range watchNames {
+		args = append(args, storedString(postgres, name))
+	}
+	var matched bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM content_versions v
+		JOIN watch_sources w ON w.node_id=v.node_id AND w.blob_hash=v.blob_hash AND w.size=v.size
+		WHERE v.version_id=$1`+filter+`
+	)`, args...).Scan(&matched)
+	return matched, err
+}
+
+func generationHasConsentLaneJobTx(ctx context.Context, tx *sql.Tx, generationID, bindingID string, inputClasses []string) (bool, error) {
+	encoded, _ := json.Marshal(inputClasses)
+	var used bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM embedding_jobs j
+		JOIN processing_consent_grants g ON g.grant_id=j.authorization_grant_id
+		WHERE j.generation_id=$1 AND j.binding_id=$2 AND g.input_classes_json=$3
+	)`, generationID, bindingID, string(encoded)).Scan(&used)
+	return used, err
+}
+
+// canReconcileChunkGeneration is retained for catalog-level checks and tests.
+// Recovery itself selects each grant lane independently in ReconcileEmbeddingJobs.
+func canReconcileChunkGeneration(ctx context.Context, tx *sql.Tx, generation EmbeddingInputGenerationRecord,
+	binding document.EmbeddingBindingV1, at time.Time,
+) (bool, error) {
+	matched, err := watchSourceMatchesGenerationTx(ctx, tx, generation, nil, false)
+	if err != nil || !matched {
+		return false, err
+	}
+	var eligible bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM processing_consent_grants g
+		JOIN current_processing_incarnation c ON c.incarnation_id=g.incarnation_id
+		WHERE g.profile_fingerprint=$1 AND g.disclosure_fingerprint=$2
+		AND g.input_classes_json=$3
+		AND g.revocation_fence=COALESCE((SELECT MAX(r.fence) FROM processing_consent_revocations r
+			WHERE r.vault_uid=g.vault_uid AND r.incarnation_id=g.incarnation_id
+			  AND r.principal=g.principal AND r.scope=g.scope),0)
+		AND (g.expires_at IS NULL OR g.expires_at>$4)
+	)`, generation.ProcessingProfileFingerprint, binding.DisclosureFingerprint,
+		watchRenditionChunkInputClassesJSON, at.Format(timestampLayout)).Scan(&eligible)
+	return eligible, err
+}
+
 func embeddingReconcileConsentTx(ctx context.Context, tx *sql.Tx, vaultID, profile, disclosure string,
-	inputKind document.EmbeddingInputKind, at time.Time, expiry *time.Time, postgres bool,
+	inputClasses []string, at time.Time, expiry *time.Time, postgres bool,
 ) (ProviderOperationAuthorizationRequest, bool, error) {
-	inputs, _ := json.Marshal([]string{string(inputKind)})
+	inputs, _ := json.Marshal(inputClasses)
 	retained, _ := json.Marshal([]string{"embedding_vector_set"})
 	rows, err := tx.QueryContext(ctx, `SELECT g.principal,g.scope FROM processing_consent_grants g
 		JOIN current_processing_incarnation c ON c.incarnation_id=g.incarnation_id
@@ -333,7 +434,7 @@ func embeddingReconcileConsentTx(ctx context.Context, tx *sql.Tx, vaultID, profi
 		}
 		candidate := ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
 			ProfileFingerprint: profile, DisclosureFingerprint: disclosure,
-			InputClasses: []string{string(inputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"}}
+			InputClasses: inputClasses, RetainedArtifactClasses: []string{"embedding_vector_set"}}
 		candidates = append(candidates, candidate)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -450,7 +551,7 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 				if _, rejected := request.ImageRejections[key]; rejected {
 					continue
 				}
-				consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint, binding.DisclosureFingerprint, binding.InputKind, request.At, consentExpiry, s.postgresSchema != "")
+				consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint, binding.DisclosureFingerprint, []string{string(binding.InputKind)}, request.At, consentExpiry, s.postgresSchema != "")
 				if err != nil {
 					return err
 				}

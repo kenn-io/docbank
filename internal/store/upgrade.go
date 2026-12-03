@@ -134,6 +134,21 @@ var releasedStorageSchemas = []releasedStorageSchema{
 		restoreSourceState:         restoreV41SourceState,
 		keepsProcessingIncarnation: true,
 	},
+	{
+		version: 48, release: "v0.17.0", backupSuffix: ".schema-v48.bak",
+		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
+			columns, err := queryTableColumns(ctx, db, "embedding_input_generations")
+			if err != nil {
+				return err
+			}
+			return requireReleasedColumns(columns, []string{"attachment_context_fingerprint", "attachment_id", "chunk_policy_fingerprint", "created_at", "evidence_fingerprint", "formatter_fingerprint", "generation_blob_hash", "generation_checksum", "generation_encoded_size", "generation_id", "input_count", "profile_fingerprint", "source_version_id", "tokenizer_fingerprint"})
+		},
+		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
+			return exportReleasedMetadataSnapshot(ctx, source, dst, 48)
+		},
+		restoreSourceState:         restoreV48SourceState,
+		keepsProcessingIncarnation: true,
+	},
 }
 
 var (
@@ -855,6 +870,37 @@ func restoreV41SourceState(ctx context.Context, source metadataQuerier, target *
 	})
 }
 
+// restoreV48SourceState retains machine-local state introduced in v0.17.0.
+// Metadata import intentionally omits these observations and pending requests.
+func restoreV48SourceState(ctx context.Context, source metadataQuerier, target *Store) error {
+	if err := restoreV41SourceState(ctx, source, target); err != nil {
+		return err
+	}
+	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := replaceImportedTables(ctx, source, tx, []string{"photo_description_explicit_waiters"}); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watch_source_absences`); err != nil {
+			return err
+		}
+		rows, err := source.QueryContext(ctx, `SELECT watch_name,source_ref,absent_since FROM watch_source_absences`)
+		if err != nil {
+			return fmt.Errorf("reading released watch_source_absences: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var watch, ref, since string
+			if err := rows.Scan(&watch, &ref, &since); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO watch_source_absences(watch_name,source_ref,absent_since) VALUES(?,?,?)`, watch, ref, since); err != nil {
+				return err
+			}
+		}
+		return rows.Err()
+	})
+}
+
 // restoreRebuildReceipts copies document event and people rebuild receipts
 // with the epochs their progress counts against. Metadata import leaves both
 // out and starts the epochs over, so an upgrade would otherwise lose replay by
@@ -1042,6 +1088,13 @@ func validateReleasedLayout(ctx context.Context, db *sql.DB, release, layout str
 			return fmt.Errorf("not a released %s database: unexpected %s columns (%s)",
 				release, table, strings.Join(got, ","))
 		}
+	}
+	return nil
+}
+
+func requireReleasedColumns(got, want []string) error {
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("unexpected released columns (%s)", strings.Join(got, ","))
 	}
 	return nil
 }

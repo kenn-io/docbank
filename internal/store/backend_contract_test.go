@@ -2122,6 +2122,13 @@ var backendSuites = []backendSuite{
 		}},
 	}},
 	{name: "embeddings", postgres: "native operations", scope: "Document embedding catalogs, job claims, consent, reconciliation and publication; includes native image preparation; excludes ranked search.", scenarios: []backendScenario{
+		{"WatchedRenditionEmbeddingTargets", func(t *testing.T) {
+			t.Helper()
+			checkLocalTextEmbeddingHeads(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkLocalTextEmbeddingHeads(t, newPostgresQueryStore)
+		}},
 		{"EmbeddingWriteRevision", func(t *testing.T) { t.Helper(); checkEmbeddingWriteRevision(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingWriteRevision(t, newPostgresQueryStore) }},
 		{"EmbeddingAttachmentPurgeLeavesDirectBindingPublishable", func(t *testing.T) {
 			t.Helper()
@@ -2207,6 +2214,7 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEmbeddingJobReconciliationRequiresExactChunkBindingPolicy(t, newPostgresQueryStore)
 		}},
+		{"EmbeddingWatchReconciliationRespectsCurrentRoutingAndConsent", nil, checkEmbeddingWatchReconciliationRespectsCurrentRoutingAndConsentPostgres},
 		{"EmbeddingJobLeaseCannotRenewAfterExpiry", func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newPostgresQueryStore) }},
 		{"EmbeddingJobProviderUnavailableRetryBudgetIsDurable", func(t *testing.T) {
 			t.Helper()
