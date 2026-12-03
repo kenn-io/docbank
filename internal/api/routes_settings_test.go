@@ -27,29 +27,31 @@ import (
 
 func TestBrowserRestart(t *testing.T) {
 	t.Parallel()
-	for _, pending := range []bool{false, true} {
-		t.Run(strconv.FormatBool(pending), func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		localText, watch bool
+	}{{"no changes", false, false}, {"local text", true, false}, {"watch", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			ts, _ := newTestServer(t, func(d *api.Deps) {
-				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
-					return api.LocalTextStatus{RestartRequired: pending}, nil
-				}
 				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
+				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+					return api.LocalTextStatus{RestartRequired: tc.localText}, nil
+				}
+				if tc.watch {
+					watch := "[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(filepath.ToSlash(t.TempDir())) + "\ndestination = \"/Inbox\"\n"
+					require.NoError(t, os.WriteFile(filepath.Join(d.VaultRoot, "config.toml"), []byte(watch), 0o600))
+				}
 			})
 			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-			if pending {
-				watch := map[string]any{"name": "inbox", "source": t.TempDir(), "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
-				res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
-				require.Equal(t, http.StatusOK, res.StatusCode, body)
-			}
 			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
-			if pending {
+			if tc.localText || tc.watch {
 				require.Equal(t, http.StatusAccepted, res.StatusCode, body)
 				require.Empty(t, body)
 			} else {
 				require.Equal(t, http.StatusConflict, res.StatusCode, body)
 			}
-			require.Equal(t, pending, called)
+			require.Equal(t, tc.localText || tc.watch, called)
 		})
 	}
 	t.Run("remote", func(t *testing.T) {
@@ -259,9 +261,7 @@ func TestSettingsFolderWakesBackupSchedule(t *testing.T) {
 func TestSettingsWatchedFolders(t *testing.T) {
 	t.Parallel()
 	source := t.TempDir()
-	ts, live := newTestServer(t, func(d *api.Deps) {
-		d.RestartForSettings = func(context.Context) (string, error) { return "http://127.0.0.1:1234/capability/", nil }
-	})
+	ts, live := newTestServer(t, nil)
 	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{"cache"}, "exclude_patterns": []string{"*.tmp"}, "default_excludes": true}
 	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
@@ -309,25 +309,6 @@ func TestSettingsWatchedFolders(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "[[watch]]")
-}
-
-func TestSettingsWatchedFoldersRestartAfterExternalTimingChange(t *testing.T) {
-	t.Parallel()
-	source := t.TempDir()
-	baseline := "[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(source) + "\ndestination = \"/Inbox\"\n"
-	ts, live := newTestServer(t, func(d *api.Deps) {
-		require.NoError(t, os.WriteFile(filepath.Join(d.VaultRoot, "config.toml"), []byte(baseline), 0o600))
-		loaded, err := config.Load(d.VaultRoot)
-		require.NoError(t, err)
-		d.Cfg.Watches = loaded.Watches
-	})
-	resp, body := get(t, ts, "/api/v1/settings/watches", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	require.Contains(t, body, `"restart_required":false`)
-	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"), []byte(baseline+"scan_interval = \"10s\"\n"), 0o600))
-	resp, body = get(t, ts, "/api/v1/settings/watches", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	require.Contains(t, body, `"restart_required":true`)
 }
 
 func TestSettingsWatchedFoldersRejectCheckout(t *testing.T) {

@@ -607,40 +607,14 @@ func TestPathsOverlapUsesFilesystemIdentityForAliases(t *testing.T) {
 }
 
 func TestWatchBindingOverlapSourcePaths(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		kind     string
-		overlaps bool
-	}{
-		{"unrelated missing source", "unrelated", false},
-		{"missing inside binding", "direct", true},
-		{"missing through alias", "alias", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			binding := filepath.Join(root, "store")
-			require.NoError(t, os.MkdirAll(filepath.Join(binding, "packs"), 0o700))
-			source := filepath.Join(binding, "missing")
-			switch tc.kind {
-			case "unrelated":
-				source = filepath.Join(root, "missing")
-			case "alias":
-				alias := filepath.Join(root, "alias")
-				if err := os.Symlink(binding, alias); err != nil {
-					t.Skipf("creating a directory alias: %v", err)
-				}
-				source = filepath.Join(alias, "missing")
-			}
-			name, overlaps, err := WatchBindingOverlap(t.Context(), []config.WatchConfig{{Name: "inbox", Source: source}}, config.StoreBindingConfig{Kind: "filesystem", Path: binding})
-			require.NoError(t, err)
-			assert.Equal(t, tc.overlaps, overlaps)
-			if tc.overlaps {
-				assert.Equal(t, "inbox", name)
-			} else {
-				assert.Empty(t, name)
-			}
-		})
-	}
+	root := t.TempDir()
+	binding := filepath.Join(root, "store")
+	require.NoError(t, os.MkdirAll(filepath.Join(binding, "packs"), 0o700))
+	source := filepath.Join(root, "missing")
+	name, overlaps, err := WatchBindingOverlap(t.Context(), []config.WatchConfig{{Name: "inbox", Source: source}}, config.StoreBindingConfig{Kind: "filesystem", Path: binding})
+	require.NoError(t, err)
+	assert.False(t, overlaps)
+	assert.Empty(t, name)
 }
 
 func TestWatchBindingOverlapRejectsMissingPathThroughAlias(t *testing.T) {

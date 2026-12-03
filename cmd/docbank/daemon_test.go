@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"image/color"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -221,20 +223,25 @@ func TestConfiguredWatchStoresRejectOverlapBeforeDaemonStartup(t *testing.T) {
 	assert.Contains(t, err.Error(), "overlaps filesystem store")
 }
 
-func TestConfiguredWatchStoresAllowMissingSource(t *testing.T) {
-	cfg := config.Default()
-	cfg.Watches = []config.WatchConfig{{
-		Name: "inbox", Source: filepath.Join(t.TempDir(), "missing"), Destination: "/inbox",
-	}}
-	cfg.StoreBindings = map[string]config.StoreBindingConfig{
-		"archive": {Kind: "filesystem", Path: t.TempDir()},
-	}
-	stores := []store.BlobStore{{
-		ID: "10000000-0000-4000-8000-000000000001", Name: "archive",
-		Kind: "filesystem", Role: "secondary", Lifecycle: "active", Binding: "archive",
-	}}
-
-	require.NoError(t, validateConfiguredWatchStores(t.Context(), cfg, stores))
+func TestServeAllowsMissingWatchSourceWithFilesystemStore(t *testing.T) {
+	home := t.TempDir()
+	storage := filepath.Join(t.TempDir(), "archive")
+	configPath := filepath.Join(home, "config.toml")
+	binding := "[store_bindings.archive]\nkind = \"filesystem\"\npath = " + strconv.Quote(filepath.ToSlash(storage)) + "\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(binding), 0o600))
+	t.Setenv("DOCBANK_HOME", home)
+	stop := startServe(t)
+	out, err := runCLI(t, "storage", "add", "archive", "--binding", "archive", "--json")
+	require.NoError(t, err)
+	var preview api.BlobStorePreview
+	require.NoError(t, json.Unmarshal([]byte(out), &preview))
+	_, err = runCLI(t, "storage", "add", "--run", "--token", preview.PreviewToken)
+	require.NoError(t, err)
+	stop()
+	watch := "\n[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(filepath.ToSlash(filepath.Join(t.TempDir(), "missing"))) + "\ndestination = \"/inbox\"\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(binding+watch), 0o600))
+	startServe(t)
+	waitForDaemon(t, home)
 }
 
 func TestServeLocksExistingAncestorBeforeCreatingVault(t *testing.T) {
