@@ -257,7 +257,8 @@ func TestDaemonShutdownDuringReleasedSchemaUpgrade(t *testing.T) {
 }
 
 func TestDaemonFailedInitDoesNotCloseStoreUnderRunningJobs(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	layout := home.Layout{Root: dir}
 	require.NoError(t, layout.Ensure())
 
@@ -288,7 +289,7 @@ func TestDaemonFailedInitDoesNotCloseStoreUnderRunningJobs(t *testing.T) {
 	reporter := telemetry.New(telemetry.Options{Dir: layout.Root, Logger: logger})
 	t.Cleanup(func() { require.NoError(t, reporter.Close()) })
 	registered := false
-	_, err := initializeDaemonVault(daemonVaultParams{
+	_, err = initializeDaemonVault(daemonVaultParams{
 		rootCtx:           t.Context(),
 		sigCtx:            t.Context(),
 		layout:            layout,
