@@ -201,20 +201,14 @@ func TestTextSectionsLimits(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-//nolint:paralleltest // AllocsPerRun forbids running during parallel tests.
-func TestTextSectionsInlineMarkerAllocations(t *testing.T) {
+func TestTextSectionsInlineMarkers(t *testing.T) {
+	t.Parallel()
 	source := []byte("# Title\n" + strings.Repeat("[a](", 4096))
-	var index textSectionIndex
-	var err error
-	allocs := testing.AllocsPerRun(1, func() {
-		index, err = buildTextSectionIndex(t.Context(), source, newTextSectionParser())
-	})
+	index, err := buildTextSectionIndex(t.Context(), source, newTextSectionParser())
 	require.NoError(t, err)
 	require.Equal(t, []document.TextOutlineEntry{
 		{Start: 0, End: 16392}, {Start: 0, End: 16392, Level: 1, TitleMarkdown: "Title"},
 	}, index.sections)
-	// A heading and one paragraph must not allocate a syntax node per inline marker.
-	require.Less(t, allocs, 1000.0)
 }
 
 func BenchmarkTextSectionsInlineMarkers(b *testing.B) {

@@ -364,8 +364,16 @@ func sealExportMembers(ctx context.Context, tx *sql.Tx, owner string, source *bu
 	return err
 }
 
+func (s *Store) exportChunkMembers() int {
+	if s.exportChunkSize > 0 {
+		return s.exportChunkSize
+	}
+	return bundle.ChunkMembers
+}
+
 func (s *Store) PutExportChunk(ctx context.Context, owner, id string, index int, members []bundle.Member) error {
-	if len(members) > bundle.ChunkMembers {
+	chunkMembers := s.exportChunkMembers()
+	if len(members) > chunkMembers {
 		return bundle.ErrLimit
 	}
 	if err := validateExportMembers(members); err != nil {
@@ -383,7 +391,7 @@ func (s *Store) PutExportChunk(ctx context.Context, owner, id string, index int,
 		if exportExpired(source.ExpiresAt) {
 			return bundle.ErrExpired
 		}
-		if source.Kind != "upload" || index < 0 || index >= (source.Total+bundle.ChunkMembers-1)/bundle.ChunkMembers {
+		if source.Kind != "upload" || index < 0 || index >= (source.Total+chunkMembers-1)/chunkMembers {
 			return bundle.ErrConflict
 		}
 		var prior []byte
@@ -406,6 +414,7 @@ func (s *Store) PutExportChunk(ctx context.Context, owner, id string, index int,
 }
 
 func (s *Store) SealExportSource(ctx context.Context, owner, id string) (bundle.Source, error) {
+	chunkMembers := s.exportChunkMembers()
 	var source bundle.Source
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -423,7 +432,7 @@ func (s *Store) SealExportSource(ctx context.Context, owner, id string) (bundle.
 			return bundle.ErrConflict
 		}
 		members := make([]bundle.Member, 0, source.Total)
-		for i := range (source.Total + bundle.ChunkMembers - 1) / bundle.ChunkMembers {
+		for i := range (source.Total + chunkMembers - 1) / chunkMembers {
 			var raw []byte
 			err = tx.QueryRowContext(ctx, `SELECT canonical_json FROM export_chunks WHERE source_id=$1 AND chunk_index=$2`, id, i).Scan(&raw)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -439,7 +448,7 @@ func (s *Store) SealExportSource(ctx context.Context, owner, id string) (bundle.
 			if err = json.Unmarshal(raw, &chunk, json.RejectUnknownMembers(true)); err != nil {
 				return err
 			}
-			want := min(bundle.ChunkMembers, source.Total-i*bundle.ChunkMembers)
+			want := min(chunkMembers, source.Total-i*chunkMembers)
 			if len(chunk) != want {
 				return bundle.ErrConflict
 			}

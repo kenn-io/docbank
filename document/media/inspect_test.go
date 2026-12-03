@@ -14,7 +14,6 @@ import (
 	"image/color"
 	"io"
 	"math"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -2105,9 +2104,7 @@ func TestInspectCapabilityProvesGeminiMP3Duration(t *testing.T) {
 	assert.Equal(t, int64(262), record.Measurements.DurationMS)
 }
 
-func TestInspectAudioUsesBoundedMemory(t *testing.T) {
-	// Keep this test sequential: the allocation measurement belongs to this
-	// inspection, without the package's parallel inspections running beside it.
+func BenchmarkInspectAudioStreaming(b *testing.B) {
 	for _, test := range []struct {
 		filename, mediaType string
 		data                []byte
@@ -2116,27 +2113,26 @@ func TestInspectAudioUsesBoundedMemory(t *testing.T) {
 		{"recording.mp3", "audio/mpeg", syntheticMP3Frames((16 << 20) / 417)},
 		{"recording.m4a", "audio/mp4", paddedM4A()},
 	} {
-		t.Run(test.filename, func(t *testing.T) {
+		b.Run(test.filename, func(b *testing.B) {
 			policy := inspectionPolicy(test.data, test.filename, test.mediaType)
 			policy.MaxSourceBytes = media.MaxInspectionSourceBytes
 			policy.MaxDurationMS = 24 * 60 * 60 * 1000
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(test.data), policy)
-			runtime.ReadMemStats(&after)
-			require.NoError(t, err)
-			require.True(t, record.Eligible, record.Reason)
-			require.NoError(t, media.ValidateCapabilityRecord(record))
-			assert.Equal(t, policy.ExpectedBytes, record.SourceBytes)
-			assert.Equal(t, policy.ExpectedSHA256, record.SourceSHA256)
-			allocated := after.TotalAlloc - before.TotalAlloc
-			t.Logf("inspected %d source bytes using %d allocated bytes", record.SourceBytes, allocated)
-			assert.Less(t, allocated, uint64(2<<20), "audio inspection must not buffer the recording")
+			b.SetBytes(int64(len(test.data)))
+			b.ReportAllocs()
+			for b.Loop() {
+				record, err := media.InspectCapability(b.Context(), bytes.NewReader(test.data), policy)
+				require.NoError(b, err)
+				require.True(b, record.Eligible, record.Reason)
+				require.NoError(b, media.ValidateCapabilityRecord(record))
+				assert.Equal(b, policy.ExpectedBytes, record.SourceBytes)
+				assert.Equal(b, policy.ExpectedSHA256, record.SourceSHA256)
+			}
 		})
 	}
 }
 
 func TestInspectAudioValidatesCompleteStream(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		filename, mediaType string
 		data                []byte

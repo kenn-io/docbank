@@ -1,7 +1,8 @@
 package store
 
 import (
-	"runtime"
+	"context"
+	"database/sql"
 	"strings"
 	"testing"
 
@@ -9,17 +10,34 @@ import (
 	"go.kenn.io/docbank/report"
 )
 
-func TestTermReportNativeTextRejectsBeforeLoading(t *testing.T) { //nolint:paralleltest // reads process-wide allocation counters
+type recordingMetadataQuerier struct {
+	next    metadataQuerier
+	queries []string
+}
+
+func (r *recordingMetadataQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	r.queries = append(r.queries, query)
+	return r.next.QueryContext(ctx, query, args...)
+}
+
+func (r *recordingMetadataQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	r.queries = append(r.queries, query)
+	return r.next.QueryRowContext(ctx, query, args...)
+}
+
+func TestTermReportNativeTextRejectsBeforeLoading(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		runes      int
 		textBudget int64
 		wantErr    error
 	}{
-		{"byte limit", 9 << 20, 32 << 20, report.ErrReportLimit},
-		{"budget denial", 4 << 20, 0, report.ErrBudgetExhausted},
+		{"byte limit", (16<<20)/2 + 1, 32 << 20, report.ErrReportLimit},
+		{"budget denial", 1024, 0, report.ErrBudgetExhausted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestStore(t)
 			text := strings.Repeat("é", tc.runes)
 			hash := testSHA256([]byte(text))
@@ -35,20 +53,57 @@ func TestTermReportNativeTextRejectsBeforeLoading(t *testing.T) { //nolint:paral
 			defer func() { _ = budget.Close() }()
 			textBudget := report.NewBudget(tc.textBudget)
 			defer func() { _ = textBudget.Close() }()
-			runtime.GC()
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
+			var recorded recordingMetadataQuerier
 			err = s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, _ LexicalGeneration) error {
-				return readTermReportNativeText(t.Context(), q, termReportVersion{identity: identity}, 0,
+				recorded.next = q
+				return readTermReportNativeText(t.Context(), &recorded, termReportVersion{identity: identity}, 0,
 					budget, textBudget, &frame, s.postgresSchema != "")
 			})
-			runtime.ReadMemStats(&after)
 			require.ErrorIs(t, err, tc.wantErr)
-			// Allow ample query overhead, but reject allocating even half the payload.
-			require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(len(text)/2),
-				"rejected native text must not be loaded into Go memory")
+			require.Len(t, recorded.queries, 1, "rejected native text must not run the payload SELECT query")
+			require.NotContains(t, recorded.queries[0], "SELECT text FROM extracted_text")
 			require.Zero(t, textBudget.Used())
 			require.Empty(t, frame.Texts)
+		})
+	}
+}
+
+func BenchmarkTermReportNativeTextRejectsBeforeLoading(b *testing.B) {
+	for _, tc := range []struct {
+		name       string
+		runes      int
+		textBudget int64
+		wantErr    error
+	}{
+		{"byte_limit", 9 << 20, 32 << 20, report.ErrReportLimit},
+		{"budget_denial", 4 << 20, 0, report.ErrBudgetExhausted},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			s := newTestStore(b)
+			text := strings.Repeat("é", tc.runes)
+			hash := testSHA256([]byte(text))
+			node, err := s.CreateFile(b.Context(), s.RootID(), "native.txt", hash, int64(len(text)), "text/plain")
+			require.NoError(b, err)
+			require.NoError(b, s.RecordExtraction(b.Context(), ExtractionResult{
+				BlobHash: hash, Extractor: "synthetic-native", ExtractorVersion: 1,
+				Status: ExtractionOK, Text: text,
+			}))
+			identity := report.Identity{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: hash}
+			b.ReportAllocs()
+			for b.Loop() {
+				frame := report.Frame{Members: []report.Member{{Identity: identity}}}
+				budget := report.NewBudget(1024)
+				textBudget := report.NewBudget(tc.textBudget)
+				err := s.withLexicalGenerationRead(b.Context(), func(q metadataQuerier, _ LexicalGeneration) error {
+					return readTermReportNativeText(b.Context(), q, termReportVersion{identity: identity}, 0,
+						budget, textBudget, &frame, s.postgresSchema != "")
+				})
+				_ = budget.Close()
+				_ = textBudget.Close()
+				require.ErrorIs(b, err, tc.wantErr)
+				require.Zero(b, textBudget.Used())
+				require.Empty(b, frame.Texts)
+			}
 		})
 	}
 }
