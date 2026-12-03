@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -60,6 +61,23 @@ var daemonRunCmd = &cobra.Command{
 }
 
 type embeddingRuntimeReadiness interface{ Ready() bool }
+
+func settingsRestartLauncher(root string, start func(context.Context, kitdaemon.StartDetachedOptions) error) func(context.Context) (string, error) {
+	var started atomic.Bool
+	return func(ctx context.Context) (string, error) {
+		if !started.CompareAndSwap(false, true) {
+			return "", nil
+		}
+		err := start(ctx, kitdaemon.StartDetachedOptions{
+			Args: []string{"daemon", "restart", "--open-web"},
+			Env:  append(os.Environ(), "DOCBANK_HOME="+root), Stderr: os.Stderr,
+		})
+		if err != nil {
+			started.Store(false)
+		}
+		return "", err
+	}
+}
 
 type embeddingJobRunner interface {
 	Run(ctx context.Context) error

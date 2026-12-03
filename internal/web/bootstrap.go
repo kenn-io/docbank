@@ -38,11 +38,7 @@ func WriteBootstrap(root, authenticatedURL string) (string, error) {
 		(!localName && (ip == nil || !ip.IsLoopback())) {
 		return "", errors.New("web bootstrap requires an authenticated loopback URL")
 	}
-	return WriteRedirect(filepath.Join(root, launchDirName), authenticatedURL)
-}
-
-// WriteRedirect writes a private browser launch page for the given destination.
-func WriteRedirect(dir, authenticatedURL string) (string, error) {
+	dir := filepath.Join(root, launchDirName)
 	if err := safefileio.EnsurePrivateDir(dir); err != nil {
 		return "", fmt.Errorf("securing web bootstrap directory: %w", err)
 	}

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 
@@ -542,14 +543,12 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			logger.Warn("hosted vault opens were not all ended", "error", err)
 		}
 	})
-	restarter := &settingsRestarter{start: func(ctx context.Context) (string, <-chan struct{}, error) {
-		return startSettingsRestart(ctx, layout.Root)
-	}}
+	restartForSettings := settingsRestartLauncher(layout.Root, kitdaemon.StartDetached)
 	srv := api.NewServer(api.Deps{
 		Hosted: hostedVaults,
 		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
 		Settings:           liveSettings,
-		RestartForSettings: restarter.launch,
+		RestartForSettings: restartForSettings,
 		EmailPDFStatus:     emailPDF.status,
 		StartedAt:          p.startedAt,
 		ShutdownToken:      p.shutdownToken,
