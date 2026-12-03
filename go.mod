@@ -42,7 +42,7 @@ require (
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/xdg-go/stringprep v1.0.4
 	github.com/yuin/goldmark/v2 v2.1.16
-	go.kenn.io/kata v0.23.0
+	go.kenn.io/kata v0.24.0
 	go.kenn.io/kit v0.63.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/image v0.48.0
