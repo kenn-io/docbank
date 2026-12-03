@@ -1224,7 +1224,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			}
 			if classification == EmbeddingProviderCapacity {
 				if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
-					return document.EmbeddingResult{}, prior, store.EmbeddingFailureProviderUnavailable, err
+					return document.EmbeddingResult{}, prior, store.EmbeddingFailureProviderUnavailable, errors.Join(errEmbeddingProviderWaiting, err)
 				}
 				if len(batch) > 1 {
 					batchSize = max(1, len(batch)/2)

@@ -100,13 +100,15 @@ func TestEmbeddingWorkerKitTimeoutAndCapacity(t *testing.T) {
 					work.InputGeneration.Inputs[i].RenderedChecksum = workerHash(work.Binding.ModelInput.EncodeDocument(work.Inputs[i].Text))
 				}
 				fixture.catalog.enqueue(work)
-				_, err = fixture.worker(t).ScanOnce(t.Context())
+				worker := fixture.worker(t)
+				_, err = worker.ScanOnce(t.Context())
 				require.NoError(t, err)
 				mu.Lock()
 				defer mu.Unlock()
 				if failure == "timeout" {
 					assert.Equal(t, []int{2, 1}, sizes)
 					assert.Equal(t, store.EmbeddingFailureProviderUnavailable, fixture.catalog.failures[headKey(work)])
+					assert.Empty(t, worker.holds.readyDescriptors([]string{work.Descriptor.Fingerprint}, fixture.now), "a timed-out provider must be held so other providers can make progress")
 				} else {
 					assert.Equal(t, []int{2, 1, 1}, sizes)
 					assert.Contains(t, fixture.catalog.heads, headKey(work))
