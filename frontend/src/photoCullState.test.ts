@@ -4,6 +4,7 @@ import { PhotoCull } from "./photoCullState.svelte.js";
 import { APIError } from "./api-transport.js";
 import { CullFormatError, photoCullStorage, type CullRun } from "./photoCullStorage.js";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { idbRequest, transactionDone } from "./indexedDB.js";
 import * as api from "./generated/docbank.js";
 import { parseQuery } from "./query.js";
 import { photo as fixturePhoto } from "./photo-test-fixtures.js";
@@ -465,14 +466,7 @@ it("keeps automatic storage probes quiet and reports explicit failures", async (
   await cull.probe();
   expect(cull.error).toBe("Storage unavailable");
   vi.mocked(store.saved).mockRejectedValue(
-    new CullFormatError({
-      runID: "saved-run",
-      revision: 0,
-      position: 0,
-      scope: "all",
-      autoAdvance: true,
-      formatVersion: 2,
-    }),
+    new CullFormatError({ runID: "saved-run", revision: 0, formatVersion: 2 }),
   );
   await cull.probe();
   expect(cull.saved).toBe(false);
@@ -480,6 +474,53 @@ it("keeps automatic storage probes quiet and reports explicit failures", async (
     "Saved cull progress uses an unsupported format. Update Docbank to resume it.",
   );
 });
+
+it.each([{ scope: "invalid" }, { autoAdvance: "true" }])(
+  "replaces saved progress whose resume fields are malformed: %j",
+  async (invalid) => {
+    const ids = [photo(1).asset_id];
+    vi.spyOn(api, "lookupPhotoFlags").mockResolvedValue({
+      items: [{ asset_id: ids[0]!, flag: "" }],
+    });
+    const store = storage();
+    await store.replace({
+      ids,
+      checkpoint: {
+        runID: "11111111-1111-4111-8111-111111111111",
+        revision: 3,
+        pass: ids,
+        position: 0,
+        visited: [],
+        skipped: [],
+        unavailable: [],
+        scope: "unflagged",
+        autoAdvance: true,
+      },
+    });
+    const db = await idbRequest(indexedDB.open("docbank-photo-cull-v1", 1));
+    try {
+      const tx = db.transaction("checkpoints", "readwrite");
+      const done = transactionDone(tx);
+      const saved: unknown = await idbRequest(tx.objectStore("checkpoints").get("synthetic-vault"));
+      if (typeof saved !== "object" || saved === null) throw new Error("No saved header.");
+      tx.objectStore("checkpoints").put({ ...saved, ...invalid }, "synthetic-vault");
+      await done;
+    } finally {
+      db.close();
+    }
+    const cull = new PhotoCull("session", store);
+    await cull.probe();
+    expect(cull.error).toBe("Saved cull progress is unreadable. Start a new cull to replace it.");
+    const confirm = vi.fn(() => true);
+    expect(await cull.start(query, confirm, ids)).toBe(true);
+    expect(confirm).toHaveBeenCalledExactlyOnceWith("Replace saved cull progress?");
+    expect(cull.error).toBe("");
+    await cull.flush();
+    const restored = await store.load();
+    expect(restored?.checkpoint).toMatchObject({ scope: "unflagged", autoAdvance: true });
+    expect(restored?.checkpoint.runID).toBe(cull.run?.checkpoint.runID);
+  },
+);
 
 it("keeps the newer remainder result when an older flag read finishes", async () => {
   const row = { ...photo(1), flag: "pick" as api.PhotoBrowseRowFlag };

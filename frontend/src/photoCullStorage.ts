@@ -22,13 +22,16 @@ type Header = Pick<CullCheckpoint, "runID" | "revision" | "position" | "scope" |
 };
 const formatVersion = 1;
 type StoredHeader = Header & { formatVersion: number };
+// The fields a confirmed replacement compares inside its transaction.
+type SavedIdentity = Pick<StoredHeader, "formatVersion" | "runID" | "revision">;
+// Thrown for saved progress this version cannot resume but can still replace after confirmation.
 export class CullFormatError extends Error {
-  constructor(readonly saved: StoredHeader) {
-    super("Saved cull progress uses an unsupported format. Update Docbank to resume it.");
+  constructor(
+    readonly saved: SavedIdentity,
+    message = "Saved cull progress uses an unsupported format. Update Docbank to resume it.",
+  ) {
+    super(message);
   }
-}
-function checkFormat(saved: StoredHeader | undefined) {
-  if (saved && saved.formatVersion !== formatVersion) throw new CullFormatError(saved);
 }
 const cullScopes: readonly unknown[] = [
   "unflagged",
@@ -39,7 +42,7 @@ const cullScopes: readonly unknown[] = [
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
-function isStoredHeader(value: unknown): value is StoredHeader {
+function isSavedIdentity(value: unknown): value is SavedIdentity {
   return (
     typeof value === "object" &&
     value !== null &&
@@ -48,7 +51,17 @@ function isStoredHeader(value: unknown): value is StoredHeader {
     "runID" in value &&
     typeof value.runID === "string" &&
     "revision" in value &&
-    typeof value.revision === "number" &&
+    typeof value.revision === "number"
+  );
+}
+// Another tab or another Docbank version may have written these records.
+function storedIdentity(value: unknown): SavedIdentity | undefined {
+  if (value === undefined) return undefined;
+  if (!isSavedIdentity(value)) throw new Error("Saved cull progress is unreadable.");
+  return value;
+}
+function isStoredHeader(value: SavedIdentity): value is StoredHeader {
+  return (
     "position" in value &&
     typeof value.position === "number" &&
     "scope" in value &&
@@ -57,11 +70,18 @@ function isStoredHeader(value: unknown): value is StoredHeader {
     typeof value.autoAdvance === "boolean"
   );
 }
-// Another tab or another Docbank version may have written these records.
+function resumable(saved: SavedIdentity): StoredHeader {
+  if (saved.formatVersion !== formatVersion) throw new CullFormatError(saved);
+  if (!isStoredHeader(saved))
+    throw new CullFormatError(
+      saved,
+      "Saved cull progress is unreadable. Start a new cull to replace it.",
+    );
+  return saved;
+}
 function storedHeader(value: unknown): StoredHeader | undefined {
-  if (value === undefined) return undefined;
-  if (!isStoredHeader(value)) throw new Error("Saved cull progress is unreadable.");
-  return value;
+  const saved = storedIdentity(value);
+  return saved && resumable(saved);
 }
 function storedMembership(value: unknown): { ids: string[]; pass: string[] } | undefined {
   if (value === undefined) return undefined;
@@ -91,7 +111,11 @@ export interface CullProgress {
 export interface CullStorage {
   saved(): Promise<Header | undefined>;
   load(): Promise<CullRun | undefined>;
-  replace(run: CullRun, signal?: AbortSignal, expected?: Header): Promise<void>;
+  replace(
+    run: CullRun,
+    signal?: AbortSignal,
+    expected?: Pick<Header, "formatVersion" | "runID" | "revision">,
+  ): Promise<void>;
   checkpoint(value: CullProgress): Promise<void>;
 }
 
@@ -150,7 +174,6 @@ export function photoCullStorage(vaultID: string): CullStorage {
           done = settled(tx);
         const saved = storedHeader(await idbRequest(tx.objectStore("checkpoints").get(vaultID)));
         await done;
-        checkFormat(saved);
         return saved;
       } finally {
         db.close();
@@ -168,7 +191,6 @@ export function photoCullStorage(vaultID: string): CullStorage {
           idbRequest(tx.objectStore("markers").getAll(markerRange())).then(storedMarkers),
         ]);
         await done;
-        checkFormat(saved);
         if (!membership || !saved) return;
         const { formatVersion: _version, ...progress } = saved;
         const checkpoint: CullCheckpoint = {
@@ -195,7 +217,7 @@ export function photoCullStorage(vaultID: string): CullStorage {
         signal?.addEventListener("abort", cancel, { once: true });
         try {
           signal?.throwIfAborted();
-          const current = storedHeader(
+          const current = storedIdentity(
             await idbRequest(tx.objectStore("checkpoints").get(vaultID)),
           );
           if (
@@ -225,7 +247,7 @@ export function photoCullStorage(vaultID: string): CullStorage {
         const tx = db.transaction(value.pass ? stores : ["checkpoints", "markers"], "readwrite"),
           done = settled(tx);
         const store = tx.objectStore("checkpoints");
-        const current = storedHeader(await idbRequest(store.get(vaultID)));
+        const current = storedIdentity(await idbRequest(store.get(vaultID)));
         if (
           !current ||
           current.formatVersion !== formatVersion ||
@@ -241,10 +263,11 @@ export function photoCullStorage(vaultID: string): CullStorage {
           members.put({ ...membership, pass: value.pass.pass }, vaultID);
           savePass(tx, { ...value.pass, revision: current.revision + 1 });
         } else {
-          if (value.position !== undefined) current.position = value.position;
-          if (value.autoAdvance !== undefined) current.autoAdvance = value.autoAdvance;
-          current.revision++;
-          store.put(current, vaultID);
+          const header = resumable(current);
+          if (value.position !== undefined) header.position = value.position;
+          if (value.autoAdvance !== undefined) header.autoAdvance = value.autoAdvance;
+          header.revision++;
+          store.put(header, vaultID);
           if (value.marker) {
             const { kind, ids, index } = value.marker;
             ids.forEach((id, offset) =>
