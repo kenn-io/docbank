@@ -480,7 +480,7 @@ func (holds *embeddingAuthorizationHolds) exclusions(fingerprints []string, now 
 			continue
 		}
 		for _, fingerprint := range fingerprints {
-			if holds.endpoints[fingerprint] == key.Endpoint && (key.Descriptor == "" || key.Descriptor == fingerprint) {
+			if holds.endpoints[fingerprint] == key.Endpoint {
 				active = append(active, store.EmbeddingCredential{Provider: key.Provider, Binding: key.Binding, Descriptor: fingerprint})
 			}
 		}
