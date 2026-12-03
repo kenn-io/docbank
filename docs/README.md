@@ -49,10 +49,19 @@ the site verifier rejects Google Fonts references. Font licenses live in
 
 ## How should I write or revise a page?
 
-Follow the [Documentation rules in AGENTS.md](../AGENTS.md#documentation).
-Start with the outcome and name the reader's next action. Explain a technical
-term where the reader first needs it. Keep exact commands, fields, limits,
-authorization checks, and failure behavior when simplifying prose.
+Write for the person trying to use or maintain Docbank. Start with the outcome,
+name who does what and the reader's next action, use short sentences, and
+explain unfamiliar terms where the reader first needs them. Organize around
+reader questions: put purpose and current capabilities first, separate
+limitations and future work, and use only the sections the topic needs. Give
+each bullet one main idea; use numbered steps for sequences, paragraphs for
+rationale, and tables or diagrams for comparisons or flows. Keep exact commands,
+fields, limits, authorization checks, and failure behavior when simplifying
+prose.
+
+Keep the website, its Markdown companions, `README.md`, and documentation on
+message. Published documentation describes its selected release; sources on
+`main` describe the candidate release in present tense.
 
 CI checks command examples in the README, installers, and public Markdown pages against the latest release, excluding the changelog. Put unreleased examples under a visible `Not in the latest release yet` paragraph, or a `# Not in the latest release yet` comment in installers, and remove the note when the release supports them. Use `<!-- release-commands: expected-failure -->` only for literal sample text that resembles a command, such as the sentinel phrases in [Configuration](configuration.md). On the two hand-written website pages, put the note directly above the example in both the Markdown and HTML copies.
 
@@ -199,9 +208,18 @@ Edit the documentation, then deploy the files in your working directory:
 make docs-deploy
 ```
 
-Uncommitted edits are included. Documentation patches can be deployed
-independently of software releases. Keep published claims accurate for the
-version they describe. A maintainer must authorize each deployment.
+Uncommitted edits are included. Do not add release-tag, commit-SHA, ancestry,
+clean-worktree, or changed-path requirements to `make docs-deploy`.
+Documentation patches can be deployed independently of software releases. Keep
+published claims accurate for the version they describe. A maintainer must
+authorize each deployment.
+
+A software release's own changelog entry is added after the tag and GitHub
+release exist, in a documentation-only follow-up pull request using the final
+published notes and date (wording-only fixes may ship with it), and the site is
+then deployed from `main`. That post-tag commit need not be inside the software
+tag and does not require a patch release as long as it does not advertise
+behavior absent from the released binary.
 
 The command checks Vercel's upload report against the public file allowlist and
 10 MiB limit used in CI. An extra file or failed dry run stops deployment before
