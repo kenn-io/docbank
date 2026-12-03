@@ -767,3 +767,15 @@ func TestLocalTextReportCLI(t *testing.T) {
 		require.JSONEq(t, `{"available":true,"lanes":[]}`, out)
 	})
 }
+
+func TestLocalTextReportCLIEmptyProfiles(t *testing.T) {
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/processing/local/lanes", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, err := io.WriteString(w, `{"lanes":[],"reason":"processing profile is not configured"}`)
+		assert.NoError(t, err)
+	})
+	out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "http://example.com/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"available":true,"lanes":[],"reason":"processing profile is not configured"}`, out)
+}

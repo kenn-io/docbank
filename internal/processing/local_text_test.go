@@ -1038,3 +1038,47 @@ func TestLocalTextReportRefusalReasons(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalTextReportEmptyProfiles(t *testing.T) {
+	t.Parallel()
+	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	clear(setup.Service.profiles)
+	setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+		t.Fatal("empty profiles must not build candidates")
+		return nil, nil, nil
+	}
+	report, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2})
+	require.NoError(t, err)
+	require.Empty(t, report.Lanes)
+	require.NotNil(t, report.Lanes)
+	require.Equal(t, ErrProfileNotConfigured.Error(), report.Reason)
+}
+
+func TestLocalTextReportSkipsDocumentCounts(t *testing.T) {
+	t.Parallel()
+	for _, serverSwitch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("switch=%t", serverSwitch), func(t *testing.T) {
+			t.Parallel()
+			fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+			var saved string
+			move := newLocalTextMoveSetup(t, setup.Service, &saved)
+			setup.Candidate = func(mode, name string) (*Service, error) {
+				service, err := move.Candidate(mode, name)
+				require.NoError(t, err)
+				require.NoError(t, fixture.catalog.Close())
+				return service, nil
+			}
+			target := LocalTextTarget{Server: "local"}
+			if serverSwitch {
+				target = LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+				setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
+					service, err := setup.Candidate(target.Server, name)
+					return service, nil, err
+				}
+			}
+			report, err := setup.ReportLanes(t.Context(), target)
+			require.NoError(t, err)
+			require.NotEmpty(t, report.Lanes)
+		})
+	}
+}
