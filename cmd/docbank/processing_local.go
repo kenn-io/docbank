@@ -99,22 +99,10 @@ func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) 
 		return err
 	}
 	if !ok {
-		layout, err := home.Resolve()
-		if err != nil {
-			return err
-		}
-		_, _, running, err := daemonconn.Find(cmd.Context(), layout.Root)
-		if err != nil {
-			return err
-		}
-		reason := "daemon_unavailable"
-		if running {
-			reason = "daemon_version_mismatch"
-		}
 		return writeCLIJSON(cmd.OutOrStdout(), struct {
 			Available bool   `json:"available"`
 			Reason    string `json:"reason"`
-		}{false, reason})
+		}{false, "daemon_unavailable"})
 	}
 	defer func() { retErr = errors.Join(retErr, c.Close()) }()
 	result, err := c.API().ReportLocalTextLanes(cmd.Context(), &apiclient.ReportLocalTextLanesRequestOptions{Body: &request})

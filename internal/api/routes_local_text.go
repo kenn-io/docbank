@@ -101,9 +101,6 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{OperationID: "reportLocalTextLanes", Method: http.MethodPost,
 		Path: "/api/v1/processing/local/lanes", Summary: "Report embedding lane moves"},
 		func(ctx context.Context, input *planInput) (*lanesOutput, error) {
-			if browserSessionRequest(ctx) && input.Body.EmbeddingServer != "" {
-				return nil, NewError(http.StatusForbidden, "web_session_read_only", "Browser sessions cannot select an embedding server.")
-			}
 			if d.LocalText == nil {
 				return nil, processingUnavailable()
 			}

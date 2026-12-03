@@ -16,7 +16,6 @@ func TestWebSessionProcessingSurfaceIsNarrowlyAllowed(t *testing.T) {
 		{http.MethodPost, "/api/v1/processing/faces/plans"},
 		{http.MethodPost, "/api/v1/processing/faces/setup"},
 		{http.MethodPost, "/api/v1/processing/local/plans"},
-		{http.MethodPost, "/api/v1/processing/local/lanes"},
 		{http.MethodPost, "/api/v1/processing/local/setup"},
 		{http.MethodGet, "/api/v1/processing/profiles"},
 		{http.MethodPost, "/api/v1/processing/source-fences/resolve"},

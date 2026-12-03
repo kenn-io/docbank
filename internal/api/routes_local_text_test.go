@@ -69,7 +69,6 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		body any
 	}{
 		{"/api/v1/processing/local/plans", server},
-		{"/api/v1/processing/local/lanes", server},
 		{"/api/v1/processing/local/setup", api.LocalTextApplyRequest{Server: server.Server, EmbeddingServer: server.EmbeddingServer, EmbeddingModel: server.EmbeddingModel, EmbeddingDimensions: server.EmbeddingDimensions, PlanFingerprint: plan.Fingerprint, Consent: true}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {

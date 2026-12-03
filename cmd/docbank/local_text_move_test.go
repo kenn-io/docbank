@@ -220,7 +220,6 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			waitForDaemon(t, layout.Root)
 			connection, err := daemonconn.Ensure(t.Context())
 			require.NoError(t, err)
-
 			plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
 			require.NoError(t, err)
 			require.Equal(t, name, plan.Profile)

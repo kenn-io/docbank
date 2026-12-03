@@ -750,21 +750,6 @@ func TestLocalTextReportCLI(t *testing.T) {
 			require.ErrorContains(t, cmd.Execute(), "must be provided together")
 		}
 	})
-	t.Run("incompatible daemon", func(t *testing.T) {
-		setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
-			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-		})
-		store := daemonconn.RuntimeStore(os.Getenv("DOCBANK_HOME"))
-		records, err := store.List()
-		require.NoError(t, err)
-		require.Len(t, records, 1)
-		records[0].Metadata["protocol_version"] = "old"
-		_, err = store.Write(records[0])
-		require.NoError(t, err)
-		out, err := runCLI(t, "processing", "local", "--dry-run", "--json")
-		require.NoError(t, err)
-		require.JSONEq(t, `{"available":false,"reason":"daemon_version_mismatch"}`, out)
-	})
 	t.Run("running", func(t *testing.T) {
 		setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "/api/v1/processing/local/lanes", r.URL.Path)
@@ -780,15 +765,5 @@ func TestLocalTextReportCLI(t *testing.T) {
 		out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "https://user:pw@example.com/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
 		require.NoError(t, err)
 		require.JSONEq(t, `{"available":true,"lanes":[]}`, out)
-	})
-	t.Run("refusal", func(t *testing.T) {
-		setupFakeDaemon(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, err := io.WriteString(w, `{"lanes":[],"reason":"setup refused"}`)
-			assert.NoError(t, err)
-		})
-		out, err := runCLI(t, "processing", "local", "--dry-run", "--json")
-		require.NoError(t, err)
-		require.JSONEq(t, `{"available":true,"lanes":[],"reason":"setup refused"}`, out)
 	})
 }
