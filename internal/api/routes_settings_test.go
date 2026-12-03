@@ -55,7 +55,6 @@ func TestBrowserRestart(t *testing.T) {
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
 		require.Equal(t, "loopback_only", result.Code)
 		require.Equal(t, "Run docbank daemon restart on the computer running Docbank, then sign in again.", result.Detail)
-
 	})
 }
 
@@ -111,7 +110,6 @@ func TestSettingsRejectsBackupFolders(t *testing.T) {
 		second, _ := newTestServer(t, nil)
 		res, body = do(t, second, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
 		require.Equal(t, http.StatusConflict, res.StatusCode, body)
-
 	})
 	t.Run("remote", func(t *testing.T) {
 		ts, live := newTestServer(t, nil)
@@ -126,7 +124,6 @@ func TestSettingsRejectsBackupFolders(t *testing.T) {
 		live.Server.Handler().ServeHTTP(w, r)
 		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 		require.NoDirExists(t, repo)
-
 	})
 }
 
