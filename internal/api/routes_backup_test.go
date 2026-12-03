@@ -124,6 +124,7 @@ func TestBackupRoutesValidateRepositoryAndReportLock(t *testing.T) {
 	resp, body := get(t, ts, "/api/v1/backup/snapshots", nil)
 	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
 	assert.Contains(t, body, `"code":"backup_repository"`)
+	assert.Contains(t, body, "no backup repository configured; pass repo or set [backup] repo in config.toml")
 
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/init", nil,
 		map[string]any{"repo": "relative/repo"})

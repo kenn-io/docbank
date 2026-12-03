@@ -23,18 +23,16 @@ func TestSettingsRestartStartsOnlyOneChild(t *testing.T) {
 	_, err = launch(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, 1, calls)
-}
 
-func TestSettingsRestartCanRetryFailedStart(t *testing.T) {
-	calls := 0
-	launch := settingsRestartLauncher("synthetic-root", func(_ context.Context, _ kitdaemon.StartDetachedOptions) error {
+	calls = 0
+	launch = settingsRestartLauncher("synthetic-root", func(_ context.Context, _ kitdaemon.StartDetachedOptions) error {
 		calls++
 		if calls == 1 {
 			return errors.New("start failed")
 		}
 		return nil
 	})
-	_, err := launch(t.Context())
+	_, err = launch(t.Context())
 	require.Error(t, err)
 	_, err = launch(t.Context())
 	require.NoError(t, err)

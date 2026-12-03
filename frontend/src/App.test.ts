@@ -1793,16 +1793,6 @@ it("reports tag and query screens", async () => {
   await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("tags"));
   await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
   await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("search"));
-});
-
-it("reports the settings screen", async () => {
-  prepareSelectionApp();
-  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-  installSelectionBackend();
-  const telemetry = vi.spyOn(appOpened, "startTelemetryReporting");
-  render(App);
-  await screen.findByRole("cell", { name: "Reports" });
-  const reportScreen = vi.spyOn(telemetry.mock.results[0]!.value, "reportScreen");
   await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("settings"));
 });

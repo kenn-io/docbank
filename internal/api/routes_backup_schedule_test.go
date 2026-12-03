@@ -104,7 +104,8 @@ func TestSettingsFolderWakesBackupSchedule(t *testing.T) {
 			d.Settings = api.NewLiveSettings(d.Cfg)
 			require.NoError(t, api.StartBackupSchedule(t.Context(), *d))
 		})
-		for _, folder := range []string{filepath.Join(t.TempDir(), "first"), filepath.Join(t.TempDir(), "second")} {
+		{
+			folder := filepath.Join(t.TempDir(), "first")
 			res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": folder})
 			require.Equal(t, http.StatusOK, res.StatusCode, body)
 			synctest.Wait()

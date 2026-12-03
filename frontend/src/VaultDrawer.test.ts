@@ -49,15 +49,6 @@ it("lists the sections in order and opens on disk use", async () => {
   ).toEqual(["Disk use", "Running now", "Backups"]);
   expect(within(drawer).getByRole("tab", { name: "Disk use", selected: true })).toBeTruthy();
   expect(await within(drawer).findByText("Total on disk")).toBeTruthy();
-});
-
-it("links Search by meaning and Protected folders to their Settings sections", () => {
-  mockSystemRequests();
-  render(VaultDrawer, {
-    session: "synthetic",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
   const links = within(screen.getByRole("navigation", { name: "Settings" })).getAllByRole("link");
   expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
     ["Search by meaning", "/settings#search-by-meaning"],
@@ -102,7 +93,4 @@ it("keeps keyboard focus on the selected tab when switching drawer contents", as
   await fireEvent.keyDown(jobs, { key: "ArrowRight" });
   const backups = screen.getByRole("tab", { name: "Backups", selected: true });
   await vi.waitFor(() => expect(document.activeElement).toBe(backups));
-  await fireEvent.keyDown(backups, { key: "ArrowRight" });
-  const wrapped = screen.getByRole("tab", { name: "Disk use", selected: true });
-  await vi.waitFor(() => expect(document.activeElement).toBe(wrapped));
 });

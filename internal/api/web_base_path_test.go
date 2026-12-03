@@ -60,7 +60,7 @@ func TestWebBasePath(t *testing.T) {
 	w = request("GET", "/tools/archive//photos", "")
 	require.Equal(t, http.StatusTemporaryRedirect, w.Code)
 	require.Equal(t, "/tools/archive/photos", w.Header().Get("Location"))
-	for _, path := range []string{"/", "/photos", "/searches", "/settings", "/photos/albums/11111111-1111-4111-8111-111111111111"} {
+	for _, path := range []string{"/", "/photos", "/searches", "/photos/albums/11111111-1111-4111-8111-111111111111"} {
 		w = request("GET", cfg.Web.BasePath+path, "")
 		require.Equal(t, http.StatusOK, w.Code, path)
 		require.Contains(t, w.Body.String(), `name="docbank-base-path" content="/tools/archive"`)

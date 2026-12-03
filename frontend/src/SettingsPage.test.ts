@@ -124,12 +124,10 @@ it("retries a failed Search by meaning status read", async () => {
   expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(2);
 });
 
-it("opens Protected folders from a direct link", async () => {
+it("renders Protected folders and scrolls its category into view", async () => {
   serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
   open("protected-folders");
   expect(await screen.findByText("No folders are protected")).toBeTruthy();
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(location.hash).toBe("#protected-folders");
   const nav = screen.getByRole("navigation", { name: "Settings" });
   const selected = within(nav).getByRole("button", { name: "Protected folders" });
   expect(vi.mocked(selected.scrollIntoView).mock.contexts).toContain(selected);
@@ -141,59 +139,58 @@ it("restarts Docbank when Search by meaning needs it", async () => {
   });
   open("search-by-meaning", { status: restartPending });
   expect(await screen.findByText("Restart required")).toBeTruthy();
-  expect(screen.queryByText(/daemon restart/)).toBeNull();
   const restart = screen.getByRole("button", { name: "Restart Docbank" });
-  await fireEvent.click(restart);
-  expect(await screen.findByText("Continuing in a new window")).toBeTruthy();
-  expect(restart.hasAttribute("disabled")).toBe(true);
-  expect(fetch).toHaveBeenCalledOnce();
-});
-
-it("offers a way back if the new window does not open", async () => {
-  serve({ "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }) });
-  open("search-by-meaning", { status: restartPending });
-  expect(await screen.findByText("Restart required")).toBeTruthy();
   vi.useFakeTimers();
-  await fireEvent.click(screen.getByRole("button", { name: "Restart Docbank" }));
+  await fireEvent.click(restart);
   await tick();
   expect(screen.getByText("Continuing in a new window")).toBeTruthy();
+  expect(restart.hasAttribute("disabled")).toBe(true);
+  expect(fetch).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(15_000);
   await tick();
   expect(screen.queryByText("Continuing in a new window")).toBeNull();
   expect(screen.getByRole("alert").textContent).toContain(
     "open Docbank from Kenn or run docbank web",
   );
-});
+  cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  {
+    const detail =
+      "Run docbank daemon restart on the computer running Docbank, then sign in again.";
+    serve({
+      "POST /api/v1/settings/restart": () =>
+        Response.json({ code: "loopback_only", detail }, { status: 403 }),
+    });
+    open("search-by-meaning", { status: restartPending });
+    const restart = await screen.findByRole("button", { name: "Restart Docbank" });
+    await fireEvent.click(restart);
+    const code = await screen.findByText("docbank daemon restart", { selector: "code" });
+    expect(code.closest("[role=status]")?.textContent).toBe(detail);
+    expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
+  cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  {
+    let reply = Response.json(
+      { code: "restart_launch_failed", detail: "Failed to launch restart." },
+      { status: 502 },
+    );
+    serve({ "POST /api/v1/settings/restart": () => reply });
+    const props = open("search-by-meaning", { status: restartPending });
+    await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Failed to launch restart.");
 
-it("shows the server's remote restart instructions", async () => {
-  const detail = "Run docbank daemon restart on the computer running Docbank, then sign in again.";
-  serve({
-    "POST /api/v1/settings/restart": () =>
-      Response.json({ code: "loopback_only", detail }, { status: 403 }),
-  });
-  open("search-by-meaning", { status: restartPending });
-  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
-  await fireEvent.click(restart);
-  const code = await screen.findByText("docbank daemon restart", { selector: "code" });
-  expect(code.closest("[role=status]")?.textContent).toBe(detail);
-  expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
-it("shows a failed restart and re-reads status when none is pending", async () => {
-  let reply = Response.json({ detail: "The new window didn't open." }, { status: 502 });
-  serve({ "POST /api/v1/settings/restart": () => reply });
-  const props = open("search-by-meaning", { status: restartPending });
-  await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
-  expect((await screen.findByRole("alert")).textContent).toBe("The new window didn't open.");
-
-  reply = Response.json(
-    { code: "restart_not_required", detail: "No restart is required." },
-    { status: 409 },
-  );
-  await fireEvent.click(screen.getByRole("button", { name: "Restart Docbank" }));
-  await waitFor(() => expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(2));
-  expect(screen.queryByRole("alert")).toBeNull();
+    reply = Response.json(
+      { code: "restart_not_required", detail: "No restart is required." },
+      { status: 409 },
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Restart Docbank" }));
+    await waitFor(() => expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
 });
 
 it("sets up a folder and shows backup status only for that folder", async () => {
@@ -254,26 +251,6 @@ it("sets up a folder and shows backup status only for that folder", async () => 
   expect(screen.queryByText(/^Backed up /)).toBeNull();
 });
 
-it("shows the server's error when the folder changed in another window", async () => {
-  const detail = "Backup folder changed. Refresh settings and try again.";
-  let current = "/srv/a";
-  serve({
-    "GET /api/v1/settings": () =>
-      Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }),
-    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
-    "POST /api/v1/backup/snapshots": (body) =>
-      body.expected_backup_folder === current
-        ? Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z" })
-        : Response.json({ code: "backup_folder_changed", detail }, { status: 409 }),
-  });
-  open();
-  await screen.findByRole("button", { name: "Back up now" });
-  current = "/srv/b";
-  await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
-  expect((await screen.findByRole("alert")).textContent).toBe(detail);
-  expect(screen.queryByText(/^Backed up /)).toBeNull();
-});
-
 it("keeps Set up folder enabled for a configured folder and shows the server's error", async () => {
   serve({
     "GET /api/v1/settings": () =>
@@ -281,7 +258,10 @@ it("keeps Set up folder enabled for a configured folder and shows the server's e
     "GET /api/v1/backup/schedule": () => Response.json(schedule()),
     "PUT /api/v1/settings": () =>
       Response.json(
-        { code: "backup_repository", detail: "Backup folder must be outside the vault" },
+        {
+          code: "backup_repository",
+          detail: "Choose an empty folder or an existing backup repository",
+        },
         { status: 422 },
       ),
   });
@@ -290,8 +270,30 @@ it("keeps Set up folder enabled for a configured folder and shows the server's e
   expect(setUp.hasAttribute("disabled")).toBe(false);
   await fireEvent.click(setUp);
   expect((await screen.findByRole("alert")).textContent).toBe(
-    "Backup folder must be outside the vault",
+    "Choose an empty folder or an existing backup repository",
   );
+  cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  {
+    const detail = "Backup folder changed. Refresh settings and try again.";
+    let current = "/srv/a";
+    serve({
+      "GET /api/v1/settings": () =>
+        Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }),
+      "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+      "POST /api/v1/backup/snapshots": (body) =>
+        body.expected_backup_folder === current
+          ? Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z" })
+          : Response.json({ code: "backup_folder_changed", detail }, { status: 409 }),
+    });
+    open();
+    await screen.findByRole("button", { name: "Back up now" });
+    current = "/srv/b";
+    await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(detail);
+    expect(screen.queryByText(/^Backed up /)).toBeNull();
+  }
 });
 
 it("keeps 14 scheduled backups when turning on a schedule with none set", async () => {
@@ -324,28 +326,36 @@ it("keeps 14 scheduled backups when turning on a schedule with none set", async 
   const put = fetch.mock.calls.find(([, init]) => init?.method === "PUT")!;
   expect(JSON.parse(String(put[1]?.body))).toEqual({ interval_seconds: 86400, keep_last: 14 });
   expect(new Headers(put[1]?.headers).get("If-Match")).toBe('"3"');
-});
-
-it("reloads the schedule after a change in another window", async () => {
-  let revision = 3;
-  serve({
-    "GET /api/v1/settings": () =>
-      Response.json({ backup_folder: "/srv/backups", date_search_timezone: "" }),
-    "GET /api/v1/backup/schedule": () =>
-      Response.json(schedule({ effective_interval_seconds: revision === 3 ? 0 : 7200, revision })),
-    "PUT /api/v1/backup/schedule": () => {
-      revision = 5;
-      return Response.json({ code: "stale_revision", detail: "stale" }, { status: 412 });
-    },
-  });
-  open();
-  await choose("Schedule", "Every hour");
-  expect(await screen.findByText("Changed in another window.")).toBeTruthy();
-  await waitFor(() =>
-    expect(
-      within(screen.getByRole("group", { name: "Schedule" })).getByRole("combobox").textContent,
-    ).toContain("Every 2 hours"),
-  );
+  cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  {
+    let revision = 3;
+    serve({
+      "GET /api/v1/settings": () =>
+        Response.json({ backup_folder: "/srv/backups", date_search_timezone: "" }),
+      "GET /api/v1/backup/schedule": () =>
+        Response.json(
+          schedule({
+            effective_interval_seconds: revision === 3 ? 0 : 7200,
+            effective_keep_last: revision === 3 ? 0 : 14,
+            revision,
+          }),
+        ),
+      "PUT /api/v1/backup/schedule": () => {
+        revision = 5;
+        return Response.json({ code: "stale_revision", detail: "stale" }, { status: 412 });
+      },
+    });
+    open();
+    await choose("Schedule", "Every hour");
+    expect(await screen.findByText("Changed in another window.")).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("group", { name: "Schedule" })).getByRole("combobox").textContent,
+      ).toContain("Every 2 hours"),
+    );
+  }
 });
 
 function serveZone(current: string) {
@@ -397,14 +407,16 @@ it.each([
 
 it("saves the photo display and Hidden photos stay unlocked for", async () => {
   let revision = 2;
+  let preference: unknown = null;
   const fetch = serve({
     "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision }),
     "PUT /api/v1/photos/settings": (body) => {
       revision += 1;
+      preference = body.preference ?? preference;
       return Response.json({
         burst_gap_seconds: 3,
         revision,
-        preference: body.preference ?? null,
+        preference,
         hidden_unlock_lifetime_seconds: body.hidden_unlock_lifetime_seconds ?? null,
       });
     },

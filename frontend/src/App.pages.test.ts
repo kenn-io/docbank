@@ -299,7 +299,7 @@ it("opens Backups from the gear again and restores sections through browser hist
   await screen.findByText("No documents yet");
   const gear = screen.getByRole("button", { name: "Settings" });
   await fireEvent.click(gear);
-  const settings = await screen.findByRole("main", { name: "Settings" });
+  let settings = await screen.findByRole("main", { name: "Settings" });
   const current = () => within(settings).getByRole("button", { current: true }).textContent?.trim();
   expect(current()).toBe("Backups");
   expect(screen.getByRole("button", { name: "Documents" }).getAttribute("aria-current")).toBeNull();
@@ -321,11 +321,6 @@ it("opens Backups from the gear again and restores sections through browser hist
   await waitFor(() => expect(current()).toBe("Photos"));
   history.back();
   await screen.findByText("No documents yet");
-});
-
-it("reopens the section a System link names after another category is selected", async () => {
-  serveSettings(start());
-  await screen.findByText("No documents yet");
   const openFromSystem = async () => {
     await fireEvent.click(screen.getByRole("button", { name: "System" }));
     const system = await screen.findByRole("dialog", { name: "System" });
@@ -333,14 +328,13 @@ it("reopens the section a System link names after another category is selected",
     await fireEvent.click(links.getByRole("link", { name: "Search by meaning" }));
     return screen.findByRole("main", { name: "Settings" });
   };
-  const settings = await openFromSystem();
-  const current = () => within(settings).getByRole("button", { current: true }).textContent?.trim();
+  settings = await openFromSystem();
   expect(current()).toBe("Search by meaning");
   await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
   expect(current()).toBe("Photos");
   expect(location.hash).toBe("#photos");
 
-  await openFromSystem();
+  settings = await openFromSystem();
   expect(current()).toBe("Search by meaning");
   expect(location.hash).toBe("#search-by-meaning");
 });

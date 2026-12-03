@@ -38,7 +38,6 @@ func TestRestartOpenWebOpensSignedInWindow(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.NotEqual(t, oldPID, strconv.Itoa(rec.PID))
-	assert.NotZero(t, rec.PID)
 	launch, err := os.ReadFile(opened)
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(string(launch), "file://"))

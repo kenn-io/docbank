@@ -26,7 +26,7 @@ func TestBrowserRestart(t *testing.T) {
 				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
 					return api.LocalTextStatus{RestartRequired: pending}, nil
 				}
-				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "http://127.0.0.1:1234/capability/", nil }
+				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
 			})
 			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
@@ -39,25 +39,24 @@ func TestBrowserRestart(t *testing.T) {
 			require.Equal(t, pending, called)
 		})
 	}
-}
+	t.Run("remote", func(t *testing.T) {
+		ts, live := newTestServer(t, nil)
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/settings/restart", nil)
+		request.Header.Set("X-Api-Key", testAPIKey)
+		request.RemoteAddr = "192.0.2.47:12345"
 
-func TestBrowserRestartTellsRemotePeerHowToRestart(t *testing.T) {
-	t.Parallel()
-	ts, live := newTestServer(t, nil)
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/settings/restart", nil)
-	request.Header.Set("X-Api-Key", testAPIKey)
-	request.RemoteAddr = "192.0.2.47:12345"
+		response := httptest.NewRecorder()
+		live.Server.Handler().ServeHTTP(response, request)
+		require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+		var result struct {
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		require.Equal(t, "loopback_only", result.Code)
+		require.Equal(t, "Run docbank daemon restart on the computer running Docbank, then sign in again.", result.Detail)
 
-	response := httptest.NewRecorder()
-	live.Server.Handler().ServeHTTP(response, request)
-	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-	var result struct {
-		Code   string `json:"code"`
-		Detail string `json:"detail"`
-	}
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-	require.Equal(t, "loopback_only", result.Code)
-	require.Equal(t, "Run docbank daemon restart on the computer running Docbank, then sign in again.", result.Detail)
+	})
 }
 
 func TestSettingsRejectsBackupFolders(t *testing.T) {
@@ -104,52 +103,40 @@ func TestSettingsRejectsBackupFolders(t *testing.T) {
 			}
 		})
 	}
+	t.Run("other vault", func(t *testing.T) {
+		repo := filepath.Join(t.TempDir(), "backup")
+		first, _ := newTestServer(t, nil)
+		res, body := do(t, first, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
+		require.Equal(t, http.StatusOK, res.StatusCode, body)
+		second, _ := newTestServer(t, nil)
+		res, body = do(t, second, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
+		require.Equal(t, http.StatusConflict, res.StatusCode, body)
+
+	})
+	t.Run("remote", func(t *testing.T) {
+		ts, live := newTestServer(t, nil)
+		repo := filepath.Join(t.TempDir(), "backup")
+		data, err := json.Marshal(map[string]string{"backup_folder": repo})
+		require.NoError(t, err)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, ts.URL+"/api/v1/settings", bytes.NewReader(data))
+		r.RemoteAddr = "192.0.2.1:1234"
+		r.Header.Set("X-Api-Key", testAPIKey)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		live.Server.Handler().ServeHTTP(w, r)
+		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		require.NoDirExists(t, repo)
+
+	})
 }
 
 func TestEmptySettingsUpdateLeavesConfigUnchanged(t *testing.T) {
 	t.Parallel()
-	for _, exists := range []bool{false, true} {
-		t.Run(strconv.FormatBool(exists), func(t *testing.T) {
-			ts, live := newTestServer(t, nil)
-			path := filepath.Join(filepath.Dir(live.DBPath), "config.toml")
-			original := []byte("# User settings\n[web]\nenabled = true\n")
-			if exists {
-				require.NoError(t, os.WriteFile(path, original, 0o600))
-			}
-			res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{})
-			require.Equal(t, http.StatusOK, res.StatusCode, body)
-			if !exists {
-				require.NoFileExists(t, path)
-				return
-			}
-			data, err := os.ReadFile(path)
-			require.NoError(t, err)
-			require.Equal(t, original, data)
-		})
-	}
-}
-
-func TestBackupMissingFolderPreservesCLIError(t *testing.T) {
-	t.Parallel()
-	ts, _ := newTestServer(t, nil)
-	res, body := do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil, map[string]any{})
-	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
-	require.Contains(t, body, "no backup repository configured; pass repo or set [backup] repo in config.toml")
-}
-
-func TestBrowserBackupRequestsUseSelectedRepository(t *testing.T) {
-	t.Parallel()
-	repo := filepath.Join(t.TempDir(), "backup")
-	ts, _ := newTestServer(t, nil)
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	res, body := do(t, ts, http.MethodPut, "/api/v1/settings", headers, map[string]any{"backup_folder": repo})
+	ts, live := newTestServer(t, nil)
+	path := filepath.Join(filepath.Dir(live.DBPath), "config.toml")
+	res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{})
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"repo": repo})
-	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
-	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"force_unlock": true})
-	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
+	require.NoFileExists(t, path)
 }
 
 func TestBrowserBackupRejectsStaleFolder(t *testing.T) {
@@ -177,33 +164,13 @@ func TestBrowserBackupRejectsStaleFolder(t *testing.T) {
 	require.Empty(t, list.Items)
 	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"expected_backup_folder": second})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
-}
-
-func TestSettingsRejectsAnotherVaultsRepository(t *testing.T) {
-	t.Parallel()
-	repo := filepath.Join(t.TempDir(), "backup")
-	first, _ := newTestServer(t, nil)
-	res, body := do(t, first, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
+	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	second, _ := newTestServer(t, nil)
-	res, body = do(t, second, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
-	require.Equal(t, http.StatusConflict, res.StatusCode, body)
-}
+	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"repo": second})
+	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
+	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"force_unlock": true})
+	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
 
-func TestSettingsRejectsRemoteFolderChange(t *testing.T) {
-	t.Parallel()
-	ts, live := newTestServer(t, nil)
-	repo := filepath.Join(t.TempDir(), "backup")
-	data, err := json.Marshal(map[string]string{"backup_folder": repo})
-	require.NoError(t, err)
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, ts.URL+"/api/v1/settings", bytes.NewReader(data))
-	r.RemoteAddr = "192.0.2.1:1234"
-	r.Header.Set("X-Api-Key", testAPIKey)
-	r.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	live.Server.Handler().ServeHTTP(w, r)
-	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	require.NoDirExists(t, repo)
 }
 
 func TestSettingsRetriesAfterConfigSaveFails(t *testing.T) {

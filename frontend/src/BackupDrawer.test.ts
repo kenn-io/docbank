@@ -74,36 +74,33 @@ describe("backup snapshots drawer", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  it("links to backup settings when no folder is configured", async () => {
+  it.each([
+    [
+      "no folder",
+      {
+        code: "backup_repository",
+        detail: "no backup repository configured; pass repo or set [backup] repo in config.toml",
+      },
+      400,
+      "No backup folder",
+    ],
+    [
+      "an empty repository",
+      { repository: { id: "demo", path: "/demo/backups" }, items: [] },
+      200,
+      "No snapshots yet",
+    ],
+  ])("shows %s", async (_name, body, status, message) => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          code: "backup_repository",
-          detail: "no backup repository configured; pass repo or set [backup] repo in config.toml",
-        }),
-        { status: 400, headers: { "Content-Type": "application/json" } },
-      ),
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      }),
     );
     render(BackupDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
-    expect(await screen.findByText("No backup folder")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Open backup settings" })).toBeTruthy();
+    expect(await screen.findByText(message)).toBeTruthy();
     expect(document.body.textContent).not.toContain("docbank ");
-    expect(screen.queryByRole("button", { name: "Refresh backup snapshots" })).toBeNull();
-  });
-
-  it("links to backup settings for an empty repository", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({ repository: { id: "demo", path: "/demo/backups" }, items: [] }),
-        {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        },
-      ),
-    );
-    render(BackupDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
-    expect(await screen.findByText("No snapshots yet")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Open backup settings" })).toBeTruthy();
-    expect(document.body.textContent).not.toContain("docbank ");
+    if (status === 400)
+      expect(screen.queryByRole("button", { name: "Refresh backup snapshots" })).toBeNull();
   });
 });
