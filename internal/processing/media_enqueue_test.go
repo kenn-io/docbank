@@ -231,10 +231,12 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		require.NoError(t, json.Unmarshal(embeddingFixture.profile.CanonicalProfile, &embeddingProfile))
 		var direct, chunk document.EmbeddingBindingV1
 		for _, binding := range embeddingProfile.Embeddings {
-			if binding.InputKind == document.EmbeddingInputOriginalFile {
+			switch binding.InputKind {
+			case document.EmbeddingInputOriginalFile:
 				direct = binding
-			} else if binding.InputKind == document.EmbeddingInputRenditionChunk {
+			case document.EmbeddingInputRenditionChunk:
 				chunk = binding
+			default:
 			}
 		}
 		require.NotEmpty(t, direct.Name)
