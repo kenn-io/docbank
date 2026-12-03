@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	vecext "github.com/asg017/sqlite-vec-go-bindings/cgo"
 	sqlite3 "github.com/mattn/go-sqlite3"
 
 	"go.kenn.io/docbank/internal/query"
@@ -57,8 +56,7 @@ var prepareSQLiteOnce = sync.OnceValue(func() error {
 	// The vector index keeps sqlite-vec vec0 tables in the vault database, so
 	// every vault connection needs the extension. Auto extensions are
 	// process-wide: connections the application opens later also load it.
-	vecext.Auto()
-	return nil
+	return autoLoadSQLiteVec()
 })
 
 // Driver is Docbank's CGO-backed SQLite implementation.

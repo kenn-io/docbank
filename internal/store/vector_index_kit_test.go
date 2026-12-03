@@ -420,8 +420,9 @@ func checkVectorIndexWithoutPgvectorPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	setup, owner, login := newTemplateDatabase(t)
-	// Setup skips these tables when the server has no pgvector extension.
-	_, err := setup.ExecContext(t.Context(), `DROP TABLE documents.vector_store_chunks, documents.vector_store_stamps, documents.vector_store_generations`)
+	// Setup skips these tables when the server has no pgvector extension, so
+	// they exist only on a pgvector server.
+	_, err := setup.ExecContext(t.Context(), `DROP TABLE IF EXISTS documents.vector_store_chunks, documents.vector_store_stamps, documents.vector_store_generations`)
 	require.NoError(t, err)
 	s, record, source := publishedVectorIndexFixture(t, openPostgresStore(t, owner, login))
 	available, err := s.VectorIndexAvailable(t.Context())
