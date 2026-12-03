@@ -535,6 +535,35 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 	}
 }
 
+func TestRenditionWorkerClearsClaimErrorAfterEmptyScan(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		catalog := &transientRenditionCatalog{Store: fixture.catalog}
+		catalog.claimFailures.Store(2)
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: newWorkerProvider(t)},
+			Gate: newTestOperationGate(), Owner: "rendition-empty-recovery", LeaseDuration: time.Minute, IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("process:renditions", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		synctest.Wait()
+		require.NotEmpty(t, supervisor.Snapshot()[0].Error)
+		time.Sleep(750 * time.Millisecond)
+		synctest.Wait()
+		require.Empty(t, supervisor.Snapshot()[0].Error)
+		catalog.claimFailures.Store(1)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, int32(4), catalog.claimAttempts.Load())
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		require.Equal(t, int32(5), catalog.claimAttempts.Load())
+	})
+}
+
 func TestRenditionWorkerStopsLeaseWhileRenewalRetries(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)

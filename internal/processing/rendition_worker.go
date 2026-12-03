@@ -338,6 +338,7 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 	found := false
 	initialDelay := min(worker.idleDelay, 250*time.Millisecond)
 	delay := initialDelay
+	claimFailed := false
 	for {
 		processed, err := worker.RunOne(ctx)
 		if err != nil {
@@ -350,14 +351,18 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 			if isRenditionWorkerFatal(err) {
 				return err
 			}
+			claimFailed = claimFailed || processed
 			if err := waitRetry(ctx, err, &delay); err != nil {
 				return err
 			}
 			continue
 		}
-		if processed {
+		if processed || !claimFailed {
 			jobs.ReportError(ctx, nil)
-			delay = initialDelay
+		}
+		delay = initialDelay
+		if processed {
+			claimFailed = false
 			found = true
 			continue
 		}
