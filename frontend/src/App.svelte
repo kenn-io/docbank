@@ -4061,7 +4061,7 @@
         <button
           type="button"
           class="nav-item"
-          aria-current={!photoMode && !docsPage ? "page" : undefined}
+          aria-current={!photoMode ? "page" : undefined}
           onclick={() => switchWorkspace(false)}
           ><FileIcon size="16" aria-hidden="true" />Documents</button
         >

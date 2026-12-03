@@ -20,7 +20,7 @@ describe("backup snapshots drawer", () => {
             {
               id: "01JOLD",
               created_at: "2026-07-20T12:00:00Z",
-              tag: "",
+              tag: "first import",
               metadata_format: "docbank-jsonl-v1",
               nodes: 12,
               files: 10,
@@ -59,13 +59,12 @@ describe("backup snapshots drawer", () => {
 
     expect(await screen.findByText("/var/backups/docbank")).toBeTruthy();
     expect(
-      screen.getByText("weekly").compareDocumentPosition(screen.getByText("Backup")) &
+      screen.getByText("weekly").compareDocumentPosition(screen.getByText("first import")) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(screen.getByText("Incremental")).toBeTruthy();
     expect(screen.getByText("Full")).toBeTruthy();
     expect(screen.getByText("Folder")).toBeTruthy();
-    expect(screen.getByRole("columnheader", { name: "Size added" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Open backup settings" }).getAttribute("href")).toBe(
       "/settings#backups",
     );

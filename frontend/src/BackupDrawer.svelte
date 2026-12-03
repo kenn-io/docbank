@@ -131,7 +131,7 @@
           <thead
             ><tr
               ><th scope="col">Snapshot</th><th scope="col">Type</th><th scope="col">Content</th><th
-                scope="col">Size added</th
+                scope="col">Added</th
               ><th scope="col"><span class="kit-sr-only">Copy ID</span></th></tr
             ></thead
           >
@@ -140,7 +140,7 @@
               <tr>
                 <th scope="row">
                   <div class="stack">
-                    <span class="tag">{snapshot.tag || "Backup"}</span>
+                    <span class="tag">{snapshot.tag || "Untagged snapshot"}</span>
                     <span class="muted">{formatDate(snapshot.created_at)}</span>
                   </div>
                 </th>

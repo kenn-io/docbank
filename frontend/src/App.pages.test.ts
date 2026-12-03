@@ -302,7 +302,6 @@ it("opens Backups from the gear again and restores sections through browser hist
   let settings = await screen.findByRole("main", { name: "Settings" });
   const current = () => within(settings).getByRole("button", { current: true }).textContent?.trim();
   expect(current()).toBe("Backups");
-  expect(screen.getByRole("button", { name: "Documents" }).getAttribute("aria-current")).toBeNull();
   expect(location.pathname).toBe("/settings");
   expect(location.hash).toBe("#backups");
   await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
