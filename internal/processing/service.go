@@ -265,7 +265,7 @@ type Plan struct {
 	RenditionIneligibleReason string `json:",omitzero"`
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly bool }
 
 type StartRequest struct {
 	runOptions      processingRunOptions
@@ -1896,11 +1896,24 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	bindings := make([]document.EmbeddingBindingV1, 0, len(profile.portable.Embeddings))
 	vectorSpaces := make([]string, 0, len(profile.portable.Embeddings))
 	var ineligibleErr, heldErr error
+	existing := make(map[string]bool)
+	if options.missingOnly {
+		jobs, err := service.catalog.EmbeddingJobsForVersionProfileConsentSet(ctx, version.ID, profile.record.Fingerprint, consentSetGrantID)
+		if err != nil {
+			return nil, err
+		}
+		for _, job := range jobs {
+			existing[job.BindingID] = true
+		}
+	}
 	skipped, err := service.mediaSkippedBindings(ctx, version, profile)
 	if err != nil {
 		return nil, err
 	}
 	for _, binding := range profile.portable.Embeddings {
+		if existing[binding.Name] {
+			continue
+		}
 		if options.directOnly && binding.InputKind != document.EmbeddingInputOriginalFile {
 			continue
 		}

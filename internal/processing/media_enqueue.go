@@ -302,6 +302,14 @@ func (service *Service) ContinueMediaProcessing(ctx context.Context, continuatio
 	}
 	switch {
 	case status.State == "retry_wait" && status.FailureCode == string(store.EmbeddingFailureProviderUnavailable):
+		if _, err := service.runEmbeddings(ctx, version, profile, continuation.ProcessingPrincipal,
+			continuation.ProcessingScope, continuation.ProcessingAuthorization.PriorAuthorization.GrantID,
+			nil, processingRunOptions{missingOnly: true}); err != nil {
+			if ctx.Err() != nil && !isEmbeddingConsentFailure(err) {
+				return err
+			}
+			return service.failMediaProcessing(ctx, continuation, err)
+		}
 		return errEmbeddingProviderWaiting
 	case status.State == statusCompleted || status.Phase == "embedding":
 		if len(profile.portable.Embeddings) != 0 {

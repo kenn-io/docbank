@@ -47,6 +47,7 @@ var synchronousNonUniqueIndexes = map[string]bool{
 	"content_versions_blob":              true,
 	"content_versions_photo_media_type":  true,
 	"content_versions_photo_size":        true,
+	"embedding_jobs_vector_state_ready":  true,
 	"embedding_sets_content_version":     true,
 	"embedding_sets_vector_set":          true,
 	"node_tags_tag_node":                 true,
