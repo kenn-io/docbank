@@ -27,7 +27,10 @@ function serve(routes: Record<string, Handler>) {
     const key = `${init?.method ?? "GET"} ${String(input)}`;
     const handler = routes[key];
     if (!handler) throw new Error(`unexpected ${key}`);
-    return handler(init?.body ? JSON.parse(String(init.body)) : {}, init);
+    return handler(
+      init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {},
+      init,
+    );
   });
 }
 
@@ -474,7 +477,7 @@ async function savedZone(fetch: ReturnType<typeof serve>) {
     expect(fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true),
   );
   const put = fetch.mock.calls.find(([, init]) => init?.method === "PUT")!;
-  return JSON.parse(String(put[1]?.body));
+  return JSON.parse(String(put[1]?.body)) as Record<string, unknown>;
 }
 
 it.each([
