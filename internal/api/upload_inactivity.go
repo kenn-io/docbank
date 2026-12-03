@@ -28,14 +28,12 @@ func limitUploadInactivity(w http.ResponseWriter, r *http.Request, logger *slog.
 	if body, ok := r.Body.(*uploadBody); ok {
 		return body
 	}
-	controller := http.NewResponseController(w)
-	if err := controller.SetReadDeadline(time.Time{}); err != nil {
-		logger.Warn("upload inactivity limit unavailable", "route", r.URL.Path, "bytes", 0, "error", err)
+	body := &uploadBody{ReadCloser: r.Body, controller: http.NewResponseController(w), logger: logger, route: r.URL.Path}
+	if err := body.setReadDeadline(time.Time{}); err != nil {
 		w.Header().Set("Connection", "close")
-		writeError(w, NewError(http.StatusServiceUnavailable, "unavailable", "upload inactivity limit unavailable"))
+		writeError(w, uploadError(err))
 		return nil
 	}
-	body := &uploadBody{ReadCloser: r.Body, controller: controller, logger: logger, route: r.URL.Path}
 	r.Body = body
 	return body
 }
@@ -62,7 +60,7 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 
 // Multipart header parsing can replace a read timeout with a syntax error.
 func (b *uploadBody) readError(err error) error {
-	if b != nil && b.timeout != nil {
+	if b.timeout != nil {
 		return b.timeout
 	}
 	return err

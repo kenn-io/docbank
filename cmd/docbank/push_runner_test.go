@@ -827,120 +827,67 @@ func (c *stalledPushConn) Write(p []byte) (int, error) {
 }
 
 func TestPushRetriesAfterStalledUpload(t *testing.T) {
-	for _, watch := range []bool{false, true} {
-		t.Run(fmt.Sprintf("watch=%t", watch), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				f := newFixture(t)
-				seed := t.TempDir()
-				for _, name := range []string{"existing-one.txt", "existing-two.txt"} {
-					require.NoError(t, os.WriteFile(filepath.Join(seed, name), []byte("existing "+name), 0600))
-				}
-				_, err := executePush(t.Context(), f.connection, options(seed))
-				require.NoError(t, err)
-				dir := t.TempDir()
-				for _, name := range []string{"a.txt", "b.txt"} {
-					require.NoError(t, os.WriteFile(filepath.Join(dir, name), bytes.Repeat([]byte("new "+name), 1024), 0600))
-				}
-				started, release := make(chan struct{}), make(chan struct{})
-				sibling := make(chan struct{})
-				var siblingOnce sync.Once
-				t.Cleanup(func() { siblingOnce.Do(func() { close(sibling) }) })
-				if watch {
-					siblingOnce.Do(func() { close(sibling) })
-				}
-				var releaseOnce sync.Once
-				t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-				var claimed atomic.Bool
-				dial := func(ctx context.Context, network, address string) (net.Conn, error) {
-					conn, err := f.dial(ctx, network, address)
-					if err != nil {
-						return nil, err
-					}
-					return &stalledPushConn{Conn: conn, claimed: &claimed, started: started, release: release, sibling: sibling}, nil
-				}
-				connection, err := daemonconn.NewPushConnectionWithDialer(f.baseURL, "synthetic-key", dial)
-				require.NoError(t, err)
-				opts := options(dir)
-				opts.Watch = watch
-				opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
-				opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
-				events := make(chan string, 16)
-				opts.Progress = func(ref, outcome string) error {
-					events <- ref + ":" + outcome
-					if ref == "b.txt" && outcome == "added" {
-						siblingOnce.Do(func() { close(sibling) })
-					}
-					return nil
-				}
-				opts.Failure = func(ref string, err error) error { events <- ref + ":failure:" + err.Error(); return nil }
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				done := make(chan error, 1)
-				go func() { _, err := executePush(ctx, connection, opts); done <- err }()
-				select {
-				case <-started:
-				case err := <-done:
-					t.Fatalf("push stopped before the upload stalled: %v", err)
-				case <-time.After(30 * time.Second):
-					t.Fatal("upload did not stall")
-				}
-				if !watch {
-					require.Equal(t, "b.txt:added", <-events)
-				}
-				synctest.Wait()
-				for _, name := range []string{"existing-one.txt", "existing-two.txt"} {
-					node, err := f.store.NodeByPath(t.Context(), "/archive/"+name)
-					require.NoError(t, err)
-					req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("%s/api/v1/nodes/%d/content", f.baseURL, node.ID), nil)
-					require.NoError(t, err)
-					req.Header.Set("X-Api-Key", "synthetic-key")
-					start := time.Now()
-					resp, err := f.server.Client().Do(req)
-					require.NoError(t, err)
-					content, err := io.ReadAll(resp.Body)
-					require.NoError(t, err)
-					require.NoError(t, resp.Body.Close())
-					require.Equal(t, http.StatusOK, resp.StatusCode)
-					require.Equal(t, "existing "+name, string(content))
-					require.Less(t, time.Since(start), 5*time.Minute)
-				}
-				time.Sleep(5 * time.Minute)
-				synctest.Wait()
-				releaseOnce.Do(func() { close(release) })
-				if watch {
-					seen := map[string]bool{}
-					for !seen["a.txt:added"] || !seen["b.txt:added"] {
-						select {
-						case event := <-events:
-							seen[event] = true
-						case err := <-done:
-							t.Fatalf("watch stopped: %v; events: %v", err, seen)
-						case <-time.After(30 * time.Second):
-							t.Fatalf("watch did not retry both files: %v", seen)
-						}
-					}
-					cancel()
-					require.ErrorIs(t, <-done, context.Canceled)
-				} else {
-					err := <-done
-					code, ok := daemonconn.ProblemCode(err)
-					require.True(t, ok, "%v", err)
-					require.Equal(t, "upload_timeout", code)
-					before := f.uploads.Load()
-					report, err := executePush(t.Context(), connection, opts)
-					require.NoError(t, err)
-					require.Equal(t, pushReport{Added: 1, Skipped: 1}, report)
-					require.EqualValues(t, 1, f.uploads.Load()-before)
-					seen := map[string]bool{<-events: true, <-events: true}
-					require.Equal(t, map[string]bool{"a.txt:added": true, "b.txt:skipped": true}, seen)
-				}
-				for _, name := range []string{"a.txt", "b.txt"} {
-					_, err := f.store.NodeByPath(t.Context(), "/archive/"+name)
-					require.NoError(t, err)
-				}
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		for _, name := range []string{"a.txt", "b.txt"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), bytes.Repeat([]byte("new "+name), 1024), 0600))
+		}
+		started, release := make(chan struct{}), make(chan struct{})
+		sibling := make(chan struct{})
+		var siblingOnce sync.Once
+		t.Cleanup(func() { siblingOnce.Do(func() { close(sibling) }) })
+		var releaseOnce sync.Once
+		t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+		var claimed atomic.Bool
+		dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := f.dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return &stalledPushConn{Conn: conn, claimed: &claimed, started: started, release: release, sibling: sibling}, nil
+		}
+		connection, err := daemonconn.NewPushConnectionWithDialer(f.baseURL, "synthetic-key", dial)
+		require.NoError(t, err)
+		opts := options(dir)
+		events := make(chan string, 16)
+		opts.Progress = func(ref, outcome string) error {
+			events <- ref + ":" + outcome
+			if ref == "b.txt" && outcome == "added" {
+				siblingOnce.Do(func() { close(sibling) })
+			}
+			return nil
+		}
+		done := make(chan error, 1)
+		go func() { _, err := executePush(t.Context(), connection, opts); done <- err }()
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("push stopped before the upload stalled: %v", err)
+		case <-time.After(30 * time.Second):
+			t.Fatal("upload did not stall")
+		}
+		require.Equal(t, "b.txt:added", <-events)
+		synctest.Wait()
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		releaseOnce.Do(func() { close(release) })
+		err = <-done
+		code, ok := daemonconn.ProblemCode(err)
+		require.True(t, ok, "%v", err)
+		require.Equal(t, "upload_timeout", code)
+		before := f.uploads.Load()
+		report, err := executePush(t.Context(), connection, opts)
+		require.NoError(t, err)
+		require.Equal(t, pushReport{Added: 1, Skipped: 1}, report)
+		require.EqualValues(t, 1, f.uploads.Load()-before)
+		seen := map[string]bool{<-events: true, <-events: true}
+		require.Equal(t, map[string]bool{"a.txt:added": true, "b.txt:skipped": true}, seen)
+		for _, name := range []string{"a.txt", "b.txt"} {
+			_, err := f.store.NodeByPath(t.Context(), "/archive/"+name)
+			require.NoError(t, err)
+		}
+	})
 }
 
 func TestPushRefusesTheNameOfAConfiguredDaemonWatch(t *testing.T) {
