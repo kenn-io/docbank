@@ -443,7 +443,7 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 					catalog.claimFailures.Store(1)
 					catalog.commitFailedClaim = true
 				case "claimed read":
-					catalog.workFailures.Store(2)
+					catalog.workFailures.Store(1)
 				}
 				worker, err := NewRenditionWorker(RenditionWorkerConfig{
 					Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
@@ -460,11 +460,12 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				if point == "claimed read" {
 					time.Sleep(worker.idleDelay)
 					synctest.Wait()
+					require.GreaterOrEqual(t, catalog.claimAttempts.Load(), int32(2))
 					require.Contains(t, supervisor.Snapshot()[0].Error, catalogErr.Error())
 					time.Sleep(worker.leaseDuration)
-					synctest.Wait()
+				} else {
+					time.Sleep(worker.leaseDuration + 2*worker.idleDelay)
 				}
-				time.Sleep(worker.leaseDuration + 2*worker.idleDelay)
 				synctest.Wait()
 				current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
 				require.NoError(t, err)
