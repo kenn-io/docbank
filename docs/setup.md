@@ -20,6 +20,9 @@ from source, you also need:
   [mattn/go-sqlite3](https://github.com/mattn/go-sqlite3)
 - A C compiler, such as Xcode command-line tools on macOS, `gcc` or `clang` on
   Linux, or a MinGW-compatible compiler on Windows
+- On Linux, the SQLite development header `sqlite3.h`, such as Debian's and
+  Ubuntu's `libsqlite3-dev` package. The sqlite-vec extension compiles against
+  it. macOS and Windows builds need no extra package.
 - Node.js 24 or newer and npm, because source builds compile the embedded web
   application before building the Go binary
 
