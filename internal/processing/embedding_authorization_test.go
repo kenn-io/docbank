@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"image/color"
 	"log/slog"
 	"testing"
@@ -49,7 +50,7 @@ type authorizationTestProvider struct {
 
 func (p authorizationTestProvider) Embed(ctx context.Context, inputs []document.EmbeddingInput, a document.EmbeddingAuthorization) (document.EmbeddingResult, error) {
 	if p.name == "rejected" {
-		return document.EmbeddingResult{}, &openaicompat.ProviderError{Kind: openaicompat.ErrUnauthorized, StatusCode: 403}
+		return document.EmbeddingResult{}, fmt.Errorf("secret provider response: %w", &openaicompat.ProviderError{Kind: openaicompat.ErrUnauthorized, StatusCode: 403})
 	}
 	if p.name == "slow" {
 		close(p.reached)
@@ -67,8 +68,7 @@ func TestEmbeddingHoldReportedDuringOtherWork(t *testing.T) {
 		f := newEmbeddingWorkerFixture(t)
 		bad := f.work("bad", document.EmbeddingInputRenditionChunk, "rejected")
 		slow := mutateEmbeddingWorkerBinding(t, f.work("slow", document.EmbeddingInputRenditionChunk, "slow"), func(b *document.EmbeddingBindingV1) { b.CredentialBinding = "credential:other" })
-		later := mutateEmbeddingWorkerBinding(t, f.work("later", document.EmbeddingInputRenditionChunk, "later"), func(b *document.EmbeddingBindingV1) { b.CredentialBinding = "credential:other" })
-		f.catalog.enqueue(bad, slow, later)
+		f.catalog.enqueue(bad, slow)
 		reached, release := make(chan struct{}), make(chan struct{})
 		f.runtimeRegistry = authorizationTestRuntime{EmbeddingRuntime: f.runtime, reached: reached, release: release}
 		worker := f.worker(t)
@@ -79,6 +79,9 @@ func TestEmbeddingHoldReportedDuringOtherWork(t *testing.T) {
 		snapshot := supervisor.Snapshot()[0]
 		close(release)
 		require.Contains(t, snapshot.Error, "credential:synthetic")
+		require.Contains(t, snapshot.Error, f.descriptor.ID)
+		require.NotContains(t, snapshot.Error, "secret provider response")
+		require.Equal(t, embeddingAuthorizationSummary, snapshot.ErrorSummary)
 		require.NoError(t, supervisor.Shutdown(t.Context()))
 	})
 }
@@ -96,7 +99,6 @@ func (r *countingAuthorizationRuntime) Prepare(ctx context.Context, work Embeddi
 func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
 	t.Parallel()
 	fixture, fake, _, request, config := embeddingWorkerWithDescriptorFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile, nil)
-	enqueueEmbeddingSiblings(t, fixture, request)
 	runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: fake.descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
 	require.NoError(t, err)
 	counter := &countingAuthorizationRuntime{EmbeddingRuntime: runtime}
@@ -109,17 +111,16 @@ func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
 	worker.holds.hold(key, worker.clock().Add(time.Hour))
 	processed, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 3, processed)
+	require.Equal(t, 1, processed)
 	require.Zero(t, counter.prepares, "held documents should not load and prepare input")
 }
 
 func TestEmbeddingHoldScopesProviderRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name           string
-		otherEndpoint  bool
-		otherModelRuns bool
-	}{{"forbidden", false, false}, {"forbidden other endpoint", true, true}} {
+		name          string
+		otherEndpoint bool
+	}{{"same endpoint", false}, {"different endpoint", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newEmbeddingWorkerFixture(t)
@@ -150,7 +151,7 @@ func TestEmbeddingHoldScopesProviderRefusal(t *testing.T) {
 			_, err = worker.ScanOnce(t.Context())
 			require.NoError(t, err)
 			_, found := f.catalog.heads[headKey(good)]
-			require.Equal(t, tc.otherModelRuns, found)
+			require.Equal(t, tc.otherEndpoint, found)
 		})
 	}
 }
@@ -276,7 +277,7 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 				require.Equal(t, 1, fake.runtime.callCount(request.BindingID), "a new document must respect the existing hold")
 				require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, "embedding provider")
 				require.True(t, service.PendingEmbeddingRetries())
-				now = now.Add(time.Hour)
+				now = now.Add(embeddingRejectedKeyRetry)
 				wake <- struct{}{}
 				synctest.Wait()
 				require.Equal(t, 2, fake.runtime.callCount(request.BindingID))

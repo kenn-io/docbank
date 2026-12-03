@@ -2116,17 +2116,11 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	require.NoError(t, err)
 	require.Equal(t, 3, processed)
 	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-	for range 59 {
-		now = now.Add(time.Minute)
-		_, err = restarted.ScanOnce(t.Context())
-		require.NoError(t, err)
-	}
-	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-	now = now.Add(30 * time.Second)
+	now = now.Add(embeddingRejectedKeyRetry - time.Minute)
 	_, err = restarted.ScanOnce(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-	now = now.Add(30 * time.Second)
+	now = now.Add(time.Minute)
 	processed, err = restarted.ScanOnce(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 3, processed)
@@ -2139,12 +2133,33 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+		fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputRenditionChunk, "second")
 		fake.runtime.failures[request.BindingID] = []error{errors.New("secret provider response")}
+		fake.runtime.failures["second"] = []error{errors.New("synthetic second refusal")}
 		runtime := rejectingEmbeddingRuntime(t, fixture, fake, request)
-		worker.runtime = runtime
+		registry := NewEmbeddingRuntimeRegistry()
+		require.NoError(t, registry.Register(fake.descriptor.Fingerprint, runtime))
+		registry.profiles[request.Profile.Fingerprint] = request.Profile
+		secondRequest := request
+		secondRequest.BindingID = "second"
+		secondRuntime := rejectingEmbeddingRuntime(t, fixture, fake, secondRequest)
+		require.NoError(t, registry.RegisterBinding(request.Profile.Fingerprint, "second", fake.descriptor.Fingerprint, secondRuntime))
+		worker.runtime, worker.holds = registry, registry.holds
 		now := time.Now()
 		worker.clock = func() time.Time { return now }
+		calls := 0
+		firstKey, secondKey := "credential:synthetic", "credential:second"
+		fake.runtime.inspectInputs = func([]document.EmbeddingInput) {
+			calls++
+			if calls == 1 && fake.runtime.callCount("second") == 1 {
+				firstKey, secondKey = secondKey, firstKey
+			}
+			if calls == 2 {
+				now = now.Add(embeddingRejectedKeyRetry / 2)
+			}
+		}
+		_, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), secondRequest)
+		require.NoError(t, err)
 		wake := make(chan struct{})
 		worker.injectedWait = true
 		worker.wait = func(ctx context.Context, _ time.Duration) error {
@@ -2161,31 +2176,14 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 		snapshot := supervisor.Snapshot()[0]
 		require.Contains(t, snapshot.Error, fake.descriptor.ID)
 		require.Contains(t, snapshot.Error, "credential:synthetic")
-		require.NotContains(t, snapshot.Error, "secret provider response")
+		require.Contains(t, snapshot.Error, "credential:second")
 		require.Equal(t, embeddingAuthorizationSummary, snapshot.ErrorSummary)
-		now = now.Add(time.Hour)
+		now = now.Add(embeddingRejectedKeyRetry / 2)
 		wake <- struct{}{}
 		synctest.Wait()
 		snapshot = supervisor.Snapshot()[0]
-		require.Empty(t, snapshot.Error)
-		require.Empty(t, snapshot.ErrorSummary)
-
-		enqueueEmbeddingSiblings(t, fixture, request)
-		worker.holds.hold(embeddingCredential{Provider: fake.descriptor.ID, Binding: "credential:synthetic"}, now.Add(time.Hour))
-		worker.holds.hold(embeddingCredential{Provider: "provider-two", Binding: "credential:second"}, now.Add(time.Hour))
-		wake <- struct{}{}
-		synctest.Wait()
-		snapshot = supervisor.Snapshot()[0]
-		require.Contains(t, snapshot.Error, fake.descriptor.ID)
-		require.Contains(t, snapshot.Error, "credential:synthetic")
-		require.Contains(t, snapshot.Error, "provider-two")
-		require.Equal(t, embeddingAuthorizationSummary, snapshot.ErrorSummary)
-		now = now.Add(time.Hour)
-		wake <- struct{}{}
-		synctest.Wait()
-		snapshot = supervisor.Snapshot()[0]
-		require.NotContains(t, snapshot.Error, "credential:synthetic")
-		require.Contains(t, snapshot.Error, "provider-two")
+		require.NotContains(t, snapshot.Error, firstKey)
+		require.Contains(t, snapshot.Error, secondKey)
 		require.Equal(t, embeddingAuthorizationSummary, snapshot.ErrorSummary)
 		require.NoError(t, supervisor.Shutdown(t.Context()))
 	})
