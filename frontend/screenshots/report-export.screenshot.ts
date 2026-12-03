@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspect, promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import type { DatePage, Identity, Node, Plan, Summary } from "../src/generated/docbank.js";
+import type { DatePage, Identity, JobList, Node, Plan, Summary } from "../src/generated/docbank.js";
 import { getGetTermReportUrl } from "../src/generated/docbank.js";
 
 const exec = promisify(execFile);
@@ -63,6 +63,15 @@ test("qualifies selected reports and original exports under a mount", async ({ p
     await writeFile(path.join(vault, "config.toml"), `[web]\nbase_path = "${basePath}"\n`, {
       mode: 0o600,
     });
+    started = true; // Startup may leave the daemon running even if the command fails.
+    await run("daemon", "start");
+    // Let legacy text maintenance see an empty vault so the fixture uses native text.
+    await expect
+      .poll(async () => {
+        const jobs: JobList = JSON.parse(await run("jobs", "--json"));
+        return jobs.items.find((job) => job.name === "maintenance:legacy-plain-text")?.status;
+      })
+      .toBe("completed");
     const sources = new Map([
       ["one.txt", Buffer.from("alpha. Document dated 2024-05-06.\n")],
       ["two.txt", Buffer.from("beta. Document dated 2024-05-06. Document dated 2024-06-07.\n")],
@@ -73,7 +82,6 @@ test("qualifies selected reports and original exports under a mount", async ({ p
     for (const [name, bytes] of sources) {
       const source = path.join(scratch, name);
       await writeFile(source, bytes, { mode: 0o600 });
-      started = true; // add may start the daemon even if the command fails.
       await run("add", source, "--dest", "/");
       const node: Node = JSON.parse(await run("stat", `/${name}`, "--json"));
       expect(node.blob_hash).toBe(sha256(bytes));
