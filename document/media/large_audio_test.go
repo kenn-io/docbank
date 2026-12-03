@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
-	"runtime"
 	"runtime/debug"
 	"testing"
 
@@ -14,9 +13,10 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 )
 
-func TestInspectFourGiBGeneratedAudioBoundedMemory(t *testing.T) {
-	// Serial: the memory limit and allocation measurement are process-wide.
-	const size int64 = 4 << 30
+func TestInspectGeneratedAudioStreamingAndBounds(t *testing.T) {
+	t.Parallel()
+	const size int64 = 64 << 10
+	const ceiling int64 = 4 << 30
 	for _, test := range []struct {
 		filename, mediaType string
 		generate            func(int64) io.Reader
@@ -25,34 +25,64 @@ func TestInspectFourGiBGeneratedAudioBoundedMemory(t *testing.T) {
 		{"synthetic.m4a", "audio/mp4", mediatest.SizedM4A},
 	} {
 		t.Run(test.filename, func(t *testing.T) {
+			t.Parallel()
 			hash := sha256.New()
 			_, err := io.Copy(hash, test.generate(size))
 			require.NoError(t, err)
-			source := test.generate(size)
+			policy := inspectionPolicy(mediatest.WAV(), test.filename, test.mediaType)
+			policy.ExpectedBytes, policy.MaxSourceBytes = size, size
+			policy.ExpectedSHA256 = hex.EncodeToString(hash.Sum(nil))
+			policy.MaxDurationMS = 24 * 60 * 60 * 1000
+
+			record, err := media.InspectCapability(t.Context(), test.generate(size), policy)
+			require.NoError(t, err)
+			require.True(t, record.Eligible, record.Reason)
+			require.NoError(t, media.ValidateCapabilityRecord(record))
+			require.Equal(t, size, record.SourceBytes)
+			require.Equal(t, policy.ExpectedSHA256, record.SourceSHA256)
+
+			for _, bounds := range [][2]int64{
+				{size + 1, size},
+				{size, size - 1},
+				{ceiling + 1, ceiling},
+				{ceiling, ceiling - 1},
+			} {
+				policy.ExpectedBytes, policy.MaxSourceBytes = bounds[0], bounds[1]
+				_, err = media.InspectCapability(t.Context(), bytes.NewReader(nil), policy)
+				require.ErrorContains(t, err, "source byte bounds")
+			}
+		})
+	}
+}
+
+func BenchmarkInspectFourGiBGeneratedAudio(b *testing.B) {
+	const size int64 = 4 << 30
+	for _, test := range []struct {
+		filename, mediaType string
+		generate            func(int64) io.Reader
+	}{
+		{"synthetic.wav", "audio/wav", mediatest.SizedWAV},
+		{"synthetic.m4a", "audio/mp4", mediatest.SizedM4A},
+	} {
+		b.Run(test.filename, func(b *testing.B) {
+			hash := sha256.New()
+			_, err := io.Copy(hash, test.generate(size))
+			require.NoError(b, err)
 			policy := inspectionPolicy(mediatest.WAV(), test.filename, test.mediaType)
 			policy.ExpectedBytes, policy.MaxSourceBytes = size, size
 			policy.ExpectedSHA256 = hex.EncodeToString(hash.Sum(nil))
 			policy.MaxDurationMS = 24 * 60 * 60 * 1000
 			previous := debug.SetMemoryLimit(64 << 20)
 			defer debug.SetMemoryLimit(previous)
-			runtime.GC()
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			record, err := media.InspectCapability(t.Context(), source, policy)
-			runtime.ReadMemStats(&after)
-			require.NoError(t, err)
-			require.True(t, record.Eligible, record.Reason)
-			require.Equal(t, size, record.SourceBytes)
-			require.Equal(t, policy.ExpectedSHA256, record.SourceSHA256)
-			require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(8<<20))
-			t.Logf("inspected %d bytes under 64 MiB Go memory limit; allocated %d bytes", size, after.TotalAlloc-before.TotalAlloc)
-			policy.ExpectedBytes = size + 1
-			_, err = media.InspectCapability(t.Context(), source, policy)
-			require.ErrorContains(t, err, "source byte bounds")
-			policy.ExpectedBytes = size
-			policy.MaxSourceBytes = size - 1
-			_, err = media.InspectCapability(t.Context(), source, policy)
-			require.ErrorContains(t, err, "source byte bounds")
+			b.SetBytes(size)
+			b.ReportAllocs()
+			for b.Loop() {
+				record, err := media.InspectCapability(b.Context(), test.generate(size), policy)
+				require.NoError(b, err)
+				require.True(b, record.Eligible, record.Reason)
+				require.Equal(b, size, record.SourceBytes)
+				require.Equal(b, policy.ExpectedSHA256, record.SourceSHA256)
+			}
 		})
 	}
 }

@@ -56,6 +56,7 @@ type Store struct {
 	photoHiddenAuthMu      sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu  sync.Mutex
 	photoHiddenSessions    map[string]time.Time
+	exportChunkSize        int // Test override; zero uses bundle.ChunkMembers.
 }
 
 // currentStorageSchemaVersion identifies the canonical SQLite layout created

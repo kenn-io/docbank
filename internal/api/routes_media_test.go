@@ -761,9 +761,9 @@ func newOtherPrincipalMediaServer(t *testing.T, catalog *testStore) *httptest.Se
 	return otherHTTP
 }
 
-func configureMediaTestService(t *testing.T) func(*api.Deps) {
-	t.Helper()
-	return configureMediaTestServiceWith(t, mediaTestOptions{})
+func configureMediaTestService(tb testing.TB) func(*api.Deps) {
+	tb.Helper()
+	return configureMediaTestServiceWith(tb, mediaTestOptions{})
 }
 
 // mediaTestOptions adjusts the media test service. The zero value has no
@@ -776,19 +776,19 @@ type mediaTestOptions struct {
 	Clock func() time.Time
 }
 
-func configureMediaTestServiceWith(t *testing.T, options mediaTestOptions) func(*api.Deps) {
-	t.Helper()
+func configureMediaTestServiceWith(tb testing.TB, options mediaTestOptions) func(*api.Deps) {
+	tb.Helper()
 	return func(deps *api.Deps) {
 		gate := api.NewOperationGate()
 		deps.Gate = gate
 		name, profile, err := processing.NewSuppliedMediaProfile(deps.Store, deps.Blobs, "daemon:operator")
-		require.NoError(t, err)
+		require.NoError(tb, err)
 		if options.LexicalLimit != 0 {
 			profile.Profile.Retrieval.LexicalLimit = options.LexicalLimit
 		}
 		var key [32]byte
 		key[0] = 7
-		service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: deps.Store,
+		service, err := processing.NewService(tb.Context(), processing.ServiceConfig{Catalog: deps.Store,
 			Blobs: deps.Blobs, Gate: gate, SpoolDirectory: filepath.Join(deps.VaultRoot, "blobs", "tmp"),
 			Principal: "daemon:operator",
 			Profiles:  map[string]processing.ProfileConfig{name: profile}, MediaTokenKey: key,
@@ -800,10 +800,10 @@ func configureMediaTestServiceWith(t *testing.T, options mediaTestOptions) func(
 			}},
 			Clock: options.Clock,
 		})
-		require.NoError(t, err)
+		require.NoError(tb, err)
 		deps.Processing = service
 		if options.Worker != nil {
-			options.Worker.bind(t, deps, service, gate, "media-route-worker")
+			options.Worker.bind(tb, deps, service, gate, "media-route-worker")
 		}
 	}
 }

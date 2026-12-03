@@ -17,10 +17,10 @@ import (
 	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
-func snapshotTestQuery(t *testing.T, raw string) query.Query {
-	t.Helper()
+func snapshotTestQuery(tb testing.TB, raw string) query.Query {
+	tb.Helper()
 	value, err := query.Parse([]byte(raw))
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return value
 }
 

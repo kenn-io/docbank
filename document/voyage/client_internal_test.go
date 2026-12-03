@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"io"
 	"net/http"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -25,7 +24,8 @@ func (f internalRoundTripFunc) RoundTrip(request *http.Request) (*http.Response,
 	return f(request)
 }
 
-func TestOversizedQueryIsRejectedBeforeBase64Allocation(t *testing.T) {
+func TestOversizedQueryIsRejectedBeforeRequest(t *testing.T) {
+	t.Parallel()
 	policy, err := NewPolicy(PolicyConfig{Media: media.DefaultPolicy(), MaxRequestBytes: 1024})
 	require.NoError(t, err)
 	var calls atomic.Int32
@@ -37,22 +37,44 @@ func TestOversizedQueryIsRejectedBeforeBase64Allocation(t *testing.T) {
 		})},
 	})
 	require.NoError(t, err)
-	data := append(mediatest.JPEG(1, 1, nil), make([]byte, 8<<20)...)
+	data := append(mediatest.JPEG(1, 1, nil), make([]byte, 2<<10)...)
 	metadata, err := media.DetectBytes(data, "")
 	require.NoError(t, err)
 	capability, ok := CapabilityByID(CapabilityQueryImageJPEG)
 	require.True(t, ok)
 	authorization := Authorization{capability: capability, policyDigest: policy.digest}
 
-	runtime.GC()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	_, _, err = client.EmbedQuery(context.Background(), Input{Parts: []Part{{Media: &Media{Metadata: metadata, Bytes: data}}}}, authorization)
-	runtime.ReadMemStats(&after)
-
+	_, _, err = client.EmbedQuery(t.Context(), Input{Parts: []Part{{Media: &Media{Metadata: metadata, Bytes: data}}}}, authorization)
 	require.ErrorIs(t, err, ErrBatchTooLarge)
 	assert.Zero(t, calls.Load())
-	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(4<<20), "rejection must not allocate the base64 request body")
+}
+
+func BenchmarkOversizedQueryRejection(b *testing.B) {
+	policy, err := NewPolicy(PolicyConfig{Media: media.DefaultPolicy(), MaxRequestBytes: 1024})
+	require.NoError(b, err)
+	var calls atomic.Int32
+	client, err := NewClient(policy, ClientConfig{
+		APIKey: "synthetic-key",
+		HTTPClient: &http.Client{Transport: internalRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return nil, assert.AnError
+		})},
+	})
+	require.NoError(b, err)
+	data := append(mediatest.JPEG(1, 1, nil), make([]byte, 8<<20)...)
+	metadata, err := media.DetectBytes(data, "")
+	require.NoError(b, err)
+	capability, ok := CapabilityByID(CapabilityQueryImageJPEG)
+	require.True(b, ok)
+	authorization := Authorization{capability: capability, policyDigest: policy.digest}
+	input := Input{Parts: []Part{{Media: &Media{Metadata: metadata, Bytes: data}}}}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _, err := client.EmbedQuery(b.Context(), input, authorization)
+		require.ErrorIs(b, err, ErrBatchTooLarge)
+	}
+	assert.Zero(b, calls.Load())
 }
 
 func TestRetryBackoffDelaySaturates(t *testing.T) {

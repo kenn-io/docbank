@@ -17,30 +17,30 @@ type renditionTestWorker struct{ worker *processing.RenditionWorker }
 
 // bind builds the worker for one test server. The constructor requires an
 // idle delay, but the delay is never used because the claim loop never runs.
-func (w *renditionTestWorker) bind(t *testing.T, deps *api.Deps, service *processing.Service,
+func (w *renditionTestWorker) bind(tb testing.TB, deps *api.Deps, service *processing.Service,
 	gate *api.OperationGate, owner string,
 ) {
-	t.Helper()
+	tb.Helper()
 	worker, err := processing.NewRenditionWorker(processing.RenditionWorkerConfig{
 		Catalog: deps.Store, Blobs: deps.Blobs, Runtime: service.RenditionRuntimes(), Gate: gate,
 		Owner: owner, LeaseDuration: time.Minute, IdleDelay: time.Minute,
 	})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	w.worker = worker
 }
 
 // runQueued processes every ready rendition job and requires at least one.
-func (w *renditionTestWorker) runQueued(t *testing.T) {
-	t.Helper()
-	require.NotNil(t, w.worker, "the media test service was configured without a rendition worker")
+func (w *renditionTestWorker) runQueued(tb testing.TB) {
+	tb.Helper()
+	require.NotNil(tb, w.worker, "the media test service was configured without a rendition worker")
 	processed := 0
 	for {
-		ran, err := w.worker.RunOne(t.Context())
-		require.NoError(t, err)
+		ran, err := w.worker.RunOne(tb.Context())
+		require.NoError(tb, err)
 		if !ran {
 			break
 		}
 		processed++
 	}
-	require.NotZero(t, processed, "no rendition job was ready")
+	require.NotZero(tb, processed, "no rendition job was ready")
 }
