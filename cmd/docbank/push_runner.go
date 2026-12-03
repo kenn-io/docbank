@@ -32,16 +32,17 @@ type pushOptions struct {
 	Watch    bool
 	Progress func(ref, outcome string) error
 	Failure  func(ref string, err error) error
+	Outage   func(err error) error
 }
 
-// pushReport counts only independently acknowledged file outcomes, plus the files
-// the run skipped after a rejection. Failed runs return their partial report
-// and an error; callers may safely run again.
+// pushReport counts acknowledged outcomes, rejected files, and attempted uploads
+// still awaiting confirmation in the last completed watch scan.
 type pushReport struct {
 	Added   int
 	Updated int
 	Skipped int
 	Failed  int
+	Waiting int
 }
 
 // executePush executes a folder push without discovering or starting a local daemon.
@@ -59,17 +60,28 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 	if connection == nil {
 		return report, errors.New("push requires a daemon connection")
 	}
-	p := &pusher{connection: connection, opts: opts, report: &report, trashed: map[string]struct{}{}}
+	p := &pusher{connection: connection, opts: opts, report: &report, trashed: map[string]struct{}{}, waiting: map[string]string{}}
 	scanner, err := ingest.NewFolderScanner(opts.Folder, p.process, p.reject)
 	if err != nil {
 		return report, err
 	}
+	scanner.ScanComplete = p.scanComplete
 	p.cursors, err = connection.PushCursors(ctx, opts.Folder.Name)
 	if err != nil && (!opts.Watch || stopsRun(err) || !retryable(err)) {
 		return report, err
 	}
+	if err != nil && ctx.Err() == nil {
+		if err := p.noteOutage(err, false); err != nil {
+			return report, err
+		}
+	}
 	if opts.Watch {
 		err = scanner.Run(ctx)
+		for ref := range p.waiting {
+			if _, seen := p.lastScan[ref]; seen {
+				report.Waiting++
+			}
+		}
 	} else {
 		err = scanner.ScanOnce(ctx, 32)
 	}
@@ -85,17 +97,48 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 // push: an upload whose response was lost, a trashed or purged document, or
 // another producer can change the daemon's cursors between scans.
 type pusher struct {
-	mu         sync.Mutex // Serialize client state and callbacks while uploads overlap.
-	connection *daemonconn.Connection
-	opts       pushOptions
-	report     *pushReport
-	cursors    map[string]api.PushSourceCursor
-	cursorScan uint64
-	cursorErr  error
-	runScan    uint64
-	runID      string
-	trashed    map[string]struct{}
-	uploads    map[string]chan struct{} // First digest byte bounds this to 256 slots.
+	mu           sync.Mutex // Serialize client state and callbacks while uploads overlap.
+	connection   *daemonconn.Connection
+	opts         pushOptions
+	report       *pushReport
+	cursors      map[string]api.PushSourceCursor
+	cursorScan   uint64
+	cursorErr    error
+	runScan      uint64
+	runID        string
+	trashed      map[string]struct{}
+	uploads      map[string]chan struct{} // First digest byte bounds this to 256 slots.
+	outage       bool
+	waiting      map[string]string
+	lastScan     map[string]struct{}
+	uploadFailed bool
+}
+
+func (p *pusher) noteOutage(err error, upload bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.uploadFailed = p.uploadFailed || upload
+	if p.outage {
+		return nil
+	}
+	p.outage = true
+	if p.opts.Outage != nil {
+		return p.opts.Outage(err)
+	}
+	return nil
+}
+
+// scanComplete forgets waiting files that are gone. Their absence does not show
+// that uploads work, so it leaves outage and uploadFailed alone.
+func (p *pusher) scanComplete(seen map[string]struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lastScan = seen
+	for ref := range p.waiting {
+		if _, present := seen[ref]; !present {
+			delete(p.waiting, ref)
+		}
+	}
 }
 
 // reject reports a file or subdirectory the scanner could not read. The
@@ -103,6 +146,7 @@ type pusher struct {
 func (p *pusher) reject(_ context.Context, ref string, err error) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	delete(p.waiting, ref)
 	p.report.Failed++
 	if p.opts.Failure != nil {
 		return p.opts.Failure(ref, err)
@@ -131,10 +175,25 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	if err != nil {
 		return p.fail(ctx, file, err)
 	}
+	return p.recordSuccess(file.Ref, outcome)
+}
+
+func (p *pusher) recordSuccess(ref, outcome string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, reported := p.trashed[file.Ref]; reported {
-		delete(p.trashed, file.Ref)
+	_, attempted := p.waiting[ref]
+	delete(p.waiting, ref)
+	if p.outage && (attempted || !p.uploadFailed) {
+		p.outage = false
+		p.uploadFailed = false
+		if p.opts.Outage != nil {
+			if err := p.opts.Outage(nil); err != nil {
+				return err
+			}
+		}
+	}
+	if _, reported := p.trashed[ref]; reported {
+		delete(p.trashed, ref)
 		p.report.Failed--
 	}
 	switch outcome {
@@ -146,7 +205,7 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 		p.report.Skipped++
 	}
 	if p.opts.Progress != nil {
-		return p.opts.Progress(file.Ref, outcome)
+		return p.opts.Progress(ref, outcome)
 	}
 	return nil
 }
@@ -163,6 +222,11 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 		return err
 	}
 	if retryable(err) {
+		if p.opts.Watch {
+			if callbackErr := p.noteOutage(err, p.cursorErr == nil); callbackErr != nil {
+				return callbackErr
+			}
+		}
 		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, err)
 	}
 	if changed := file.Unchanged(); changed != nil {
@@ -226,6 +290,11 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 		return "", err
 	}
 	if known && cursor.Hash == digest && cursor.Size == file.Info.Size() {
+		p.mu.Lock()
+		if attempted, waiting := p.waiting[file.Ref]; waiting && attempted != digest {
+			delete(p.waiting, file.Ref)
+		}
+		p.mu.Unlock()
 		return "skipped", nil
 	}
 	mimeType, err := detectMIME(file)
@@ -246,6 +315,15 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 	previousCursor := store.PushSourceAbsent
 	if known {
 		previousCursor = cursor.Token
+	}
+	if p.opts.Watch {
+		p.mu.Lock()
+		if _, reported := p.trashed[file.Ref]; reported {
+			delete(p.trashed, file.Ref)
+			p.report.Failed--
+		}
+		p.waiting[file.Ref] = digest
+		p.mu.Unlock()
 	}
 	receipt, err := p.connection.PushUpload(ctx, store.PushSource{
 		Name: p.opts.Folder.Name, Ref: file.Ref,

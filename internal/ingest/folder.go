@@ -126,8 +126,10 @@ type FolderScanner struct {
 	// Excluded observes paths skipped by policy, symlinks or filesystem boundaries.
 	// Returning an error aborts the pass.
 	Excluded func(context.Context, string) error
-	watcher  *Watcher
-	scans    uint64
+	// ScanComplete receives the refs seen by each completed scan. It may retain the map.
+	ScanComplete func(map[string]struct{})
+	watcher      *Watcher
+	scans        uint64
 }
 
 // NewFolderScanner creates a read-only client-side scanner. ScanOnce admits
@@ -160,6 +162,11 @@ func NewFolderScanner(
 	}
 	w := &Watcher{config: cfg, excludes: excludes, now: time.Now, logger: slog.Default(), observations: make(map[string]watchObservation), reject: reject}
 	scanner := &FolderScanner{watcher: w}
+	w.scanComplete = func(seen map[string]struct{}) {
+		if scanner.ScanComplete != nil {
+			scanner.ScanComplete(seen)
+		}
+	}
 	w.beforeFile = func(ctx context.Context, ref string) error {
 		if scanner.BeforeFile != nil {
 			return scanner.BeforeFile(ctx, ref)

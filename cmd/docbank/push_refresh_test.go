@@ -57,7 +57,7 @@ func TestPushWatchStartsOneCollectionPerScanThatUploads(t *testing.T) {
 	connection, s := newPushTestDaemon(t, nil)
 	dir := t.TempDir()
 	p := &pusher{
-		connection: connection, report: &pushReport{},
+		connection: connection, report: &pushReport{}, waiting: map[string]string{},
 		opts: pushOptions{Watch: true, Folder: config.WatchConfig{
 			Name: "laptop", Source: dir, Destination: "/archive",
 			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),

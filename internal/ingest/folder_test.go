@@ -397,6 +397,53 @@ func TestFolderScannerExcludePatterns(t *testing.T) {
 	assert.Equal(t, []string{"note.md"}, observed)
 }
 
+func TestFolderScannerCompletedScanTracksCurrentFiles(t *testing.T) {
+	for _, change := range []string{"delete", "symlink"} {
+		t.Run(change, func(t *testing.T) {
+			source := t.TempDir()
+			dir := filepath.Join(source, "nested")
+			require.NoError(t, os.Mkdir(dir, 0700))
+			file := filepath.Join(dir, "a.txt")
+			require.NoError(t, os.WriteFile(file, []byte("a"), 0600))
+			scanner, err := NewFolderScanner(config.WatchConfig{
+				Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true,
+				SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+			}, func(ctx context.Context, file FolderFile) error {
+				_, err := file.Digest(ctx)
+				if err != nil {
+					return err
+				}
+				return ErrRetryLater
+			}, failOnReject(t))
+			require.NoError(t, err)
+			var scans []map[string]struct{}
+			scanner.ScanComplete = func(seen map[string]struct{}) { scans = append(scans, seen) }
+			root, err := scanner.openRoot()
+			require.NoError(t, err)
+			defer func() { require.NoError(t, root.Close()) }()
+			require.NoError(t, scanner.watcher.scan(t.Context(), root))
+			require.Len(t, scans, 1)
+			require.Contains(t, scans[0], "nested/a.txt")
+			switch change {
+			case "delete":
+				require.NoError(t, os.Remove(file))
+			case "symlink":
+				require.NoError(t, os.Rename(dir, filepath.Join(t.TempDir(), "moved")))
+				if err := os.Symlink(t.TempDir(), dir); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			require.ErrorIs(t, scanner.watcher.scan(ctx, root), context.Canceled)
+			require.Len(t, scans, 1, "an interrupted scan reports no inventory")
+			require.NoError(t, scanner.watcher.scan(t.Context(), root))
+			require.Len(t, scans, 2)
+			assert.NotContains(t, scans[1], "nested/a.txt")
+		})
+	}
+}
+
 func TestFolderWatchHintDoesNotHashUnrelatedAcceptedFile(t *testing.T) {
 	source := t.TempDir()
 	for _, ref := range []string{"one.txt", "two.txt"} {

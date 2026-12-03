@@ -379,6 +379,8 @@ func TestPushWatchRecoversAfterCommittedReceiptIsInterrupted(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		var outcomes []string
+		var outages []error
+		opts.Outage = func(err error) error { outages = append(outages, err); return nil }
 		opts.Progress = func(_ string, outcome string) error {
 			outcomes = append(outcomes, outcome)
 			cancel()
@@ -387,6 +389,9 @@ func TestPushWatchRecoversAfterCommittedReceiptIsInterrupted(t *testing.T) {
 		report, err := executePush(ctx, f.connection, opts)
 		require.ErrorIs(t, err, context.Canceled, "watch must recover by refreshing the committed cursor")
 		assert.Equal(t, []string{"skipped"}, outcomes)
+		require.Len(t, outages, 2)
+		require.Error(t, outages[0])
+		require.NoError(t, outages[1])
 		assert.Equal(t, pushReport{Skipped: 1}, report)
 		assert.EqualValues(t, 1, f.uploads.Load(), "the committed upload must not be repeated")
 		node, err := f.store.NodeByPath(t.Context(), "/archive/notes.txt")
@@ -707,6 +712,251 @@ func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 		assert.Empty(t, done, "an unavailable daemon does not end watch mode")
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
+
+func TestPushWatchWarnsOnceWhileUploadsKeepFailing(t *testing.T) {
+	t.Parallel()
+	for _, startup := range []bool{false, true} {
+		t.Run(fmt.Sprintf("startup=%t", startup), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				if startup {
+					f.challengeOutages.Store(1)
+				}
+				f.unavailable.Store(100)
+				dir := t.TempDir()
+				names := []string{"a.txt", "b.txt"}
+				if startup {
+					names = names[:1]
+				}
+				for _, name := range names {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(name), 0600))
+				}
+				opts := options(dir)
+				opts.Watch = true
+				opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+				opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+				events := make(chan error, 10)
+				opts.Outage = func(err error) error { events <- err; return nil }
+				listings := make(chan int64, 10)
+				hook := func(n int64) { listings <- n }
+				f.onListing.Store(&hook)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan pushReport, 1)
+				go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
+				require.ErrorContains(t, next(t, events, "outage warning"), "503")
+				for n := int64(0); n < 3; {
+					n = next(t, listings, "retry scan")
+				}
+				assert.Empty(t, events)
+				cancel()
+				report := <-done
+				assert.Equal(t, len(names), report.Waiting)
+				assert.Zero(t, report.Failed)
+			})
+		})
+	}
+}
+
+func TestPushWatchInterruptedUploadRemainsWaiting(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0600))
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		hook := func() { cancel() }
+		f.onUpload.Store(&hook)
+		report, err := executePush(ctx, f.connection, opts)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 1, report.Waiting)
+		assert.Zero(t, report.Failed)
+	})
+}
+
+func TestPushWatchInterruptedNewFilesAreNotInLastScan(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "first.txt"), []byte("first"), 0600))
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.CaptureOnChange = true
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		opts.Progress = func(_ string, _ string) error {
+			// The scanner already listed this directory for its first scan.
+			for _, name := range []string{"a.txt", "b.txt"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+					return err
+				}
+			}
+			hook := func() { cancel() }
+			f.onUpload.Store(&hook)
+			return nil
+		}
+		report, err := executePush(ctx, f.connection, opts)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.EqualValues(t, 2, f.uploads.Load())
+		assert.Zero(t, report.Waiting)
+	})
+}
+
+func TestPushWatchDoesNotRecoverWhenRefusedFileReverts(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.txt")
+		other := filepath.Join(dir, "z.txt")
+		for _, name := range []string{file, other} {
+			require.NoError(t, os.WriteFile(name, []byte("original"), 0600))
+		}
+		_, err := executePush(t.Context(), f.connection, options(dir))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(file, []byte("changed"), 0600))
+		f.unavailable.Store(100)
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		events := make(chan error, 10)
+		progress := make(chan string, 20)
+		opts.Outage = func(err error) error { events <- err; return nil }
+		opts.Progress = func(ref, _ string) error { progress <- ref; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan pushReport, 1)
+		go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
+		require.ErrorContains(t, next(t, events, "outage"), "503")
+		assert.Equal(t, "z.txt", next(t, progress, "unchanged file"))
+		require.NoError(t, os.WriteFile(file, []byte("original"), 0600))
+		stamp := time.Now().Add(-time.Hour)
+		require.NoError(t, os.Chtimes(other, stamp, stamp))
+		assert.Equal(t, "a.txt", next(t, progress, "reverted file"))
+		assert.Equal(t, "z.txt", next(t, progress, "unchanged file rechecked"))
+		synctest.Wait()
+		assert.Empty(t, events)
+		cancel()
+		report := <-done
+		assert.Zero(t, report.Waiting)
+		assert.Empty(t, events)
+	})
+}
+
+func TestPushWatchRecoversAfterFailedFileChanges(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.txt")
+		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+		f.unavailable.Store(100)
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		events := make(chan error, 5)
+		opts.Outage = func(err error) error { events <- err; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan pushReport, 1)
+		go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
+		require.Error(t, next(t, events, "first outage"))
+		require.NoError(t, os.WriteFile(file, []byte("edited"), 0600))
+		f.unavailable.Store(0)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "other.txt"), []byte("other"), 0600))
+		require.NoError(t, next(t, events, "recovery"))
+		f.unavailable.Store(100)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "later.txt"), []byte("later"), 0600))
+		require.Error(t, next(t, events, "later outage"))
+		cancel()
+		<-done
+	})
+}
+
+func TestPushWatchForgetsDeletedWaitingFileWithoutRecovering(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.txt")
+		other := filepath.Join(dir, "z.txt")
+		require.NoError(t, os.WriteFile(other, []byte("saved"), 0600))
+		_, err := executePush(t.Context(), f.connection, options(dir))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(file, []byte("refused"), 0600))
+		f.unavailable.Store(100)
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(time.Second)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		events := make(chan error, 10)
+		progress := make(chan string, 10)
+		opts.Outage = func(err error) error { events <- err; return nil }
+		opts.Progress = func(ref, _ string) error { progress <- ref; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan pushReport, 1)
+		go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
+		require.ErrorContains(t, next(t, events, "outage"), "503")
+		require.Equal(t, "z.txt", next(t, progress, "unchanged file"))
+		require.NoError(t, os.Remove(file))
+		stamp := time.Now().Add(-time.Hour)
+		require.NoError(t, os.Chtimes(other, stamp, stamp))
+		require.Equal(t, "z.txt", next(t, progress, "unchanged file after the deletion"))
+		synctest.Wait()
+		uploads := f.uploads.Load()
+		// The recreated file is seen again but has not settled, so only a stale
+		// entry from the deleted file could count it as waiting.
+		require.NoError(t, os.WriteFile(file, []byte("recreated"), 0600))
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		cancel()
+		report := <-done
+		assert.Equal(t, uploads, f.uploads.Load())
+		assert.Zero(t, report.Waiting)
+		assert.Empty(t, events, "forgetting a deleted file must not report recovery")
+	})
+}
+
+func TestPushWatchStartupOutageRecoversOnUnchangedFile(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.txt")
+		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+		_, err := executePush(t.Context(), f.connection, options(dir))
+		require.NoError(t, err)
+		f.connection = f.connect(t)
+		f.challengeOutages.Store(1)
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		events := make(chan error, 5)
+		progress := make(chan string, 2)
+		opts.Outage = func(err error) error { events <- err; return nil }
+		opts.Progress = func(_ string, outcome string) error { progress <- outcome; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan pushReport, 1)
+		go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
+		require.Error(t, next(t, events, "startup warning"))
+		require.NoError(t, next(t, events, "recovery"))
+		assert.Equal(t, "skipped", next(t, progress, "unchanged file"))
+		cancel()
+		<-done
 	})
 }
 
@@ -1085,6 +1335,98 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPushWatchRestoredTrashThenUploadOutage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.txt")
+		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+		_, err := executePush(t.Context(), f.connection, options(dir))
+		require.NoError(t, err)
+		node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
+		require.NoError(t, err)
+		_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(file, []byte("second"), 0600))
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		opts.Failure = func(_ string, _ error) error {
+			trashed, lookupErr := f.store.NodeByID(t.Context(), node.ID)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			_, _, restoreErr := f.store.Restore(t.Context(), node.ID, trashed.Revision)
+			f.unavailable.Store(1)
+			return restoreErr
+		}
+		opts.Outage = func(err error) error {
+			if err != nil {
+				cancel()
+			}
+			return nil
+		}
+		report, err := executePush(ctx, f.connection, opts)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Zero(t, report.Failed)
+		assert.Equal(t, 1, report.Waiting)
+	})
+}
+
+func TestPushWatchRepeatedTrashRefusalDoesNotWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.txt")
+		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+		_, err := executePush(t.Context(), f.connection, options(dir))
+		require.NoError(t, err)
+		node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
+		require.NoError(t, err)
+		_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(file, []byte("second"), 0600))
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var failures int
+		opts.Failure = func(_ string, _ error) error {
+			failures++
+			if failures == 2 {
+				cancel()
+				return nil
+			}
+			trashed, lookupErr := f.store.NodeByID(t.Context(), node.ID)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			_, _, restoreErr := f.store.Restore(t.Context(), node.ID, trashed.Revision)
+			hook := func() {
+				current, lookupErr := f.store.NodeByID(t.Context(), node.ID)
+				if assert.NoError(t, lookupErr) {
+					_, _, trashErr := f.store.Trash(t.Context(), node.ID, current.Revision)
+					assert.NoError(t, trashErr)
+				}
+			}
+			f.onUpload.Store(&hook)
+			return restoreErr
+		}
+		report, err := executePush(ctx, f.connection, opts)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 2, failures)
+		assert.Equal(t, 1, report.Failed)
+		assert.Zero(t, report.Waiting)
+	})
 }
 
 func TestPushWatchRetriesTrashRefusedDuringUpload(t *testing.T) {
