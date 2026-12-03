@@ -1,12 +1,29 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/report"
 )
+
+type recordingMetadataQuerier struct {
+	next    metadataQuerier
+	queries []string
+}
+
+func (r *recordingMetadataQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	r.queries = append(r.queries, query)
+	return r.next.QueryContext(ctx, query, args...)
+}
+
+func (r *recordingMetadataQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	r.queries = append(r.queries, query)
+	return r.next.QueryRowContext(ctx, query, args...)
+}
 
 func TestTermReportNativeTextRejectsBeforeLoading(t *testing.T) {
 	t.Parallel()
@@ -36,11 +53,15 @@ func TestTermReportNativeTextRejectsBeforeLoading(t *testing.T) {
 			defer func() { _ = budget.Close() }()
 			textBudget := report.NewBudget(tc.textBudget)
 			defer func() { _ = textBudget.Close() }()
+			var recorded recordingMetadataQuerier
 			err = s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, _ LexicalGeneration) error {
-				return readTermReportNativeText(t.Context(), q, termReportVersion{identity: identity}, 0,
+				recorded.next = q
+				return readTermReportNativeText(t.Context(), &recorded, termReportVersion{identity: identity}, 0,
 					budget, textBudget, &frame, s.postgresSchema != "")
 			})
 			require.ErrorIs(t, err, tc.wantErr)
+			require.Len(t, recorded.queries, 1, "rejected native text must not run the payload SELECT query")
+			require.NotContains(t, recorded.queries[0], "SELECT text FROM extracted_text")
 			require.Zero(t, textBudget.Used())
 			require.Empty(t, frame.Texts)
 		})

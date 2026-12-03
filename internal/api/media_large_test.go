@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -24,6 +25,13 @@ func runMediaUploadThroughSuppliedTranscript(tb testing.TB, size int64, digest s
 	tb.Helper()
 	var worker renditionTestWorker
 	ts, catalog := newTestServer(tb, configureMediaTestServiceWith(tb, mediaTestOptions{Worker: &worker}))
+	defer func() {
+		ts.Close()
+		catalog.Server.Close()
+		_ = catalog.Blobs.Close()
+		_ = catalog.Close()
+		_ = os.RemoveAll(filepath.Dir(catalog.DBPath))
+	}()
 	client := daemonconn.New(ts.URL, testAPIKey)
 	metadata := api.MediaSuppliedMetadata{
 		OperationID: uuid.New().String(), Filename: "generated.wav",

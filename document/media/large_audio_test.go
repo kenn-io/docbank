@@ -44,8 +44,8 @@ func TestInspectGeneratedAudioStreamingAndBounds(t *testing.T) {
 			for _, bounds := range [][2]int64{
 				{size + 1, size},
 				{size, size - 1},
-				{ceiling + 1, ceiling},
-				{ceiling, ceiling - 1},
+				{ceiling + 1, ceiling + 1},
+				{size, ceiling + 1},
 			} {
 				policy.ExpectedBytes, policy.MaxSourceBytes = bounds[0], bounds[1]
 				_, err = media.InspectCapability(t.Context(), bytes.NewReader(nil), policy)

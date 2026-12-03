@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"runtime"
 	"testing"
 	"time"
 
@@ -62,13 +61,14 @@ func checkExportUploadMultiChunkRequiresEveryChunkAndExactDigest(t *testing.T, o
 }
 
 func BenchmarkExportScale(b *testing.B) {
-	s := newTestStore(b)
-	seedExportMembers(b, s, 0, 25000)
-	service := NewQuerySnapshotService(s)
-	b.Cleanup(func() { require.NoError(b, service.Close()) })
 	query := snapshotTestQuery(b, `{}`)
 
 	b.Run("admit_25k", func(b *testing.B) {
+		s := newTestStore(b)
+		seedExportMembers(b, s, 0, 25000)
+		service := NewQuerySnapshotService(s)
+		b.Cleanup(func() { require.NoError(b, service.Close()) })
+
 		var sourceElapsed, planElapsed time.Duration
 		var roleBytes, metadataBytes int64
 		var iterations int
@@ -103,20 +103,20 @@ func BenchmarkExportScale(b *testing.B) {
 			roleBytes, metadataBytes = plan.RoleBytes, plan.MetadataBytes
 			iterations++
 		}
-		var memory runtime.MemStats
-		runtime.ReadMemStats(&memory)
 		if iterations > 0 {
 			b.ReportMetric(float64(sourceElapsed.Microseconds())/float64(iterations)/1000, "source-ms/op")
 			b.ReportMetric(float64(planElapsed.Microseconds())/float64(iterations)/1000, "plan-ms/op")
 		}
 		b.ReportMetric(float64(roleBytes), "role-B/op")
 		b.ReportMetric(float64(metadataBytes), "metadata-B/op")
-		b.ReportMetric(float64(memory.HeapAlloc), "heap-alloc-B")
-		b.ReportMetric(float64(memory.Sys), "runtime-sys-B")
 	})
 
 	b.Run("oversize_118k", func(b *testing.B) {
-		seedExportMembers(b, s, 25000, 118000)
+		s := newTestStore(b)
+		seedExportMembers(b, s, 0, 118000)
+		service := NewQuerySnapshotService(s)
+		b.Cleanup(func() { require.NoError(b, service.Close()) })
+
 		b.ReportAllocs()
 		for b.Loop() {
 			page, err := service.Create(b.Context(), "oversize", SnapshotRequest{Query: query})
