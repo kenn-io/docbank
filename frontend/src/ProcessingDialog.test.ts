@@ -250,47 +250,37 @@ describe("processing dialog", () => {
     ]);
   });
 
-  it.each([
-    // Plans carry no typed password, so the server still reports the file as locked.
-    [
-      "pdf_password_required",
-      "This profile can't process this file (rendition source ineligible).",
-      true,
-    ],
-    // The configured password file can start opening the PDF between plans.
-    ["semantic_units_exceeded", "This file has more pages than this profile allows.", false],
-  ] as const)(
-    "explains a refusal after unlocking when the new plan says %s",
-    async (reason, sentence, locked) => {
-      const plans = {
-        docling: plan("docling", {
-          rendition_ineligible_reason: "pdf_password_required",
-          consent_required: false,
-          consent_state: "active",
-        }),
-      };
-      setup(plans, async () => {
-        plans.docling = { ...plans.docling, rendition_ineligible_reason: reason };
-        return Response.json(
-          {
-            code: "rendition_source_ineligible",
-            detail:
-              "source is not eligible for the rendition profile; see the plan's rendition_ineligible_reason",
-          },
-          { status: 422 },
-        );
-      });
-      await fireEvent.input(await screen.findByLabelText("PDF password"), {
-        target: { value: "open" },
-      });
-      await fireEvent.click(await enabledRun());
-      expect(await screen.findByText(sentence)).toBeTruthy();
-      expect(!!screen.queryByLabelText("PDF password")).toBe(locked);
-      expect(screen.getByRole("button", { name: "Extract text" }).hasAttribute("disabled")).toBe(
-        true,
+  it("explains a refusal found after unlocking", async () => {
+    const plans = {
+      docling: plan("docling", {
+        rendition_ineligible_reason: "pdf_password_required",
+        consent_required: false,
+        consent_state: "active",
+      }),
+    };
+    setup(plans, async () => {
+      return Response.json(
+        {
+          code: "rendition_source_ineligible",
+          rendition_ineligible_reason: "semantic_units_exceeded",
+          detail:
+            "source is not eligible for the rendition profile; see the plan's rendition_ineligible_reason",
+        },
+        { status: 422 },
       );
-    },
-  );
+    });
+    await fireEvent.input(await screen.findByLabelText("PDF password"), {
+      target: { value: "open" },
+    });
+    await fireEvent.click(await enabledRun());
+    expect(
+      await screen.findByText("This file has more pages than this profile allows."),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("PDF password")).toBeNull();
+    expect(screen.getByRole("button", { name: "Extract text" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  });
 
   it("doesn't ask for a password when reopened with the text already extracted", async () => {
     let finish!: (state: string) => void;

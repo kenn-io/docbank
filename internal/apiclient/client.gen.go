@@ -29933,15 +29933,16 @@ type GetExportJobEventsErrorResponse struct {
 	FaceIds       []string            `json:"face_ids,omitempty"`
 
 	// FaceVersionIds The content version of each face in face_ids, in the same order.
-	FaceVersionIds           []string             `json:"face_version_ids,omitempty"`
-	HiddenFaceConflict       *bool                `json:"hidden_face_conflict,omitempty"`
-	InaccessibleFaceConflict *bool                `json:"inaccessible_face_conflict,omitempty"`
-	More                     *bool                `json:"more,omitempty"`
-	ObservedScopeCount       *int64               `json:"observed_scope_count,omitempty"`
-	Position                 *ErrorPosition       `json:"position,omitempty"`
-	Redaction                *PDFRedactionProblem `json:"redaction,omitempty"`
-	Status                   int64                `json:"status"`
-	Title                    string               `json:"title"`
+	FaceVersionIds            []string             `json:"face_version_ids,omitempty"`
+	HiddenFaceConflict        *bool                `json:"hidden_face_conflict,omitempty"`
+	InaccessibleFaceConflict  *bool                `json:"inaccessible_face_conflict,omitempty"`
+	More                      *bool                `json:"more,omitempty"`
+	ObservedScopeCount        *int64               `json:"observed_scope_count,omitempty"`
+	Position                  *ErrorPosition       `json:"position,omitempty"`
+	Redaction                 *PDFRedactionProblem `json:"redaction,omitempty"`
+	RenditionIneligibleReason *string              `json:"rendition_ineligible_reason,omitempty"`
+	Status                    int64                `json:"status"`
+	Title                     string               `json:"title"`
 }
 
 type CreateExportPlanResponse = bundle.Plan

@@ -6942,6 +6942,8 @@ components:
           $ref: "#/components/schemas/ErrorPosition"
         redaction:
           $ref: "#/components/schemas/PDFRedactionProblem"
+        rendition_ineligible_reason:
+          type: string
         status:
           format: int64
           type: integer
@@ -25585,6 +25587,8 @@ paths:
                     $ref: "#/components/schemas/ErrorPosition"
                   redaction:
                     $ref: "#/components/schemas/PDFRedactionProblem"
+                  rendition_ineligible_reason:
+                    type: string
                   status:
                     format: int64
                     type: integer

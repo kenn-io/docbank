@@ -329,7 +329,7 @@ before answering. If inspection refuses the source,
 If the daemon refuses the configured password file, planning or starting
 returns 409 `rendition_operator_required` with the fixed detail
 `PDF passwords file can't be read; check media.pdf_passwords_file`, omitting
-the file's path. A working typed password is tried before the file. Other operator-required errors use
+the file's path. A working typed password is tried before the file. If inspection refuses the unlocked PDF, the 422 response includes `rendition_ineligible_reason` with the reason. Other operator-required errors use
 `document rendition requires operator intervention`.
 
 Each flow names the provider, capability, trust boundary, input classes, any

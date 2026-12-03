@@ -261,12 +261,16 @@
         } else if (
           pdfPassword &&
           cause instanceof APIError &&
-          cause.code === "rendition_source_ineligible"
+          cause.code === "rendition_source_ineligible" &&
+          cause.renditionIneligibleReason
         ) {
-          await load(profileName);
-          // Plans carry no typed password, so the new one may only say the file is locked.
-          if (generation === request + 1 && passwordRequired)
-            error = ineligibleSentence(cause.code);
+          const reason = cause.renditionIneligibleReason;
+          pdfPassword = "";
+          options = options.map((option) =>
+            option.name === profileName
+              ? { ...option, plan: { ...option.plan, rendition_ineligible_reason: reason } }
+              : option,
+          );
         } else handleFailure(cause);
       }
     } finally {

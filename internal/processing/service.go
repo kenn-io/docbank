@@ -85,6 +85,14 @@ type ProfileConfig struct {
 	Tokenizers                map[string]document.Tokenizer
 }
 
+// PDFSourceIneligibleError carries the reason found after unlocking a PDF.
+type PDFSourceIneligibleError struct{ Reason media.CapabilityReason }
+
+func (err *PDFSourceIneligibleError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrSourceIneligible, err.Reason)
+}
+func (err *PDFSourceIneligibleError) Unwrap() error { return ErrSourceIneligible }
+
 type ServiceConfig struct {
 	Catalog  *store.Store
 	Blobs    *blob.Store
@@ -2524,6 +2532,9 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 		}
 	}
 	if !capability.Eligible && capability.Reason != media.CapabilityReasonPDFPasswordRequired {
+		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
+			return providerExecution{}, &PDFSourceIneligibleError{Reason: capability.Reason}
+		}
 		return providerExecution{}, fmt.Errorf("%w: %s", ErrSourceIneligible, capability.Reason)
 	}
 	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)

@@ -376,6 +376,9 @@ func TestPDFTextPasswordRevealsPageLimit(t *testing.T) {
 	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, PDFPassword: "open"})
 	require.ErrorIs(t, err, ErrSourceIneligible)
 	require.ErrorContains(t, err, "semantic_units_exceeded")
+	refusal, ok := errors.AsType[*PDFSourceIneligibleError](err)
+	require.True(t, ok)
+	require.Equal(t, "semantic_units_exceeded", string(refusal.Reason))
 }
 
 //nolint:paralleltest // PDFium accounts for process-wide RSS.

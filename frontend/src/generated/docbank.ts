@@ -626,6 +626,7 @@ export interface Error {
   observed_scope_count?: number;
   position?: ErrorPosition;
   redaction?: PDFRedactionProblem;
+  rendition_ineligible_reason?: string;
   status: number;
   title: string;
 }
@@ -9876,6 +9877,7 @@ export type GetExportJobEventsDefault = {
   observed_scope_count?: number;
   position?: ErrorPosition;
   redaction?: PDFRedactionProblem;
+  rendition_ineligible_reason?: string;
   status: number;
   title: string;
 };
