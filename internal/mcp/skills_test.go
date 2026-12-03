@@ -25,7 +25,7 @@ func skillsTestServer(t *testing.T, options ServerOptions) *Server {
 func skillsCall(t *testing.T, server *Server, arguments map[string]any) map[string]any {
 	t.Helper()
 	return decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "docbank.skills", "arguments": arguments,
+		"name": "docbank_skills", "arguments": arguments,
 	})))
 }
 
@@ -55,7 +55,7 @@ func TestSkillsCatalogAndGuidesWithoutDaemon(t *testing.T) {
 		require.True(t, ok)
 		require.Less(t, len(body), maxToolResponseBytes)
 	}
-	withoutArguments := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "docbank.skills"})))
+	withoutArguments := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "docbank_skills"})))
 	require.Equal(t, catalog["structuredContent"], withoutArguments["structuredContent"])
 }
 
@@ -70,7 +70,7 @@ func TestSkillsRegisteredAcrossEveryOptionCombination(t *testing.T) {
 		before := decodeResult(t, exchangeRaw(t, server, requestFor("tools/list", nil)))
 		count := 0
 		for _, name := range listedToolNames(t, before) {
-			if name == "docbank.skills" {
+			if name == "docbank_skills" {
 				count++
 			}
 		}
@@ -87,8 +87,10 @@ func TestSkillsUnknownName(t *testing.T) {
 func TestSkillsRejectMalformedArguments(t *testing.T) {
 	server := skillsTestServer(t, ServerOptions{})
 	for _, args := range []map[string]any{{"name": false}, {"path": "workflow"}} {
-		response := exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "docbank.skills", "arguments": args}))
-		require.EqualValues(t, jsonrpc.CodeInvalidParams, decodeWireError(t, response).Code)
+		response := exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "docbank_skills", "arguments": args}))
+		wireErr := decodeWireError(t, response)
+		require.EqualValues(t, jsonrpc.CodeInvalidParams, wireErr.Code)
+		require.Equal(t, "invalid tool arguments", wireErr.Message)
 	}
 }
 
@@ -97,8 +99,8 @@ func TestSkillsHTTPAuthenticatedCall(t *testing.T) {
 	handler, err := server.HTTPTransportHandler(HTTPOptions{BearerToken: testMCPBearer})
 	require.NoError(t, err)
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1/mcp",
-		bytes.NewReader(requestFor("tools/call", map[string]any{"name": "docbank.skills", "arguments": map[string]any{}})))
-	request.Header = protocolHeaders("tools/call", "docbank.skills")
+		bytes.NewReader(requestFor("tools/call", map[string]any{"name": "docbank_skills", "arguments": map[string]any{}})))
+	request.Header = protocolHeaders("tools/call", "docbank_skills")
 	request.Header.Set("Authorization", "Bearer "+testMCPBearer)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
