@@ -1640,3 +1640,60 @@ func next[T any](t *testing.T, ch <-chan T, what string) T {
 	var zero T
 	return zero
 }
+
+func TestPushWatchRetriesStalledUpload(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), bytes.Repeat([]byte("synthetic"), 1024), 0600))
+		started, release, sibling := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		close(sibling)
+		var releaseOnce sync.Once
+		t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+		var claimed atomic.Bool
+		dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := f.dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return &stalledPushConn{Conn: conn, claimed: &claimed, started: started, release: release, sibling: sibling}, nil
+		}
+		connection, err := daemonconn.NewPushConnectionWithDialer(f.baseURL, "synthetic-key", dial)
+		require.NoError(t, err)
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
+		events := make(chan string, 1)
+		opts.Progress = func(ref, outcome string) error { events <- ref + ":" + outcome; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := executePush(ctx, connection, opts); done <- err }()
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("watch stopped before the upload stalled: %v", err)
+		case <-time.After(30 * time.Second):
+			t.Fatal("upload did not stall")
+		}
+		synctest.Wait()
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		releaseOnce.Do(func() { close(release) })
+		select {
+		case event := <-events:
+			require.Equal(t, "a.txt:added", event)
+		case err := <-done:
+			t.Fatalf("watch stopped after the upload stalled: %v", err)
+		case <-time.After(30 * time.Second):
+			t.Fatal("watch did not retry the stalled upload")
+		}
+		require.EqualValues(t, 2, f.uploads.Load(), "the stalled file is uploaded again")
+		_, err = f.store.NodeByPath(t.Context(), "/archive/a.txt")
+		require.NoError(t, err)
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
