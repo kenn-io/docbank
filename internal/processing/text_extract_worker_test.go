@@ -74,24 +74,29 @@ type workerBlobReaderStub struct {
 	calls atomic.Int32
 }
 
+func (r *workerBlobReaderStub) OpenStreamContext(
+	context.Context, string,
+) (packstore.VerifiedReadCloser, int64, error) {
+	r.calls.Add(1)
+	return nil, 0, errors.New("unexpected blob read")
+}
+
 type failingTextCatalog struct {
 	*store.Store
 
-	seedAttempts int
-	failScan     bool
+	seedAttempts atomic.Int32
+	failScan     atomic.Bool
 }
 
 func (c *failingTextCatalog) SeedTextExtractionQueueBatched(ctx context.Context, name string, version int64, batchSize int, mutate func(context.Context, func() error) error) error {
-	c.seedAttempts++
-	if c.seedAttempts == 1 {
+	if c.seedAttempts.Add(1) == 1 {
 		return errors.New("disk full")
 	}
 	return c.Store.SeedTextExtractionQueueBatched(ctx, name, version, batchSize, mutate)
 }
 
 func (c *failingTextCatalog) PendingTextExtractions(ctx context.Context, limit int) ([]store.ExtractionCandidate, error) {
-	if c.failScan {
-		c.failScan = false
+	if c.failScan.Swap(false) {
 		return nil, errors.New("disk full")
 	}
 	return c.Store.PendingTextExtractions(ctx, limit)
@@ -116,12 +121,14 @@ func TestWorkerRecoversFromCatalogErrors(t *testing.T) {
 		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
 		synctest.Wait()
 		assert.Contains(t, supervisor.Snapshot()[0].Error, "disk full")
+		assert.Equal(t, jobs.StatusRunning, supervisor.Snapshot()[0].Status)
 		time.Sleep(worker.interval)
 		synctest.Wait()
-		catalog.failScan = true
+		catalog.failScan.Store(true)
 		time.Sleep(worker.interval)
 		synctest.Wait()
 		assert.Contains(t, supervisor.Snapshot()[0].Error, "disk full")
+		assert.Equal(t, jobs.StatusRunning, supervisor.Snapshot()[0].Status)
 		hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("recoverable nebula"))
 		require.NoError(t, err)
 		_, err = s.CreateFile(t.Context(), s.RootID(), "notes.txt", hash, size, "text/plain")
@@ -131,16 +138,9 @@ func TestWorkerRecoversFromCatalogErrors(t *testing.T) {
 		hits, _, err := s.SearchPage(t.Context(), "nebula", 10)
 		require.NoError(t, err)
 		require.Len(t, hits, 1)
-		require.Equal(t, 2, catalog.seedAttempts)
+		require.Equal(t, int32(2), catalog.seedAttempts.Load())
 		assert.Empty(t, supervisor.Snapshot()[0].Error)
 	})
-}
-
-func (r *workerBlobReaderStub) OpenStreamContext(
-	context.Context, string,
-) (packstore.VerifiedReadCloser, int64, error) {
-	r.calls.Add(1)
-	return nil, 0, errors.New("unexpected blob read")
 }
 
 func TestWorkerRunsStartupSeedThroughMutationGate(t *testing.T) {

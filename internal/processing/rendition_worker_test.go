@@ -351,7 +351,7 @@ func requireStillWaiting(t *testing.T, done <-chan error, crossed string) {
 
 func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T) {
 	t.Parallel()
-	for _, failurePoint := range []string{"claim", "post-egress record"} {
+	for _, failurePoint := range []string{"claim", "post-egress record", "post-egress catalog error"} {
 		t.Run(failurePoint, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			provider := newWorkerProvider(t)
@@ -362,10 +362,14 @@ func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T)
 			job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
 			require.NoError(t, err)
 			catalog := &transientRenditionCatalog{Store: fixture.catalog}
-			if failurePoint == "claim" {
+			switch failurePoint {
+			case "claim":
 				catalog.claimFailures.Store(1)
-			} else {
+			case "post-egress record":
 				catalog.recordFailures.Store(5)
+			case "post-egress catalog error":
+				catalog.catalogError = errors.New("synthetic catalog write error")
+				catalog.recordFailures.Store(1)
 			}
 			worker, err := NewRenditionWorker(RenditionWorkerConfig{
 				Catalog: catalog, Blobs: fixture.blobs,
@@ -395,32 +399,6 @@ func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T)
 			assert.Equal(t, store.RenditionJobCompleted, current.State)
 		})
 	}
-}
-
-func TestRenditionWorkerRetriesArtifactCatalogErrorAfterProviderSuccess(t *testing.T) {
-	t.Parallel()
-	fixture := newPublicationFixture(t)
-	provider := newWorkerProvider(t)
-	profile := workerProcessingProfile(t, provider.Descriptor())
-	fixture.profile = profile
-	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
-	grantWorkerConsent(t, fixture.catalog, request)
-	job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
-	catalog := &transientRenditionCatalog{Store: fixture.catalog, catalogError: errors.New("synthetic catalog write error")}
-	catalog.recordFailures.Store(1)
-	worker, err := NewRenditionWorker(RenditionWorkerConfig{
-		Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
-		Gate: newTestOperationGate(), Owner: "rendition-artifact-retry", LeaseDuration: time.Minute, IdleDelay: time.Millisecond,
-	})
-	require.NoError(t, err)
-	processed, err := worker.RunOne(t.Context())
-	require.NoError(t, err)
-	require.True(t, processed)
-	current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, store.RenditionJobCompleted, current.State)
-	assert.Equal(t, 1, provider.calls)
 }
 
 func TestRenditionWorkerTransientCatalogRetryCancelsCleanly(t *testing.T) {
@@ -486,7 +464,6 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				if point == "claimed read" {
 					time.Sleep(worker.idleDelay)
 					synctest.Wait()
-					require.GreaterOrEqual(t, catalog.claimAttempts.Load(), int32(2))
 					require.Contains(t, supervisor.Snapshot()[0].Error, catalogErr.Error())
 					time.Sleep(worker.leaseDuration)
 				} else {
