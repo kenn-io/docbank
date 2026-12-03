@@ -106,3 +106,26 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusConflict, response.StatusCode, body)
 }
+
+func TestLocalTextLanesRouteEmptyProfiles(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t, func(deps *api.Deps) {
+		service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: deps.Store, Blobs: deps.Blobs, Gate: api.NewOperationGate(), SpoolDirectory: t.TempDir()})
+		require.NoError(t, err)
+		t.Cleanup(service.Stop)
+		deps.LocalText = &processing.LocalTextSetup{Service: service, CandidateTarget: func(processing.LocalTextTarget, string) (*processing.Service, []processing.LocalTextRetained, error) {
+			t.Error("empty profiles must not build candidates")
+			return nil, nil, nil
+		}}
+	})
+	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/lanes", nil, api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2})
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	var report struct {
+		Lanes  []processing.LocalTextLane `json:"lanes"`
+		Reason string                     `json:"reason"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &report))
+	require.NotNil(t, report.Lanes)
+	require.Empty(t, report.Lanes)
+	require.Equal(t, processing.ErrProfileNotConfigured.Error(), report.Reason)
+}

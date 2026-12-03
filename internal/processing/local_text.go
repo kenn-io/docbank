@@ -255,7 +255,7 @@ func candidateRefusal(candidates []targetCandidate) error {
 
 // reviewTarget prepares each affected recipe before approving or saving the choice.
 // Callers stop the returned services on every path.
-func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextTarget) (LocalTextPlan, map[string]*Service, []targetCandidate, error) {
+func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextTarget) (LocalTextPlan, map[string]*Service, error) {
 	services := make(map[string]*Service)
 	plan := LocalTextPlan{VaultUID: setup.Service.catalog.VaultID(), Server: target.Server, Target: &target,
 		Scope: "this vault and new imports", VectorEffect: "rebuild affected indexes"}
@@ -269,10 +269,10 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		}
 	}
 	if err != nil {
-		return plan, services, candidates, err
+		return plan, services, err
 	}
 	if err := candidateRefusal(candidates); err != nil {
-		return plan, services, candidates, err
+		return plan, services, err
 	}
 	for _, candidate := range candidates {
 		name, service := candidate.name, candidate.service
@@ -281,16 +281,16 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		}
 		profile, ok := service.profiles[name]
 		if !ok {
-			return plan, services, candidates, ErrProfileNotConfigured
+			return plan, services, ErrProfileNotConfigured
 		}
 		operation, err := service.planForSource(ctx, Selector{Profile: name}, store.Node{}, store.ContentVersion{}, profile)
 		if err != nil {
-			return plan, services, candidates, err
+			return plan, services, err
 		}
 		reviewed := LocalTextProfilePlan{Name: name, Fingerprint: profile.record.Fingerprint}
 		count, err := (&LocalTextSetup{Service: service, Selected: name}).pendingTargetCount(ctx)
 		if err != nil {
-			return plan, services, candidates, err
+			return plan, services, err
 		}
 		if len(plan.Profiles) == 0 {
 			documents := "documents"
@@ -309,32 +309,32 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 	plan.RetainedClasses = slices.Compact(slices.Sorted(slices.Values(plan.RetainedClasses)))
 	encoded, err := json.Marshal(plan, json.Deterministic(true))
 	if err != nil {
-		return plan, services, candidates, err
+		return plan, services, err
 	}
 	plan.Fingerprint = fmt.Sprintf("%x", sha256.Sum256(encoded))
-	return plan, services, candidates, nil
+	return plan, services, nil
 }
 
 // ReportLanes reports the current bindings and the decisions a setup would make.
 func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTarget) (LocalTextLaneReport, error) {
-	candidates := make(map[string]targetCandidate)
-	refusal := ""
+	candidates, refusal := make(map[string]targetCandidate), ""
 	if target != (LocalTextTarget{Server: target.Server}) {
-		_, _, list, err := setup.reviewTarget(ctx, target)
+		list, err := setup.targetCandidates(ctx, target)
 		for _, candidate := range list {
 			candidates[candidate.name] = candidate
 			if candidate.service != nil {
 				defer candidate.service.Stop()
 			}
 		}
-		_, retained := errors.AsType[*LocalTextRetainedError](err)
-		if retained || errors.Is(err, ErrRestartPending) || (errors.Is(err, ErrProfileNotConfigured) && len(list) > 0 && candidateRefusal(list) != nil) {
+		if _, retained := errors.AsType[*LocalTextRetainedError](err); retained || errors.Is(err, ErrRestartPending) {
 			refusal = err.Error()
 		} else if err != nil {
 			return LocalTextLaneReport{}, err
+		} else if err := candidateRefusal(list); err != nil {
+			refusal = err.Error()
 		}
 	} else {
-		plan, service, err := setup.reviewForPlan(ctx, target.Server)
+		plan, service, err := setup.review(ctx, target.Server)
 		if _, retained := errors.AsType[*LocalTextRetainedError](err); errors.Is(err, ErrRemoteEmbeddingSelected) || retained {
 			refusal = err.Error()
 		} else if err != nil {
@@ -412,7 +412,7 @@ func (setup *LocalTextSetup) PlanTarget(ctx context.Context, target LocalTextTar
 	if target == (LocalTextTarget{Server: target.Server}) {
 		return setup.Plan(ctx, target.Server)
 	}
-	plan, services, _, err := setup.reviewTarget(ctx, target)
+	plan, services, err := setup.reviewTarget(ctx, target)
 	for _, service := range services {
 		service.Stop()
 	}
@@ -425,7 +425,7 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 	}
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
-	plan, services, _, err := setup.reviewTarget(ctx, target)
+	plan, services, err := setup.reviewTarget(ctx, target)
 	defer func() {
 		for _, service := range services {
 			service.Stop()
