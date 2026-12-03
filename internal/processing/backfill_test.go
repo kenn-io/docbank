@@ -3,6 +3,7 @@ package processing
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -75,6 +76,7 @@ type fakeBackfillCatalog struct {
 	done     map[string]bool
 	listErrs int
 	attempts map[string]int
+	times    map[string][]time.Time
 	listed   int
 }
 
@@ -102,6 +104,7 @@ func (c *fakeBackfillCatalog) process(_ context.Context, key string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.attempts[key]++
+	c.times[key] = append(c.times[key], time.Now())
 	if c.failing[key] > 0 {
 		c.failing[key]--
 		return errors.New("synthetic failure for " + key)
@@ -112,7 +115,8 @@ func (c *fakeBackfillCatalog) process(_ context.Context, key string) error {
 
 func newFakeBackfillCatalog(keys ...string) *fakeBackfillCatalog {
 	return &fakeBackfillCatalog{
-		keys: keys, failing: map[string]int{}, done: map[string]bool{}, attempts: map[string]int{},
+		keys: keys, failing: map[string]int{}, done: map[string]bool{},
+		attempts: map[string]int{}, times: map[string][]time.Time{},
 	}
 }
 
@@ -121,6 +125,31 @@ func newTestBackfill(catalog *fakeBackfillCatalog, page int, drain bool) *Backfi
 		Name: "test", Page: page, IdleDelay: time.Millisecond, DrainOnce: drain,
 		List: catalog.list, Key: func(key string) string { return key }, Process: catalog.process,
 	}
+}
+
+func boundBackfillLists(t *testing.T, backfill *Backfill[string], cancel context.CancelFunc) {
+	t.Helper()
+	const limit = 100000
+	var calls atomic.Int64
+	list := backfill.List
+	backfill.List = func(ctx context.Context, after string, page int) ([]string, error) {
+		if calls.Add(1) > limit {
+			cancel()
+			return nil, context.Canceled
+		}
+		return list(ctx, after, page)
+	}
+	if revision := backfill.WriteRevision; revision != nil {
+		var revisions atomic.Int64
+		backfill.WriteRevision = func() uint64 {
+			if revisions.Add(1) > limit {
+				cancel()
+			}
+			return revision()
+		}
+		t.Cleanup(func() { assert.LessOrEqual(t, revisions.Load(), int64(limit), "backfill checked revision too often") })
+	}
+	t.Cleanup(func() { assert.LessOrEqual(t, calls.Load(), int64(limit), "backfill listed too often") })
 }
 
 func TestBackfillSettlesUntilWriteRevisionChanges(t *testing.T) {
@@ -179,6 +208,40 @@ func TestBackfillSettlesUntilWriteRevisionChanges(t *testing.T) {
 			require.Equal(t, listed, listCount(), "settling the supervisor does not relist an unchanged catalog")
 		})
 	})
+	t.Run("retry due", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			catalog := newFakeBackfillCatalog("m")
+			catalog.failing["m"] = 1000
+			backfill := newTestBackfill(catalog, 1, false)
+			backfill.IdleDelay = time.Second
+			backfill.WriteRevision = func() uint64 { return 0 }
+			ctx, cancel := context.WithCancel(t.Context())
+			boundBackfillLists(t, backfill, cancel)
+			done := make(chan error, 1)
+			go func() { done <- backfill.Run(ctx) }()
+			time.Sleep(12 * time.Minute)
+			synctest.Wait()
+			catalog.mu.Lock()
+			listed, attempts := catalog.listed, catalog.attempts["m"]
+			catalog.mu.Unlock()
+			time.Sleep(8 * time.Minute)
+			synctest.Wait()
+			catalog.mu.Lock()
+			listedAfter := catalog.listed
+			catalog.mu.Unlock()
+			time.Sleep(2 * time.Minute)
+			synctest.Wait()
+			catalog.mu.Lock()
+			listedRetry, attemptsAfter := catalog.listed, catalog.attempts["m"]
+			catalog.mu.Unlock()
+			cancel()
+			require.ErrorIs(t, <-done, context.Canceled)
+			require.Equal(t, 8, attempts)
+			assert.Equal(t, listed, listedAfter, "a pending retry should not cause catalog reads")
+			assert.Equal(t, 9, attemptsAfter, "the due retry wakes the lane")
+			assert.Equal(t, 2, listedRetry-listedAfter, "a failed retry needs only one scan")
+		})
+	})
 }
 
 func TestBackfillCapsIdleDelay(t *testing.T) {
@@ -196,6 +259,99 @@ func TestBackfillCapsIdleDelay(t *testing.T) {
 		require.ErrorIs(t, <-done, context.Canceled)
 		assert.Equal(t, 11, catalog.listed, "an empty scan waits at most one second")
 	})
+}
+
+func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
+	t.Parallel()
+	t.Run("with revision", func(t *testing.T) {
+		t.Parallel()
+		catalog := newBackedOffCatalog(2999)
+		synctest.Test(t, func(t *testing.T) {
+			backfill := newTestBackfill(catalog, 10, false)
+			backfill.IdleDelay = time.Second
+			var revision atomic.Uint64
+			backfill.WriteRevision = revision.Load
+			ctx, cancel := context.WithCancel(t.Context())
+			boundBackfillLists(t, backfill, cancel)
+			done := make(chan error, 1)
+			go func() { done <- backfill.Run(ctx) }()
+			defer func() {
+				cancel()
+				assert.ErrorIs(t, <-done, context.Canceled)
+			}()
+			attempts := func() int {
+				catalog.mu.Lock()
+				defer catalog.mu.Unlock()
+				return catalog.attempts["m2998"]
+			}
+			for seconds := 0; seconds < 1000 && attempts() < 8; seconds++ {
+				time.Sleep(time.Second)
+				synctest.Wait()
+			}
+			require.Equal(t, 8, attempts())
+			time.Sleep(5 * time.Minute)
+			synctest.Wait()
+			catalog.mu.Lock()
+			catalog.keys = append(catalog.keys, "z")
+			catalog.mu.Unlock()
+			revision.Add(1)
+			time.Sleep(30 * time.Second)
+			synctest.Wait()
+			catalog.mu.Lock()
+			processed := catalog.done["z"]
+			catalog.mu.Unlock()
+			assert.True(t, processed, "new target should be processed within 30 seconds")
+		})
+		for i, at := range catalog.times["m2998"][1:] {
+			delay := min(backfillFirstRetryDelay<<min(i, 7), backfillMaxRetryDelay)
+			assert.GreaterOrEqual(t, at.Sub(catalog.times["m2998"][i]), delay)
+		}
+	})
+	t.Run("without revision", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			catalog := newBackedOffCatalog(3000)
+			backfill := newTestBackfill(catalog, 50, false)
+			backfill.IdleDelay = time.Second
+			ctx, cancel := context.WithCancel(t.Context())
+			boundBackfillLists(t, backfill, cancel)
+			done := make(chan error, 1)
+			go func() { done <- backfill.Run(ctx) }()
+			defer func() {
+				cancel()
+				assert.ErrorIs(t, <-done, context.Canceled)
+			}()
+			time.Sleep(12 * time.Minute)
+			synctest.Wait()
+			catalog.mu.Lock()
+			before := catalog.listed
+			catalog.mu.Unlock()
+			time.Sleep(30 * time.Second)
+			synctest.Wait()
+			catalog.mu.Lock()
+			listed := catalog.listed - before
+			catalog.keys = append(catalog.keys, "z")
+			catalog.mu.Unlock()
+			time.Sleep(30 * time.Second)
+			synctest.Wait()
+			catalog.mu.Lock()
+			processed := catalog.done["z"]
+			catalog.mu.Unlock()
+			assert.LessOrEqual(t, listed, 150, "deferred pages should be paced")
+			assert.True(t, processed, "new work should still be reached promptly")
+		})
+	})
+}
+
+// newBackedOffCatalog lists n targets that keep failing.
+func newBackedOffCatalog(n int) *fakeBackfillCatalog {
+	catalog := newFakeBackfillCatalog()
+	for i := range n {
+		key := fmt.Sprintf("m%04d", i)
+		catalog.keys = append(catalog.keys, key)
+		catalog.failing[key] = 1000
+	}
+	return catalog
 }
 
 func TestBackfillBusyKeepsListingUntilReleased(t *testing.T) {
@@ -406,7 +562,15 @@ func TestBackfillRetrySetDropsTargetsAbsentFromCompletedScan(t *testing.T) {
 	retries.seen("present")
 	retries.retainSeen()
 	assert.Equal(t, []string{"present"}, retryKeys(retries))
-	assert.Equal(t, 5*time.Second, retries.waitDelay(now, time.Second))
+}
+
+func TestBackfillRetrySetWaitDelay(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, time.August, 30, 12, 0, 0, 0, time.UTC)
+	retries := newBackfillRetrySet()
+	retries.failed("target", now)
+	assert.Equal(t, time.Second, retries.waitDelay(now, time.Second))
+	assert.Equal(t, 5*time.Second, retries.waitDelay(now, time.Minute))
 }
 
 func retryKeys(retries backfillRetrySet) []string {
