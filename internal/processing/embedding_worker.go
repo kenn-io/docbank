@@ -426,11 +426,12 @@ func (holds *embeddingAuthorizationHolds) resolve(key embeddingCredential, deadl
 	}
 }
 
-func (holds *embeddingAuthorizationHolds) nextRetry(next time.Time) time.Time {
+// Expired holds still report failures but must not schedule immediate scans.
+func (holds *embeddingAuthorizationHolds) nextRetry(now, next time.Time) time.Time {
 	holds.mu.Lock()
 	defer holds.mu.Unlock()
 	for key, deadline := range holds.items {
-		if !holds.hidden[key].Equal(deadline) && (next.IsZero() || deadline.Before(next)) {
+		if deadline.After(now) && !holds.hidden[key].Equal(deadline) && (next.IsZero() || deadline.Before(next)) {
 			next = deadline
 		}
 	}
@@ -666,12 +667,12 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		found := false
 
 		now := worker.clock()
-		nextRetry := worker.holds.nextRetry(time.Time{})
-		worker.reconcileAt = worker.holds.nextRetry(worker.reconcileAt)
+		nextRetry := worker.holds.nextRetry(time.Time{}, time.Time{})
+		worker.reconcileAt = worker.holds.nextRetry(now, worker.reconcileAt)
 		if !reconciled && !now.Before(worker.reconcileAt) && worker.reconcile.settled &&
 			worker.catalog.WriteRevision() == worker.reconcile.revision && (worker.reconcile.expiry.IsZero() || now.Before(worker.reconcile.expiry)) &&
 			(nextRetry.IsZero() || nextRetry.After(now)) {
-			worker.reconcileAt = worker.holds.nextRetry(now.Add(time.Minute))
+			worker.reconcileAt = worker.holds.nextRetry(now, now.Add(time.Minute))
 		}
 		if !reconciled && !now.Before(worker.reconcileAt) {
 			if !worker.reconcile.sweeping {
@@ -733,7 +734,8 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			if worker.reconcileTextDone && worker.reconcileImageDone {
 				worker.clearUnusedHolds(ctx)
 				worker.reconcileTextDone, worker.reconcileImageDone = false, false
-				worker.reconcileAt = worker.holds.nextRetry(worker.clock().Add(time.Minute))
+				now := worker.clock()
+				worker.reconcileAt = worker.holds.nextRetry(now, now.Add(time.Minute))
 				worker.reconcile.sweeping = false
 				worker.reconcile.settled = !worker.reconcile.retry
 			}

@@ -2154,6 +2154,36 @@ func TestEmbeddingWorkerIdleUntilAuthorizationRetry(t *testing.T) {
 	})
 }
 
+func TestEmbeddingWorkerWaitsAfterTransientAuthorizationProbe(t *testing.T) {
+	t.Parallel()
+	fixture := newEmbeddingWorkerFixture(t)
+	work := fixture.work("transient-probe", document.EmbeddingInputRenditionChunk, "semantic")
+	fixture.catalog.enqueue(work)
+	fixture.runtime.failures["semantic"] = []error{embeddingTransientError{}}
+	worker := fixture.worker(t)
+	worker.retryLimit = 1
+	worker.idleDelay = time.Minute
+	key := worker.holds.credentialForBinding(work.Binding)
+	worker.holds.hold(key, fixture.now)
+
+	_, err := worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, fixture.now, worker.holds.deadline(key))
+	service := &Service{embeddings: &EmbeddingRuntimeRegistry{holds: worker.holds}}
+	require.True(t, service.PendingEmbeddingRetries())
+	require.NoError(t, worker.idle(t.Context(), false))
+	require.Equal(t, time.Minute, fixture.totalWait)
+	_, err = worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	reconciliations := 0
+	for _, event := range fixture.catalog.catalogEvents() {
+		if event == "reconcile" {
+			reconciliations++
+		}
+	}
+	require.Equal(t, 1, reconciliations)
+}
+
 func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
