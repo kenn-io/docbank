@@ -173,10 +173,10 @@ func TestFaceCandidateBrowserWithholdsUnreadableReferenceMatch(t *testing.T) {
 	require.NoError(t, err)
 	face, _, err := s.CreatePhotoFace(ctx, nodes[2].CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
 	require.NoError(t, err)
-	setup := processing.FaceSetup{Service: service, Startup: func(context.Context) error { return nil }}
+	setup := processing.FaceSetup{Service: service, Startup: func(context.Context, bool, int64) error { return nil }}
 	plan, err := setup.Plan(ctx)
 	require.NoError(t, err)
-	_, err = setup.Apply(ctx, plan.Fingerprint)
+	_, err = setup.Apply(ctx, plan.Fingerprint, false, 0)
 	require.NoError(t, err)
 	worker, err := processing.NewEmbeddingWorker(processing.EmbeddingWorkerConfig{Catalog: s.Store, Authority: s.Store, Blobs: s.Blobs, GenerationBlobs: s.Blobs, Runtime: service.EmbeddingRuntimes(), Gate: api.NewOperationGate(), Owner: "browser-face-test", RetryLimit: 1, RetryBaseDelay: time.Millisecond, MaxRetryDelay: time.Second, AttemptLifetime: time.Minute, MaxRows: 100, MaxDimensions: 512, MaxVectorBlobBytes: 1 << 20, LeaseDuration: time.Minute, IdleDelay: time.Millisecond, DescriptorFingerprints: []string{descriptor.Fingerprint}})
 	require.NoError(t, err)

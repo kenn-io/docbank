@@ -1,4 +1,7 @@
 import {
+  planFaces,
+  applyFaces,
+  type LocalTextPlan,
   decideFaceCandidate,
   decidePhotoFace,
   listFaceCandidates,
@@ -109,6 +112,7 @@ export class People {
   private disposed = false;
   private cursorExpired = false;
   readonly suggestions: Suggestions = new Suggestions(this);
+  readonly faceSetup = new FaceSetup(this);
   constructor(
     readonly session: string,
     readonly onauthfailure: (cause: unknown) => void,
@@ -133,6 +137,7 @@ export class People {
     this.merge = undefined;
     this.writeError = "";
     this.suggestions.conceal();
+    this.faceSetup.conceal();
   }
   async load(query = this.query, more = false) {
     if (this.disposed) return;
@@ -159,7 +164,10 @@ export class People {
           { session: this.session, signal: request.signal },
         );
       });
-      if (!more && !this.suggestions.started) void this.suggestions.load();
+      if (!more && !this.suggestions.started) {
+        void this.suggestions.load();
+        void this.faceSetup.load();
+      }
       const page = await reading;
       if (!request.signal.aborted) {
         this.items = [
@@ -398,6 +406,89 @@ export class People {
     this.conceal();
     this.writer?.abort();
     this.suggestions.dispose();
+    this.faceSetup.dispose();
+  }
+}
+
+export class FaceSetup {
+  plan = $state.raw<LocalTextPlan>();
+  error = $state("");
+  busy = $state(false);
+  restartNeeded = $state(false);
+  restartHint = $state("");
+  private controller = new AbortController();
+  private epoch = 0;
+  private visible = false;
+  constructor(readonly people: People) {}
+  conceal() {
+    this.visible = false;
+    this.epoch++;
+    this.plan = undefined;
+    this.error = "";
+    this.restartNeeded = false;
+    this.restartHint = "";
+  }
+  async load() {
+    this.conceal();
+    this.visible = true;
+    const epoch = this.epoch;
+    try {
+      const plan = await planFaces({
+        session: this.people.session,
+        signal: this.controller.signal,
+      });
+      if (!this.controller.signal.aborted && epoch === this.epoch)
+        this.plan = plan.enabled ? undefined : plan;
+    } catch (cause) {
+      if (!this.controller.signal.aborted && epoch === this.epoch)
+        this.error = this.people.failure(cause);
+    }
+  }
+  async turnOn(restart = false) {
+    if (!this.plan || this.busy) return;
+    this.busy = true;
+    this.error = "";
+    try {
+      await applyFaces(
+        {
+          plan_fingerprint: this.plan.fingerprint,
+          consent: true,
+          download_bytes: this.plan.download_bytes,
+          ...(restart ? { restart_server: true } : {}),
+        },
+        { session: this.people.session, signal: this.controller.signal },
+      );
+      if (!this.controller.signal.aborted) {
+        // A read begun before this success must not bring back a disabled plan.
+        this.epoch++;
+        if (this.visible && this.plan) this.plan = { ...this.plan, enabled: true };
+      }
+    } catch (cause) {
+      if (!this.controller.signal.aborted && this.visible) {
+        if (
+          cause instanceof APIError &&
+          cause.code === "face_download_changed" &&
+          typeof cause.downloadBytes === "number" &&
+          Number.isSafeInteger(cause.downloadBytes) &&
+          cause.downloadBytes >= 0 &&
+          this.plan
+        ) {
+          this.plan = { ...this.plan, download_bytes: cause.downloadBytes };
+          this.error = cause.message;
+        } else if (cause instanceof APIError && cause.code === "processing_plan_changed") {
+          await this.load();
+        } else if (cause instanceof APIError && cause.code === "embedding_restart_required") {
+          this.restartNeeded = true;
+        } else if (cause instanceof APIError && cause.code === "loopback_only") {
+          this.restartHint = this.people.failure(cause);
+        } else this.error ||= this.people.failure(cause);
+      }
+    } finally {
+      if (!this.controller.signal.aborted) this.busy = false;
+    }
+  }
+  dispose() {
+    this.controller.abort();
   }
 }
 

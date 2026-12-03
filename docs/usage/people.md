@@ -82,8 +82,8 @@ assertion times.
 
 ## Face suggestions
 
-To turn on local face suggestions, run `docbank processing faces`. The command
-shows the missing download size before installing the face model. Registration
+In **Photos → People**, review the download and processing scope, then choose
+**Turn on**. You can also run `docbank processing faces` in a terminal. Registration
 and ordinary daemon startup only reuse installed files and do not approve
 downloads.
 

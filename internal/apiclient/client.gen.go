@@ -29923,13 +29923,14 @@ type DownloadExportArchiveErrorResponse = Error
 type GetExportJobEventsResponse = []byte
 
 type GetExportJobEventsErrorResponse struct {
-	BackupForget *BackupForgetReport `json:"backup_forget,omitempty"`
-	BackupPrune  *BackupPruneReport  `json:"backup_prune,omitempty"`
-	Code         *string             `json:"code,omitempty"`
-	Cursor       *string             `json:"cursor,omitempty"`
-	Detail       *string             `json:"detail,omitempty"`
-	Errors       []string            `json:"errors,omitempty"`
-	FaceIds      []string            `json:"face_ids,omitempty"`
+	BackupForget  *BackupForgetReport `json:"backup_forget,omitempty"`
+	BackupPrune   *BackupPruneReport  `json:"backup_prune,omitempty"`
+	Code          *string             `json:"code,omitempty"`
+	Cursor        *string             `json:"cursor,omitempty"`
+	Detail        *string             `json:"detail,omitempty"`
+	DownloadBytes *int64              `json:"download_bytes,omitempty"`
+	Errors        []string            `json:"errors,omitempty"`
+	FaceIds       []string            `json:"face_ids,omitempty"`
 
 	// FaceVersionIds The content version of each face in face_ids, in the same order.
 	FaceVersionIds           []string             `json:"face_version_ids,omitempty"`

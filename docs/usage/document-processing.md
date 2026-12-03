@@ -256,9 +256,9 @@ too.
 
 ## Turn on face suggestions
 
-To enable local face suggestions, run `docbank processing faces`. The command
-reviews the local processing plan and prints the missing download size before
-installing anything. The face model runs locally on photo previews and on
+In **Photos → People**, review the download and processing scope, then choose
+**Turn on**. You can also run `docbank processing faces` in a terminal to review
+the plan and download size before installing anything. The face model runs locally on photo previews and on
 detected or manually drawn face boxes. Turning it on grants ongoing consent for
 this vault, including new photos, and the daemon can start using that consent
 right away.

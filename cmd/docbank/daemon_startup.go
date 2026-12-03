@@ -17,7 +17,6 @@ import (
 	"time"
 
 	kitdaemon "go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 
 	"go.kenn.io/docbank/internal/api"
@@ -471,10 +470,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 
 	faces := &processing.FaceSetup{Service: processingService,
-		Startup: func(ctx context.Context) error {
-			_, err := localEmbeddingOrigin(ctx, embedlocal.FaceModel, nil)
-			return err
-		},
+		Startup: faceSetupStartup(localEmbeddingOrigin, stopOldEmbeddingServer),
 		OnEnabled: func() error {
 			err := jobSupervisor.StartWorker("process:face-suggestions", func(ctx context.Context) error { return processingService.FaceSuggestionBackfill(ctx, logger) })
 			if err != nil && !errors.Is(err, jobs.ErrDuplicate) {
@@ -549,6 +545,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
 		Settings:           liveSettings,
 		RestartForSettings: restartForSettings,
+		FaceDownloadBytes:  faceDownloadBytes,
 		EmailPDFStatus:     emailPDF.status,
 		StartedAt:          p.startedAt,
 		ShutdownToken:      p.shutdownToken,

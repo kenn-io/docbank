@@ -611,6 +611,7 @@ export interface Error {
   code?: string;
   cursor?: string;
   detail?: string;
+  download_bytes?: number;
   errors?: string[];
   /** @maxItems 20 */
   face_ids?: string[];
@@ -3408,8 +3409,11 @@ export interface FaceSetupApplyRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   consent: boolean;
+  /** @minimum 0 */
+  download_bytes?: number;
   /** @pattern ^[0-9a-f]{64}$ */
   plan_fingerprint: string;
+  restart_server?: boolean;
 }
 
 export interface GPSBounds {
@@ -3971,6 +3975,8 @@ export interface LocalTextTarget {
 export interface LocalTextPlan {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  download_bytes?: number;
+  enabled?: boolean;
   fingerprint: string;
   flow: ProcessingFlowHop[];
   managed: boolean;
@@ -9853,6 +9859,7 @@ export type GetExportJobEventsDefault = {
   code?: string;
   cursor?: string;
   detail?: string;
+  download_bytes?: number;
   errors?: string[];
   /** @maxItems 20 */
   face_ids?: string[];

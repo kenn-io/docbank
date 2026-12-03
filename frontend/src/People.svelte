@@ -18,6 +18,7 @@
     PersonFacePreview,
     PersonSummary,
   } from "./generated/docbank.js";
+  import { formatBytes } from "./format.js";
   import { distinctLabel } from "./personLabel.js";
   import { APIError } from "./api-transport.js";
   import PersonNamesakes, {
@@ -292,6 +293,46 @@
       {/snippet}
     </PageHeader>
   </div>
+  {#if people.faceSetup.plan || people.faceSetup.error}
+    <section class="suggestions face-setup" aria-labelledby="face-setup-title">
+      <h2 id="face-setup-title">Face suggestions</h2>
+      {#if people.faceSetup.plan?.enabled}
+        <p>
+          Face suggestions are on. Open an imported photo, choose Add face, and draw a box around
+          each face. Similar faces appear in Suggestions after processing.
+        </p>
+      {:else if people.faceSetup.plan}
+        <p>
+          {people.faceSetup.plan.download_bytes
+            ? `Downloads ${formatBytes(people.faceSetup.plan.download_bytes)} once.`
+            : "The model is already downloaded."}
+        </p>
+        <p>{people.faceSetup.plan.scope}</p>
+        {#if people.faceSetup.restartNeeded}
+          <p>The embedding helper needs a restart before face suggestions can turn on.</p>
+          {#if people.faceSetup.restartHint}
+            <p role="status">{people.faceSetup.restartHint}</p>
+          {:else}
+            <p>Restarting the shared embedding helper can interrupt requests from other apps.</p>
+            <Button
+              disabled={people.faceSetup.busy}
+              onclick={() => void people.faceSetup.turnOn(true)}
+            >
+              {#if people.faceSetup.busy}<Spinner size={14} />Restarting…{:else}Restart and turn on{/if}
+            </Button>
+          {/if}
+        {:else}
+          <Button disabled={people.faceSetup.busy} onclick={() => void people.faceSetup.turnOn()}>
+            {#if people.faceSetup.busy}<Spinner size={14} />Turning on…{:else}Turn on{/if}
+          </Button>
+        {/if}
+      {/if}
+      {#if people.faceSetup.error}<p role="alert">
+          {people.faceSetup.error}{#if !people.faceSetup.plan}
+            <Button size="sm" onclick={() => void people.faceSetup.load()}>Retry</Button>{/if}
+        </p>{/if}
+    </section>
+  {/if}
   {#if suggestions.loading || suggestions.error || suggestions.items.length}<section
       class="suggestions"
       aria-labelledby="suggestions-title"
@@ -625,6 +666,18 @@
     margin: 0 0 var(--space-3);
     font-size: var(--font-size-sm);
   }
+  .face-setup {
+    margin: 0 var(--space-7);
+    padding: var(--space-5);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+  }
+  .face-setup p:last-child {
+    margin-bottom: 0;
+  }
+  .face-setup + .suggestions {
+    margin-top: var(--space-7);
+  }
   .suggestion-row {
     list-style: none;
     margin: 0;
@@ -884,6 +937,9 @@
     }
     .people-header {
       padding-inline: var(--space-6);
+    }
+    .face-setup {
+      margin-inline: var(--space-6);
     }
   }
 </style>

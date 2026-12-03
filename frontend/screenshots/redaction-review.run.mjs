@@ -38,6 +38,14 @@ async function stopAbandonedDaemon(binary, workspace, env) {
 }
 
 try {
+  console.log("Checking the web launch file after a daemon restart");
+  run(
+    "make",
+    ["test", "TEST_PACKAGES=./cmd/docbank", "TEST_RUN=^TestRestartOpenWebOpensLaunchFile$"],
+    { ...process.env, CGO_ENABLED: "1", DOCBANK_TELEMETRY_ENABLED: "0" },
+    600_000,
+  );
+
   for (const [mode, cgo] of [
     ["cgo", "1"],
     ["purego", "0"],

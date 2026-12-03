@@ -7,6 +7,7 @@ export interface Problem {
   position?: unknown;
   errors?: unknown;
   redaction?: unknown;
+  download_bytes?: unknown;
 }
 
 export class APIError extends Error {
@@ -17,6 +18,7 @@ export class APIError extends Error {
     readonly position?: unknown,
     readonly errors: string[] = [],
     readonly redaction?: unknown,
+    readonly downloadBytes?: unknown,
   ) {
     super(message);
     this.name = "APIError";
@@ -123,6 +125,7 @@ async function send(
       problem.position,
       errors,
       problem.redaction,
+      problem.download_bytes,
     );
     requestSessionByError.set(error, session);
     throw error;

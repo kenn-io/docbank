@@ -34,6 +34,8 @@ type LocalTextApplyRequest struct {
 }
 
 type LocalTextPlan struct {
+	Enabled            *bool               `json:"enabled,omitempty"`
+	DownloadBytes      *int64              `json:"download_bytes,omitempty"`
 	Fingerprint        string              `json:"fingerprint"`
 	VaultUID           string              `json:"vault_uid"`
 	Profile            string              `json:"profile"`

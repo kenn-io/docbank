@@ -6911,6 +6911,9 @@ components:
           type: string
         detail:
           type: string
+        download_bytes:
+          format: int64
+          type: integer
         errors:
           items:
             type: string
@@ -7410,9 +7413,15 @@ components:
           type: string
         consent:
           type: boolean
+        download_bytes:
+          format: int64
+          minimum: 0
+          type: integer
         plan_fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
+        restart_server:
+          type: boolean
       required:
         - plan_fingerprint
         - consent
@@ -8691,6 +8700,11 @@ components:
           format: uri
           readOnly: true
           type: string
+        download_bytes:
+          format: int64
+          type: integer
+        enabled:
+          type: boolean
         fingerprint:
           type: string
         flow:
@@ -25537,6 +25551,9 @@ paths:
                     type: string
                   detail:
                     type: string
+                  download_bytes:
+                    format: int64
+                    type: integer
                   errors:
                     items:
                       type: string

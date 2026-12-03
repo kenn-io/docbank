@@ -61,6 +61,7 @@ type Deps struct {
 	RestartForSettings    func(context.Context) (string, error)
 	LocalText             *processing.LocalTextSetup
 	Faces                 *processing.FaceSetup
+	FaceDownloadBytes     func(context.Context) (int64, error)
 	Store                 *store.Store
 	Blobs                 *blob.Store
 	VaultRoot             string // live vault root; backup restore must remain disjoint

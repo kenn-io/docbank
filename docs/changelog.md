@@ -236,8 +236,9 @@ See the [full contribution history](https://github.com/kenn-io/docbank/compare/v
   [Find documents by person and role](usage/searching.md#find-documents-by-person-and-role).
 - Name a person in one photo and get name suggestions for unnamed faces on their
   other photos. Confirm a group of matches together, or use the People picker to
-  see similar people first. Run `docbank processing faces` to see the download
-  size, and unlock Hidden to see matches found only in Hidden photos. See
+  see similar people first. In **Photos → People**, turn on local suggestions
+  after reviewing the download size, or run `docbank processing faces`. Unlock
+  Hidden to see matches found only in Hidden photos. See
   [Face suggestions](usage/people.md#face-suggestions).
 - Find images and memes by their visible words or possible meaning through an
   opt-in image-understanding profile. It sends original JPEG, PNG, or WebP images

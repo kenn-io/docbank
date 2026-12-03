@@ -1913,10 +1913,12 @@ Boxes use normalized coordinates in the EXIF-oriented preview before authored
 rotation. API-key clients can call every face route. Browser sessions can list
 faces, create boxed faces, mark an existing person or create a person by name
 in a whole photo, and name, clear, reject, or remove a face through
-revision-fenced `name`, `retract`, `reject`, or `dismiss` decisions; they can
+revision-fenced `name`, `retract`, `reject`, or `dismiss` decisions. They can
 also clear an existing whole-photo mark with `retract`, its `assertion_id`, and
-its assertion `revision`. `withdraw_rejection` and `key` require the API key,
-and Hidden photos also require the existing unlock cookie. Replies carry
+its assertion `revision`, and review and enable face suggestions through
+`POST /api/v1/processing/faces/plans` and
+`POST /api/v1/processing/faces/setup`. `withdraw_rejection` and `key` require
+the API key, and Hidden photos also require the existing unlock cookie. Replies carry
 `Cache-Control: no-store`, and audited vault writes fail with
 `audit_mutation_unsupported`.
 [Automatic face detection](https://github.com/kenn-io/docbank/blob/main/docs/configuration.md#automatic-face-detection)
