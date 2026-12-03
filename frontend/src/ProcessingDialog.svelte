@@ -80,9 +80,12 @@
   const done = $derived(status?.state === "completed");
   const failed = $derived(status?.state === "failed" || !!status?.failure_code);
   const passwordRequired = $derived(plan?.rendition_ineligible_reason === "pdf_password_required");
+  const askPassword = $derived(
+    passwordRequired && !loading && !done && coverage?.state !== "complete",
+  );
   const canRun = $derived(
     !!plan &&
-      (!plan.rendition_ineligible_reason || (passwordRequired && !!pdfPassword)) &&
+      (!plan.rendition_ineligible_reason || (askPassword && !!pdfPassword)) &&
       !running &&
       !loading &&
       (!plan.consent_required || consented),
@@ -255,6 +258,15 @@
       ) {
         if (cause instanceof APIError && cause.code === "pdf_password_incorrect") {
           passwordError = cause.message;
+        } else if (
+          pdfPassword &&
+          cause instanceof APIError &&
+          cause.code === "rendition_source_ineligible"
+        ) {
+          await load(profileName);
+          // Plans carry no typed password, so the new one may only say the file is locked.
+          if (generation === request + 1 && passwordRequired)
+            error = ineligibleSentence(cause.code);
         } else handleFailure(cause);
       }
     } finally {
@@ -427,12 +439,12 @@
           <ArchiveIcon size={15} aria-hidden="true" /><span>{keptSentence(plan, purpose)}</span>
         </li>
       </ul>
-      {#if plan.rendition_ineligible_reason && (!passwordRequired || !done)}
+      {#if plan.rendition_ineligible_reason && (!passwordRequired || askPassword)}
         <p class="warning" data-kit-tone="warning">
           {ineligibleSentence(plan.rendition_ineligible_reason)}
         </p>
       {/if}
-      {#if passwordRequired && !done}
+      {#if askPassword}
         <form
           onsubmit={(event) => {
             event.preventDefault();
@@ -456,7 +468,7 @@
           />
         </form>
       {/if}
-      {#if (!plan.rendition_ineligible_reason || passwordRequired) && plan.consent_required}
+      {#if (!plan.rendition_ineligible_reason || askPassword) && plan.consent_required}
         <Checkbox
           bind:checked={consented}
           disabled={running}
