@@ -65,19 +65,7 @@ func TestVectorIndexPublicationPendingSkipsOversizedSource(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, pending)
 
-	var nodes []int64
-	for i := range 8 {
-		hash := hashVectorIndexTest(fmt.Sprintf("oversized-source-%d", i))
-		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("oversized-source-%d.pdf", i), hash, 20, "application/pdf")
-		require.NoError(t, err)
-		member := embeddingSetFixture(t.Context(), s, node.CurrentVersionID, record.ProcessingProfileFingerprint, document.EmbeddingInputOriginalFile, record.BindingID, "")
-		require.NoError(t, s.StageEmbeddingSet(t.Context(), member))
-		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-			FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: member.BindingID, InputKind: member.InputKind},
-			SetID: member.ID, VectorSpaceID: member.VectorSpace.ID, ProcessingProfileFingerprint: member.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
-		}))
-		nodes = append(nodes, node.ID)
-	}
+	publishVectorIndexMembersForTest(t, s, record, 9)
 	source, err = s.CaptureVectorIndexSource(t.Context(), source.VectorSpaceID)
 	require.NoError(t, err)
 	require.Len(t, source.Members, 9)
@@ -93,7 +81,7 @@ func TestVectorIndexPublicationPendingSkipsOversizedSource(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, pending)
 
-	_, _, err = s.Trash(t.Context(), nodes[0], UnconditionalRev)
+	_, _, err = s.TrashPath(t.Context(), "/member-000001.pdf")
 	require.NoError(t, err)
 	pending, err = s.VectorIndexPublicationPending(t.Context(), source.VectorSpaceID)
 	require.NoError(t, err)
