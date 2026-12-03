@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 	"net"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -1132,11 +1130,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
 			}
 			if classification == EmbeddingProviderAuthorization {
-				heldKey := global
-				if providerErr, ok := errors.AsType[*openaicompat.ProviderError](err); ok && providerErr.StatusCode == http.StatusForbidden {
-					heldKey = key
-				}
-				worker.holds.hold(heldKey, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
+				worker.holds.hold(global, worker.clock().UTC().Add(embeddingRejectedKeyRetry))
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, err
 			}
 			if classification != EmbeddingProviderTransient {

@@ -125,7 +125,7 @@ func TestEmbeddingHoldScopesProviderRefusal(t *testing.T) {
 		status         int
 		otherEndpoint  bool
 		otherModelRuns bool
-	}{{"forbidden", 403, false, true}, {"unauthorized", 401, false, false}, {"other endpoint", 401, true, true}} {
+	}{{"forbidden", 403, false, false}, {"unauthorized", 401, false, false}, {"forbidden other endpoint", 403, true, true}, {"unauthorized other endpoint", 401, true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newEmbeddingWorkerFixture(t)
