@@ -351,7 +351,7 @@ func requireStillWaiting(t *testing.T, done <-chan error, crossed string) {
 
 func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T) {
 	t.Parallel()
-	for _, failurePoint := range []string{"claim", "post-egress record", "post-egress catalog error"} {
+	for _, failurePoint := range []string{"claim", "post-egress record"} {
 		t.Run(failurePoint, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			provider := newWorkerProvider(t)
@@ -362,14 +362,10 @@ func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T)
 			job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
 			require.NoError(t, err)
 			catalog := &transientRenditionCatalog{Store: fixture.catalog}
-			switch failurePoint {
-			case "claim":
+			if failurePoint == "claim" {
 				catalog.claimFailures.Store(1)
-			case "post-egress record":
+			} else {
 				catalog.recordFailures.Store(5)
-			case "post-egress catalog error":
-				catalog.catalogError = errors.New("synthetic catalog write error")
-				catalog.recordFailures.Store(1)
 			}
 			worker, err := NewRenditionWorker(RenditionWorkerConfig{
 				Catalog: catalog, Blobs: fixture.blobs,

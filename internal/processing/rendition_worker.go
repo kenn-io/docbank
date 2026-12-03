@@ -265,8 +265,6 @@ type renditionWorkerFatalError struct{ cause error }
 type renditionWorkerRetryableError struct{ cause error }
 type renditionArtifactCatalogError struct{ error }
 
-func (err *renditionArtifactCatalogError) Unwrap() error { return err.error }
-
 var errRenditionLeaseStopped = errors.New("rendition lease heartbeat stopped")
 
 func (err *renditionWorkerFatalError) Error() string     { return err.cause.Error() }
