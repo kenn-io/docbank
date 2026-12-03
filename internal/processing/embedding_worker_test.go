@@ -2107,6 +2107,7 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 }
 
 func TestEmbeddingWorkerConcurrentExpiredAuthorizationRetry(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		first := newEmbeddingWorkerFixture(t)
 		second := newEmbeddingWorkerFixture(t)
@@ -2139,6 +2140,7 @@ func TestEmbeddingWorkerConcurrentExpiredAuthorizationRetry(t *testing.T) {
 }
 
 func TestEmbeddingWorkerIdleUntilAuthorizationRetry(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newEmbeddingWorkerFixture(t)
 		worker := fixture.worker(t)
