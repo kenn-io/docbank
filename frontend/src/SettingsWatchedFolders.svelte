@@ -1,17 +1,6 @@
 <script lang="ts" module>
   import type { Tag } from "./generated/docbank.js";
-
-  /** The App's tag catalog, which loads one page at a time. */
-  export interface TagChoices {
-    items: readonly Tag[];
-    listed: number;
-    total: number;
-    loading: boolean;
-    error: string;
-    onload: () => Promise<void>;
-    onloadmore: () => Promise<void>;
-    oncreated: () => void;
-  }
+  import type { TagChoices } from "./settingsOptions.js";
 
   function ruleText(rules: string[]): string {
     return rules.filter((rule) => !/[\r\n]/.test(rule)).join("\n");

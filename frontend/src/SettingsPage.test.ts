@@ -2,8 +2,11 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 import SettingsPage from "./SettingsPage.svelte";
-import type { TagChoices } from "./SettingsWatchedFolders.svelte";
-import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
+import {
+  settingsSectionFromHash,
+  type SearchByMeaningSetup,
+  type TagChoices,
+} from "./settingsOptions.js";
 
 type Handler = (body: Record<string, unknown>, init?: RequestInit) => Response | Promise<Response>;
 
