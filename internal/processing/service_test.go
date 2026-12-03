@@ -262,6 +262,25 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
 		require.Equal(t, 1, fake.runtime.calls())
 	})
+	synctest.Test(t, func(t *testing.T) {
+		fixture, fake, request, profile, service, version := authorizationServiceFixture(t)
+		_, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
+		require.NoError(t, err)
+		require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
+		fake.runtime.failures[request.BindingID] = []error{nil, errors.New("synthetic authorization failure")}
+		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
+		require.NoError(t, err)
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "held.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		heldVersion, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
+		require.NoError(t, err)
+		_, err = service.runEmbeddings(t.Context(), heldVersion, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
+		require.NoError(t, err)
+		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
+		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
+		require.NoError(t, err)
+		require.Equal(t, 2, fake.runtime.callCount(request.BindingID), "completed work should not call the provider again")
+	})
 }
 
 func TestProcessingServiceWaitsForEmbeddingRetryAndHonorsCancellation(t *testing.T) {
