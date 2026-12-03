@@ -21,16 +21,22 @@ import (
 	"go.kenn.io/docbank/internal/processing"
 )
 
-func runMediaUploadThroughSuppliedTranscript(tb testing.TB, size int64, digest string) {
+func runMediaUploadThroughSuppliedTranscript(tb testing.TB, size int64, digest string) func() {
 	tb.Helper()
 	var worker renditionTestWorker
 	ts, catalog := newTestServer(tb, configureMediaTestServiceWith(tb, mediaTestOptions{Worker: &worker}))
-	defer func() {
+	cleanup := func() {
 		ts.Close()
 		catalog.Server.Close()
 		_ = catalog.Blobs.Close()
 		_ = catalog.Close()
 		_ = os.RemoveAll(filepath.Dir(catalog.DBPath))
+	}
+	failed := true
+	defer func() {
+		if failed {
+			cleanup()
+		}
 	}()
 	client := daemonconn.New(ts.URL, testAPIKey)
 	metadata := api.MediaSuppliedMetadata{
@@ -76,6 +82,8 @@ func runMediaUploadThroughSuppliedTranscript(tb testing.TB, size int64, digest s
 	metadata.ByteLength = (4 << 30) + 1
 	_, err = client.SubmitSuppliedMedia(tb.Context(), metadata, strings.NewReader("unused"))
 	require.ErrorContains(tb, err, "byte_limit")
+	failed = false
+	return cleanup
 }
 
 func TestMediaUploadThroughSuppliedTranscript(t *testing.T) {
@@ -84,7 +92,8 @@ func TestMediaUploadThroughSuppliedTranscript(t *testing.T) {
 	hash := sha256.New()
 	_, err := io.Copy(hash, mediatest.SizedWAV(size))
 	require.NoError(t, err)
-	runMediaUploadThroughSuppliedTranscript(t, size, hex.EncodeToString(hash.Sum(nil)))
+	cleanup := runMediaUploadThroughSuppliedTranscript(t, size, hex.EncodeToString(hash.Sum(nil)))
+	defer cleanup()
 }
 
 func TestMediaHTTPUsesSmallerConfiguredCeiling(t *testing.T) {
@@ -135,7 +144,10 @@ func BenchmarkMediaUploadFourGiB(b *testing.B) {
 		b.SetBytes(size)
 		b.ReportAllocs()
 		for b.Loop() {
-			runMediaUploadThroughSuppliedTranscript(b, size, digest)
+			cleanup := runMediaUploadThroughSuppliedTranscript(b, size, digest)
+			b.StopTimer()
+			cleanup()
+			b.StartTimer()
 		}
 		var memory runtime.MemStats
 		runtime.ReadMemStats(&memory)

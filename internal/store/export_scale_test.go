@@ -102,6 +102,14 @@ func BenchmarkExportScale(b *testing.B) {
 			planElapsed += time.Since(start)
 			roleBytes, metadataBytes = plan.RoleBytes, plan.MetadataBytes
 			iterations++
+
+			b.StopTimer()
+			_, err = s.db.ExecContext(b.Context(), `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
+			require.NoError(b, err)
+			_, err = s.db.ExecContext(b.Context(), `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
+			require.NoError(b, err)
+			require.NoError(b, s.CleanupExportAuthority(b.Context()))
+			b.StartTimer()
 		}
 		if iterations > 0 {
 			b.ReportMetric(float64(sourceElapsed.Microseconds())/float64(iterations)/1000, "source-ms/op")
