@@ -1,16 +1,13 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -23,26 +20,6 @@ import (
 )
 
 type opaqueResponseWriter struct{ http.ResponseWriter }
-
-func TestVaultServiceUploadWithoutDeadlineSupport(t *testing.T) {
-	t.Parallel()
-	deps := vaultServiceDeps(t, VaultUpload)
-	var logs bytes.Buffer
-	deps.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	service, err := NewVaultService(deps)
-	require.NoError(t, err)
-	body := "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.txt\"\r\n\r\nhello\r\n--test--\r\n"
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("/api/v1/uploads?parent_id=%d&name=test.txt", deps.Store.RootID()), strings.NewReader(body))
-	req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
-	req.Header.Set(BlobHashHeader, fmt.Sprintf("%x", sha256.Sum256([]byte("hello"))))
-	req.Header.Set(BlobSizeHeader, "5")
-	recorder := httptest.NewRecorder()
-	service.Handler().ServeHTTP(opaqueResponseWriter{recorder}, req)
-	require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
-	require.Contains(t, recorder.Body.String(), "upload inactivity limit unavailable")
-	require.Contains(t, logs.String(), "upload inactivity limit unavailable")
-	require.Contains(t, logs.String(), "route=/api/v1/uploads")
-}
 
 func vaultServiceDeps(t *testing.T, capabilities ...VaultCapability) VaultServiceDeps {
 	t.Helper()

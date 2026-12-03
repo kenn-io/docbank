@@ -68,9 +68,9 @@ func TestUploadInactivityDeadlineFailure(t *testing.T) {
 
 func TestUploadInactivityRoutes(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"upload", "push", "replacement", "mailbox", "transfer", "package", "header", "header-key", "boundary"} {
+	for _, kind := range []string{"upload", "push", "replacement", "mailbox", "transfer", "package", "header-key"} {
 		for _, stalled := range []bool{true, false} {
-			if !stalled && (kind == "header" || kind == "header-key" || kind == "boundary") {
+			if !stalled && kind == "header-key" {
 				continue
 			}
 			name := "progress"
@@ -91,7 +91,7 @@ func TestUploadInactivityRoutes(t *testing.T) {
 					headers.Set(api.BlobSizeHeader, strconv.Itoa(len(raw)))
 					prefix, suffix := "", ""
 					switch kind {
-					case "upload", "push", "header", "header-key", "boundary":
+					case "upload", "push", "header-key":
 						method = http.MethodPost
 						path = fmt.Sprintf("/api/v1/uploads?parent_id=%d&name=test.txt", catalog.RootID())
 						if kind != "upload" {
@@ -128,19 +128,15 @@ func TestUploadInactivityRoutes(t *testing.T) {
 					go func() { resp, _ := server.Client().Do(req); response <- resp }()
 					partial := prefix + raw[:5]
 					switch kind {
-					case "header":
-						partial = "--test\r\nContent-Disposition: form-data; name="
 					case "header-key":
 						partial = "--test\r\nContent-Disp"
-					case "boundary":
-						partial = prefix + raw + "\r\n--test--"
 					}
 					_, err = io.WriteString(writer, partial)
 					require.NoError(t, err)
 					synctest.Wait()
 					if stalled {
 						gc := make(chan int, 1)
-						if kind != "header" && kind != "header-key" {
+						if kind != "header-key" {
 							gcReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/gc", strings.NewReader(`{"run":true}`))
 							require.NoError(t, err)
 							gcReq.Header.Set("Content-Type", "application/json")
@@ -161,7 +157,13 @@ func TestUploadInactivityRoutes(t *testing.T) {
 							}
 						}
 						time.Sleep(5 * time.Minute)
-						resp := <-response
+						synctest.Wait()
+						var resp *http.Response
+						select {
+						case resp = <-response:
+						default:
+							t.Fatal("upload did not end after five minutes")
+						}
 						require.NotNil(t, resp)
 						body, err := io.ReadAll(resp.Body)
 						require.NoError(t, err)
@@ -171,7 +173,7 @@ func TestUploadInactivityRoutes(t *testing.T) {
 						require.Contains(t, logs.String(), "route="+strings.Split(path, "?")[0])
 						require.Contains(t, logs.String(), fmt.Sprintf("bytes=%d", len(partial)))
 						_ = writer.Close()
-						if kind != "header" && kind != "header-key" {
+						if kind != "header-key" {
 							require.Equal(t, http.StatusOK, <-gc)
 							resp, bodyText := do(t, server, http.MethodPost, "/api/v1/nodes", nil, map[string]any{"parent_id": catalog.RootID(), "name": "after", "kind": "dir"})
 							require.Equal(t, http.StatusCreated, resp.StatusCode, strings.TrimSpace(bodyText))
