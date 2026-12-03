@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -237,9 +238,15 @@ func TestServeAllowsMissingWatchSourceWithFilesystemStore(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &preview))
 	_, err = runCLI(t, "storage", "add", "--run", "--token", preview.PreviewToken)
 	require.NoError(t, err)
+	connection, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	_, err = connection.API().AddSettingsWatch(t.Context(), &apiclient.AddSettingsWatchRequestOptions{Body: &config.WatchSettings{
+		Name: "inbox", Source: filepath.Join(t.TempDir(), "missing"), Destination: "/inbox",
+		Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, connection.Close())
 	stop()
-	watch := "\n[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(filepath.ToSlash(filepath.Join(t.TempDir(), "missing"))) + "\ndestination = \"/inbox\"\n"
-	require.NoError(t, os.WriteFile(configPath, []byte(binding+watch), 0o600))
 	startServe(t)
 	waitForDaemon(t, home)
 }
