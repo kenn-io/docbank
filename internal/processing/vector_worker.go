@@ -51,8 +51,14 @@ type IndexWorkerConfig struct {
 	// Mutate admits short-lived work through the owner's maintenance gate.
 	// An exclusively owned restore target may execute the callback directly.
 	Mutate func(context.Context, func() error) error
-	// Retryable classifies transient errors for Run; nil makes errors terminal.
-	Retryable     func(error) bool
+	// Retryable reports errors after which Run scans again after a backoff;
+	// nil makes errors terminal.
+	Retryable func(error) bool
+	// Transient reports errors that a later attempt fixes, such as a busy or
+	// unavailable store. Such an error stops a scan instead of being reported
+	// for one space, and does not replace a generation an in-place update
+	// failed on. nil treats no error as transient.
+	Transient     func(error) bool
 	ReadVectorSet func(context.Context, store.VectorIndexMember) ([]byte, error)
 	Catalog       VectorIndexCatalog
 	Owner         string
@@ -71,6 +77,7 @@ type indexBuildCall struct {
 type IndexWorker struct {
 	mutate        func(context.Context, func() error) error
 	retryable     func(error) bool
+	transient     func(error) bool
 	readVectorSet func(context.Context, store.VectorIndexMember) ([]byte, error)
 	catalog       VectorIndexCatalog
 	owner         string
@@ -106,7 +113,7 @@ func NewIndexWorker(config IndexWorkerConfig) (*IndexWorker, error) {
 	if config.Clock == nil {
 		config.Clock = time.Now
 	}
-	return &IndexWorker{mutate: config.Mutate, retryable: config.Retryable, readVectorSet: config.ReadVectorSet, catalog: config.Catalog, owner: config.Owner,
+	return &IndexWorker{mutate: config.Mutate, retryable: config.Retryable, transient: config.Transient, readVectorSet: config.ReadVectorSet, catalog: config.Catalog, owner: config.Owner,
 		buildLease: config.BuildLease, readerLease: config.ReaderLease,
 		idleDelay: config.IdleDelay, clock: config.Clock,
 		inflight: make(map[string]*indexBuildCall)}, nil
@@ -214,7 +221,7 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string) (_
 // generation is unusable, rather than because of the source, the claim, or a
 // transient condition a retry fixes.
 func (worker *IndexWorker) rebuildAfter(ctx context.Context, err error) bool {
-	if ctx.Err() != nil || worker.retryable != nil && worker.retryable(err) {
+	if ctx.Err() != nil || worker.transient != nil && worker.transient(err) {
 		return false
 	}
 	if _, missing := errors.AsType[*unavailableVectorSourceError](err); missing {
@@ -499,7 +506,7 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 			errors.Is(err, store.ErrVectorIndexBuildFenced) || errors.Is(err, store.ErrVectorIndexSourceStale) {
 			continue
 		}
-		if ctx.Err() != nil || worker.retryable != nil && worker.retryable(err) {
+		if ctx.Err() != nil || worker.transient != nil && worker.transient(err) {
 			return fmt.Errorf("rebuilding vector index %s: %w", space, err)
 		}
 		// One broken space must not stop indexing for the others. The next

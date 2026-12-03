@@ -179,6 +179,7 @@ func TestIndexWorkerRebuildsUnusableGenerationOnce(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			catalog, space := newIndexCatalogFixture(t)
 			worker := newIndexWorkerForTest(t, catalog)
+			retryEverything(worker)
 			first, err := worker.Rebuild(t.Context(), space)
 			require.NoError(t, err)
 			added := catalog.addMember(t, space, "added", [][]float64{{1, 1}})
@@ -256,7 +257,9 @@ func TestIndexWorkerScanSkipsBrokenSpace(t *testing.T) {
 				catalog, healthy, broken, brokenMember := newTwoSpaceCatalog(t)
 				testCase.arrange(catalog, brokenMember)
 				supervisor := jobs.New(t.Context(), nil)
-				require.NoError(t, supervisor.StartWorker("vector-index", newIndexWorkerForTest(t, catalog).Run))
+				worker := newIndexWorkerForTest(t, catalog)
+				retryEverything(worker)
+				require.NoError(t, supervisor.StartWorker("vector-index", worker.Run))
 				synctest.Wait()
 
 				snapshot := supervisor.Snapshot()
@@ -270,16 +273,16 @@ func TestIndexWorkerScanSkipsBrokenSpace(t *testing.T) {
 			})
 		})
 	}
-	t.Run("retryable error aborts the scan", func(t *testing.T) {
+	t.Run("transient error aborts the scan", func(t *testing.T) {
 		catalog, healthy, broken, brokenMember := newTwoSpaceCatalog(t)
 		transient := errors.New("synthetic busy database")
 		catalog.readErrs = map[string]error{brokenMember.PayloadBlobHash: transient}
 		worker := newIndexWorkerForTest(t, catalog)
-		worker.retryable = func(err error) bool { return errors.Is(err, transient) }
+		worker.transient = func(err error) bool { return errors.Is(err, transient) }
 		err := worker.scan(t.Context())
 		require.ErrorIs(t, err, transient)
 		assert.Contains(t, err.Error(), broken)
-		assert.NotContains(t, catalog.active, healthy, "the scan stops at the retryable failure")
+		assert.NotContains(t, catalog.active, healthy, "the scan stops at the transient failure")
 	})
 }
 
@@ -404,6 +407,13 @@ func newIndexWorkerForTest(t *testing.T, catalog *fakeIndexCatalog) *IndexWorker
 		ReaderLease: time.Minute, IdleDelay: time.Millisecond})
 	require.NoError(t, err)
 	return worker
+}
+
+// retryEverything gives worker the daemon's retry policy, under which Run
+// retries every error. Generation replacement and per-space isolation must
+// still work, because they follow the narrower Transient classification.
+func retryEverything(worker *IndexWorker) {
+	worker.retryable = func(error) bool { return true }
 }
 
 func (c *fakeIndexCatalog) VectorIndexAvailable(context.Context) (bool, error) {
