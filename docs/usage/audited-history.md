@@ -38,7 +38,7 @@ limits.
 
 ![The Docbank web application showing independently verified permanent audit evidence for a synthetic vault.](https://docbank.ai/assets/generated/web-audit-evidence.png)
 
-Remove replacement links and clear effective windows before enabling audit. Both operations accept trashed files by ID. See [Document validity](organizing.md#document-validity).
+Remove replacement links and clear effective windows before enabling audit. Both operations accept trashed files by ID. See [Document validity](organizing.md).
 
 ## Review before enabling
 
