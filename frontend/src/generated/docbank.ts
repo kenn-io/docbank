@@ -9256,6 +9256,10 @@ export interface TrashPage {
   readonly $schema?: string;
   items: Node[];
   limit: number;
+  /** ID to use as after_id for the next page */
+  next_id?: number;
+  /** Timestamp to use as after_trashed_at for the next page */
+  next_trashed_at?: string;
   offset: number;
   total: number;
 }
@@ -10698,14 +10702,25 @@ live_only?: boolean;
 
 export type ListTrashParams = {
 /**
+ * Maximum items to return; 0 returns all roots without grouping
  * @minimum 0
  * @maximum 1000
  */
 limit?: number;
 /**
+ * Number of items to skip; cannot be combined with after_trashed_at and after_id
  * @minimum 0
  */
 offset?: number;
+/**
+ * Timestamp from next_trashed_at; supply with after_id and a positive limit
+ */
+after_trashed_at?: string;
+/**
+ * ID from next_id; supply with after_trashed_at and a positive limit
+ * @minimum 0
+ */
+after_id?: number;
 };
 
 export type UploadFileParams = {

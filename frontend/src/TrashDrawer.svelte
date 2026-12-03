@@ -1,7 +1,7 @@
 <script lang="ts">
   import DrawerShell from "./DrawerShell.svelte";
   import * as generated from "./generated/docbank.js";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import FileIcon from "@lucide/svelte/icons/file";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
@@ -25,6 +25,11 @@
   let { session, currentSession, onclose, onrestored, onauthfailure }: Props = $props();
 
   let page = $state<TrashPage | null>(null);
+  const pageSize = 100;
+  type Cursor = { after_trashed_at: string; after_id: number };
+  let cursors: (Cursor | undefined)[] = [undefined];
+  let pageIndex = $state(0);
+  let body: HTMLDivElement;
   let loading = $state(true);
   let error = $state("");
   let restoring = $state(0);
@@ -37,15 +42,29 @@
     };
   });
 
-  async function refresh(): Promise<void> {
+  async function refresh(at = pageIndex, boundaries = cursors): Promise<void> {
     if (generation < 0) return;
     const request = ++generation;
     loading = true;
     error = "";
     try {
-      const next = await generated.listTrash({ limit: 1000, offset: 0 }, { session });
+      const read = (cursor?: Cursor) =>
+        generated.listTrash({ limit: pageSize, ...cursor }, { session });
+      let next = await read(boundaries[at]);
       if (request !== generation) return;
+      if (next.items.length === 0 && at > 0) {
+        at = 0;
+        next = await read();
+        if (request !== generation) return;
+      }
+      const changedPage = at !== pageIndex;
       page = next;
+      pageIndex = at;
+      cursors = boundaries.slice(0, at + 1);
+      if (changedPage) {
+        await tick();
+        if (request === generation) body.scrollIntoView?.({ block: "start" });
+      }
     } catch (cause) {
       if (request !== generation) return;
       if (cause instanceof APIError && cause.status === 401) {
@@ -83,6 +102,14 @@
       restoring = 0;
     }
   }
+
+  function nextPage(): void {
+    if (!page?.next_id || !page.next_trashed_at) return;
+    void refresh(pageIndex + 1, [
+      ...cursors,
+      { after_trashed_at: page.next_trashed_at, after_id: page.next_id },
+    ]);
+  }
 </script>
 
 <DrawerShell
@@ -95,14 +122,14 @@
     <IconButton
       size="sm"
       ariaLabel="Refresh recoverable trash"
-      disabled={loading}
+      disabled={loading || restoring !== 0}
       onclick={() => void refresh()}
     >
       <RefreshCwIcon size="14" aria-hidden="true" />
     </IconButton>
   {/snippet}
 
-  <div class="tool-body">
+  <div class="tool-body trash-body" bind:this={body}>
     {#if loading && !page}
       <p class="tool-muted"><Spinner size={14} /> Loading…</p>
     {:else if error && !page}
@@ -111,7 +138,7 @@
         <Button size="sm" onclick={() => void refresh()}>Try again</Button>
       </div>
     {:else if page}
-      {#if error}<p class="tool-error" role="alert">{error}</p>{/if}
+      {#if error}<p class="tool-error page-error" role="alert">{error}</p>{/if}
       {#if page.items.length === 0}
         <p class="tool-muted">Trash is empty</p>
       {:else}
@@ -137,17 +164,31 @@
                   >
                 </div>
               </div>
-              <Button size="sm" disabled={restoring !== 0} onclick={() => void restore(node)}>
+              <Button
+                size="sm"
+                disabled={loading || restoring !== 0}
+                onclick={() => void restore(node)}
+              >
                 <RotateCcwIcon size="14" aria-hidden="true" />
                 Restore
               </Button>
             </li>
           {/each}
         </ul>
-        {#if page.total > page.items.length}
-          <p class="tool-muted">
-            Newest {page.items.length} of {page.total}. Run <code>docbank trash list</code> for all.
-          </p>
+        {#if pageIndex > 0 || page.next_id}
+          <div class="tool-actions">
+            <span class="tool-muted">Page {pageIndex + 1} · {page.total} items</span>
+            <Button
+              size="sm"
+              disabled={loading || restoring !== 0 || pageIndex === 0}
+              onclick={() => void refresh(pageIndex - 1)}>Previous</Button
+            >
+            <Button
+              size="sm"
+              disabled={loading || restoring !== 0 || !page.next_id}
+              onclick={nextPage}>Next</Button
+            >
+          </div>
         {/if}
       {/if}
     {/if}
@@ -155,6 +196,21 @@
 </DrawerShell>
 
 <style>
+  /* The Trash page scrolls its title with the list, so a page change scrolls
+     past the list's top to the title. */
+  .trash-body {
+    scroll-margin-top: 100vh;
+  }
+
+  /* Stays in view beside Refresh at the top and Next at the bottom. */
+  .page-error {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: var(--space-4) 0;
+    background: var(--bg-surface);
+  }
+
   .trash-item {
     display: flex;
     align-items: center;

@@ -2028,7 +2028,15 @@ active unlock at both steps.
 Paginated `GET /trash?limit=&offset=` groups independently trashed photo
 members into one item with optional `photo_asset_id` and `photo_file_count`
 (the count of trashed files recovered together), while unpaged listing stays
-per node. Restoring any member recovers its entire group atomically, including
+per node. A paginated response with more items after it returns
+`next_trashed_at` and `next_id`. To read the next page without skipping items
+when others leave Trash, pass both as `after_trashed_at` and `after_id` with a
+positive `limit` up to 1,000 and no `offset`. The timestamp uses canonical UTC
+with nine fractional digits, and the ID must be positive. Both next fields are
+omitted on the last page. The `total` counts all current
+restorable roots, including those before the cursor.
+
+Restoring any member recovers its entire group atomically, including
 companions inside trashed folders, under the selected member's revision.
 Ordinary Documents deletion can trash one member, but permanent deletion waits
 until every connected member is trashed, old enough, and free of retention
