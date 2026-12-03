@@ -200,29 +200,6 @@ func frontmatterHashForService(value string) string {
 	return fmt.Sprintf("%064s", value)
 }
 
-func authorizationServiceFixture(t *testing.T, additionalBindings ...string) (publicationFixture, *embeddingWorkerFixture, store.EmbeddingJobRequest, configuredProfile, *Service, store.ContentVersion) {
-	t.Helper()
-	fixture, fake, _, request := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile, additionalBindings...)
-	var portable document.ProcessingProfileV1
-	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &portable))
-	_, fingerprints, err := document.CanonicalProfile(portable)
-	require.NoError(t, err)
-	profile := configuredProfile{vectorSpaces: fingerprints.VectorSpace, portable: portable, record: request.Profile,
-		embedders: make(map[string]document.EmbeddingProvider), embeddingRuntimes: make(map[string]*ProviderEmbeddingRuntime)}
-	for _, binding := range portable.Embeddings {
-		provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: binding.Name, descriptor: request.Descriptor}
-		runtime, runtimeErr := NewProviderEmbeddingRuntime(provider, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
-		require.NoError(t, runtimeErr)
-		profile.embedders[binding.Name] = provider
-		profile.embeddingRuntimes[binding.Name] = runtime
-	}
-	service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: fake.gate,
-		clock: func() time.Time { return time.Now().UTC().Add(time.Second) }, embeddings: NewEmbeddingRuntimeRegistry()}
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
-	require.NoError(t, err)
-	return fixture, fake, request, profile, service, version
-}
-
 func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -281,25 +258,6 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, announced, "completed work must still be announced while the key is held")
 		require.Equal(t, 2, fake.runtime.calls(), "completed work should not call the provider again")
-	})
-	synctest.Test(t, func(t *testing.T) {
-		fixture, fake, request, profile, service, version := authorizationServiceFixture(t)
-		_, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
-		require.NoError(t, err)
-		require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
-		fake.runtime.failures[request.BindingID] = []error{nil, errors.New("synthetic authorization failure")}
-		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "held.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
-		require.NoError(t, err)
-		heldVersion, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
-		require.NoError(t, err)
-		_, err = service.runEmbeddings(t.Context(), heldVersion, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
-		require.NoError(t, err)
-		require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-		_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
-		require.NoError(t, err)
-		require.Equal(t, 2, fake.runtime.callCount(request.BindingID), "completed work should not call the provider again")
 	})
 }
 
@@ -1059,9 +1017,26 @@ func checkProcessingServiceCompletesImageEmbedding(t *testing.T, makeFixture pho
 
 func TestProcessingServiceContinuesAfterHeldBinding(t *testing.T) {
 	t.Parallel()
-	fixture, fake, request, profile, service, version := authorizationServiceFixture(t, "later")
+	fixture, fake, _, request := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile, "later")
+	var portable document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &portable))
+	_, fingerprints, err := document.CanonicalProfile(portable)
+	require.NoError(t, err)
+	profile := configuredProfile{vectorSpaces: fingerprints.VectorSpace, portable: portable, record: request.Profile,
+		embedders: make(map[string]document.EmbeddingProvider), embeddingRuntimes: make(map[string]*ProviderEmbeddingRuntime)}
+	for _, binding := range portable.Embeddings {
+		provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: binding.Name, descriptor: request.Descriptor}
+		runtime, runtimeErr := NewProviderEmbeddingRuntime(provider, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 })
+		require.NoError(t, runtimeErr)
+		profile.embedders[binding.Name] = provider
+		profile.embeddingRuntimes[binding.Name] = runtime
+	}
+	service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: fake.gate,
+		clock: func() time.Time { return time.Now().UTC().Add(time.Second) }, embeddings: NewEmbeddingRuntimeRegistry()}
+	version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
+	require.NoError(t, err)
 	fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic refusal")}
-	_, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
+	_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 	require.NoError(t, err)
 	require.Equal(t, 1, fake.runtime.callCount("later"))
 	_, err = fixture.catalog.ActiveVectorIndexGeneration(t.Context(), profile.vectorSpaces["later"])

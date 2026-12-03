@@ -221,9 +221,6 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 	require.NoError(t, err)
 	second, err := s.EnqueueEmbeddingJob(t.Context(), secondRequest)
 	require.NoError(t, err)
-	_, _, found, err := s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker", time.Now().UTC(), 5*time.Minute, []string{firstRequest.Descriptor.Fingerprint}, []string{first.ID, second.ID})
-	require.NoError(t, err)
-	require.False(t, found, "excluded work must remain unclaimed")
 
 	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
 		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint})
@@ -1339,6 +1336,9 @@ func checkEmbeddingJobReleaseSemantics(t *testing.T, open func(*testing.T) *Stor
 	require.Equal(t, 0, claimCount())
 	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), first, at))
 	require.Equal(t, 0, claimCount())
+	_, _, found, err = s.ClaimNextEmbeddingWorkExcluding(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint}, []string{first.AttemptID})
+	require.NoError(t, err)
+	require.False(t, found, "excluded work must remain unclaimed")
 	successor, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found, "released work must be claimable before lease expiry")

@@ -48,26 +48,6 @@ func TestEmbeddingWorkerPublishesBindingsAndInputKindsIndependently(t *testing.T
 	assert.Equal(t, 3, fixture.runtime.calls())
 }
 
-func TestEmbeddingWorkerStopsLaterBatchesWhenCredentialBecomesHeld(t *testing.T) {
-	t.Parallel()
-	fixture := newEmbeddingWorkerFixture(t)
-	work := mutateEmbeddingWorkerBinding(t, fixture.work("concurrent-hold", document.EmbeddingInputRenditionChunk, "concurrent"), func(binding *document.EmbeddingBindingV1) {
-		binding.MaxBatchItems = 1
-	})
-	worker := fixture.worker(t)
-	key := worker.holds.credentialForBinding(work.Binding)
-	// Another worker's rejection lands while this call is in flight.
-	fixture.runtime.inspectInputs = func([]document.EmbeddingInput) {
-		worker.holds.hold(key, fixture.now.Add(time.Hour))
-	}
-	generation := work.InputGeneration
-	_, _, code, err := worker.executeBatches(t.Context(), EmbeddingWorkClaim{}, work, &generation, &EmbeddingAttemptReceipt{}, fixture.now)
-	require.Error(t, err)
-	require.Equal(t, store.EmbeddingFailureAuthorization, code)
-	require.Equal(t, 1, fixture.runtime.callCount(work.Binding.Name))
-	require.Equal(t, 1, fixture.catalog.authorizeCalls, "the held batch must not begin egress")
-}
-
 func TestEmbeddingWorkerFailureDoesNotDisturbSiblingPublication(t *testing.T) {
 	t.Parallel()
 	fixture := newEmbeddingWorkerFixture(t)
@@ -754,18 +734,14 @@ func (c *embeddingWorkerFakeCatalog) ReconcileEmbeddingJobs(_ context.Context, r
 	}
 	return store.EmbeddingReconcileResult{}, nil
 }
-func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
+func (c *embeddingWorkerFakeCatalog) ClaimNextEmbeddingWorkExcluding(_ context.Context, owner string, now time.Time, lease time.Duration, fingerprints, _ []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, "claim")
-	for i := 0; i < len(c.queue); {
-		work := c.queue[i]
+	for len(c.queue) > 0 {
+		work := c.queue[0]
+		c.queue = c.queue[1:]
 		key := headKey(work)
-		if slices.Contains(excluded, workerHash(key)) {
-			i++
-			continue
-		}
-		c.queue = slices.Delete(c.queue, i, i+1)
 		if _, done := c.heads[key]; done {
 			continue
 		}

@@ -1054,10 +1054,6 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				closeEmbeddingInputs(execution.Inputs)
 				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
 			}
-			if worker.holds.held(key, worker.clock().UTC()) {
-				closeEmbeddingInputs(execution.Inputs)
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, errors.New("embedding provider key retry is delayed")
-			}
 			authorized, fence, err := worker.catalog.BeginEmbeddingProviderEgress(ctx, claim, work, priorPtr, worker.clock().UTC())
 			if err != nil {
 				closeEmbeddingInputs(execution.Inputs)
