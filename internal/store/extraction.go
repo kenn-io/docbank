@@ -281,7 +281,7 @@ func (s *Store) SeedTextExtractionQueueBatched(
 				SELECT v.version_id, v.blob_hash, COALESCE(v.mime_type, ''),
 				       CASE WHEN e.blob_hash IS NULL OR e.extractor_version < $1 THEN 1 ELSE 0 END
 				FROM content_versions v
-				JOIN nodes n ON n.current_version_id = v.version_id
+				CROSS JOIN nodes n ON n.id = v.node_id AND n.current_version_id = v.version_id
 				LEFT JOIN extracted_text e
 				  ON e.blob_hash=v.blob_hash AND e.extractor=$2
 				WHERE v.version_id > $3

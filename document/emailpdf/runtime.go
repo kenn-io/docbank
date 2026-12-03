@@ -177,10 +177,25 @@ func FileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Probe executes a lightweight Chromium startup render immediately after
-// NewRuntime verified the runtime pins, avoiding a second full-tree hash of
-// the Chromium bundle and fonts directory.
-func (r *Runtime) Probe(ctx context.Context) error {
+// NewProbedRuntime constructs a pin-verified runtime, confirms host cgroup and
+// sandbox prerequisites, and runs a lightweight Chromium startup probe while
+// reusing the pin check performed by NewRuntime instead of hashing the bundle
+// and fonts trees twice.
+func NewProbedRuntime(ctx context.Context, c RuntimeConfig) (*Runtime, error) {
+	r, err := NewRuntime(c)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.CheckAvailable(ctx); err != nil {
+		return nil, err
+	}
+	if err := r.probe(ctx); err != nil {
+		return nil, fmt.Errorf("%w: Chromium startup probe failed; verify its version and allow its sandbox's nested user namespaces inside bubblewrap, including host AppArmor policy: %w", ErrUnavailable, err)
+	}
+	return r, nil
+}
+
+func (r *Runtime) probe(ctx context.Context) error {
 	_, _, err := r.render(ctx, HTML{Bytes: []byte("<!doctype html><html><body>Docbank startup probe</body></html>")}, false)
 	return err
 }

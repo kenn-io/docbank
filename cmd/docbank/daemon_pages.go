@@ -28,15 +28,14 @@ func (h *pageRuntimeHolder) Get() *pagerender.Runtime {
 	return h.current.Load()
 }
 
-func startPageRuntime(
-	cfg config.Config, supervisor *jobs.Supervisor, catalog *store.Store,
+func startPageRuntimeWorker(
+	holder *pageRuntimeHolder, cfg config.Config, supervisor *jobs.Supervisor, catalog *store.Store,
 	blobs *blob.Store, gate *api.OperationGate, logger *slog.Logger,
-) (*pageRuntimeHolder, error) {
-	if cfg.PageRuntime == nil {
-		return nil, nil //nolint:nilnil // An absent optional capability is a valid daemon configuration.
+) error {
+	if holder == nil || cfg.PageRuntime == nil {
+		return nil
 	}
-	holder := &pageRuntimeHolder{}
-	if err := supervisor.StartWorker("probe:page-runtime", func(ctx context.Context) error {
+	return supervisor.StartWorker("probe:page-runtime", func(ctx context.Context) error {
 		engine, err := pageRuntimeQualifyFunc(ctx, *cfg.PageRuntime)
 		if err != nil {
 			logger.Warn("optional page runtime unavailable", "error", err)
@@ -51,8 +50,5 @@ func startPageRuntime(
 			return err
 		}
 		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return holder, nil
+	})
 }

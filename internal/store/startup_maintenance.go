@@ -37,10 +37,37 @@ func currentParsedSchema() parsedSchema {
 	return parsedSchemaCache.parsed
 }
 
-// splitSchemaSQL separates non-unique CREATE INDEX statements from tables,
-// views, triggers, unique indexes, and other critical schema DDL. On an
-// existing current-schema database, non-unique indexes can be built
-// incrementally in the background without blocking daemon startup.
+// synchronousNonUniqueIndexes lists non-unique indexes that must exist before
+// queries run on an existing vault: indexes named in SQLite INDEXED BY hints
+// (which error with "no such index" when absent) and indexes replacing an index
+// dropped synchronously in schema.sql.
+var synchronousNonUniqueIndexes = map[string]bool{
+	"blob_packs_dead_scan":               true,
+	"blob_packs_live_scan":               true,
+	"content_versions_blob":              true,
+	"content_versions_photo_media_type":  true,
+	"content_versions_photo_size":        true,
+	"embedding_sets_content_version":     true,
+	"embedding_sets_vector_set":          true,
+	"node_tags_tag_node":                 true,
+	"nodes_live_modified":                true,
+	"nodes_live_oversized_file_names":    true,
+	"nodes_parent_name_id":               true,
+	"nodes_photo_import":                 true,
+	"nodes_photo_name":                   true,
+	"photo_change_receipts_face_version": true,
+	"photo_change_receipts_xmp_file":     true,
+	"photo_change_receipts_xmp_sidecar":  true,
+	"photo_timeline_folder":              true,
+	"photo_timeline_sort_key":            true,
+	"provenance_source_path":             true,
+}
+
+// splitSchemaSQL separates deferrable non-unique CREATE INDEX statements from
+// tables, views, triggers, unique indexes, hinted indexes, and other critical
+// schema DDL. On an existing current-schema database, deferrable non-unique
+// indexes can be built incrementally in the background without blocking daemon
+// startup.
 func splitSchemaSQL(src string) parsedSchema {
 	tokens := lexer.Lex(src)
 	var criticalStmts []string
@@ -71,7 +98,7 @@ func splitSchemaSQL(src string) parsedSchema {
 		}
 		stmtSQL := strings.TrimSpace(src[startByte:endByte])
 		if stmtSQL != "" {
-			if name, ok := nonUniqueIndexName(src, stmtTokens); ok {
+			if name, ok := nonUniqueIndexName(src, stmtTokens); ok && !synchronousNonUniqueIndexes[name] {
 				indexes = append(indexes, schemaIndexStmt{name: name, sql: stmtSQL})
 			} else {
 				criticalStmts = append(criticalStmts, stmtSQL)
@@ -212,6 +239,15 @@ func (s *Store) MissingNonUniqueIndexes(ctx context.Context) ([]string, error) {
 		names = append(names, idx.name)
 	}
 	return names, nil
+}
+
+// CleanupStaleUpgradeFiles removes leftover released-schema upgrade staging
+// files beside a current-schema SQLite database.
+func (s *Store) CleanupStaleUpgradeFiles() error {
+	if s.postgresSchema != "" || s.path == "" {
+		return nil
+	}
+	return cleanupStaleUpgradeFiles(s.path)
 }
 
 // EnsureNonUniqueIndexes builds any missing non-unique SQLite indexes from

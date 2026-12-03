@@ -344,6 +344,12 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	stop := func() { stopOnce.Do(func() { close(stopCh) }) }
 	startedAt := time.Now()
 
+	registerVault := func(v *daemonVault) {
+		vaultMu.Lock()
+		activeVault = v
+		vaultMu.Unlock()
+	}
+
 	vaultParams := daemonVaultParams{
 		rootCtx:           ctx,
 		sigCtx:            sigCtx,
@@ -359,6 +365,20 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		webURL:            webURL,
 		webLoginEnabled:   webLoginEnabled,
 		apiAddr:           addr,
+		registerVault:     registerVault,
+	}
+
+	var startupErrMu sync.Mutex
+	var startupErr error
+	recordStartupErr := func(err error) {
+		if err == nil || errors.Is(err, context.Canceled) {
+			return
+		}
+		startupErrMu.Lock()
+		if startupErr == nil {
+			startupErr = err
+		}
+		startupErrMu.Unlock()
 	}
 
 	apiHandler := &swappableHandler{}
@@ -367,22 +387,21 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		if err != nil {
 			return err
 		}
-		vaultMu.Lock()
-		activeVault = vault
-		vaultMu.Unlock()
 		apiHandler.Store(vault.srv.Handler())
 	} else {
 		upgradeState := &daemonStartupStatus{}
 		startupSrv = api.NewStartupServer(api.StartupDeps{
-			Cfg:           cfg,
-			Logger:        logger,
-			StartedAt:     startedAt,
-			ShutdownToken: shutdownToken,
-			Shutdown:      stop,
-			Tracker:       tracker,
-			Jobs:          jobSupervisor,
-			WebURL:        webURL,
-			Status:        upgradeState.State,
+			Cfg:             cfg,
+			Logger:          logger,
+			StartedAt:       startedAt,
+			ShutdownToken:   shutdownToken,
+			Shutdown:        stop,
+			Tracker:         tracker,
+			Jobs:            jobSupervisor,
+			WebURL:          webURL,
+			WebLoginEnabled: webLoginEnabled,
+			APIAddress:      addr,
+			Status:          upgradeState.State,
 		})
 		apiHandler.Store(startupSrv.Handler())
 		if err := jobSupervisor.StartWorker("maintenance:schema-upgrade", func(upgradeCtx context.Context) error {
@@ -392,17 +411,24 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 				"interrupted_recovery", upgradeStatus.Interrupted,
 			)
 			if err := prepareReleasedSchemaUpgradeFunc(upgradeCtx, layout.DBPath()); err != nil {
-				upgradeState.Fail(err)
+				if upgradeCtx.Err() == nil {
+					upgradeState.Fail("vault_upgrade_failed", err)
+					recordStartupErr(err)
+					stop()
+				}
 				return err
 			}
-			vault, err := initializeDaemonVault(vaultParams)
+			initParams := vaultParams
+			initParams.sigCtx = upgradeCtx
+			vault, err := initializeDaemonVault(initParams)
 			if err != nil {
-				upgradeState.Fail(err)
+				if upgradeCtx.Err() == nil {
+					upgradeState.Fail("vault_startup_failed", err)
+					recordStartupErr(err)
+					stop()
+				}
 				return err
 			}
-			vaultMu.Lock()
-			activeVault = vault
-			vaultMu.Unlock()
 			apiHandler.Store(vault.srv.Handler())
 			logger.Info("background released-schema database upgrade completed")
 			return nil
@@ -491,7 +517,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		ready(serveReady{tracker: tracker, jobs: jobSupervisor})
 	}
 
-	return serveDaemonHTTP(sigCtx, stopCh, servers, drainMCP, func() {
+	serveErr := serveDaemonHTTP(sigCtx, stopCh, servers, drainMCP, func() {
 		logger.Info("docbank daemon shutting down")
 		jobSupervisor.Stop()
 	}, func(drainCtx context.Context) error {
@@ -507,6 +533,10 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		}
 		return shutdownErr
 	})
+	startupErrMu.Lock()
+	bgErr := startupErr
+	startupErrMu.Unlock()
+	return errors.Join(serveErr, bgErr)
 }
 
 type servingHTTP struct {

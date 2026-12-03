@@ -30,7 +30,7 @@ func registerRedactionPublicationRoute(api huma.API, d Deps) {
 			}
 			if err = clearRequestReadDeadline(ctx); err == nil {
 				var artifactResult BatesExport
-				artifact, e := d.Processing.PublishNumberedPDF(ctx, request, d.PageRuntime)
+				artifact, e := d.Processing.PublishNumberedPDF(ctx, request, d.pageRuntime())
 				err = e
 				if err == nil {
 					artifactResult, err = batesExportDetail(ctx, d.Store, artifact)

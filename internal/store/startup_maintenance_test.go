@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -12,7 +15,118 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	docsqlite "go.kenn.io/docbank/sqlite"
 )
+
+func TestSplitSchemaSQLMatchesFullSchemaCatalog(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	fullPath := filepath.Join(t.TempDir(), "full.db")
+	splitPath := filepath.Join(t.TempDir(), "split.db")
+
+	fullDB, err := DefaultSQLiteDriver().Open(fullPath, docsqlite.OpenOptions{
+		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, fullDB.Close()) })
+	tx, err := fullDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, applySchema(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	splitDB, err := DefaultSQLiteDriver().Open(splitPath, docsqlite.OpenOptions{
+		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, splitDB.Close()) })
+	tx, err = splitDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, applyCriticalSchema(ctx, tx))
+	for _, idx := range currentParsedSchema().nonUniqueIndexes {
+		_, err := tx.ExecContext(ctx, idx.sql)
+		require.NoError(t, err, "creating deferred index %s", idx.name)
+	}
+	require.NoError(t, tx.Commit())
+
+	queryMaster := func(path string) []string {
+		db, err := DefaultSQLiteDriver().Open(path, docsqlite.OpenOptions{
+			Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
+		})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, db.Close()) }()
+		rows, err := db.QueryContext(ctx, `SELECT type, name, tbl_name FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name`)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
+		var entries []string
+		for rows.Next() {
+			var typ, name, tbl string
+			require.NoError(t, rows.Scan(&typ, &name, &tbl))
+			entries = append(entries, typ+":"+name+":"+tbl)
+		}
+		require.NoError(t, rows.Err())
+		return entries
+	}
+	assert.Equal(t, queryMaster(fullPath), queryMaster(splitPath))
+}
+
+func TestNoIndexedByHintTargetsDeferrableIndex(t *testing.T) {
+	t.Parallel()
+	indexedByPattern := regexp.MustCompile(`INDEXED BY\s+([A-Za-z0-9_]+)`)
+	photoHintPattern := regexp.MustCompile(`photoIndexHint\("([A-Za-z0-9_]+)"`)
+
+	entries, err := os.ReadDir(".")
+	require.NoError(t, err)
+	hinted := map[string]bool{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if !strings.HasSuffix(name, ".go") && name != "schema.sql" {
+			continue
+		}
+		data, err := os.ReadFile(name)
+		require.NoError(t, err)
+		for _, match := range indexedByPattern.FindAllSubmatch(data, -1) {
+			hinted[string(match[1])] = true
+		}
+		for _, match := range photoHintPattern.FindAllSubmatch(data, -1) {
+			hinted[string(match[1])] = true
+		}
+	}
+	require.NotEmpty(t, hinted)
+
+	deferred := map[string]bool{}
+	for _, idx := range currentParsedSchema().nonUniqueIndexes {
+		deferred[idx.name] = true
+	}
+	for indexName := range hinted {
+		assert.False(t, deferred[indexName], "INDEXED BY index %q must not be deferred", indexName)
+	}
+	assert.False(t, deferred["node_tags_tag_node"], "replacement for synchronously dropped node_tags_tag must not be deferred")
+
+	// Simulate a v0.17.0/v0.18.0 v48 vault missing nodes_live_oversized_file_names:
+	// deferred open must rebuild the hinted index synchronously so ListDocuments works.
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "docbank.db")
+	s, err := Open(ctx, dbPath)
+	require.NoError(t, err)
+	_, err = s.CreateFile(ctx, s.RootID(), "doc.txt", fakeHash("e1"), 4, "text/plain")
+	require.NoError(t, err)
+	_, err = s.db.ExecContext(ctx, `DROP INDEX nodes_live_oversized_file_names`)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+
+	reopened, err := OpenWithOptions(ctx, dbPath, OpenOptions{DeferBackgroundMaintenance: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	page, err := reopened.ListDocuments(ctx, DocumentCatalogQuery{
+		PathPrefix: "/", PageSize: 10,
+	}, nil, DocumentCatalogTraversalNext)
+	require.NoError(t, err)
+	assert.Len(t, page.Items, 1)
+}
 
 func TestOpenWithDeferredMaintenanceDefersNonUniqueIndexesAndKeepsUniqueIndexes(t *testing.T) {
 	t.Parallel()
@@ -23,8 +137,8 @@ func TestOpenWithDeferredMaintenanceDefersNonUniqueIndexesAndKeepsUniqueIndexes(
 	require.NoError(t, err)
 	_, err = s.CreateFile(ctx, s.RootID(), "alpha.txt", fakeHash("a1"), 5, "text/plain")
 	require.NoError(t, err)
-	// Drop one non-unique index and one unique index to verify that deferred
-	// open skips the non-unique index while still enforcing unique indexes.
+	// Drop one deferrable non-unique index and one unique index to verify that
+	// deferred open skips the non-unique index while still enforcing unique indexes.
 	_, err = s.db.ExecContext(ctx, `DROP INDEX nodes_parent`)
 	require.NoError(t, err)
 	_, err = s.db.ExecContext(ctx, `DROP INDEX one_root`)
@@ -182,17 +296,65 @@ func TestInspectReleasedSchemaUpgradeDetectsOldSchemaWithoutMutating(t *testing.
 	require.NoError(t, err)
 }
 
-func TestSeedTextExtractionQueueBatchedSplitsMutationGateAcrossPages(t *testing.T) {
+func TestInspectReleasedSchemaUpgradeDetectsInterruptedStage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "docbank.db")
+
+	// Missing main DB with both backup and stage reports interrupted recovery needed.
+	require.NoError(t, os.WriteFile(dbPath+v090BackupSuffix, []byte("backup"), 0o600))
+	require.NoError(t, os.WriteFile(upgradeStagePath(dbPath, 1), []byte("stage"), 0o600))
+	status, err := InspectReleasedSchemaUpgrade(ctx, dbPath)
+	require.NoError(t, err)
+	assert.True(t, status.Needed)
+	assert.True(t, status.Interrupted)
+
+	// Backup without stage must fail synchronously to refuse resurrecting an old vault.
+	require.NoError(t, os.Remove(upgradeStagePath(dbPath, 1)))
+	_, err = InspectReleasedSchemaUpgrade(ctx, dbPath)
+	require.ErrorContains(t, err, "refusing to resurrect")
+}
+
+func TestSeedTextExtractionQueueBatchedSplitsMutationGateAndAvoidsTempBTree(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s := newTestStore(t)
+
+	// Confirm SQLite drives paged discovery from content_versions' primary key
+	// without scanning nodes or sorting in a temp B-tree.
+	rows, err := s.db.QueryContext(ctx, `EXPLAIN QUERY PLAN
+		SELECT v.version_id, v.blob_hash, COALESCE(v.mime_type, ''),
+		       CASE WHEN e.blob_hash IS NULL OR e.extractor_version < $1 THEN 1 ELSE 0 END
+		FROM content_versions v
+		CROSS JOIN nodes n ON n.id = v.node_id AND n.current_version_id = v.version_id
+		LEFT JOIN extracted_text e
+		  ON e.blob_hash=v.blob_hash AND e.extractor=$2
+		WHERE v.version_id > $3
+		  AND (NOT EXISTS (SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=v.version_id)
+		       OR e.blob_hash IS NULL OR e.extractor_version < $1)
+		ORDER BY v.version_id
+		LIMIT $4`, int64(1), "plain-text", "", 256)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var details []string
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &notUsed, &detail))
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+	assert.False(t, slices.ContainsFunc(details, func(d string) bool {
+		return strings.Contains(d, "TEMP B-TREE") || strings.Contains(d, "SCAN n")
+	}), "paged seed query plan must not scan nodes or build a temp B-tree: %v", details)
 
 	for i := range 5 {
 		hash := fakeHash(fmt.Sprintf("d%d", i+1))
 		_, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("note-%d.txt", i), hash, 4, "text/plain")
 		require.NoError(t, err)
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM text_searchable_versions`)
+	_, err = s.db.ExecContext(ctx, `DELETE FROM text_searchable_versions`)
 	require.NoError(t, err)
 	_, err = s.db.ExecContext(ctx, `DELETE FROM text_extraction_queue`)
 	require.NoError(t, err)

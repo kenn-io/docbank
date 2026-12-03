@@ -48,11 +48,12 @@ type batchedTextExtractCatalog interface {
 // derived cache rows. mutate shares the daemon's mutation/maintenance gate so
 // GC cannot retire a candidate between opening it and recording its result.
 type TextExtractWorker struct {
-	catalog  textExtractCatalog
-	blobs    verifiedBlobReader
-	mutate   func(context.Context, func() error) error
-	interval time.Duration
-	retry    time.Duration
+	catalog       textExtractCatalog
+	blobs         verifiedBlobReader
+	mutate        func(context.Context, func() error) error
+	seedBatchSize int
+	interval      time.Duration
+	retry         time.Duration
 }
 
 func NewTextExtractWorker(
@@ -68,7 +69,8 @@ func NewTextExtractWorker(
 	}
 	return &TextExtractWorker{
 		catalog: catalog, blobs: blobs, mutate: mutate,
-		interval: textExtractDefaultInterval, retry: textExtractDefaultRetry,
+		seedBatchSize: textExtractSeedBatchSize,
+		interval:      textExtractDefaultInterval, retry: textExtractDefaultRetry,
 	}, nil
 }
 
@@ -78,7 +80,7 @@ func (w *TextExtractWorker) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
 	if batched, ok := w.catalog.(batchedTextExtractCatalog); ok {
 		if err := batched.SeedTextExtractionQueueBatched(
-			ctx, TextExtractorName, TextExtractorVersion, textExtractSeedBatchSize, w.mutate,
+			ctx, TextExtractorName, TextExtractorVersion, w.seedBatchSize, w.mutate,
 		); err != nil {
 			return err
 		}

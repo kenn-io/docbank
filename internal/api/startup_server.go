@@ -20,17 +20,20 @@ import (
 // runs a released-schema database upgrade in the background before the full
 // vault API is ready.
 type StartupDeps struct {
-	Cfg           config.Config
-	Logger        *slog.Logger
-	StartedAt     time.Time
-	ShutdownToken string
-	Shutdown      func()
-	Tracker       *ActivityTracker
-	Jobs          *jobs.Supervisor
-	WebURL        string
+	Cfg             config.Config
+	Logger          *slog.Logger
+	StartedAt       time.Time
+	ShutdownToken   string
+	Shutdown        func()
+	Tracker         *ActivityTracker
+	Jobs            *jobs.Supervisor
+	WebURL          string
+	WebLoginEnabled bool
+	APIAddress      string
 	// Status reports whether background startup has failed and, if so, its
-	// detail message. A false result means startup is still in progress.
-	Status func() (failed bool, detail string)
+	// problem code and detail message. A false result means startup is still in
+	// progress.
+	Status func() (failed bool, code, detail string)
 }
 
 // NewStartupServer builds an HTTP server that serves daemon readiness,
@@ -47,14 +50,16 @@ func NewStartupServer(d StartupDeps) *Server {
 		d.StartedAt = time.Now()
 	}
 	deps := Deps{
-		Cfg:           d.Cfg,
-		Logger:        d.Logger,
-		StartedAt:     d.StartedAt,
-		ShutdownToken: d.ShutdownToken,
-		Shutdown:      d.Shutdown,
-		Tracker:       d.Tracker,
-		Jobs:          d.Jobs,
-		WebURL:        d.WebURL,
+		Cfg:             d.Cfg,
+		Logger:          d.Logger,
+		StartedAt:       d.StartedAt,
+		ShutdownToken:   d.ShutdownToken,
+		Shutdown:        d.Shutdown,
+		Tracker:         d.Tracker,
+		Jobs:            d.Jobs,
+		WebURL:          d.WebURL,
+		WebLoginEnabled: d.WebLoginEnabled,
+		APIAddress:      d.APIAddress,
 	}
 	s := &Server{
 		deps:        deps,
@@ -96,11 +101,15 @@ func NewStartupServer(d StartupDeps) *Server {
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if d.Status != nil {
-			if failed, detail := d.Status(); failed {
-				if browserSessionRequest(r.Context()) || detail == "" {
-					detail = "vault database schema upgrade failed; inspect daemon logs or /api/v1/jobs for details"
+			if failed, code, detail := d.Status(); failed {
+				if code == "" {
+					code = "vault_upgrade_failed"
 				}
-				writeError(w, NewError(http.StatusServiceUnavailable, "vault_upgrade_failed", detail))
+				auth, _ := r.Context().Value(authenticationContextKey{}).(string)
+				if auth != "master" || detail == "" {
+					detail = "vault startup failed; inspect daemon logs or /api/v1/jobs for details"
+				}
+				writeError(w, NewError(http.StatusServiceUnavailable, code, detail))
 				return
 			}
 		}

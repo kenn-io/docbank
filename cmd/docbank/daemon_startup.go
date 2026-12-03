@@ -61,23 +61,25 @@ func (h *swappableHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type daemonStartupStatus struct {
 	mu     sync.RWMutex
 	failed bool
+	code   string
 	detail string
 }
 
-func (s *daemonStartupStatus) Fail(err error) {
+func (s *daemonStartupStatus) Fail(code string, err error) {
 	if err == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failed = true
+	s.code = code
 	s.detail = err.Error()
 }
 
-func (s *daemonStartupStatus) State() (bool, string) {
+func (s *daemonStartupStatus) State() (bool, string, string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.failed, s.detail
+	return s.failed, s.code, s.detail
 }
 
 type daemonVault struct {
@@ -101,6 +103,10 @@ type daemonVaultParams struct {
 	webURL            string
 	webLoginEnabled   bool
 	apiAddr           string
+	// registerVault transfers vault cleanup ownership to serveDaemon right
+	// before supervised jobs start, so jobSupervisor.Shutdown always drains
+	// workers before storage or server resources close.
+	registerVault func(*daemonVault)
 }
 
 func startStoreMaintenanceJobs(
@@ -108,6 +114,9 @@ func startStoreMaintenanceJobs(
 ) error {
 	if err := supervisor.StartWorker("maintenance:indexes", func(ctx context.Context) error {
 		jobs.ReportBusy(ctx, false)
+		if err := s.CleanupStaleUpgradeFiles(); err != nil {
+			logger.Warn("cleaning stale upgrade staging files failed", "error", err)
+		}
 		missing, err := s.MissingNonUniqueIndexes(ctx)
 		if err != nil || len(missing) == 0 {
 			return err
@@ -193,12 +202,15 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			cleanup(ctx)
 		}
 	}
+	cleanupOwnedByCaller := false
 	defer func() {
-		if retErr != nil {
+		if retErr != nil && !cleanupOwnedByCaller {
 			runCleanups(context.WithoutCancel(p.rootCtx))
 		}
 	}()
 
+	// Phase 1: open storage, validate all configuration, and construct workers
+	// and the API server before launching any background goroutine.
 	s, err := store.OpenWithOptions(sigCtx, layout.DBPath(), store.OpenOptions{
 		DeferBackgroundMaintenance: true,
 		SkipReleasedSchemaUpgrade:  true,
@@ -256,13 +268,8 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if retained != nil {
 		logger.Warn("blob staging file retained; cleanup will retry on the next start", "error", strings.ReplaceAll(retained.Error(), "\n", "; "))
 	}
-	if err := startCheckoutStoreWaits(jobSupervisor, blobRegistry, storeSpecs, cfg, s, logger); err != nil {
-		return nil, err
-	}
+
 	operationGate := api.NewOperationGate()
-	if err := startStoreMaintenanceJobs(jobSupervisor, s, operationGate, logger); err != nil {
-		return nil, err
-	}
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("resolving supervised PDF worker: %w", err)
@@ -270,21 +277,20 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	pdfstamp.ConfigureWorker(executable)
 	addCleanup(func(context.Context) { pdfstamp.ConfigureWorker("") })
 
-	exportWorker, err := startExportWorker(jobSupervisor, s, blobs, layout.Root, operationGate)
+	exportWorker, err := processing.NewExportWorker(s, blobs, layout.Root, operationGate)
 	if err != nil {
 		return nil, err
 	}
-	pageRuntime, err := startPageRuntime(cfg, jobSupervisor, s, blobs, operationGate, logger)
+	var pageRuntime *pageRuntimeHolder
+	if cfg.PageRuntime != nil {
+		pageRuntime = &pageRuntimeHolder{}
+	}
+	emailPDF, err := prepareEmailPDFState(cfg, logger)
 	if err != nil {
 		return nil, err
 	}
-	if err := startMailboxJobs(sigCtx, jobSupervisor, s, blobs, layout.BlobTmpDir(), operationGate, logger); err != nil {
-		return nil, err
-	}
+
 	runtimeRegistry := processing.NewRenditionRuntimeRegistry()
-	if err := validateEmailPDFConfig(cfg); err != nil && !errors.Is(err, errEmailPDFUnavailableSentinel) {
-		return nil, err
-	}
 	embeddingRuntimes, err := configureEmbeddingRuntimeBundle(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("configuring embedding runtimes: %w", err)
@@ -462,15 +468,147 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if err := pdfText.Initialize(sigCtx); err != nil {
 		return nil, fmt.Errorf("initializing automatic PDF text: %w", err)
 	}
+
+	faces := &processing.FaceSetup{Service: processingService,
+		Startup: func(ctx context.Context) error {
+			_, err := localEmbeddingOrigin(ctx, embedlocal.FaceModel, nil)
+			return err
+		},
+		OnEnabled: func() error {
+			err := jobSupervisor.StartWorker("process:face-suggestions", func(ctx context.Context) error { return processingService.FaceSuggestionBackfill(ctx, logger) })
+			if err != nil && !errors.Is(err, jobs.ErrDuplicate) {
+				return fmt.Errorf("starting face suggestions: %w", err)
+			}
+			return nil
+		},
+	}
+	facesEnabled, err := faces.IsEnabled(sigCtx)
+	if err != nil {
+		return nil, fmt.Errorf("checking face suggestions consent: %w", err)
+	}
+	faceHeads, err := s.HasFaceVectorHeads(sigCtx)
+	if err != nil {
+		return nil, fmt.Errorf("checking face vector heads: %w", err)
+	}
+
+	type configuredWatch struct {
+		name    string
+		watcher *ingest.Watcher
+	}
+	configuredWatches := make([]configuredWatch, 0, len(cfg.Watches))
+	for _, watchConfig := range cfg.Watches {
+		watcher, err := ingest.NewWatcher(
+			&ingest.Ingester{Store: s, Blobs: blobs}, layout.Root, watchConfig,
+			operationGate.MutateContext, logger,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("configuring watch %q: %w", watchConfig.Name, err)
+		}
+		watcher.AfterImport = watchImportAdmission(watchConfig, processingService.AdmitImportedRendition)
+		configuredWatches = append(configuredWatches, configuredWatch{name: watchConfig.Name, watcher: watcher})
+	}
+	textWorker, err := processing.NewTextExtractWorker(s, blobs, operationGate.MutateContext)
+	if err != nil {
+		return nil, fmt.Errorf("configuring text extraction: %w", err)
+	}
+	packageMailbox := mailbox.Service{Store: s, Blobs: blobs}
+	packageWorker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+		Catalog: s, Blobs: blobs, Mutate: operationGate.MutateContext,
+		Owner: "daemon-package-import-worker", LeaseDuration: 5 * time.Minute,
+		IdleDelay: time.Second, OpenContainer: func(ctx context.Context, owner, id string) (io.ReaderAt, int64, error) {
+			container, err := s.MailboxContainer(ctx, owner, id)
+			if err != nil {
+				return nil, 0, err
+			}
+			if container.Format != "zip" || container.State != "sealed" {
+				return nil, 0, store.ErrMailboxConflict
+			}
+			reader, err := packageMailbox.ReaderAt(ctx, container)
+			return reader, container.Size, err
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("configuring package import worker: %w", err)
+	}
+
+	backupScheduleWake := make(chan struct{}, 1)
+	hostedVaults := hostedvault.New(hostedvault.Options{Providers: loadProviders, Logger: logger})
+	// Ends every hosted vault open after the last request has finished.
+	addCleanup(func(ctx context.Context) {
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), daemonconn.HostedReleaseTimeout)
+		defer cancel()
+		if err := hostedVaults.Close(releaseCtx); err != nil {
+			logger.Warn("hosted vault opens were not all ended", "error", err)
+		}
+	})
+	srv := api.NewServer(api.Deps{
+		Hosted: hostedVaults,
+		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
+		EmailPDFStatus:     emailPDF.status,
+		StartedAt:          p.startedAt,
+		ShutdownToken:      p.shutdownToken,
+		Shutdown:           p.stop,
+		Tracker:            tracker,
+		BackupScheduleWake: backupScheduleWake,
+		Jobs:               jobSupervisor, Gate: operationGate, WebURL: p.webURL, BlobRegistry: blobRegistry,
+		WebLoginEnabled: p.webLoginEnabled, APIAddress: p.apiAddr,
+		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
+		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
+			return localTextStatus(ctx, processingProfiles, processingService, restartPending.Load(), inherited, inheritedReady.Load())
+		}, EnsureEmail: processing.EnsureEmailTarget,
+		PublishEmailDocuments: processing.PublishEmailDocuments,
+		PageRuntimeProvider:   pageRuntime.Get,
+		Exports:               exportWorker,
+		TelemetryCapture:      telemetry.CaptureHandler(p.telemetryReporter, layout.Root),
+		RepackPage:            daemonRepackPage,
+	})
+	addCleanup(func(context.Context) { srv.Close() })
+
+	vault := &daemonVault{
+		srv: srv,
+		pendingIdle: func(ctx context.Context) (bool, error) {
+			for _, lane := range lanes {
+				pending, err := lane.Pending(ctx)
+				if pending || err != nil {
+					return pending, err
+				}
+			}
+			return pdfText.Pending(ctx)
+		},
+		close: runCleanups,
+	}
+
+	// Transfer cleanup ownership before Phase 2 starts supervised workers so
+	// serveDaemon's defer drains jobSupervisor.Shutdown before closing storage.
+	if p.registerVault != nil {
+		p.registerVault(vault)
+		cleanupOwnedByCaller = true
+	}
+
+	// Phase 2: start supervised background jobs.
+	if err := startCheckoutStoreWaits(jobSupervisor, blobRegistry, storeSpecs, cfg, s, logger); err != nil {
+		return nil, err
+	}
+	if err := startStoreMaintenanceJobs(jobSupervisor, s, operationGate, logger); err != nil {
+		return nil, err
+	}
+	if err := startExportWorker(jobSupervisor, exportWorker); err != nil {
+		return nil, err
+	}
+	if err := startPageRuntimeWorker(pageRuntime, cfg, jobSupervisor, s, blobs, operationGate, logger); err != nil {
+		return nil, err
+	}
+	if err := startMailboxJobs(sigCtx, jobSupervisor, s, blobs, layout.BlobTmpDir(), operationGate, logger); err != nil {
+		return nil, err
+	}
 	if err := jobSupervisor.StartWorker("text:pdf", func(ctx context.Context) error { return pdfText.Backfill(ctx, logger) }); err != nil {
 		return nil, err
 	}
 	embeddingRuntimeRegistry := processingService.EmbeddingRuntimes()
-	emailPDF, err := startEmailPDFRuntime(
-		cfg, jobSupervisor, s, blobs, layout.BlobTmpDir(), layout.EmailPDFSpoolDir(),
+	if err := startEmailPDFRuntime(
+		emailPDF, cfg, jobSupervisor, s, blobs, layout.BlobTmpDir(), layout.EmailPDFSpoolDir(),
 		runtimeRegistry, operationGate, logger,
-	)
-	if err != nil {
+	); err != nil {
 		return nil, err
 	}
 	if err := startProcessingJobs(
@@ -501,29 +639,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil, fmt.Errorf("starting photo descriptions: %w", err)
 		}
 	}
-
-	faces := &processing.FaceSetup{Service: processingService,
-		Startup: func(ctx context.Context) error {
-			_, err := localEmbeddingOrigin(ctx, embedlocal.FaceModel, nil)
-			return err
-		},
-		OnEnabled: func() error {
-			err := jobSupervisor.StartWorker("process:face-suggestions", func(ctx context.Context) error { return processingService.FaceSuggestionBackfill(ctx, logger) })
-			if err != nil && !errors.Is(err, jobs.ErrDuplicate) {
-				return fmt.Errorf("starting face suggestions: %w", err)
-			}
-			return nil
-		},
-	}
-	enabled, err := faces.IsEnabled(sigCtx)
-	if err != nil {
-		return nil, fmt.Errorf("checking face suggestions consent: %w", err)
-	}
-	heads, err := s.HasFaceVectorHeads(sigCtx)
-	if err != nil {
-		return nil, fmt.Errorf("checking face vector heads: %w", err)
-	}
-	if enabled || heads {
+	if facesEnabled || faceHeads {
 		if err := faces.OnEnabled(); err != nil {
 			return nil, err
 		}
@@ -576,45 +692,13 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if err := placementRunner.Resume(sigCtx, jobSupervisor); err != nil {
 		return nil, fmt.Errorf("resuming durable storage operations: %w", err)
 	}
-
-	for _, watchConfig := range cfg.Watches {
-		watcher, err := ingest.NewWatcher(
-			&ingest.Ingester{Store: s, Blobs: blobs}, layout.Root, watchConfig,
-			operationGate.MutateContext, logger,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("configuring watch %q: %w", watchConfig.Name, err)
+	for _, watch := range configuredWatches {
+		if err := jobSupervisor.StartWorker("watch:"+watch.name, watch.watcher.Run); err != nil {
+			return nil, fmt.Errorf("starting watch %q: %w", watch.name, err)
 		}
-		watcher.AfterImport = watchImportAdmission(watchConfig, processingService.AdmitImportedRendition)
-		if err := jobSupervisor.StartWorker("watch:"+watchConfig.Name, watcher.Run); err != nil {
-			return nil, fmt.Errorf("starting watch %q: %w", watchConfig.Name, err)
-		}
-	}
-	textWorker, err := processing.NewTextExtractWorker(s, blobs, operationGate.MutateContext)
-	if err != nil {
-		return nil, fmt.Errorf("configuring text extraction: %w", err)
 	}
 	if err := jobSupervisor.StartWorker("extract:plain-text", textWorker.Run); err != nil {
 		return nil, fmt.Errorf("starting text extraction: %w", err)
-	}
-	packageMailbox := mailbox.Service{Store: s, Blobs: blobs}
-	packageWorker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
-		Catalog: s, Blobs: blobs, Mutate: operationGate.MutateContext,
-		Owner: "daemon-package-import-worker", LeaseDuration: 5 * time.Minute,
-		IdleDelay: time.Second, OpenContainer: func(ctx context.Context, owner, id string) (io.ReaderAt, int64, error) {
-			container, err := s.MailboxContainer(ctx, owner, id)
-			if err != nil {
-				return nil, 0, err
-			}
-			if container.Format != "zip" || container.State != "sealed" {
-				return nil, 0, store.ErrMailboxConflict
-			}
-			reader, err := packageMailbox.ReaderAt(ctx, container)
-			return reader, container.Size, err
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("configuring package import worker: %w", err)
 	}
 	if err := jobSupervisor.StartWorker("import:packages", packageWorker.Run); err != nil {
 		return nil, fmt.Errorf("starting package import worker: %w", err)
@@ -628,12 +712,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil, fmt.Errorf("starting automatic packing: %w", err)
 		}
 	}
-
-	backupScheduleWake := make(chan struct{}, 1)
 	if err := api.StartBackupSchedule(p.rootCtx, api.Deps{Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Gate: operationGate, Logger: logger, Jobs: jobSupervisor, Tracker: tracker, BackupScheduleWake: backupScheduleWake}); err != nil {
 		return nil, fmt.Errorf("starting scheduled backups: %w", err)
 	}
-
 	photoImports := api.NewPhotoImportRunner(api.Deps{Store: s, Blobs: blobs, Gate: operationGate, Tracker: tracker})
 	if err := photoImports.Resume(sigCtx, jobSupervisor); err != nil {
 		return nil, err
@@ -651,38 +732,6 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			logger.Warn("telemetry heartbeat not started", "error", err)
 		}
 	}
-	hostedVaults := hostedvault.New(hostedvault.Options{Providers: loadProviders, Logger: logger})
-	// Ends every hosted vault open after the last request has finished.
-	addCleanup(func(ctx context.Context) {
-		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), daemonconn.HostedReleaseTimeout)
-		defer cancel()
-		if err := hostedVaults.Close(releaseCtx); err != nil {
-			logger.Warn("hosted vault opens were not all ended", "error", err)
-		}
-	})
-	srv := api.NewServer(api.Deps{
-		Hosted: hostedVaults,
-		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
-		EmailPDFStatus:     emailPDF.status,
-		StartedAt:          p.startedAt,
-		ShutdownToken:      p.shutdownToken,
-		Shutdown:           p.stop,
-		Tracker:            tracker,
-		BackupScheduleWake: backupScheduleWake,
-		Jobs:               jobSupervisor, Gate: operationGate, WebURL: p.webURL, BlobRegistry: blobRegistry,
-		WebLoginEnabled: p.webLoginEnabled, APIAddress: p.apiAddr,
-		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
-		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
-			return localTextStatus(ctx, processingProfiles, processingService, restartPending.Load(), inherited, inheritedReady.Load())
-		}, EnsureEmail: processing.EnsureEmailTarget,
-		PublishEmailDocuments: processing.PublishEmailDocuments,
-		PageRuntimeProvider:   pageRuntime.Get,
-		Exports:               exportWorker,
-		TelemetryCapture:      telemetry.CaptureHandler(p.telemetryReporter, layout.Root),
-		RepackPage:            daemonRepackPage,
-	})
-	addCleanup(func(context.Context) { srv.Close() })
-
 	if choice.Profile != "" {
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
 			return runLocalText(ctx, localText, inherited, &inheritedReady, logger)
@@ -698,19 +747,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 	}
 
-	return &daemonVault{
-		srv: srv,
-		pendingIdle: func(ctx context.Context) (bool, error) {
-			for _, lane := range lanes {
-				pending, err := lane.Pending(ctx)
-				if pending || err != nil {
-					return pending, err
-				}
-			}
-			return pdfText.Pending(ctx)
-		},
-		close: runCleanups,
-	}, nil
+	return vault, nil
 }
 
 func startRenditionWorker(
