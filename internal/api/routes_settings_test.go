@@ -167,7 +167,6 @@ func TestBrowserBackupRejectsStaleFolder(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
 	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"force_unlock": true})
 	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
-
 }
 
 func TestSettingsRetriesAfterConfigSaveFails(t *testing.T) {
