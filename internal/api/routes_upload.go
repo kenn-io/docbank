@@ -78,10 +78,15 @@ func registerUploadOpenAPI(api huma.API) {
 	})
 }
 
+func rejectUpload(w http.ResponseWriter, problem *Error) {
+	w.Header().Set("Connection", "close")
+	writeError(w, problem)
+}
+
 func handleUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 	parentID, name, expectedHash, expectedSize, identityErr := parseUploadIdentity(r)
 	if identityErr != nil {
-		writeError(w, identityErr)
+		rejectUpload(w, identityErr)
 		return
 	}
 	var fetch *ingest.URLFetch
@@ -89,7 +94,7 @@ func handleUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 	if raw != "" {
 		fetch = ingest.ParseURLFetch("url", raw)
 		if fetch == nil {
-			writeError(w, NewError(http.StatusUnprocessableEntity, "validation", "invalid URL fetch evidence"))
+			rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation", "invalid URL fetch evidence"))
 			return
 		}
 	}
@@ -142,37 +147,33 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 	if upload == nil {
 		return false
 	}
-	reject := func(problem *Error) {
-		w.Header().Set("Connection", "close")
-		writeError(w, problem)
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, payload.expectedSize+uploadMultipartOverhead)
 	multipartReader, readErr := r.MultipartReader()
 	if readErr != nil {
-		reject(NewError(http.StatusUnsupportedMediaType, "validation",
+		rejectUpload(w, NewError(http.StatusUnsupportedMediaType, "validation",
 			"upload requires multipart/form-data: "+readErr.Error()))
 		return false
 	}
 	part, readErr := multipartReader.NextPart()
 	if readErr = upload.readError(readErr); readErr != nil {
-		reject(uploadMultipartReadError(readErr, "upload requires exactly one file part"))
+		rejectUpload(w, uploadMultipartReadError(readErr, "upload requires exactly one file part"))
 		return false
 	}
 	defer func() { _ = part.Close() }()
 	if part.FormName() != "file" || part.FileName() == "" {
-		reject(NewError(http.StatusUnprocessableEntity, "validation",
+		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation",
 			"first multipart part must be a file field named \"file\""))
 		return false
 	}
 	partName, normalizeErr := store.NormalizeName(part.FileName())
 	if normalizeErr != nil || partName != payload.name {
-		reject(NewError(http.StatusUnprocessableEntity, "validation",
+		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation",
 			fmt.Sprintf("multipart filename %q must equal requested name %q", part.FileName(), payload.name)))
 		return false
 	}
 	mimeType, mimeErr := uploadMediaType(part.Header.Get("Content-Type"))
 	if mimeErr != nil {
-		reject(NewError(http.StatusUnprocessableEntity, "validation", mimeErr.Error()))
+		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation", mimeErr.Error()))
 		return false
 	}
 	opErr := g.mutate(r.Context(), func() error {
@@ -193,7 +194,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 		})
 	})
 	if opErr != nil {
-		reject(uploadError(upload.readError(opErr)))
+		rejectUpload(w, uploadError(upload.readError(opErr)))
 		return false
 	}
 	return true

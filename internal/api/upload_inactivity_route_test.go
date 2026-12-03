@@ -199,3 +199,36 @@ func TestUploadInactivityRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestPushUploadRejectsStalledInvalidLongName(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		server, _ := newBubbleTestServer(t, nil)
+		reader, writer := io.Pipe()
+		defer func() { _ = writer.Close() }()
+		name := strings.Repeat("a", 4000) + "%2Fbad"
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/push/uploads?parent_path=%2F&name="+name, reader)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+		req.Header.Set(api.BlobHashHeader, testHash("hello"))
+		req.Header.Set(api.BlobSizeHeader, "5")
+		done := make(chan *http.Response, 1)
+		go func() { resp, _ := server.Client().Do(req); done <- resp }()
+		_, err = io.WriteString(writer, "--test\r\n")
+		require.NoError(t, err)
+		synctest.Wait()
+		select {
+		case resp := <-done:
+			require.NotNil(t, resp)
+			require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+			_ = resp.Body.Close()
+		case <-time.After(5 * time.Minute):
+			_ = writer.Close()
+			resp := <-done
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			t.Fatal("server waited for the unfinished request body")
+		}
+	})
+}
