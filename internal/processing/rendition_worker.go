@@ -645,8 +645,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		if err == nil {
 			break
 		}
-		var artifactErr *renditionArtifactCatalogError
-		if errors.As(err, &artifactErr) {
+		if _, ok := errors.AsType[*renditionArtifactCatalogError](err); ok {
 			if err := waitRetry(ctx, err, &delay); err != nil {
 				return true, err
 			}

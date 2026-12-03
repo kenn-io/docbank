@@ -425,7 +425,12 @@ func TestRenditionWorkerReleasesMaintenanceDuringArtifactCatalogRetry(t *testing
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { _, runErr := worker.RunOne(ctx); done <- runErr }()
-		defer func() { cancel(); <-done }()
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				assert.ErrorIs(t, err, context.Canceled)
+			}
+		}()
 		synctest.Wait()
 		require.Positive(t, catalog.recordAttempts.Load())
 		maintenance := make(chan error, 1)
