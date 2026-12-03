@@ -6942,6 +6942,8 @@ components:
           $ref: "#/components/schemas/ErrorPosition"
         redaction:
           $ref: "#/components/schemas/PDFRedactionProblem"
+        rendition_ineligible_reason:
+          type: string
         status:
           format: int64
           type: integer
@@ -20876,6 +20878,9 @@ components:
           type: string
         consent:
           type: boolean
+        pdf_password:
+          maxLength: 1024
+          type: string
         plan_fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
@@ -25582,6 +25587,8 @@ paths:
                     $ref: "#/components/schemas/ErrorPosition"
                   redaction:
                     $ref: "#/components/schemas/PDFRedactionProblem"
+                  rendition_ineligible_reason:
+                    type: string
                   status:
                     format: int64
                     type: integer

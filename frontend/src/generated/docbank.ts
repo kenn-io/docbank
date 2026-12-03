@@ -626,6 +626,7 @@ export interface Error {
   observed_scope_count?: number;
   position?: ErrorPosition;
   redaction?: PDFRedactionProblem;
+  rendition_ineligible_reason?: string;
   status: number;
   title: string;
 }
@@ -8767,6 +8768,8 @@ export interface StartProcessingRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   consent: boolean;
+  /** @maxLength 1024 */
+  pdf_password?: string;
   /** @pattern ^[0-9a-f]{64}$ */
   plan_fingerprint: string;
   selector: ProcessingSelector;
@@ -9874,6 +9877,7 @@ export type GetExportJobEventsDefault = {
   observed_scope_count?: number;
   position?: ErrorPosition;
   redaction?: PDFRedactionProblem;
+  rendition_ineligible_reason?: string;
   status: number;
   title: string;
 };

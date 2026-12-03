@@ -40,6 +40,6 @@ func (service *Service) AdmitImportedRendition(ctx context.Context, node store.N
 	if err != nil {
 		return err
 	}
-	_, _, err = service.enqueueRendition(ctx, node, version, profile, service.renditionConsentRequest(profile), "", false)
+	_, _, err = service.enqueueRendition(ctx, node, version, profile, service.renditionConsentRequest(profile), "")
 	return err
 }

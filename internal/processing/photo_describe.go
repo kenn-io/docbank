@@ -53,7 +53,7 @@ func (service *Service) inspectPlannedRendition(ctx context.Context, node store.
 	if profileRenditionInput(profile) == document.RenditionInputDerivedUpload {
 		return service.planPhotoDescription(ctx, version, profile)
 	}
-	return inspectRenditionSource(ctx, service.blobs, node, version, profile)
+	return inspectRenditionSource(ctx, service.blobs, node, version, profile, true)
 }
 
 // planPhotoDescription checks the preview bytes a start would upload.
@@ -232,7 +232,7 @@ func (service *Service) admitPhotoDescription(ctx context.Context, value photoDe
 	if err != nil {
 		return err
 	}
-	_, _, err = service.enqueueRendition(ctx, node, value.version, profile, service.renditionConsentRequest(profile), binding, false)
+	_, _, err = service.enqueueRendition(ctx, node, value.version, profile, service.renditionConsentRequest(profile), binding)
 	return err
 }
 

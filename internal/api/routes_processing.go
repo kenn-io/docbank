@@ -128,7 +128,7 @@ func registerProcessingRoutes(api huma.API, d Deps) {
 		request := processing.StartRequest{
 			Selector: processing.Selector{NodeID: input.Body.Selector.NodeID,
 				ContentVersionID: input.Body.Selector.ContentVersionID, Profile: input.Body.Selector.Profile},
-			PlanFingerprint: input.Body.PlanFingerprint, Consent: input.Body.Consent,
+			PlanFingerprint: input.Body.PlanFingerprint, Consent: input.Body.Consent, PDFPassword: input.Body.PDFPassword,
 		}
 		started, done := make(chan processing.Job, 1), make(chan processingStartResult, 1)
 		if err := startProcessingRun(ctx, d, request, started, done); err != nil {
@@ -821,6 +821,11 @@ func fromProcessingError(err error) error {
 	if imageSource, ok := errors.AsType[*processing.ImageSourceIneligibleError](err); ok {
 		return NewError(http.StatusUnprocessableEntity, "rendition_source_ineligible", detailPrefix+imageSource.Error())
 	}
+	if pdfSource, ok := errors.AsType[*processing.PDFSourceIneligibleError](err); ok {
+		problem := NewError(http.StatusUnprocessableEntity, "rendition_source_ineligible", detailPrefix+"source is not eligible for the rendition profile; see rendition_ineligible_reason")
+		problem.RenditionIneligibleReason = string(pdfSource.Reason)
+		return problem
+	}
 	for _, item := range []struct {
 		target error
 		status int
@@ -834,6 +839,7 @@ func fromProcessingError(err error) error {
 		{processing.ErrRenditionFailed, http.StatusUnprocessableEntity, "rendition_failed", "document rendition failed"},
 		{processing.ErrSourceIneligible, http.StatusUnprocessableEntity, "rendition_source_ineligible",
 			"source is not eligible for the rendition profile; see the plan's rendition_ineligible_reason"},
+		{processing.ErrPDFPasswordIncorrect, http.StatusUnprocessableEntity, "pdf_password_incorrect", "That password doesn't open this PDF."},
 		{processing.ErrPDFPasswordsUnreadable, http.StatusConflict, "rendition_operator_required", processing.ErrPDFPasswordsUnreadable.Error()},
 		{processing.ErrRenditionOperatorRequired, http.StatusConflict, "rendition_operator_required", "document rendition requires operator intervention"},
 		{processing.ErrForeignVault, http.StatusUnprocessableEntity, "foreign_vault", "source fence belongs to another vault"},

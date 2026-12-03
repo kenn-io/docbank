@@ -59,9 +59,15 @@ export async function startProcessing(
   consent: boolean,
   onProgress?: (event: ProcessingJobEvent) => void,
   signal?: AbortSignal,
+  pdfPassword?: string,
 ): Promise<ProcessingRun> {
   const response = await generated.startDocumentProcessing(
-    { selector, plan_fingerprint: planFingerprint, consent },
+    {
+      selector,
+      plan_fingerprint: planFingerprint,
+      consent,
+      pdf_password: pdfPassword || undefined,
+    },
     { session, signal, headers: { Accept: "application/x-ndjson" } },
   );
   if (!(response.headers.get("Content-Type") ?? "").startsWith("application/x-ndjson")) {

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -161,10 +163,13 @@ func (service *Service) PDFPageGaps(ctx context.Context, fence SourceFence) ([]P
 
 // PDFTextRunner admits automatic PDFs through the shared rendition lifecycle.
 type PDFTextRunner struct {
-	Service    *Service
-	mu         sync.Mutex
-	skips      map[string]bool
-	skipWarned bool
+	Service          *Service
+	mu               sync.Mutex
+	skips            map[string]bool
+	skipWarned       bool
+	passwordFile     os.FileInfo
+	passwordFileErr  string
+	passwordRevision uint64
 }
 
 // Initialize grants local consent only when no prior decision exists.
@@ -192,6 +197,7 @@ func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int
 	if err != nil || !active {
 		return nil, err
 	}
+	r.checkPasswordFile()
 	p := r.Service.profiles[PDFTextProfileName]
 	var out []store.DocumentSummary
 	for len(out) < limit {
@@ -221,9 +227,38 @@ func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int
 	return out, nil
 }
 
+func (r *PDFTextRunner) checkPasswordFile() uint64 {
+	p := r.Service.profiles[PDFTextProfileName]
+	if provider, ok := p.provider.(interface{ PDFPasswordsRevision() (os.FileInfo, error) }); ok {
+		info, statErr := provider.PDFPasswordsRevision()
+		errText := ""
+		if statErr != nil {
+			errText = statErr.Error()
+		}
+		r.mu.Lock()
+		changed := errText != r.passwordFileErr || (info == nil) != (r.passwordFile == nil)
+		if info != nil && r.passwordFile != nil {
+			changed = changed || !os.SameFile(info, r.passwordFile) || info.Size() != r.passwordFile.Size() || info.Mode() != r.passwordFile.Mode() || !info.ModTime().Equal(r.passwordFile.ModTime())
+		}
+		if changed {
+			clear(r.skips)
+			r.skipWarned = false
+			r.passwordRevision++
+		}
+		r.passwordFile, r.passwordFileErr = info, errText
+		revision := r.passwordRevision
+		r.mu.Unlock()
+		return revision
+	}
+	return 0
+}
+
 func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary) error {
 	s := r.Service
 	p := s.profiles[PDFTextProfileName]
+	r.mu.Lock()
+	revision := r.passwordRevision
+	r.mu.Unlock()
 	node, err := s.catalog.NodeByID(ctx, item.NodeID)
 	if err == nil {
 		if node.TrashedAt != nil {
@@ -235,7 +270,14 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 			if node.CurrentVersionID != version.ID {
 				return nil
 			}
-			_, _, err = s.enqueueRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false)
+			var prepared preparedRendition
+			prepared, err = s.prepareRendition(ctx, node, version, p)
+			if err == nil && prepared.capabilityReason == media.CapabilityReasonPDFPasswordRequired {
+				err = ErrPDFPasswordRequired
+			}
+			if err == nil {
+				_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false, &prepared)
+			}
 		}
 	}
 	if errors.Is(err, store.ErrRenditionJobStaleAuthority) {
@@ -252,6 +294,11 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 	}
 	if errors.Is(err, store.ErrRenditionJobStaleAuthority) || errors.Is(err, ErrSourceIneligible) || errors.Is(err, ErrPDFPasswordRequired) || errors.Is(err, ErrPlanChanged) || errors.Is(err, ErrRenditionFailed) || errors.Is(err, ErrRenditionOperatorRequired) || errors.Is(err, ErrConsentRequired) || errors.Is(err, store.ErrProcessingConsentRevoked) || errors.Is(err, store.ErrProcessingConsentExpired) || errors.Is(err, store.ErrNotFound) {
 		r.mu.Lock()
+		defer r.mu.Unlock()
+		if revision != r.passwordRevision {
+			// The password file changed while this inspection ran, so the failure may be stale.
+			return nil
+		}
 		if r.skips == nil {
 			r.skips = make(map[string]bool)
 		}
@@ -261,7 +308,6 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 			slog.Warn("PDF text skip limit reached; additional ineligible files will be inspected again", "limit", localTextSkipLimit)
 			r.skipWarned = true
 		}
-		r.mu.Unlock()
 		return nil
 	}
 	return err
@@ -288,6 +334,6 @@ func (r *PDFTextRunner) Pending(ctx context.Context) (bool, error) {
 }
 
 func (r *PDFTextRunner) Backfill(ctx context.Context, logger *slog.Logger) error {
-	lane := Backfill[store.DocumentSummary]{Name: "pdf-text", Page: 50, IdleDelay: time.Second, MaxIdleDelay: time.Second, Logger: logger, WriteRevision: r.Service.catalog.WriteRevision, List: r.targets, Key: func(v store.DocumentSummary) string { return v.ContentVersionID }, Process: r.process}
+	lane := Backfill[store.DocumentSummary]{Name: "pdf-text", Page: 50, IdleDelay: time.Second, MaxIdleDelay: time.Second, Logger: logger, WriteRevision: func() uint64 { return r.Service.catalog.WriteRevision() + r.checkPasswordFile() }, List: r.targets, Key: func(v store.DocumentSummary) string { return v.ContentVersionID }, Process: r.process}
 	return lane.Run(ctx)
 }

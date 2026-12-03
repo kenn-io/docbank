@@ -226,7 +226,7 @@ func (f *photoDescriptionFixture) enqueueFaceDetection(t *testing.T, service *Se
 	binding, err := service.photoDescriptionBinding(ctx, targets[0].version)
 	require.NoError(t, err)
 	profile := service.profiles["faces"]
-	job, _, err := service.enqueueRendition(ctx, f.node, targets[0].version, profile, service.renditionConsentRequest(profile), binding, false)
+	job, _, err := service.enqueueRendition(ctx, f.node, targets[0].version, profile, service.renditionConsentRequest(profile), binding)
 	require.NoError(t, err)
 	return job
 }

@@ -325,13 +325,11 @@ before answering. If inspection refuses the source,
 `rendition_ineligible_reason` names the reason, such as
 `unbounded_media_family`, `semantic_units_exceeded`, or
 `unsupported_media_type`, and starting the plan fails with
-`rendition_source_ineligible`. Locked PDFs are the exception: when no
-configured password opens a PDF or no password file is configured, starting the
-plan creates a job that ends `failed` with `failure_code=pdf_password_required`.
+`rendition_source_ineligible`. Locked PDFs are the exception: the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created.
 If the daemon refuses the configured password file, planning or starting
 returns 409 `rendition_operator_required` with the fixed detail
 `PDF passwords file can't be read; check media.pdf_passwords_file`, omitting
-the file's path. Other operator-required errors use
+the file's path. A working typed password is tried before the file. If inspection refuses the unlocked PDF, the 422 response includes `rendition_ineligible_reason` with the reason. Other operator-required errors use
 `document rendition requires operator intervention`.
 
 Each flow names the provider, capability, trust boundary, input classes, any
@@ -1007,7 +1005,8 @@ envelope. Common processing codes include:
 | 422 | `invalid_processing_consent_expiry`, `search_query_required`, `validation` | Invalid expiry, blank query, or request schema violation |
 | 422 | `semantic_unavailable` | The profile has no query-capable binding for semantic search, or no embeddings for hybrid search |
 | 422 | `rendition_failed` | Required rendition work failed |
-| 422 | `rendition_source_ineligible` | Local inspection refuses to send this source to the rendition provider; the plan's `rendition_ineligible_reason` says why. A locked PDF that no configured password opens instead creates a job that ends `failed` with `failure_code=pdf_password_required` |
+| 422 | `pdf_password_incorrect` | The supplied password does not open the PDF; no job or consent is created |
+| 422 | `rendition_source_ineligible` | Local inspection refuses to send this source to the rendition provider; the plan's `rendition_ineligible_reason` says why |
 | 404 | `not_found` | Requested node, version, binding, job, or active rendition is absent |
 | 503 | `processing_unavailable` | The processing service is not configured |
 | 500 | `processing_failed` | An otherwise unclassified processing failure |

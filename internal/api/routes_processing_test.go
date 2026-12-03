@@ -1991,3 +1991,16 @@ func TestProcessingProfilesIncludeConfiguredWithoutRuntime(t *testing.T) {
 	require.Len(t, profiles[0].Fingerprint, 64)
 	require.False(t, profiles[0].Rendition)
 }
+
+func TestProcessingPasswordValidationDoesNotEchoSecret(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t, configureProcessingTestService(t))
+	secret := strings.Repeat("s", 1025)
+	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, map[string]any{
+		"selector":         map[string]any{"node_id": 1, "content_version_id": strings.Repeat("a", 64), "profile": "private"},
+		"plan_fingerprint": strings.Repeat("b", 64), "consent": false, "pdf_password": secret,
+	})
+	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
+	assert.Contains(t, body, "validation")
+	assert.NotContains(t, body, secret)
+}

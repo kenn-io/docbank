@@ -1118,8 +1118,8 @@ max_source_bytes = 4294967296 # 4 GiB; the default and maximum
 pdf_passwords_file = "pdf-passwords.txt" # optional; relative to the config root
 ```
 
-`pdf_passwords_file` supplies passwords for locked PDFs sent to Docling or
-Mistral. The file must be a regular file owned by the current user with Unix
+`pdf_passwords_file` supplies passwords for locked PDFs processed by the built-in
+PDF text extractor, Docling, or Mistral. The file must be a regular file owned by the current user with Unix
 mode `0400` or `0600`, or a private protected Windows ACL, and it can hold at
 most 16 KiB and 128 passwords. Put one password per line; Docbank ignores blank
 lines and preserves spaces. When you first set or change this path, restart the

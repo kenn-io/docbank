@@ -58,6 +58,11 @@ func (p *Provider) Descriptor() document.RenditionDescriptor {
 	return providerutil.CloneDescriptor(p.descriptor)
 }
 
+// PDFPasswords enables inspection of encrypted PDFs for this provider.
+func (p *Provider) PDFPasswords() ([]string, bool, error) {
+	return []string{}, true, nil
+}
+
 // Render verifies one authorized upload and records present and omitted pages.
 func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization) (document.RenditionResult, error) {
 	if p == nil {
@@ -75,6 +80,10 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 	ctx = operation.Context()
 	started := time.Now().UTC()
 	data, err := operation.ReadUpload(upload)
+	if err != nil {
+		return document.RenditionResult{}, err
+	}
+	data, uploadSHA256, err := providerutil.DecryptUpload(ctx, provider, upload, data, p.profile.MaxDocumentBytes)
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
@@ -133,7 +142,7 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 		}
 		resultBudget -= size
 	}
-	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256,
+	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256, UploadSHA256: uploadSHA256,
 		OperationID: "pdftext-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: time.Now().UTC(),
 		Usage: document.RenditionUsage{Requests: 1, InputBytes: int64(len(data)), OutputBytes: int64(authorization.MaxTotalResultBytes - remaining), Units: pages},
 	})
