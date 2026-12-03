@@ -1,6 +1,6 @@
 import type { SelectDropdownOption } from "@kenn-io/kit-ui";
 import { APIError } from "./api-transport.js";
-import type { LocalTextStatus } from "./generated/docbank.js";
+import type { LocalTextStatus, Tag } from "./generated/docbank.js";
 
 export const settingsSections = [
   "backups",
@@ -59,3 +59,15 @@ export function errorText(cause: unknown): string {
 export const staleWrite = "Changed in another window.";
 
 export const isStale = (cause: unknown) => cause instanceof APIError && cause.status === 412;
+
+/** The App's tag catalog, which loads one page at a time. */
+export interface TagChoices {
+  items: readonly Tag[];
+  listed: number;
+  total: number;
+  loading: boolean;
+  error: string;
+  onload: () => Promise<void>;
+  onloadmore: () => Promise<void>;
+  oncreated: () => void;
+}

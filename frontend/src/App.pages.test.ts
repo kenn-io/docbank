@@ -379,7 +379,7 @@ it("offers tags from every page and new tags when adding a watched folder", asyn
     if (url.pathname === "/api/v1/settings/watches")
       return Response.json({ items: [], revision: "one", restart_required: false });
     if (url.pathname === "/api/v1/tags" && init?.method === "POST") {
-      const created = tag(JSON.parse(String(init.body)).name);
+      const created = tag((JSON.parse(String(init.body)) as { name: string }).name);
       catalog.push(created);
       return Response.json(created);
     }

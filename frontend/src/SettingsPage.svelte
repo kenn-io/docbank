@@ -19,12 +19,13 @@
   import { APIError } from "./api-transport.js";
   import SettingsBackups from "./SettingsBackups.svelte";
   import SettingsDefaults from "./SettingsDefaults.svelte";
-  import SettingsWatchedFolders, { type TagChoices } from "./SettingsWatchedFolders.svelte";
+  import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
     errorText,
     type SearchByMeaningSetup,
     type SettingsSectionID,
+    type TagChoices,
   } from "./settingsOptions.js";
 
   let {
