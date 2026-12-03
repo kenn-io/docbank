@@ -476,7 +476,6 @@ func (s *Store) claimEmbeddingWork(ctx context.Context, jobID, owner string, at 
 			storedString(s.postgresSchema != "", owner), epoch, expires.Format(timestampLayout), at.UTC().Format(timestampLayout), claimedID); err != nil {
 			return err
 		}
-		var err error
 		work, err = loadEmbeddingJobWorkTx(ctx, tx, s.vaultID, claimedID)
 		if err != nil {
 			return err

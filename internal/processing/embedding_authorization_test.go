@@ -111,7 +111,7 @@ func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
 	worker.holds.hold(key, worker.clock().Add(time.Hour))
 	processed, err := worker.ScanOnce(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, processed)
+	require.Zero(t, processed, "held jobs must remain unclaimed")
 	require.Zero(t, counter.prepares, "held documents should not load and prepare input")
 }
 
@@ -148,6 +148,7 @@ func TestEmbeddingHoldScopesProviderRefusal(t *testing.T) {
 				endpoint = "https://two.example.test"
 			}
 			worker.holds.registerEndpoint(good.Binding.Descriptor.Fingerprint, endpoint)
+			worker.descriptorFingerprints = append(worker.descriptorFingerprints, otherDescriptor.Fingerprint)
 			_, err = worker.ScanOnce(t.Context())
 			require.NoError(t, err)
 			_, found := f.catalog.heads[headKey(good)]

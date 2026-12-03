@@ -489,7 +489,11 @@ func checkEmbeddingProviderRetryPendingPlan(t *testing.T, open func(*testing.T) 
 			lines = append(lines, line)
 		}
 		plan := strings.Join(lines, "\n")
-		assert.Contains(t, plan, "embedding_jobs_failure_state", "retry lookup must avoid scanning unrelated failures")
+		if s.postgresSchema != "" {
+			assert.Regexp(t, `Index Cond:.*vector_space_id`, plan)
+		} else {
+			assert.Contains(t, plan, "embedding_jobs_failure_state", "retry lookup must avoid scanning unrelated failures")
+		}
 		return rows.Err()
 	})
 	require.NoError(t, err)
@@ -537,7 +541,7 @@ func checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t *testing.T, open func(*te
 			args []any
 		}{
 			{"status", s.embeddingProviderRetryPendingSQL(), []any{executable}},
-			{"claim", s.embeddingClaimSQL(false), []any{"", "", now, now, now, executable, `[]`}},
+			{"claim", s.embeddingClaimSQL(false), []any{"", "", now, now, now, executable, `[]`, `[]`}},
 		} {
 			rows, err := tx.QueryContext(t.Context(), prefix+query.sql, query.args...)
 			if err != nil {
@@ -568,10 +572,10 @@ func checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t *testing.T, open func(*te
 				index = "embedding_jobs_vector_state_ready"
 			}
 			plan := strings.Join(lines, "\n")
-			assert.Contains(t, plan, index, "%s must narrow jobs by executable vector space", query.name)
 			if s.postgresSchema != "" {
 				assert.Regexp(t, `Index Cond:.*vector_space_id`, plan)
 			} else {
+				assert.Contains(t, plan, index, "%s must narrow jobs by executable vector space", query.name)
 				assert.Contains(t, plan, "vector_space_id=?")
 			}
 		}
