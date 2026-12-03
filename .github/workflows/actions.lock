@@ -18,8 +18,6 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'kenn-io/actions@main'
         - 'kenn-io/kit@v0.63.0'
-    '.github/workflows/delete-waiting-runs.yml':
-        - 'kenn-io/actions@main'
     '.github/workflows/deploy-docs.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'
