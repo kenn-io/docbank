@@ -41,11 +41,7 @@ try {
   console.log("Checking signed-in web launch after a daemon restart");
   run(
     "make",
-    [
-      "test",
-      "TEST_PACKAGES=./cmd/docbank",
-      "TEST_RUN=^TestRestartOpenWebOpensSignedInWindow$",
-    ],
+    ["test", "TEST_PACKAGES=./cmd/docbank", "TEST_RUN=^TestRestartOpenWebOpensSignedInWindow$"],
     { ...process.env, CGO_ENABLED: "1", DOCBANK_TELEMETRY_ENABLED: "0" },
     600_000,
   );
