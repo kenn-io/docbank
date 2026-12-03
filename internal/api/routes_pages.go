@@ -74,17 +74,18 @@ func registerPageRoutes(humaAPI huma.API, d Deps, g *OperationGate) {
 		if err != nil {
 			return nil, pageError(err)
 		}
-		return &struct{ Body PageInventoryResponse }{Body: PageInventoryResponse{RuntimeAvailable: d.PageRuntime != nil, Inventory: inventory}}, nil
+		return &struct{ Body PageInventoryResponse }{Body: PageInventoryResponse{RuntimeAvailable: d.pageRuntime() != nil, Inventory: inventory}}, nil
 	})
 	huma.Register(humaAPI, huma.Operation{OperationID: "createPageRenderJob", Method: http.MethodPost, Path: "/api/v1/pages/jobs", Summary: "Request a bounded explicit set of verified page images", MaxBodyBytes: 8192}, func(ctx context.Context, in *struct{ Body PageRenderRequest }) (*struct{ Body store.PageRenderJob }, error) {
-		if d.PageRuntime == nil {
+		runtime := d.pageRuntime()
+		if runtime == nil {
 			return nil, pageError(pagerender.ErrUnavailable)
 		}
 		r := in.Body
 		var job store.PageRenderJob
 		err := g.mutate(ctx, func() error {
 			var err error
-			job, err = d.Store.QueuePageJob(ctx, r.OperationID, store.PageJobRequest{NodeID: r.Selection.NodeID, Revision: r.Selection.Revision, Source: r.Selection.Source, Pages: r.Pages, DPI: r.DPI, RuntimeFingerprint: d.PageRuntime.Fingerprint()})
+			job, err = d.Store.QueuePageJob(ctx, r.OperationID, store.PageJobRequest{NodeID: r.Selection.NodeID, Revision: r.Selection.Revision, Source: r.Selection.Source, Pages: r.Pages, DPI: r.DPI, RuntimeFingerprint: runtime.Fingerprint()})
 			return err
 		})
 		if err != nil {

@@ -68,7 +68,7 @@ func TestProcessingBackfillsRegisterOnceAndPublishPhotoState(t *testing.T) {
 	})
 
 	require.NoError(t, startProcessingJobs(
-		supervisor, catalog, blobs, t.TempDir(), processing.NewRenditionRuntimeRegistry(), 1,
+		supervisor, catalog, blobs, t.TempDir(), processing.NewRenditionRuntimeRegistry(),
 		api.NewOperationGate(), logger,
 	))
 	registered := map[string]int{}

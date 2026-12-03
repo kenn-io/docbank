@@ -178,6 +178,139 @@ var currentSchemaTables = [...]string{
 	"document_people",
 }
 
+// ReleasedSchemaUpgradeStatus describes whether a SQLite database file needs a
+// released-schema cutover or interrupted-upgrade recovery before opening.
+type ReleasedSchemaUpgradeStatus struct {
+	Needed        bool
+	Interrupted   bool
+	SourceVersion int
+	SourceRelease string
+}
+
+// InspectReleasedSchemaUpgrade checks whether path requires a released-schema
+// cutover or interrupted-upgrade recovery without running WAL checkpoints,
+// JSONL export, metadata validation, or file swaps.
+func InspectReleasedSchemaUpgrade(
+	ctx context.Context, path string, drivers ...docsqlite.Driver,
+) (ReleasedSchemaUpgradeStatus, error) {
+	if len(drivers) > 1 {
+		return ReleasedSchemaUpgradeStatus{}, errors.New("inspecting database schema: at most one sqlite driver may be supplied")
+	}
+	driver := DefaultSQLiteDriver()
+	if len(drivers) == 1 && drivers[0] != nil {
+		driver = drivers[0]
+	}
+	if err := docsqlite.Validate(driver); err != nil {
+		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("inspecting database schema: %w", err)
+	}
+	if err := validateReleasedStorageSchemas(); err != nil {
+		return ReleasedSchemaUpgradeStatus{}, err
+	}
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		interrupted, interruptedErr := inspectInterruptedUpgrade(path)
+		if interruptedErr != nil {
+			return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("recovering interrupted database upgrade: %w", interruptedErr)
+		}
+		if interrupted {
+			return ReleasedSchemaUpgradeStatus{Needed: true, Interrupted: true}, nil
+		}
+		return ReleasedSchemaUpgradeStatus{}, nil
+	}
+	if err != nil {
+		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("inspecting database before open: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("opening database: %s is not a regular file", path)
+	}
+	if info.Size() == 0 {
+		return ReleasedSchemaUpgradeStatus{}, nil
+	}
+
+	db, err := driver.Open(path, docsqlite.OpenOptions{
+		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
+	})
+	if err != nil {
+		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("inspecting database schema with %s: %w", driver.Name(), err)
+	}
+	kind, classifyErr := classifyDatabaseSchema(ctx, driver, db, "")
+	closeErr := db.Close()
+	if classifyErr != nil || closeErr != nil {
+		return ReleasedSchemaUpgradeStatus{}, errors.Join(classifyErr, closeErr)
+	}
+	switch {
+	case kind.fresh, kind.current:
+		return ReleasedSchemaUpgradeStatus{}, nil
+	case kind.source != nil:
+		return ReleasedSchemaUpgradeStatus{
+			Needed:        true,
+			SourceVersion: kind.source.version,
+			SourceRelease: kind.source.release,
+		}, nil
+	default:
+		return ReleasedSchemaUpgradeStatus{}, errors.New("opening database: unsupported schema")
+	}
+}
+
+func inspectInterruptedUpgrade(path string) (bool, error) {
+	foundStage := false
+	newestBackupVersion := 0
+	newestBackupPath := ""
+	for _, source := range releasedStorageSchemas {
+		backupPath := path + source.backupSuffix
+		stagePath := upgradeStagePath(path, source.version)
+		_, backupErr := os.Stat(backupPath)
+		_, stageErr := os.Stat(stagePath)
+		if backupErr != nil && !errors.Is(backupErr, os.ErrNotExist) {
+			return false, backupErr
+		}
+		if stageErr != nil && !errors.Is(stageErr, os.ErrNotExist) {
+			return false, stageErr
+		}
+		if backupErr == nil && source.version > newestBackupVersion {
+			newestBackupVersion = source.version
+			newestBackupPath = backupPath
+		}
+		if stageErr == nil {
+			if errors.Is(backupErr, os.ErrNotExist) {
+				return false, fmt.Errorf("upgrade staging %s has no matching source recovery copy", stagePath)
+			}
+			if foundStage {
+				return false, errors.New("multiple interrupted database upgrades require operator inspection")
+			}
+			foundStage = true
+		}
+	}
+	if foundStage {
+		return true, nil
+	}
+	if newestBackupPath != "" {
+		return false, fmt.Errorf(
+			"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging",
+			newestBackupPath,
+		)
+	}
+	return false, nil
+}
+
+// PrepareReleasedSchemaUpgrade runs any required interrupted-upgrade recovery
+// or released-schema cutover for path.
+func PrepareReleasedSchemaUpgrade(
+	ctx context.Context, path string, drivers ...docsqlite.Driver,
+) error {
+	if len(drivers) > 1 {
+		return errors.New("upgrading database: at most one sqlite driver may be supplied")
+	}
+	driver := DefaultSQLiteDriver()
+	if len(drivers) == 1 && drivers[0] != nil {
+		driver = drivers[0]
+	}
+	if err := docsqlite.Validate(driver); err != nil {
+		return fmt.Errorf("upgrading database: %w", err)
+	}
+	return prepareReleasedSchemaUpgrade(ctx, path, driver)
+}
+
 // prepareReleasedSchemaUpgrade recognizes only storage layouts that shipped in
 // a public release. Older layouts rebuild through the same deterministic JSONL
 // authority used by backup and restore; released schemas are never mutated in

@@ -38,7 +38,7 @@ func registerRedactionPreparationRoute(api huma.API, d Deps) {
 		if err := clearRequestReadDeadline(ctx); err != nil {
 			return nil, redactionPreparationProblem(ctx, err)
 		}
-		result, err := d.Processing.PrepareNativePDF(ctx, request, d.PageRuntime)
+		result, err := d.Processing.PrepareNativePDF(ctx, request, d.pageRuntime())
 		if err != nil {
 			problem := redactionPreparationProblem(ctx, err)
 			switch problem.Status {

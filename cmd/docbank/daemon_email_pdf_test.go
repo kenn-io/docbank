@@ -106,6 +106,7 @@ func TestServeRenditionWorkersFollowEmailPDFAvailability(t *testing.T) {
 			}
 			t.Logf("optional rendering unavailable: %s", body)
 			require.Equal(t, want, names)
+			settleDaemon(t)
 			entries, err := os.ReadDir(layout.EmailPDFSpoolDir())
 			require.NoError(t, err)
 			require.Len(t, entries, 2, "confirmed probe cleanup must leave only the two unowned staging directories")

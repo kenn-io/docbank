@@ -1,0 +1,736 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/telemetry/posthog"
+
+	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/emailmime"
+	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/hostedvault"
+	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/mailbox"
+	"go.kenn.io/docbank/internal/pdfstamp"
+	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/telemetry"
+)
+
+var (
+	prepareReleasedSchemaUpgradeFunc = func(ctx context.Context, path string) error {
+		return store.PrepareReleasedSchemaUpgrade(ctx, path, store.DefaultSQLiteDriver())
+	}
+	inspectReleasedSchemaUpgradeFunc = store.InspectReleasedSchemaUpgrade
+)
+
+type swappableHandler struct {
+	current atomic.Pointer[http.Handler]
+}
+
+func (h *swappableHandler) Store(next http.Handler) {
+	h.current.Store(&next)
+}
+
+func (h *swappableHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if current := h.current.Load(); current != nil && *current != nil {
+		(*current).ServeHTTP(w, r)
+		return
+	}
+	http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+}
+
+type daemonStartupStatus struct {
+	mu     sync.RWMutex
+	failed bool
+	detail string
+}
+
+func (s *daemonStartupStatus) Fail(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failed = true
+	s.detail = err.Error()
+}
+
+func (s *daemonStartupStatus) State() (bool, string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.failed, s.detail
+}
+
+type daemonVault struct {
+	srv         *api.Server
+	pendingIdle func(context.Context) (bool, error)
+	close       func(context.Context)
+}
+
+type daemonVaultParams struct {
+	rootCtx           context.Context
+	sigCtx            context.Context
+	layout            home.Layout
+	cfg               config.Config
+	logger            *slog.Logger
+	telemetryReporter *telemetry.Reporter
+	jobSupervisor     *jobs.Supervisor
+	tracker           *api.ActivityTracker
+	startedAt         time.Time
+	shutdownToken     string
+	stop              func()
+	webURL            string
+	webLoginEnabled   bool
+	apiAddr           string
+}
+
+func startStoreMaintenanceJobs(
+	supervisor *jobs.Supervisor, s *store.Store, gate *api.OperationGate, logger *slog.Logger,
+) error {
+	if err := supervisor.StartWorker("maintenance:indexes", func(ctx context.Context) error {
+		jobs.ReportBusy(ctx, false)
+		missing, err := s.MissingNonUniqueIndexes(ctx)
+		if err != nil || len(missing) == 0 {
+			return err
+		}
+		jobs.ReportBusy(ctx, true)
+		defer jobs.ReportBusy(ctx, false)
+		created, err := s.EnsureNonUniqueIndexes(ctx, gate.MutateContext)
+		if err != nil {
+			return err
+		}
+		if created > 0 {
+			logger.Info("built missing SQLite indexes in background", "count", created)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("starting index maintenance: %w", err)
+	}
+	if err := supervisor.StartWorker("maintenance:legacy-plain-text", func(ctx context.Context) error {
+		jobs.ReportBusy(ctx, false)
+		pending, err := s.LegacyPlainTextPending(ctx)
+		if err != nil || !pending {
+			return err
+		}
+		jobs.ReportBusy(ctx, true)
+		defer jobs.ReportBusy(ctx, false)
+		return gate.MutateContext(ctx, func() error {
+			_, err := s.MigrateLegacyPlainText(ctx)
+			return err
+		})
+	}); err != nil {
+		return fmt.Errorf("starting legacy plain-text migration: %w", err)
+	}
+	if err := supervisor.StartWorker("maintenance:photo-metadata", func(ctx context.Context) error {
+		jobs.ReportBusy(ctx, false)
+		needed, err := s.PhotoTechnicalMetadataNeedsRefresh(ctx)
+		if err != nil || !needed {
+			return err
+		}
+		jobs.ReportBusy(ctx, true)
+		defer jobs.ReportBusy(ctx, false)
+		return s.RefreshPhotoTechnicalMetadata(ctx, gate.MutateContext)
+	}); err != nil {
+		return fmt.Errorf("starting photo metadata projection refresh: %w", err)
+	}
+	return nil
+}
+
+func startupMaintenanceRunning(supervisor *jobs.Supervisor) bool {
+	if supervisor == nil {
+		return false
+	}
+	for _, snap := range supervisor.Snapshot() {
+		if snap.Status != jobs.StatusRunning {
+			continue
+		}
+		switch snap.Name {
+		case "maintenance:schema-upgrade",
+			"maintenance:indexes",
+			"maintenance:legacy-plain-text",
+			"maintenance:photo-metadata",
+			"probe:email-pdf",
+			"probe:page-runtime":
+			return true
+		}
+	}
+	return false
+}
+
+func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
+	sigCtx := p.sigCtx
+	cfg := p.cfg
+	layout := p.layout
+	logger := p.logger
+	jobSupervisor := p.jobSupervisor
+	tracker := p.tracker
+
+	var cleanups []func(context.Context)
+	addCleanup := func(fn func(context.Context)) {
+		cleanups = append(cleanups, fn)
+	}
+	runCleanups := func(ctx context.Context) {
+		for _, cleanup := range slices.Backward(cleanups) {
+			cleanup(ctx)
+		}
+	}
+	defer func() {
+		if retErr != nil {
+			runCleanups(context.WithoutCancel(p.rootCtx))
+		}
+	}()
+
+	s, err := store.OpenWithOptions(sigCtx, layout.DBPath(), store.OpenOptions{
+		DeferBackgroundMaintenance: true,
+		SkipReleasedSchemaUpgrade:  true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	addCleanup(func(context.Context) { _ = s.Close() })
+
+	catalogStores, err := s.BlobStores(sigCtx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateConfiguredWatchStores(sigCtx, cfg, catalogStores); err != nil {
+		return nil, err
+	}
+	watchNames := make([]string, 0, len(cfg.Watches))
+	for _, watch := range cfg.Watches {
+		watchNames = append(watchNames, watch.Name)
+	}
+	if err := s.DeleteWatchSourceAbsencesExcept(sigCtx, watchNames); err != nil {
+		return nil, err
+	}
+	storeSpecs, err := validateConfiguredCheckoutStartup(sigCtx, cfg, catalogStores, func(ctx context.Context, binding config.StoreBindingConfig) error {
+		return validateCheckoutBinding(ctx, s, binding)
+	})
+	if err != nil {
+		return nil, err
+	}
+	blobRegistry := blob.NewRegistry(sigCtx, s.VaultID(), cfg.StoreBindings, storeSpecs)
+	blobOptions := blob.ManagedOptions()
+	blobOptions.Registry = blobRegistry
+	blobs, err := blob.NewWithOptions(
+		store.NewPackCatalog(s), layout.BlobsDir(), blobOptions,
+	)
+	if err != nil {
+		_ = blobRegistry.Close()
+		return nil, err
+	}
+	addCleanup(func(context.Context) { _ = blobs.Close() })
+
+	if err := recoverEmbeddingRuntimeSpool(sigCtx, layout.BlobTmpDir()); err != nil {
+		return nil, err
+	}
+	if _, err := emailmime.RecoverStale(sigCtx, layout.BlobTmpDir()); err != nil {
+		return nil, fmt.Errorf("recovering email decoder spool: %w", err)
+	}
+	if err := processing.RecoverNativePDFSpool(sigCtx, layout.BlobTmpDir()); err != nil {
+		return nil, fmt.Errorf("recovering native PDF staging: %w", err)
+	}
+	retained, err := blobs.CleanTmp()
+	if err != nil {
+		return nil, err
+	}
+	if retained != nil {
+		logger.Warn("blob staging file retained; cleanup will retry on the next start", "error", strings.ReplaceAll(retained.Error(), "\n", "; "))
+	}
+	if err := startCheckoutStoreWaits(jobSupervisor, blobRegistry, storeSpecs, cfg, s, logger); err != nil {
+		return nil, err
+	}
+	operationGate := api.NewOperationGate()
+	if err := startStoreMaintenanceJobs(jobSupervisor, s, operationGate, logger); err != nil {
+		return nil, err
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("resolving supervised PDF worker: %w", err)
+	}
+	pdfstamp.ConfigureWorker(executable)
+	addCleanup(func(context.Context) { pdfstamp.ConfigureWorker("") })
+
+	exportWorker, err := startExportWorker(jobSupervisor, s, blobs, layout.Root, operationGate)
+	if err != nil {
+		return nil, err
+	}
+	pageRuntime, err := startPageRuntime(cfg, jobSupervisor, s, blobs, operationGate, logger)
+	if err != nil {
+		return nil, err
+	}
+	if err := startMailboxJobs(sigCtx, jobSupervisor, s, blobs, layout.BlobTmpDir(), operationGate, logger); err != nil {
+		return nil, err
+	}
+	runtimeRegistry := processing.NewRenditionRuntimeRegistry()
+	if err := validateEmailPDFConfig(cfg); err != nil && !errors.Is(err, errEmailPDFUnavailableSentinel) {
+		return nil, err
+	}
+	embeddingRuntimes, err := configureEmbeddingRuntimeBundle(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("configuring embedding runtimes: %w", err)
+	}
+	processingProfiles, err := executableProcessingProfiles(cfg, embeddingRuntimes)
+	if err != nil {
+		return nil, fmt.Errorf("configuring executable processing profiles: %w", err)
+	}
+
+	choice, err := readLocalText(layout.Root)
+	if err != nil {
+		if choice.Targets != nil {
+			return nil, fmt.Errorf("read embedding server selection: %w", err)
+		}
+		logger.Warn("read local text selection; indexing remains inactive", "error", err)
+		choice = config.LocalTextConfig{}
+	}
+	inherited := false
+	if err == nil && choice.Profile == "" && choice.Targets == nil {
+		choice, err = inheritedLocalText(processingProfiles)
+		if err != nil {
+			logger.Warn("read shared search by meaning choice; indexing remains inactive", "error", err)
+		}
+		inherited = choice.Profile != ""
+	}
+	baseConfig := cfg
+	candidateProfiles := func(mode, name string) (map[string]processing.ProfileConfig, config.Config, error) {
+		candidate, err := localTextCandidate(baseConfig, mode, name)
+		if err != nil {
+			return nil, candidate, err
+		}
+		bundle, err := configureEmbeddingRuntimeBundle(candidate)
+		if err != nil {
+			return nil, candidate, err
+		}
+		profiles, err := executableProcessingProfiles(candidate, bundle)
+		return profiles, candidate, err
+	}
+	serverCandidateProfiles := func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
+		candidate, retained, err := localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
+		if err != nil {
+			return nil, candidate, retained, err
+		}
+		bundle, err := configureEmbeddingRuntimeBundle(candidate)
+		if err != nil {
+			return nil, candidate, retained, err
+		}
+		profiles, err := executableProcessingProfiles(candidate, bundle)
+		return profiles, candidate, retained, err
+	}
+	var selectedProfiles []string
+	if choice.Targets != nil {
+		cfg, selectedProfiles = restoreLocalTextTargets(cfg, processingProfiles, choice, serverCandidateProfiles, logger)
+	} else if choice.Profile != "" {
+		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile)
+		if err == nil && selected[choice.Profile].RenditionProvider == nil {
+			err = processing.ErrProfileNotConfigured
+		}
+		if err == nil {
+			cfg, err = projectLocalTextProfile(cfg, processingProfiles, candidate, choice.Profile, selected[choice.Profile])
+		}
+		if err != nil {
+			logger.Warn("restore local text selection; indexing remains inactive", "profile", choice.Profile, "error", err)
+			choice = config.LocalTextConfig{}
+		}
+	}
+
+	for _, watch := range cfg.Watches {
+		names := []string{watch.Profile}
+		for _, family := range slices.Sorted(maps.Keys(watch.Profiles)) {
+			names = append(names, watch.Profiles[family])
+		}
+		for _, name := range names {
+			if name == "" {
+				continue
+			}
+			if _, ok := processingProfiles[name]; !ok {
+				return nil, fmt.Errorf("watch %q profile %q has no executable runtime", watch.Name, name)
+			}
+		}
+	}
+	pdfName, pdfProfile, err := processing.NewPDFTextProfile()
+	if err != nil {
+		return nil, fmt.Errorf("configuring PDF text profile: %w", err)
+	}
+	if _, exists := processingProfiles[pdfName]; exists {
+		return nil, fmt.Errorf("configured processing profile %q conflicts with the built-in PDF text profile", pdfName)
+	}
+	processingProfiles[pdfName] = pdfProfile
+	suppliedName, suppliedProfile, err := processing.NewSuppliedMediaProfile(s, blobs, "daemon:operator")
+	if err != nil {
+		return nil, fmt.Errorf("configuring supplied media profile: %w", err)
+	}
+	if _, exists := processingProfiles[suppliedName]; exists {
+		return nil, fmt.Errorf("configured processing profile %q conflicts with the built-in media profile", suppliedName)
+	}
+	processingProfiles[suppliedName] = suppliedProfile
+	faceProfile, err := localFaceProfile()
+	if err != nil {
+		return nil, fmt.Errorf("configure local faces: %w", err)
+	}
+	processingProfiles[config.LocalFacesProfile] = faceProfile
+	captionName, captionProfile, err := processing.NewSuppliedCaptionProfile(s, blobs, "daemon:operator")
+	if err != nil {
+		return nil, fmt.Errorf("configuring supplied caption profile: %w", err)
+	}
+	if _, exists := processingProfiles[captionName]; exists {
+		return nil, fmt.Errorf("configured processing profile %q conflicts with the built-in media profile", captionName)
+	}
+	processingProfiles[captionName] = captionProfile
+	mediaTokenKey, err := randomKey32()
+	if err != nil {
+		return nil, fmt.Errorf("generating daemon media token key: %w", err)
+	}
+	mediaOrigins, mediaOriginProbes, err := configureMediaOrigins(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("configuring media origins: %w", err)
+	}
+	processingService, err := processing.NewService(sigCtx, processing.ServiceConfig{
+		Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: processingProfiles,
+		RenditionRuntimes: runtimeRegistry,
+		Principal:         "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(),
+		Lifecycle:     sigCtx,
+		MediaMaxBytes: cfg.Media.MaxSourceBytes,
+		MediaOrigins:  mediaOrigins, MediaOriginProbes: mediaOriginProbes, MediaTokenKey: mediaTokenKey,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("configuring processing service: %w", err)
+	}
+
+	var restartPending, inheritedReady atomic.Bool
+	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
+		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
+		Startup: localTextStartup,
+		Save:    localTextSave(layout.Root, &restartPending, saveLocalText, logger),
+		CheckLocal: func() error {
+			current, err := readLocalText(layout.Root)
+			if err != nil {
+				return err
+			}
+			if current.Targets != nil {
+				return processing.ErrRemoteEmbeddingSelected
+			}
+			return nil
+		},
+	}
+	localText.Candidate = func(mode, name string) (*processing.Service, error) {
+		profiles, _, err := candidateProfiles(mode, name)
+		if err != nil {
+			return nil, err
+		}
+		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: profiles,
+			MediaMaxBytes: cfg.Media.MaxSourceBytes,
+			Principal:     "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
+		return service, err
+	}
+	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []string, error) {
+		return localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
+	})
+	localText.RestartPending = restartPending.Load
+	localText.CandidateTarget = func(target processing.LocalTextTarget, name string) (*processing.Service, []string, error) {
+		profiles, _, retained, err := serverCandidateProfiles(target, name)
+		if err != nil {
+			return nil, retained, err
+		}
+		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: profiles,
+			MediaMaxBytes: cfg.Media.MaxSourceBytes, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
+		return service, retained, err
+	}
+	lanes := []*processing.LocalTextSetup{localText}
+	for _, name := range selectedProfiles {
+		lanes = append(lanes, &processing.LocalTextSetup{Service: processingService, Selected: name, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End})
+	}
+	pdfText := &processing.PDFTextRunner{Service: processingService}
+	if err := pdfText.Initialize(sigCtx); err != nil {
+		return nil, fmt.Errorf("initializing automatic PDF text: %w", err)
+	}
+	if err := jobSupervisor.StartWorker("text:pdf", func(ctx context.Context) error { return pdfText.Backfill(ctx, logger) }); err != nil {
+		return nil, err
+	}
+	embeddingRuntimeRegistry := processingService.EmbeddingRuntimes()
+	emailPDF, err := startEmailPDFRuntime(
+		cfg, jobSupervisor, s, blobs, layout.BlobTmpDir(), layout.EmailPDFSpoolDir(),
+		runtimeRegistry, operationGate, logger,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if err := startProcessingJobs(
+		jobSupervisor, s, blobs, layout.BlobTmpDir(), runtimeRegistry, operationGate, logger,
+	); err != nil {
+		return nil, err
+	}
+	mediaContinuations := &processing.Backfill[store.MediaPublicationReceipt]{
+		Name: "media-continuations", Page: 50, IdleDelay: time.Second,
+		WriteRevision: s.WriteRevision,
+		List:          processingService.MediaProcessingTargets,
+		Key:           func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
+		Process:       processingService.ContinueMediaProcessing,
+		Logger:        logger,
+	}
+	if err := jobSupervisor.StartWorker("process:media-continuations", mediaContinuations.Run); err != nil {
+		return nil, fmt.Errorf("starting media processing continuations: %w", err)
+	}
+	if len(mediaOriginProbes) > 0 {
+		if err := jobSupervisor.Start("probe:media-origins", processingService.ProbeMediaOrigins); err != nil {
+			return nil, fmt.Errorf("starting media origin probes: %w", err)
+		}
+	}
+	if processingService.HasPhotoDescriptionProfiles() {
+		if err := jobSupervisor.StartWorker("process:photo-descriptions", func(ctx context.Context) error {
+			return processingService.PhotoDescriptionBackfill(ctx, logger, 1)
+		}); err != nil {
+			return nil, fmt.Errorf("starting photo descriptions: %w", err)
+		}
+	}
+
+	faces := &processing.FaceSetup{Service: processingService,
+		Startup: func(ctx context.Context) error {
+			_, err := localEmbeddingOrigin(ctx, embedlocal.FaceModel, nil)
+			return err
+		},
+		OnEnabled: func() error {
+			err := jobSupervisor.StartWorker("process:face-suggestions", func(ctx context.Context) error { return processingService.FaceSuggestionBackfill(ctx, logger) })
+			if err != nil && !errors.Is(err, jobs.ErrDuplicate) {
+				return fmt.Errorf("starting face suggestions: %w", err)
+			}
+			return nil
+		},
+	}
+	enabled, err := faces.IsEnabled(sigCtx)
+	if err != nil {
+		return nil, fmt.Errorf("checking face suggestions consent: %w", err)
+	}
+	heads, err := s.HasFaceVectorHeads(sigCtx)
+	if err != nil {
+		return nil, fmt.Errorf("checking face vector heads: %w", err)
+	}
+	if enabled || heads {
+		if err := faces.OnEnabled(); err != nil {
+			return nil, err
+		}
+	}
+	if processingService.HasPhotoFaceDetectionProfiles() {
+		if err := jobSupervisor.StartWorker("process:photo-face-detection", func(ctx context.Context) error {
+			return processingService.PhotoFaceDetectionBackfill(ctx, logger, 1)
+		}); err != nil {
+			return nil, fmt.Errorf("starting photo face detection: %w", err)
+		}
+	}
+	if err := startEmbeddingWorkerIfReady(jobSupervisor, embeddingRuntimeRegistry,
+		func() (embeddingJobRunner, error) {
+			worker, workerErr := processing.NewEmbeddingWorker(processing.EmbeddingWorkerConfig{
+				Catalog: s, Authority: s, Blobs: blobs, GenerationBlobs: blobs, Runtime: embeddingRuntimeRegistry,
+				Gate: operationGate, Owner: "daemon-embedding-worker",
+				LeaseDuration: 5 * time.Minute, IdleDelay: time.Second,
+				RetryLimit: 3, RetryBaseDelay: time.Second, MaxRetryDelay: 30 * time.Second,
+				AttemptLifetime: 30 * time.Minute, MaxRows: 100_000,
+				MaxDimensions: 1_048_576, MaxVectorBlobBytes: 64 << 20,
+				DescriptorFingerprints: embeddingRuntimeRegistry.Fingerprints(),
+			})
+			if workerErr != nil {
+				return nil, fmt.Errorf("configuring embedding worker: %w", workerErr)
+			}
+			return worker, nil
+		}); err != nil {
+		return nil, err
+	}
+	if err := startVectorIndexWorker(jobSupervisor, func() (embeddingJobRunner, error) {
+		worker, workerErr := processing.NewIndexWorker(processing.IndexWorkerConfig{
+			Mutate:    operationGate.MutateContext,
+			Retryable: vectorIndexRetryPolicy(),
+			ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+				return s.ReadVectorIndexVectorSet(ctx, blobs, member)
+			},
+			Catalog: s, Owner: "daemon-vector-index-worker", BuildLease: 30 * time.Minute,
+			ReaderLease: 5 * time.Minute, IdleDelay: time.Second,
+		})
+		if workerErr != nil {
+			return nil, fmt.Errorf("configuring vector index worker: %w", workerErr)
+		}
+		return worker, nil
+	}); err != nil {
+		return nil, err
+	}
+	placementRunner := blob.PlacementRunner{
+		Metadata: s, Blobs: blobs, Commit: operationGate.PhysicalMutate,
+	}
+	if err := placementRunner.Resume(sigCtx, jobSupervisor); err != nil {
+		return nil, fmt.Errorf("resuming durable storage operations: %w", err)
+	}
+
+	for _, watchConfig := range cfg.Watches {
+		watcher, err := ingest.NewWatcher(
+			&ingest.Ingester{Store: s, Blobs: blobs}, layout.Root, watchConfig,
+			operationGate.MutateContext, logger,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("configuring watch %q: %w", watchConfig.Name, err)
+		}
+		watcher.AfterImport = watchImportAdmission(watchConfig, processingService.AdmitImportedRendition)
+		if err := jobSupervisor.StartWorker("watch:"+watchConfig.Name, watcher.Run); err != nil {
+			return nil, fmt.Errorf("starting watch %q: %w", watchConfig.Name, err)
+		}
+	}
+	textWorker, err := processing.NewTextExtractWorker(s, blobs, operationGate.MutateContext)
+	if err != nil {
+		return nil, fmt.Errorf("configuring text extraction: %w", err)
+	}
+	if err := jobSupervisor.StartWorker("extract:plain-text", textWorker.Run); err != nil {
+		return nil, fmt.Errorf("starting text extraction: %w", err)
+	}
+	packageMailbox := mailbox.Service{Store: s, Blobs: blobs}
+	packageWorker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+		Catalog: s, Blobs: blobs, Mutate: operationGate.MutateContext,
+		Owner: "daemon-package-import-worker", LeaseDuration: 5 * time.Minute,
+		IdleDelay: time.Second, OpenContainer: func(ctx context.Context, owner, id string) (io.ReaderAt, int64, error) {
+			container, err := s.MailboxContainer(ctx, owner, id)
+			if err != nil {
+				return nil, 0, err
+			}
+			if container.Format != "zip" || container.State != "sealed" {
+				return nil, 0, store.ErrMailboxConflict
+			}
+			reader, err := packageMailbox.ReaderAt(ctx, container)
+			return reader, container.Size, err
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("configuring package import worker: %w", err)
+	}
+	if err := jobSupervisor.StartWorker("import:packages", packageWorker.Run); err != nil {
+		return nil, fmt.Errorf("starting package import worker: %w", err)
+	}
+	if cfg.Storage.PackInterval.Std() > 0 {
+		packRun := api.ScheduledPackRunner(operationGate, s, blobs, cfg.Storage.PackMaxBytes, logger)
+		if err := jobSupervisor.StartWorker("storage:pack", func(ctx context.Context) error {
+			return processing.RunPackSchedule(
+				ctx, cfg.Storage.PackInterval.Std(), packRun, logger)
+		}); err != nil {
+			return nil, fmt.Errorf("starting automatic packing: %w", err)
+		}
+	}
+
+	backupScheduleWake := make(chan struct{}, 1)
+	if err := api.StartBackupSchedule(p.rootCtx, api.Deps{Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Gate: operationGate, Logger: logger, Jobs: jobSupervisor, Tracker: tracker, BackupScheduleWake: backupScheduleWake}); err != nil {
+		return nil, fmt.Errorf("starting scheduled backups: %w", err)
+	}
+
+	photoImports := api.NewPhotoImportRunner(api.Deps{Store: s, Blobs: blobs, Gate: operationGate, Tracker: tracker})
+	if err := photoImports.Resume(sigCtx, jobSupervisor); err != nil {
+		return nil, err
+	}
+	photoCheckouts := api.NewPhotoCheckoutService(api.Deps{Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Gate: operationGate, Tracker: tracker})
+	if err := photoCheckouts.Resume(sigCtx, jobSupervisor); err != nil {
+		return nil, err
+	}
+	if p.telemetryReporter.Enabled() {
+		if err := jobSupervisor.Start(telemetry.HeartbeatJobName, func(ctx context.Context) error {
+			jobs.ReportBusy(ctx, false)
+			posthog.RunHeartbeat(ctx, p.telemetryReporter, logger)
+			return nil
+		}); err != nil {
+			logger.Warn("telemetry heartbeat not started", "error", err)
+		}
+	}
+	hostedVaults := hostedvault.New(hostedvault.Options{Providers: loadProviders, Logger: logger})
+	// Ends every hosted vault open after the last request has finished.
+	addCleanup(func(ctx context.Context) {
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), daemonconn.HostedReleaseTimeout)
+		defer cancel()
+		if err := hostedVaults.Close(releaseCtx); err != nil {
+			logger.Warn("hosted vault opens were not all ended", "error", err)
+		}
+	})
+	srv := api.NewServer(api.Deps{
+		Hosted: hostedVaults,
+		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
+		EmailPDFStatus:     emailPDF.status,
+		StartedAt:          p.startedAt,
+		ShutdownToken:      p.shutdownToken,
+		Shutdown:           p.stop,
+		Tracker:            tracker,
+		BackupScheduleWake: backupScheduleWake,
+		Jobs:               jobSupervisor, Gate: operationGate, WebURL: p.webURL, BlobRegistry: blobRegistry,
+		WebLoginEnabled: p.webLoginEnabled, APIAddress: p.apiAddr,
+		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
+		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
+			return localTextStatus(ctx, processingProfiles, processingService, restartPending.Load(), inherited, inheritedReady.Load())
+		}, EnsureEmail: processing.EnsureEmailTarget,
+		PublishEmailDocuments: processing.PublishEmailDocuments,
+		PageRuntimeProvider:   pageRuntime.Get,
+		Exports:               exportWorker,
+		TelemetryCapture:      telemetry.CaptureHandler(p.telemetryReporter, layout.Root),
+		RepackPage:            daemonRepackPage,
+	})
+	addCleanup(func(context.Context) { srv.Close() })
+
+	if choice.Profile != "" {
+		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
+			return runLocalText(ctx, localText, inherited, &inheritedReady, logger)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	for _, lane := range lanes[1:] {
+		if err := jobSupervisor.StartWorker("embed:local-text:"+lane.Selected, func(ctx context.Context) error {
+			return lane.Backfill(ctx, logger)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	return &daemonVault{
+		srv: srv,
+		pendingIdle: func(ctx context.Context) (bool, error) {
+			for _, lane := range lanes {
+				pending, err := lane.Pending(ctx)
+				if pending || err != nil {
+					return pending, err
+				}
+			}
+			return pdfText.Pending(ctx)
+		},
+		close: runCleanups,
+	}, nil
+}
+
+func startRenditionWorker(
+	supervisor *jobs.Supervisor, s *store.Store, blobs *blob.Store,
+	runtimes *processing.RenditionRuntimeRegistry, index int, gate *api.OperationGate, logger *slog.Logger,
+) error {
+	name := "process:renditions"
+	if index > 0 {
+		name += ":" + strconv.Itoa(index)
+	}
+	worker, err := processing.NewRenditionWorker(processing.RenditionWorkerConfig{
+		Catalog: s, Blobs: blobs, Runtime: runtimes, Gate: gate,
+		Owner: fmt.Sprintf("daemon-rendition-worker-%d", index), LeaseDuration: 5 * time.Minute,
+		IdleDelay: time.Second, Logger: logger, Clock: renditionWorkerClock,
+	})
+	if err != nil {
+		return fmt.Errorf("configuring rendition worker: %w", err)
+	}
+	if err := supervisor.StartWorker(name, worker.Run); err != nil {
+		return fmt.Errorf("starting rendition worker: %w", err)
+	}
+	return nil
+}

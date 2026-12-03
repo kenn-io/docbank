@@ -10,43 +10,32 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
-	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 	kitdaemon "go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/embedlocal"
 	kitlogging "go.kenn.io/kit/logging"
 	"go.kenn.io/kit/packstore"
-	"go.kenn.io/kit/telemetry/posthog"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/document/emailpdf"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/mailbox"
 	docmcp "go.kenn.io/docbank/internal/mcp"
-	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
@@ -211,69 +200,18 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	sigCtx, sigCancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer sigCancel()
 
-	s, err := store.Open(sigCtx, layout.DBPath())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = s.Close() }()
-	catalogStores, err := s.BlobStores(sigCtx)
-	if err != nil {
-		return err
-	}
-	if err := validateConfiguredWatchStores(sigCtx, cfg, catalogStores); err != nil {
-		return err
-	}
-	watchNames := make([]string, 0, len(cfg.Watches))
-	for _, watch := range cfg.Watches {
-		watchNames = append(watchNames, watch.Name)
-	}
-	if err := s.DeleteWatchSourceAbsencesExcept(sigCtx, watchNames); err != nil {
-		return err
-	}
-	storeSpecs, err := validateConfiguredCheckoutStartup(sigCtx, cfg, catalogStores, func(ctx context.Context, binding config.StoreBindingConfig) error {
-		return validateCheckoutBinding(ctx, s, binding)
-	})
-	if err != nil {
-		return err
-	}
-	blobRegistry := blob.NewRegistry(sigCtx, s.VaultID(), cfg.StoreBindings, storeSpecs)
-	blobOptions := blob.ManagedOptions()
-	blobOptions.Registry = blobRegistry
-	blobs, err := blob.NewWithOptions(
-		store.NewPackCatalog(s), layout.BlobsDir(), blobOptions,
-	)
-	if err != nil {
-		_ = blobRegistry.Close()
-		return err
-	}
-	defer func() { _ = blobs.Close() }()
 	// Embedded vaults can select this upload directory without owning our root.
 	spoolLock, err := home.TryLockProcessingSpool(layout.BlobTmpDir())
 	if err != nil {
 		return fmt.Errorf("owning processing upload directory: %w", err)
 	}
 	defer func() { retErr = errors.Join(retErr, spoolLock.Release()) }()
-	if err := recoverEmbeddingRuntimeSpool(sigCtx, layout.BlobTmpDir()); err != nil {
-		return err
-	}
-	if _, err := emailmime.RecoverStale(sigCtx, layout.BlobTmpDir()); err != nil {
-		return fmt.Errorf("recovering email decoder spool: %w", err)
-	}
-	if err := processing.RecoverNativePDFSpool(sigCtx, layout.BlobTmpDir()); err != nil {
-		return fmt.Errorf("recovering native PDF staging: %w", err)
-	}
-	if cfg.EmailPDF != nil && runtime.GOOS == "linux" {
-		if err := emailpdf.RecoverStale(sigCtx, layout.EmailPDFSpoolDir()); err != nil {
-			logger.Warn("email PDF staging retained; recovery will retry on the next start", "error", err)
-		}
-	}
-	retained, err := blobs.CleanTmp()
+
+	upgradeStatus, err := inspectReleasedSchemaUpgradeFunc(sigCtx, layout.DBPath())
 	if err != nil {
 		return err
 	}
-	if retained != nil {
-		logger.Warn("blob staging file retained; cleanup will retry on the next start", "error", strings.ReplaceAll(retained.Error(), "\n", "; "))
-	}
+
 	telemetryReporter := telemetry.New(telemetry.Options{Dir: layout.Root, Version: version.Version, Commit: version.Commit, Logger: logger})
 	// Registered before the supervisor's drain defer so it runs after the heartbeat has finished.
 	defer func() {
@@ -281,6 +219,24 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			logger.Warn("telemetry close failed", "error", err)
 		}
 	}()
+
+	var vaultMu sync.Mutex
+	var activeVault *daemonVault
+	var startupSrv *api.Server
+	// Registered before the supervisor's drain defer so LIFO executes
+	// jobSupervisor.Shutdown before any vault storage or server resources close.
+	defer func() {
+		vaultMu.Lock()
+		v := activeVault
+		vaultMu.Unlock()
+		if v != nil {
+			v.close(ctx)
+		}
+		if startupSrv != nil {
+			startupSrv.Close()
+		}
+	}()
+
 	jobSupervisor := jobs.New(sigCtx, logger)
 	defer func() {
 		// The bounded drain runs after sigCtx ends, so it must not inherit that cancellation.
@@ -291,330 +247,6 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			retErr = errors.Join(retErr, err)
 		}
 	}()
-	if err := startCheckoutStoreWaits(jobSupervisor, blobRegistry, storeSpecs, cfg, s, logger); err != nil {
-		return err
-	}
-	operationGate := api.NewOperationGate()
-	executable, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("resolving supervised PDF worker: %w", err)
-	}
-	pdfstamp.ConfigureWorker(executable)
-	defer pdfstamp.ConfigureWorker("")
-	exportWorker, err := startExportWorker(jobSupervisor, s, blobs, layout.Root, operationGate)
-	if err != nil {
-		return err
-	}
-	pageRuntime, err := startPageRuntime(sigCtx, cfg, jobSupervisor, s, blobs, operationGate, logger)
-	if err != nil {
-		return err
-	}
-	if err := startMailboxJobs(sigCtx, jobSupervisor, s, blobs, layout.BlobTmpDir(), operationGate, logger); err != nil {
-		return err
-	}
-	runtimeRegistry := processing.NewRenditionRuntimeRegistry()
-	emailPDFRuntime, err := configureEmailPDF(sigCtx, cfg, s, blobs, layout.BlobTmpDir(), layout.EmailPDFSpoolDir(), runtimeRegistry)
-	var emailPDFUnavailableReason string
-	if errors.Is(err, emailpdf.ErrUnavailable) {
-		emailPDFUnavailableReason = err.Error()
-		logger.Warn("email PDF rendering unavailable; retained downloads remain available", "error", err)
-	} else if err != nil {
-		return err
-	}
-	var requestEmailPDF func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error)
-	if emailPDFRuntime != nil {
-		requestEmailPDF = emailPDFRuntime.Submit
-	}
-	embeddingRuntimes, err := configureEmbeddingRuntimeBundle(cfg)
-	if err != nil {
-		return fmt.Errorf("configuring embedding runtimes: %w", err)
-	}
-	processingProfiles, err := executableProcessingProfiles(cfg, embeddingRuntimes)
-	if err != nil {
-		return fmt.Errorf("configuring executable processing profiles: %w", err)
-	}
-
-	choice, err := readLocalText(layout.Root)
-	if err != nil {
-		if choice.Targets != nil {
-			return fmt.Errorf("read embedding server selection: %w", err)
-		}
-		logger.Warn("read local text selection; indexing remains inactive", "error", err)
-		choice = config.LocalTextConfig{}
-	}
-	inherited := false
-	if err == nil && choice.Profile == "" && choice.Targets == nil {
-		choice, err = inheritedLocalText(processingProfiles)
-		if err != nil {
-			logger.Warn("read shared search by meaning choice; indexing remains inactive", "error", err)
-		}
-		inherited = choice.Profile != ""
-	}
-	baseConfig := cfg
-	candidateProfiles := func(mode, name string) (map[string]processing.ProfileConfig, config.Config, error) {
-		candidate, err := localTextCandidate(baseConfig, mode, name)
-		if err != nil {
-			return nil, candidate, err
-		}
-		bundle, err := configureEmbeddingRuntimeBundle(candidate)
-		if err != nil {
-			return nil, candidate, err
-		}
-		profiles, err := executableProcessingProfiles(candidate, bundle)
-		return profiles, candidate, err
-	}
-	serverCandidateProfiles := func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
-		candidate, retained, err := localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
-		if err != nil {
-			return nil, candidate, retained, err
-		}
-		bundle, err := configureEmbeddingRuntimeBundle(candidate)
-		if err != nil {
-			return nil, candidate, retained, err
-		}
-		profiles, err := executableProcessingProfiles(candidate, bundle)
-		return profiles, candidate, retained, err
-	}
-	var selectedProfiles []string
-	if choice.Targets != nil {
-		cfg, selectedProfiles = restoreLocalTextTargets(cfg, processingProfiles, choice, serverCandidateProfiles, logger)
-	} else if choice.Profile != "" {
-		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile)
-		if err == nil && selected[choice.Profile].RenditionProvider == nil {
-			err = processing.ErrProfileNotConfigured
-		}
-		if err == nil {
-			cfg, err = projectLocalTextProfile(cfg, processingProfiles, candidate, choice.Profile, selected[choice.Profile])
-		}
-		if err != nil {
-			logger.Warn("restore local text selection; indexing remains inactive", "profile", choice.Profile, "error", err)
-			choice = config.LocalTextConfig{}
-		}
-	}
-
-	for _, watch := range cfg.Watches {
-		names := []string{watch.Profile}
-		for _, family := range slices.Sorted(maps.Keys(watch.Profiles)) {
-			names = append(names, watch.Profiles[family])
-		}
-		for _, name := range names {
-			if name == "" {
-				continue
-			}
-			if _, ok := processingProfiles[name]; !ok {
-				return fmt.Errorf("watch %q profile %q has no executable runtime", watch.Name, name)
-			}
-		}
-	}
-	pdfName, pdfProfile, err := processing.NewPDFTextProfile()
-	if err != nil {
-		return fmt.Errorf("configuring PDF text profile: %w", err)
-	}
-	if _, exists := processingProfiles[pdfName]; exists {
-		return fmt.Errorf("configured processing profile %q conflicts with the built-in PDF text profile", pdfName)
-	}
-	processingProfiles[pdfName] = pdfProfile
-	suppliedName, suppliedProfile, err := processing.NewSuppliedMediaProfile(s, blobs, "daemon:operator")
-	if err != nil {
-		return fmt.Errorf("configuring supplied media profile: %w", err)
-	}
-	if _, exists := processingProfiles[suppliedName]; exists {
-		return fmt.Errorf("configured processing profile %q conflicts with the built-in media profile", suppliedName)
-	}
-	processingProfiles[suppliedName] = suppliedProfile
-	faceProfile, err := localFaceProfile()
-	if err != nil {
-		return fmt.Errorf("configure local faces: %w", err)
-	}
-	processingProfiles[config.LocalFacesProfile] = faceProfile
-	captionName, captionProfile, err := processing.NewSuppliedCaptionProfile(s, blobs, "daemon:operator")
-	if err != nil {
-		return fmt.Errorf("configuring supplied caption profile: %w", err)
-	}
-	if _, exists := processingProfiles[captionName]; exists {
-		return fmt.Errorf("configured processing profile %q conflicts with the built-in media profile", captionName)
-	}
-	processingProfiles[captionName] = captionProfile
-	var mediaTokenKey [32]byte
-	if _, err := rand.Read(mediaTokenKey[:]); err != nil {
-		return fmt.Errorf("generating daemon media token key: %w", err)
-	}
-	mediaOrigins, mediaOriginProbes, err := configureMediaOrigins(cfg)
-	if err != nil {
-		return fmt.Errorf("configuring media origins: %w", err)
-	}
-	processingService, err := processing.NewService(sigCtx, processing.ServiceConfig{
-		Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: processingProfiles,
-		RenditionRuntimes: runtimeRegistry,
-		Principal:         "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(),
-		Lifecycle:     sigCtx,
-		MediaMaxBytes: cfg.Media.MaxSourceBytes,
-		MediaOrigins:  mediaOrigins, MediaOriginProbes: mediaOriginProbes, MediaTokenKey: mediaTokenKey,
-	})
-	if err != nil {
-		return fmt.Errorf("configuring processing service: %w", err)
-	}
-
-	tracker := api.NewActivityTracker()
-	var restartPending, inheritedReady atomic.Bool
-	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
-		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
-		Startup: localTextStartup,
-		Save:    localTextSave(layout.Root, &restartPending, saveLocalText, logger),
-		CheckLocal: func() error {
-			current, err := readLocalText(layout.Root)
-			if err != nil {
-				return err
-			}
-			if current.Targets != nil {
-				return processing.ErrRemoteEmbeddingSelected
-			}
-			return nil
-		},
-	}
-	localText.Candidate = func(mode, name string) (*processing.Service, error) {
-		profiles, _, err := candidateProfiles(mode, name)
-		if err != nil {
-			return nil, err
-		}
-		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: profiles,
-			MediaMaxBytes: cfg.Media.MaxSourceBytes,
-			Principal:     "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
-		return service, err
-	}
-	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []string, error) {
-		return localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
-	})
-	localText.RestartPending = restartPending.Load
-	localText.CandidateTarget = func(target processing.LocalTextTarget, name string) (*processing.Service, []string, error) {
-		profiles, _, retained, err := serverCandidateProfiles(target, name)
-		if err != nil {
-			return nil, retained, err
-		}
-		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: profiles,
-			MediaMaxBytes: cfg.Media.MaxSourceBytes, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
-		return service, retained, err
-	}
-	lanes := []*processing.LocalTextSetup{localText}
-	for _, name := range selectedProfiles {
-		lanes = append(lanes, &processing.LocalTextSetup{Service: processingService, Selected: name, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End})
-	}
-	pdfText := &processing.PDFTextRunner{Service: processingService}
-	if err := pdfText.Initialize(sigCtx); err != nil {
-		return fmt.Errorf("initializing automatic PDF text: %w", err)
-	}
-	if err := jobSupervisor.StartWorker("text:pdf", func(ctx context.Context) error { return pdfText.Backfill(ctx, logger) }); err != nil {
-		return err
-	}
-	embeddingRuntimeRegistry := processingService.EmbeddingRuntimes()
-	runtimeRegistry.Seal()
-	renditionWorkers := 1
-	if emailPDFRuntime != nil {
-		renditionWorkers = 2
-	}
-	if err := startProcessingJobs(
-		jobSupervisor, s, blobs, layout.BlobTmpDir(), runtimeRegistry, renditionWorkers, operationGate, logger,
-	); err != nil {
-		return err
-	}
-	mediaContinuations := &processing.Backfill[store.MediaPublicationReceipt]{
-		Name: "media-continuations", Page: 50, IdleDelay: time.Second,
-		WriteRevision: s.WriteRevision,
-		List:          processingService.MediaProcessingTargets,
-		Key:           func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
-		Process:       processingService.ContinueMediaProcessing,
-		Logger:        logger,
-	}
-	if err := jobSupervisor.StartWorker("process:media-continuations", mediaContinuations.Run); err != nil {
-		return fmt.Errorf("starting media processing continuations: %w", err)
-	}
-	if len(mediaOriginProbes) > 0 {
-		if err := jobSupervisor.Start("probe:media-origins", processingService.ProbeMediaOrigins); err != nil {
-			return fmt.Errorf("starting media origin probes: %w", err)
-		}
-	}
-	if processingService.HasPhotoDescriptionProfiles() {
-		if err := jobSupervisor.StartWorker("process:photo-descriptions", func(ctx context.Context) error {
-			return processingService.PhotoDescriptionBackfill(ctx, logger, renditionWorkers)
-		}); err != nil {
-			return fmt.Errorf("starting photo descriptions: %w", err)
-		}
-	}
-
-	faces := &processing.FaceSetup{Service: processingService,
-		Startup: func(ctx context.Context) error {
-			_, err := localEmbeddingOrigin(ctx, embedlocal.FaceModel, nil)
-			return err
-		},
-		OnEnabled: func() error {
-			err := jobSupervisor.StartWorker("process:face-suggestions", func(ctx context.Context) error { return processingService.FaceSuggestionBackfill(ctx, logger) })
-			if err != nil && !errors.Is(err, jobs.ErrDuplicate) {
-				return fmt.Errorf("starting face suggestions: %w", err)
-			}
-			return nil
-		},
-	}
-	enabled, err := faces.IsEnabled(sigCtx)
-	if err != nil {
-		return fmt.Errorf("checking face suggestions consent: %w", err)
-	}
-	heads, err := s.HasFaceVectorHeads(sigCtx)
-	if err != nil {
-		return fmt.Errorf("checking face vector heads: %w", err)
-	}
-	if enabled || heads {
-		if err := faces.OnEnabled(); err != nil {
-			return err
-		}
-	}
-	if processingService.HasPhotoFaceDetectionProfiles() {
-		if err := jobSupervisor.StartWorker("process:photo-face-detection", func(ctx context.Context) error {
-			return processingService.PhotoFaceDetectionBackfill(ctx, logger, renditionWorkers)
-		}); err != nil {
-			return fmt.Errorf("starting photo face detection: %w", err)
-		}
-	}
-	if err := startEmbeddingWorkerIfReady(jobSupervisor, embeddingRuntimeRegistry,
-		func() (embeddingJobRunner, error) {
-			worker, workerErr := processing.NewEmbeddingWorker(processing.EmbeddingWorkerConfig{
-				Catalog: s, Authority: s, Blobs: blobs, GenerationBlobs: blobs, Runtime: embeddingRuntimeRegistry,
-				Gate: operationGate, Owner: "daemon-embedding-worker",
-				LeaseDuration: 5 * time.Minute, IdleDelay: time.Second,
-				RetryLimit: 3, RetryBaseDelay: time.Second, MaxRetryDelay: 30 * time.Second,
-				AttemptLifetime: 30 * time.Minute, MaxRows: 100_000,
-				MaxDimensions: 1_048_576, MaxVectorBlobBytes: 64 << 20,
-				DescriptorFingerprints: embeddingRuntimeRegistry.Fingerprints(),
-			})
-			if workerErr != nil {
-				return nil, fmt.Errorf("configuring embedding worker: %w", workerErr)
-			}
-			return worker, nil
-		}); err != nil {
-		return err
-	}
-	if err := startVectorIndexWorker(jobSupervisor, func() (embeddingJobRunner, error) {
-		worker, workerErr := processing.NewIndexWorker(processing.IndexWorkerConfig{
-			Mutate:    operationGate.MutateContext,
-			Retryable: vectorIndexRetryPolicy(),
-			ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
-				return s.ReadVectorIndexVectorSet(ctx, blobs, member)
-			},
-			Catalog: s, Owner: "daemon-vector-index-worker", BuildLease: 30 * time.Minute,
-			ReaderLease: 5 * time.Minute, IdleDelay: time.Second,
-		})
-		if workerErr != nil {
-			return nil, fmt.Errorf("configuring vector index worker: %w", workerErr)
-		}
-		return worker, nil
-	}); err != nil {
-		return err
-	}
-	placementRunner := blob.PlacementRunner{
-		Metadata: s, Blobs: blobs, Commit: operationGate.PhysicalMutate,
-	}
-	if err := placementRunner.Resume(sigCtx, jobSupervisor); err != nil {
-		return fmt.Errorf("resuming durable storage operations: %w", err)
-	}
 
 	listener, err := kitdaemon.Listen(ctx, kitdaemon.Endpoint{
 		Network: kitdaemon.NetworkTCP,
@@ -706,6 +338,79 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		}
 	}
 
+	tracker := api.NewActivityTracker()
+	var stopOnce sync.Once
+	stopCh := make(chan struct{})
+	stop := func() { stopOnce.Do(func() { close(stopCh) }) }
+	startedAt := time.Now()
+
+	vaultParams := daemonVaultParams{
+		rootCtx:           ctx,
+		sigCtx:            sigCtx,
+		layout:            layout,
+		cfg:               cfg,
+		logger:            logger,
+		telemetryReporter: telemetryReporter,
+		jobSupervisor:     jobSupervisor,
+		tracker:           tracker,
+		startedAt:         startedAt,
+		shutdownToken:     shutdownToken,
+		stop:              stop,
+		webURL:            webURL,
+		webLoginEnabled:   webLoginEnabled,
+		apiAddr:           addr,
+	}
+
+	apiHandler := &swappableHandler{}
+	if !upgradeStatus.Needed {
+		vault, err := initializeDaemonVault(vaultParams)
+		if err != nil {
+			return err
+		}
+		vaultMu.Lock()
+		activeVault = vault
+		vaultMu.Unlock()
+		apiHandler.Store(vault.srv.Handler())
+	} else {
+		upgradeState := &daemonStartupStatus{}
+		startupSrv = api.NewStartupServer(api.StartupDeps{
+			Cfg:           cfg,
+			Logger:        logger,
+			StartedAt:     startedAt,
+			ShutdownToken: shutdownToken,
+			Shutdown:      stop,
+			Tracker:       tracker,
+			Jobs:          jobSupervisor,
+			WebURL:        webURL,
+			Status:        upgradeState.State,
+		})
+		apiHandler.Store(startupSrv.Handler())
+		if err := jobSupervisor.StartWorker("maintenance:schema-upgrade", func(upgradeCtx context.Context) error {
+			logger.Info("starting background released-schema database upgrade",
+				"source_version", upgradeStatus.SourceVersion,
+				"source_release", upgradeStatus.SourceRelease,
+				"interrupted_recovery", upgradeStatus.Interrupted,
+			)
+			if err := prepareReleasedSchemaUpgradeFunc(upgradeCtx, layout.DBPath()); err != nil {
+				upgradeState.Fail(err)
+				return err
+			}
+			vault, err := initializeDaemonVault(vaultParams)
+			if err != nil {
+				upgradeState.Fail(err)
+				return err
+			}
+			vaultMu.Lock()
+			activeVault = vault
+			vaultMu.Unlock()
+			apiHandler.Store(vault.srv.Handler())
+			logger.Info("background released-schema database upgrade completed")
+			return nil
+		}); err != nil {
+			return fmt.Errorf("starting background schema upgrade: %w", err)
+		}
+	}
+
 	persistent := os.Getenv(daemonconn.EnvPersistentDaemon) == "true"
 	var idleTimeout time.Duration
 	if background && !persistent && cfg.Server.IdleTimeout.Std() > 0 && len(cfg.Watches) == 0 && cfg.Storage.PackInterval.Std() == 0 && drainMCP == nil {
@@ -728,114 +433,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("writing daemon runtime record: %w", err)
 	}
-	for _, watchConfig := range cfg.Watches {
-		watcher, err := ingest.NewWatcher(
-			&ingest.Ingester{Store: s, Blobs: blobs}, layout.Root, watchConfig,
-			operationGate.MutateContext, logger,
-		)
-		if err != nil {
-			return fmt.Errorf("configuring watch %q: %w", watchConfig.Name, err)
-		}
-		watcher.AfterImport = watchImportAdmission(watchConfig, processingService.AdmitImportedRendition)
-		if err := jobSupervisor.StartWorker("watch:"+watchConfig.Name, watcher.Run); err != nil {
-			return fmt.Errorf("starting watch %q: %w", watchConfig.Name, err)
-		}
-	}
-	textWorker, err := processing.NewTextExtractWorker(s, blobs, operationGate.MutateContext)
-	if err != nil {
-		return fmt.Errorf("configuring text extraction: %w", err)
-	}
-	if err := jobSupervisor.StartWorker("extract:plain-text", textWorker.Run); err != nil {
-		return fmt.Errorf("starting text extraction: %w", err)
-	}
-	packageMailbox := mailbox.Service{Store: s, Blobs: blobs}
-	packageWorker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
-		Catalog: s, Blobs: blobs, Mutate: operationGate.MutateContext,
-		Owner: "daemon-package-import-worker", LeaseDuration: 5 * time.Minute,
-		IdleDelay: time.Second, OpenContainer: func(ctx context.Context, owner, id string) (io.ReaderAt, int64, error) {
-			container, err := s.MailboxContainer(ctx, owner, id)
-			if err != nil {
-				return nil, 0, err
-			}
-			if container.Format != "zip" || container.State != "sealed" {
-				return nil, 0, store.ErrMailboxConflict
-			}
-			reader, err := packageMailbox.ReaderAt(ctx, container)
-			return reader, container.Size, err
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("configuring package import worker: %w", err)
-	}
-	if err := jobSupervisor.StartWorker("import:packages", packageWorker.Run); err != nil {
-		return fmt.Errorf("starting package import worker: %w", err)
-	}
-	if cfg.Storage.PackInterval.Std() > 0 {
-		packRun := api.ScheduledPackRunner(operationGate, s, blobs, cfg.Storage.PackMaxBytes, logger)
-		if err := jobSupervisor.StartWorker("storage:pack", func(ctx context.Context) error {
-			return processing.RunPackSchedule(
-				ctx, cfg.Storage.PackInterval.Std(), packRun, logger)
-		}); err != nil {
-			return fmt.Errorf("starting automatic packing: %w", err)
-		}
-	}
 
-	backupScheduleWake := make(chan struct{}, 1)
-	if err := api.StartBackupSchedule(ctx, api.Deps{Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Gate: operationGate, Logger: logger, Jobs: jobSupervisor, Tracker: tracker, BackupScheduleWake: backupScheduleWake}); err != nil {
-		return fmt.Errorf("starting scheduled backups: %w", err)
-	}
-
-	var stopOnce sync.Once
-	stopCh := make(chan struct{})
-	stop := func() { stopOnce.Do(func() { close(stopCh) }) }
-
-	photoImports := api.NewPhotoImportRunner(api.Deps{Store: s, Blobs: blobs, Gate: operationGate, Tracker: tracker})
-	if err := photoImports.Resume(sigCtx, jobSupervisor); err != nil {
-		return err
-	}
-	photoCheckouts := api.NewPhotoCheckoutService(api.Deps{Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Gate: operationGate, Tracker: tracker})
-	if err := photoCheckouts.Resume(sigCtx, jobSupervisor); err != nil {
-		return err
-	}
-	if telemetryReporter.Enabled() {
-		if err := jobSupervisor.Start(telemetry.HeartbeatJobName, func(ctx context.Context) error {
-			jobs.ReportBusy(ctx, false)
-			posthog.RunHeartbeat(ctx, telemetryReporter, logger)
-			return nil
-		}); err != nil {
-			logger.Warn("telemetry heartbeat not started", "error", err)
-		}
-	}
-	hostedVaults := hostedvault.New(hostedvault.Options{Providers: loadProviders, Logger: logger})
-	// Ends every hosted vault open after the last request has finished.
-	defer func() {
-		// Runs after sigCtx ends, so it must not inherit that cancellation.
-		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), daemonconn.HostedReleaseTimeout)
-		defer cancel()
-		if err := hostedVaults.Close(releaseCtx); err != nil {
-			logger.Warn("hosted vault opens were not all ended", "error", err)
-		}
-	}()
-	srv := api.NewServer(api.Deps{
-		Hosted: hostedVaults,
-		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
-		RequestEmailPDF:           requestEmailPDF,
-		EmailPDFUnavailableReason: emailPDFUnavailableReason,
-		StartedAt:                 time.Now(), ShutdownToken: shutdownToken, Shutdown: stop, Tracker: tracker,
-		BackupScheduleWake: backupScheduleWake,
-		Jobs:               jobSupervisor, Gate: operationGate, WebURL: webURL, BlobRegistry: blobRegistry,
-		WebLoginEnabled: webLoginEnabled, APIAddress: addr,
-		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
-		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
-			return localTextStatus(ctx, processingProfiles, processingService, restartPending.Load(), inherited, inheritedReady.Load())
-		}, EnsureEmail: processing.EnsureEmailTarget,
-		PublishEmailDocuments: processing.PublishEmailDocuments,
-		PageRuntime:           pageRuntime,
-		Exports:               exportWorker,
-		TelemetryCapture:      telemetry.CaptureHandler(telemetryReporter, layout.Root),
-		RepackPage:            daemonRepackPage,
-	})
-	defer srv.Close()
 	newHTTPServer := func(handler http.Handler) *http.Server {
 		return &http.Server{
 			Handler:           handler,
@@ -843,18 +441,18 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 		}
 	}
-	mainHandler := srv.Handler()
+	var mainHandler http.Handler = apiHandler
 	if mcpHandler != nil {
 		mainHandler = withMCPRoute(mainHandler, mcpHandler)
 	}
 	servers := []servingHTTP{{name: "API", server: newHTTPServer(mainHandler), listener: listener}}
 	if localListener != nil {
 		servers = append(servers,
-			servingHTTP{name: "local API", server: newHTTPServer(srv.Handler()), listener: localListener})
+			servingHTTP{name: "local API", server: newHTTPServer(apiHandler), listener: localListener})
 	}
 	if webListener != nil {
 		servers = append(servers,
-			servingHTTP{name: "web", server: newHTTPServer(srv.Handler()), listener: webListener})
+			servingHTTP{name: "web", server: newHTTPServer(apiHandler), listener: webListener})
 	}
 
 	if mcpHTTP != nil {
@@ -864,13 +462,16 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	if idleTimeout > 0 {
 		if err := jobSupervisor.Start("daemon.idle-timeout", func(ctx context.Context) error {
 			idleWatch(ctx, tracker, idleTimeout, logger, func(ctx context.Context) (bool, error) {
-				for _, lane := range lanes {
-					pending, err := lane.Pending(ctx)
-					if pending || err != nil {
-						return pending, err
-					}
+				if startupMaintenanceRunning(jobSupervisor) {
+					return true, nil
 				}
-				return pdfText.Pending(ctx)
+				vaultMu.Lock()
+				v := activeVault
+				vaultMu.Unlock()
+				if v == nil || v.pendingIdle == nil {
+					return false, nil
+				}
+				return v.pendingIdle(ctx)
 			}, stop)
 			return nil
 		}); err != nil {
@@ -886,20 +487,6 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	if mcpURL != "" {
 		logger.Info("docbank MCP HTTP listening", "url", mcpURL)
 	}
-	if choice.Profile != "" {
-		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
-			return runLocalText(ctx, localText, inherited, &inheritedReady, logger)
-		}); err != nil {
-			return err
-		}
-	}
-	for _, lane := range lanes[1:] {
-		if err := jobSupervisor.StartWorker("embed:local-text:"+lane.Selected, func(ctx context.Context) error {
-			return lane.Backfill(ctx, logger)
-		}); err != nil {
-			return err
-		}
-	}
 	if ready != nil {
 		ready(serveReady{tracker: tracker, jobs: jobSupervisor})
 	}
@@ -907,7 +494,19 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	return serveDaemonHTTP(sigCtx, stopCh, servers, drainMCP, func() {
 		logger.Info("docbank daemon shutting down")
 		jobSupervisor.Stop()
-	}, srv.Shutdown)
+	}, func(drainCtx context.Context) error {
+		var shutdownErr error
+		vaultMu.Lock()
+		v := activeVault
+		vaultMu.Unlock()
+		if v != nil && v.srv != nil {
+			shutdownErr = errors.Join(shutdownErr, v.srv.Shutdown(drainCtx))
+		}
+		if startupSrv != nil {
+			shutdownErr = errors.Join(shutdownErr, startupSrv.Shutdown(drainCtx))
+		}
+		return shutdownErr
+	})
 }
 
 type servingHTTP struct {
@@ -1071,25 +670,11 @@ var renditionWorkerClock func() time.Time
 func startProcessingJobs(
 	supervisor *jobs.Supervisor, s *store.Store, blobs *blob.Store,
 	spoolParent string,
-	runtimes *processing.RenditionRuntimeRegistry, renditionWorkers int, gate *api.OperationGate, logger *slog.Logger,
+	runtimes *processing.RenditionRuntimeRegistry, gate *api.OperationGate, logger *slog.Logger,
 ) error {
 	if runtimes.Ready() {
-		for index := range renditionWorkers {
-			name := "process:renditions"
-			if index > 0 {
-				name += ":" + strconv.Itoa(index)
-			}
-			worker, err := processing.NewRenditionWorker(processing.RenditionWorkerConfig{
-				Catalog: s, Blobs: blobs, Runtime: runtimes, Gate: gate,
-				Owner: fmt.Sprintf("daemon-rendition-worker-%d", index), LeaseDuration: 5 * time.Minute,
-				IdleDelay: time.Second, Logger: logger, Clock: renditionWorkerClock,
-			})
-			if err != nil {
-				return fmt.Errorf("configuring rendition worker: %w", err)
-			}
-			if err := supervisor.StartWorker(name, worker.Run); err != nil {
-				return fmt.Errorf("starting rendition worker: %w", err)
-			}
+		if err := startRenditionWorker(supervisor, s, blobs, runtimes, 0, gate, logger); err != nil {
+			return err
 		}
 	}
 	checksums := &processing.Backfill[store.BlobChecksumTarget]{
@@ -1642,11 +1227,19 @@ func buildServeLogger(
 // randomHex32 returns a fresh 32-byte value hex-encoded, used for both the
 // shutdown token and an ephemeral API key.
 func randomHex32() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("reading random bytes: %w", err)
+	b, err := randomKey32()
+	if err != nil {
+		return "", err
 	}
-	return hex.EncodeToString(b), nil
+	return hex.EncodeToString(b[:]), nil
+}
+
+func randomKey32() ([32]byte, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return b, fmt.Errorf("reading random bytes: %w", err)
+	}
+	return b, nil
 }
 
 // localTextIdle closes the gap between the last lane sweep and idle shutdown.

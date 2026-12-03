@@ -84,6 +84,9 @@ type Deps struct {
 	PublishEmailDocuments PublishEmailDocumentsFunc
 
 	EmailPDFUnavailableReason string
+	// EmailPDFStatus, when set, dynamically resolves the current email PDF
+	// submitter and unavailability reason while background qualification runs.
+	EmailPDFStatus func() (func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error), string)
 
 	// DocumentCursorKey and DocumentCursorNow are
 	// deterministic-test seams. Production leaves them unset for process-private
@@ -91,6 +94,9 @@ type Deps struct {
 	DocumentCursorKey []byte
 	DocumentCursorNow func() time.Time
 	PageRuntime       *pagerender.Runtime // nil reports optional page rendering unavailable
+	// PageRuntimeProvider, when set, dynamically resolves the current page
+	// runtime while background qualification runs.
+	PageRuntimeProvider func() *pagerender.Runtime
 	// CommitUpload, when set, runs the commit of every upload. See
 	// VaultServiceDeps.CommitUpload.
 	CommitUpload func(ctx context.Context, commit func() error) error
@@ -103,6 +109,20 @@ type Deps struct {
 	// Hosted serves vaults a hosting service holds, below hostedvault.Prefix.
 	// It is behind the same sign-in as the API. Nil serves none.
 	Hosted http.Handler
+}
+
+func (d Deps) pageRuntime() *pagerender.Runtime {
+	if d.PageRuntimeProvider != nil {
+		return d.PageRuntimeProvider()
+	}
+	return d.PageRuntime
+}
+
+func (d Deps) emailPDFSubmitter() (func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error), string) {
+	if d.EmailPDFStatus != nil {
+		return d.EmailPDFStatus()
+	}
+	return d.RequestEmailPDF, d.EmailPDFUnavailableReason
 }
 
 // Server is docbank's HTTP API: a huma-described /api/v1 surface plus a

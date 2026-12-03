@@ -262,3 +262,59 @@ func TestWorkerRetriesTransientOpenFailure(t *testing.T) {
 		require.Equal(t, 1, search())
 	})
 }
+
+type batchedWorkerCatalogStub struct {
+	workerCatalogStub
+
+	batched func(context.Context, string, int64, int, func(context.Context, func() error) error) error
+}
+
+func (c *batchedWorkerCatalogStub) SeedTextExtractionQueueBatched(
+	ctx context.Context, extractor string, version int64, batchSize int,
+	mutate func(context.Context, func() error) error,
+) error {
+	return c.batched(ctx, extractor, version, batchSize, mutate)
+}
+
+func TestWorkerUsesBatchedStartupSeedingOutsideMutationGate(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	var inGate atomic.Bool
+	var discoveryInGate atomic.Bool
+	var writeBatches atomic.Int32
+	catalog := &batchedWorkerCatalogStub{
+		seed: func(context.Context, string, int64) error {
+			return errors.New("unbatched seed must not be called when batched seeding is available")
+		},
+		pending: func(ctx context.Context, _ int) ([]store.ExtractionCandidate, error) {
+			return nil, ctx.Err()
+		},
+		batched: func(ctx context.Context, extractor string, version int64, batchSize int, mutate func(context.Context, func() error) error) error {
+			assert.Equal(t, TextExtractorName, extractor)
+			assert.Equal(t, TextExtractorVersion, version)
+			assert.Equal(t, textExtractSeedBatchSize, batchSize)
+			discoveryInGate.Store(inGate.Load())
+			for range 2 {
+				if err := mutate(ctx, func() error {
+					assert.True(t, inGate.Load())
+					writeBatches.Add(1)
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
+			cancel()
+			return nil
+		},
+	}
+	w, err := NewTextExtractWorker(catalog, &workerBlobReaderStub{}, func(_ context.Context, fn func() error) error {
+		inGate.Store(true)
+		defer inGate.Store(false)
+		return fn()
+	})
+	require.NoError(t, err)
+
+	require.ErrorIs(t, w.Run(ctx), context.Canceled)
+	assert.False(t, discoveryInGate.Load(), "discovery scan must not hold the mutation gate")
+	assert.Equal(t, int32(2), writeBatches.Load())
+}

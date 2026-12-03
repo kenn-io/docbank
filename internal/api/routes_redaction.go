@@ -33,7 +33,7 @@ func registerRedactionRoutes(mux *http.ServeMux, api huma.API, d Deps) {
 		if err := clearRequestReadDeadline(ctx); err != nil {
 			return nil, (*redactionWireError)(redactionProblem(ctx, err))
 		}
-		result, err := d.Processing.ResolveNativePDF(ctx, request, d.PageRuntime)
+		result, err := d.Processing.ResolveNativePDF(ctx, request, d.pageRuntime())
 		if err != nil {
 			problem := redactionProblem(ctx, err)
 			logRedactionFailure(ctx, d, problem, err)
@@ -46,7 +46,7 @@ func registerRedactionRoutes(mux *http.ServeMux, api huma.API, d Deps) {
 	registerRedactionRenderOpenAPI(api)
 	mux.HandleFunc("POST /api/v1/redaction/render", func(w http.ResponseWriter, r *http.Request) {
 		serveRedactionRender(w, r, func(ctx context.Context, request processing.RedactionRenderRequest, send processing.RedactionSender) error {
-			err := d.Processing.RenderNativePDF(ctx, request, d.PageRuntime, send)
+			err := d.Processing.RenderNativePDF(ctx, request, d.pageRuntime(), send)
 			if err != nil {
 				logRedactionFailure(ctx, d, redactionProblem(ctx, err), err)
 			}
@@ -184,7 +184,7 @@ func registerNumberedReservationRoute(api huma.API, d Deps) {
 		if err := clearRequestReadDeadline(ctx); err != nil {
 			return nil, (*redactionWireError)(redactionProblem(ctx, err))
 		}
-		result, err := d.Processing.ReserveNumberedPDF(ctx, request, d.PageRuntime)
+		result, err := d.Processing.ReserveNumberedPDF(ctx, request, d.pageRuntime())
 		if err != nil {
 			problem := redactionProblem(ctx, err)
 			if problem.Status >= 500 || problem.Status == 408 {

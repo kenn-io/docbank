@@ -23,6 +23,7 @@ const (
 	// MaxExtractTextBytes bounds both memory and SQLite/FTS growth for one document.
 	MaxExtractTextBytes        = int64(16 << 20)
 	textExtractBatchSize       = 64
+	textExtractSeedBatchSize   = 256
 	textExtractDefaultInterval = 2 * time.Second
 	textExtractDefaultRetry    = 30 * time.Second
 )
@@ -34,6 +35,13 @@ type textExtractCatalog interface {
 	PendingTextExtractions(ctx context.Context, limit int) ([]store.ExtractionCandidate, error)
 	DeferTextExtraction(ctx context.Context, blobHash string, notBefore time.Time) error
 	RecordExtraction(ctx context.Context, result store.ExtractionResult) error
+}
+
+type batchedTextExtractCatalog interface {
+	SeedTextExtractionQueueBatched(
+		ctx context.Context, extractor string, version int64, batchSize int,
+		mutate func(context.Context, func() error) error,
+	) error
 }
 
 // TextExtractWorker discovers text blobs, verifies each complete stream, and writes only
@@ -68,7 +76,13 @@ func NewTextExtractWorker(
 // and then watches for newly admitted versions until the daemon stops.
 func (w *TextExtractWorker) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
-	if err := w.mutate(ctx, func() error {
+	if batched, ok := w.catalog.(batchedTextExtractCatalog); ok {
+		if err := batched.SeedTextExtractionQueueBatched(
+			ctx, TextExtractorName, TextExtractorVersion, textExtractSeedBatchSize, w.mutate,
+		); err != nil {
+			return err
+		}
+	} else if err := w.mutate(ctx, func() error {
 		return w.catalog.SeedTextExtractionQueue(
 			ctx, TextExtractorName, TextExtractorVersion,
 		)
