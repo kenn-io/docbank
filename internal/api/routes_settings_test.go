@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,29 +21,37 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/pack"
 )
 
 func TestBrowserRestart(t *testing.T) {
 	t.Parallel()
-	for _, pending := range []bool{false, true} {
-		t.Run(strconv.FormatBool(pending), func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		localText, watch bool
+	}{{"no changes", false, false}, {"local text", true, false}, {"watch", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			ts, _ := newTestServer(t, func(d *api.Deps) {
-				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
-					return api.LocalTextStatus{RestartRequired: pending}, nil
-				}
 				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
+				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+					return api.LocalTextStatus{RestartRequired: tc.localText}, nil
+				}
+				if tc.watch {
+					watch := "[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(filepath.ToSlash(t.TempDir())) + "\ndestination = \"/Inbox\"\n"
+					require.NoError(t, os.WriteFile(filepath.Join(d.VaultRoot, "config.toml"), []byte(watch), 0o600))
+				}
 			})
 			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
-			if !pending {
-				require.Equal(t, http.StatusConflict, res.StatusCode, body)
-			} else {
+			if tc.localText || tc.watch {
 				require.Equal(t, http.StatusAccepted, res.StatusCode, body)
 				require.Empty(t, body)
+			} else {
+				require.Equal(t, http.StatusConflict, res.StatusCode, body)
 			}
-			require.Equal(t, pending, called)
+			require.Equal(t, tc.localText || tc.watch, called)
 		})
 	}
 	t.Run("remote", func(t *testing.T) {
@@ -247,4 +256,97 @@ func TestSettingsFolderWakesBackupSchedule(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(body), &snapshots))
 		require.Len(t, snapshots.Items, 1)
 	})
+}
+
+func TestSettingsWatchedFolders(t *testing.T) {
+	t.Parallel()
+	source := t.TempDir()
+	ts, live := newTestServer(t, nil)
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{"cache"}, "exclude_patterns": []string{"*.tmp"}, "default_excludes": true}
+	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	require.Contains(t, body, `"restart_required":true`)
+	sub := filepath.Join(source, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o700))
+	nested := map[string]any{"name": "nested", "source": sub, "destination": "/Nested", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
+	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, nested)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	headers["If-Match"] = res.Header.Get("ETag")
+	duplicateSource := map[string]any{"name": "duplicate", "source": source, "destination": "/Duplicate", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
+	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, duplicateSource)
+	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+	watch["tags"] = []string{"pending"}
+	watch["exclude"] = []string{"private"}
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	watch["exclude"] = []string{}
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusPreconditionFailed, res.StatusCode, body)
+	res, body = do(t, ts, http.MethodDelete, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusPreconditionFailed, res.StatusCode, body)
+	res, body = get(t, ts, "/api/v1/settings/watches", headers)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	require.Contains(t, body, "private")
+	headers["If-Match"] = res.Header.Get("ETag")
+	require.NoError(t, os.Remove(sub))
+	nested["destination"] = "/Changed"
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, nested)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	headers["If-Match"] = res.Header.Get("ETag")
+	watch["tags"] = []string{"receipts"}
+	watch["destination"] = "/New"
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	require.Contains(t, body, `"destination":"/New"`)
+	headers["If-Match"] = res.Header.Get("ETag")
+	res, body = do(t, ts, http.MethodDelete, "/api/v1/settings/watches", headers, nested)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	headers["If-Match"] = res.Header.Get("ETag")
+	res, body = do(t, ts, http.MethodDelete, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	require.Contains(t, body, `"restart_required":false`)
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "[[watch]]")
+}
+
+func TestSettingsWatchedFoldersRejectCheckout(t *testing.T) {
+	t.Parallel()
+	source := t.TempDir()
+	ts, live := newTestServer(t, nil)
+	node, err := live.CreateFile(t.Context(), live.RootID(), "photo.jpg", strings.Repeat("a", 64), 20, "image/jpeg")
+	require.NoError(t, err)
+	asset, err := live.PhotoAssetForNode(t.Context(), node.ID)
+	require.NoError(t, err)
+	checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, source, "", 0)
+	require.NoError(t, err)
+	require.NoError(t, live.FinishPhotoCheckout(t.Context(), checkout.ID, operation.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
+	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+	require.Contains(t, body, checkout.ID)
+	_, err = os.Stat(filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestSettingsWatchRejectsSameDirectoryAlias(t *testing.T) {
+	t.Parallel()
+	source := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(source, alias); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		require.NoError(t, err)
+	}
+	ts, _ := newTestServer(t, nil)
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	watch := map[string]any{"name": "first", "source": source, "destination": "/First", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
+	res, body := do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	watch["name"], watch["source"] = "second", alias
+	res, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
+	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
 }

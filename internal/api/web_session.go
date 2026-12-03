@@ -273,6 +273,8 @@ func (r *webSessionRegistry) waitRevocations() {
 func webSessionRequestAllowed(r *http.Request) bool {
 	if r.URL.RawQuery == "" {
 		switch r.URL.Path {
+		case "/api/v1/settings/watches":
+			return r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete
 		case "/api/v1/settings/restart":
 			return r.Method == http.MethodPost
 		case "/api/v1/settings", "/api/v1/backup/schedule":

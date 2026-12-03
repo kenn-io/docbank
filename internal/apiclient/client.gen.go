@@ -16,6 +16,7 @@ import (
 	redaction "go.kenn.io/docbank/document/redaction"
 	api "go.kenn.io/docbank/internal/api"
 	backupapp "go.kenn.io/docbank/internal/backupapp"
+	config "go.kenn.io/docbank/internal/config"
 	ingest "go.kenn.io/docbank/internal/ingest"
 	kataevidence "go.kenn.io/docbank/internal/kataevidence"
 	loadfile "go.kenn.io/docbank/internal/loadfile"
@@ -14783,7 +14784,7 @@ func (c *Client) SetSettings(ctx context.Context, options *SetSettingsRequestOpt
 	return responseParser(ctx, resp)
 }
 
-// RestartForSettings Restart Docbank after changing search by meaning
+// RestartForSettings Restart Docbank after changing search by meaning or watched folders
 func (c *Client) RestartForSettings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
@@ -14818,6 +14819,192 @@ func (c *Client) RestartForSettings(ctx context.Context, reqEditors ...runtime.R
 	}
 	if resp.Streaming {
 		return nil, c.acceptStream(resp, 202)
+	}
+	return responseParser(ctx, resp)
+}
+
+// RemoveSettingsWatch remove a watched folder
+func (c *Client) RemoveSettingsWatch(ctx context.Context, options *RemoveSettingsWatchRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RemoveSettingsWatchResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/settings/watches",
+		Method:      "DELETE",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*RemoveSettingsWatchResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(RemoveSettingsWatchResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "RemoveSettingsWatchResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[RemoveSettingsWatchErrorResponse](resp, "RemoveSettingsWatchErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/settings/watches")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// GetSettingsWatches Read saved watched folders
+func (c *Client) GetSettingsWatches(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetSettingsWatchesResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/settings/watches",
+		Method:     "GET",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*GetSettingsWatchesResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(GetSettingsWatchesResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "GetSettingsWatchesResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[GetSettingsWatchesErrorResponse](resp, "GetSettingsWatchesErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/settings/watches")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// AddSettingsWatch add a watched folder
+func (c *Client) AddSettingsWatch(ctx context.Context, options *AddSettingsWatchRequestOptions, reqEditors ...runtime.RequestEditorFn) (*AddSettingsWatchResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/settings/watches",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*AddSettingsWatchResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(AddSettingsWatchResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "AddSettingsWatchResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[AddSettingsWatchErrorResponse](resp, "AddSettingsWatchErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/settings/watches")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// UpdateSettingsWatch update a watched folder
+func (c *Client) UpdateSettingsWatch(ctx context.Context, options *UpdateSettingsWatchRequestOptions, reqEditors ...runtime.RequestEditorFn) (*UpdateSettingsWatchResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/settings/watches",
+		Method:      "PUT",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*UpdateSettingsWatchResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(UpdateSettingsWatchResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "UpdateSettingsWatchResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[UpdateSettingsWatchErrorResponse](resp, "UpdateSettingsWatchErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/settings/watches")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
 	}
 	return responseParser(ctx, resp)
 }
@@ -26442,6 +26629,111 @@ func (o *SetSettingsRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// RemoveSettingsWatchRequestOptions is the options needed to make a request to RemoveSettingsWatch.
+type RemoveSettingsWatchRequestOptions struct {
+	Body   *RemoveSettingsWatchBody
+	Header *RemoveSettingsWatchHeaders
+}
+
+// GetPathParams returns the path params as a map.
+func (o *RemoveSettingsWatchRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *RemoveSettingsWatchRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *RemoveSettingsWatchRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *RemoveSettingsWatchRequestOptions) GetHeader() (map[string]string, error) {
+	encoded, err := json.Marshal(o.Header, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var headers map[string]string
+	err = json.Unmarshal(encoded, &headers)
+	return headers, err
+}
+
+// AddSettingsWatchRequestOptions is the options needed to make a request to AddSettingsWatch.
+type AddSettingsWatchRequestOptions struct {
+	Body   *AddSettingsWatchBody
+	Header *AddSettingsWatchHeaders
+}
+
+// GetPathParams returns the path params as a map.
+func (o *AddSettingsWatchRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *AddSettingsWatchRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *AddSettingsWatchRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *AddSettingsWatchRequestOptions) GetHeader() (map[string]string, error) {
+	encoded, err := json.Marshal(o.Header, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var headers map[string]string
+	err = json.Unmarshal(encoded, &headers)
+	return headers, err
+}
+
+// UpdateSettingsWatchRequestOptions is the options needed to make a request to UpdateSettingsWatch.
+type UpdateSettingsWatchRequestOptions struct {
+	Body   *UpdateSettingsWatchBody
+	Header *UpdateSettingsWatchHeaders
+}
+
+// GetPathParams returns the path params as a map.
+func (o *UpdateSettingsWatchRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *UpdateSettingsWatchRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *UpdateSettingsWatchRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *UpdateSettingsWatchRequestOptions) GetHeader() (map[string]string, error) {
+	encoded, err := json.Marshal(o.Header, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var headers map[string]string
+	err = json.Unmarshal(encoded, &headers)
+	return headers, err
+}
+
 // StorageStatusRequestOptions is the options needed to make a request to StorageStatus.
 type StorageStatusRequestOptions struct {
 	Query *StorageStatusQuery
@@ -28115,6 +28407,18 @@ type RunSavedQueryHeaders struct {
 	IfMatch string `json:"If-Match"`
 }
 
+type RemoveSettingsWatchHeaders struct {
+	IfMatch *string `json:"If-Match,omitempty"`
+}
+
+type AddSettingsWatchHeaders struct {
+	IfMatch *string `json:"If-Match,omitempty"`
+}
+
+type UpdateSettingsWatchHeaders struct {
+	IfMatch *string `json:"If-Match,omitempty"`
+}
+
 type DeleteTagHeaders struct {
 	IfMatch string `json:"If-Match"`
 }
@@ -29140,6 +29444,12 @@ type FindSimilarDocumentsBody = DocumentSimilarRequest
 type ValidateDocumentSearchBody = DocumentSearchValidationRequest
 
 type SetSettingsBody = SetSettingsRequest
+
+type RemoveSettingsWatchBody = WatchSettings
+
+type AddSettingsWatchBody = WatchSettings
+
+type UpdateSettingsWatchBody = WatchSettings
 
 type StartStorageEvacuationBody = StartStorageEvacuationRequest
 
@@ -31063,6 +31373,22 @@ type SetSettingsErrorResponse = Error
 
 type RestartForSettingsErrorResponse = Error
 
+type RemoveSettingsWatchResponse = SavedWatches
+
+type RemoveSettingsWatchErrorResponse = Error
+
+type GetSettingsWatchesResponse = SavedWatches
+
+type GetSettingsWatchesErrorResponse = Error
+
+type AddSettingsWatchResponse = SavedWatches
+
+type AddSettingsWatchErrorResponse = Error
+
+type UpdateSettingsWatchResponse = SavedWatches
+
+type UpdateSettingsWatchErrorResponse = Error
+
 type StorageStatusResponse = api.StorageStatus
 
 type StorageStatusErrorResponse = Error
@@ -32872,6 +33198,14 @@ type SavedQueryV1Schema struct {
 	V        *SavedQueryV1SchemaV      `json:"v,omitempty"`
 }
 
+type SavedWatches struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema          *string         `json:"$schema,omitempty"`
+	Items           []WatchSettings `json:"items"`
+	RestartRequired bool            `json:"restart_required"`
+	Revision        string          `json:"revision"`
+}
+
 type SealExportSourceRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema *string `json:"$schema,omitempty"`
@@ -33072,6 +33406,8 @@ type VersionPruneRequest = api.VersionPruneRequest
 type VolumeLimits = bundle.VolumeLimits
 
 type WatchProcessingStatus = api.WatchProcessingStatus
+
+type WatchSettings = config.WatchSettings
 
 type WatchedInbox = api.WatchedInbox
 

@@ -606,6 +606,17 @@ func TestPathsOverlapUsesFilesystemIdentityForAliases(t *testing.T) {
 	assert.True(t, overlaps)
 }
 
+func TestWatchBindingOverlapSourcePaths(t *testing.T) {
+	root := t.TempDir()
+	binding := filepath.Join(root, "store")
+	require.NoError(t, os.MkdirAll(filepath.Join(binding, "packs"), 0o700))
+	source := filepath.Join(root, "missing")
+	name, overlaps, err := WatchBindingOverlap(t.Context(), []config.WatchConfig{{Name: "inbox", Source: source}}, config.StoreBindingConfig{Kind: "filesystem", Path: binding})
+	require.NoError(t, err)
+	assert.False(t, overlaps)
+	assert.Empty(t, name)
+}
+
 func TestWatchBindingOverlapRejectsMissingPathThroughAlias(t *testing.T) {
 	watchSource := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "watch-alias")

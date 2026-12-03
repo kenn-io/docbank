@@ -13,21 +13,25 @@
   import CalendarIcon from "@lucide/svelte/icons/calendar";
   import ImageIcon from "@lucide/svelte/icons/image";
   import ScanSearchIcon from "@lucide/svelte/icons/scan-search";
+  import FolderIcon from "@lucide/svelte/icons/folder";
   import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
   import * as generated from "./generated/docbank.js";
   import { APIError } from "./api-transport.js";
   import SettingsBackups from "./SettingsBackups.svelte";
   import SettingsDefaults from "./SettingsDefaults.svelte";
+  import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
     errorText,
     type SearchByMeaningSetup,
     type SettingsSectionID,
+    type TagChoices,
   } from "./settingsOptions.js";
 
   let {
     section = $bindable(),
     session,
+    tags,
     searchByMeaning,
     onauthfailure,
     onreadsearchbymeaning,
@@ -36,6 +40,7 @@
     /** The App owns the selection, so a link into Settings can change it. */
     section: SettingsSectionID;
     session: string;
+    tags: TagChoices;
     searchByMeaning: SearchByMeaningSetup;
     onauthfailure: (cause: unknown) => void;
     onreadsearchbymeaning: () => () => void;
@@ -47,6 +52,7 @@
     { id: "date-search", label: "Date search", icon: CalendarIcon },
     { id: "photos", label: "Photos", icon: ImageIcon },
     { id: "search-by-meaning", label: "Search by meaning", icon: ScanSearchIcon },
+    { id: "watched-folders", label: "Watched folders", icon: FolderIcon },
     { id: "protected-folders", label: "Protected folders", icon: ShieldCheckIcon },
   ];
   $effect(() => {
@@ -63,6 +69,33 @@
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
 
+  // Edge state for the narrow strip's fades. A category cut by the start edge
+  // fades up to its own end, so a whole category after it keeps full contrast.
+  // The end fade drops once nothing follows, so the last category shows whole.
+  $effect(() => {
+    const nav = page?.querySelector<HTMLElement>(".kit-settings__nav");
+    if (!nav) return;
+    const update = () => {
+      const edge = nav.getBoundingClientRect().left;
+      const cut = [...nav.querySelectorAll(".kit-settings__nav-item")]
+        .map((item) => item.getBoundingClientRect())
+        .find((item) => item.left < edge && item.right > edge);
+      if (cut) nav.style.setProperty("--fade-start", `${cut.right - edge}px`);
+      else nav.style.removeProperty("--fade-start");
+      if (nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 1)
+        nav.style.setProperty("--fade-end", "0px");
+      else nav.style.removeProperty("--fade-end");
+    };
+    update();
+    const resize = new ResizeObserver(update);
+    resize.observe(nav);
+    nav.addEventListener("scroll", update, { passive: true });
+    return () => {
+      resize.disconnect();
+      nav.removeEventListener("scroll", update);
+    };
+  });
+
   const meaning = $derived(searchByMeaning.status);
   const meaningRow = $derived(rowState(meaning, searchByMeaning.pending));
   let restarting = $state(false);
@@ -71,6 +104,7 @@
   let restartTimedOut = $state(false);
   // Set when the server only restarts for the computer running Docbank.
   let restartHint = $state("");
+  let watchRefresh = $state(0);
 
   $effect(() => {
     if (section === "search-by-meaning") return untrack(onreadsearchbymeaning);
@@ -104,9 +138,10 @@
       restartStarted = true;
     } catch (cause) {
       if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
-      else if (cause instanceof APIError && cause.code === "restart_not_required")
+      else if (cause instanceof APIError && cause.code === "restart_not_required") {
         onreadsearchbymeaning();
-      else if (cause instanceof APIError && cause.code === "loopback_only")
+        watchRefresh++;
+      } else if (cause instanceof APIError && cause.code === "loopback_only")
         restartHint = errorText(cause);
       else restartError = errorText(cause);
     } finally {
@@ -122,6 +157,19 @@
         <SettingsBackups {session} {onauthfailure} />
       {:else if id === "search-by-meaning"}
         {@render searchByMeaningSection()}
+      {:else if id === "watched-folders"}
+        <SettingsWatchedFolders
+          {session}
+          {tags}
+          {onauthfailure}
+          {restarting}
+          {restartStarted}
+          {restartTimedOut}
+          {watchRefresh}
+          onrestart={restart}
+        />
+        {#if restartHint}<p class="hint" role="status">{restartHint}</p>{/if}
+        {#if restartError}<p class="error" role="alert">{restartError}</p>{/if}
       {:else if id === "protected-folders"}
         <SettingsProtectedFolders {session} {onauthfailure} />
       {:else}

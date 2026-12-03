@@ -365,7 +365,7 @@ or process manager. This is a fixed bearer, not OAuth. See
 
 ### Watched inboxes
 
-Each `[[watch]]` entry tells the daemon to scan one local directory recursively.
+Each `[[watch]]` entry tells the daemon to scan one local directory recursively. You can also add and edit watched folders in Settings.
 By default, settled mode polls at `scan_interval`. To read files promptly after
 filesystem notifications with periodic reconciliation at the same interval, set
 `capture_on_change = true`.

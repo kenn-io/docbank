@@ -4636,6 +4636,16 @@
             <SettingsPage
               bind:section={settingsSection}
               session={webSession}
+              tags={{
+                items: tagCatalog,
+                listed: tagCatalogListed,
+                total: tagCatalogTotal,
+                loading: tagCatalogLoading,
+                error: tagCatalogError,
+                onload: loadTagCatalog,
+                onloadmore: () => loadTagCatalog(true),
+                oncreated: () => void loadTagCatalog(false, true),
+              }}
               searchByMeaning={localText}
               onauthfailure={handleFailure}
               onreadsearchbymeaning={readLocalTextStatus}

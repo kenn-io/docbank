@@ -1086,9 +1086,12 @@ rewrite eligible sparse packs and retire their old files.
 
 ## Change settings
 
+Choose **Settings → Watched folders** to add or edit local import folders. Restart Docbank after saving a change. Removing a folder leaves its archived documents in place. A reused watch name keeps adding versions to its archived documents, as [Watched inboxes](../configuration.md#watched-inboxes) explains.
+
 Choose the gear in the header to open **Settings**, or link to a section at
-`/settings#backups`, `/settings#date-search`, or `/settings#photos`. Each change
-saves when you make it and takes effect without restarting Docbank.
+`/settings#backups`, `/settings#date-search`, `/settings#photos`, or
+`/settings#watched-folders`. Each change saves when you make it. Watched folder
+changes take effect after restarting Docbank; other changes take effect immediately.
 
 - **Backups.** Enter a folder and choose **Set up folder**. Docbank creates a
   backup repository there, or opens the one already there, and saves the

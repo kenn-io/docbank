@@ -40,6 +40,7 @@
     manageDisabled?: boolean;
     includeAll?: boolean;
     disabled?: boolean;
+    pending?: boolean;
     tooltip?: string;
     /** Reopen the list after a pick so several tags can be chosen in a row. */
     reopenAfterPick?: boolean;
@@ -62,6 +63,7 @@
     manageDisabled = false,
     includeAll = false,
     disabled = false,
+    pending = $bindable(false),
     tooltip,
     reopenAfterPick = true,
     align = "start",
@@ -70,7 +72,6 @@
 
   let query = $state("");
   let createdTags = $state<Tag[]>([]);
-  let pending = $state(false);
   let failure = $state("");
   let inputEl = $state<HTMLInputElement>();
   let quietFocus = false;

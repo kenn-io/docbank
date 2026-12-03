@@ -45,7 +45,8 @@ type windowSettings struct {
 }
 
 func registerSettingsRoutes(api huma.API, d Deps) {
-	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
+	registerSettingsWatches(api, d)
+	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning or watched folders", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
 		if err := requireLoopbackPeer(ctx, "Run docbank daemon restart on the computer running Docbank, then sign in again."); err != nil {
 			return nil, err
 		}
@@ -56,13 +57,17 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 				return nil, fromProcessingError(err)
 			}
 		}
-		if !status.RestartRequired {
+		saved, err := d.readSavedWatches()
+		if err != nil {
+			return nil, err
+		}
+		if !status.RestartRequired && !saved.RestartRequired {
 			return nil, NewError(http.StatusConflict, "restart_not_required", "No restart is required.")
 		}
 		if d.RestartForSettings == nil {
 			return nil, processingUnavailable()
 		}
-		_, err := d.RestartForSettings(ctx)
+		_, err = d.RestartForSettings(ctx)
 		if err != nil {
 			return nil, NewError(http.StatusBadGateway, "restart_launch_failed", err.Error())
 		}

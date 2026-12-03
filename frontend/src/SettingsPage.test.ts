@@ -2,7 +2,11 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 import SettingsPage from "./SettingsPage.svelte";
-import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
+import {
+  settingsSectionFromHash,
+  type SearchByMeaningSetup,
+  type TagChoices,
+} from "./settingsOptions.js";
 
 type Handler = (body: Record<string, unknown>, init?: RequestInit) => Response | Promise<Response>;
 
@@ -42,7 +46,11 @@ const localOff = {
 } as const;
 const restartPending = { ...localOff, download_bytes: 0, restart_required: true } as const;
 
-function open(section = "backups", searchByMeaning: Partial<SearchByMeaningSetup> = {}) {
+function open(
+  section = "backups",
+  searchByMeaning: Partial<SearchByMeaningSetup> = {},
+  tags: Partial<TagChoices> = {},
+) {
   // The kit's dropdowns observe resizes and scroll their selected option into view.
   vi.stubGlobal(
     "ResizeObserver",
@@ -60,6 +68,17 @@ function open(section = "backups", searchByMeaning: Partial<SearchByMeaningSetup
   const props = {
     section: settingsSectionFromHash(`#${section}`),
     session: "synthetic",
+    tags: {
+      items: [],
+      listed: 0,
+      total: 0,
+      loading: false,
+      error: "",
+      onload: vi.fn(async () => {}),
+      onloadmore: vi.fn(async () => {}),
+      oncreated: vi.fn(),
+      ...tags,
+    },
     searchByMeaning: { readError: "", pending: false, error: "", ...searchByMeaning },
     onauthfailure: vi.fn(),
     onreadsearchbymeaning: vi.fn(() => vi.fn()),
@@ -154,12 +173,16 @@ it("renders Protected folders and scrolls its category into view", async () => {
   const nav = screen.getByRole("navigation", { name: "Settings" });
   const selected = within(nav).getByRole("button", { name: "Protected folders" });
   expect(vi.mocked(selected.scrollIntoView).mock.contexts).toContain(selected);
+  expect(selected.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(location.hash).toBe("#protected-folders");
 });
 
 it.each([
   [
     "accepted",
     async (props: ReturnType<typeof open>, restart: HTMLElement) => {
+      expect(screen.queryByText(/daemon restart/)).toBeNull();
       vi.useFakeTimers();
       await fireEvent.click(restart);
       await tick();
@@ -579,4 +602,389 @@ it("keeps other sections usable when one fails to load", async () => {
   failing = false;
   await fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("button", { name: "Back up now" })).toBeTruthy();
+});
+
+it("fades only a clipped category at the scrolled strip's start edge", async () => {
+  serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
+  open("protected-folders");
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  const rects: Record<string, [number, number]> = {
+    Backups: [-150, -44],
+    "Date search": [-40, 50],
+    Photos: [54, 140],
+    "Search by meaning": [144, 300],
+    "Protected folders": [304, 460],
+  };
+  const rect = (left: number, right: number) =>
+    ({ left, right, x: left, width: right - left }) as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this === nav) return rect(0, 360);
+    const [left, right] = rects[this.textContent?.trim() ?? ""] ?? [0, 0];
+    return rect(left, right);
+  });
+  nav.dispatchEvent(new Event("scroll"));
+  const fadeStart = () => parseFloat(nav.style.getPropertyValue("--fade-start"));
+  // The fade reaches past the cut "Date search" label but stops before "Photos".
+  await waitFor(() => expect(fadeStart()).toBeGreaterThanOrEqual(50));
+  expect(fadeStart()).toBeLessThanOrEqual(54);
+
+  Object.assign(rects, { "Date search": [-82, 3], Photos: [5, 59] });
+  nav.dispatchEvent(new Event("scroll"));
+  await waitFor(() => expect(nav.style.getPropertyValue("--fade-start")).toBe("3px"));
+
+  // With "Photos" whole at the edge, nothing past the edge is faded.
+  Object.assign(rects, { "Date search": [-90, -4], Photos: [0, 86] });
+  nav.dispatchEvent(new Event("scroll"));
+  await waitFor(() => expect(nav.style.getPropertyValue("--fade-start")).toBe(""));
+});
+
+it("drops the end fade once the strip is scrolled to its end", async () => {
+  serve({ "GET /api/v1/audit/status": () => Response.json({ enabled: false, scopes: [] }) });
+  open("protected-folders");
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  let scrollLeft = 105;
+  Object.defineProperties(nav, {
+    scrollLeft: { configurable: true, get: () => scrollLeft },
+    scrollWidth: { configurable: true, get: () => 495 },
+    clientWidth: { configurable: true, get: () => 390 },
+  });
+  nav.dispatchEvent(new Event("scroll"));
+  // Nothing follows the last category, so it keeps full contrast at the end.
+  await waitFor(() => expect(nav.style.getPropertyValue("--fade-end")).toBe("0px"));
+
+  // With categories still to the right, the default end fade hints at them.
+  scrollLeft = 0;
+  nav.dispatchEvent(new Event("scroll"));
+  await waitFor(() => expect(nav.style.getPropertyValue("--fade-end")).toBe(""));
+});
+
+it("adds a watched folder and offers a restart", async () => {
+  const folder = {
+    name: "inbox",
+    source: "/imports",
+    destination: "/Inbox",
+    tags: [],
+    exclude: ["private"],
+    exclude_patterns: ["*.tmp"],
+    default_excludes: false,
+  };
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: false }),
+    "POST /api/v1/settings/watches": (body) => {
+      expect(body).toEqual(folder);
+      return Response.json({ items: [folder], revision: "added", restart_required: true });
+    },
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Inbox" } });
+  await fireEvent.input(screen.getByLabelText("Literal exclusions"), {
+    target: { value: "private" },
+  });
+  await fireEvent.input(screen.getByLabelText("Glob exclusions"), { target: { value: "*.tmp" } });
+  await fireEvent.click(
+    screen.getByRole("checkbox", { name: "Exclude partial and conflict files" }),
+  );
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("Restart required");
+  expect(screen.getByText("Exclusions: private, *.tmp")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
+});
+
+it("waits for a new tag before saving a watched folder", async () => {
+  let finishTag!: (response: Response) => void;
+  const tagResponse = new Promise<Response>((resolve) => (finishTag = resolve));
+  const save = vi.fn((body) =>
+    Response.json({ items: [body], revision: "added", restart_required: true }),
+  );
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: false }),
+    "POST /api/v1/tags": () => tagResponse,
+    "POST /api/v1/settings/watches": save,
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
+  const input = screen.getByRole("combobox", { name: "Add tag" });
+  await fireEvent.input(input, { target: { value: "Review" } });
+  await fireEvent.keyDown(input, { key: "Enter" });
+  const saveButton = screen.getByRole("button", { name: "Save" });
+  expect(saveButton).toHaveProperty("disabled", true);
+  expect(screen.getByText("Adding tag…").getAttribute("role")).toBe("status");
+  await fireEvent.submit(saveButton.closest("form")!);
+  expect(save).not.toHaveBeenCalled();
+  finishTag(Response.json({ id: "tag-review", name: "Review", revision: 1, assignment_count: 0 }));
+  await waitFor(() => expect(saveButton).toHaveProperty("disabled", false));
+  expect(screen.queryByText("Adding tag…")).toBeNull();
+  await fireEvent.click(saveButton);
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save.mock.calls[0]?.[0]).toMatchObject({ tags: ["Review"] });
+});
+
+it("keeps exclusions that hold line breaks when the folder changes", async () => {
+  const folder = {
+    name: "inbox",
+    source: "/imports",
+    destination: "/Inbox",
+    tags: [],
+    exclude: ["private\nnotes", "cache", "Icon\r"],
+    exclude_patterns: ["draft\n*", "*.tmp"],
+    default_excludes: true,
+  };
+  const save = vi.fn((body: Record<string, unknown>) =>
+    Response.json({ items: [body], revision: "new", restart_required: true }),
+  );
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [folder], revision: "old", restart_required: false }),
+    "PUT /api/v1/settings/watches": save,
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Changed" } });
+  const lines = screen.getByLabelText("Literal exclusions");
+  expect(lines).toHaveProperty("value", "cache");
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save.mock.calls[0]?.[0]).toMatchObject({
+    destination: "/Changed",
+    exclude: folder.exclude,
+    exclude_patterns: folder.exclude_patterns,
+  });
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.input(screen.getByLabelText("Literal exclusions"), {
+    target: { value: "cache\nadded" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(save.mock.calls[1]?.[0]).toMatchObject({
+    destination: "/Changed",
+    exclude: ["cache", "added", "private\nnotes", "Icon\r"],
+    exclude_patterns: ["draft\n*", "*.tmp"],
+  });
+});
+
+it.each([
+  [
+    "Inbox",
+    'validating settings: [[watch]] "inbox" destination "Inbox" must be an absolute virtual path',
+    "Destination must start with /",
+  ],
+  [
+    "/Inbox/..",
+    'watched destination "/Inbox/..": invalid name: ".."',
+    "Destination has an invalid folder name",
+  ],
+])("shows the error for destination %s beside its field", async (destination, detail, message) => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: false }),
+    "POST /api/v1/settings/watches": () => Response.json({ detail }, { status: 422 }),
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "inbox" } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: "/imports" } });
+  const field = screen.getByLabelText("Destination");
+  await fireEvent.input(field, { target: { value: destination } });
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe(message);
+  expect(field.closest(".field")?.contains(alert)).toBe(true);
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+});
+
+it.each([
+  ["restart_not_required", 409, "No restart is required."],
+  [
+    "loopback_only",
+    403,
+    "Run docbank daemon restart on the computer running Docbank, then sign in again.",
+  ],
+])("handles %s when restarting watched folders", async (code, status, detail) => {
+  let pending = true;
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: pending }),
+    "POST /api/v1/settings/restart": () => {
+      if (code === "restart_not_required") pending = false;
+      return Response.json({ code, detail }, { status });
+    },
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
+  if (code === "restart_not_required") {
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull(),
+    );
+  } else {
+    expect(await screen.findByText(detail)).toBeTruthy();
+  }
+});
+
+const inbox = {
+  name: "inbox",
+  source: "/imports",
+  destination: "/Inbox",
+  tags: ["Receipts"],
+  exclude: [],
+  exclude_patterns: [],
+  default_excludes: true,
+};
+
+it.each([
+  ["first page", { items: [], listed: 0, total: 0 }],
+  [
+    "later page",
+    {
+      items: [{ id: "tag-one", name: "One", revision: 1, assignment_count: 0 }],
+      listed: 1,
+      total: 2,
+    },
+  ],
+])("keeps saved watched folders removable when the %s of tags fails", async (_page, tagPage) => {
+  const remove = vi.fn((_body: Record<string, unknown>, _init?: RequestInit) =>
+    Response.json({ items: [], revision: "empty", restart_required: true }),
+  );
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
+    "DELETE /api/v1/settings/watches": remove,
+  });
+  const { tags } = open("watched-folders", {}, { error: "tags failed", ...tagPage });
+  expect(await screen.findByText("/imports")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(screen.getByText("Couldn't load tags")).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Add tag" })).toHaveProperty(
+    "disabled",
+    tagPage.total === 0,
+  );
+  expect(screen.getByRole("button", { name: "Remove Receipts" })).toBeTruthy();
+  expect(tags.onloadmore).not.toHaveBeenCalled();
+  if (tagPage.total === 0) {
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(tags.onload).toHaveBeenCalledOnce();
+  }
+  await fireEvent.click(screen.getByRole("button", { name: "Remove folder" }));
+  expect(await screen.findByText("No watched folders")).toBeTruthy();
+  expect(new Headers(remove.mock.calls[0]?.[1]?.headers).get("If-Match")).toBe('"one"');
+});
+
+it("shows saved watch tags as tags beside one Edit action", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
+  });
+  open("watched-folders");
+  expect(await screen.findByText("/imports")).toBeTruthy();
+  expect(screen.getAllByText("Receipts").length).toBeGreaterThan(0);
+  expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  const remove = screen.getByRole("button", { name: "Remove Receipts" });
+  await fireEvent.click(remove);
+  expect(screen.queryByRole("button", { name: "Remove Receipts" })).toBeNull();
+});
+
+it("reloads watched folders changed in another window", async () => {
+  let current = { items: [inbox], revision: "one", restart_required: false };
+  serve({
+    "GET /api/v1/settings/watches": () => Response.json(current),
+    "PUT /api/v1/settings/watches": (_body, init) => {
+      expect(new Headers(init?.headers).get("If-Match")).toBe('"one"');
+      current = { ...current, items: [{ ...inbox, source: "/moved" }], revision: "two" };
+      return Response.json({ code: "stale_revision", detail: "stale" }, { status: 412 });
+    },
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Changed in another window.")).toBeTruthy();
+  expect(screen.getByText("/moved")).toBeTruthy();
+});
+
+it("shows restart recovery instructions for watched folders", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: true }),
+    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
+  });
+  open("watched-folders");
+  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
+  vi.useFakeTimers();
+  await fireEvent.click(restart);
+  await tick();
+  expect(screen.getByText("Continuing in a new window")).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(15_000);
+  await tick();
+  expect(screen.queryByText("Continuing in a new window")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain(
+    "open Docbank from Kenn or run docbank web",
+  );
+});
+
+it.each(["save", "remove"])("keeps the form open during a pending %s", async (action) => {
+  const folder = {
+    name: "inbox",
+    source: "/imports",
+    destination: "/Inbox",
+    tags: [],
+    exclude: [],
+    exclude_patterns: [],
+    default_excludes: true,
+  };
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => (finish = resolve));
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [folder], revision: "one", restart_required: false }),
+    "PUT /api/v1/settings/watches": () => pending,
+    "DELETE /api/v1/settings/watches": () => pending,
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  await fireEvent.click(
+    screen.getByRole("button", { name: action === "save" ? "Save" : "Remove folder" }),
+  );
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", true);
+  finish(
+    Response.json({
+      items: action === "save" ? [folder] : [],
+      revision: "two",
+      restart_required: true,
+    }),
+  );
+  expect(await screen.findByText("Restart required")).toBeTruthy();
+});
+
+it("explains the name's effect on identity beside Source when editing", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(
+    screen.getByText(
+      "Keeping the name preserves document identity when you move the same folder. Add an unrelated folder under a new name.",
+    ),
+  ).toBeTruthy();
+});
+
+it("explains reused watched-folder names when adding", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: false }),
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  expect(
+    screen.getByText(
+      "Reusing a name can update documents with matching paths. Use a new name for an unrelated folder.",
+    ),
+  ).toBeTruthy();
 });

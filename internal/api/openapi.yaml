@@ -20175,6 +20175,29 @@ components:
           format: int64
           type: integer
       type: object
+    SavedWatches:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/SavedWatches.json
+          format: uri
+          readOnly: true
+          type: string
+        items:
+          items:
+            $ref: "#/components/schemas/WatchSettings"
+          type: array
+        restart_required:
+          type: boolean
+        revision:
+          type: string
+      required:
+        - items
+        - revision
+        - restart_required
+      type: object
     SealExportSourceRequest:
       additionalProperties: false
       properties:
@@ -22740,6 +22763,49 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    WatchSettings:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/WatchSettings.json
+          format: uri
+          readOnly: true
+          type: string
+        default_excludes:
+          type: boolean
+        destination:
+          type: string
+        exclude:
+          items:
+            type: string
+          type: array
+        exclude_patterns:
+          items:
+            type: string
+          type: array
+        name:
+          type: string
+        source:
+          type: string
+        tags:
+          items:
+            type: string
+          type: array
+      required:
+        - name
+        - source
+        - destination
+        - tags
+        - exclude
+        - exclude_patterns
+        - default_excludes
+      type: object
+      x-go-type: config.WatchSettings
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/config
+        name: config
     WatchedInbox:
       additionalProperties: false
       properties:
@@ -33338,7 +33404,121 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
           description: Error
-      summary: Restart Docbank after changing search by meaning
+      summary: Restart Docbank after changing search by meaning or watched folders
+  /api/v1/settings/watches:
+    delete:
+      operationId: removeSettingsWatch
+      parameters:
+        - in: header
+          name: If-Match
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WatchSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedWatches"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: remove a watched folder
+    get:
+      operationId: getSettingsWatches
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedWatches"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Read saved watched folders
+    post:
+      operationId: addSettingsWatch
+      parameters:
+        - in: header
+          name: If-Match
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WatchSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedWatches"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: add a watched folder
+    put:
+      operationId: updateSettingsWatch
+      parameters:
+        - in: header
+          name: If-Match
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WatchSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedWatches"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: update a watched folder
   /api/v1/storage:
     get:
       operationId: storageStatus

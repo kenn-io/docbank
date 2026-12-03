@@ -175,6 +175,10 @@ photo-map-browser-test: frontend
 	go build -tags "$(BUILD_TAGS) screenshot_tiles" -o bin/docbank-map$(if $(filter Windows_NT,$(OS)),.exe) ./cmd/docbank
 	DOCBANK_PLAYWRIGHT_SUITE=photo-map DOCBANK_SCREENSHOT_BINARY="$(CURDIR)/bin/docbank-map$(if $(filter Windows_NT,$(OS)),.exe)" DOCBANK_MAP_PROOF_DIR="$(CURDIR)/bin/photo-map-proof" node frontend/node_modules/@playwright/test/cli.js test photo-map.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium
 
+.PHONY: watched-folders-browser-test
+watched-folders-browser-test: build
+	DOCBANK_WATCHED_FOLDERS_TEST=1 node frontend/node_modules/@playwright/test/cli.js test watched-folders.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium
+
 photo-tabs-browser-test: frontend
 	go build -tags "$(BUILD_TAGS)" -o bin/docbank-tabs$(if $(filter Windows_NT,$(OS)),.exe) ./cmd/docbank
 	DOCBANK_PLAYWRIGHT_SUITE=photo-tabs DOCBANK_SCREENSHOT_BINARY="$(CURDIR)/bin/docbank-tabs$(if $(filter Windows_NT,$(OS)),.exe)" DOCBANK_PHOTOS_SCREENSHOT_DIR="$${DOCBANK_PHOTOS_SCREENSHOT_DIR:-$(CURDIR)/bin/photo-tabs-proof}" node frontend/node_modules/@playwright/test/cli.js test photo-tabs.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium

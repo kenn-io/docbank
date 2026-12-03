@@ -8568,6 +8568,26 @@ export interface SavedQueryRunResult {
   snapshot: WorkspaceQueryResponse;
 }
 
+export interface WatchSettings {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  default_excludes: boolean;
+  destination: string;
+  exclude: string[];
+  exclude_patterns: string[];
+  name: string;
+  source: string;
+  tags: string[];
+}
+
+export interface SavedWatches {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  items: WatchSettings[];
+  restart_required: boolean;
+  revision: string;
+}
+
 export interface SealExportSourceRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -10659,6 +10679,18 @@ modified_since?: string;
  * @maxLength 64
  */
 modified_before?: string;
+};
+
+export type RemoveSettingsWatchHeaders = {
+'If-Match'?: string;
+};
+
+export type AddSettingsWatchHeaders = {
+'If-Match'?: string;
+};
+
+export type UpdateSettingsWatchHeaders = {
+'If-Match'?: string;
 };
 
 export type StorageStatusParams = {
@@ -21515,7 +21547,7 @@ export const getRestartForSettingsUrl = () => {
 }
 
 /**
- * @summary Restart Docbank after changing search by meaning
+ * @summary Restart Docbank after changing search by meaning or watched folders
  */
 export const restartForSettings = async ( options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
 
@@ -21525,6 +21557,147 @@ export const restartForSettings = async ( options?: Parameters<typeof sessionEmp
     method: 'POST'
 
 
+  }
+);}
+
+
+
+export const getRemoveSettingsWatchUrl = () => {
+
+
+
+
+  return `/api/v1/settings/watches`
+}
+
+/**
+ * @summary remove a watched folder
+ */
+export const removeSettingsWatch = async (watchSettings: WatchSettings,
+    headers?: RemoveSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<SavedWatches>(getRemoveSettingsWatchUrl(),
+  {
+    ...options,
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
+    body: JSON.stringify(watchSettings)
+  }
+);}
+
+
+
+export const getGetSettingsWatchesUrl = () => {
+
+
+
+
+  return `/api/v1/settings/watches`
+}
+
+/**
+ * @summary Read saved watched folders
+ */
+export const getSettingsWatches = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
+
+  return sessionJSON<SavedWatches>(getGetSettingsWatchesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getAddSettingsWatchUrl = () => {
+
+
+
+
+  return `/api/v1/settings/watches`
+}
+
+/**
+ * @summary add a watched folder
+ */
+export const addSettingsWatch = async (watchSettings: WatchSettings,
+    headers?: AddSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<SavedWatches>(getAddSettingsWatchUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
+    body: JSON.stringify(watchSettings)
+  }
+);}
+
+
+
+export const getUpdateSettingsWatchUrl = () => {
+
+
+
+
+  return `/api/v1/settings/watches`
+}
+
+/**
+ * @summary update a watched folder
+ */
+export const updateSettingsWatch = async (watchSettings: WatchSettings,
+    headers?: UpdateSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<SavedWatches>(getUpdateSettingsWatchUrl(),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
+    body: JSON.stringify(watchSettings)
   }
 );}
 
