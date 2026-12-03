@@ -887,7 +887,7 @@ func restoreV48SourceState(ctx context.Context, source metadataQuerier, target *
 		if err != nil {
 			return fmt.Errorf("reading released watch_source_absences: %w", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var watch, ref, since string
 			if err := rows.Scan(&watch, &ref, &since); err != nil {

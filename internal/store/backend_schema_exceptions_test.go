@@ -38,6 +38,4 @@ var postgresOnlyBackendIndexes = map[string]struct{ table, column string }{
 	"package_labels_version":             {"package_labels", "content_version_id"},
 	"page_render_jobs_node":              {"page_render_jobs", "node_id"},
 	"page_render_jobs_version":           {"page_render_jobs", "version_id"},
-	"photo_assets_display_file":          {"photo_assets", "display_file_id"},
-	"photo_assets_display_override_file": {"photo_assets", "display_override_file_id"},
 }

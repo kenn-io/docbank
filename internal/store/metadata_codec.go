@@ -115,7 +115,7 @@ func metadataColumnPlanFor(recordType reflect.Type) *metadataColumnPlan {
 		// explicit zero value so current JSONL remains canonical. Value fields
 		// retain their required-field contract even when their zero is omitted.
 		if !strings.Contains(options, "omitempty") &&
-			(!(strings.Contains(options, "omitzero") && field.Type.Kind() == reflect.Pointer)) {
+			(!strings.Contains(options, "omitzero") || field.Type.Kind() != reflect.Pointer) {
 			plan.required = append(plan.required, wire)
 		}
 		if field.Type.Kind() == reflect.Pointer {

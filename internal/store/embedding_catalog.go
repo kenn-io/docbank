@@ -1432,7 +1432,10 @@ func loadInputGenerationsTx(ctx context.Context, tx metadataQuerier, ids []strin
 func embeddingInputGenerationHasAdmissionOrigin(ctx context.Context, query metadataQuerier) (bool, error) {
 	rows, err := query.QueryContext(ctx, `SELECT admission_origin FROM embedding_input_generations LIMIT 0`)
 	if err == nil {
-		_ = rows.Close()
+		defer func() { _ = rows.Close() }()
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
 		return true, nil
 	}
 	message := strings.ToLower(err.Error())

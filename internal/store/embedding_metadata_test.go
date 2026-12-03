@@ -12,6 +12,7 @@ import (
 )
 
 func TestEmbeddingGenerationAdmissionOriginMetadataCompatibility(t *testing.T) {
+	t.Parallel()
 	emptyOrigin := ""
 	value := metadataEmbeddingGeneration{
 		Type:               metadataEmbeddingGenerationType,

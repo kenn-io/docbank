@@ -246,7 +246,7 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 						}
 					}
 					consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint,
-						binding.DisclosureFingerprint, binding.InputKind, lane, request.At.UTC(), &result.ConsentExpiresAt, s.postgresSchema != "")
+						binding.DisclosureFingerprint, lane, request.At.UTC(), &result.ConsentExpiresAt, s.postgresSchema != "")
 					if err != nil {
 						return err
 					}
@@ -411,7 +411,7 @@ func canReconcileChunkGeneration(ctx context.Context, tx *sql.Tx, generation Emb
 }
 
 func embeddingReconcileConsentTx(ctx context.Context, tx *sql.Tx, vaultID, profile, disclosure string,
-	inputKind document.EmbeddingInputKind, inputClasses []string, at time.Time, expiry *time.Time, postgres bool,
+	inputClasses []string, at time.Time, expiry *time.Time, postgres bool,
 ) (ProviderOperationAuthorizationRequest, bool, error) {
 	inputs, _ := json.Marshal(inputClasses)
 	retained, _ := json.Marshal([]string{"embedding_vector_set"})
@@ -551,7 +551,7 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 				if _, rejected := request.ImageRejections[key]; rejected {
 					continue
 				}
-				consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint, binding.DisclosureFingerprint, binding.InputKind, []string{string(binding.InputKind)}, request.At, consentExpiry, s.postgresSchema != "")
+				consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint, binding.DisclosureFingerprint, []string{string(binding.InputKind)}, request.At, consentExpiry, s.postgresSchema != "")
 				if err != nil {
 					return err
 				}
