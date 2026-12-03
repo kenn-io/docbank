@@ -106,6 +106,7 @@ func TestDaemonPDFTextProcessing(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", home)
 	startServe(t)
 	runtime := waitForDaemon(t, home)
+	settleDaemon(t)
 	daemon := daemonconn.New("http://"+runtime.Address, cfg.Server.APIKey)
 	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 	for _, test := range []struct {
@@ -179,6 +180,7 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", home)
 	startServe(t)
 	runtime := waitForDaemon(t, home)
+	settleDaemon(t)
 	daemon := daemonconn.New("http://"+runtime.Address, cfg.Server.APIKey)
 	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 	for _, input := range []struct {

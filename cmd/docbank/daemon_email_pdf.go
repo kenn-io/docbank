@@ -2,25 +2,130 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"runtime"
+	"sync"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/emailpdf"
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
+
+var emailPDFQualifyFunc = configureEmailPDF
+
+type emailPDFState struct {
+	mu                sync.RWMutex
+	runtime           *processing.EmailPDFRuntime
+	unavailableReason string
+	needsProbe        bool
+}
+
+func (s *emailPDFState) status() (func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error), string) {
+	if s == nil {
+		return nil, ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.runtime != nil {
+		return s.runtime.Submit, ""
+	}
+	return nil, s.unavailableReason
+}
+
+func (s *emailPDFState) setReady(r *processing.EmailPDFRuntime) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runtime = r
+	s.unavailableReason = ""
+}
+
+func (s *emailPDFState) setUnavailable(reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runtime = nil
+	s.unavailableReason = reason
+}
+
+func validateEmailPDFConfig(cfg config.Config) error {
+	if cfg.EmailPDF == nil {
+		return nil
+	}
+	if runtime.GOOS != "linux" {
+		return fmt.Errorf("%w: rendering requires a Linux daemon with a systemd user manager and bubblewrap", emailpdf.ErrUnavailable)
+	}
+	c := cfg.EmailPDF
+	if err := emailpdf.ValidateBundleConfig(c.Chromium, c.Version, c.Bundle, c.BundleSHA256, c.Fonts, c.FontsSHA256); err != nil {
+		return fmt.Errorf("configuring [email_pdf]: %w", err)
+	}
+	return nil
+}
+
+// prepareEmailPDFState validates [email_pdf] syntax synchronously without
+// starting any background job or hashing files.
+func prepareEmailPDFState(cfg config.Config, logger *slog.Logger) (*emailPDFState, error) {
+	if cfg.EmailPDF == nil {
+		return nil, nil //nolint:nilnil // An omitted opt-in configuration intentionally has no runtime.
+	}
+	if err := validateEmailPDFConfig(cfg); err != nil {
+		if errors.Is(err, emailpdf.ErrUnavailable) {
+			logger.Warn("email PDF rendering unavailable; retained downloads remain available", "error", err)
+			return &emailPDFState{unavailableReason: err.Error()}, nil
+		}
+		return nil, err
+	}
+	return &emailPDFState{
+		unavailableReason: fmt.Sprintf("%s: runtime verification is in progress; check /api/v1/jobs and retry", emailpdf.ErrUnavailable),
+		needsProbe:        true,
+	}, nil
+}
+
+func startEmailPDFRuntime(
+	state *emailPDFState, cfg config.Config, supervisor *jobs.Supervisor, catalog *store.Store, blobs *blob.Store,
+	decodeSpool, renderSpool string, registry *processing.RenditionRuntimeRegistry,
+	gate *api.OperationGate, logger *slog.Logger,
+) error {
+	if state == nil || !state.needsProbe {
+		registry.Seal()
+		return nil
+	}
+	return supervisor.StartWorker("probe:email-pdf", func(ctx context.Context) error {
+		defer registry.Seal()
+		if err := emailpdf.RecoverStale(ctx, renderSpool); err != nil {
+			logger.Warn("email PDF staging retained; recovery will retry on the next start", "error", err)
+		}
+		r, err := emailPDFQualifyFunc(ctx, cfg, catalog, blobs, decodeSpool, renderSpool, registry)
+		if err != nil {
+			reason := err.Error()
+			if !errors.Is(err, emailpdf.ErrUnavailable) {
+				reason = fmt.Errorf("%w: %w", emailpdf.ErrUnavailable, err).Error()
+			}
+			state.setUnavailable(reason)
+			logger.Warn("email PDF rendering unavailable; retained downloads remain available", "error", err)
+			return err
+		}
+		state.setReady(r)
+		if err := startRenditionWorker(supervisor, catalog, blobs, registry, 1, gate, logger); err != nil && !errors.Is(err, jobs.ErrClosed) {
+			return err
+		}
+		return nil
+	})
+}
 
 func configureEmailPDF(ctx context.Context, cfg config.Config, catalog *store.Store, blobs *blob.Store, decodeSpool, renderSpool string, registry *processing.RenditionRuntimeRegistry) (*processing.EmailPDFRuntime, error) {
 	if cfg.EmailPDF == nil {
 		return nil, nil //nolint:nilnil // An omitted opt-in configuration intentionally has no runtime.
 	}
-	if runtime.GOOS != "linux" {
-		return nil, fmt.Errorf("%w: rendering requires a Linux daemon with a systemd user manager and bubblewrap", emailpdf.ErrUnavailable)
+	if err := validateEmailPDFConfig(cfg); err != nil {
+		return nil, err
 	}
 	worker, err := os.Executable()
 	if err != nil {
@@ -41,7 +146,7 @@ func configureEmailPDF(ctx context.Context, cfg config.Config, catalog *store.St
 		bubblewrap = ""
 	}
 	c := cfg.EmailPDF
-	renderer, err := emailpdf.NewRuntime(emailpdf.RuntimeConfig{
+	renderer, err := emailpdf.NewProbedRuntime(ctx, emailpdf.RuntimeConfig{
 		Worker: worker, WorkerSHA256: workerHash,
 		Bubblewrap: bubblewrap, BubblewrapSHA256: bubblewrapHash,
 		Chromium: c.Chromium, Version: c.Version,
@@ -49,13 +154,10 @@ func configureEmailPDF(ctx context.Context, cfg config.Config, catalog *store.St
 		Fonts: c.Fonts, FontsSHA256: c.FontsSHA256, Spool: renderSpool,
 	})
 	if err != nil {
+		if errors.Is(err, emailpdf.ErrUnavailable) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("configuring [email_pdf]: %w", err)
-	}
-	if err := renderer.CheckAvailable(ctx); err != nil {
-		return nil, err
-	}
-	if _, _, err := renderer.Render(ctx, emailpdf.HTML{Bytes: []byte("<!doctype html><html><body>Docbank startup probe</body></html>")}); err != nil {
-		return nil, fmt.Errorf("%w: Chromium startup probe failed; verify its version and allow its sandbox's nested user namespaces inside bubblewrap, including host AppArmor policy: %w", emailpdf.ErrUnavailable, err)
 	}
 	r := &processing.EmailPDFRuntime{
 		Catalog: catalog, Blobs: blobs, Renderer: renderer, Spool: decodeSpool,

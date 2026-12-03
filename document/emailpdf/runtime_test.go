@@ -38,6 +38,21 @@ func TestRuntimePinRefusesMissingAndUnpinnedChromium(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestValidateBundleConfigRejectsMalformedPinsWithoutDiskIO(t *testing.T) {
+	validHash := strings.Repeat("a", 64)
+	missingRoot := filepath.Join(t.TempDir(), "nonexistent")
+	bundle := filepath.Join(missingRoot, "bundle")
+	chromium := filepath.Join(bundle, "chrome")
+	fonts := filepath.Join(missingRoot, "fonts")
+	otherChrome := filepath.Join(missingRoot, "other", "chrome")
+
+	require.NoError(t, ValidateBundleConfig(chromium, "151.0", bundle, validHash, fonts, validHash))
+	require.Error(t, ValidateBundleConfig(filepath.Join("relative", "chrome"), "151.0", bundle, validHash, fonts, validHash))
+	require.Error(t, ValidateBundleConfig(otherChrome, "151.0", bundle, validHash, fonts, validHash))
+	require.Error(t, ValidateBundleConfig(chromium, "151.0", bundle, "short", fonts, validHash))
+	require.Error(t, ValidateBundleConfig(chromium, "", bundle, validHash, fonts, validHash))
+}
+
 func TestReadOutputRefusesLinksOutsideStaging(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "message.pdf")

@@ -28,8 +28,8 @@ func registerEmailPDFRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 		writeJSON(w, http.StatusOK, receipts)
 	})
 	mux.HandleFunc("POST /api/v1/email-pdfs", func(w http.ResponseWriter, r *http.Request) {
-		if d.RequestEmailPDF == nil {
-			reason := d.EmailPDFUnavailableReason
+		submit, reason := d.emailPDFSubmitter()
+		if submit == nil {
 			if reason == "" {
 				reason = "Configure [email_pdf] with a pinned Chromium bundle and fonts on a Linux daemon with a systemd user manager, bubblewrap, and delegated cgroup v2 memory/pids controllers."
 			}
@@ -45,7 +45,7 @@ func registerEmailPDFRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 			return
 		}
 		var out document.EmailPDFJob
-		err := g.mutate(r.Context(), func() error { var err error; out, err = d.RequestEmailPDF(r.Context(), input); return err })
+		err := g.mutate(r.Context(), func() error { var err error; out, err = submit(r.Context(), input); return err })
 		if err != nil {
 			writeEmailStoreError(w, err)
 			return

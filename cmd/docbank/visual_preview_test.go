@@ -44,7 +44,7 @@ func TestStartProcessingJobsRegistersVisualPreview(t *testing.T) {
 	})
 	err = startProcessingJobs(
 		supervisor, catalog, blobs, layout.BlobTmpDir(),
-		processing.NewRenditionRuntimeRegistry(), 1, api.NewOperationGate(), slog.Default(),
+		processing.NewRenditionRuntimeRegistry(), api.NewOperationGate(), slog.Default(),
 	)
 	require.NoError(t, err)
 	var names []string

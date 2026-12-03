@@ -56,6 +56,25 @@ type legacySelectedVersion struct {
 	trashed   bool
 }
 
+// LegacyPlainTextPending reports whether MigrateLegacyPlainText has work to
+// publish, revoke, queue, or fence, using a read-only snapshot so callers avoid
+// taking a write lock when the catalog is already settled.
+func (s *Store) LegacyPlainTextPending(ctx context.Context) (bool, error) {
+	profile, err := legacyPlainTextProfile()
+	if err != nil {
+		return false, err
+	}
+	var pending bool
+	if err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		var checkErr error
+		pending, checkErr = s.legacyPlainTextWorkPendingTx(ctx, tx, profile.Fingerprint)
+		return checkErr
+	}); err != nil {
+		return false, fmt.Errorf("checking legacy plain-text migration state: %w", err)
+	}
+	return pending, nil
+}
+
 // MigrateLegacyPlainText retains the portable extracted_text cache while
 // moving its exact released plain-text/v1 successes under rendition authority.
 // Catalog rows, version heads, the complete lexical projection, legacy FTS

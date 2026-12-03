@@ -368,6 +368,132 @@ func (s *Store) ContentVersionPhotoMetadata(ctx context.Context, versionID strin
 	return result, nil
 }
 
+// PhotoTechnicalMetadataNeedsRefresh reports whether the stored photo
+// technical metadata projection recipe differs from the current binary's.
+func (s *Store) PhotoTechnicalMetadataNeedsRefresh(ctx context.Context) (bool, error) {
+	current, err := photoTechnicalRecipeCurrent(ctx, s.db)
+	if err != nil {
+		return false, err
+	}
+	return !current, nil
+}
+
+// RefreshPhotoTechnicalMetadata re-projects photo technical metadata in bounded
+// batches when the stored recipe differs from PhotoTechnicalProjectionRecipe.
+// JSON decoding and Natural Earth reverse geocoding run outside write
+// transactions; each write batch runs through mutate when non-nil.
+func (s *Store) RefreshPhotoTechnicalMetadata(
+	ctx context.Context, mutate func(context.Context, func() error) error,
+) error {
+	if current, err := photoTechnicalRecipeCurrent(ctx, s.db); err != nil || current {
+		return err
+	}
+	if mutate == nil {
+		mutate = func(_ context.Context, fn func() error) error { return fn() }
+	}
+	type projectedRow struct {
+		generationID string
+		fields       PhotoTechnicalFields
+		corrupt      bool
+	}
+	const pageSize = 50
+	for after := ""; ; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var page []string
+		if err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+			rows, err := tx.QueryContext(ctx, `SELECT generation_id
+				FROM source_metadata_generations WHERE generation_id>$1
+				ORDER BY generation_id LIMIT $2`, after, pageSize)
+			if err != nil {
+				return fmt.Errorf("reading source metadata for photo projections: %w", err)
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var generationID string
+				if err := rows.Scan(&generationID); err != nil {
+					return err
+				}
+				page = append(page, generationID)
+			}
+			return rows.Err()
+		}); err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			break
+		}
+		batch := make([]projectedRow, 0, len(page))
+		for _, generationID := range page {
+			after = generationID
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			var canonical []byte
+			err := s.db.QueryRowContext(ctx, `SELECT canonical_json FROM source_metadata_generations
+				WHERE generation_id=$1`, generationID).Scan(&canonical)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("reading source metadata %s for photo projection: %w", generationID, err)
+			}
+			metadata, _, err := document.DecodeSourceMetadataV1(canonical)
+			if err != nil {
+				batch = append(batch, projectedRow{generationID: generationID, corrupt: true})
+				continue
+			}
+			fields, err := photoTechnicalFieldsForMetadata(metadata)
+			if err != nil {
+				return err
+			}
+			batch = append(batch, projectedRow{generationID: generationID, fields: fields})
+		}
+		if len(batch) == 0 {
+			continue
+		}
+		if err := mutate(ctx, func() error {
+			return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+				for _, item := range batch {
+					if _, err := tx.ExecContext(ctx, `DELETE FROM photo_technical_metadata WHERE generation_id=$1`, item.generationID); err != nil {
+						return fmt.Errorf("removing stale photo technical metadata %s: %w", item.generationID, err)
+					}
+					if item.corrupt || item.fields.empty() {
+						continue
+					}
+					var exists bool
+					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM source_metadata_generations WHERE generation_id=$1)`, item.generationID).Scan(&exists); err != nil {
+						return fmt.Errorf("checking source metadata generation %s: %w", item.generationID, err)
+					}
+					if !exists {
+						continue
+					}
+					if _, err := s.insertPhotoTechnicalMetadataTx(ctx, tx, item.generationID, item.fields); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}); err != nil {
+			return err
+		}
+	}
+	return mutate(ctx, func() error {
+		return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			if current, err := photoTechnicalRecipeCurrent(ctx, tx); err != nil || current {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO photo_technical_metadata_state(singleton,projection_recipe)
+				VALUES(1,$1) ON CONFLICT(singleton) DO UPDATE SET projection_recipe=excluded.projection_recipe`,
+				PhotoTechnicalProjectionRecipe); err != nil {
+				return fmt.Errorf("recording photo technical projection recipe: %w", err)
+			}
+			return s.refreshSourceMetadataPhotosTx(ctx, tx, "")
+		})
+	})
+}
+
 // refreshPhotoTechnicalMetadata re-projects the store when it was last
 // projected by another recipe. Unchanged stores pay one single-row read.
 func (s *Store) refreshPhotoTechnicalMetadata(ctx context.Context) error {
