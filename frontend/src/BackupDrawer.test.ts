@@ -80,7 +80,7 @@ describe("backup snapshots drawer", () => {
         code: "backup_repository",
         detail: "no backup repository configured; pass repo or set [backup] repo in config.toml",
       },
-      400,
+      422,
       "No backup folder",
     ],
     [
@@ -89,7 +89,7 @@ describe("backup snapshots drawer", () => {
       200,
       "No snapshots yet",
     ],
-  ])("shows %s", async (_name, body, status, message) => {
+  ])("shows %s", async (name, body, status, message) => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(JSON.stringify(body), {
         status,
@@ -98,8 +98,8 @@ describe("backup snapshots drawer", () => {
     );
     render(BackupDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
     expect(await screen.findByText(message)).toBeTruthy();
-    expect(document.body.textContent).not.toContain("docbank ");
-    if (status === 400)
+    expect(screen.queryByRole("button", { name: /^Copy backup .* command$/ })).toBeNull();
+    if (name === "no folder")
       expect(screen.queryByRole("button", { name: "Refresh backup snapshots" })).toBeNull();
   });
 });

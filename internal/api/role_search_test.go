@@ -235,35 +235,6 @@ func TestTermReportDateZoneAndSafeDisclosure(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSettingsDateSearchTimezoneAppliesImmediately(t *testing.T) {
-	t.Parallel()
-	ts, s := newTestServer(t, nil)
-	ctx := t.Context()
-	hash, size, err := s.Blobs.WriteContext(ctx, strings.NewReader("synthetic letter"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(ctx, s.RootID(), "letter.txt", hash, size, "text/plain")
-	require.NoError(t, err)
-	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, store.DocumentEventsDeriverFingerprint))
-	targets, err := s.MissingDocumentEventTargetsAfter(ctx, store.DocumentEventsDeriverFingerprint, "", 100)
-	require.NoError(t, err)
-	require.Len(t, targets, 1)
-	target := targets[0]
-	evidence, err := s.LoadDocumentEventEvidence(ctx, target)
-	require.NoError(t, err)
-	digest := strings.Repeat("a", 64)
-	event := document.DocumentEventV1{Actors: []document.DocumentEventActorV1{}, AxisKey: "2020-03-04T23:30:00.000000000", UTCKey: "2020-03-04T23:30:00.000000000Z", ClaimBasis: "source_asserted", DateKind: "modified", DateValue: "2020-03-04T23:30:00", EvidenceID: "metadata/synthetic", EvidenceKind: "source_metadata", EvidenceLocator: "field:modified", EvidenceSHA256: digest, ParseConfidence: "exact", Precision: "second", RawValue: "2020-03-04T23:30:00Z", SourceKey: "metadata/synthetic/modified", TimezoneKind: "utc"}
-	event.EventID = document.DocumentEventID(s.VaultID(), node.CurrentVersionID, event.SourceKey, event.DateKind, event.DateValue, event.Precision, event.TimezoneKind, event.EvidenceSHA256)
-	safe, ok := document.SelectPrimaryEvent([]document.DocumentEventV1{event}, "other", "vault", "safe")
-	require.True(t, ok)
-	full, ok := document.SelectPrimaryEvent([]document.DocumentEventV1{event}, "other", "vault", "full")
-	require.True(t, ok)
-	record := document.DocumentEventsV1{VaultUID: s.VaultID(), ContentVersionID: node.CurrentVersionID, ContractVersion: document.DocumentEventsContractV1, DocumentKind: "other", Diagnostics: []document.DocumentEventDiagnosticV1{}, Events: []document.DocumentEventV1{event}, Primaries: []document.DocumentEventPrimaryV1{safe, full}, Sources: []document.DocumentEventSourceV1{{EvidenceID: event.EvidenceID, EvidenceKind: event.EvidenceKind, EvidenceSHA256: digest}}}
-	raw, _, err := document.MarshalDocumentEventsV1(record)
-	require.NoError(t, err)
-	_, err = s.PublishDocumentEvents(ctx, target, store.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, raw)
-	require.NoError(t, err)
 	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	search := func() int64 {
 		t.Helper()

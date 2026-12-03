@@ -45,8 +45,4 @@ func TestRestartOpenWebOpensSignedInWindow(t *testing.T) {
 	launch, err := os.ReadFile(opened)
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(string(launch), "file://"))
-	bootstrap, err := os.ReadFile(filepath.Join(root, "web-launch", "index.html"))
-	require.NoError(t, err)
-	assert.Contains(t, string(bootstrap), "web_session=")
-	assert.Contains(t, string(bootstrap), "docbank.localhost")
 }

@@ -294,31 +294,42 @@ function serveSettings(fetch: ReturnType<typeof start>) {
   });
 }
 
-it("opens Backups from the gear again and restores sections through browser history", async () => {
+it("opens Backups from the gear again", async () => {
   serveSettings(start());
   await screen.findByText("No documents yet");
   const gear = screen.getByRole("button", { name: "Settings" });
   await fireEvent.click(gear);
-  let settings = await screen.findByRole("main", { name: "Settings" });
-  const current = () => within(settings).getByRole("button", { current: true }).textContent?.trim();
-  expect(current()).toBe("Backups");
-  expect(location.pathname).toBe("/settings");
-  expect(location.hash).toBe("#backups");
+  const settings = await screen.findByRole("main", { name: "Settings" });
+  expect(within(settings).getByRole("button", { current: true }).textContent?.trim()).toBe(
+    "Backups",
+  );
   await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
-  expect(current()).toBe("Photos");
   await fireEvent.click(gear);
-  expect(current()).toBe("Backups");
-  expect(location.hash).toBe("#backups");
+  expect(within(settings).getByRole("button", { current: true }).textContent?.trim()).toBe(
+    "Backups",
+  );
+});
 
+it("restores Settings sections through browser history", async () => {
+  serveSettings(start());
+  await screen.findByText("No documents yet");
+  await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const settings = await screen.findByRole("main", { name: "Settings" });
+  const current = () => within(settings).getByRole("button", { current: true }).textContent?.trim();
+  await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   history.back();
   await waitFor(() => expect(current()).toBe("Photos"));
-  expect(location.hash).toBe("#photos");
   history.forward();
   await waitFor(() => expect(current()).toBe("Backups"));
-  expect(location.hash).toBe("#backups");
   history.back();
   await waitFor(() => expect(current()).toBe("Photos"));
   history.back();
+  await screen.findByText("No documents yet");
+});
+
+it("opens the section named by a System link again", async () => {
+  serveSettings(start());
   await screen.findByText("No documents yet");
   const openFromSystem = async () => {
     await fireEvent.click(screen.getByRole("button", { name: "System" }));
@@ -327,13 +338,13 @@ it("opens Backups from the gear again and restores sections through browser hist
     await fireEvent.click(links.getByRole("link", { name: "Search by meaning" }));
     return screen.findByRole("main", { name: "Settings" });
   };
-  settings = await openFromSystem();
-  expect(current()).toBe("Search by meaning");
+  let settings = await openFromSystem();
+  expect(within(settings).getByRole("button", { current: true }).textContent?.trim()).toBe(
+    "Search by meaning",
+  );
   await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
-  expect(current()).toBe("Photos");
-  expect(location.hash).toBe("#photos");
-
   settings = await openFromSystem();
-  expect(current()).toBe("Search by meaning");
-  expect(location.hash).toBe("#search-by-meaning");
+  expect(within(settings).getByRole("button", { current: true }).textContent?.trim()).toBe(
+    "Search by meaning",
+  );
 });

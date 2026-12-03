@@ -127,15 +127,6 @@ func TestSettingsRejectsBackupFolders(t *testing.T) {
 	})
 }
 
-func TestEmptySettingsUpdateLeavesConfigUnchanged(t *testing.T) {
-	t.Parallel()
-	ts, live := newTestServer(t, nil)
-	path := filepath.Join(filepath.Dir(live.DBPath), "config.toml")
-	res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{})
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	require.NoFileExists(t, path)
-}
-
 func TestBrowserBackupRejectsStaleFolder(t *testing.T) {
 	t.Parallel()
 	first := filepath.Join(t.TempDir(), "first")
@@ -192,8 +183,11 @@ func TestSettingsRetriesAfterConfigSaveFails(t *testing.T) {
 func TestSettingsInitializesConfiguredEmptyFolder(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()
-	ts, _ := newTestServer(t, func(d *api.Deps) { d.Cfg.Backup.Repo = repo })
-	res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
+	ts, live := newTestServer(t, func(d *api.Deps) { d.Cfg.Backup.Repo = repo })
+	res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	require.NoFileExists(t, filepath.Join(filepath.Dir(live.DBPath), "config.toml"))
+	res, body = do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": repo})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil, map[string]any{})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)

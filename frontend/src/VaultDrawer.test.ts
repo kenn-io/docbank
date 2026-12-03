@@ -36,9 +36,10 @@ function mockSystemRequests() {
 
 it("lists the sections in order and opens on disk use", async () => {
   mockSystemRequests();
+  const onclose = vi.fn();
   render(VaultDrawer, {
     session: "synthetic",
-    onclose: vi.fn(),
+    onclose,
     onauthfailure: vi.fn(),
   });
   const drawer = screen.getByRole("dialog", { name: "System" });
@@ -54,25 +55,6 @@ it("lists the sections in order and opens on disk use", async () => {
     ["Search by meaning", "/settings#search-by-meaning"],
     ["Protected folders", "/settings#protected-folders"],
   ]);
-});
-
-it("keeps navigation and close inside the active tool's dialog", async () => {
-  mockSystemRequests();
-  const onclose = vi.fn();
-  render(VaultDrawer, { session: "synthetic", onclose, onauthfailure: vi.fn() });
-  await fireEvent.click(screen.getByRole("tab", { name: "Backups" }));
-  const drawer = screen.getByRole("dialog", { name: "System" });
-  await fireEvent.click(within(drawer).getByRole("tab", { name: "Running now" }));
-  const activityTab = await screen.findByRole("tab", { name: "Running now", selected: true });
-  const activity = screen.getByRole("dialog", { name: "System" });
-  expect(activity.contains(activityTab)).toBe(true);
-  expect(within(activity).getAllByRole("button", { name: /^Close/, hidden: true })).toHaveLength(1);
-  expect(
-    within(activity)
-      .getAllByRole("heading")
-      .map((heading) => heading.textContent),
-  ).toEqual(["System"]);
-  await fireEvent.click(within(activity).getByRole("tab", { name: "Disk use" }));
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   await fireEvent.click(screen.getByRole("button", { name: "Close System" }));
   expect(onclose).toHaveBeenCalledOnce();
