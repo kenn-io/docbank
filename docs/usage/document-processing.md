@@ -878,7 +878,7 @@ no password file is configured.
 
 ## Password-protected PDFs
 
-Docling and Mistral processing can open encrypted PDFs using
+The built-in PDF text extractor, Docling, and Mistral can open encrypted PDFs using
 `[media].pdf_passwords_file` from [configuration](../configuration.md). Put one
 password per line in that owner-only file. Both LF and CRLF line endings work;
 Docbank ignores blank lines, and spaces belong to the password. The file must be
@@ -893,7 +893,7 @@ again. CLI and API builds without a password create a job that ends `failed` wit
 this PDF" and points to `media.pdf_passwords_file`. Inspect the job with
 `docbank processing status <job-id>`.
 
-To unlock a failed PDF, add a working password to the file and build again. The
+To unlock a failed PDF, add a working password to the file and build again. Automatic PDF text extraction also retries skipped PDFs when the file changes. The
 daemon reads the file for each locked-PDF inspection, so editing passwords needs
 no restart; restart once when you first configure the file path. If the daemon
 can't read the file, planning or building a locked PDF returns
@@ -910,8 +910,7 @@ RC4 and AES-128 ciphers use PDFDocEncoding, so Docbank also tries each password
 converted from UTF-8 to that encoding. A rejected password candidate does not
 stop Docbank from trying the remaining entries. When a password file is
 configured, Docbank tries an empty password first, even if the file is empty or
-contains only blank lines, so owner-only PDFs open. Without a configured file or a password entered in the dialog, encrypted PDFs
-report `pdf_password_required`.
+contains only blank lines, so owner-only PDFs open. The built-in extractor also tries an empty password without a configured file. Other encrypted PDFs without a working configured or typed password report `pdf_password_required`.
 
 ## Find similar documents
 

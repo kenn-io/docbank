@@ -5,14 +5,86 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
 )
+
+type filePasswordProvider struct {
+	document.RenditionProvider
+	path string
+}
+
+func (p *filePasswordProvider) PDFPasswords() ([]string, bool, error) {
+	passwords, err := config.ReadPDFPasswords(p.path)
+	return passwords, true, err
+}
+
+func (p *filePasswordProvider) PDFPasswordsRevision() (os.FileInfo, error) {
+	return os.Stat(p.path)
+}
+
+//nolint:paralleltest // PDFium accounts for process-wide RSS.
+func TestPDFTextPasswordFileChanges(t *testing.T) {
+	fixture := newPublicationFixture(t)
+	name, profile, err := NewPDFTextProfile()
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "passwords")
+	require.NoError(t, os.WriteFile(path, []byte("wrong\n"), 0600))
+	profile.RenditionProvider = &filePasswordProvider{RenditionProvider: profile.RenditionProvider, path: path}
+	service := newPDFTextService(t, fixture, profile)
+	runner := &PDFTextRunner{Service: service}
+	require.NoError(t, runner.Initialize(t.Context()))
+	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "open", "owner", 128)
+	require.NoError(t, err)
+	replacePDFSource(t, fixture, data)
+	items, err := runner.targets(t.Context(), "", 50)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.NoError(t, runner.process(t.Context(), items[0]))
+	items, err = runner.targets(t.Context(), "", 50)
+	require.NoError(t, err)
+	require.Empty(t, items)
+	require.NoError(t, os.WriteFile(path, []byte("open\n"), 0600))
+	items, err = runner.targets(t.Context(), "", 50)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.NoError(t, runner.process(t.Context(), items[0]))
+	jobs, err := fixture.catalog.PDFTextTargetsAfter(t.Context(), service.profiles[name].record.Fingerprint, "", PDFTextMaxDocumentBytes, 50, false)
+	require.NoError(t, err)
+	require.Empty(t, jobs)
+}
+
+//nolint:paralleltest // PDFium accounts for process-wide RSS.
+func TestPDFTextTypedPasswordBypassesUnreadableFile(t *testing.T) {
+	fixture := newPublicationFixture(t)
+	name, profile, err := NewPDFTextProfile()
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "passwords")
+	require.NoError(t, os.WriteFile(path, []byte("wrong\n"), 0600))
+	profile.RenditionProvider = &filePasswordProvider{RenditionProvider: profile.RenditionProvider, path: path}
+	service := newPDFTextService(t, fixture, profile)
+	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "open", "owner", 128)
+	require.NoError(t, err)
+	node := replacePDFSource(t, fixture, data)
+	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, PDFPassword: "open"})
+	require.NoError(t, err)
+	status, err := service.Status(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", status.State)
+}
 
 // Each case publishes real PDFium output through the same lane as the daemon.
 //
@@ -304,8 +376,6 @@ func TestPDFTextPasswordRevealsPageLimit(t *testing.T) {
 	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, PDFPassword: "open"})
 	require.ErrorIs(t, err, ErrSourceIneligible)
 	require.ErrorContains(t, err, "semantic_units_exceeded")
-	_, ok := errors.AsType[*PDFSourceIneligibleError](err)
-	require.True(t, ok)
 }
 
 //nolint:paralleltest // PDFium accounts for process-wide RSS.
@@ -394,7 +464,7 @@ func TestPDFTextPasswordAdmissionReusesInspection(t *testing.T) {
 		inspectionsAtEnqueue = provider.calls
 	})
 	require.NoError(t, err)
-	require.Equal(t, 2, inspectionsAtEnqueue)
+	require.Zero(t, inspectionsAtEnqueue)
 }
 
 //nolint:paralleltest // PDFium accounts for process-wide RSS.

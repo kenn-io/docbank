@@ -85,12 +85,6 @@ type ProfileConfig struct {
 	Tokenizers                map[string]document.Tokenizer
 }
 
-// PDFSourceIneligibleError carries the refusal discovered after unlocking a PDF.
-type PDFSourceIneligibleError struct{ Err error }
-
-func (err *PDFSourceIneligibleError) Error() string { return err.Err.Error() }
-func (err *PDFSourceIneligibleError) Unwrap() error { return err.Err }
-
 type ServiceConfig struct {
 	Catalog  *store.Store
 	Blobs    *blob.Store
@@ -2530,9 +2524,6 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 		}
 	}
 	if !capability.Eligible && capability.Reason != media.CapabilityReasonPDFPasswordRequired {
-		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
-			return providerExecution{}, &PDFSourceIneligibleError{Err: fmt.Errorf("%w: %s", ErrSourceIneligible, capability.Reason)}
-		}
 		return providerExecution{}, fmt.Errorf("%w: %s", ErrSourceIneligible, capability.Reason)
 	}
 	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)
@@ -2652,15 +2643,30 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 		if !ok {
 			return capability, nil
 		}
+		if supported, ok := profile.provider.(interface{ SupportsPDFPasswords() bool }); ok && !supported.SupportsPDFPasswords() {
+			return capability, nil
+		}
+		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
+			reader, _, err := blobs.OpenStreamContext(ctx, version.BlobHash)
+			if err != nil {
+				return media.CapabilityRecord{}, err
+			}
+			policy.UnlockPDF, policy.PDFPasswords = true, []string{password}
+			capability, inspectErr = media.InspectCapability(ctx, reader, policy)
+			closeErr = reader.Close()
+			if inspectErr != nil || closeErr != nil {
+				return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
+			}
+			if capability.Reason != media.CapabilityReasonPDFPasswordRequired {
+				goto inspected
+			}
+		}
 		passwords, supported, passwordErr := provider.PDFPasswords()
 		if !supported {
 			return capability, nil
 		}
 		if passwordErr != nil {
 			return media.CapabilityRecord{}, fmt.Errorf("%w: %w: %w", ErrRenditionOperatorRequired, ErrPDFPasswordsUnreadable, passwordErr)
-		}
-		if password, ok := ctx.Value(pdfPasswordKey{}).(string); ok && password != "" {
-			passwords = append(passwords, password)
 		}
 		reader, _, err := blobs.OpenStreamContext(ctx, version.BlobHash)
 		if err != nil {
@@ -2673,6 +2679,7 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 			return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
 		}
 	}
+inspected:
 	if capability.Eligible && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
 	}) {

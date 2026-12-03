@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -54,14 +55,30 @@ type pdfTextPasswordsProvider struct {
 	passwordFile string
 }
 
+func (provider *configuredRenditionProvider) SupportsPDFPasswords() bool {
+	return provider.pdfPasswords
+}
+
 func (provider *pdfTextPasswordsProvider) PDFPasswords() ([]string, bool, error) {
-	if provider.passwordFile == "" {
-		return []string{}, true, nil
-	}
-	passwords, err := config.ReadPDFPasswords(provider.passwordFile)
+	passwords, supported, err := readPDFPasswords(provider.passwordFile)
 	if passwords == nil {
 		passwords = []string{}
 	}
+	return passwords, supported, err
+}
+
+func (provider *pdfTextPasswordsProvider) PDFPasswordsRevision() (os.FileInfo, error) {
+	if provider.passwordFile == "" {
+		return nil, nil
+	}
+	return os.Stat(provider.passwordFile)
+}
+
+func readPDFPasswords(path string) ([]string, bool, error) {
+	if path == "" {
+		return nil, true, nil
+	}
+	passwords, err := config.ReadPDFPasswords(path)
 	return passwords, true, err
 }
 
@@ -69,11 +86,7 @@ func (provider *configuredRenditionProvider) PDFPasswords() ([]string, bool, err
 	if !provider.pdfPasswords {
 		return nil, false, nil
 	}
-	if provider.pdfPasswordsFile == "" {
-		return nil, true, nil
-	}
-	passwords, err := config.ReadPDFPasswords(provider.pdfPasswordsFile)
-	return passwords, true, err
+	return readPDFPasswords(provider.pdfPasswordsFile)
 }
 
 func (provider *configuredRenditionProvider) Render(

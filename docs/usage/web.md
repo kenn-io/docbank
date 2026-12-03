@@ -734,6 +734,8 @@ documents for search by meaning.
 To withdraw permission, open **Details** and choose **Revoke all processing
 permissions**. That applies to every profile.
 
+When a PDF is locked, enter its password in the processing dialog. Closing or reloading the dialog, or changing profiles, clears the password. A failed run keeps it in the open dialog so you can retry.
+
 ![The processing plan discloses local extraction and a configured network embedding service](https://docbank.ai/assets/generated/web-document-processing-plan.png)
 
 ![A finished text extraction with its text ready to read](https://docbank.ai/assets/generated/web-document-processing-result.png)

@@ -821,9 +821,6 @@ func fromProcessingError(err error) error {
 	if imageSource, ok := errors.AsType[*processing.ImageSourceIneligibleError](err); ok {
 		return NewError(http.StatusUnprocessableEntity, "rendition_source_ineligible", detailPrefix+imageSource.Error())
 	}
-	if pdfSource, ok := errors.AsType[*processing.PDFSourceIneligibleError](err); ok {
-		return NewError(http.StatusUnprocessableEntity, "rendition_source_ineligible", detailPrefix+pdfSource.Error())
-	}
 	for _, item := range []struct {
 		target error
 		status int
