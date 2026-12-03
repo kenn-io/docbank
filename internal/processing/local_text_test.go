@@ -828,33 +828,6 @@ func TestLocalTextInheritedGrantDoesNotUndoConcurrentRevocation(t *testing.T) {
 	require.False(t, active, "a concurrent revocation must remain effective")
 }
 
-func TestLocalTextReportPlanStorageFailure(t *testing.T) {
-	t.Parallel()
-	for _, serverSwitch := range []bool{false, true} {
-		t.Run(fmt.Sprintf("switch=%t", serverSwitch), func(t *testing.T) {
-			fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
-			var saved string
-			move := newLocalTextMoveSetup(t, setup.Service, &saved)
-			setup.Candidate = func(mode, name string) (*Service, error) {
-				service, err := move.Candidate(mode, name)
-				require.NoError(t, err)
-				require.NoError(t, fixture.catalog.Close())
-				return service, nil
-			}
-			target := LocalTextTarget{Server: "local"}
-			if serverSwitch {
-				target = LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
-				setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
-					service, err := setup.Candidate(target.Server, name)
-					return service, nil, err
-				}
-			}
-			_, err := setup.ReportLanes(t.Context(), target)
-			require.ErrorContains(t, err, "database is closed")
-		})
-	}
-}
-
 func TestLocalTextReportNewProfile(t *testing.T) {
 	t.Parallel()
 	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))

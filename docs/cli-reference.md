@@ -1447,9 +1447,7 @@ lane stays on its saved provider and `reason` says why. A partly moving lane has
 refuse, the report includes a top-level `reason`. Without a running
 daemon this CLI can use, the output is
 `{"available":false,"reason":"daemon_unavailable"}`. The report starts no daemon
-and makes no changes. A running daemon from an incompatible version returns
-`{"available":false,"reason":"daemon_version_mismatch"}`; restart it to use
-the current CLI.
+and makes no changes. Start or restart the daemon to use the current CLI.
 
 Not in the latest release yet.
 

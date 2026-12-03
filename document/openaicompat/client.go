@@ -32,7 +32,6 @@ import (
 	"go.kenn.io/docbank/document/providerhttp"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
-	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/embedmodel"
 	"go.kenn.io/kit/vector"
 )
@@ -320,11 +319,10 @@ func (client *Client) textEndpoint() string {
 	return client.profile.Origin + "/v1"
 }
 
-// EmbeddingEndpoint reports the configured or running request base.
-func (client *Client) EmbeddingEndpoint(ctx context.Context) string {
+// EmbeddingEndpoint reports the configured request base.
+func (client *Client) EmbeddingEndpoint(_ context.Context) string {
 	if client.profile.ManagedService != "" {
-		endpoint, _ := embedlocal.Endpoint(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.TextModel})
-		return endpoint
+		return ""
 	}
 	return client.textEndpoint()
 }

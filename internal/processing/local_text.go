@@ -279,7 +279,6 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		if service == nil {
 			continue
 		}
-
 		profile, ok := service.profiles[name]
 		if !ok {
 			return plan, services, candidates, ErrProfileNotConfigured
