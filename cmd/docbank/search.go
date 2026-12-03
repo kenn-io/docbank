@@ -330,7 +330,7 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 func documentSearchFlagsChanged(cmd *cobra.Command) bool {
 	return (cmd.Flags().Changed("mode") && searchMode != "lexical") || cmd.Flags().Changed("profile") ||
 		cmd.Flags().Changed("binding") || cmd.Flags().Changed("source-version") ||
-		cmd.Flags().Changed("explain") || searchRerank
+		cmd.Flags().Changed("explain") || cmd.Flags().Changed("as-of") || searchRerank
 }
 
 func runSimilarSearch(cmd *cobra.Command, c *daemonconn.Connection, selector nodeSelector, version string, options documentSearchCLIOptions) (retErr error) {
