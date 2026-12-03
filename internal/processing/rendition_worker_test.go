@@ -401,6 +401,56 @@ func TestRenditionWorkerRetriesTransientCatalogFailuresWithinClaim(t *testing.T)
 	}
 }
 
+func TestRenditionWorkerReleasesMaintenanceDuringArtifactCatalogRetry(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	profile := workerProcessingProfile(t, provider.Descriptor())
+	fixture.profile = profile
+	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, request)
+	job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+	require.NoError(t, err)
+	now := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now))
+		catalog := &transientRenditionCatalog{Store: fixture.catalog, catalogError: errors.New("catalog full")}
+		catalog.recordFailures.Store(100)
+		gate := newTestOperationGate()
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: gate, Owner: "artifact-retry", LeaseDuration: time.Minute, IdleDelay: time.Second,
+		})
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { _, runErr := worker.RunOne(ctx); done <- runErr }()
+		defer func() { cancel(); <-done }()
+		synctest.Wait()
+		require.Positive(t, catalog.recordAttempts.Load())
+		maintenance := make(chan error, 1)
+		go func() {
+			maintenance <- gate.MaintainContext(ctx, func() error {
+				return fixture.blobs.WithMaintenance(ctx, func() error { return nil })
+			})
+		}()
+		synctest.Wait()
+		select {
+		case err := <-maintenance:
+			require.NoError(t, err)
+		default:
+			t.Fatal("maintenance blocked during catalog retry")
+		}
+		catalog.recordFailures.Store(0)
+		time.Sleep(worker.idleDelay)
+		synctest.Wait()
+		current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.RenditionJobCompleted, current.State)
+		require.Equal(t, 1, provider.calls)
+	})
+}
+
 func TestRenditionWorkerTransientCatalogRetryCancelsCleanly(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)

@@ -263,6 +263,9 @@ type RenditionWorker struct {
 
 type renditionWorkerFatalError struct{ cause error }
 type renditionWorkerRetryableError struct{ cause error }
+type renditionArtifactCatalogError struct{ error }
+
+func (err *renditionArtifactCatalogError) Unwrap() error { return err.error }
 
 var errRenditionLeaseStopped = errors.New("rendition lease heartbeat stopped")
 
@@ -632,13 +635,23 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		})
 		return true, worker.classifyPublicationError(ctx, claim, err)
 	}
-	staged, err := buildRenditionJobCandidate(
-		work, execution, result, worker.clock().UTC())
-	if err != nil {
-		return true, worker.markFailed(
-			ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
-	}
-	if err := worker.stageArtifactsAndBuild(ctx, claim, staged); err != nil {
+	delay := min(worker.idleDelay, 250*time.Millisecond)
+	for {
+		staged, err := buildRenditionJobCandidate(work, execution, result, worker.clock().UTC())
+		if err != nil {
+			return true, worker.markFailed(ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
+		}
+		err = worker.stageArtifactsAndBuild(ctx, claim, staged)
+		if err == nil {
+			break
+		}
+		var artifactErr *renditionArtifactCatalogError
+		if errors.As(err, &artifactErr) {
+			if err := waitRetry(ctx, err, &delay); err != nil {
+				return true, err
+			}
+			continue
+		}
 		if errors.Is(err, store.ErrRenditionJobFenced) {
 			return true, err
 		}
@@ -709,10 +722,6 @@ func (worker *RenditionWorker) mutate(ctx context.Context, operation func() erro
 }
 
 func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func() error) error {
-	return worker.retryCatalogWrite(ctx, operation, false)
-}
-
-func (worker *RenditionWorker) retryCatalogWrite(ctx context.Context, operation func() error, retryOtherErrors bool) error {
 	delay := min(worker.idleDelay, 250*time.Millisecond)
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		err := operation()
@@ -722,7 +731,7 @@ func (worker *RenditionWorker) retryCatalogWrite(ctx context.Context, operation 
 		if ctx.Err() != nil {
 			return struct{}{}, backoff.Permanent(ctx.Err())
 		}
-		if !worker.catalog.RenditionJobErrorRetryable(err) && !retryOtherErrors {
+		if !worker.catalog.RenditionJobErrorRetryable(err) {
 			return struct{}{}, backoff.Permanent(&renditionWorkerRetryableError{cause: err})
 		}
 		return struct{}{}, err
@@ -777,12 +786,11 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 						physical.MD5 = receipt.MD5
 						staged.Build.Artifacts[index].MD5 = receipt.MD5
 					}
-					// Recording the same receipt again is safe even if the first commit succeeded.
-					if err := worker.retryCatalogWrite(ctx, func() error {
+					if err := worker.catalogOnce(ctx, func() error {
 						return worker.catalog.RecordRenditionBlob(
 							ctx, receipt.Hash, receipt.Size, physical)
-					}, true); err != nil {
-						return errors.Join(writeErr, err)
+					}); err != nil {
+						return &renditionArtifactCatalogError{errors.Join(writeErr, err)}
 					}
 				}
 				if writeErr != nil {
