@@ -359,8 +359,8 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 		}
 		if processed || !claimFailed {
 			jobs.ReportError(ctx, nil)
+			delay = initialDelay
 		}
-		delay = initialDelay
 		if processed {
 			claimFailed = false
 			found = true
