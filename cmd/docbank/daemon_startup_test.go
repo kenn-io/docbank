@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -509,6 +510,14 @@ sha256 = %q
 		body   string
 		err    error
 	}
+	origWaitHook := pageRuntimeWaitHook
+	requestWaiting := make(chan struct{})
+	var signalWaiting sync.Once
+	t.Cleanup(func() { pageRuntimeWaitHook = origWaitHook })
+	pageRuntimeWaitHook = func() {
+		signalWaiting.Do(func() { close(requestWaiting) })
+	}
+
 	prepareDone := make(chan prepareOutcome, 1)
 	go func() {
 		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+rec.Address+"/api/v1/redaction/prepare", bytes.NewReader(prepareReqBody))
@@ -528,6 +537,13 @@ sha256 = %q
 		prepareDone <- prepareOutcome{status: resp.StatusCode, body: string(raw), err: readErr}
 	}()
 
+	// Confirm the prepare request entered Wait() while the probe is still
+	// running before releasing qualification.
+	select {
+	case <-requestWaiting:
+	case outcome := <-prepareDone:
+		require.FailNowf(t, "redaction prepare returned before waiting for probe", "status=%d body=%s err=%v", outcome.status, outcome.body, outcome.err)
+	}
 	close(releaseProbe)
 	outcome := <-prepareDone
 	require.NoError(t, outcome.err)

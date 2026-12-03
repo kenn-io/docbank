@@ -16,7 +16,12 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-var pageRuntimeQualifyFunc = pagerender.New
+var (
+	pageRuntimeQualifyFunc = pagerender.New
+	// pageRuntimeWaitHook is an optional test seam invoked when Wait observes
+	// an in-flight probe before blocking on ready.
+	pageRuntimeWaitHook func()
+)
 
 type pageRuntimeHolder struct {
 	current atomic.Pointer[pagerender.Runtime]
@@ -43,6 +48,14 @@ func (h *pageRuntimeHolder) markReady() {
 func (h *pageRuntimeHolder) Wait(ctx context.Context) *pagerender.Runtime {
 	if h == nil {
 		return nil
+	}
+	select {
+	case <-h.ready:
+		return h.current.Load()
+	default:
+	}
+	if hook := pageRuntimeWaitHook; hook != nil {
+		hook()
 	}
 	select {
 	case <-h.ready:

@@ -80,6 +80,7 @@ func TestServeRenditionWorkersFollowEmailPDFAvailability(t *testing.T) {
 			}
 			startServe(t)
 			record := waitForDaemon(t, root)
+			settleDaemon(t)
 			client := daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 			list, err := client.API().ListJobs(t.Context())
 			require.NoError(t, err)
@@ -103,10 +104,10 @@ func TestServeRenditionWorkersFollowEmailPDFAvailability(t *testing.T) {
 			require.Contains(t, string(body), "email_pdf_unavailable")
 			if configured {
 				require.Contains(t, string(body), "email PDF unavailable", "the configured prerequisite failure must reach the API")
+				require.NotContains(t, string(body), "in progress", "browser qualification must have finished before checking API availability")
 			}
 			t.Logf("optional rendering unavailable: %s", body)
 			require.Equal(t, want, names)
-			settleDaemon(t)
 			entries, err := os.ReadDir(layout.EmailPDFSpoolDir())
 			require.NoError(t, err)
 			require.Len(t, entries, 2, "confirmed probe cleanup must leave only the two unowned staging directories")
