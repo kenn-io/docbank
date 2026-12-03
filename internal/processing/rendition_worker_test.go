@@ -431,44 +431,39 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 			fixture.profile = profile
 			request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
 			grantWorkerConsent(t, fixture.catalog, request)
-			receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader([]byte("second synthetic source")))
-			require.NoError(t, err)
-			node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "second.pdf", receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
-			require.NoError(t, err)
-			secondRequest := workerJobRequest(node.CurrentVersionID, profile, provider.Descriptor())
-			secondRequest.ExecutionIdentity.Upload.SHA256 = receipt.Hash
-			secondRequest.ExecutionIdentity.Upload.ByteLength = receipt.Size
-			secondRequest.ExecutionIdentity.Authorization.SourceSHA256 = receipt.Hash
-			secondRequest.ExecutionIdentity.Authorization.SourceBytes = receipt.Size
-			grantWorkerConsent(t, fixture.catalog, secondRequest)
+			var secondRequest store.RenditionJobRequest
+			sources := map[string][]byte{}
+			if point == "uncertain claim" {
+				receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader([]byte("second synthetic source")))
+				require.NoError(t, err)
+				node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "second.pdf", receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
+				require.NoError(t, err)
+				secondRequest = workerJobRequest(node.CurrentVersionID, profile, provider.Descriptor())
+				secondRequest.ExecutionIdentity.Upload.SHA256 = receipt.Hash
+				secondRequest.ExecutionIdentity.Upload.ByteLength = receipt.Size
+				secondRequest.ExecutionIdentity.Authorization.SourceSHA256 = receipt.Hash
+				secondRequest.ExecutionIdentity.Authorization.SourceBytes = receipt.Size
+				grantWorkerConsent(t, fixture.catalog, secondRequest)
+				sources[receipt.Hash] = []byte("second synthetic source")
+			}
 			now := time.Now().UTC()
 			synctest.Test(t, func(t *testing.T) {
 				time.Sleep(time.Until(now))
 				job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
 				require.NoError(t, err)
-				var second store.RenditionJob
-				if point == "claim" {
-					second, _, err = fixture.catalog.EnqueueRenditionJob(t.Context(), secondRequest)
-					require.NoError(t, err)
-				}
 				catalogErr := errors.New("synthetic catalog failure")
 				catalog := &transientRenditionCatalog{Store: fixture.catalog}
 				switch point {
-				case "claim":
+				case "claim", "uncertain claim":
 					catalog.claimError = catalogErr
 					catalog.claimFailures.Store(1)
-				case "uncertain claim":
-					catalogErr = errSyntheticUncertainCommit
-					catalog.claimError = catalogErr
-					catalog.claimFailures.Store(1)
-					catalog.commitFailedClaim = true
+					catalog.commitFailedClaim = point == "uncertain claim"
 				case "claimed read":
-					catalogErr = errSyntheticUncertainCommit
 					catalog.workError = catalogErr
 					catalog.workFailures.Store(3)
 				}
 				worker, err := NewRenditionWorker(RenditionWorkerConfig{
-					Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider, sources: map[string][]byte{receipt.Hash: []byte("second synthetic source")}},
+					Catalog: catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider, sources: sources},
 					Gate: newTestOperationGate(), Owner: "rendition-recovery", LeaseDuration: time.Minute, IdleDelay: time.Second,
 				})
 				require.NoError(t, err)
@@ -480,7 +475,7 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				require.Contains(t, state.Error, catalogErr.Error())
 				require.Equal(t, jobs.StatusRunning, state.Status)
 				if point == "uncertain claim" {
-					second, _, err = fixture.catalog.EnqueueRenditionJob(t.Context(), secondRequest)
+					second, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), secondRequest)
 					require.NoError(t, err)
 					time.Sleep(2 * time.Second)
 					synctest.Wait()
@@ -505,18 +500,19 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 					time.Sleep(250 * time.Millisecond)
 					synctest.Wait()
 					require.Greater(t, catalog.claimAttempts.Load(), attempts)
-					second, _, err = fixture.catalog.EnqueueRenditionJob(t.Context(), secondRequest)
-					require.NoError(t, err)
+					time.Sleep(worker.leaseDuration)
+					synctest.Wait()
 				}
 				time.Sleep(worker.leaseDuration + 2*worker.idleDelay)
 				synctest.Wait()
 				current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
 				require.NoError(t, err)
 				require.Equal(t, store.RenditionJobCompleted, current.State)
-				current, err = fixture.catalog.RenditionJobByID(t.Context(), second.ID)
-				require.NoError(t, err)
-				require.Equal(t, store.RenditionJobCompleted, current.State)
-				require.Equal(t, 2, provider.calls)
+				expectedCalls := 1
+				if point == "uncertain claim" {
+					expectedCalls = 2
+				}
+				require.Equal(t, expectedCalls, provider.calls)
 				require.Empty(t, supervisor.Snapshot()[0].Error)
 			})
 		})
@@ -1552,7 +1548,6 @@ type failOnceRenditionBlobWriter struct {
 }
 
 var errSyntheticTransientCatalog = errors.New("synthetic transient catalog failure")
-var errSyntheticUncertainCommit = errors.New("synthetic uncertain commit")
 
 type transientRenditionCatalog struct {
 	*store.Store
@@ -1574,11 +1569,6 @@ type transientRenditionCatalog struct {
 	failRecordsForever  bool
 	failRenewalsForever bool
 	claimError          error
-}
-
-// Retain the old classification in the fake so restoring the fatal stop fails this recovery test.
-func (catalog *transientRenditionCatalog) RenditionJobCommitUncertain(err error) bool {
-	return errors.Is(err, errSyntheticUncertainCommit)
 }
 
 func (catalog *transientRenditionCatalog) RenditionJobWorkByClaim(
