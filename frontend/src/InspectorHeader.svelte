@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { Chip } from "@kenn-io/kit-ui";
-  import FileTypeIcon, { fileTypeLabel } from "./FileTypeIcon.svelte";
+  import FileTypeIcon from "./FileTypeIcon.svelte";
+  import { fileTypeLabel } from "./fileType.js";
   import { formatBytes } from "./format.js";
   let {
     name,

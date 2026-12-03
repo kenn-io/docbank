@@ -18,6 +18,28 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+type trashListInput struct {
+	Limit          int    `query:"limit" default:"0" minimum:"0" maximum:"1000" doc:"Maximum items to return; 0 returns all roots without grouping"`
+	Offset         int    `query:"offset" default:"0" minimum:"0" doc:"Number of items to skip; cannot be combined with after_trashed_at and after_id"`
+	AfterTrashedAt string `query:"after_trashed_at" doc:"Timestamp from next_trashed_at; supply with after_id and a positive limit"`
+	AfterID        int64  `query:"after_id" minimum:"0" doc:"ID from next_id; supply with after_trashed_at and a positive limit"`
+}
+
+func (in *trashListInput) Resolve(ctx huma.Context) []error {
+	u := ctx.URL()
+	q := u.Query()
+	if !q.Has("after_trashed_at") && !q.Has("after_id") {
+		return nil
+	}
+	if in.AfterTrashedAt == "" || in.AfterID == 0 || in.Limit == 0 || q.Has("offset") {
+		return []error{NewError(http.StatusUnprocessableEntity, "validation", "invalid trash cursor")}
+	}
+	if store.ValidateMetadataTime("trash cursor", in.AfterTrashedAt) != nil {
+		return []error{NewError(http.StatusUnprocessableEntity, "validation", "invalid trash cursor time")}
+	}
+	return nil
+}
+
 func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	type storageStatusOutput struct{ Body StorageStatus }
 	huma.Register(api, huma.Operation{
@@ -201,10 +223,7 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	huma.Register(api, huma.Operation{
 		OperationID: "listTrash", Method: http.MethodGet, Path: "/api/v1/trash",
 		Summary: "List restorable trash roots, newest first; paginated results group photo members",
-	}, func(ctx context.Context, in *struct {
-		Limit  int `query:"limit" default:"0" minimum:"0" maximum:"1000"`
-		Offset int `query:"offset" default:"0" minimum:"0"`
-	}) (*trashListOutput, error) {
+	}, func(ctx context.Context, in *trashListInput) (*trashListOutput, error) {
 		out := &trashListOutput{}
 		out.Body = TrashPage{Items: []Node{}, Limit: in.Limit, Offset: in.Offset}
 		if in.Limit == 0 {
@@ -222,7 +241,16 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 			out.Body.Total = len(roots)
 			return out, nil
 		}
-		items, total, err := d.Store.TrashedRootsPage(ctx, in.Limit, in.Offset)
+		var items []store.TrashItem
+		var total int
+		var more bool
+		var err error
+		if in.AfterID != 0 {
+			items, total, more, err = d.Store.TrashedRootsAfter(ctx, in.Limit, store.TrashCursor{TrashedAt: in.AfterTrashedAt, ID: in.AfterID})
+		} else {
+			items, total, err = d.Store.TrashedRootsPage(ctx, in.Limit, in.Offset)
+			more = in.Offset+len(items) < total
+		}
 		if err != nil {
 			return nil, FromStoreError(err)
 		}
@@ -232,6 +260,10 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 			out.Body.Items = append(out.Body.Items, node)
 		}
 		out.Body.Total = total
+		if more {
+			last := items[len(items)-1]
+			out.Body.NextTrashedAt, out.Body.NextID = *last.TrashedAt, last.ID
+		}
 		return out, nil
 	})
 

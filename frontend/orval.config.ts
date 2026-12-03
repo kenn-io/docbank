@@ -14,6 +14,9 @@ export default defineConfig({
       urlEncodeParameters: true,
       override: {
         splitByContentType: true,
+        // Request bodies keep their read-only `$schema` field, so orval emits no `any`-based
+        // NonReadonly helper types.
+        preserveReadonlyRequestBodies: "preserve",
         transformer: (operation) => {
           // Fetch headers are text, including the contract's integer byte count.
           if (operation.headers) {

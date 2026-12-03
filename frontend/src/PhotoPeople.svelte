@@ -8,7 +8,7 @@
   import type { PhotoFaces } from "./photoFaces.svelte.js";
   import type { PhotoPreviewCache } from "./photoPreviewCache.js";
   import { APIError } from "./api-transport.js";
-  import { readNamePage } from "./people.svelte.js";
+  import { readNamePage } from "./peopleState.svelte.js";
   import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
   import PersonNamesakes, {
     groupKey,

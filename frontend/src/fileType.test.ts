@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { fileFamily, fileTypeLabel } from "./FileTypeIcon.svelte";
+import { fileFamily, fileTypeLabel } from "./fileType.js";
 
 describe("file type presentation", () => {
   it("names common document types and keeps unknown MIME types visible", () => {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import TagPicker from "./TagPicker.svelte";
+import type { Tag } from "./generated/docbank.js";
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -286,7 +287,7 @@ it("can stay closed after a pick instead of reopening the list", async () => {
       session: "session",
       reopenAfterPick,
       onchange: vi.fn(),
-      onpick: async (tag) => {
+      onpick: async (tag: Tag) => {
         // A pointer pick moves focus to the option before the picker restores it.
         (document.activeElement as HTMLElement | null)?.blur();
         picked.push(tag.id);

@@ -581,9 +581,12 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		return resource == "" || resource == "members" || resource == "label" || resource == "quality"
 	}
 	if path == "/api/v1/trash" {
-		// The master API retains the released unbounded form, but a browser
-		// session may request only the UI's fixed bounded page.
-		return r.URL.RawQuery == "limit=1000&offset=0"
+		values, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(values["limit"]) != 1 {
+			return false
+		}
+		limit, limitErr := strconv.Atoi(values.Get("limit"))
+		return limitErr == nil && limit > 0
 	}
 	if path == "/api/v1/processing/local/status" {
 		return r.URL.RawQuery == ""

@@ -537,7 +537,7 @@ export function validateDocumentSearchReport(
       invalid();
     const item = result as UnknownRecord;
     // Media source selection returns one result per selected content/build pair.
-    const firstEvidence = Array.isArray(item.evidence) ? item.evidence[0] : undefined;
+    const firstEvidence: unknown = Array.isArray(item.evidence) ? item.evidence[0] : undefined;
     const buildKey =
       request.media_sources !== undefined && isRecord(firstEvidence)
         ? String(firstEvidence.build_id ?? "")

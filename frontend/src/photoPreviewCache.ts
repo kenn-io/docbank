@@ -15,7 +15,7 @@ const maxFetches = 6;
 
 /** Names the published previews of a photo; a row whose key changed needs its previews loaded again. */
 export const previewSlotsKey = (previews: PhotoPreviewSlots) =>
-  Object.values(previews)
+  [previews.fit, previews.grid, previews.large]
     .map((slot) => `${slot.state}${slot.generation_id}`)
     .join(":");
 

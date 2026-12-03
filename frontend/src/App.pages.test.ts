@@ -174,6 +174,24 @@ it.each([
   expect(history.length).toBe(entries + 1);
 });
 
+it("goes from empty Imports to All files", async () => {
+  const fetch = start();
+  await screen.findByText("No documents yet");
+  const original = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input, init) => {
+    if (String(input).startsWith("/api/v1/collections?"))
+      return Response.json({ items: [], total: 0, limit: 100, offset: 0 });
+    return original(input, init);
+  });
+  await fireEvent.click(await screen.findByRole("button", { name: "Imports" }));
+  await screen.findByText("No imports yet");
+  expect(screen.queryByText(/docbank document add/)).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Go to All files" }));
+  await screen.findByText("No documents yet");
+  expect(location.pathname).toBe("/");
+  expect(screen.getAllByRole("button", { name: "Add" }).length).toBeGreaterThan(0);
+});
+
 it("retains unfinished Advanced input and execution settings across Imports navigation", async () => {
   start();
   await screen.findByText("No documents yet");

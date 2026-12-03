@@ -9,7 +9,6 @@ import {
   type FaceCandidateDecisionRequest,
   type FaceSuggestionFace,
   type Person,
-  type PersonMergeReceipt,
   type PersonSummary,
 } from "./generated/docbank.js";
 import { APIError } from "./api-transport.js";
@@ -17,14 +16,34 @@ import { randomUUID } from "./crypto.js";
 import { uuidV4Pattern as uuid } from "./query.js";
 import type { HiddenAccess } from "./hiddenAccess.svelte.js";
 
+function isPerson(value: unknown): value is Person {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "person_id" in value &&
+    typeof value.person_id === "string" &&
+    "display_name" in value &&
+    typeof value.display_name === "string" &&
+    "revision" in value &&
+    typeof value.revision === "number" &&
+    Number.isSafeInteger(value.revision) &&
+    value.revision >= 1 &&
+    "origin" in value &&
+    typeof value.origin === "string" &&
+    "state" in value &&
+    typeof value.state === "string" &&
+    "created_at" in value &&
+    typeof value.created_at === "string" &&
+    "updated_at" in value &&
+    typeof value.updated_at === "string"
+  );
+}
+
 async function readPerson(response: Response, expectedID: string): Promise<Person> {
-  const person = await response.json();
+  const person: unknown = await response.json();
   if (
-    !person ||
+    !isPerson(person) ||
     person.person_id !== expectedID ||
-    typeof person.display_name !== "string" ||
-    !Number.isSafeInteger(person.revision) ||
-    person.revision < 1 ||
     response.headers.get("ETag") !== `"${person.revision}"`
   )
     throw new Error("Invalid person response.");
@@ -36,19 +55,25 @@ async function readReceipt(
   source: PersonSummary,
   survivor: PersonSummary,
   operationID: string,
-): Promise<PersonMergeReceipt> {
-  const receipt = await response.json();
+): Promise<void> {
+  const receipt: unknown = await response.json();
   if (
-    !receipt ||
+    typeof receipt !== "object" ||
+    receipt === null ||
+    !("merge_id" in receipt) ||
     typeof receipt.merge_id !== "string" ||
     !uuid.test(receipt.merge_id) ||
+    !("operation_id" in receipt) ||
     receipt.operation_id !== operationID ||
+    !("absorbed_person_id" in receipt) ||
     receipt.absorbed_person_id !== source.person_id ||
+    !("survivor_person_id" in receipt) ||
     receipt.survivor_person_id !== survivor.person_id ||
+    !("survivor_revision_after" in receipt) ||
+    typeof receipt.survivor_revision_after !== "number" ||
     response.headers.get("ETag") !== `"${receipt.survivor_revision_after}"`
   )
     throw new Error("Invalid person merge response.");
-  return receipt;
 }
 
 export const peoplePageSize = 24;

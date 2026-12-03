@@ -3,8 +3,9 @@
   import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import SearchIcon from "@lucide/svelte/icons/search";
+  import HistoryIcon from "@lucide/svelte/icons/history";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-  import { Button, IconButton, Spinner, TextInput } from "@kenn-io/kit-ui";
+  import { Button, EmptyState, IconButton, Spinner, TextInput } from "@kenn-io/kit-ui";
   import "./toolForm.css";
   import InspectorDetails from "./InspectorDetails.svelte";
   import { APIError } from "./api-transport.js";
@@ -27,12 +28,20 @@
     onclose: () => void;
     onauthfailure: (cause: unknown) => void;
     onopenmember: (node: Node, current: () => boolean) => void | Promise<void>;
+    onallfiles?: () => void;
     onnewquery?: (id: string) => void;
     onqualityquery?: (query: Query) => void;
   }
 
-  let { session, onclose, onauthfailure, onopenmember, onnewquery, onqualityquery }: Props =
-    $props();
+  let {
+    session,
+    onclose,
+    onauthfailure,
+    onopenmember,
+    onallfiles,
+    onnewquery,
+    onqualityquery,
+  }: Props = $props();
   let qualityOpen = $state(false);
   let profile = $state("");
 
@@ -276,9 +285,10 @@
         <Button size="sm" onclick={() => void refresh()}>Try again</Button>
       </div>
     {:else if items.length === 0}
-      <p class="tool-muted">
-        No imports yet. Run <code>docbank document add &lt;directory&gt; --dest /documents</code>.
-      </p>
+      <EmptyState title="No imports yet" description="Use Add in All files to import documents.">
+        {#snippet icon()}<HistoryIcon size="22" />{/snippet}
+        <Button size="sm" onclick={onallfiles}>Go to All files</Button>
+      </EmptyState>
     {:else if selected}
       {@const current = selected}
       <section class="tool-section" aria-labelledby="import-heading">

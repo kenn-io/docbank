@@ -28,7 +28,7 @@ func TestControlledBackfillPauseAndLowerLimitWithinPage(t *testing.T) {
 				}, Process: func(_ context.Context, key string) error { started <- key; <-release; return nil }}
 				done := make(chan error, 1)
 				go func() {
-					_, err := b.processPage(t.Context(), []string{"a", "b", "c", "d", "e"}, newBackfillRetrySet())
+					_, _, err := b.processPage(t.Context(), []string{"a", "b", "c", "d", "e"}, newBackfillRetrySet())
 					done <- err
 				}()
 				synctest.Wait()
@@ -76,7 +76,7 @@ func TestControlledBackfillReturnsPanicsToSupervisor(t *testing.T) {
 		return store.LaneControl{Concurrency: 1}, nil
 	}, Process: func(context.Context, string) error { panic("synthetic preview panic") }}
 	require.PanicsWithValue(t, "synthetic preview panic", func() {
-		_, _ = b.processPage(t.Context(), []string{"a"}, newBackfillRetrySet())
+		_, _, _ = b.processPage(t.Context(), []string{"a"}, newBackfillRetrySet())
 	})
 }
 
@@ -88,7 +88,7 @@ func TestControlledBackfillCancellationAndRetries(t *testing.T) {
 			return store.LaneControl{Paused: true, Concurrency: 1}, nil
 		}, Process: func(context.Context, string) error { t.Fatal("paused target dispatched"); return nil }}
 		done := make(chan error, 1)
-		go func() { _, err := b.processPage(ctx, []string{"a"}, newBackfillRetrySet()); done <- err }()
+		go func() { _, _, err := b.processPage(ctx, []string{"a"}, newBackfillRetrySet()); done <- err }()
 		synctest.Wait()
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
@@ -108,7 +108,7 @@ func TestControlledBackfillCancellationAndRetries(t *testing.T) {
 			}
 			return store.LaneControl{}, errors.New("read failed")
 		}, Process: func(context.Context, string) error { return workerFailure }}
-		_, err := drained.processPage(t.Context(), []string{"active", "next"}, newBackfillRetrySet())
+		_, _, err := drained.processPage(t.Context(), []string{"active", "next"}, newBackfillRetrySet())
 		require.ErrorIs(t, err, workerFailure, "Run logs failures drained after a control error")
 		require.ErrorIs(t, err, errBackfillControl)
 	})

@@ -7,6 +7,165 @@ afterEach(() => {
   cleanup();
   clearToasts();
   vi.restoreAllMocks();
+  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+});
+
+function serveTrash(ids: () => number[]) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const params = new URL(String(input), "http://example.com").searchParams;
+    const after = Number(params.get("after_id")) || Infinity;
+    const rest = ids().filter((id) => id < after);
+    const items = rest.slice(0, 100).map((id) => ({
+      id,
+      name: `Item ${id}`,
+      kind: "file",
+      size: 1,
+      revision: 1,
+      created_at: "2026-07-28T12:00:00Z",
+      modified_at: "2026-07-28T12:00:00Z",
+      trashed_at: "2026-07-28T12:01:00Z",
+    }));
+    return Response.json({
+      items,
+      total: ids().length,
+      limit: 100,
+      offset: 0,
+      ...(rest.length > 100
+        ? { next_id: items.at(-1)!.id, next_trashed_at: "2026-07-28T12:01:00Z" }
+        : {}),
+    });
+  });
+}
+
+it("keeps the next item reachable when another client restores a preceding item", async () => {
+  let ids = Array.from({ length: 101 }, (_, i) => 101 - i);
+  serveTrash(() => ids);
+  render(TrashDrawer, {
+    session: "session",
+    currentSession: () => "session",
+    onclose: vi.fn(),
+    onrestored: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  await screen.findByText("Item 101");
+  ids = ids.filter((id) => id !== 101);
+  await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByText("Item 1")).toBeTruthy();
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+});
+
+it("returns straight to page 1 when a later page is empty", async () => {
+  let ids = Array.from({ length: 301 }, (_, i) => 301 - i);
+  const fetchMock = serveTrash(() => ids);
+  render(TrashDrawer, {
+    session: "session",
+    currentSession: () => "session",
+    onclose: vi.fn(),
+    onrestored: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  await screen.findByText("Page 1 · 301 items");
+  for (const number of [2, 3, 4]) {
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText(`Page ${number} · 301 items`);
+  }
+  ids = ids.slice(0, 150);
+  fetchMock.mockClear();
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh recoverable trash" }));
+  expect(await screen.findByText("Page 1 · 150 items")).toBeTruthy();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it("pages through trash, retries a failed read, and returns to page 1 after restore empties a page", async () => {
+  const scrollIntoView = vi.fn();
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value: scrollIntoView,
+  });
+  const node = (id: number) => ({
+    id,
+    name: `Item ${id}`,
+    kind: "file",
+    size: 1,
+    revision: 3,
+    created_at: "2026-07-28T12:00:00Z",
+    modified_at: "2026-07-28T12:00:00Z",
+    trashed_at: "2026-07-28T12:01:00Z",
+  });
+  const first = Array.from({ length: 100 }, (_, i) => node(i + 1));
+  let total = 101;
+  let failNext = true;
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (!url.startsWith("/api/v1/trash?")) {
+      expect(new Headers(init?.headers).get("If-Match")).toBe("3");
+      total = 100;
+      return Response.json({ ...node(101), revision: 4, trashed_at: undefined, path: "/Item 101" });
+    }
+    const offset = new URL(url, "http://example.com").searchParams.has("after_id") ? 100 : 0;
+    if (offset === 100 && failNext) {
+      failNext = false;
+      return Response.json({ detail: "Read failed" }, { status: 503 });
+    }
+    return Response.json({
+      items: offset === 0 ? first : total > 100 ? [node(101)] : [],
+      total,
+      limit: 100,
+      offset,
+      ...(offset === 0 && total > 100
+        ? { next_id: 100, next_trashed_at: "2026-07-28T12:01:00Z" }
+        : {}),
+    });
+  });
+  render(TrashDrawer, {
+    session: "short-lived",
+    currentSession: () => "short-lived",
+    onclose: vi.fn(),
+    onrestored: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  expect(await screen.findByText("Page 1 · 101 items")).toBeTruthy();
+  expect(screen.queryByText(/docbank trash list/)).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh recoverable trash" }));
+  await waitFor(() =>
+    expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    ),
+  );
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("Read failed");
+  expect(
+    alert.compareDocumentPosition(screen.getByRole("list")) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(screen.getByText("Page 1 · 101 items")).toBeTruthy();
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByText("Page 2 · 101 items")).toBeTruthy();
+  await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+  expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "start" });
+  expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+  await fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+  expect(await screen.findByText("Page 1 · 101 items")).toBeTruthy();
+  await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(2));
+  await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByText("Page 2 · 101 items")).toBeTruthy();
+  await waitFor(() =>
+    expect((screen.getByRole("button", { name: "Restore" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    ),
+  );
+  await fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+  expect(fetchMock.mock.calls.map(([input]) => String(input))).toContain(
+    "/api/v1/nodes/101/restore",
+  );
+  expect(await screen.findByText("Item 1")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+  const urls = fetchMock.mock.calls.map(([input]) => String(input));
+  expect(urls.slice(-2).every((url) => url.startsWith("/api/v1/trash?"))).toBe(true);
+  expect(urls.at(-2)).toContain("after_id=100");
+  expect(urls.at(-1)).not.toContain("after_id");
 });
 
 it.each([1, 3])(

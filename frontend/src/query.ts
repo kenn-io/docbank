@@ -256,10 +256,27 @@ export function parseQuery(raw: string): Query {
 }
 
 export function canonicalQuery(value: Query): string {
+  return canonicalForm(value).encoded;
+}
+
+/** The canonical query as a request body: the object that `canonicalQuery` encodes. */
+export function canonicalQueryBody(value: Query): Query {
+  return canonicalForm(value).body;
+}
+
+function copyFilter<K extends keyof QueryFilters>(
+  to: QueryFilters,
+  from: QueryFilters,
+  field: K,
+): void {
+  to[field] = from[field];
+}
+
+function canonicalForm(value: Query): { body: Query; encoded: string } {
   const normalized = normalizeQuery(value);
-  const filters: Record<string, unknown> = {};
+  const filters: QueryFilters = {};
   for (const field of qualityFields) {
-    if (normalized.filters[field] !== undefined) filters[field] = normalized.filters[field];
+    if (normalized.filters[field] !== undefined) copyFilter(filters, normalized.filters, field);
   }
   if (normalized.filters.document_date) filters.document_date = normalized.filters.document_date;
   if (normalized.filters.unevaluated) filters.unevaluated = true;
@@ -299,8 +316,7 @@ export function canonicalQuery(value: Query): string {
     "flags",
     "labels",
   ] as const) {
-    const values = normalized.filters[field];
-    if (values?.length) filters[field] = values;
+    if (normalized.filters[field]?.length) copyFilter(filters, normalized.filters, field);
   }
   for (const field of [
     "rating_min",
@@ -311,21 +327,24 @@ export function canonicalQuery(value: Query): string {
     "capture_before",
     "gps_bounds",
   ] as const) {
-    if (normalized.filters[field] !== undefined) filters[field] = normalized.filters[field];
+    if (normalized.filters[field] !== undefined) copyFilter(filters, normalized.filters, field);
   }
-  const encoded = JSON.stringify({
-    filters: Object.fromEntries(
-      Object.entries(filters).sort(([a], [b]) => compareUnicodeScalars(a, b)),
-    ),
+  // Keys follow canonical order, so the body encodes to the canonical bytes.
+  const sortedFilters: QueryFilters = {};
+  const fields = Object.keys(filters) as (keyof QueryFilters)[];
+  for (const field of fields.sort(compareUnicodeScalars)) copyFilter(sortedFilters, filters, field);
+  const body: Query = {
+    filters: sortedFilters,
     mode: normalized.mode,
     sort: { direction: normalized.sort.direction, field: normalized.sort.field },
     syntax: normalized.syntax,
     text: normalized.text,
     ...(normalized.timezone === undefined ? {} : { timezone: normalized.timezone }),
     v: normalized.v,
-  });
+  };
+  const encoded = JSON.stringify(body);
   requireCanonicalBound(encoded, "query");
-  return encoded;
+  return { body, encoded };
 }
 
 export async function queryFingerprint(value: Query): Promise<string> {
