@@ -100,7 +100,7 @@ func releaseTagProblems(t *testing.T, tags []releaseTag, versions []int, fixture
 		for _, driver := range v090UpgradeDrivers() {
 			released := schemaContractDB(t, driver.driver, baseline)
 			candidate := schemaContractDB(t, driver.driver, tag.schema)
-			changes, _ := releasedSchemaChanges(t, released, candidate)
+			changes, _ := releasedSchemaChanges(t, version, released, candidate)
 			for _, change := range changes {
 				problems = append(problems, fmt.Sprintf("%s storage schema %d (%s): %s", tag.name, version, driver.name, change))
 			}
@@ -161,22 +161,44 @@ func TestReleaseTagSchemasRules(t *testing.T) {
 		assert.Contains(t, problems, "v0.11.0")
 		assert.NotContains(t, problems, "v0.10.1")
 	})
+	t.Run("v48 retired index across tags", func(t *testing.T) {
+		const tagsTable = "CREATE TABLE node_tags (node_id INTEGER, tag_id TEXT);"
+		const oldIndex = tagsTable + " CREATE INDEX node_tags_tag ON node_tags(tag_id);"
+		const retired = tagsTable + " CREATE INDEX node_tags_tag_node ON node_tags(tag_id, node_id);"
+		v48Fixtures := map[int]string{48: oldIndex}
+		tags := []releaseTag{
+			tag("v0.17.0", 48, oldIndex),
+			tag("v0.18.0", 48, oldIndex+" CREATE INDEX extra ON node_tags(node_id);"),
+			tag("v0.19.0", 48, retired+" CREATE INDEX extra ON node_tags(node_id);"),
+			tag("v0.19.1", 48, retired+" CREATE INDEX extra ON node_tags(node_id);"),
+		}
+		assert.Empty(t, releaseTagProblems(t, tags, []int{48}, v48Fixtures))
+	})
 }
 
 func TestReleasedSchemaChanges(t *testing.T) {
 	t.Parallel()
 	const base = "CREATE TABLE item (id INTEGER); CREATE TRIGGER trig AFTER INSERT ON item BEGIN SELECT 1; END;"
 	const index = " CREATE INDEX idx ON item(id);"
+	const nodeTags = "CREATE TABLE node_tags (node_id INTEGER, tag_id TEXT);"
+	const nodeTagsOld = nodeTags + " CREATE INDEX node_tags_tag ON node_tags(tag_id);"
+	const nodeTagsNew = nodeTags + " CREATE INDEX node_tags_tag_node ON node_tags(tag_id, node_id);"
 	cases := []struct {
-		name, before, after, want string
+		name                string
+		version             int
+		before, after, want string
 	}{
-		{"unique", base, base + " CREATE UNIQUE INDEX idx ON item(id);", "added unique index idx"},
-		{"changed table", base, strings.Replace(base, "id INTEGER", "id TEXT", 1), "changed or missing table item"},
-		{"removed trigger", base, "CREATE TABLE item (id INTEGER);", "changed or missing trigger trig"},
-		{"added table", base, base + " CREATE TABLE extra (id INTEGER);", "added table extra"},
-		{"removed index", base + index, base, "changed or missing index idx"},
-		{"added index", base, base + index, ""},
-		{"shared name", base + " CREATE INDEX trig ON item(id);", base + " CREATE INDEX trig ON item(id DESC);", "changed or missing index trig"},
+		{"unique", 28, base, base + " CREATE UNIQUE INDEX idx ON item(id);", "added unique index idx"},
+		{"changed table", 28, base, strings.Replace(base, "id INTEGER", "id TEXT", 1), "changed or missing table item"},
+		{"removed trigger", 28, base, "CREATE TABLE item (id INTEGER);", "changed or missing trigger trig"},
+		{"added table", 28, base, base + " CREATE TABLE extra (id INTEGER);", "added table extra"},
+		{"removed index", 28, base + index, base, "changed or missing index idx"},
+		{"added index", 28, base, base + index, ""},
+		{"shared name", 28, base + " CREATE INDEX trig ON item(id);", base + " CREATE INDEX trig ON item(id DESC);", "changed or missing index trig"},
+		{"v48 retired node_tags_tag", 48, nodeTagsOld, nodeTagsNew, ""},
+		{"v48 dropped node_tags_tag without replacement", 48, nodeTagsOld, nodeTags, "changed or missing index node_tags_tag"},
+		{"v48 altered node_tags_tag", 48, nodeTagsOld, nodeTagsNew + " CREATE INDEX node_tags_tag ON node_tags(tag_id DESC);", "changed or missing index node_tags_tag"},
+		{"other version retired node_tags_tag", 28, nodeTagsOld, nodeTagsNew, "changed or missing index node_tags_tag"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -184,7 +206,7 @@ func TestReleasedSchemaChanges(t *testing.T) {
 				t.Run(driver.name, func(t *testing.T) {
 					before := schemaContractDB(t, driver.driver, tc.before)
 					after := schemaContractDB(t, driver.driver, tc.after)
-					changes, _ := releasedSchemaChanges(t, before, after)
+					changes, _ := releasedSchemaChanges(t, tc.version, before, after)
 					if tc.want == "" {
 						assert.Empty(t, changes)
 					} else {
