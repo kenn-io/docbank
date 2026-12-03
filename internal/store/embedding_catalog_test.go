@@ -547,6 +547,7 @@ func checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t *testing.T, open func(*te
 			if err != nil {
 				return err
 			}
+			defer func() { _ = rows.Close() }()
 			var lines []string
 			for rows.Next() {
 				var line string
@@ -557,7 +558,6 @@ func checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t *testing.T, open func(*te
 					err = rows.Scan(&id, &parent, &unused, &line)
 				}
 				if err != nil {
-					_ = rows.Close()
 					return err
 				}
 				lines = append(lines, line)
