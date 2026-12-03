@@ -423,7 +423,7 @@ func TestRenditionWorkerTransientCatalogRetryCancelsCleanly(t *testing.T) {
 
 func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 	t.Parallel()
-	for _, point := range []string{"uncertain claim", "claimed read"} {
+	for _, point := range []string{"lost claim commit response", "claimed read"} {
 		t.Run(point, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			provider := newWorkerProvider(t)
@@ -439,7 +439,7 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				catalogErr := errors.New("synthetic catalog failure")
 				catalog := &transientRenditionCatalog{Store: fixture.catalog, catalogError: catalogErr}
 				switch point {
-				case "uncertain claim":
+				case "lost claim commit response":
 					catalog.claimFailures.Store(1)
 					catalog.commitFailedClaim = true
 				case "claimed read":
@@ -464,7 +464,7 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 					require.Contains(t, supervisor.Snapshot()[0].Error, catalogErr.Error())
 					time.Sleep(worker.leaseDuration)
 				} else {
-					time.Sleep(worker.leaseDuration + 2*worker.idleDelay)
+					time.Sleep(worker.leaseDuration + worker.idleDelay)
 				}
 				synctest.Wait()
 				current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
