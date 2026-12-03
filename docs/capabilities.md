@@ -49,7 +49,10 @@ Start with [Importing documents](usage/importing.md) and
 - Browse directories and trees with sizes and modification times in
   size-limited responses.
 - Search live document names with ranked results, and filter by path, media
-  type, modification time, or tag ID.
+  type, modification time, document date (`date:`), people and roles (`from:`,
+  `to:`, `author:`), or tag ID.
+- Sort search results by **Document date** in either direction, with undated
+  documents last.
 - Search verified extracted text across UTF-8 text, Markdown, JSON, related
   text formats, and the text layer of PDFs.
 - List documents using filters alone, without entering a text query.
@@ -184,22 +187,30 @@ for how to operate stores and what each one is trusted with.
 ## Build agent and application workflows
 
 - Discover the running daemon and authenticate over loopback.
-- Connect local agents with `docbank mcp`. Processing, report, export, and
-  package writes stay off until you pass the matching opt-in flag.
+- Connect local agents with `docbank agent setup` or `docbank mcp`, and read
+  bundled workflow, search, and processing guides through `docbank_skills`.
+  Processing, report, export, and package writes stay off until you pass the
+  matching opt-in flag.
 - Resolve a saved citation to the exact text it cited through HTTP or Go. If a
   reference is unavailable or no longer matches, Docbank fails instead of
   substituting newer text.
 - Check through MCP whether numbers and identifiers in an answer appear in its
-  saved citations. A match does not prove the answer is true.
-- Create, rename, retire, merge, and split people through the CLI or API, and
-  read person records through MCP.
+  saved citations, or compare conflicting figures across sources with
+  `find_conflicts`. A match does not prove the answer is true.
+- Create, rename, retire, merge, and split people through the CLI or API, confirm
+  local face suggestions in photos, and read person records through MCP.
+- Connect the local daemon to [hosted vault providers](usage/providers.md) and
+  call hosted vaults at `/hosted/<provider>/<vault ID>/api/v1/...` with the
+  daemon API key.
 - Generate the OpenAPI contract offline or fetch it from the running daemon.
 - Act on a document you inspected using its stable ID and revision.
 - Follow progress as one JSON record per line, ending with a final result.
 - Look up a job by its durable ID if a client loses track of it or the daemon
   restarts.
 - Embed a vault through `go.kenn.io/docbank/docbank` with CGO or pure-Go
-  SQLite, keeping the same exclusive ownership and content checks.
+  SQLite, keeping the same exclusive ownership and content checks. Applications
+  can also open existing vaults read-only with `OpenContentReader` or serve
+  read and upload HTTP routes from their own server with `Vault.NewHTTPService`.
 
 See [Docbank for agents](agents.md), the
 [Agent integration guide](agents/integration.md), and
