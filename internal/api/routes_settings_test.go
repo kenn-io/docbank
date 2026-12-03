@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,10 +12,15 @@ import (
 	"runtime"
 	"strconv"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/kit/pack"
 )
 
 func TestBrowserRestart(t *testing.T) {
@@ -212,4 +218,33 @@ func TestSettingsRejectsInvalidCandidateBeforeCreatingFolder(t *testing.T) {
 	res, after := do(t, ts, http.MethodGet, "/api/v1/settings", nil, nil)
 	require.Equal(t, http.StatusOK, res.StatusCode, after)
 	require.JSONEq(t, before, after)
+}
+
+func TestSettingsFolderWakesBackupSchedule(t *testing.T) {
+	t.Parallel()
+	pack.EncodeFrame([]byte("synthetic"), pack.DefaultZstdLevel)
+	synctest.Test(t, func(t *testing.T) {
+		logger := slog.New(slog.DiscardHandler)
+		supervisor := jobs.New(t.Context(), logger)
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		ts, _ := newBubbleTestServer(t, func(d *api.Deps) {
+			d.Cfg.Backup.Interval = config.Duration(time.Hour)
+			d.Cfg.Backup.KeepLast = 1
+			d.BackupScheduleWake = make(chan struct{}, 1)
+			d.Logger = logger
+			d.Jobs = supervisor
+			d.Gate = api.NewOperationGate()
+			d.Settings = api.NewLiveSettings(d.Cfg)
+			require.NoError(t, api.StartBackupSchedule(t.Context(), *d))
+		})
+		folder := filepath.Join(t.TempDir(), "first")
+		res, body := do(t, ts, http.MethodPut, "/api/v1/settings", nil, map[string]any{"backup_folder": folder})
+		require.Equal(t, http.StatusOK, res.StatusCode, body)
+		synctest.Wait()
+		res, body = do(t, ts, http.MethodGet, "/api/v1/backup/snapshots", nil, nil)
+		require.Equal(t, http.StatusOK, res.StatusCode, body)
+		var snapshots api.BackupSnapshotList
+		require.NoError(t, json.Unmarshal([]byte(body), &snapshots))
+		require.Len(t, snapshots.Items, 1)
+	})
 }

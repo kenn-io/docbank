@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/web"
 )
 
-func TestRestartOpenWebOpensSignedInWindow(t *testing.T) {
+func TestRestartOpenWebOpensLaunchFile(t *testing.T) {
 	if !web.Available() {
 		t.Skip("frontend assets are not embedded")
 	}

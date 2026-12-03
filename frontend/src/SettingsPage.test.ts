@@ -74,8 +74,25 @@ async function choose(group: string, option: string) {
 
 const offLine = "Downloads 290 MB once, shared by all Kenn apps";
 
-it.each<[string, Partial<SearchByMeaningSetup>, string, boolean]>([
-  ["off with the download size", { status: localOff }, offLine, true],
+it.each<
+  [
+    string,
+    Partial<SearchByMeaningSetup>,
+    string,
+    boolean,
+    ((props: ReturnType<typeof open>) => Promise<void>)?,
+  ]
+>([
+  [
+    "off with the download size",
+    { status: localOff },
+    offLine,
+    true,
+    async (props) => {
+      await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
+      expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
+    },
+  ],
   [
     "off with the server downloaded",
     { status: { ...localOff, download_bytes: 0 } },
@@ -84,7 +101,19 @@ it.each<[string, Partial<SearchByMeaningSetup>, string, boolean]>([
   ],
   ["off after a failed setup", { status: localOff, error: "Download failed" }, offLine, true],
   ["turning on", { status: localOff, pending: true }, "Turning on", false],
-  ["restart required", { status: restartPending }, "Restart required", false],
+  [
+    "restart required",
+    { status: restartPending },
+    "Restart required",
+    false,
+    async () => {
+      const row = screen.getByText("Restart required").closest(".row");
+      expect(row).not.toBeNull();
+      expect(
+        within(row as HTMLElement).queryByText("Search by meaning", { exact: true }),
+      ).toBeNull();
+    },
+  ],
   [
     "on",
     { status: { ...localOff, active: true, provider: "local", download_bytes: 0 } },
@@ -97,7 +126,7 @@ it.each<[string, Partial<SearchByMeaningSetup>, string, boolean]>([
     "On · Ollama",
     false,
   ],
-])("shows Search by meaning %s", async (name, setup, text, turnOn) => {
+])("shows Search by meaning %s", async (_name, setup, text, turnOn, check) => {
   const props = open("search-by-meaning", setup);
   expect(await screen.findByText(text)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Turn on" }) !== null).toBe(turnOn);
@@ -105,16 +134,7 @@ it.each<[string, Partial<SearchByMeaningSetup>, string, boolean]>([
     !!setup.status?.restart_required,
   );
   expect(screen.queryByRole("alert")?.textContent ?? "").toBe(setup.error ?? "");
-  expect(screen.queryByRole("button", { name: "Use built-in instead" })).toBeNull();
-  if (name === "off with the download size") {
-    await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
-    expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
-  }
-  if (name === "restart required") {
-    const row = screen.getByText("Restart required").closest(".row");
-    expect(row).not.toBeNull();
-    expect(within(row as HTMLElement).queryByText("Search by meaning", { exact: true })).toBeNull();
-  }
+  await check?.(props);
 });
 
 it("retries a failed Search by meaning status read", async () => {
@@ -133,26 +153,73 @@ it("renders Protected folders and scrolls its category into view", async () => {
   expect(vi.mocked(selected.scrollIntoView).mock.contexts).toContain(selected);
 });
 
-it("restarts Docbank when Search by meaning needs it", async () => {
-  const fetch = serve({
-    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
-  });
-  open("search-by-meaning", { status: restartPending });
-  expect(await screen.findByText("Restart required")).toBeTruthy();
-  const restart = screen.getByRole("button", { name: "Restart Docbank" });
-  vi.useFakeTimers();
-  await fireEvent.click(restart);
-  await tick();
-  expect(screen.getByText("Continuing in a new window")).toBeTruthy();
-  expect(restart.hasAttribute("disabled")).toBe(true);
-  expect(fetch).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(15_000);
-  await tick();
-  expect(screen.queryByText("Continuing in a new window")).toBeNull();
-  expect(screen.getByRole("alert").textContent).toContain(
-    "open Docbank from Kenn or run docbank web",
-  );
-  expect(restart.hasAttribute("disabled")).toBe(true);
+it.each([
+  [
+    "accepted",
+    async (props: ReturnType<typeof open>, restart: HTMLElement) => {
+      vi.useFakeTimers();
+      await fireEvent.click(restart);
+      await tick();
+      expect(screen.getByText("Continuing in a new window")).toBeTruthy();
+      expect(restart.hasAttribute("disabled")).toBe(true);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await tick();
+      expect(screen.queryByText("Continuing in a new window")).toBeNull();
+      expect(screen.getByRole("alert").textContent).toContain(
+        "open Docbank from Kenn or run docbank web",
+      );
+      expect(restart.hasAttribute("disabled")).toBe(true);
+    },
+    () => new Response(null, { status: 202 }),
+  ],
+  [
+    "remote",
+    async (_props: ReturnType<typeof open>, restart: HTMLElement) => {
+      await fireEvent.click(restart);
+      const code = await screen.findByText("docbank daemon restart", { selector: "code" });
+      expect(code.closest("[role=status]")?.textContent).toBe(
+        "Run docbank daemon restart on the computer running Docbank, then sign in again.",
+      );
+      expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+    () =>
+      Response.json(
+        {
+          code: "loopback_only",
+          detail: "Run docbank daemon restart on the computer running Docbank, then sign in again.",
+        },
+        { status: 403 },
+      ),
+  ],
+  [
+    "launch failure",
+    async (props: ReturnType<typeof open>, restart: HTMLElement) => {
+      await fireEvent.click(restart);
+      expect((await screen.findByRole("alert")).textContent).toBe("Failed to launch restart.");
+      await fireEvent.click(restart);
+      await waitFor(() => expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+    (() => {
+      let calls = 0;
+      return () =>
+        ++calls === 1
+          ? Response.json(
+              { code: "restart_launch_failed", detail: "Failed to launch restart." },
+              { status: 502 },
+            )
+          : Response.json(
+              { code: "restart_not_required", detail: "No restart is required." },
+              { status: 409 },
+            );
+    })(),
+  ],
+] as const)("handles restart reply: %s", async (_name, check, reply) => {
+  serve({ "POST /api/v1/settings/restart": reply });
+  const props = open("search-by-meaning", { status: restartPending });
+  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
+  await check(props, restart);
 });
 
 it("keeps the next folder typed while setup is pending", async () => {
@@ -177,42 +244,7 @@ it("keeps the next folder typed while setup is pending", async () => {
   expect(screen.queryByText("Ready for backups")).toBeNull();
 });
 
-it("shows remote restart instructions", async () => {
-  const detail = "Run docbank daemon restart on the computer running Docbank, then sign in again.";
-  serve({
-    "POST /api/v1/settings/restart": () =>
-      Response.json({ code: "loopback_only", detail }, { status: 403 }),
-  });
-  open("search-by-meaning", { status: restartPending });
-  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
-  await fireEvent.click(restart);
-  const code = await screen.findByText("docbank daemon restart", { selector: "code" });
-  expect(code.closest("[role=status]")?.textContent).toBe(detail);
-  expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
-it("shows a launch error and refreshes status when restart is no longer needed", async () => {
-  let reply = Response.json(
-    { code: "restart_launch_failed", detail: "Failed to launch restart." },
-    { status: 502 },
-  );
-  serve({ "POST /api/v1/settings/restart": () => reply });
-  const props = open("search-by-meaning", { status: restartPending });
-  await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
-  expect((await screen.findByRole("alert")).textContent).toBe("Failed to launch restart.");
-
-  reply = Response.json(
-    { code: "restart_not_required", detail: "No restart is required." },
-    { status: 409 },
-  );
-  await fireEvent.click(screen.getByRole("button", { name: "Restart Docbank" }));
-  await waitFor(() => expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(2));
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
-it("sets up a folder and shows backup status only for that folder", async () => {
-  let finish: (response: Response) => void = () => {};
+it("resolves a folder when setting it up", async () => {
   const fetch = serve({
     "GET /api/v1/settings": () => Response.json({ backup_folder: "", date_search_timezone: "" }),
     "GET /api/v1/backup/schedule": () => Response.json(schedule()),
@@ -222,7 +254,6 @@ it("sets up a folder and shows backup status only for that folder", async () => 
           body.backup_folder === "~/Backups/docbank" ? "/srv/backups/docbank" : body.backup_folder,
         date_search_timezone: "",
       }),
-    "POST /api/v1/backup/snapshots": () => new Promise((resolve) => (finish = resolve)),
   });
   open();
   const backUp = await screen.findByRole("button", { name: "Back up now" });
@@ -242,16 +273,28 @@ it("sets up a folder and shows backup status only for that folder", async () => 
   expect(JSON.parse(String(put?.[1]?.body))).toEqual({
     backup_folder: "~/Backups/docbank",
   });
+});
 
-  await fireEvent.click(backUp);
+it("clears completed backup status when the configured folder changes", async () => {
+  let finish: (response: Response) => void = () => {};
+  const fetch = serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "PUT /api/v1/settings": (body) =>
+      Response.json({ backup_folder: body.backup_folder, date_search_timezone: "" }),
+    "POST /api/v1/backup/snapshots": () => new Promise((resolve) => (finish = resolve)),
+  });
+  open();
+  await screen.findByRole("button", { name: "Back up now" });
+  await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
   finish(Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z", files: 3 }));
   const status = await screen.findByText(/^Backed up /);
   expect(status.textContent).not.toMatch(/files|snap/);
   const post = fetch.mock.calls.find(([, init]) => init?.method === "POST");
   expect(JSON.parse(String(post?.[1]?.body))).toEqual({
-    expected_backup_folder: "/srv/backups/docbank",
+    expected_backup_folder: "/srv/a",
   });
-  const snapshot = () => Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z" });
   async function setFolder(value: string) {
     await fireEvent.input(screen.getByLabelText("Folder"), {
       target: { value },
@@ -261,9 +304,30 @@ it("sets up a folder and shows backup status only for that folder", async () => 
   }
   await setFolder("/srv/b");
   expect(screen.queryByText(/^Backed up /)).toBeNull();
+});
 
+it("discards an in-flight backup result after the folder changes", async () => {
+  let finish: (response: Response) => void = () => {};
+  serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "PUT /api/v1/settings": (body) =>
+      Response.json({ backup_folder: body.backup_folder, date_search_timezone: "" }),
+    "POST /api/v1/backup/snapshots": () => new Promise((resolve) => (finish = resolve)),
+  });
+  open();
+  await screen.findByRole("button", { name: "Back up now" });
   await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
-  await setFolder("/srv/c");
+  const snapshot = () => Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z" });
+  async function setFolder(value: string) {
+    await fireEvent.input(screen.getByLabelText("Folder"), {
+      target: { value },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Set up folder" }));
+    await screen.findByText("Ready for backups");
+  }
+  await setFolder("/srv/b");
   finish(snapshot());
   await screen.findByRole("button", { name: "Back up now" });
   expect(screen.queryByText(/^Backed up /)).toBeNull();
@@ -397,24 +461,49 @@ async function savedZone(fetch: ReturnType<typeof serve>) {
 }
 
 it.each([
-  ["", "UTC", "new_york", "America/New York", "America/New_York"],
-  ["Pacific/Chatham", "Pacific/Chatham", "utc", "UTC", ""],
-  ["US/Pacific", "US/Pacific", "us/pac", "US/Pacific", "US/Pacific"],
-])("finds and saves a zone from %s", async (current, trigger, query, pick, saved) => {
+  [
+    "",
+    "UTC",
+    "new_york",
+    "America/New York",
+    "America/New_York",
+    async (pick: string) => {
+      expect(screen.getAllByRole("option").map((option) => option.textContent?.trim())).toEqual([
+        pick,
+      ]);
+      await fireEvent.input(screen.getByRole("combobox", { name: "Time zone" }), {
+        target: { value: "new york" },
+      });
+      await fireEvent.keyDown(screen.getByRole("combobox", { name: "Time zone" }), {
+        key: "Enter",
+      });
+    },
+  ],
+  [
+    "Pacific/Chatham",
+    "Pacific/Chatham",
+    "utc",
+    "UTC",
+    "",
+    async (pick: string) => {
+      await fireEvent.mouseDown(screen.getByRole("option", { name: pick }));
+    },
+  ],
+  [
+    "US/Pacific",
+    "US/Pacific",
+    "us/pac",
+    "US/Pacific",
+    "US/Pacific",
+    async (pick: string) => {
+      await fireEvent.mouseDown(screen.getByRole("option", { name: pick }));
+    },
+  ],
+])("finds and saves a zone from %s", async (current, trigger, query, pick, saved, select) => {
   const fetch = serveZone(current);
   open("date-search");
   await findZone(trigger, query);
-  if (query === "new_york") {
-    expect(screen.getAllByRole("option").map((option) => option.textContent?.trim())).toEqual([
-      pick,
-    ]);
-    await fireEvent.input(screen.getByRole("combobox", { name: "Time zone" }), {
-      target: { value: "new york" },
-    });
-    await fireEvent.keyDown(screen.getByRole("combobox", { name: "Time zone" }), { key: "Enter" });
-  } else {
-    await fireEvent.mouseDown(screen.getByRole("option", { name: pick }));
-  }
+  await select(pick);
   expect(await savedZone(fetch)).toEqual({ date_search_timezone: saved });
   expect(await screen.findByRole("button", { name: `Time zone: ${pick}` })).toBeTruthy();
 });

@@ -279,7 +279,7 @@ func TestPhotoSettingsAPIPermissionsAndPreconditions(t *testing.T) {
 	invalid, invalidBody = do(t, ts, http.MethodPut, "/api/v1/photos/settings", headers, map[string]any{"preference": "raw", "reset_preference": true, "burst_gap_seconds": 5})
 	require.Equal(t, http.StatusUnprocessableEntity, invalid.StatusCode, invalidBody)
 	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts), "If-Match": `"2"`}
-	res, body := do(t, ts, http.MethodPut, "/api/v1/photos/settings", browser, map[string]any{"preference": "raw"})
+	res, body := do(t, ts, http.MethodPut, "/api/v1/photos/settings", browser, map[string]any{"hidden_unlock_lifetime_seconds": 900})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	headers["If-Match"] = `"3"`
 	// Backup schedule overrides belong to /api/v1/backup/schedule.
@@ -290,9 +290,9 @@ func TestPhotoSettingsAPIPermissionsAndPreconditions(t *testing.T) {
 	settings, err := s.PhotoSettings(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, int64(3), settings.Revision)
-	res, body = do(t, ts, http.MethodPut, "/api/v1/photos/settings", headers, map[string]any{"hidden_unlock_lifetime_seconds": 900})
+	res, body = do(t, ts, http.MethodPut, "/api/v1/photos/settings", headers, map[string]any{"hidden_unlock_lifetime_seconds": 1800})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	require.Contains(t, body, `"hidden_unlock_lifetime_seconds":900`)
+	require.Contains(t, body, `"hidden_unlock_lifetime_seconds":1800`)
 	headers["If-Match"] = `"4"`
 
 	stale, staleBody := do(t, ts, http.MethodPut, "/api/v1/photos/settings", map[string]string{"If-Match": `"1"`}, map[string]any{"burst_gap_seconds": 5})
@@ -305,7 +305,7 @@ func TestPhotoSettingsAPIPermissionsAndPreconditions(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.EnableInitialAudit(t.Context(), plan)
 	require.NoError(t, err)
-	res, body = do(t, ts, http.MethodPut, "/api/v1/photos/settings", map[string]string{"If-Match": `"5"`}, map[string]any{"preference": "image", "burst_gap_seconds": 5})
+	res, body = do(t, ts, http.MethodPut, "/api/v1/photos/settings", map[string]string{"If-Match": `"5"`}, map[string]any{"preference": "raw", "burst_gap_seconds": 5})
 	require.Equal(t, http.StatusConflict, res.StatusCode, body)
 	require.Equal(t, "audit_mutation_unsupported", decodeProblem(t, body).Code)
 }

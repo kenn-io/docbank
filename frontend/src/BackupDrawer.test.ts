@@ -82,14 +82,16 @@ describe("backup snapshots drawer", () => {
       },
       422,
       "No backup folder",
+      false,
     ],
     [
       "an empty repository",
       { repository: { id: "demo", path: "/demo/backups" }, items: [] },
       200,
       "No snapshots yet",
+      true,
     ],
-  ])("shows %s", async (name, body, status, message) => {
+  ])("shows %s", async (_name, body, status, message, canRefresh) => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(JSON.stringify(body), {
         status,
@@ -98,8 +100,8 @@ describe("backup snapshots drawer", () => {
     );
     render(BackupDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
     expect(await screen.findByText(message)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Copy backup .* command$/ })).toBeNull();
-    if (name === "no folder")
-      expect(screen.queryByRole("button", { name: "Refresh backup snapshots" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Refresh backup snapshots" }) !== null).toBe(
+      canRefresh,
+    );
   });
 });

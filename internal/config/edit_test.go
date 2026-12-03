@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPrepareWindowSettingsDoesNotWrite(t *testing.T) {
+func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	path := filepath.Join(root, "config.toml")

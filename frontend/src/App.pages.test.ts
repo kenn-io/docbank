@@ -294,30 +294,16 @@ function serveSettings(fetch: ReturnType<typeof start>) {
   });
 }
 
-it("opens Backups from the gear again", async () => {
-  serveSettings(start());
-  await screen.findByText("No documents yet");
-  const gear = screen.getByRole("button", { name: "Settings" });
-  await fireEvent.click(gear);
-  const settings = await screen.findByRole("main", { name: "Settings" });
-  expect(within(settings).getByRole("button", { current: true }).textContent?.trim()).toBe(
-    "Backups",
-  );
-  await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
-  await fireEvent.click(gear);
-  expect(within(settings).getByRole("button", { current: true }).textContent?.trim()).toBe(
-    "Backups",
-  );
-});
-
 it("restores Settings sections through browser history", async () => {
   serveSettings(start());
   await screen.findByText("No documents yet");
   await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   const settings = await screen.findByRole("main", { name: "Settings" });
   const current = () => within(settings).getByRole("button", { current: true }).textContent?.trim();
+  expect(current()).toBe("Backups");
   await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
   await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  expect(current()).toBe("Backups");
   history.back();
   await waitFor(() => expect(current()).toBe("Photos"));
   history.forward();
