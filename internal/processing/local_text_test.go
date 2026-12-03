@@ -1003,3 +1003,30 @@ func TestLocalTextReportLanes(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalTextReportRefusalReasons(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		target LocalTextTarget
+		err    error
+	}{
+		{"restart pending", LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}, ErrRestartPending},
+		{"remote embedding selected", LocalTextTarget{Server: "auto"}, ErrRemoteEmbeddingSelected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+			setup.Service.profiles["other"] = setup.Service.profiles["pdf"]
+			setup.RestartPending = func() bool { return errors.Is(tc.err, ErrRestartPending) }
+			setup.CheckLocal = func() error { return tc.err }
+			report, err := setup.ReportLanes(t.Context(), tc.target)
+			require.NoError(t, err)
+			require.Equal(t, tc.err.Error(), report.Reason)
+			require.Len(t, report.Lanes, 2)
+			for _, lane := range report.Lanes {
+				require.False(t, lane.Moves)
+				require.Equal(t, tc.err.Error(), lane.Reason)
+			}
+		})
+	}
+}
