@@ -559,20 +559,10 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 		catalog.spaces = append(catalog.spaces[:0], spaces...)
 		catalog.spaces = append(catalog.spaces, healthy)
 		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
-		step := make(chan struct{})
-		require.NoError(t, supervisor.StartWorker("process:vector-indexes", func(ctx context.Context) error {
-			for range step {
-				if err := worker.scan(ctx); err != nil {
-					return err
-				}
-			}
-			return nil
-		}))
+		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
 		defer func() {
-			close(step)
-			require.NoError(t, supervisor.Shutdown(t.Context()))
+			require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
 		}()
-		step <- struct{}{}
 		synctest.Wait()
 		job := supervisor.Snapshot()[0]
 		require.NotContains(t, job.Error, "\n")
@@ -599,7 +589,7 @@ func TestIndexWorkerReportsAllOversizedSpacesAndKeepsWorking(t *testing.T) {
 			catalog.payloads[recovered.Members[0].PayloadBlobHash] = payload
 			catalog.sources[space] = recovered
 		}
-		step <- struct{}{}
+		time.Sleep(time.Millisecond)
 		synctest.Wait()
 		job = supervisor.Snapshot()[0]
 		require.Empty(t, job.Error)

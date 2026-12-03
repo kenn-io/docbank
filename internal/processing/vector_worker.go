@@ -450,7 +450,6 @@ func (worker *IndexWorker) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		jobs.ReportError(ctx, nil)
 		failures = 0
 		if err := jobs.Idle(ctx, worker.idleDelay, worker.rebuilt.Swap(false)); err != nil {
 			return err
