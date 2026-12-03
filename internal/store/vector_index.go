@@ -35,7 +35,6 @@ type VectorIndexMember struct {
 	PayloadBlobHash string
 	PayloadSize     int64
 	RowCount        int
-	Dimensions      int
 	contractVersion string
 }
 
@@ -110,7 +109,7 @@ func (s *Store) captureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vect
 	}
 	source := VectorIndexSource{VectorSpaceID: vectorSpaceID, Dimensions: space.Dimensions, Metric: space.Metric, Normalization: space.Normalization}
 	var faceMembers []VectorIndexMember
-	rows, err := tx.QueryContext(ctx, `SELECT es.embedding_set_id,vs.vector_set_id,vs.payload_blob_hash,vs.payload_size,vs.row_count,vs.dimensions,vs.contract_version,
+	rows, err := tx.QueryContext(ctx, `SELECT es.embedding_set_id,vs.vector_set_id,vs.payload_blob_hash,vs.payload_size,vs.row_count,vs.contract_version,
 		es.input_kind,es.binding_id,g.generation_id,g.source_version_id,g.profile_fingerprint,g.evidence_fingerprint,g.chunk_policy_fingerprint,
 		(es.profile_fingerprint=h.profile_fingerprint AND es.vector_space_id=h.vector_space_id AND
 		CASE WHEN es.input_kind='image' THEN
@@ -133,7 +132,7 @@ func (s *Store) captureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vect
 		var binding string
 		var generation EmbeddingInputGenerationRecord
 		var eligible bool
-		if err := rows.Scan(&member.EmbeddingSetID, &member.VectorSetID, &member.PayloadBlobHash, &member.PayloadSize, &member.RowCount, &member.Dimensions, &member.contractVersion,
+		if err := rows.Scan(&member.EmbeddingSetID, &member.VectorSetID, &member.PayloadBlobHash, &member.PayloadSize, &member.RowCount, &member.contractVersion,
 			&kind, &binding, &generation.ID, &generation.SourceVersionID, &generation.ProcessingProfileFingerprint,
 			&generation.EvidenceFingerprint, &generation.ChunkPolicyFingerprint, &eligible); err != nil {
 			return VectorIndexSource{}, err

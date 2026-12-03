@@ -48,7 +48,7 @@ func checkVectorIndexSourceCapturesExactEligibleMembership(t *testing.T, open fu
 	assert.Equal(t, []VectorIndexMember{{
 		EmbeddingSetID: record.ID, VectorSetID: record.VectorSet.ID,
 		PayloadBlobHash: record.VectorSet.PayloadBlobHash, PayloadSize: int64(len(record.VectorSet.Payload)),
-		RowCount: len(set.Vectors), Dimensions: set.Dimension,
+		RowCount: len(set.Vectors),
 	}}, source.Members)
 	assert.Equal(t, vectorIndexSourceChecksum(source.Members), source.ManifestChecksum)
 
