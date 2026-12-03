@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/safefileio"
 )
 
 func pdfTextRuntimeConfig(t *testing.T) config.Config {
@@ -98,7 +99,11 @@ func TestPDFTextRuntimeDescriptorAndLimits(t *testing.T) {
 func TestPDFTextConfiguredPasswords(t *testing.T) {
 	cfg := pdfTextRuntimeConfig(t)
 	path := filepath.Join(t.TempDir(), "passwords")
-	require.NoError(t, os.WriteFile(path, []byte("open\n"), 0600))
+	file, err := safefileio.CreatePrivateFile(path)
+	require.NoError(t, err)
+	_, err = file.WriteString("open\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
 	cfg.Media.PDFPasswordsFile = path
 	providers, _, err := configureRenditionProviders(cfg)
 	require.NoError(t, err)
@@ -120,7 +125,11 @@ func TestDaemonPDFTextProcessing(t *testing.T) {
 	cfg.Server.APIKey = "synthetic-pdftext-key"
 	home := t.TempDir()
 	passwordFile := filepath.Join(home, "pdf-passwords")
-	require.NoError(t, os.WriteFile(passwordFile, []byte("configured\n"), 0600))
+	file, err := safefileio.CreatePrivateFile(passwordFile)
+	require.NoError(t, err)
+	_, err = file.WriteString("configured\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
 	cfg.Media.PDFPasswordsFile = passwordFile
 	require.NoError(t, writeDaemonASRConfig(home, cfg))
 	configFile, err := os.OpenFile(filepath.Join(home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0600)

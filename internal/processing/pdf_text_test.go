@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/safefileio"
 )
 
 type filePasswordProvider struct {
@@ -41,7 +42,11 @@ func TestPDFTextPasswordFileChanges(t *testing.T) {
 	name, profile, err := NewPDFTextProfile()
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "passwords")
-	require.NoError(t, os.WriteFile(path, []byte("wrong\n"), 0600))
+	file, err := safefileio.CreatePrivateFile(path)
+	require.NoError(t, err)
+	_, err = file.WriteString("wrong\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
 	profile.RenditionProvider = &filePasswordProvider{RenditionProvider: profile.RenditionProvider, path: path}
 	service := newPDFTextService(t, fixture, profile)
 	runner := &PDFTextRunner{Service: service}
@@ -80,7 +85,11 @@ func TestPDFTextTypedPasswordBypassesUnreadableFile(t *testing.T) {
 	name, profile, err := NewPDFTextProfile()
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "passwords")
-	require.NoError(t, os.WriteFile(path, []byte("wrong\n"), 0600))
+	file, err := safefileio.CreatePrivateFile(path)
+	require.NoError(t, err)
+	_, err = file.WriteString("wrong\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
 	profile.RenditionProvider = &filePasswordProvider{RenditionProvider: profile.RenditionProvider, path: path}
 	service := newPDFTextService(t, fixture, profile)
 	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFTextPages([]string{"synthetic text"}, false), "open", "owner", 128)
