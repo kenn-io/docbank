@@ -441,7 +441,7 @@ func TestRenditionWorkerRecoversFromClaimErrors(t *testing.T) {
 				switch point {
 				case "uncertain claim":
 					catalog.claimFailures.Store(1)
-					catalog.commitFailedClaim = point == "uncertain claim"
+					catalog.commitFailedClaim = true
 				case "claimed read":
 					catalog.workFailures.Store(2)
 				}
@@ -1299,9 +1299,7 @@ func (upload *workerUpload) Close() error {
 }
 func (upload *workerUpload) Metadata() document.AuthorizedUploadMetadata { return upload.metadata }
 
-type workerRuntime struct {
-	provider *workerProvider
-}
+type workerRuntime struct{ provider *workerProvider }
 
 type countingWorkerRuntime struct {
 	provider         *workerProvider
