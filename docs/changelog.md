@@ -12,6 +12,175 @@ later are within the
 
 ## Unreleased
 
+### Bug fixes
+
+- Retry a stalled or interrupted cursor answer during `docbank push --watch`. A
+  one-shot push now reports the interruption.
+- End uploads after five minutes without data, so a stalled sender cannot block
+  vault maintenance and other writes indefinitely.
+
+## [v0.19.0](https://github.com/kenn-io/docbank/releases/tag/v0.19.0) — 2026-12-02
+
+### New features
+
+- Read and add documents in a vault hosted by a provider from a program on your
+  computer. Call the local daemon at
+  `/hosted/<provider>/<vault ID>/api/v1/...` with the daemon's API key; the
+  daemon opens the vault through the provider's helper and asks for upload
+  approval only on the first upload. Browser sessions cannot use these
+  addresses, and the web app and CLI cannot choose a hosted vault yet. See
+  [Use a hosted vault](usage/providers.md#use-a-hosted-vault).
+- Connect to a service that hosts your vaults with
+  `docbank provider configure --json`, then list the vaults you can open with
+  `docbank provider vaults <name>`. Docbank asks a helper program that the
+  service installs and needs no password of its own. Connections are saved in
+  `providers.toml`, which you can move with `DOCBANK_CONFIG_HOME`. See
+  [Hosted vault providers](usage/providers.md).
+- Check that a hosted vault provider lets this computer use a vault with
+  `docbank provider access <name> <vault>`. The command waits while you approve
+  in the browser, 5 minutes by default with `--wait`, and never prints the
+  credential. Helper authors can implement `open`, `renew`, and `release` and
+  try them against the example helper in the
+  [provider guide](usage/providers.md#try-the-example-helper).
+- Serve browsing, search, document reads, and uploads from an embedded Go vault
+  to your own clients with `Vault.NewHTTPService`. Your program authenticates
+  each request and accepts or refuses each upload after its bytes are verified.
+  Every response is marked as an attachment, so uploaded HTML and SVG are not
+  displayed as pages. See
+  [Serve the HTTP API from your own server](embedding.md#serve-the-http-api-from-your-own-server).
+- Find plain-text files by their contents in a vault opened from the Go library.
+  An embedded vault now runs plain-text extraction itself until it closes. Other
+  formats still need a processing profile.
+- Search documents by when they were written and emails by when they were sent
+  with `date:` and one day or an inclusive `A..B` range, and narrow with
+  `date_kind:` or `date_precision:`. Sort by **Document date** in either
+  direction, with undated documents last. An optional `timezone` sets the zone;
+  otherwise `[web] timeline_timezone` applies, defaulting to `UTC`. See
+  [Searching](usage/searching.md).
+- Build and download a verified recipient ZIP for a completed numbered redaction
+  from **Productions**, through exact-Bates lookup or the list. Choose the saved
+  private preparation, masks, and review files; the browser refuses mismatched
+  files before uploading anything.
+- Save and load `masks.json` files while editing masks in browser PDF redaction
+  with **Save JSON** and **Load JSON**. Load masks drafted with
+  `docbank redaction resolve` or MCP `resolve_native_pdf` to inspect, adjust,
+  and number them in the browser. Files bound to another PDF or version are
+  refused, and replacing existing masks asks for confirmation first.
+- Read Docbank's workflow, search, and processing guides from an MCP client with
+  the `docbank.skills` tool. Call it with no arguments to list the guides, or
+  with a `name` to read one. See [MCP setup](usage/mcp.md).
+- Move supported Voyage bindings in profiles with active processing consent to
+  an embedding server with `docbank processing local --embedding-server`,
+  `--embedding-model`, and `--embedding-dimensions`. The preview names the
+  profiles that will move, and a failed check or rebuild keeps the previous
+  choice. Voyage keeps contextual text, GIFs, files over 20 MiB, PDFs over six
+  pages, and MP4s over two minutes. See
+  [Set up local text search](usage/document-processing.md#set-up-local-text-search).
+- Search images, scans, and short MP4 clips through a Kit media service that
+  supports media. The profile accepts PNG, JPEG, and WebP images, PDFs of up to
+  six pages, and MP4s of up to two minutes, each up to 20 MiB.
+- Save a verified, unnumbered redaction ZIP from a preparation, masks, and
+  review with MCP `render_native_pdf`. The ZIP holds the redacted PDF, sanitized
+  text, and receipt, and the tool verifies the saved PDF before publishing it.
+- Turn a saved preparation and explicit masks into the review file for Bates
+  numbering with MCP `resolve_native_pdf`. If a mask reaches neighboring text,
+  the tool saves an expansion proposal for you to inspect before you edit the
+  masks and resolve again.
+
+### Improvements
+
+- Refine semantic searches without waiting for Docbank to reopen the vector
+  index on every query. With a 64.7 MB synthetic index, the median later query
+  drops from 489 ms to 3.9 ms, 125x faster.
+- Restart the daemon or re-add a finished folder without Docbank copying files
+  of 64 KiB or more that it already stores to staging. Docbank hashes a file
+  whose size matches a stored version and reuses the stored copy only when the
+  hash matches.
+- Skip creating a new collection or revision change during an unlabeled rescan
+  of unchanged files. In a rescan of 2,002 unchanged files, database and WAL
+  writes drop from 722 MB to 66 KB. Labeled scans still record unchanged files.
+- Start Docbank faster on Windows with large vaults. Startup skips permission
+  resets on files that already have the right permissions. With 150,000 files,
+  `docbank daemon start` drops from 13.6 s to 0.45 s, 30x faster, median of two
+  runs.
+- Save other changes in an embedded vault while `Vault.TransferEML` reads and
+  decodes a message. In a 14,000-file test vault, the median `MkdirPath` call
+  during transfers drops from 150 ms to 0.49 ms, 306x faster.
+- Get the first page of a vault's root documents faster over the API and MCP.
+  With 100,000 root files on PostgreSQL 16, the first API page drops from
+  519 ms to 6.1 ms, 85x faster. This applies to the first unfiltered page sorted
+  by path ascending, in roots with at most four live folders.
+- Page through collections and large tags without waiting for a recount. In a
+  SQLite vault with 1M files, a collections page after the first drops from
+  1,670 ms to 30 ms, 56x faster, and the first page of a 500,000-file tag drops
+  from 217 ms to 2.2 ms, 99x faster.
+- See search results sooner in large vaults. The results table shows its first
+  rows and adds the rest a few at a time. On a 53,712-file vault, a search
+  returning 1,000 rows shows its first results in 1.3 s instead of 2.1 s, 1.6x
+  faster, at a 1,280 px viewport.
+- Use overlay scrollbars in desktop browsers for tables, inspectors, previews,
+  modals, drawers, and photo grids. Content keeps its full width, and layouts no
+  longer shift when overflow starts or stops.
+- Verify unnumbered PDFs against the reviewed masks, text, and structure in
+  `docbank redaction render` before saving the ZIP. Allow up to 60 seconds per
+  page for this check.
+- Report `504 storage_report_timeout` and name the running step when
+  `docbank info`, `docbank storage status`, or `docbank storage list` runs out
+  of time, instead of a generic internal error. A canceled report returns
+  `408 storage_report_canceled` and stops reading the disk.
+
+### Bug fixes
+
+- Keep uploads fast as a vault grows. Reported vaults reached 7 to 12 s per
+  upload at about 14,000 files. Existing vaults remove old search data gradually
+  over the following uploads.
+- Keep uploads, edits, and other writes from failing with `maintenance_busy`
+  while scheduled packing waits for its turn. A scheduled pass now starts only
+  when the vault is free, retries later otherwise, and shows as idle in
+  `docbank jobs`. `docbank storage pack` and other requested maintenance still
+  refuse writes while queued.
+- Process scanned PDFs with JPEG page images using Docling document and Mistral
+  OCR profiles. `processing plan` used to refuse them with
+  `unbounded_media_family`. PDFs with images over the per-page allowance report
+  `visual_bounds_exceeded`, and JBIG2 and JPEG 2000 images are still refused.
+- Run PDFium in an interpreter on macOS so notarized macOS releases process PDFs
+  without macOS killing the daemon with `SIGKILL (Code Signature Invalid)`. PDF
+  rendering and text extraction on macOS are slower as a result.
+- Prevent a delayed push from another computer from replacing a newer version of
+  the same file. The late push fails with a revision mismatch, and pushing again
+  makes that copy the newest version. Both the client and the daemon need this
+  release; older clients keep last-arrival-wins.
+- Retry watched imports when their processing could not be queued, backing off
+  up to 10 minutes, instead of marking the file done. Jobs shows "Processing
+  couldn't be queued; retrying automatically." and `docbank watch list` shows
+  the detailed error.
+- Wait in `docbank daemon start` for vault upgrades that take longer than 30
+  seconds, until the daemon answers, exits, or you cancel. A slow upgrade no
+  longer stops the daemon and restarts on each retry.
+- Preserve host error responses and array schemas in Go programs that embed
+  Docbank and serve their own Huma API. Importing the library or calling
+  `Vault.NewHTTPService` no longer changes Huma's process-wide settings.
+- Avoid 404 errors in the browser when closing the reader or changing documents
+  while a preview is still downloading.
+- Keep a foreground daemon started with `docbank daemon run` answering CLI and
+  API requests when a supervisor or pipeline stalls its stderr. The CLI reports
+  the daemon as unreachable when its ownership check times out.
+- Fix `attempt to write a readonly database` failures during concurrent
+  first-time opens of a vault on Windows.
+- Generate people data for documents whose author name contains control
+  characters, such as a trailing NUL, instead of retrying them forever. This
+  also clears documents already stuck in existing vaults.
+- Stop listing PNG, JPEG, and GIF pictures that an HTML email shows in its body
+  as separate attachments, and omit embedded pictures from the email PDF's
+  attachment list. Stored emails decode again once, and each stored file's
+  metadata is rebuilt once on its next touch.
+
+### Contributors
+
+See the [full contribution history](https://github.com/kenn-io/docbank/compare/v0.18.0...v0.19.0).
+
+## [v0.18.0](https://github.com/kenn-io/docbank/releases/tag/v0.18.0) — 2026-11-23
+
 ### Upgrading
 
 - Watches now skip Syncthing partial files, Syncthing conflict copies
@@ -21,135 +190,259 @@ later are within the
   archiving them. `docbank push --watch` does not apply these defaults.
 - A daemon started with `docbank daemon start` now runs until
   `docbank daemon stop`. `[server] idle_timeout` applies only to daemons that
-  other commands start automatically. Stop explicitly started daemons you no
-  longer need.
-- Lexical search matches more loosely. Regular word forms match, so `invoices`
-  finds `invoice`, and common words such as `the` drop out when other words
-  remain. Quote words to require them next to each other and in order, as in
-  `"tax 2026"`. Recheck scripts that depend on exact result sets.
+  other commands start automatically. If `docbank daemon start` reuses an
+  automatically started daemon, run `docbank daemon restart` to keep it running.
+- Lexical search matches regular word forms, so `invoices` finds `invoice`, and
+  common words such as `the` drop out when content words remain. Quote words to
+  require them next to each other and in order, as in `"tax 2026"`. Recheck
+  scripts that depend on exact result sets.
 - After upgrading, the daemon reads the text layer of existing PDFs in the
   background so their words become searchable. New PDFs are indexed when added.
   Scanned pages still need an [OCR profile](usage/document-processing.md#ocr).
 - A search-by-meaning choice recorded by another tool on this computer can turn
-  on indexing at the next daemon start. Docbank then downloads any missing
-  shared files and indexes locally. Vaults with a configured text embedding
-  provider keep it.
+  on indexing at the next daemon start. Docbank downloads any missing shared
+  files and indexes locally. Vaults with a configured text embedding provider
+  keep it.
 - Building from source requires Go 1.27.4, which fixes the `net/http`
   vulnerability GO-2026-6859.
-- Usage telemetry is off unless you have opted in or set `TELEMETRY_ENABLED=1`; `DOCBANK_TELEMETRY_ENABLED=0` or `DO_NOT_TRACK=1` turns it off.
+- Usage reporting is off by default and requires opting in or setting
+  `TELEMETRY_ENABLED=1`; `DOCBANK_TELEMETRY_ENABLED=0` or `DO_NOT_TRACK=1` turns
+  it off. Changes to the shared setting take effect the next time Docbank
+  starts.
+- Updating `golang.org/x/image` to `v0.47.0` causes workers to regenerate grid
+  previews for current display versions of live, included photos after
+  upgrading, then reprocess their quality scores.
+- Upgrade a numbered embedded PostgreSQL catalog by closing the vault and
+  running `SetupPostgres` as the schema owner. For a fingerprint-only
+  development catalog, restore a portable backup into a fresh versioned catalog.
 
 ### New features
 
-- Search text-based PDFs as soon as they are added, without configuring a
-  processing profile. The built-in profile reads PDFs up to 500 MiB and 5,000
-  pages locally, and the Text tab shows its page text. Pages without a text
-  layer are recorded instead of failing the PDF.
-- Learn why a text search found nothing. The CLI prints hints on stderr, and
-  `--json` adds a `hints` array. A `needs_ocr` hint reports PDFs whose pages lack
-  a text layer, and `docbank processing coverage` lists those pages. See
-  [Why did a text search find nothing?](usage/searching.md#why-did-a-text-search-find-nothing)
-- Limit search to one folder with
-  `docbank search invoice --under /taxes/2026`. MCP `search_documents`,
-  `answer_question`, and `find_conflicts` accept the same scope as
-  `under_path`.
-- Search people by role with `from:`, `to:`, `author:`, `between:`, `mentions:`,
-  and related terms, and filter results with the web app's People facet. See
-  [Find documents by person and role](usage/searching.md#find-documents-by-person-and-role).
-- Turn on local search by meaning with `docbank processing local`, or from
-  **System → Search by meaning** in the web app. Setup reuses a compatible
-  Ollama `nomic-embed-text` index and its vectors. See
+- Search newly added text-based PDFs without configuring a processing profile.
+  The built-in profile reads PDFs up to 500 MiB and 5,000 pages locally, and the
+  Text tab shows verified page text when no profile is configured. Scanned PDFs
+  still need an [OCR profile](usage/document-processing.md#ocr).
+- Turn on local Search by meaning with `docbank processing local` or from
+  **System → Search by meaning** in the web vault drawer. Web setup asks you to
+  run `docbank daemon restart` after you opt in. Setup reuses a compatible
+  Ollama `nomic-embed-text` index and its saved vectors, embedding only new or
+  changed content when moving a configured profile. See
   [Set up local text search](usage/document-processing.md#set-up-local-text-search).
-- Send each kind of file in a watched folder to its own processing profile with
-  `profiles = { document = "docling", image = "docling" }`. Each route still
-  needs its profile's consent. See
-  [Watched inboxes](configuration.md#watched-inboxes).
-- Name a person once and confirm suggested matches on their other photos. Run
-  `docbank processing faces` to turn on local suggestions; it shows the download
-  size first.
-  See [Face suggestions](usage/people.md#face-suggestions).
-- Find images and memes by their visible words or meaning through an opt-in
-  image-understanding profile. The saved text is labeled as a model
-  interpretation and does not identify people. See
+- Search documents with current people evidence using role terms such as
+  `author:`, `from:`, `to:`, `between:`, and `mentions:`, then save or export
+  the query. The People facet keeps selections through name merges. The browser
+  excludes `bcc:` searches and omits people whose only evidence is Bcc from the
+  People facet. See
+  [Find documents by person and role](usage/searching.md#find-documents-by-person-and-role).
+- Name a person in one photo and get name suggestions for unnamed faces on their
+  other photos. Confirm a group of matches together, or use the People picker to
+  see similar people first. Run `docbank processing faces` to see the download
+  size, and unlock Hidden to see matches found only in Hidden photos. See
+  [Face suggestions](usage/people.md#face-suggestions).
+- Find images and memes by their visible words or possible meaning through an
+  opt-in image-understanding profile. It sends original JPEG, PNG, or WebP images
+  up to 16 MiB to your configured vision endpoint and saves labeled
+  interpretations in the Text tab without identifying people. See
   [Image and meme understanding](configuration.md#image-and-meme-understanding).
-- Run document conversion and WAV or MP3 transcription on a separate machine
-  with `docbank-conversion-worker`. Accepted jobs survive dropped replies and
-  restarts. See [Conversion worker](usage/conversion-worker.md).
-- Connect Claude Code and Codex to Docbank's read-only MCP tools with
-  `docbank agent setup`. `--check` reports what still needs attention.
-- Find the right command by describing the task, as in
-  `docbank cli search "import a folder of PDFs"`.
-- Download complete originals through MCP with `get_original_download_url`. Each
-  URL works once and expires after 120 seconds. Behind an HTTPS proxy, set
-  `[mcp.http] public_origin`. See [Download originals](usage/mcp.md#download-originals).
-- Ask MCP `find_conflicts` where sources state different money, percent, or
-  duration figures. It reports the conflicting sentences and never picks a
-  winner.
-- Finish reviewed PDFs through MCP with `--allow-package-writes`.
-  `export_bates_file` can check a numbered PDF against its saved review,
-  `publish_numbered_pdf` publishes a range an operator already reserved, and
-  `export_recipient_package` saves a recipient ZIP. Original-retention consent
-  stays with the operator. See
+- Send different kinds of files from one watched folder to different processing
+  profiles with `profiles = { document = "docling", image = "docling" }`. New
+  and updated PDFs, slides, and images queue for processing at import when the
+  matching profile has consent and accepts the file. Unmapped families get
+  baseline extraction. See [Watched inboxes](configuration.md#watched-inboxes).
+- Select a passage in Original and choose **Mask selected text** to add one
+  removable mask group. The selection must match uniquely in both the browser
+  and server text.
+- Reserve Bates numbers for a reviewed PDF and keep the numbered PDF in
+  Productions directly from the browser. Edit the masks to number a new review
+  without closing the reader, and download each numbered PDF or its recipient
+  ZIP with approved text and DAT/OPT import files. Each reservation requires
+  consent to retain the unredacted original indefinitely.
+- Prepare a retained PDF for `docbank redaction resolve` with MCP
+  `prepare_native_pdf` and `--allow-package-writes`. Select an exact content
+  version and a new destination outside the Docbank data directory. The saved
+  private JSON includes the PDF's original text.
+- Finish a reviewed numbered PDF with MCP `publish_numbered_pdf` and
+  `--allow-package-writes` after an operator reserves its range in the browser
+  or CLI. Pass the saved preparation, masks, and review together to
+  `export_bates_file` to check the retained PDF's masks, text, and numbers
+  before saving it. See
   [Publish a reserved numbered PDF](usage/mcp.md#publish-a-reserved-numbered-pdf).
-- Reserve Bates numbers for a reviewed PDF in the browser and keep the numbered
-  PDF in Productions. Download a recipient ZIP from the completed review. You
-  can edit masks and number the changed review while earlier deliveries stay
-  downloadable.
-- Mask a passage by selecting it in the PDF reader and choosing
-  **Mask selected text**.
-- Serve the web app under a path such as `/archive/` with `[web] base_path`. The
-  reverse proxy must preserve the path. See
+- Save an importable recipient ZIP from completed numbered PDFs and their saved
+  reviews with MCP `export_recipient_package` using `--allow-package-writes` and
+  the CLI's ordered selection file. Use stdio for long calls.
+- Download the full original of an exact document version with MCP
+  `get_original_download_url`. Each URL works once and expires after 120
+  seconds. Behind an HTTPS proxy, set `[mcp.http] public_origin` to the origin
+  clients use. See [Download originals](usage/mcp.md#download-originals).
+- Find differing money, percentage, or duration figures in lexical search
+  results with MCP `find_conflicts`. It compares complete sentences with one
+  figure and the same surrounding words, and returns both passages when they
+  disagree without picking a winner.
+- Scope CLI (`--under`), HTTP, and MCP `search_documents`, `answer_question`,
+  and `find_conflicts` searches to one folder with `under_path`. Supply an
+  absolute folder path in place of `under_node_id`.
+- Connect Claude Code or Codex to Docbank's read-only MCP tools with
+  `docbank agent setup`. Use `docbank agent setup --check` to check setup
+  without changing it, or `docbank mcp config` to configure write tools. Codex
+  requires `0.164.0` or later for the required MCP feature.
+- Find the right command by describing a task with `docbank cli search`, such as
+  `docbank cli search "import a folder of PDFs"`. Results include help hints and
+  support `--json` and `--limit`.
+- Read current PDF text with `docbank rendition window` when the PDF has one
+  readable rendition. When several renditions have text, the CLI lists them with
+  commands to select one.
+- Serve the web app under a URL prefix such as `/archive/` by setting
+  `[web] base_path`. Configure the reverse proxy to preserve the path. See
   [Serve Docbank under a path](usage/web.md#serve-docbank-under-a-path).
 - Connect to Kata over plain HTTP on a trusted private network with
-  `[integrations.kata] trust_private_network = true`. Public IP addresses still
-  require HTTPS.
-- Read verified originals from an existing vault in Go applications with
-  `OpenContentReader`, without initializing, upgrading, or writing to it. See
+  `[integrations.kata] trust_private_network = true`. This accepts trusted DNS
+  names and private IP ranges; public IP addresses still require HTTPS, and HTTP
+  carries tokens and evidence in plaintext.
+- Run document conversion and WAV or MP3 transcription for up to one hour on a
+  separate machine with `docbank-conversion-worker` alongside a loopback Docling
+  Serve instance. Direct clients can reuse the request key to recover accepted
+  jobs and retrieve results after a lost reply or restart. See
+  [Conversion worker](usage/conversion-worker.md).
+- Use PostgreSQL for an embedded Go vault. Initialize an empty vault with
+  `InitializePostgres`, or have the schema owner restore a portable backup into
+  a fresh PostgreSQL schema and a new local vault directory, then open the vault
+  with a separate runtime login. Apply catalog permissions for the runtime login
+  with `GrantPostgresRuntime`.
+- Read verified originals from an existing SQLite vault with the embedded Go API
+  `OpenContentReader`, without initializing, upgrading, or writing to it. The
+  vault must be free of active owners and restores, and the system temporary
+  directory and any `SQLITE_TMPDIR` must stay outside the vault. See
   [Read an existing vault without owning it](embedding.md#read-an-existing-vault-without-owning-it).
-- Serve Docbank's read and upload HTTP routes from an existing Go HTTP server
-  with `Vault.NewHTTPService`, without starting a daemon or listener. See
-  [Serve the HTTP API from your own server](embedding.md#serve-the-http-api-from-your-own-server).
-- Search an embedded vault for the words in its plain-text files. A vault
-  opened from the Go library now reads their text in the background, as the
-  daemon does.
-- Access hosted vaults through the running daemon, which serves them at
-  `/hosted/<provider>/<vault ID>/api/v1` using the daemon API key. See
-  [Use a hosted vault](usage/providers.md#use-a-hosted-vault).
+- Create a directory under an existing parent with `Vault.MkdirPath`, then
+  publish email attachments into it from an embedded Go app.
 
 ### Improvements
 
-- Run MCP `search_documents` without naming a profile. It picks one the same
-  way as `answer_question` and names the profile it used.
-- Read a document's current text with `docbank rendition window id:13` when
-  only one rendition has text. Otherwise the command lists the choices.
-- Index documents for local search by meaning on slow CPUs. The built-in server
-  now receives smaller requests with a longer timeout.
-- Continue browser uploads after the connection drops. The app reconnects and
-  checks stored files before sending their bytes again.
-- Check which documents received a tag after Docbank loses the result of a tag
-  change, then retry only the ones that still need it.
-- Recover from a reader that fails to load with **Reload Docbank**.
-- Use `docbank kata cite` with any Kata API schema from 0.21.0 within major
-  version 0, including Kata v0.22.0 and v0.23.0.
+- Learn why a text search found nothing: empty results now report files with no
+  searchable text, files still being indexed, or PDF pages that need OCR. The
+  CLI prints hints on stderr, `--json` adds a `hints` array, and
+  `docbank processing coverage` lists page numbers that lack text for a document
+  version. See
+  [Why did a text search find nothing?](usage/searching.md#why-did-a-text-search-find-nothing).
+- Run MCP `search_documents` without supplying a profile for semantic or hybrid
+  search. Docbank picks an available profile the same way as `answer_question`
+  and reports the one it used.
+- Run free-text Advanced searches, saved queries, facet counts, and term reports
+  faster, and show broad unfiltered terms sooner in quick search on large
+  vaults.
+- Search large folders in a SQLite vault faster when a term has few hits. In
+  warm medians on a synthetic CGO SQLite vault, a one-hit name search in a
+  folder with 100k files drops from 302 ms to 0.6 ms, 503x faster.
+- Read windows of large originals faster with MCP `read_document_content`. The
+  daemon stops reading at the end of the requested window.
+- Open the Photos grid, date scrubber, and Filters counts faster in large
+  libraries. Camera and lens filters show the first page sooner, and common
+  camera or location filters finish counting sooner in libraries with many
+  retained metadata versions.
+- Load the alphabetical People page with photo summaries faster in large
+  libraries, including locked vaults with a Hidden passcode when no photos are
+  hidden.
+- Show the `docbank audit enable` hint sooner when opening System's Protected
+  folders with nothing protected. The warm median drops from 14.648 s to
+  0.285 s, 51x faster, over five paired visits in a 28,661-file vault.
+- Empty trash faster in large SQLite vaults. Emptying 500 trashed files at
+  100,000 documents drops from 36.6 s to 0.9 s, 41x faster.
+- Reduce idle daemon CPU use after catalog backfills finish. Catalog backfills
+  wait for a committed write or restart before scanning the vault again.
+- Open existing SQLite vaults with less repeated schema work in embedded Go
+  apps. On CGO builds, apps that set SQLite heap limits should open their own
+  SQLite connection before opening their first vault.
+- Tell open Docbank tabs apart by their screen, document, or album title. Links
+  to an exact document version show the version ID in the title. Hidden photo
+  titles stay generic, and background Photos tabs use generic titles until
+  access is checked again.
+- Browse a more compact sidebar with consistent selection colors in light and
+  dark mode. Touch rows keep their 44px minimum height.
+- Add files or a folder from the **Add** button in the empty vault's All files
+  view.
+- Read clearer search, report, and document messages, including what to do when
+  dates need review. `docbank search --similar-to` shows the processing plan
+  command when an embedding is missing, and `docbank vault gc --run` points to
+  `docbank storage repack` when pack space is pending repack.
+- Display Docbank's icon and project website in MCP clients that show server
+  information.
 
 ### Bug fixes
 
-- Save Voyage embeddings when Voyage returns `"text": null` with a valid
-  vector. Previously each retry paid for the same failed job.
-- Keep running PDF jobs on macOS after one large job. Previously every later
-  job was refused until the daemon restarted.
-- Free unused memory before refusing or cancelling a PDF job instead of failing
-  it because of earlier work.
-- Stop writing PDF library settings into your config directory. A failed write
-  could flag a valid PDF as `page_count_unavailable`.
-- Keep page-level text for Docling PDFs that contain tables, pictures, or scans,
-  so citations point to pages and scans keep their OCR text. Rebuild existing
-  renditions to apply the fix.
-- Stop flashing console windows on Windows when the daemon renders or stamps
-  PDFs.
-- Let `docbank daemon stop`, `daemon restart`, and upgrades finish in
-  containers that run without an init process.
-- Retry watched imports whose processing could not be queued. Their error shows
-  in `docbank watch list` and the Jobs panel until processing is queued.
+- Continue browser imports after the upload connection drops if the session is
+  still valid. Docbank reconnects automatically and offers **Reconnect** if
+  attempts fail. When a document upload's result is uncertain, retry checks the
+  stored file before resending its bytes.
+- Resume an interrupted browser photo import after a daemon restart or lost
+  session when the file groups match one recorded import. Without a checkpoint,
+  Docbank skips complete path-and-hash matches and rejects changed files. Choose
+  the destination before adding the remaining groups.
+- Keep the filtered Photos grid, tile images, and counts visible during live
+  refreshes after an import.
+- Check current tags on selected documents if Docbank loses the result of a tag
+  change, then retry only the checked documents that still need it.
+- Retry document history after a temporary connection failure without reopening
+  the panel. Docbank retries once automatically and offers **Try again** if the
+  retry fails. Previously loaded attachments stay visible when a later page
+  fails.
+- Recover from a PDF or Markdown reader load failure with **Reload Docbank**.
+  Sessions opened with `docbank web` stay signed in; sign in again if you used
+  an API key.
+- Keep the intended page and zoom when entering and leaving PDF redaction during
+  a page turn. Page turns in redaction also finish at the selected page if a
+  fit-page resize happens during navigation.
+- Review and redact cropped PDF pages that were refused solely because of
+  coordinate rounding. Rectangle redactions also render when masks leave only
+  whitespace between them.
+- Release freeable memory before refusing or canceling a PDF job for memory use.
+  On macOS, later PDF jobs can run after a large job frees its memory.
+- Open AES-256 PDFs with passwords that contain spaces or punctuation. Docbank
+  keeps trying later password entries after a rejected one.
+- Count pages in native PDFs during package preflight without writing to your
+  configuration directory, avoiding failures on valid PDFs when processes race
+  on Windows.
+- Keep page-level text and searchable OCR in Docling renditions for PDFs with
+  plain pictures, scans, or tables that Docling can place on one page. Coverage
+  stays partial for tables with uneven rows or nested items, tables or pictures
+  with Docling descriptions, and key-value or form items. Rebuild existing
+  partial renditions to get the new page text.
+- Keep separate eligible copies in ordinary semantic search in SQLite vaults,
+  even when the documents share chunk vectors.
+- Save Voyage text embeddings when Voyage returns a valid vector with
+  `"text": null`. Contextual embeddings still require Voyage to echo the exact
+  input text.
+- Start local text indexing as soon as its rendition is ready, even when
+  plain-text extraction finishes at the same time.
+- Stop or restart a daemon in a Linux container without an init process, even
+  when the exited process is still waiting to be reaped. Upgrades can also
+  finish their daemon stop step in this case.
+- Suggest `--no-browser` when `docbank web` cannot launch a browser and warn
+  that the printed sign-in URL contains browser credentials.
+- Stop flashing console windows on Windows when the background daemon renders or
+  stamps PDFs, and fix a Windows installer failure when extracting checked ZIPs.
+- Use `docbank kata cite` with Kata v0.23.0. Docbank accepts compatible Kata API
+  schemas from 0.21.0 within major version 0.
+- Use the detected file type for newly published email attachments when the
+  declared type is missing or generic. A specific declared type takes priority.
+- Process EPUBs on hosts that lack a MIME entry for `.epub`.
+- Cancel the client progress stream for backup creation, verification, restore,
+  or ingest from a progress callback, even if the final response is already
+  buffered. The client returns the cancellation error, and any work the daemon
+  already completed remains in effect.
+- Reject an `all_live` search response in the daemon client if its results come
+  from more than one vault.
+
+### Dependency updates
+
+- Update `go.kenn.io/kit` to `v0.58.1` and `go.kenn.io/kata` to `v0.23.0`.
+- Update Huma to `2.41.0`, `pdfcpu` to `v0.16.4`, `golang.org/x/crypto` to
+  `v0.59.0`, `golang.org/x/image` to `v0.47.0`, `jsonschema` to `v6.0.3`,
+  `goldmark` to `v2.1.13`, and `@lucide/svelte` to `1.64.0`.
+- Update the shipped container's Ubuntu base image to `26.04`.
+
+### Contributors
+
+See the [full contribution history](https://github.com/kenn-io/docbank/compare/v0.17.0...v0.18.0).
 
 ## [v0.17.0](https://github.com/kenn-io/docbank/releases/tag/v0.17.0) — 2026-11-05
 

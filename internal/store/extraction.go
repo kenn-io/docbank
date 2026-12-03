@@ -45,7 +45,8 @@ func SupportsTextExtractionMIME(value string) bool {
 	mediaType = strings.ToLower(mediaType)
 	return strings.HasPrefix(mediaType, "text/") || mediaType == "application/json" ||
 		mediaType == "application/x-ndjson" || mediaType == "application/jsonl" ||
-		mediaType == "application/yaml" || mediaType == "application/x-tex"
+		mediaType == "application/xml" || mediaType == "application/yaml" ||
+		mediaType == "application/x-tex"
 }
 
 func markTextSearchableVersionTx(ctx context.Context, tx *sql.Tx, versionID, mimeType string) error {

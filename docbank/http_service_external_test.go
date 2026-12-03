@@ -31,6 +31,10 @@ func newHTTPServiceVault(t *testing.T) *docbank.Vault {
 	return vault
 }
 
+type deadlineRecorder struct{ *httptest.ResponseRecorder }
+
+func (w deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
+
 func serveVault(t *testing.T, service *docbank.HTTPService, method, target string, body *bytes.Buffer, header http.Header) *httptest.ResponseRecorder {
 	t.Helper()
 	if body == nil {
@@ -39,7 +43,7 @@ func serveVault(t *testing.T, service *docbank.HTTPService, method, target strin
 	request := httptest.NewRequestWithContext(t.Context(), method, target, body)
 	maps.Copy(request.Header, header)
 	response := httptest.NewRecorder()
-	service.ServeHTTP(response, request)
+	service.ServeHTTP(deadlineRecorder{response}, request)
 	return response
 }
 

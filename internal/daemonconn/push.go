@@ -26,7 +26,8 @@ import (
 
 const pushProofTimeout = 30 * time.Second
 
-// pushResponseHeaderTimeout bounds the wait for an upload receipt. The daemon
+// pushResponseHeaderTimeout bounds the wait for an upload receipt and a whole
+// cursor page. The daemon
 // answers only after the durable commit, and a push keeps a window of uploads
 // in flight, so the last upload of a window also waits for the commits queued
 // ahead of it: on slow or busy storage that queue alone can exceed 30 seconds.
@@ -285,8 +286,25 @@ func (c *Connection) PushCursors(ctx context.Context, name string) (map[string]a
 		if after != "" {
 			query.After = &after
 		}
-		page, err := c.API().ListPushSources(ctx, &apiclient.ListPushSourcesRequestOptions{Query: query})
+		pageCtx, cancel := context.WithTimeout(ctx, pushResponseHeaderTimeout)
+		// Silent decompression would make a truncated body look like damaged gzip.
+		page, err := c.API().ListPushSources(pageCtx, &apiclient.ListPushSourcesRequestOptions{Query: query}, func(_ context.Context, req *http.Request) error {
+			req.Header.Set("Accept-Encoding", "identity")
+			return nil
+		})
+		timedOut := errors.Is(pageCtx.Err(), context.DeadlineExceeded)
+		cancel()
 		if err != nil {
+			if ctx.Err() == nil {
+				var response *responseError
+				var decode *responseDecodeError
+				if errors.As(err, &decode) && !errors.Is(decode.err, io.EOF) {
+					return nil, &transportError{err: fmt.Errorf("daemon stopped responding while listing push cursors: %w", decode.err)}
+				}
+				if (errors.As(err, &response) && response.readBody) || timedOut {
+					return nil, &transportError{err: fmt.Errorf("daemon stopped responding while listing push cursors: %w", err)}
+				}
+			}
 			return nil, fmt.Errorf("listing push cursors for %q: %w", name, err)
 		}
 		previous := after

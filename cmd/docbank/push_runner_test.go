@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,6 +35,14 @@ import (
 	"uuid"
 )
 
+type recordingPushWriter struct {
+	*httptest.ResponseRecorder
+
+	underlying http.ResponseWriter
+}
+
+func (w *recordingPushWriter) Unwrap() http.ResponseWriter { return w.underlying }
+
 type fixture struct {
 	connection *daemonconn.Connection
 	baseURL    string
@@ -47,13 +57,17 @@ type fixture struct {
 	truncateReceipt atomic.Bool
 	// listings counts cursor list requests. In watch mode every scan with
 	// files to push makes one before it reads any file.
-	listings atomic.Int64
+	listings          atomic.Int64
+	stallListings     atomic.Int64
+	truncateListing   atomic.Int64
+	resetErrorListing atomic.Bool
+	malformedListing  atomic.Bool
 	// onListing runs after each cursor list request is counted, with the count.
 	onListing atomic.Pointer[func(listings int64)]
 	// afterDroppedCommit runs once the daemon has answered a dropped upload,
 	// with that answer's status, and before the connection is closed.
 	afterDroppedCommit atomic.Pointer[func(status int)]
-	// unavailable answers that many upcoming push uploads with 503.
+	// unavailable is the status for the next refused upload.
 	unavailable atomic.Int64
 	// impostor makes the endpoint behave like a listener that captured the
 	// port: it cannot prove the key and records what it receives.
@@ -120,20 +134,53 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 			if hook := f.onListing.Load(); hook != nil {
 				(*hook)(listings)
 			}
+			if status := f.truncateListing.Swap(0); status != 0 {
+				hijacker, ok := w.(http.Hijacker)
+				if !assert.True(t, ok) {
+					return
+				}
+				conn, buffered, err := hijacker.Hijack()
+				if !assert.NoError(t, err) {
+					return
+				}
+				_, err = fmt.Fprintf(buffered, "HTTP/1.1 %d Error\r\nContent-Length: 20\r\n\r\npartial", status)
+				assert.NoError(t, err)
+				assert.NoError(t, buffered.Flush())
+				assert.NoError(t, conn.Close())
+				return
+			}
+			if f.stallListings.Load() > 0 {
+				f.stallListings.Add(-1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"items":[`)
+				flusher, ok := w.(http.Flusher)
+				if !assert.True(t, ok) {
+					return
+				}
+				flusher.Flush()
+				<-r.Context().Done()
+				return
+			}
+			if f.malformedListing.Swap(false) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"items":[`)
+				return
+			}
 		}
 		if r.URL.Path == "/api/v1/push/uploads" {
 			f.uploads.Add(1)
 			if hook := f.onUpload.Swap(nil); hook != nil {
 				(*hook)()
 			}
-			if f.unavailable.Load() > 0 {
-				f.unavailable.Add(-1)
-				http.Error(w, "synthetic outage", http.StatusServiceUnavailable)
+			if status := f.unavailable.Swap(0); status != 0 {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(int(status))
+				_, _ = fmt.Fprintf(w, `{"status":%d,"code":"upload_timeout","detail":"upload stopped after inactivity"}`, status)
 				return
 			}
 			if hook := f.afterUpload.Swap(nil); hook != nil {
 				recorded := httptest.NewRecorder()
-				server.Handler().ServeHTTP(recorded, r)
+				server.Handler().ServeHTTP(&recordingPushWriter{ResponseRecorder: recorded, underlying: w}, r)
 				(*hook)(recorded)
 				maps.Copy(w.Header(), recorded.Header())
 				w.WriteHeader(recorded.Code)
@@ -144,7 +191,7 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 			truncateReceipt := f.truncateReceipt.Swap(false)
 			if f.drop.Swap(false) || truncateReceipt {
 				recorded := httptest.NewRecorder()
-				server.Handler().ServeHTTP(recorded, r)
+				server.Handler().ServeHTTP(&recordingPushWriter{ResponseRecorder: recorded, underlying: w}, r)
 				if hook := f.afterDroppedCommit.Swap(nil); hook != nil {
 					(*hook)(recorded.Code)
 				}
@@ -184,9 +231,29 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 	// The daemon accepts only loopback Host headers; the in-memory network
 	// accepts any address.
 	f.baseURL = "http://127.0.0.1"
-	f.dial = transport.DialContext
+	f.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := transport.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &resetListingConn{Conn: conn, reset: &f.resetErrorListing}, nil
+	}
 	f.connection = f.connect(t)
 	return f
+}
+
+type resetListingConn struct {
+	net.Conn
+
+	reset *atomic.Bool
+}
+
+func (c *resetListingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if bytes.Contains(p[:n], []byte("partial")) && c.reset.Swap(false) {
+		return n, syscall.ECONNRESET
+	}
+	return n, err //nolint:wrapcheck // Preserve the underlying reader's errors, including io.EOF.
 }
 
 // connect opens a new push connection to the fixture daemon.
@@ -686,27 +753,32 @@ func TestPushContinuesPastARejectedFile(t *testing.T) {
 
 func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		f.unavailable.Store(1)
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
-		opts := options(dir)
-		opts.Watch = true
-		opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
-		opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
-		events := make(chan string, 4)
-		opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
-		assert.Equal(t, "added", next(t, events, "an upload"))
-		assert.EqualValues(t, 2, f.uploads.Load(), "the refused upload is retried")
-		assert.Empty(t, done, "an unavailable daemon does not end watch mode")
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
-	})
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusRequestTimeout} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				f.unavailable.Store(int64(status))
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+				opts := options(dir)
+				opts.Watch = true
+				opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
+				opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
+				events := make(chan string, 4)
+				opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+				assert.Equal(t, "added", next(t, events, "an upload"))
+				assert.EqualValues(t, 2, f.uploads.Load(), "the refused upload is retried")
+				assert.Empty(t, done, "a failed upload does not end watch mode")
+				cancel()
+				require.ErrorIs(t, <-done, context.Canceled)
+			})
+		})
+	}
 }
 
 func TestPushRefusesTheNameOfAConfiguredDaemonWatch(t *testing.T) {
@@ -981,7 +1053,7 @@ func TestPushReportsAFileWhoseDocumentIsInTrash(t *testing.T) {
 	var failed []string
 	opts.Failure = func(ref string, err error) error {
 		failed = append(failed, ref)
-		assert.ErrorContains(t, err, "in trash")
+		assert.ErrorIs(t, err, store.ErrPushSourceTrashed)
 		return nil
 	}
 	before := f.uploads.Load()
@@ -992,55 +1064,164 @@ func TestPushReportsAFileWhoseDocumentIsInTrash(t *testing.T) {
 	assert.Equal(t, before+1, f.uploads.Load(), "a trashed document's file is never uploaded")
 }
 
+func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.txt")
+	require.NoError(t, os.WriteFile(path, []byte("content"), 0600))
+	_, err := executePush(t.Context(), f.connection, options(dir))
+	require.NoError(t, err)
+	node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
+	require.NoError(t, err)
+	_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
+	require.NoError(t, err)
+	cursors, err := f.connection.PushCursors(t.Context(), options(dir).Folder.Name)
+	require.NoError(t, err)
+	file, err := os.Open(path)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, file.Close()) }()
+	info, err := file.Stat()
+	require.NoError(t, err)
+	read := false
+	progress := func(int64) error {
+		read = true
+		return errors.New("unexpected source read")
+	}
+	p := &pusher{connection: f.connection, opts: options(dir), report: &pushReport{}, trashed: map[string]struct{}{}, cursors: cursors}
+	_, err = p.push(t.Context(), ingest.FolderFile{Ref: "a.txt", File: file, Info: info, Progress: progress})
+	require.ErrorIs(t, err, store.ErrPushSourceTrashed)
+	require.False(t, read, "the trash refusal must precede hashing")
+}
+
 func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		dir := t.TempDir()
-		file := filepath.Join(dir, "a.txt")
-		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
-		_, err := executePush(t.Context(), f.connection, options(dir))
-		require.NoError(t, err)
-		node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
-		require.NoError(t, err)
-		_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(file, []byte("second"), 0600))
+	for _, timing := range []struct{ settle, scan time.Duration }{{100 * time.Millisecond, 20 * time.Millisecond}, {1500 * time.Millisecond, 100 * time.Millisecond}} {
+		t.Run(fmt.Sprint(timing), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				dir := t.TempDir()
+				for _, name := range []string{"a.txt", "b.txt"} {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("first"), 0600))
+				}
+				_, err := executePush(t.Context(), f.connection, options(dir))
+				require.NoError(t, err)
+				var nodes []store.Node
+				for _, name := range []string{"a.txt", "b.txt"} {
+					node, lookupErr := f.store.NodeByPath(t.Context(), "/archive/"+name)
+					require.NoError(t, lookupErr)
+					_, _, trashErr := f.store.Trash(t.Context(), node.ID, node.Revision)
+					require.NoError(t, trashErr)
+					nodes = append(nodes, node)
+					require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("second"), 0600))
+				}
+				opts := options(dir)
+				opts.Watch = true
+				opts.Folder.SettleTime = config.Duration(timing.settle)
+				opts.Folder.ScanInterval = config.Duration(timing.scan)
+				failures := make(chan string, 4)
+				opts.Failure = func(ref string, _ error) error { failures <- ref; return nil }
+				events := make(chan string, 4)
+				opts.Progress = func(ref, outcome string) error { events <- ref + ":" + outcome; return nil }
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan pushReport, 1)
+				go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
+				require.ElementsMatch(t, []string{"a.txt", "b.txt"}, []string{next(t, failures, "first refusal"), next(t, failures, "second refusal")})
+				synctest.Wait()
+				before, listings := f.uploads.Load(), f.listings.Load()
+				delay := max(timing.settle, time.Second)
+				time.Sleep(delay - time.Millisecond)
+				synctest.Wait()
+				assert.Equal(t, listings, f.listings.Load(), "retry must wait for the full delay")
+				time.Sleep(timing.scan + time.Millisecond)
+				synctest.Wait()
+				require.Greater(t, f.listings.Load(), listings, "retry after the delay")
+				assert.Empty(t, failures)
+				assert.Equal(t, before, f.uploads.Load())
+				trashed, err := f.store.NodeByID(t.Context(), nodes[1].ID)
+				require.NoError(t, err)
+				_, _, err = f.store.Restore(t.Context(), nodes[1].ID, trashed.Revision)
+				require.NoError(t, err)
+				select {
+				case outcome := <-events:
+					assert.Equal(t, "b.txt:updated", outcome)
+				case <-time.After(max(timing.settle, time.Second) + timing.scan):
+					t.Fatal("restored document was not updated")
+				}
+				assert.Equal(t, "second", readNode(t, f, nodes[1].ID))
+				assert.Equal(t, before+1, f.uploads.Load())
+				assert.Empty(t, failures)
+				cancel()
+				assert.Equal(t, 1, (<-done).Failed)
+			})
+		})
+	}
+}
 
-		opts := options(dir)
-		opts.Watch = true
-		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
-		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
-		failures := make(chan string, 4)
-		opts.Failure = func(ref string, _ error) error { failures <- ref; return nil }
-		events := make(chan string, 4)
-		opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
-		require.Equal(t, "a.txt", next(t, failures, "the trashed document's rejection"))
-
-		trashed, err := f.store.NodeByID(t.Context(), node.ID)
-		require.NoError(t, err)
-		restored, _, err := f.store.Restore(t.Context(), node.ID, trashed.Revision)
-		require.NoError(t, err)
-		require.Equal(t, node.ID, restored.ID)
-		require.NoError(t, os.WriteFile(file, []byte("third"), 0600))
-		// A scan can settle on a partial write before "third" lands and push that
-		// state first, so drain events until the node holds the final content.
-		timeout := time.After(30 * time.Second)
-		for readNode(t, f, node.ID) != "third" {
-			select {
-			case outcome := <-events:
-				assert.Equal(t, "updated", outcome)
-			case <-timeout:
-				require.FailNow(t, "the restored document never received the third version")
-			}
-		}
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
-	})
+func TestPushWatchRetriesTrashRefusedDuringUpload(t *testing.T) {
+	t.Parallel()
+	for _, edited := range []bool{false, true} {
+		t.Run(fmt.Sprintf("edited=%t", edited), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				dir := t.TempDir()
+				file := filepath.Join(dir, "a.txt")
+				require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+				_, err := executePush(t.Context(), f.connection, options(dir))
+				require.NoError(t, err)
+				node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(file, []byte("second"), 0600))
+				onUpload := func() {
+					_, _, trashErr := f.store.Trash(t.Context(), node.ID, node.Revision)
+					assert.NoError(t, trashErr)
+				}
+				f.onUpload.Store(&onUpload)
+				afterUpload := func(response *httptest.ResponseRecorder) {
+					assert.Equal(t, http.StatusConflict, response.Code)
+					assert.Contains(t, response.Body.String(), "push_source_trashed")
+					if edited {
+						if writeErr := os.WriteFile(file, []byte("third version"), 0600); writeErr != nil {
+							t.Errorf("editing source: %v", writeErr)
+							return
+						}
+					}
+					trashed, lookupErr := f.store.NodeByID(t.Context(), node.ID)
+					if assert.NoError(t, lookupErr) {
+						_, _, restoreErr := f.store.Restore(t.Context(), node.ID, trashed.Revision)
+						assert.NoError(t, restoreErr)
+					}
+				}
+				f.afterUpload.Store(&afterUpload)
+				opts := options(dir)
+				opts.Watch = true
+				opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+				opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+				failures := make(chan error, 2)
+				opts.Failure = func(_ string, err error) error { failures <- err; return nil }
+				events := make(chan string, 2)
+				opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan pushReport, 1)
+				go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
+				if !edited {
+					require.ErrorIs(t, next(t, failures, "upload refusal"), store.ErrPushSourceTrashed)
+					assert.EqualValues(t, 2, f.uploads.Load())
+				}
+				require.Equal(t, "updated", next(t, events, "retry"))
+				assert.EqualValues(t, 3, f.uploads.Load())
+				want := "second"
+				if edited {
+					want = "third version"
+				}
+				assert.Equal(t, want, readNode(t, f, node.ID))
+				assert.Empty(t, failures)
+				cancel()
+				assert.Zero(t, (<-done).Failed)
+			})
+		})
+	}
 }
 
 // TestPushWatchAsksTheDaemonAfterAnUncertainUpload covers A -> B committed with
@@ -1130,6 +1311,104 @@ func TestPushWatchSeesTrashAndPurgeAfterStartup(t *testing.T) {
 		require.NoError(t, err)
 		touch()
 		assert.Equal(t, "added", next(t, events, "an upload"), "a purged document's file is imported again")
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
+
+func TestPushCursorAnswerFailures(t *testing.T) {
+	for _, fault := range []string{"stalled", "cancelled", "cut short", "reset error", "complete but unreadable", "cut-short 401"} {
+		t.Run(fault, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				switch fault {
+				case "stalled", "cancelled":
+					f.stallListings.Store(1)
+				case "cut short":
+					f.truncateListing.Store(http.StatusOK)
+				case "reset error":
+					f.resetErrorListing.Store(true)
+					f.truncateListing.Store(http.StatusBadRequest)
+				case "complete but unreadable":
+					f.malformedListing.Store(true)
+				case "cut-short 401":
+					f.truncateListing.Store(http.StatusUnauthorized)
+				}
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("first"), 0600))
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { _, err := executePush(ctx, f.connection, options(dir)); done <- err }()
+				if fault == "cancelled" {
+					synctest.Wait()
+					require.EqualValues(t, 1, f.listings.Load())
+					cancel()
+				}
+				var err error
+				select {
+				case err = <-done:
+				case <-time.After(5*time.Minute + time.Second):
+					t.Fatal("push waited for a cursor answer")
+				}
+				require.Error(t, err)
+				switch fault {
+				case "stalled":
+					require.True(t, daemonconn.IsTransportError(err), "%v", err)
+					require.ErrorContains(t, err, "stopped responding")
+				case "cancelled":
+					require.ErrorIs(t, err, context.Canceled)
+					require.NotContains(t, err.Error(), "stopped responding")
+				case "cut short", "reset error":
+					require.True(t, retryable(err), "%v", err)
+					require.False(t, daemonconn.IsResponseDecodeError(err), "%v", err)
+					if fault == "reset error" {
+						require.False(t, f.resetErrorListing.Load(), "the response body was reset")
+					}
+				case "complete but unreadable":
+					require.True(t, daemonconn.IsResponseDecodeError(err), "%v", err)
+				case "cut-short 401":
+					status, ok := daemonconn.ResponseStatus(err)
+					require.True(t, ok)
+					require.Equal(t, http.StatusUnauthorized, status)
+					require.True(t, stopsRun(err))
+				}
+				require.Zero(t, f.uploads.Load())
+			})
+		})
+	}
+}
+
+func TestPushWatchResumesAfterCursorAnswerStalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.txt")
+		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		events := make(chan string, 4)
+		opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+		require.Equal(t, "added", next(t, events, "initial upload"))
+		f.stallListings.Store(1)
+		require.NoError(t, os.WriteFile(file, []byte("second"), 0600))
+		select {
+		case <-events:
+		case err := <-done:
+			t.Fatalf("watch stopped: %v", err)
+		case <-time.After(5*time.Minute + time.Second):
+			t.Fatal("watch did not resume")
+		}
+		node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
+		require.NoError(t, err)
+		require.Equal(t, "second", readNode(t, f, node.ID))
+		require.Zero(t, f.stallListings.Load())
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
 	})

@@ -110,34 +110,34 @@ func handlePushUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 	query := r.URL.Query()
 	name, err := store.NormalizeName(query.Get("name"))
 	if err != nil {
-		writeError(w, NewError(http.StatusUnprocessableEntity, "invalid_name", err.Error()))
+		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "invalid_name", err.Error()))
 		return
 	}
 	parentPath := query.Get("parent_path")
 	if err := store.ValidatePushDestination(parentPath); err != nil {
-		writeError(w, NewError(http.StatusUnprocessableEntity, "validation", err.Error()))
+		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation", err.Error()))
 		return
 	}
 	expectedHash, expectedSize, identityErr := parseExpectedBlobIdentity(r)
 	if identityErr != nil {
-		writeError(w, identityErr)
+		rejectUpload(w, identityErr)
 		return
 	}
 	source := store.PushSource{
 		Name: query.Get("push_name"), Ref: query.Get("source_ref"), ModifiedAt: query.Get("modified_at"),
 	}
 	if apiErr := checkPushSource(d, source); apiErr != nil {
-		writeError(w, apiErr)
+		rejectUpload(w, apiErr)
 		return
 	}
 	runID := query.Get("run_id")
 	if err := store.ValidatePushRunID(runID); err != nil {
-		writeError(w, NewError(http.StatusUnprocessableEntity, "validation", err.Error()))
+		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation", err.Error()))
 		return
 	}
 	previousCursor := query.Get("previous_cursor")
 	if utf8.RuneCountInString(previousCursor) > 64 {
-		writeError(w, NewError(http.StatusUnprocessableEntity, "validation", "previous_cursor must be at most 64 characters"))
+		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation", "previous_cursor must be at most 64 characters"))
 		return
 	}
 	content := store.PushContent{

@@ -1097,6 +1097,71 @@ func TestDigestCheckedUploadRoundTrip(t *testing.T) {
 	assert.Contains(t, err.Error(), "digest_mismatch")
 }
 
+func TestUploadDetectsMediaTypeWhenOmitted(t *testing.T) {
+	c, s := newClient(t, serverKey)
+	largeText := strings.Repeat("zebra census paragraph ", 40)
+	require.Greater(t, len(largeText), 512)
+
+	cases := []struct {
+		name           string
+		filename       string
+		mimeType       string
+		body           []byte
+		wantPrefix     string
+		wantSearchable bool
+	}{
+		{
+			name: "markdown", filename: "notes.md", body: []byte("# Census\n\nzebra\n"),
+			wantPrefix: "text/markdown", wantSearchable: true,
+		},
+		{
+			name: "yaml", filename: "config.yaml", body: []byte("animal: zebra\n"),
+			wantPrefix: "application/yaml", wantSearchable: true,
+		},
+		{
+			name: "large plain text beyond sniff window", filename: "README", body: []byte(largeText),
+			wantPrefix: "text/plain", wantSearchable: true,
+		},
+		{
+			name: "empty text file", filename: "empty.txt", body: nil,
+			wantPrefix: "text/plain", wantSearchable: true,
+		},
+		{
+			name: "misnamed png stays binary", filename: "fake.txt",
+			body:       []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"),
+			wantPrefix: "image/png", wantSearchable: false,
+		},
+		{
+			name: "explicit octet-stream is preserved", filename: "raw.txt",
+			mimeType: "application/octet-stream", body: []byte("explicit binary"),
+			wantPrefix: "application/octet-stream", wantSearchable: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sum := sha256.Sum256(tc.body)
+			hash := hex.EncodeToString(sum[:])
+			receipt, err := c.Upload(t.Context(), s.RootID(), tc.filename, tc.mimeType,
+				hash, int64(len(tc.body)), bytes.NewReader(tc.body))
+			require.NoError(t, err)
+			assert.Equal(t, "added", receipt.Status)
+			assert.Equal(t, hash, receipt.ComputedHash)
+			assert.Equal(t, int64(len(tc.body)), receipt.ComputedSize)
+			assert.True(t, strings.HasPrefix(receipt.Node.MimeType, tc.wantPrefix),
+				"got %q, want prefix %q", receipt.Node.MimeType, tc.wantPrefix)
+			pending, err := s.PendingTextExtractions(t.Context(), 32)
+			require.NoError(t, err)
+			candidate := store.ExtractionCandidate{BlobHash: hash, Size: int64(len(tc.body))}
+			if tc.wantSearchable {
+				assert.Contains(t, pending, candidate)
+			} else {
+				assert.NotContains(t, pending, candidate)
+			}
+		})
+	}
+}
+
 func TestContentReplacementRoundTrip(t *testing.T) {
 	c, s := newClient(t, serverKey)
 	initial := "initial content"

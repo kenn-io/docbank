@@ -88,7 +88,9 @@ func TestSkillsRejectMalformedArguments(t *testing.T) {
 	server := skillsTestServer(t, ServerOptions{})
 	for _, args := range []map[string]any{{"name": false}, {"path": "workflow"}} {
 		response := exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "docbank_skills", "arguments": args}))
-		require.EqualValues(t, jsonrpc.CodeInvalidParams, decodeWireError(t, response).Code)
+		wireErr := decodeWireError(t, response)
+		require.EqualValues(t, jsonrpc.CodeInvalidParams, wireErr.Code)
+		require.Equal(t, "invalid tool arguments", wireErr.Message)
 	}
 }
 

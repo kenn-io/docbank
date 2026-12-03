@@ -2251,9 +2251,9 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEmbeddingJobsRetainQueuedInputsUntilExplicitPurge(t, newPostgresQueryStore)
 		}},
-		{"EmbeddingJobReleasePreservesSuccessorClaim", func(t *testing.T) { t.Helper(); checkEmbeddingJobReleasePreservesSuccessorClaim(t, newTestStore) }, func(t *testing.T) {
+		{"EmbeddingJobReleaseSemantics", func(t *testing.T) { t.Helper(); checkEmbeddingJobReleaseSemantics(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
-			checkEmbeddingJobReleasePreservesSuccessorClaim(t, newPostgresQueryStore)
+			checkEmbeddingJobReleaseSemantics(t, newPostgresQueryStore)
 		}},
 		{"EmbeddingJobAbandonmentPreservesSuccessorClaim", func(t *testing.T) { t.Helper(); checkEmbeddingJobAbandonmentPreservesSuccessorClaim(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()

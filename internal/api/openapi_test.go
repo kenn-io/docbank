@@ -566,6 +566,13 @@ func TestOpenAPIDeclaresDigestCheckedUpload(t *testing.T) {
 	}
 	assert.NotNil(t, op.Responses["200"])
 	assert.NotNil(t, op.Responses["201"])
+	for _, status := range []string{"408", "503"} {
+		response := op.Responses[status]
+		require.NotNil(t, response, "status %s", status)
+		problem := response.Content["application/problem+json"]
+		require.NotNil(t, problem, "status %s", status)
+		assert.NotNil(t, problem.Schema, "status %s", status)
+	}
 
 	replace := doc.Paths["/api/v1/nodes/{id}/content"].Put
 	require.NotNil(t, replace)

@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 	"uuid"
@@ -135,8 +136,9 @@ func validBrowserOriginAddress(address string) bool {
 // responseError distinguishes an HTTP response from transport failure while
 // preserving the existing typed API error through Unwrap.
 type responseError struct {
-	status int
-	err    error
+	status   int
+	err      error
+	readBody bool
 }
 
 func (e *responseError) Error() string { return e.err.Error() }
@@ -397,6 +399,7 @@ var codeToTypedErr = map[string]error{
 	"search_query_required":           store.ErrSearchQueryRequired,
 	"not_found":                       store.ErrNotFound,
 	"exists":                          store.ErrExists,
+	"push_source_trashed":             store.ErrPushSourceTrashed,
 	"cycle":                           store.ErrCycle,
 	"stale_revision":                  store.ErrStaleRevision,
 	"redaction_selection_changed":     store.ErrStaleRevision,
@@ -478,7 +481,7 @@ func decodeErrorLimit(resp *http.Response, limit int64) error {
 	var e api.Error
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return &responseError{status: resp.StatusCode, err: fmt.Errorf("reading daemon error response: %w", err)}
+		return &responseError{status: resp.StatusCode, err: fmt.Errorf("reading daemon error response: %w", err), readBody: true}
 	}
 	if int64(len(body)) > limit {
 		return &responseError{status: resp.StatusCode,
@@ -2774,7 +2777,7 @@ func validateUploadRequest(
 		return "", errors.New("upload content reader is nil")
 	}
 	if mimeType == "" {
-		return "application/octet-stream", nil
+		return "", nil
 	}
 	mediaType, params, err := mime.ParseMediaType(mimeType)
 	if err != nil {
@@ -2783,58 +2786,185 @@ func validateUploadRequest(
 	return mime.FormatMediaType(mediaType, params), nil
 }
 
+type uploadBodyReader struct {
+	pipe    *io.PipeReader
+	mu      sync.Mutex
+	started bool
+	stopped bool
+	beginCh chan struct{}
+}
+
+func newUploadBodyReader(pipe *io.PipeReader) *uploadBodyReader {
+	return &uploadBodyReader{pipe: pipe, beginCh: make(chan struct{})}
+}
+
+func (u *uploadBodyReader) Read(p []byte) (int, error) {
+	u.mu.Lock()
+	if u.stopped {
+		u.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	if !u.started {
+		u.started = true
+		close(u.beginCh)
+	}
+	u.mu.Unlock()
+	return u.pipe.Read(p)
+}
+
+func (u *uploadBodyReader) Close() error {
+	return u.pipe.Close()
+}
+
+func (u *uploadBodyReader) stop() (wasStarted bool) {
+	u.mu.Lock()
+	u.stopped = true
+	wasStarted = u.started
+	u.mu.Unlock()
+	return wasStarted
+}
+
 // streamUpload sends content as the single multipart file of one generated
 // upload operation and returns its successful response. send attaches editor,
-// which supplies the streaming body, to that operation.
+// which supplies the streaming body, to that operation. When mimeType is empty,
+// it sniffs the leading bytes of content with name before writing the part
+// header.
 func streamUpload(
 	ctx context.Context, name, mimeType string, content io.Reader,
 	send func(context.Context, **http.Response, runtime.RequestEditorFn) error,
 ) (*http.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("uploading %q: %w", name, err)
+	}
 	pipeReader, pipeWriter := io.Pipe()
+	body := newUploadBodyReader(pipeReader)
+	stopCh := make(chan struct{})
 	multipartWriter := multipart.NewWriter(pipeWriter)
 	writeDone := make(chan error, 1)
 	go func() {
-		header := make(textproto.MIMEHeader)
-		header.Set("Content-Disposition", multipart.FileContentDisposition("file", name))
-		header.Set("Content-Type", mimeType)
-		part, err := multipartWriter.CreatePart(header)
+		// Wait until the transport begins reading the request body before
+		// touching content, so an early cancellation or dial failure does not
+		// block on an uninterruptible source reader.
+		select {
+		case <-body.beginCh:
+			if err := ctx.Err(); err != nil {
+				writeDone <- err
+				_ = pipeWriter.CloseWithError(err)
+				return
+			}
+			select {
+			case <-stopCh:
+				writeDone <- nil
+				_ = pipeWriter.CloseWithError(io.ErrClosedPipe)
+				return
+			default:
+			}
+		case <-stopCh:
+			writeDone <- nil
+			_ = pipeWriter.CloseWithError(io.ErrClosedPipe)
+			return
+		case <-ctx.Done():
+			err := ctx.Err()
+			writeDone <- err
+			_ = pipeWriter.CloseWithError(err)
+			return
+		}
+		var prefix []byte
+		var err error
+		eof := false
+		if mimeType == "" {
+			var head [512]byte
+			var n int
+			for n < len(head) {
+				readN, readErr := content.Read(head[n:])
+				n += readN
+				if errors.Is(readErr, io.EOF) {
+					eof = true
+					break
+				}
+				if readErr != nil {
+					err = readErr
+					break
+				}
+			}
+			if err == nil {
+				prefix = head[:n]
+				mimeType = ingest.DetectMIME(name, prefix)
+			}
+		}
 		if err == nil {
-			_, err = io.Copy(part, content)
+			header := make(textproto.MIMEHeader)
+			header.Set("Content-Disposition", multipart.FileContentDisposition("file", name))
+			header.Set("Content-Type", mimeType)
+			var part io.Writer
+			part, err = multipartWriter.CreatePart(header)
+			if err == nil && len(prefix) > 0 {
+				_, err = part.Write(prefix)
+			}
+			if err == nil && !eof {
+				_, err = io.Copy(part, content)
+			}
 		}
 		if err == nil {
 			err = multipartWriter.Close()
 		}
 		if err != nil {
+			// Record completed source errors before unblocking the transport
+			// so failure paths can observe them without blocking on a stuck
+			// source read.
+			writeDone <- err
 			_ = pipeWriter.CloseWithError(err)
-		} else {
-			err = pipeWriter.Close()
+			return
 		}
+		err = pipeWriter.Close()
 		writeDone <- err
 	}()
 
 	var resp *http.Response
 	callErr := send(runtime.WithStreamingResponse(ctx), &resp, func(_ context.Context, req *http.Request) error {
-		req.Body = pipeReader
+		req.Body = body
 		req.Header.Set("Content-Type", multipartWriter.FormDataContentType())
 		return nil
 	})
 	if callErr != nil {
+		wasStarted := body.stop()
+		close(stopCh)
 		_ = pipeReader.CloseWithError(callErr)
-		writerErr := <-writeDone
+		var writerErr error
+		if !wasStarted {
+			writerErr = <-writeDone
+		} else {
+			select {
+			case writerErr = <-writeDone:
+			default:
+			}
+		}
 		if errors.Is(writerErr, callErr) || errors.Is(callErr, writerErr) {
 			writerErr = nil
 		}
 		return nil, fmt.Errorf("uploading %q: %w", name, errors.Join(callErr, writerErr))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		wasStarted := body.stop()
+		close(stopCh)
 		_ = pipeReader.Close()
-		writerErr := <-writeDone
+		var writerErr error
+		if !wasStarted {
+			writerErr = <-writeDone
+		} else {
+			select {
+			case writerErr = <-writeDone:
+			default:
+			}
+		}
 		if errors.Is(writerErr, io.ErrClosedPipe) {
 			writerErr = nil
 		}
 		defer func() { _ = resp.Body.Close() }()
 		return nil, errors.Join(decodeError(resp), writerErr)
 	}
+	_ = body.stop()
+	close(stopCh)
 	_ = pipeReader.Close()
 	if writerErr := <-writeDone; writerErr != nil {
 		_ = resp.Body.Close()

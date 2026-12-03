@@ -2906,6 +2906,7 @@ bytes returns `412 stale_revision`. An upload matching the current source bytes
 returns `200 skipped`. If the source was purged after the listing, the upload
 returns `412 stale_revision`. Omit `previous_cursor` to accept
 the last upload to arrive.
+An upload targeting a trashed source returns `409 push_source_trashed`.
 
 Optional `modified_at` carries the original source modification time in
 canonical UTC RFC3339Nano. `parent_path` and `name` place only a new node, and
@@ -3172,6 +3173,7 @@ include a `position` span:
 |--------|------|--------|
 | `not_found` | 404 | `store.ErrNotFound` |
 | `exists` | 409 | `store.ErrExists` (name collision) |
+| `push_source_trashed` | 409 | the push source maps to a trashed document |
 | `cycle` | 409 | `store.ErrCycle` (move under own descendant) |
 | `backup_repository_owner_conflict` | 409 | the owner marker names another vault |
 | `backup_repository_claim_required` | 409 | unmarked history, or another installation of this vault, requires an explicit claim before capture |
@@ -3219,6 +3221,8 @@ include a `position` span:
 | `loopback_only` | 403 | server-path ingest, preflight, backup restore, or explicit backup `repo` called by a non-loopback peer |
 | `digest_mismatch` / `size_mismatch` | 422 | uploaded file bytes disagree with the required declaration; no node/blob authority committed |
 | `too_large` | 413 | upload exceeded its declared size plus bounded multipart overhead |
+| `upload_timeout` | 408 | upload stopped sending data for five minutes |
+| `unavailable` | 503 | the upload host cannot set an inactivity deadline or accept writes |
 | `maintenance_busy` | 503 | exclusive vault maintenance is running or waiting for in-flight mutations; retry the mutation after it finishes |
 | `storage_report_timeout` | 504 | the request deadline ended during `GET /info`, `GET /storage`, or `GET /storage/stores`; `detail` names the report step that observed it (reading the vault summary, measuring physical storage, or reading blob-store status), which is not necessarily the step that used the time |
 | `storage_report_canceled` | 408 | the request was canceled during one of the same storage reports; a client that disconnected never sees this response |

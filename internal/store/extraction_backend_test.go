@@ -171,3 +171,29 @@ func checkTextChangedResultPostgres(t *testing.T) {
 	require.Empty(t, pending, "changed results must retire the completed queue entry")
 	checkRetentionMetadata(t, s)
 }
+
+func TestSupportsTextExtractionMIME(t *testing.T) {
+	t.Parallel()
+	for _, mediaType := range []string{
+		"text/plain",
+		"text/markdown",
+		"application/json",
+		"application/x-ndjson",
+		"application/jsonl",
+		"application/xml",
+		"application/xml; charset=utf-8",
+		"application/yaml",
+		"application/x-tex",
+	} {
+		require.True(t, SupportsTextExtractionMIME(mediaType), "expected %q to support text extraction", mediaType)
+	}
+	for _, mediaType := range []string{
+		"application/xhtml+xml",
+		"application/rtf",
+		"application/pdf",
+		"application/octet-stream",
+		"image/svg+xml",
+	} {
+		require.False(t, SupportsTextExtractionMIME(mediaType), "expected %q not to support text extraction", mediaType)
+	}
+}

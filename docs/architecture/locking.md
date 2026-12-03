@@ -142,6 +142,9 @@ for a backup capture does not refuse mutations. See
 [HTTP API: maintenance gate](http-api.md#maintenance-gate) for the
 request-handling details.
 
+The daemon ends an upload after five minutes without incoming data, releasing
+the gate so waiting maintenance can proceed. Uploads that keep sending continue.
+
 Scheduled packing never queues at this gate. It asks for both exclusive sides
 without waiting, and starts only when no mutation, backup capture,
 physical-authority commit, backup freeze, or other maintenance holds or awaits

@@ -179,6 +179,11 @@ mux.HandleFunc("/vault/", func(w http.ResponseWriter, r *http.Request) {
 })
 ```
 
+Docbank ends an upload after five minutes without data. A host response writer
+must support read deadlines, and a wrapper must expose the underlying writer via
+`Unwrap`. Docbank refuses uploads and logs `upload inactivity limit unavailable`
+when it cannot set a deadline.
+
 `HTTPRead` serves browsing, search, and document and version reads. `HTTPUpload`
 serves `POST /api/v1/uploads`. Routes of a capability you leave out do not exist
 on the handler and answer 404. Call `service.Routes()` to list the exact routes

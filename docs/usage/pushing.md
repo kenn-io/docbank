@@ -144,6 +144,10 @@ it and push keeps up to 32 uploads in flight, a busy or slow daemon can take a
 while to answer. Push waits up to five minutes for each acknowledgment before
 treating the answer as lost.
 
+Push also stops waiting for a list of stored files if it has not arrived within
+five minutes or the connection drops partway through. A one-shot push stops
+with an error; `--watch` tries again on a later scan.
+
 Pressing Ctrl+C stops the run and still prints the final count. To resume from
 server state, run the same command again. Push keeps no local cursor database,
 and files that already committed do not upload again.
@@ -255,7 +259,7 @@ name still used by a configured daemon watch still fails immediately.
 
 To stop a watch, press Ctrl+C. Push prints the final count and exits
 successfully unless some files failed. When the daemon rejects a file, push
-reports the failure and retries the file when it changes or when push restarts.
+reports the failure and retries the file when it changes or when push restarts. If the document is in trash, watch mode retries after the longer of the settle time and one second. Once the document is restored, push uploads the pending file and clears that failure.
 If the daemon is unreachable, returns a server error, or loses the connection
 partway through an upload receipt, push tries the file again on a later scan,
 after a fresh settle window in settled mode, so a restarted tunnel or daemon
