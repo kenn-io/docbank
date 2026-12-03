@@ -172,7 +172,13 @@
           void save();
         }}
       >
-        <SettingsField label="Name" id="watch-name">
+        <SettingsField
+          label="Name"
+          id="watch-name"
+          hint={adding
+            ? "Reusing a name can update documents with matching paths. Use a new name for an unrelated folder."
+            : ""}
+        >
           <TextInput id="watch-name" bind:value={form.name} disabled={!adding} required />
         </SettingsField>
         <SettingsField label="Source" id="watch-source">
@@ -245,7 +251,9 @@
           <Button size="sm" type="submit" tone="info" surface="solid" {busy} disabled={tagPending}
             >Save</Button
           >
-          <Button size="sm" type="button" onclick={() => (form = undefined)}>Cancel</Button>
+          <Button size="sm" type="button" disabled={busy} onclick={() => (form = undefined)}
+            >Cancel</Button
+          >
         </div>
         {#if !adding}<div class="remove">
             <Button
