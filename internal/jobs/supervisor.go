@@ -44,8 +44,7 @@ type Snapshot struct {
 type state struct {
 	Snapshot
 
-	transient   bool
-	batchErrors string
+	transient bool
 	// worker marks a polling worker that parks in Idle between polls.
 	worker bool
 	// wake is non-nil while the worker is parked in Idle. Settle closes it.
@@ -129,21 +128,6 @@ func ReportBusy(ctx context.Context, busy bool) {
 func ReportError(ctx context.Context, err error) {
 	ReportErrorSummary(ctx, err, "")
 }
-
-// ReportErrors records a batch of individually bounded errors on one line.
-func ReportErrors(ctx context.Context, errs []error) {
-	messages := make([]string, 0, len(errs))
-	for _, err := range errs {
-		if err != nil {
-			messages = append(messages, strings.NewReplacer("\n", " ", "\r", " ").Replace(boundedError(err)))
-		}
-	}
-	if report, ok := ctx.Value(reportErrorsKey{}).(func(string)); ok {
-		report(strings.Join(messages, "; "))
-	}
-}
-
-type reportErrorsKey struct{}
 
 // ReportErrorSummary records a detailed error and a browser-safe summary.
 func ReportErrorSummary(ctx context.Context, err error, summary string) {
@@ -247,11 +231,6 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 			job.Error = boundedError(err)
 			job.ErrorSummary = summary
 		}
-	})
-	ctx = context.WithValue(ctx, reportErrorsKey{}, func(message string) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		job.batchErrors = message
 	})
 	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy bool) {
 		s.mu.Lock()
@@ -403,7 +382,6 @@ func (s *Supervisor) finish(job *state, runErr error) {
 		job.Status = StatusFailed
 		job.Error = boundedError(runErr)
 		job.ErrorSummary = ""
-		job.batchErrors = ""
 		s.logger.Error("background job failed", "job", job.Name, "error", runErr)
 	}
 	if job.transient {
@@ -451,12 +429,6 @@ func (s *Supervisor) Snapshot() []Snapshot {
 	out := make([]Snapshot, 0, len(s.jobs))
 	for _, job := range s.jobs {
 		snapshot := job.Snapshot
-		if job.batchErrors != "" {
-			if snapshot.Error != "" {
-				snapshot.Error += "; "
-			}
-			snapshot.Error += job.batchErrors
-		}
 		if job.FinishedAt != nil {
 			finished := *job.FinishedAt
 			snapshot.FinishedAt = &finished

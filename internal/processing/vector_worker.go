@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,7 +43,7 @@ type VectorIndexCatalog interface {
 	AcquireVectorIndexGeneration(ctx context.Context, vectorSpaceID, owner string, at time.Time, lease time.Duration) (store.VectorIndexReaderLease, error)
 	ReleaseVectorIndexGeneration(ctx context.Context, leaseID string, fencingToken int64, at time.Time) error
 	ReclaimVectorIndexGenerations(ctx context.Context, at time.Time) (int, error)
-	ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []store.VectorIndexUnavailableCoverage, skipped ...string) error
+	ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []store.VectorIndexUnavailableCoverage) error
 }
 
 type IndexWorkerConfig struct {
@@ -352,13 +353,6 @@ func (worker *IndexWorker) Restore(ctx context.Context) (IndexRestoreReport, err
 	for _, space := range spaces {
 		record, err := worker.Rebuild(ctx, space)
 		if errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) {
-			coverage, checkErr := worker.restoreUnavailableCoverage(ctx, space)
-			if checkErr != nil {
-				return report, checkErr
-			}
-			if len(coverage.Missing) != 0 {
-				report.Unavailable = append(report.Unavailable, coverage)
-			}
 			continue
 		}
 		if errors.Is(err, store.ErrNotFound) {
@@ -379,30 +373,6 @@ func (worker *IndexWorker) Restore(ctx context.Context) (IndexRestoreReport, err
 		return report, err
 	}
 	return report, nil
-}
-
-func (worker *IndexWorker) restoreUnavailableCoverage(ctx context.Context, space string) (UnavailableVectorCoverage, error) {
-	source, err := worker.catalog.CaptureVectorIndexSource(ctx, space)
-	if err != nil {
-		return UnavailableVectorCoverage{}, err
-	}
-	coverage := UnavailableVectorCoverage{VectorSpaceID: space, SourceManifestChecksum: source.ManifestChecksum, ExternalReembeddingRequired: true}
-	checked := make(map[string]bool, len(source.Members))
-	for _, member := range source.Members {
-		missing, ok := checked[member.VectorSetID]
-		if !ok {
-			_, err := worker.readVectorSet(ctx, member)
-			if err != nil && !errors.Is(err, store.ErrVectorSetUnavailable) {
-				return coverage, err
-			}
-			missing = errors.Is(err, store.ErrVectorSetUnavailable)
-			checked[member.VectorSetID] = missing
-		}
-		if missing {
-			coverage.Missing = append(coverage.Missing, UnavailableVectorSet{EmbeddingSetID: member.EmbeddingSetID, VectorSetID: member.VectorSetID, PayloadBlobHash: member.PayloadBlobHash})
-		}
-	}
-	return coverage, nil
 }
 
 type IndexLease struct {
@@ -507,13 +477,11 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 		return fmt.Errorf("listing vector index spaces: %w", err)
 	}
 	var unavailable []UnavailableVectorCoverage
-	var refusals []error
-	var skipped []string
+	var refusals []string
 	for _, space := range spaces {
 		err := worker.refresh(ctx, space)
 		if errors.Is(err, vectorindex.ErrGenerationTooLarge) || errors.Is(err, vectorindex.ErrGenerationTooManyRows) {
-			refusals = append(refusals, fmt.Errorf("vector space %s: %w", space, err))
-			skipped = append(skipped, space)
+			refusals = append(refusals, fmt.Sprintf("vector space %s: %s", space, strings.NewReplacer("\n", " ", "\r", " ").Replace(err.Error())))
 			continue
 		}
 		if missing, ok := errors.AsType[*unavailableVectorSourceError](err); ok {
@@ -526,7 +494,7 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 		}
 	}
 	err = worker.mutate(ctx, func() error {
-		if err := worker.catalog.ReplaceVectorIndexUnavailableCoverage(ctx, unavailable, skipped...); err != nil {
+		if err := worker.catalog.ReplaceVectorIndexUnavailableCoverage(ctx, unavailable); err != nil {
 			return err
 		}
 		_, err := worker.catalog.ReclaimVectorIndexGenerations(ctx, worker.clock().UTC())
@@ -535,7 +503,11 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reclaiming vector index generations: %w", err)
 	}
-	jobs.ReportErrors(ctx, refusals)
+	if len(refusals) == 0 {
+		jobs.ReportError(ctx, nil)
+	} else {
+		jobs.ReportError(ctx, errors.New(strings.Join(refusals, "; ")))
+	}
 	return nil
 }
 

@@ -252,22 +252,6 @@ func TestVectorIndexProjectionStateIsExcludedFromPortableMetadata(t *testing.T) 
 	}
 }
 
-func TestVectorIndexCoveragePreservesSkippedSpaces(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	space := hashVectorIndexTest("skipped-space")
-	coverage := []VectorIndexUnavailableCoverage{{VectorSpaceID: space, SourceManifestChecksum: hashVectorIndexTest("source"), ExternalReembeddingRequired: true,
-		Missing: []VectorIndexUnavailableSet{{EmbeddingSetID: hashVectorIndexTest("embedding"), VectorSetID: hashVectorIndexTest("set"), PayloadBlobHash: hashVectorIndexTest("blob")}}}}
-	require.NoError(t, s.ReplaceVectorIndexUnavailableCoverage(t.Context(), coverage))
-	require.NoError(t, s.ReplaceVectorIndexUnavailableCoverage(t.Context(), nil, space))
-	var count int
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_unavailable_coverage WHERE vector_space_id=?`, space).Scan(&count))
-	require.Equal(t, 1, count)
-	require.NoError(t, s.ReplaceVectorIndexUnavailableCoverage(t.Context(), nil))
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_index_unavailable_coverage WHERE vector_space_id=?`, space).Scan(&count))
-	require.Zero(t, count)
-}
-
 func checkVectorIndexCandidateCanBeRestagedAfterCrashedClaimExpires(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))

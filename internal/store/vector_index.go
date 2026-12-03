@@ -682,30 +682,10 @@ func (s *Store) ReclaimVectorIndexGenerations(ctx context.Context, at time.Time)
 	return removed, err
 }
 
-func (s *Store) ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []VectorIndexUnavailableCoverage, skipped ...string) error {
-	return s.withBookkeepingTx(ctx, func(tx *sql.Tx) (retErr error) {
-		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT vector_space_id FROM vector_index_unavailable_coverage`)
-		if err != nil {
+func (s *Store) ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []VectorIndexUnavailableCoverage) error {
+	return s.withBookkeepingTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_unavailable_coverage`); err != nil {
 			return err
-		}
-		defer func() { retErr = errors.Join(retErr, rows.Close()) }()
-		var toClear []string
-		for rows.Next() {
-			var space string
-			if err := rows.Scan(&space); err != nil {
-				return err
-			}
-			if !slices.Contains(skipped, space) {
-				toClear = append(toClear, space)
-			}
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
-		}
-		for _, space := range toClear {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_unavailable_coverage WHERE vector_space_id=$1`, space); err != nil {
-				return err
-			}
 		}
 		for _, item := range coverage {
 			if !item.ExternalReembeddingRequired {
@@ -759,7 +739,7 @@ func (source VectorIndexSource) Preflight(options vectorindex.Options) error {
 			continue
 		}
 		seen[member.VectorSetID] = struct{}{}
-		sets = append(sets, vectorindex.SourceSetSize{Rows: member.RowCount, Dimensions: member.Dimensions, PayloadSize: member.PayloadSize})
+		sets = append(sets, vectorindex.SourceSetSize{Rows: member.RowCount, PayloadSize: member.PayloadSize})
 	}
 	_, err := vectorindex.PreflightSource(source.VectorSpaceID, source.Metric, source.Normalization, source.Dimensions, sets, options)
 	return err
