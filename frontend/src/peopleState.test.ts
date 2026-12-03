@@ -150,6 +150,26 @@ it.each(["visible", "away", "returned", "returned with failure"])(
   },
 );
 
+it("keeps face setup hidden when a read started after returning resolves after setup succeeds", async () => {
+  let reread!: (plan: api.LocalTextPlan) => void;
+  vi.spyOn(api, "planFaces")
+    .mockResolvedValueOnce(facePlan)
+    .mockReturnValueOnce(new Promise((resolve) => (reread = resolve)));
+  let finish!: (plan: api.LocalTextPlan) => void;
+  vi.spyOn(api, "applyFaces").mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  const people = new People("session", vi.fn());
+  await people.faceSetup.load();
+  const pending = people.faceSetup.turnOn();
+  people.faceSetup.conceal();
+  const returned = people.faceSetup.load();
+  finish(facePlan);
+  await pending;
+  reread(facePlan);
+  await returned;
+  expect(people.faceSetup.plan).toBeUndefined();
+  people.dispose();
+});
+
 it("retries a failed face plan read", async () => {
   vi.spyOn(api, "planFaces")
     .mockRejectedValueOnce(new Error("Try again"))

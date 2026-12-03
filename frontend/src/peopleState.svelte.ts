@@ -458,8 +458,11 @@ export class FaceSetup {
         },
         { session: this.people.session, signal: this.controller.signal },
       );
-      if (!this.controller.signal.aborted && this.visible && this.plan)
-        this.plan = { ...this.plan, enabled: true };
+      if (!this.controller.signal.aborted) {
+        // A read begun before this success must not bring back a disabled plan.
+        this.epoch++;
+        if (this.visible && this.plan) this.plan = { ...this.plan, enabled: true };
+      }
     } catch (cause) {
       if (!this.controller.signal.aborted && this.visible) {
         if (
