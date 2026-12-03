@@ -746,25 +746,23 @@ it("keeps exclusions that hold line breaks when the folder changes", async () =>
   await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/Changed" } });
   const lines = screen.getByLabelText("Literal exclusions");
   expect(lines).toHaveProperty("value", "cache");
-  await fireEvent.input(lines, { target: { value: "cache\nadded" } });
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   expect(save.mock.calls[0]?.[0]).toMatchObject({
     destination: "/Changed",
-    exclude: ["cache", "added", "private\nnotes", "Icon\r"],
-    exclude_patterns: ["draft\n*", "*.tmp"],
+    exclude: folder.exclude,
+    exclude_patterns: folder.exclude_patterns,
   });
   await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-  await fireEvent.input(screen.getByLabelText("Literal exclusions with line breaks 1"), {
-    target: { value: "private\\nletters" },
-  });
-  await fireEvent.input(screen.getByLabelText("Literal exclusions with line breaks 2"), {
-    target: { value: "" },
+  await fireEvent.input(screen.getByLabelText("Literal exclusions"), {
+    target: { value: "cache\nadded" },
   });
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   expect(save.mock.calls[1]?.[0]).toMatchObject({
-    exclude: ["cache", "added", "private\nletters"],
+    destination: "/Changed",
+    exclude: ["cache", "added", "private\nnotes", "Icon\r"],
+    exclude_patterns: ["draft\n*", "*.tmp"],
   });
 });
 

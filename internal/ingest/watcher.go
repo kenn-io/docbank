@@ -405,22 +405,10 @@ func validateWatchSettings(cfg config.WatchConfig) (exclusions, error) {
 // Run scans immediately, then at the configured interval until cancellation.
 func (w *Watcher) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
-	var root *watchRoot
-	err := jobs.RetryStorageOperation(ctx, w.config.ScanInterval.Std(), func() error {
-		var err error
-		root, err = w.openRoot(ctx)
-		if CheckoutPathMissing(err) {
-			jobs.ReportError(ctx, err)
-			jobs.ReportRetryPending(ctx, true)
-			return errors.Join(jobs.ErrStorageOperationDeferred, err)
-		}
-		return err
-	})
+	root, err := w.openRoot(ctx)
 	if err != nil {
 		return err
 	}
-	jobs.ReportRetryPending(ctx, false)
-	jobs.ReportError(ctx, nil)
 	defer func() { _ = root.Close() }()
 	return w.run(ctx, root, nil)
 }
@@ -911,8 +899,7 @@ func PathsOverlap(ctx context.Context, left, right string) (bool, error) {
 }
 
 // resolveExistingPathPrefix resolves aliases in the nearest existing prefix
-// while retaining any missing suffix for containment comparisons. A dangling
-// symlink is followed to its target, so its destination keeps the alias.
+// while retaining any missing suffix for containment comparisons.
 func resolveExistingPathPrefixContext(ctx context.Context, pathname string) (string, error) {
 	absolute, err := filepath.Abs(pathname)
 	if err != nil {
@@ -931,48 +918,16 @@ func resolveExistingPathPrefixContext(ctx context.Context, pathname string) (str
 			}
 			return filepath.Clean(resolved), nil
 		}
-		next, name, stepErr := missingPathStep(current, resolveErr)
-		if stepErr != nil {
-			return "", stepErr
+		if !CheckoutPathMissing(resolveErr) {
+			return "", resolveErr
 		}
-		if name != "" {
-			missing = append(missing, name)
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", resolveErr
 		}
-		current = next
+		missing = append(missing, filepath.Base(current))
+		current = parent
 	}
-}
-
-// missingPathStep moves from a path that does not resolve to the next path to
-// try. A dangling symlink yields its target and an empty name; a missing entry
-// yields its parent and its own name.
-func missingPathStep(current string, resolveErr error) (next, name string, err error) {
-	if !CheckoutPathMissing(resolveErr) {
-		return "", "", resolveErr
-	}
-	info, err := os.Lstat(current)
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Readlink(current)
-		if err != nil {
-			return "", "", err
-		}
-		if !filepath.IsAbs(target) {
-			dir, _ := filepath.Split(current)
-			target = dir + target
-		}
-		return target, "", nil
-	}
-	if err != nil && !CheckoutPathMissing(err) {
-		return "", "", err
-	}
-	parent, name := filepath.Split(current)
-	rootLen := len(filepath.VolumeName(parent)) + 1
-	for len(parent) > rootLen && os.IsPathSeparator(parent[len(parent)-1]) {
-		parent = parent[:len(parent)-1]
-	}
-	if parent == current {
-		return "", "", resolveErr
-	}
-	return parent, name, nil
 }
 
 // WatchBindingOverlap reports whether one filesystem store binding can expose

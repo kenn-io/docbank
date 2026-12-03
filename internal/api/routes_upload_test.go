@@ -11,8 +11,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -423,15 +421,7 @@ func TestPushRoutesRefuseTheNameOfAConfiguredWatch(t *testing.T) {
 	blobs, err := s.AllBlobs(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, blobs)
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	watch := map[string]any{"name": "inbox", "source": t.TempDir(), "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(s.DBPath), "config.toml"), []byte("invalid = ["), 0o600))
-	resp, body = get(t, ts, "/api/v1/push/sources?push_name=other", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	resp, body = get(t, ts, "/api/v1/push/sources?push_name=inbox", nil)
-	require.Equal(t, http.StatusConflict, resp.StatusCode, body)
+
 }
 
 func TestUploadURLMapsFetchEvidence(t *testing.T) {

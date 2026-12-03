@@ -13,33 +13,13 @@
     oncreated: () => void;
   }
 
-  /** One exclusion list: a rule holding a line break gets its own escaped field. */
-  interface RuleText {
-    lines: string;
-    escaped: string[];
-  }
-  const escapes: Record<string, string> = { "\\": "\\\\", "\n": "\\n", "\r": "\\r" };
-  const unescapes: Record<string, string> = { "\\": "\\", n: "\n", r: "\r" };
-
-  function ruleText(rules: string[]): RuleText {
-    const breaks = (rule: string) => /[\r\n]/.test(rule);
-    return {
-      lines: rules.filter((rule) => !breaks(rule)).join("\n"),
-      escaped: rules
-        .filter(breaks)
-        .map((rule) => rule.replace(/[\\\r\n]/g, (char) => escapes[char]!)),
-    };
+  function ruleText(rules: string[]): string {
+    return rules.filter((rule) => !/[\r\n]/.test(rule)).join("\n");
   }
 
-  /** Returns the saved rules themselves, order included, unless their text changed. */
-  function editedRules(saved: string[], text: RuleText): string[] {
-    if (JSON.stringify(text) === JSON.stringify(ruleText(saved))) return saved;
-    return [
-      ...text.lines.split(/\r?\n/),
-      ...text.escaped.map((rule) =>
-        rule.replace(/\\([\\nr])/g, (_match, char: string) => unescapes[char]!),
-      ),
-    ].filter(Boolean);
+  function editedRules(saved: string[], text: string): string[] {
+    if (text === ruleText(saved)) return saved;
+    return [...text.split(/\r?\n/).filter(Boolean), ...saved.filter((rule) => /[\r\n]/.test(rule))];
   }
 </script>
 
@@ -176,19 +156,6 @@
   }
 </script>
 
-{#snippet escapedRules(label: string, text: RuleText)}
-  {#if text.escaped.length}
-    <SettingsField
-      {label}
-      hint={"\\n is a line break, \\r a carriage return, \\\\ a backslash. Leave blank to remove."}
-    >
-      {#each text.escaped as _, index}
-        <TextInput bind:value={text.escaped[index]} ariaLabel={`${label} ${index + 1}`} block />
-      {/each}
-    </SettingsField>
-  {/if}
-{/snippet}
-
 <SettingsSection title="Watched folders">
   <div class="watches">
     {#if loading}<p class="progress">
@@ -260,13 +227,11 @@
             </div>{/if}
         </SettingsField>
         <SettingsField label="Literal exclusions" id="watch-exclude" hint="One path per line."
-          ><textarea id="watch-exclude" bind:value={exclusions.lines}></textarea></SettingsField
+          ><textarea id="watch-exclude" bind:value={exclusions}></textarea></SettingsField
         >
-        {@render escapedRules("Literal exclusions with line breaks", exclusions)}
         <SettingsField label="Glob exclusions" id="watch-patterns" hint="One pattern per line."
-          ><textarea id="watch-patterns" bind:value={patterns.lines}></textarea></SettingsField
+          ><textarea id="watch-patterns" bind:value={patterns}></textarea></SettingsField
         >
-        {@render escapedRules("Glob exclusions with line breaks", patterns)}
         <SettingsField label="Built-in exclusions"
           ><Checkbox
             bind:checked={form.default_excludes}
