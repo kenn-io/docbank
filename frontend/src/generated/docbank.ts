@@ -21569,7 +21569,7 @@ export const getRemoveSettingsWatchUrl = () => {
 /**
  * @summary remove a watched folder
  */
-export const removeSettingsWatch = async (watchSettings: NonReadonly<WatchSettings>,
+export const removeSettingsWatch = async (watchSettings: WatchSettings,
     headers?: RemoveSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -21632,7 +21632,7 @@ export const getAddSettingsWatchUrl = () => {
 /**
  * @summary add a watched folder
  */
-export const addSettingsWatch = async (watchSettings: NonReadonly<WatchSettings>,
+export const addSettingsWatch = async (watchSettings: WatchSettings,
     headers?: AddSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -21671,7 +21671,7 @@ export const getUpdateSettingsWatchUrl = () => {
 /**
  * @summary update a watched folder
  */
-export const updateSettingsWatch = async (watchSettings: NonReadonly<WatchSettings>,
+export const updateSettingsWatch = async (watchSettings: WatchSettings,
     headers?: UpdateSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
