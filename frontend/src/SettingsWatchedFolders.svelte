@@ -181,7 +181,13 @@
         >
           <TextInput id="watch-name" bind:value={form.name} disabled={!adding} required />
         </SettingsField>
-        <SettingsField label="Source" id="watch-source">
+        <SettingsField
+          label="Source"
+          id="watch-source"
+          hint={adding
+            ? ""
+            : "Keeping the name preserves document identity when you move the same folder. Add an unrelated folder under a new name."}
+        >
           <TextInput id="watch-source" bind:value={form.source} required block />
         </SettingsField>
         <SettingsField label="Destination" id="watch-destination" error={destinationError}>
