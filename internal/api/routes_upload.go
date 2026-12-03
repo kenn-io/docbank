@@ -71,6 +71,12 @@ func registerUploadOpenAPI(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": response("Idempotent retry converged on the existing node"),
 			"201": response("New file node created"),
+			"408": {Description: "Upload stopped after inactivity", Content: map[string]*huma.MediaType{
+				"application/problem+json": {Schema: errorSchema},
+			}},
+			"503": {Description: "Upload temporarily unavailable", Content: map[string]*huma.MediaType{
+				"application/problem+json": {Schema: errorSchema},
+			}},
 			"default": {Description: "Error", Content: map[string]*huma.MediaType{
 				"application/problem+json": {Schema: errorSchema},
 			}},
@@ -159,7 +165,6 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 		rejectUpload(w, uploadMultipartReadError(readErr, "upload requires exactly one file part"))
 		return false
 	}
-	defer func() { _ = part.Close() }()
 	if part.FormName() != "file" || part.FileName() == "" {
 		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation",
 			"first multipart part must be a file field named \"file\""))
