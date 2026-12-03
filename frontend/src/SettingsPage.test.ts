@@ -958,6 +958,20 @@ it.each(["save", "remove"])("keeps the form open during a pending %s", async (ac
   expect(await screen.findByText("Restart required")).toBeTruthy();
 });
 
+it("explains the name's effect on identity beside Source when editing", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [inbox], revision: "one", restart_required: false }),
+  });
+  open("watched-folders");
+  await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(
+    screen.getByText(
+      "Keeping the name preserves document identity when you move the same folder. Add an unrelated folder under a new name.",
+    ),
+  ).toBeTruthy();
+});
+
 it("explains reused watched-folder names when adding", async () => {
   serve({
     "GET /api/v1/settings/watches": () =>
