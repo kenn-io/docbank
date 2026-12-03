@@ -1,6 +1,16 @@
 # AGENTS.md
 
-Instructions for coding agents working in Docbank. Keep changes minimal, rely on linters and hooks (`prek`, `make lint`, `make docs-build`) for mechanical enforcement, and read the owning guide before editing a specialized area.
+Docbank is an open-source, local-first document vault and system of record for people, applications, and agents. It imports files, email, photos, and recordings, indexes their text and meaning for search, retains immutable content versions, and exports verified bundles or reviewed, numbered PDFs.
+
+## Architecture at a Glance
+
+Docbank separates where a document appears from where its bytes live:
+
+- **Metadata store** (SQLite for standalone vaults; PostgreSQL supported through the shared `internal/store` boundary) owns the virtual directory tree, stable numeric node IDs, immutable content version UUIDs, tags, provenance, trash, audited history, and search indexes.
+- **Content store** (Kit physical storage) holds immutable bytes addressed by SHA-256 digest as loose blobs or managed sealed packs. The catalog—never a stray path on disk—authorizes reads.
+- **Single-owner runtime**: Standalone use is daemon-first (`cmd/docbank`): one local authenticated daemon exclusively locks and serves the vault, and the CLI, embedded Svelte web app (`frontend/`), TUI, HTTP API (`internal/api`), and `docbank mcp` are all clients of it. Go applications can instead embed a separately rooted vault in-process via `go.kenn.io/docbank/docbank` under the same exclusive lock.
+
+Rely on linters and hooks (`prek`, `make lint`, `make docs-build`) for mechanical enforcement, and read the owning guide below before editing a specialized area.
 
 ## Where to Read Next
 
