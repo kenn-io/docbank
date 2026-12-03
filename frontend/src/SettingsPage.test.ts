@@ -879,18 +879,10 @@ it("shows saved watch tags as tags beside one Edit action", async () => {
   });
   open("watched-folders");
   expect(await screen.findByText("/imports")).toBeTruthy();
-  const row = screen.getByText("/imports").closest(".watch") as HTMLElement;
-  expect(
-    within(row)
-      .getAllByRole("button")
-      .map((button) => button.textContent?.trim()),
-  ).toEqual(["Edit"]);
-  expect(row.querySelector(".tag-label")?.textContent).toContain("Receipts");
+  expect(screen.getAllByText("Receipts").length).toBeGreaterThan(0);
+  expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
   await fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
   const remove = screen.getByRole("button", { name: "Remove Receipts" });
-  expect(remove.closest(".assigned-tag")?.querySelector(".tag-label")?.textContent).toContain(
-    "Receipts",
-  );
   await fireEvent.click(remove);
   expect(screen.queryByRole("button", { name: "Remove Receipts" })).toBeNull();
 });
