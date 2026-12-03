@@ -19,7 +19,16 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/mcptoolname"
 )
+
+func TestToolNames(t *testing.T) {
+	server := NewServerWithOptions(ServerOptions{
+		AllowProcessing: true, AllowPackageWrites: true, AllowPhotoEdits: true,
+		AllowExportWrites: true, AllowReportWrites: true, AllowKataWrites: true,
+	})
+	require.NoError(t, mcptoolname.Check(t.Context(), server.sdk))
+}
 
 const (
 	defaultToolCatalogBudget  = 150_000
