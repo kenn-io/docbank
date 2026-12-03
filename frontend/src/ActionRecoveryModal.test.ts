@@ -3,8 +3,12 @@ import { webcrypto } from "node:crypto";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
-import ActionRecoveryModal, { type ActionRecoveryJournal } from "./ActionRecoveryModal.svelte";
-import { ActionJournal, type PersistedAction } from "./actionJournal.js";
+import ActionRecoveryModal from "./ActionRecoveryModal.svelte";
+import {
+  ActionJournal,
+  type ActionRecoveryJournal,
+  type PersistedAction,
+} from "./actionJournal.js";
 import { encodeRecovery } from "./actionRecovery.js";
 import type { BatchTagReceipt } from "./batch-tags.js";
 import { snapshotMemberHash, type SnapshotMember, type SnapshotPage } from "./snapshots.js";

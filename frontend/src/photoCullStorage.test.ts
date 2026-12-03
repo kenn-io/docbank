@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, expect, it, vi } from "vite-plus/test";
 import { IDBFactory, IDBKeyRange, IDBDatabase, IDBObjectStore } from "fake-indexeddb";
 import { idbRequest, transactionDone } from "./indexedDB.js";
-import { photoCullStorage, type CullRun } from "./photoCullStorage.js";
+import { CullFormatError, photoCullStorage, type CullRun } from "./photoCullStorage.js";
 
 beforeEach(() => {
   vi.stubGlobal("indexedDB", new IDBFactory());
@@ -164,4 +164,36 @@ it("cancels a replacement mid-read without an unhandled rejection", async () => 
   }
   expect(unhandled).not.toHaveBeenCalled();
   expect((await store.load())?.checkpoint.runID).toBe("run");
+});
+
+it("replaces malformed saved progress only with its current identity", async () => {
+  const store = photoCullStorage("vault-a");
+  const captured = run();
+  await store.replace(captured);
+  const db = await idbRequest(indexedDB.open("docbank-photo-cull-v1", 1));
+  try {
+    const tx = db.transaction("checkpoints", "readwrite");
+    const done = transactionDone(tx);
+    const saved = await idbRequest<Record<string, unknown>>(
+      tx.objectStore("checkpoints").get("vault-a"),
+    );
+    tx.objectStore("checkpoints").put({ ...saved, scope: "invalid", revision: 1 }, "vault-a");
+    await done;
+  } finally {
+    db.close();
+  }
+  const refused = await store.saved().catch((cause: unknown) => cause);
+  expect(refused).toBeInstanceOf(CullFormatError);
+  if (!(refused instanceof CullFormatError)) return;
+  expect(refused.saved).toMatchObject({ formatVersion: 1, runID: "run", revision: 1 });
+  await expect(store.load()).rejects.toThrow("Saved cull progress is unreadable.");
+  await expect(store.checkpoint({ runID: "run", revision: 1, position: 1 })).rejects.toThrow(
+    "Saved cull progress is unreadable.",
+  );
+  await expect(store.replace(run("replacement"), undefined, captured.checkpoint)).rejects.toThrow(
+    "changed in another tab",
+  );
+  const replacement = run("replacement");
+  await store.replace(replacement, undefined, refused.saved);
+  expect(await store.load()).toEqual(replacement);
 });

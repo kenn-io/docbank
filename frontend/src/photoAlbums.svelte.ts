@@ -19,24 +19,38 @@ export function missingAlbum(albums: PhotoAlbums | undefined, albumID: string): 
   );
 }
 
+function isAlbum(value: unknown): value is api.PhotoAlbum {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    uuid.test(value.id) &&
+    "revision" in value &&
+    typeof value.revision === "number" &&
+    Number.isSafeInteger(value.revision) &&
+    value.revision >= 1 &&
+    "name" in value &&
+    typeof value.name === "string" &&
+    "starred" in value &&
+    typeof value.starred === "boolean" &&
+    "created_at" in value &&
+    timestamp(value.created_at) &&
+    "updated_at" in value &&
+    timestamp(value.updated_at) &&
+    (!("cover_asset_id" in value) ||
+      value.cover_asset_id == null ||
+      (typeof value.cover_asset_id === "string" && uuid.test(value.cover_asset_id))) &&
+    (!("deleted_at" in value) || value.deleted_at == null || timestamp(value.deleted_at))
+  );
+}
+
 async function readAlbum(response: Response, expectedID?: string): Promise<api.PhotoAlbum> {
-  const album = await response.json();
+  const album: unknown = await response.json();
   if (
-    !album ||
-    typeof album !== "object" ||
-    Array.isArray(album) ||
-    typeof album.id !== "string" ||
-    !uuid.test(album.id) ||
-    !Number.isSafeInteger(album.revision) ||
-    album.revision < 1 ||
+    !isAlbum(album) ||
     response.headers.get("ETag") !== `"${album.revision}"` ||
-    typeof album.name !== "string" ||
-    typeof album.starred !== "boolean" ||
-    !timestamp(album.created_at) ||
-    !timestamp(album.updated_at) ||
-    (album.cover_asset_id != null &&
-      (typeof album.cover_asset_id !== "string" || !uuid.test(album.cover_asset_id))) ||
-    (album.deleted_at != null && !timestamp(album.deleted_at)) ||
     (expectedID !== undefined && album.id !== expectedID)
   ) {
     throw new Error("Invalid album response.");

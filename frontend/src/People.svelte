@@ -32,7 +32,7 @@
     suggestionCounts,
     suggestionTitle,
     type People,
-  } from "./people.svelte.js";
+  } from "./peopleState.svelte.js";
   import { PhotoPreviewCache, faceCrop } from "./photoPreviewCache.js";
   let {
     people,

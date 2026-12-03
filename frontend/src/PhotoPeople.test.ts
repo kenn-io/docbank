@@ -208,21 +208,23 @@ it("searches again after a failed assignment and disables the picker throughout 
     .spyOn(api, "listPhotoFaces")
     .mockResolvedValue({ faces: [face], assertions: [], people: [] });
   let canonical = "";
-  const search = vi.spyOn(api, "listPeople").mockImplementation(async ({ query } = {}) => ({
-    items:
-      canonical && canonical.toLowerCase() === query?.trim().toLowerCase()
-        ? [
-            {
-              person_id: "person-new",
-              display_name: canonical,
-              state: "curated",
-              display_name_folded: canonical.toLowerCase(),
-              created_at: "2026-01-01T00:00:00Z",
-              revision: 1,
-            },
-          ]
-        : [],
-  }));
+  const search = vi
+    .spyOn(api, "listPeople")
+    .mockImplementation(async ({ query }: api.ListPeopleParams = {}) => ({
+      items:
+        canonical && canonical.toLowerCase() === query?.trim().toLowerCase()
+          ? [
+              {
+                person_id: "person-new",
+                display_name: canonical,
+                state: "curated",
+                display_name_folded: canonical.toLowerCase(),
+                created_at: "2026-01-01T00:00:00Z",
+                revision: 1,
+              },
+            ]
+          : [],
+    }));
   let fail!: (error: Error) => void;
   const write = vi
     .spyOn(api, "decidePhotoFace")
@@ -770,7 +772,7 @@ it.each(["exact", "absent", "broad", "case"])(
     const lost = vi.fn();
     const search = vi
       .spyOn(api, "listPeople")
-      .mockImplementation(async ({ query, cursor } = {}) => {
+      .mockImplementation(async ({ query, cursor }: api.ListPeopleParams = {}) => {
         if (!query) return { items: [] };
         if (!cursor)
           return {
@@ -918,15 +920,17 @@ it.each(["query", "Hidden scope"])(
       created_at: "2026-01-01T00:00:00Z",
     };
     let finish!: (page: api.PersonPage) => void;
-    vi.spyOn(api, "listPeople").mockImplementation(async ({ query, cursor } = {}) => {
-      if (access || cursor)
-        return new Promise((resolve) => {
-          finish = resolve;
-        });
-      return query === "Alex"
-        ? { items: [person], next_cursor: "tail", same_name_continues: true }
-        : { items: [{ ...person, display_name: "Bea", display_name_folded: "bea" }] };
-    });
+    vi.spyOn(api, "listPeople").mockImplementation(
+      async ({ query, cursor }: api.ListPeopleParams = {}) => {
+        if (access || cursor)
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        return query === "Alex"
+          ? { items: [person], next_cursor: "tail", same_name_continues: true }
+          : { items: [{ ...person, display_name: "Bea", display_name_folded: "bea" }] };
+      },
+    );
     const faces = new PhotoFaces("session", vi.fn(), false, undefined, access);
     await faces.load("version-a");
     render(PhotoPeople, { faces, session: "session" });
@@ -963,10 +967,12 @@ it.each(["unauthorized", "generic"])(
       assertions: [],
       people: [],
     });
-    const search = vi.spyOn(api, "listPeople").mockImplementation(async ({ query } = {}) => {
-      if (query === name) throw cause;
-      return { items: [] };
-    });
+    const search = vi
+      .spyOn(api, "listPeople")
+      .mockImplementation(async ({ query }: api.ListPeopleParams = {}) => {
+        if (query === name) throw cause;
+        return { items: [] };
+      });
     vi.spyOn(api, "decidePhotoFace").mockResolvedValue({ receipt_id: "receipt" });
     const lost = vi.fn();
     const faces = new PhotoFaces("session", lost);

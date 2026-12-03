@@ -1,5 +1,5 @@
 import * as generated from "./generated/docbank.js";
-import { canonicalQuery } from "./query.js";
+import { canonicalQueryBody } from "./query.js";
 import type { SnapshotPage } from "./snapshots.js";
 
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -44,7 +44,7 @@ export async function readQueryHighlights(
   signal: AbortSignal,
 ): Promise<string[]> {
   const raw = object(
-    await generated.previewQueryHighlights(JSON.parse(canonicalQuery(snapshot.query)), {
+    await generated.previewQueryHighlights(canonicalQueryBody(snapshot.query), {
       session,
       signal,
     }),

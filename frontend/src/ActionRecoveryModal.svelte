@@ -1,14 +1,3 @@
-<script module lang="ts">
-  import type { ActionJournalAccess, PersistedAction } from "./actionJournal.js";
-
-  export interface ActionRecoveryJournal extends ActionJournalAccess {
-    confirmResume(actionID: string): Promise<void>;
-    pause(): Promise<void>;
-    abandon(): Promise<void>;
-    discardUnsent(actionID: string): Promise<void>;
-  }
-</script>
-
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import CheckIcon from "@lucide/svelte/icons/check";
@@ -19,6 +8,7 @@
   import { encodeRecovery } from "./actionRecovery.js";
   import { runAction, type ActionProgress } from "./actionRunner.js";
   import { documentCount, tagChangeConsequence, tagChangeDone } from "./tagChangeText.js";
+  import type { ActionRecoveryJournal, PersistedAction } from "./actionJournal.js";
 
   interface Props {
     session: string;

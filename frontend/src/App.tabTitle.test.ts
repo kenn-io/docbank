@@ -10,7 +10,7 @@ import {
   photoMetadataResponse,
   storage,
 } from "./photo-test-fixtures.js";
-import { PhotoCull } from "./photoCull.svelte.js";
+import { PhotoCull } from "./photoCullState.svelte.js";
 import { photoCullStorage } from "./photoCullStorage.js";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import * as api from "./generated/docbank.js";

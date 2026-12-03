@@ -1,5 +1,5 @@
 import type { Node } from "./generated/docbank.js";
-import { fileTypeLabel } from "./FileTypeIcon.svelte";
+import { fileTypeLabel } from "./fileType.js";
 
 export type SortDirection = "asc" | "desc";
 export type SortField = "relevance" | "name" | "path" | "type" | "size" | "modified";

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { webURL, webPath } from "./web-path.js";
-  import VaultDrawer, { type SearchByMeaningSetup } from "./VaultDrawer.svelte";
+  import VaultDrawer from "./VaultDrawer.svelte";
+  import type { SearchByMeaningSetup } from "./searchByMeaning.js";
   import ToolPage from "./ToolPage.svelte";
   import ExportMenu from "./ExportMenu.svelte";
   import { reportAction, reportFailure, reportSearch } from "./action-events.js";
@@ -66,7 +67,8 @@
   import type { ExportInput } from "./exportState.js";
   import CollectionsDrawer from "./CollectionsDrawer.svelte";
   import FacetSidebar from "./FacetSidebar.svelte";
-  import FileTypeIcon, { fileTypeLabel } from "./FileTypeIcon.svelte";
+  import FileTypeIcon from "./FileTypeIcon.svelte";
+  import { fileTypeLabel } from "./fileType.js";
   import ManageTagsModal from "./ManageTagsModal.svelte";
   import type { BatchTagReceipt } from "./batch-tags.js";
   import ProcessingDialog from "./ProcessingDialog.svelte";
@@ -84,7 +86,7 @@
   import PhotoActionError from "./PhotoActionError.svelte";
   import { HiddenAccess } from "./hiddenAccess.svelte.js";
   import PeopleView from "./People.svelte";
-  import { People } from "./people.svelte.js";
+  import { People } from "./peopleState.svelte.js";
   import UserIcon from "@lucide/svelte/icons/user";
   import PhotoAlbumsIndex from "./PhotoAlbumsIndex.svelte";
   import { PhotoAlbums, missingAlbum, photoDragType } from "./photoAlbums.svelte.js";
@@ -114,7 +116,7 @@
   import { roleListLabel } from "./personRoles.js";
   import { resultColumns } from "./resultColumns.js";
   import ResultsPager from "./ResultsPager.svelte";
-  import SnapshotActions, { type SnapshotActionChoice } from "./SnapshotActions.svelte";
+  import SnapshotActions from "./SnapshotActions.svelte";
   import TagRunNotice from "./TagRunNotice.svelte";
   import { canonicalQuery, parseQuery, type Query } from "./query.js";
   import { readQueryHighlights } from "./queryHighlights.js";
@@ -168,7 +170,7 @@
     snapshotTargetRevision,
     visibleSnapshotOverlay,
   } from "./snapshotOverlays.js";
-  import { SnapshotWorkspace } from "./snapshotWorkspace.svelte.js";
+  import { SnapshotWorkspace, type SnapshotActionChoice } from "./snapshotWorkspace.svelte.js";
   import { type SnapshotOptions, type SnapshotRow } from "./snapshots.js";
   import {
     selectedSourceFromNode,

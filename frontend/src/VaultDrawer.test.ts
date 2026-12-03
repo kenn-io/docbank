@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
-import VaultDrawer, { type SearchByMeaningSetup } from "./VaultDrawer.svelte";
+import VaultDrawer from "./VaultDrawer.svelte";
+import type { SearchByMeaningSetup } from "./searchByMeaning.js";
 
 afterEach(() => {
   cleanup();

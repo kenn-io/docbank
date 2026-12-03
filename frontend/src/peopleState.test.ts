@@ -6,7 +6,7 @@ import {
   reviewFaces,
   suggestionCounts,
   suggestionTitle,
-} from "./people.svelte.js";
+} from "./peopleState.svelte.js";
 import * as api from "./generated/docbank.js";
 import { APIError } from "./api-transport.js";
 import {
