@@ -997,8 +997,8 @@ from an empty or non-empty timeline.
 ## Verify permanent audit evidence
 
 Choose **Settings → Protected folders** to check protection status. If nothing is
-protected, the section shows **No folders are protected** and skips
-verification. Otherwise, including when status cannot be read, Docbank runs the
+protected, the section shows **No folders are protected** and the command to protect a folder, and skips verification.
+Otherwise, including when status cannot be read, Docbank runs the
 vault-wide permanent audit verifier. It replays canonical audit history against
 the current node, version, membership, topology, tag, and provenance
 projections, then reads and recomputes SHA-256 for every unique blob retained
