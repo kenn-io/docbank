@@ -70,7 +70,7 @@ func TestVectorIndexPublicationPendingSkipsOversizedSource(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, source.Members, 9)
 
-	// Simulate large payload metadata without allocating the payloads.
+	// This metadata-only simulation avoids allocating large payloads.
 	_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER embedding_vector_sets_immutable_update`)
 	require.NoError(t, err)
 	for _, member := range source.Members {

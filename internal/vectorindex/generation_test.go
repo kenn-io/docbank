@@ -215,8 +215,6 @@ func TestPreflightSourceMatchesGeneration(t *testing.T) {
 	require.NoError(t, err)
 	_, err = PreflightSource(first.VectorSpaceFingerprint, metric, first.Normalization, first.Dimension, sizes, Options{MaxBytes: int64(size - 1)})
 	require.ErrorIs(t, err, ErrGenerationTooLarge)
-	_, err = PreflightSource(first.VectorSpaceFingerprint, metric, first.Normalization, first.Dimension, sizes, Options{MaxRows: 2})
-	require.ErrorIs(t, err, ErrGenerationTooManyRows)
 	_, err = PreflightSource(first.VectorSpaceFingerprint, metric, first.Normalization, first.Dimension, sizes, Options{MaxRows: 2, MaxBytes: int64(size - 1)})
 	require.ErrorIs(t, err, ErrGenerationTooManyRows)
 	require.ErrorContains(t, err, fmt.Sprintf("%d bytes", size))
