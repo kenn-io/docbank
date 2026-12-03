@@ -44,9 +44,12 @@ var postgresOnlyBackendIndexes = map[string]struct{ table, column string }{
 
 // Kit owns the vector-store bookkeeping tables, and its two backends lay them
 // out differently: sqlitevec keys rows by generation ordinal and vec0 rowid
-// with untyped document keys, while pgvector keys them by generation id and
-// stores halfvec embeddings. PostgreSQL setup adds them only when pgvector is
-// installed. The schema comparison checks their presence, not their columns;
-// Kit's store tests and the PostgreSQL migration-chain catalog check own their
-// shape.
+// with untyped document keys and keeps one chunk map, while pgvector keys
+// them by generation id and creates a halfvec chunk table per generation at
+// runtime. PostgreSQL setup adds its tables only when pgvector is installed.
+// The schema comparison checks their presence, not their columns; Kit's store
+// tests and the PostgreSQL migration-chain catalog check own their shape.
 var kitVectorStoreTables = []string{"vector_store_chunks", "vector_store_generations", "vector_store_stamps"}
+
+// kitPostgresVectorStoreTables are the Kit tables PostgreSQL setup installs.
+var kitPostgresVectorStoreTables = []string{"vector_store_generations", "vector_store_stamps"}

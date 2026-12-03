@@ -308,7 +308,11 @@ Sets whose payload is missing are reported as unavailable coverage that needs
 external re-embedding. Portable metadata never includes the index.
 
 On PostgreSQL, setup installs the `vector` extension when the server allows it
-and creates Kit's tables. Without pgvector, semantic and similar-document search
+and creates Kit's tables. Each generation then gets its own table and HNSW
+index, so an unscoped semantic search reads the nearest rows from that index
+instead of scanning every vector, and its results are approximate. This needs
+pgvector 0.8.0 or later for iterative index scans. SQLite searches exactly.
+Without pgvector, semantic and similar-document search
 report `index_unavailable` and the worker builds nothing. pgvector stores
 half-precision values, so face matching reads exact vectors from the retained
 sets instead.

@@ -132,17 +132,19 @@ func checkBackendSchemaPostgres(t *testing.T) {
 	assert.Equal(t, backendColumn{Kind: "text"}, left["vector_index_sets"].Columns["embed_gen"])
 	assert.NotContains(t, right["vector_index_sets"].Columns, "embed_gen")
 	delete(left["vector_index_sets"].Columns, "embed_gen")
-	// PostgreSQL has either all of Kit's tables or, without pgvector, none.
+	// PostgreSQL has either all of Kit's setup tables or, without pgvector,
+	// none.
 	pgvector := 0
 	for _, table := range kitVectorStoreTables {
 		assert.Contains(t, left, table, "stale Kit table exception")
 		if _, ok := right[table]; ok {
+			assert.Contains(t, kitPostgresVectorStoreTables, table, "PostgreSQL setup installs only Kit's bookkeeping tables")
 			pgvector++
 		}
 		delete(left, table)
 		delete(right, table)
 	}
-	assert.Contains(t, []int{0, len(kitVectorStoreTables)}, pgvector, "PostgreSQL has a partial Kit vector store")
+	assert.Contains(t, []int{0, len(kitPostgresVectorStoreTables)}, pgvector, "PostgreSQL has a partial Kit vector store")
 
 	for table, reason := range sqliteOnlyBackendTables {
 		assert.Contains(t, left, table, "stale table exception: %s", reason)

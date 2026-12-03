@@ -17,8 +17,9 @@ import (
 )
 
 // The vector index stores rows through Kit's vector stores: sqlitevec vec0
-// tables on SQLite and pgvector halfvec rows on PostgreSQL. One Kit document
-// is one canonical vector set; its chunks are the set's rows in row order.
+// tables on SQLite, and on PostgreSQL one pgvector table with an HNSW index
+// per generation. One Kit document is one canonical vector set; its chunks are
+// the set's rows in row order.
 const (
 	vectorStorePrefix    = "vector_store"
 	vectorIndexSetsTable = "vector_index_sets"
@@ -68,7 +69,7 @@ func (s *Store) vectorStore(ctx context.Context) (*vectorStore, error) {
 func (s *Store) openVectorStore(ctx context.Context) (*vectorStore, error) {
 	if s.postgresSchema != "" {
 		var installed bool
-		if err := s.db.QueryRowContext(ctx, `SELECT to_regclass('vector_store_chunks') IS NOT NULL`).Scan(&installed); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT to_regclass('vector_store_generations') IS NOT NULL`).Scan(&installed); err != nil {
 			return nil, fmt.Errorf("checking postgres vector index tables: %w", err)
 		}
 		if !installed {
@@ -76,7 +77,7 @@ func (s *Store) openVectorStore(ctx context.Context) (*vectorStore, error) {
 		}
 		pg, err := pgvector.New[int64, string](ctx, s.db, pgvector.Schema{
 			DocsTable: vectorIndexSetsTable, IDColumn: "set_key", ContentColumn: "content",
-			RevisionColumn: "revision", Prefix: vectorStorePrefix, SharedChunks: true,
+			RevisionColumn: "revision", Prefix: vectorStorePrefix,
 			Begin: func(ctx context.Context, _ *sql.TxOptions) (*sql.Tx, error) {
 				return s.writeDB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 			},
@@ -280,9 +281,19 @@ func (v *vectorStore) setVectors(ctx context.Context, q metadataQuerier, generat
 	result := make(map[int64][][]float32, len(setKeys))
 	if v.pg != nil {
 		indexed := make(map[int64]map[int][]float32)
-		err := queryInChunks(ctx, q, `SELECT c.doc_key, c.chunk_index, c.embedding::text FROM vector_store_chunks c
-			JOIN vector_store_generations g ON g.id=c.generation_id
-			WHERE g.gen_key=$1 AND c.doc_key IN (`, setKeys, func(rows *sql.Rows) error {
+		// Kit names each generation's chunk table after its generation ID and
+		// drops it when the generation is reclaimed.
+		var table sql.NullString
+		err := q.QueryRowContext(ctx, `SELECT to_regclass(format('%s_chunks_g%s', $1::text, id))::text
+			FROM vector_store_generations WHERE gen_key=$2`, vectorStorePrefix, generationID).Scan(&table)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !table.Valid {
+			return result, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		err = queryInChunks(ctx, q, `SELECT c.doc_key, c.chunk_index, c.embedding::text FROM `+table.String+` c
+			WHERE c.doc_key IN (`, setKeys, func(rows *sql.Rows) error {
 			var key int64
 			var index int
 			var literal string
@@ -298,7 +309,7 @@ func (v *vectorStore) setVectors(ctx context.Context, q metadataQuerier, generat
 			}
 			indexed[key][index] = row
 			return nil
-		}, generationID)
+		})
 		if err != nil {
 			return nil, err
 		}

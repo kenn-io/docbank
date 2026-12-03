@@ -74,10 +74,14 @@ func TestGrantRuntimePostgres(t *testing.T) {
 	exec(runtime, "UPDATE documents.document_event_heads SET content_version_id=content_version_id")
 
 	exec(runtime, "CREATE TEMP TABLE scratch (id int)")
+	// The vector index creates and drops its own per-generation tables, but
+	// the runtime cannot change tables setup created.
+	exec(runtime, "CREATE TABLE documents.vector_scratch (id int); DROP TABLE documents.vector_scratch")
 	for _, query := range []string{
 		"UPDATE documents.vault_metadata SET schema_version=schema_version",
 		"DELETE FROM documents.vault_metadata",
-		"CREATE TABLE documents.forbidden (id int)",
+		"DROP TABLE documents.document_event_heads",
+		"ALTER TABLE documents.document_event_heads ADD COLUMN forbidden int",
 		"SELECT * FROM unrelated.data",
 	} {
 		_, err := runtime.ExecContext(ctx, query)

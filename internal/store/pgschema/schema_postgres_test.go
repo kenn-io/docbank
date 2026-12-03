@@ -163,7 +163,6 @@ func TestRuntimeCannotChangeSchema(t *testing.T) {
 	_, err = Validate(t.Context(), setup, cfg)
 	require.Error(t, err, "the owner must not be accepted as a runtime credential")
 	for _, tc := range []struct{ name, grant, revoke string }{
-		{"schema create", "GRANT CREATE ON SCHEMA documents TO ", "REVOKE CREATE ON SCHEMA documents FROM "},
 		{"identity write", "GRANT UPDATE ON documents.vault_metadata TO ", "REVOKE UPDATE ON documents.vault_metadata FROM "},
 		{"identity column write", "GRANT UPDATE(vault_uid) ON documents.vault_metadata TO ", "REVOKE UPDATE(vault_uid) ON documents.vault_metadata FROM "},
 		{"owner membership", "GRANT " + quotedOwner + " TO ", "REVOKE " + quotedOwner + " FROM "},

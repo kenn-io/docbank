@@ -468,15 +468,19 @@ DDL or the migration chain. After migrations, setup runs
 extension exists, applies `pgschema/vector_store.sql` into the vault schema.
 A server without pgvector still sets up and opens; the Store then reports
 `ErrVectorIndexBackendUnavailable`, and semantic search reports
-`index_unavailable`. Kit's tables use shared chunk storage, so runtime
-credentials never run DDL. `vector_index_sets` is Kit's documents table and is
+`index_unavailable`. Kit's pgvector store creates a
+`vector_store_chunks_g<id>` table with a fixed-length `halfvec` column and an
+HNSW index when the worker registers a generation, and drops it on reclaim.
+The runtime role runs that DDL, so `GrantPostgresRuntime` grants it schema
+`CREATE` and `REFERENCES` on `vector_index_sets`. It owns only those tables;
+PostgreSQL lets only an owner alter or drop the rest of the catalog.
+`vector_index_sets` is Kit's documents table and is
 part of the canonical DDL, so catalog validation does not depend on the
 extension. See [Vector index](../architecture/document-processing.md#vector-index)
 for the behavior.
 
 `Validate` only reads. Its runtime role must be separate from the owner, unable
-to assume the owner role, and lack schema `CREATE` and identity-table write
-privileges. Validation checks the current role and every role the session login
+to assume the owner role, and lack identity-table write privileges. Validation checks the current role and every role the session login
 can assume, including indirect memberships. `NOINHERIT` alone does not prevent
 `SET ROLE`; PostgreSQL's [role privilege checks](https://www.postgresql.org/docs/16/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
 resolve those grants. The operator provisions both roles. `Setup` and

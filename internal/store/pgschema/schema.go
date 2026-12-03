@@ -157,7 +157,8 @@ func setup(ctx context.Context, db *sql.DB, c Config, chain []migration, upgrade
 
 // Validate reads an installed schema through a runtime role. It performs no
 // DDL, grants or repairs. The runtime may read the identity, but must neither
-// own the schema, assume its owner role, create objects nor change the identity.
+// own the schema, assume its owner role nor change the identity. It may create
+// objects: Kit's pgvector store adds a table per embedding generation.
 func Validate(ctx context.Context, db *sql.DB, c Config) (uuid.UUID, error) {
 	if migrationLoadErr != nil {
 		return uuid.Nil(), migrationLoadErr
@@ -181,22 +182,19 @@ func validate(ctx context.Context, db *sql.DB, c Config, chain []migration) (uui
 		return uuid.Nil(), err
 	}
 	var owner string
-	var canCreate, canAssumeOwner bool
+	var canAssumeOwner bool
 	// SET ROLE follows session_user, even if the pool changed current_user.
 	// PostgreSQL resolves indirect SET grants and inherited object privileges.
 	// Ownership survives revoked object ACLs; reject owner membership for both
 	// identities independently. MEMBER includes indirect role memberships.
 	if err := tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(nspowner),
-		EXISTS(SELECT 1 FROM pg_roles r
-			WHERE (r.rolname=current_user OR pg_has_role(session_user, r.oid, 'SET'))
-			AND has_schema_privilege(r.oid, n.oid, 'CREATE')),
 		pg_has_role(current_user, nspowner, 'MEMBER')
 			OR pg_has_role(session_user, nspowner, 'MEMBER')
-		FROM pg_namespace n WHERE nspname=$1`, c.Schema).Scan(&owner, &canCreate, &canAssumeOwner); err != nil {
+		FROM pg_namespace n WHERE nspname=$1`, c.Schema).Scan(&owner, &canAssumeOwner); err != nil {
 		return uuid.Nil(), fmt.Errorf("read postgres metadata schema: %w", err)
 	}
-	if owner != c.SchemaOwner || canCreate || canAssumeOwner {
-		return uuid.Nil(), errors.New("postgres metadata requires a separate runtime role without schema ownership or CREATE")
+	if owner != c.SchemaOwner || canAssumeOwner {
+		return uuid.Nil(), errors.New("postgres metadata requires a separate runtime role without schema ownership")
 	}
 	installed, err := readIdentity(ctx, tx, c)
 	if err != nil {

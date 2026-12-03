@@ -33,8 +33,10 @@ names, and a new vault directory under an existing parent. It installs the
 catalog if needed and publishes a private root with the matching primary
 ownership marker. Call `GrantPostgresRuntime(ctx, owner, catalog, runtimeRole)`
 with the embedded application's runtime login before opening. This grants the
-login access to read and write catalog data and execute its routines. Setup and
-restore retain control of the catalog identity and schema changes. Repeat the
+login access to read and write catalog data and execute its routines. It also
+lets the login create tables in the vault schema: the vector index adds one
+table and HNSW index per embedding generation. Setup and restore retain control
+of the catalog identity and of every table they create. Repeat the
 call after an upgrade to apply the grants to the current schema.
 
 The database operator provides the login and its database privileges. Docbank
