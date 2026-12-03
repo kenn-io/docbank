@@ -135,8 +135,9 @@ func validBrowserOriginAddress(address string) bool {
 // responseError distinguishes an HTTP response from transport failure while
 // preserving the existing typed API error through Unwrap.
 type responseError struct {
-	status int
-	err    error
+	status   int
+	err      error
+	readBody bool
 }
 
 func (e *responseError) Error() string { return e.err.Error() }
@@ -479,7 +480,7 @@ func decodeErrorLimit(resp *http.Response, limit int64) error {
 	var e api.Error
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return &responseError{status: resp.StatusCode, err: fmt.Errorf("reading daemon error response: %w", err)}
+		return &responseError{status: resp.StatusCode, err: fmt.Errorf("reading daemon error response: %w", err), readBody: true}
 	}
 	if int64(len(body)) > limit {
 		return &responseError{status: resp.StatusCode,

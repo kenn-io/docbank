@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -48,7 +49,11 @@ type fixture struct {
 	truncateReceipt atomic.Bool
 	// listings counts cursor list requests. In watch mode every scan with
 	// files to push makes one before it reads any file.
-	listings atomic.Int64
+	listings          atomic.Int64
+	stallListings     atomic.Int64
+	truncateListing   atomic.Int64
+	resetErrorListing atomic.Bool
+	malformedListing  atomic.Bool
 	// onListing runs after each cursor list request is counted, with the count.
 	onListing atomic.Pointer[func(listings int64)]
 	// afterDroppedCommit runs once the daemon has answered a dropped upload,
@@ -121,6 +126,38 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 			if hook := f.onListing.Load(); hook != nil {
 				(*hook)(listings)
 			}
+			if status := f.truncateListing.Swap(0); status != 0 {
+				hijacker, ok := w.(http.Hijacker)
+				if !assert.True(t, ok) {
+					return
+				}
+				conn, buffered, err := hijacker.Hijack()
+				if !assert.NoError(t, err) {
+					return
+				}
+				_, err = fmt.Fprintf(buffered, "HTTP/1.1 %d Error\r\nContent-Length: 20\r\n\r\npartial", status)
+				assert.NoError(t, err)
+				assert.NoError(t, buffered.Flush())
+				assert.NoError(t, conn.Close())
+				return
+			}
+			if f.stallListings.Load() > 0 {
+				f.stallListings.Add(-1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"items":[`)
+				flusher, ok := w.(http.Flusher)
+				if !assert.True(t, ok) {
+					return
+				}
+				flusher.Flush()
+				<-r.Context().Done()
+				return
+			}
+			if f.malformedListing.Swap(false) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"items":[`)
+				return
+			}
 		}
 		if r.URL.Path == "/api/v1/push/uploads" {
 			f.uploads.Add(1)
@@ -185,9 +222,29 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 	// The daemon accepts only loopback Host headers; the in-memory network
 	// accepts any address.
 	f.baseURL = "http://127.0.0.1"
-	f.dial = transport.DialContext
+	f.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := transport.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &resetListingConn{Conn: conn, reset: &f.resetErrorListing}, nil
+	}
 	f.connection = f.connect(t)
 	return f
+}
+
+type resetListingConn struct {
+	net.Conn
+
+	reset *atomic.Bool
+}
+
+func (c *resetListingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if bytes.Contains(p[:n], []byte("partial")) && c.reset.Swap(false) {
+		return n, syscall.ECONNRESET
+	}
+	return n, err //nolint:wrapcheck // Preserve the underlying reader's errors, including io.EOF.
 }
 
 // connect opens a new push connection to the fixture daemon.
@@ -1240,6 +1297,104 @@ func TestPushWatchSeesTrashAndPurgeAfterStartup(t *testing.T) {
 		require.NoError(t, err)
 		touch()
 		assert.Equal(t, "added", next(t, events, "an upload"), "a purged document's file is imported again")
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
+
+func TestPushCursorAnswerFailures(t *testing.T) {
+	for _, fault := range []string{"stalled", "cancelled", "cut short", "reset error", "complete but unreadable", "cut-short 401"} {
+		t.Run(fault, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				switch fault {
+				case "stalled", "cancelled":
+					f.stallListings.Store(1)
+				case "cut short":
+					f.truncateListing.Store(http.StatusOK)
+				case "reset error":
+					f.resetErrorListing.Store(true)
+					f.truncateListing.Store(http.StatusBadRequest)
+				case "complete but unreadable":
+					f.malformedListing.Store(true)
+				case "cut-short 401":
+					f.truncateListing.Store(http.StatusUnauthorized)
+				}
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("first"), 0600))
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { _, err := executePush(ctx, f.connection, options(dir)); done <- err }()
+				if fault == "cancelled" {
+					synctest.Wait()
+					require.EqualValues(t, 1, f.listings.Load())
+					cancel()
+				}
+				var err error
+				select {
+				case err = <-done:
+				case <-time.After(5*time.Minute + time.Second):
+					t.Fatal("push waited for a cursor answer")
+				}
+				require.Error(t, err)
+				switch fault {
+				case "stalled":
+					require.True(t, daemonconn.IsTransportError(err), "%v", err)
+					require.ErrorContains(t, err, "stopped responding")
+				case "cancelled":
+					require.ErrorIs(t, err, context.Canceled)
+					require.NotContains(t, err.Error(), "stopped responding")
+				case "cut short", "reset error":
+					require.True(t, retryable(err), "%v", err)
+					require.False(t, daemonconn.IsResponseDecodeError(err), "%v", err)
+					if fault == "reset error" {
+						require.False(t, f.resetErrorListing.Load(), "the response body was reset")
+					}
+				case "complete but unreadable":
+					require.True(t, daemonconn.IsResponseDecodeError(err), "%v", err)
+				case "cut-short 401":
+					status, ok := daemonconn.ResponseStatus(err)
+					require.True(t, ok)
+					require.Equal(t, http.StatusUnauthorized, status)
+					require.True(t, stopsRun(err))
+				}
+				require.Zero(t, f.uploads.Load())
+			})
+		})
+	}
+}
+
+func TestPushWatchResumesAfterCursorAnswerStalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.txt")
+		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+		opts := options(dir)
+		opts.Watch = true
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		events := make(chan string, 4)
+		opts.Progress = func(_ string, outcome string) error { events <- outcome; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+		require.Equal(t, "added", next(t, events, "initial upload"))
+		f.stallListings.Store(1)
+		require.NoError(t, os.WriteFile(file, []byte("second"), 0600))
+		select {
+		case <-events:
+		case err := <-done:
+			t.Fatalf("watch stopped: %v", err)
+		case <-time.After(5*time.Minute + time.Second):
+			t.Fatal("watch did not resume")
+		}
+		node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
+		require.NoError(t, err)
+		require.Equal(t, "second", readNode(t, f, node.ID))
+		require.Zero(t, f.stallListings.Load())
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
 	})
