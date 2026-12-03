@@ -536,7 +536,10 @@
   function openDocsPage(page: DocsPage | null) {
     navOpen = false;
     if (docsPage === page) return;
+    const leavingSettings = docsPage === "settings";
     pushPhotoHistory(null, `${page ? `/${page}` : "/"}${location.search}${location.hash}`);
+    // Settings replaces the fragment with its section name; the kept query returns with the page.
+    if (leavingSettings && savedQueryDraft) replaceQueryURL(savedQueryDraft);
   }
   const leavePage = () => openDocsPage(null);
   let settingsSection = $state(settingsSectionFromHash(location.hash));

@@ -314,6 +314,16 @@ it("restores Settings sections through browser history", async () => {
   await screen.findByText("No documents yet");
 });
 
+it("keeps the kept query in the URL after returning from Settings", async () => {
+  serveSettings(start("/", `&query=${encodeURIComponent(JSON.stringify(query))}`));
+  await screen.findByRole("button", { name: "Settings" });
+  await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("main", { name: "Settings" });
+  await fireEvent.click(screen.getByRole("button", { name: "All files" }));
+  await waitFor(() => expect(screen.queryByRole("main", { name: "Settings" })).toBeNull());
+  expect(new URLSearchParams(location.hash.slice(1)).has("query")).toBe(true);
+});
+
 it("opens the section named by a System link again", async () => {
   serveSettings(start());
   await screen.findByText("No documents yet");

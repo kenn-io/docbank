@@ -306,6 +306,23 @@ it("clears completed backup status when the configured folder changes", async ()
   expect(screen.queryByText(/^Backed up /)).toBeNull();
 });
 
+it("names the configured folder beside Back up now while another is being typed", async () => {
+  serve({
+    "GET /api/v1/settings": () =>
+      Response.json({ backup_folder: "/srv/a", date_search_timezone: "" }),
+    "GET /api/v1/backup/schedule": () => Response.json(schedule()),
+    "POST /api/v1/backup/snapshots": () =>
+      Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z", files: 3 }),
+  });
+  open();
+  await screen.findByRole("button", { name: "Back up now" });
+  expect(screen.getByText("Backs up to /srv/a")).toBeTruthy();
+  await fireEvent.input(screen.getByLabelText("Folder"), { target: { value: "/srv/b" } });
+  expect(screen.getByText("Backs up to /srv/a until you set up the new folder")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
+  expect((await screen.findByText(/^Backed up /)).textContent).toMatch(/ to \/srv\/a$/);
+});
+
 it("discards an in-flight backup result after the folder changes", async () => {
   let finish: (response: Response) => void = () => {};
   serve({
