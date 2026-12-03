@@ -99,7 +99,6 @@
     restarting = true;
     restartError = "";
     restartHint = "";
-    restartStarted = false;
     try {
       await generated.restartForSettings({ session });
       restartStarted = true;
