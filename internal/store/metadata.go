@@ -1625,7 +1625,8 @@ func validateExtractedTextRecord(v metadataExtractedText) error {
 	return validateMetadataTime("extracted text extracted_at", v.ExtractedAt)
 }
 
-func validateMetadataTime(field, value string) error {
+// ValidateMetadataTime checks the canonical UTC encoding used by stored metadata.
+func ValidateMetadataTime(field, value string) error {
 	parsed, err := time.Parse(timestampLayout, value)
 	if err != nil {
 		return fmt.Errorf("invalid %s: %w", field, err)
@@ -1634,6 +1635,10 @@ func validateMetadataTime(field, value string) error {
 		return fmt.Errorf("invalid %s: timestamp is not canonical UTC", field)
 	}
 	return nil
+}
+
+func validateMetadataTime(field, value string) error {
+	return ValidateMetadataTime(field, value)
 }
 
 func validateProvenanceTime(value string) error {

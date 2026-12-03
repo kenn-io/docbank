@@ -538,7 +538,7 @@ function delayedReplyFixture(isDelayed: (url: string, init?: RequestInit) => boo
     if (url === "/api/v1/nodes/3") return json(file);
     if (url === "/api/v1/nodes/3/tags?limit=1000&offset=0")
       return json({ items: [tax], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/trash?limit=1000&offset=0")
+    if (url === "/api/v1/trash?limit=100")
       return json({ items: [trashed], total: 1, limit: 1000, offset: 0 });
     if (
       new URL(url, window.location.href).pathname === "/api/daemon/web-session" &&

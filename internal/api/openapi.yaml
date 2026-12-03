@@ -22227,6 +22227,13 @@ components:
         limit:
           format: int64
           type: integer
+        next_id:
+          description: ID to use as after_id for the next page
+          format: int64
+          type: integer
+        next_trashed_at:
+          description: Timestamp to use as after_trashed_at for the next page
+          type: string
         offset:
           format: int64
           type: integer
@@ -34108,20 +34115,40 @@ paths:
     get:
       operationId: listTrash
       parameters:
-        - explode: false
+        - description: Maximum items to return; 0 returns all roots without grouping
+          explode: false
           in: query
           name: limit
           schema:
             default: 0
+            description: Maximum items to return; 0 returns all roots without grouping
             format: int64
             maximum: 1000
             minimum: 0
             type: integer
-        - explode: false
+        - description: Number of items to skip; cannot be combined with after_trashed_at and after_id
+          explode: false
           in: query
           name: offset
           schema:
             default: 0
+            description: Number of items to skip; cannot be combined with after_trashed_at and after_id
+            format: int64
+            minimum: 0
+            type: integer
+        - description: Timestamp from next_trashed_at; supply with after_id and a positive limit
+          explode: false
+          in: query
+          name: after_trashed_at
+          schema:
+            description: Timestamp from next_trashed_at; supply with after_id and a positive limit
+            type: string
+        - description: ID from next_id; supply with after_trashed_at and a positive limit
+          explode: false
+          in: query
+          name: after_id
+          schema:
+            description: ID from next_id; supply with after_trashed_at and a positive limit
             format: int64
             minimum: 0
             type: integer

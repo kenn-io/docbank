@@ -396,6 +396,30 @@ type TrashItem struct {
 func (s *Store) TrashedRootsPage(
 	ctx context.Context, limit, offset int,
 ) ([]TrashItem, int, error) {
+	return s.trashedRootsPage(ctx, limit, offset, nil)
+}
+
+// TrashCursor identifies the last row of a newest-first trash page.
+type TrashCursor struct {
+	TrashedAt string
+	ID        int64
+}
+
+// TrashedRootsAfter lists rows following a cursor, with the total and whether
+// another page exists in the same snapshot.
+func (s *Store) TrashedRootsAfter(ctx context.Context, limit int, after TrashCursor) ([]TrashItem, int, bool, error) {
+	items, total, err := s.trashedRootsPage(ctx, limit, 0, &after)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	more := len(items) > limit
+	if more {
+		items = items[:limit]
+	}
+	return items, total, more, nil
+}
+
+func (s *Store) trashedRootsPage(ctx context.Context, limit, offset int, after *TrashCursor) ([]TrashItem, int, error) {
 	if limit < 1 || limit > maxTrashPageSize {
 		return nil, 0, fmt.Errorf(
 			"trash limit must be between 1 and %d", maxTrashPageSize)
@@ -427,13 +451,20 @@ func (s *Store) TrashedRootsPage(
 		WHERE n.trash_name IS NOT NULL`).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting trash: %w", err)
 	}
-	rows, err := tx.QueryContext(ctx,
-		grouped+`SELECT `+nodeCols+`, COALESCE(g.asset_id, ''),
+	query :=
+		grouped + `SELECT ` + nodeCols + `, COALESCE(g.asset_id, ''),
 (SELECT COUNT(*) FROM photo_files member JOIN nodes file ON file.id=member.node_id WHERE member.asset_id=g.asset_id AND file.trashed_at IS NOT NULL), g.latest_trash
- FROM `+nodeFrom+` JOIN groups g ON g.id=n.id
-		 WHERE g.representative=1
-		 ORDER BY g.latest_trash DESC, n.id DESC LIMIT $1 OFFSET $2`,
-		limit, offset)
+ FROM ` + nodeFrom + ` JOIN groups g ON g.id=n.id
+		 WHERE g.representative=1`
+	args := []any{limit, offset}
+	if after != nil {
+		args = []any{after.TrashedAt, after.ID, limit + 1}
+		query += ` AND (g.latest_trash < $1 OR (g.latest_trash = $1 AND n.id < $2))`
+		query += ` ORDER BY g.latest_trash DESC, n.id DESC LIMIT $3`
+	} else {
+		query += ` ORDER BY g.latest_trash DESC, n.id DESC LIMIT $1 OFFSET $2`
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing trash page: %w", err)
 	}

@@ -16069,8 +16069,10 @@ func (c *Client) ListTrash(ctx context.Context, options *ListTrashRequestOptions
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"limit":  {Style: "form", Explode: &[]bool{false}[0]},
-		"offset": {Style: "form", Explode: &[]bool{false}[0]},
+		"after_id":         {Style: "form", Explode: &[]bool{false}[0]},
+		"after_trashed_at": {Style: "form", Explode: &[]bool{false}[0]},
+		"limit":            {Style: "form", Explode: &[]bool{false}[0]},
+		"offset":           {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/trash",
@@ -29436,8 +29438,17 @@ type ListTagNodesQuery struct {
 }
 
 type ListTrashQuery struct {
-	Limit  *int64 `json:"limit,omitempty"`
+	// Limit Maximum items to return; 0 returns all roots without grouping
+	Limit *int64 `json:"limit,omitempty"`
+
+	// Offset Number of items to skip; cannot be combined with after_trashed_at and after_id
 	Offset *int64 `json:"offset,omitempty"`
+
+	// AfterTrashedAt Timestamp from next_trashed_at; supply with after_id and a positive limit
+	AfterTrashedAt *string `json:"after_trashed_at,omitempty"`
+
+	// AfterID ID from next_id; supply with after_trashed_at and a positive limit
+	AfterID *int64 `json:"after_id,omitempty"`
 }
 
 type UploadFileQuery struct {

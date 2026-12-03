@@ -598,8 +598,9 @@ reclaim packed space, or erase permanent audited history.
 
 ## Restore from recoverable trash
 
-Open the **Trash** page at `/trash` in the Documents sidebar to see the newest
-1,000 independently restorable roots. Each entry shows its name, kind, node ID,
+Open the **Trash** page at `/trash` in the Documents sidebar to see independently
+restorable roots, 100 per page. Use **Previous** and **Next** to browse them.
+Each entry shows its name, kind, node ID,
 revision, trash time, and logical size for files. A folder entry represents the
 complete subtree that left the live tree in that trash operation.
 
@@ -613,7 +614,7 @@ this browser trashed the item, and counts the files of a photo group. Choose
 
 If the revision changed, the notice shows the error and the item stays on the
 page. After a successful restore, the browser removes the item from the trash
-page and reloads the current view.
+page and reloads the same trash page, or page 1 if that page became empty.
 
 The browser cannot empty trash. Permanent tree-metadata deletion, subsequent
 garbage collection, and packed-space reclamation stay CLI or
@@ -1352,9 +1353,9 @@ history, logs, screenshots, issue trackers, or chat.
 
 ## Current limits
 
-Folder, tag, search, and recoverable-trash views show at most 1,000 rows and
+Folder, tag, and search views show at most 1,000 rows and
 tell you when more exist. Use CLI or HTTP pagination to list complete folders,
-tags, and trash. Search has no continuation cursor; narrow incomplete results
+and tags. Search has no continuation cursor; narrow incomplete results
 as described in [Searching](searching.md#how-do-i-handle-incomplete-results).
 It uses the same name and verified-text matching rules as `docbank search`.
 Results start in the API's relevance ranking, and choosing **Document**,
