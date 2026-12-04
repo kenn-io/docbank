@@ -1494,8 +1494,6 @@ daemon this CLI can use, the output is
 `{"available":false,"reason":"daemon_unavailable"}`. The report starts no daemon
 and makes no changes. Start or restart the daemon to use the current CLI.
 
-Not in the latest release yet.
-
 To switch consented processing profiles to an embedding server instead, pass
 its URL, model, and vector width without `--server`:
 
