@@ -777,13 +777,13 @@ func TestLocalTextReportCLI(t *testing.T) {
 				assert.Equal(t, http.MethodPost, r.Method)
 				var body api.LocalTextPlanRequest
 				if assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
-					assert.Equal(t, api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "https://user:pw@example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}, body)
+					assert.Equal(t, api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "https://user:pw@192.0.2.1/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}, body)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, err := io.WriteString(w, tc.response)
 				assert.NoError(t, err)
 			})
-			out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "https://user:pw@example.com/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
+			out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "https://user:pw@192.0.2.1/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
 			require.NoError(t, err)
 			require.JSONEq(t, tc.want, out)
 		})
