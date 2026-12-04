@@ -920,13 +920,29 @@ func TestHostedWebUploadLifecycleAndIsolation(t *testing.T) {
 	conn := f.dialHostedUpload(f.webTS.URL, token, nil, "")
 
 	type wsResp struct {
-		Type        string             `json:"type"`
-		RequestID   string             `json:"request_id"`
-		Status      int                `json:"status"`
-		Code        string             `json:"code"`
-		Detail      string             `json:"detail"`
-		ApprovalURL string             `json:"approval_url"`
-		Receipt     *api.UploadReceipt `json:"receipt"`
+		Type         string             `json:"type"`
+		RequestID    string             `json:"request_id"`
+		VerifiedSize int64              `json:"verified_size"`
+		Status       int                `json:"status"`
+		Code         string             `json:"code"`
+		Detail       string             `json:"detail"`
+		ApprovalURL  string             `json:"approval_url"`
+		Receipt      *api.UploadReceipt `json:"receipt"`
+	}
+	readTerminal := func(reqID string) wsResp {
+		t.Helper()
+		var lastForwarded int64
+		for {
+			var out wsResp
+			require.NoError(t, wsjson.Read(t.Context(), conn, &out))
+			if out.Type == "upload_progress" {
+				assert.Equal(t, reqID, out.RequestID)
+				assert.Greater(t, out.VerifiedSize, lastForwarded)
+				lastForwarded = out.VerifiedSize
+				continue
+			}
+			return out
+		}
 	}
 
 	content := []byte("hosted upload payload\n")
@@ -1007,7 +1023,7 @@ func TestHostedWebUploadLifecycleAndIsolation(t *testing.T) {
 		require.Equal(t, "ready", msg.Type)
 		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, content))
 		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": reqID}))
-		require.NoError(t, wsjson.Read(t.Context(), conn, &msg))
+		msg = readTerminal(reqID)
 		require.Equal(t, "receipt", msg.Type)
 		require.NotNil(t, msg.Receipt)
 		assert.Equal(t, wantStatus, msg.Receipt.Status)
@@ -1035,7 +1051,7 @@ func TestHostedWebUploadLifecycleAndIsolation(t *testing.T) {
 	require.Equal(t, "ready", msg.Type)
 	require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, nestedContent))
 	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "req-nested"}))
-	require.NoError(t, wsjson.Read(t.Context(), conn, &msg))
+	msg = readTerminal("req-nested")
 	require.Equal(t, "receipt", msg.Type)
 	require.NotNil(t, msg.Receipt)
 	assert.Equal(t, "added", msg.Receipt.Status)
@@ -1093,7 +1109,7 @@ func TestHostedWebUploadLifecycleAndIsolation(t *testing.T) {
 		require.Equal(t, "ready", msg.Type)
 		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, payload))
 		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": reqID}))
-		require.NoError(t, wsjson.Read(t.Context(), conn, &msg))
+		msg = readTerminal(reqID)
 		assert.Equal(t, "error", msg.Type, tc.mode)
 		assert.Equal(t, tc.wantStatus, msg.Status, tc.mode)
 		assert.Equal(t, tc.wantCode, msg.Code, tc.mode)
@@ -1219,14 +1235,47 @@ func TestHostedWebUploadCollisionSuffixedAndRenamedReceipts(t *testing.T) {
 		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, second))
 		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": reqID}))
 		var out struct {
+			Type         string             `json:"type"`
+			RequestID    string             `json:"request_id"`
+			VerifiedSize int64              `json:"verified_size"`
+			Status       int                `json:"status"`
+			Code         string             `json:"code"`
+			Detail       string             `json:"detail"`
+			Receipt      *api.UploadReceipt `json:"receipt"`
+		}
+		var lastForwarded int64
+		for {
+			out = struct {
+				Type         string             `json:"type"`
+				RequestID    string             `json:"request_id"`
+				VerifiedSize int64              `json:"verified_size"`
+				Status       int                `json:"status"`
+				Code         string             `json:"code"`
+				Detail       string             `json:"detail"`
+				Receipt      *api.UploadReceipt `json:"receipt"`
+			}{}
+			require.NoError(t, wsjson.Read(t.Context(), conn, &out))
+			if out.Type == "upload_progress" {
+				assert.Equal(t, reqID, out.RequestID)
+				assert.Greater(t, out.VerifiedSize, lastForwarded)
+				lastForwarded = out.VerifiedSize
+				continue
+			}
+			break
+		}
+		return struct {
 			Type    string             `json:"type"`
 			Status  int                `json:"status"`
 			Code    string             `json:"code"`
 			Detail  string             `json:"detail"`
 			Receipt *api.UploadReceipt `json:"receipt"`
+		}{
+			Type:    out.Type,
+			Status:  out.Status,
+			Code:    out.Code,
+			Detail:  out.Detail,
+			Receipt: out.Receipt,
 		}
-		require.NoError(t, wsjson.Read(t.Context(), conn, &out))
-		return out
 	}
 
 	added := sendUpload("req-collide-1")

@@ -67,6 +67,24 @@ func (b *stallingReceiptBody) Read(p []byte) (int, error) {
 
 func (b *stallingReceiptBody) Close() error { return nil }
 
+func readHostedUploadTerminal(t *testing.T, conn *websocket.Conn, requestID string) (webUploadMessage, []int64) {
+	t.Helper()
+	var progress []int64
+	var prev int64
+	for {
+		var msg webUploadMessage
+		require.NoError(t, wsjson.Read(t.Context(), conn, &msg))
+		if msg.Type == "upload_progress" {
+			assert.Equal(t, requestID, msg.RequestID)
+			assert.Greater(t, msg.VerifiedSize, prev)
+			prev = msg.VerifiedSize
+			progress = append(progress, msg.VerifiedSize)
+			continue
+		}
+		return msg, progress
+	}
+}
+
 func hostedUploadTestRequest(requestID, name string, payload []byte) hostedWebUploadRequest {
 	sum := sha256.Sum256(payload)
 	return hostedWebUploadRequest{
@@ -145,8 +163,7 @@ func TestHostedWebUploadAllowsLongStreamingPastResponseTimeout(t *testing.T) {
 			Type: "end", RequestID: req.requestID,
 		}))
 
-		var resp webUploadMessage
-		require.NoError(t, wsjson.Read(t.Context(), conn, &resp))
+		resp, _ := readHostedUploadTerminal(t, conn, req.requestID)
 		assert.Equal(t, "receipt", resp.Type)
 		require.NotNil(t, resp.Receipt)
 		assert.Equal(t, "added", resp.Receipt.Status)
@@ -226,8 +243,7 @@ func TestHostedWebUploadResponseTimeoutCancelsStalledUpstream(t *testing.T) {
 				synctest.Wait()
 				<-upstreamCanceled
 
-				var resp webUploadMessage
-				require.NoError(t, wsjson.Read(t.Context(), conn, &resp))
+				resp, _ := readHostedUploadTerminal(t, conn, req.requestID)
 				assert.Equal(t, "error", resp.Type)
 				assert.Equal(t, http.StatusGatewayTimeout, resp.Status)
 				assert.Equal(t, "timeout", resp.Code)
@@ -372,8 +388,7 @@ func TestHostedWebUploadStalledUpstreamWriteTimesOutAndReleasesBinding(t *testin
 		synctest.Wait()
 		<-upstreamCanceled
 
-		var resp webUploadMessage
-		require.NoError(t, wsjson.Read(t.Context(), conn, &resp))
+		resp, _ := readHostedUploadTerminal(t, conn, req.requestID)
 		assert.Equal(t, "error", resp.Type)
 		assert.Equal(t, http.StatusGatewayTimeout, resp.Status)
 		assert.Equal(t, "timeout", resp.Code)
@@ -454,11 +469,12 @@ func TestHostedWebUploadSlowProgressingUpstreamWriteSucceeds(t *testing.T) {
 			Type: "end", RequestID: req.requestID,
 		}))
 
-		var resp webUploadMessage
-		require.NoError(t, wsjson.Read(t.Context(), conn, &resp))
+		resp, progress := readHostedUploadTerminal(t, conn, req.requestID)
 		assert.Equal(t, "receipt", resp.Type)
 		require.NotNil(t, resp.Receipt)
 		assert.Equal(t, "added", resp.Receipt.Status)
+		require.GreaterOrEqual(t, len(progress), 2, "slow post-end upstream drain must emit periodic upload_progress frames")
+		assert.Equal(t, req.expectedSize, progress[len(progress)-1])
 		assert.True(t, <-keepOpen)
 	})
 }
@@ -532,8 +548,7 @@ func TestHostedWebUploadBrowserDisconnectAndCancelUnblockStalledUpstreamImmediat
 				synctest.Wait()
 				<-upstreamCanceled
 
-				var resp webUploadMessage
-				require.NoError(t, wsjson.Read(t.Context(), conn, &resp))
+				resp, _ := readHostedUploadTerminal(t, conn, req.requestID)
 				assert.Equal(t, "error", resp.Type)
 				assert.Equal(t, 499, resp.Status)
 				assert.Equal(t, "canceled", resp.Code)
@@ -541,4 +556,186 @@ func TestHostedWebUploadBrowserDisconnectAndCancelUnblockStalledUpstreamImmediat
 			})
 		})
 	}
+}
+
+func TestHostedWebUploadQueuedChunksCancelAndDisconnectUnderBackpressure(t *testing.T) {
+	t.Parallel()
+	for _, upstreamMode := range []string{"stalled", "slow_progressing"} {
+		for _, action := range []string{"disconnect", "cancel"} {
+			t.Run(upstreamMode+"_"+action, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					sessions := newWebSessionRegistry(nil)
+					t.Cleanup(func() { _ = sessions.closeAll(context.Background()) })
+					token, _, err := sessions.issue()
+					require.NoError(t, err)
+
+					chunk0 := bytes.Repeat([]byte("0"), 1024)
+					chunk1 := bytes.Repeat([]byte("1"), 1024)
+					chunk2 := bytes.Repeat([]byte("2"), 1024)
+					chunk3 := bytes.Repeat([]byte("3"), 1024)
+					full := bytes.Join([][]byte{chunk0, chunk1, chunk2, chunk3}, nil)
+					req := hostedUploadTestRequest("req-"+upstreamMode+"-"+action, upstreamMode+".bin", full)
+
+					upstreamEntered := make(chan struct{}, 1)
+					upstreamCanceled := make(chan struct{}, 1)
+					handlerDone := make(chan bool, 1)
+
+					svc := stubHostedUploadService{
+						do: func(ctx context.Context, hreq hostedvault.Request) (*http.Response, error) {
+							if upstreamMode == "stalled" {
+								buf := make([]byte, 32)
+								_, _ = io.ReadFull(hreq.Body, buf)
+								upstreamEntered <- struct{}{}
+								<-ctx.Done()
+								upstreamCanceled <- struct{}{}
+								return nil, ctx.Err()
+							}
+							// Slowly progressing upstream: reads 128 bytes every 15s so
+							// the 45s watchdog never fires while draining multiple chunks.
+							buf := make([]byte, 128)
+							signaled := false
+							for {
+								n, readErr := hreq.Body.Read(buf)
+								if n > 0 {
+									if !signaled {
+										signaled = true
+										upstreamEntered <- struct{}{}
+									}
+									select {
+									case <-time.After(15 * time.Second):
+									case <-ctx.Done():
+										upstreamCanceled <- struct{}{}
+										return nil, ctx.Err()
+									}
+								}
+								if readErr != nil {
+									if ctx.Err() != nil {
+										upstreamCanceled <- struct{}{}
+									}
+									return nil, readErr
+								}
+							}
+						},
+					}
+
+					conn := dialBubbleWebSocket(t, func(w http.ResponseWriter, r *http.Request) {
+						srvConn, acceptErr := websocket.Accept(w, r, nil)
+						if acceptErr != nil {
+							handlerDone <- false
+							return
+						}
+						defer func() { _ = srvConn.CloseNow() }()
+						if !sessions.bindUpload(token, srvConn) {
+							handlerDone <- false
+							return
+						}
+						defer sessions.releaseUpload(token, srvConn)
+						handlerDone <- streamHostedWebUpload(r.Context(), srvConn, svc, req)
+					})
+
+					// Write chunk0 so the producer blocks in pipeWriter.Write, then fill
+					// multiple queued frames behind it (within hostedUploadMaxWindowFrames).
+					require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, chunk0))
+					<-upstreamEntered
+					require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, chunk1))
+					require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, chunk2))
+					synctest.Wait()
+
+					time.Sleep(time.Second)
+					actionStart := time.Now()
+					if action == "disconnect" {
+						require.NoError(t, conn.CloseNow())
+						synctest.Wait()
+						<-upstreamCanceled
+						assert.Zero(t, time.Since(actionStart), "disconnect must cancel queued upload immediately without waiting for upstream or watchdog")
+						assert.False(t, <-handlerDone)
+						replacement := new(websocket.Conn)
+						assert.True(t, sessions.bindUpload(token, replacement), "session upload binding must be released immediately on disconnect")
+						sessions.releaseUpload(token, replacement)
+						return
+					}
+
+					require.NoError(t, wsjson.Write(t.Context(), conn, webUploadMessage{
+						Type: "cancel", RequestID: req.requestID,
+					}))
+					synctest.Wait()
+					<-upstreamCanceled
+					assert.Zero(t, time.Since(actionStart), "cancel must abort queued upload immediately without waiting for upstream or watchdog")
+
+					resp, _ := readHostedUploadTerminal(t, conn, req.requestID)
+					assert.Equal(t, "error", resp.Type)
+					assert.Equal(t, 499, resp.Status)
+					assert.Equal(t, "canceled", resp.Code)
+					assert.True(t, <-handlerDone)
+				})
+			})
+		}
+	}
+}
+
+func TestHostedWebUploadWindowOverflowFailsImmediatelyWithoutBlockingReader(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		sessions := newWebSessionRegistry(nil)
+		t.Cleanup(func() { _ = sessions.closeAll(context.Background()) })
+		token, _, err := sessions.issue()
+		require.NoError(t, err)
+
+		chunk := bytes.Repeat([]byte("w"), 1024)
+		totalChunks := hostedUploadMaxWindowFrames + 3
+		full := bytes.Repeat(chunk, totalChunks)
+		req := hostedUploadTestRequest("req-overflow", "overflow.bin", full)
+
+		upstreamEntered := make(chan struct{}, 1)
+		upstreamCanceled := make(chan struct{}, 1)
+		handlerDone := make(chan bool, 1)
+
+		svc := stubHostedUploadService{
+			do: func(ctx context.Context, hreq hostedvault.Request) (*http.Response, error) {
+				buf := make([]byte, 32)
+				_, _ = io.ReadFull(hreq.Body, buf)
+				upstreamEntered <- struct{}{}
+				<-ctx.Done()
+				upstreamCanceled <- struct{}{}
+				return nil, ctx.Err()
+			},
+		}
+
+		conn := dialBubbleWebSocket(t, func(w http.ResponseWriter, r *http.Request) {
+			srvConn, acceptErr := websocket.Accept(w, r, nil)
+			if acceptErr != nil {
+				handlerDone <- false
+				return
+			}
+			defer func() { _ = srvConn.CloseNow() }()
+			if !sessions.bindUpload(token, srvConn) {
+				handlerDone <- false
+				return
+			}
+			defer sessions.releaseUpload(token, srvConn)
+			handlerDone <- streamHostedWebUpload(r.Context(), srvConn, svc, req)
+		})
+
+		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, chunk))
+		<-upstreamEntered
+		start := time.Now()
+		// Exceed the bounded frame queue without waiting for upload_progress.
+		for range hostedUploadMaxWindowFrames + 1 {
+			_ = conn.Write(t.Context(), websocket.MessageBinary, chunk)
+		}
+		synctest.Wait()
+		<-upstreamCanceled
+		assert.Zero(t, time.Since(start), "window overflow must fail immediately instead of blocking conn.Read")
+
+		resp, _ := readHostedUploadTerminal(t, conn, req.requestID)
+		assert.Equal(t, "error", resp.Type)
+		assert.Equal(t, http.StatusUnprocessableEntity, resp.Status)
+		assert.Equal(t, "validation", resp.Code)
+		assert.False(t, <-handlerDone)
+
+		replacement := new(websocket.Conn)
+		assert.True(t, sessions.bindUpload(token, replacement), "session upload binding must be released after protocol overflow")
+		sessions.releaseUpload(token, replacement)
+	})
 }

@@ -18,6 +18,7 @@ import {
   type ProviderSummary,
 } from "./hostedVault.js";
 import * as upload from "./upload.js";
+import { DaemonSocket } from "./upload-test-fixtures.js";
 import { selectedSourceFromNode } from "./selectedSource.js";
 import type { Node } from "./generated/docbank.js";
 
@@ -71,6 +72,7 @@ const sampleEmailNode: Node = {
 };
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.restoreAllMocks();
   document.querySelectorAll('meta[name="docbank-base-path"]').forEach((el) => el.remove());
@@ -1768,5 +1770,277 @@ describe("HostedVaultWorkspace regressions", () => {
     expect(verLink.getAttribute("href")).toBe("https://app.example.org/approve/versions-1");
     expect(screen.getByRole("button", { name: "Check approval" })).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: /Version history/i })).toBeNull();
+  });
+});
+
+describe("VerifiedUploadChannel hosted progress and flow control", () => {
+  const testToken = "browser-session";
+  const testUploadSecret = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+
+  it("keeps waiting past 60s after browser submission while hosted upload_progress advances", async () => {
+    const socket = new DaemonSocket();
+    const onfailure = vi.fn();
+    let sawEnd: (() => void) | undefined;
+    const ended = new Promise<void>((resolve) => {
+      sawEnd = resolve;
+    });
+    socket.onend = () => sawEnd?.();
+
+    const channel = new upload.VerifiedUploadChannel(
+      { token: testToken, uploadSecret: testUploadSecret },
+      () => socket as unknown as WebSocket,
+      onfailure,
+    );
+    await channel.connect();
+    vi.useFakeTimers();
+
+    const size = 400 * 1024;
+    const file = new File([new Uint8Array(size)], "slow-hosted.bin", {
+      type: "application/octet-stream",
+    });
+    const hash = "c".repeat(64);
+    const updates: upload.TransferProgress[] = [];
+
+    const pending = channel.uploadFile(
+      1,
+      file,
+      hash,
+      new AbortController().signal,
+      (p) => updates.push(p),
+      false,
+      {
+        provider: "work",
+        vaultID: vaultUUID,
+        configRevision: configRev,
+      },
+    );
+
+    await ended;
+    expect(socket.frames.filter((f) => typeof f !== "string")).toHaveLength(2);
+
+    // 90 seconds of steady upstream forwarding after browser submission (> 60s timeout),
+    // with the final upload_progress and receipt arriving back-to-back in the same turn.
+    for (const forwarded of [128 * 1024, 256 * 1024]) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      socket.emit({
+        type: "upload_progress",
+        request_id: socket.requestID,
+        verified_size: forwarded,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    socket.emit({
+      type: "upload_progress",
+      request_id: socket.requestID,
+      verified_size: size,
+    });
+    socket.emit({
+      type: "receipt",
+      request_id: socket.requestID,
+      receipt: {
+        status: "added",
+        computed_hash: hash,
+        computed_size: size,
+        node: {
+          id: 99,
+          parent_id: 1,
+          name: "slow-hosted.bin",
+          kind: "file",
+          blob_hash: hash,
+          size,
+          revision: 1,
+          created_at: "2026-10-01T00:00:00Z",
+          modified_at: "2026-10-01T00:00:00Z",
+        },
+      },
+    });
+
+    const receipt = await pending;
+    expect(receipt.status).toBe("added");
+    expect(receipt.node.id).toBe(99);
+    expect(onfailure).not.toHaveBeenCalled();
+    expect(socket.closed).toBe(false);
+    expect(updates).toContainEqual({ processed: 128 * 1024, total: size, submitted: true });
+    expect(updates).toContainEqual({ processed: 256 * 1024, total: size, submitted: true });
+    expect(updates).toContainEqual({ processed: size, total: size, submitted: true });
+  });
+
+  it("times out stalled hosted uploads and rejects non-advancing upload_progress", async () => {
+    const stalledSocket = new DaemonSocket();
+    const stalledFailure = vi.fn();
+    let sawEnd: (() => void) | undefined;
+    const ended = new Promise<void>((resolve) => {
+      sawEnd = resolve;
+    });
+    stalledSocket.onend = () => sawEnd?.();
+
+    const stalledChannel = new upload.VerifiedUploadChannel(
+      { token: testToken, uploadSecret: testUploadSecret },
+      () => stalledSocket as unknown as WebSocket,
+      stalledFailure,
+    );
+    await stalledChannel.connect();
+    vi.useFakeTimers();
+
+    const size = 300 * 1024;
+    const file = new File([new Uint8Array(size)], "stalled.bin", {
+      type: "application/octet-stream",
+    });
+    const stalledPending = stalledChannel.uploadFile(
+      1,
+      file,
+      "d".repeat(64),
+      new AbortController().signal,
+      () => {},
+      false,
+      { provider: "work", vaultID: vaultUUID, configRevision: configRev },
+    );
+    const stalledReject = expect(stalledPending).rejects.toBeInstanceOf(upload.UploadChannelError);
+
+    await ended;
+    await vi.advanceTimersByTimeAsync(30_000);
+    stalledSocket.emit({
+      type: "upload_progress",
+      request_id: stalledSocket.requestID,
+      verified_size: 128 * 1024,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    // Stall for a full 60s after the last progress frame.
+    await vi.advanceTimersByTimeAsync(60_000);
+    await stalledReject;
+    expect(stalledSocket.closed).toBe(true);
+    expect(stalledFailure).toHaveBeenCalledTimes(1);
+
+    // Non-advancing upload_progress fails immediately as a protocol error.
+    vi.useRealTimers();
+    const badSocket = new DaemonSocket();
+    const badFailure = vi.fn();
+    let sawBadEnd: (() => void) | undefined;
+    const badEnded = new Promise<void>((resolve) => {
+      sawBadEnd = resolve;
+    });
+    badSocket.onend = () => sawBadEnd?.();
+    const badChannel = new upload.VerifiedUploadChannel(
+      { token: testToken, uploadSecret: testUploadSecret },
+      () => badSocket as unknown as WebSocket,
+      badFailure,
+    );
+    await badChannel.connect();
+    const badPending = badChannel.uploadFile(
+      1,
+      file,
+      "e".repeat(64),
+      new AbortController().signal,
+      () => {},
+      false,
+      { provider: "work", vaultID: vaultUUID, configRevision: configRev },
+    );
+    const badReject = expect(badPending).rejects.toBeInstanceOf(upload.UploadChannelError);
+    await badEnded;
+    badSocket.emit({
+      type: "upload_progress",
+      request_id: badSocket.requestID,
+      verified_size: 128 * 1024,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    badSocket.emit({
+      type: "upload_progress",
+      request_id: badSocket.requestID,
+      verified_size: 128 * 1024,
+    });
+    await badReject;
+    expect(badSocket.closed).toBe(true);
+    expect(badFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds hosted in-flight chunks to 512 KiB and cancels cleanly under backpressure", async () => {
+    const socket = new DaemonSocket();
+    const onfailure = vi.fn();
+    let binaryCount = 0;
+    let notifyBinary: (() => void) | undefined;
+    const waitForBinaryCount = (target: number): Promise<void> =>
+      new Promise((resolve) => {
+        if (binaryCount >= target) {
+          resolve();
+          return;
+        }
+        notifyBinary = () => {
+          if (binaryCount >= target) {
+            notifyBinary = undefined;
+            resolve();
+          }
+        };
+      });
+    socket.onbinary = () => {
+      binaryCount += 1;
+      notifyBinary?.();
+    };
+    socket.cancelAcknowledgment = false;
+    socket.oncancel = () => {
+      // Emit one in-flight progress frame ahead of the 499 canceled ack.
+      socket.emit({
+        type: "upload_progress",
+        request_id: socket.requestID,
+        verified_size: 384 * 1024,
+      });
+      socket.emit({
+        type: "error",
+        request_id: socket.requestID,
+        status: 499,
+        code: "canceled",
+      });
+    };
+
+    const channel = new upload.VerifiedUploadChannel(
+      { token: testToken, uploadSecret: testUploadSecret },
+      () => socket as unknown as WebSocket,
+      onfailure,
+    );
+    await channel.connect();
+
+    const file = new File([new Uint8Array(1024 * 1024)], "one-mib.bin", {
+      type: "application/octet-stream",
+    });
+    const controller = new AbortController();
+    const pending = channel.uploadFile(
+      1,
+      file,
+      "f".repeat(64),
+      controller.signal,
+      () => {},
+      false,
+      { provider: "work", vaultID: vaultUUID, configRevision: configRev },
+    );
+
+    // Wait for the initial 2-chunk window (512 KiB) and verify chunk 3 is withheld.
+    await waitForBinaryCount(2);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(binaryCount).toBe(2);
+
+    // Acknowledging 256 KiB opens credit for exactly one more 256 KiB chunk.
+    const thirdSent = waitForBinaryCount(3);
+    socket.emit({
+      type: "upload_progress",
+      request_id: socket.requestID,
+      verified_size: 256 * 1024,
+    });
+    await thirdSent;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(binaryCount).toBe(3);
+
+    // Aborting while paused on flow-control credit sends cancel and keeps the socket open.
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(
+      socket.frames.some(
+        (frame) =>
+          typeof frame === "string" && (JSON.parse(frame) as { type?: string }).type === "cancel",
+      ),
+    ).toBe(true);
+    expect(onfailure).not.toHaveBeenCalled();
+    expect(socket.closed).toBe(false);
   });
 });

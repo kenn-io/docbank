@@ -44,6 +44,16 @@ const (
 	// hostedUploadWriteTimeout bounds terminal WebSocket writes so a dead
 	// browser connection cannot hold the session upload binding indefinitely.
 	hostedUploadWriteTimeout = 10 * time.Second
+
+	// hostedUploadProgressInterval throttles mid-chunk upload_progress frames
+	// while a single chunk is slowly draining to the upstream host so the
+	// browser's 60s response deadline resets on genuine forward byte progress.
+	hostedUploadProgressInterval = 10 * time.Second
+
+	// hostedUploadMaxWindowFrames bounds queued browser binary frames ahead of
+	// the upstream pipe so readHostedUploadFrames never blocks on backpressure
+	// and can always receive cancel frames or detect disconnects immediately.
+	hostedUploadMaxWindowFrames = 3
 )
 
 var errWebUploadDisconnected = errors.New("browser upload disconnected")
@@ -151,15 +161,111 @@ func (w *hostedUploadPipeWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+type hostedUploadProgress struct {
+	expectedSize int64
+	interval     time.Duration
+	emit         func(int64)
+
+	mu           sync.Mutex
+	inPayload    bool
+	chunkBase    int64
+	chunkLimit   int64
+	forwarded    int64
+	lastEmitted  int64
+	lastEmitTime time.Time
+}
+
+func newHostedUploadProgress(expectedSize int64, interval time.Duration, emit func(int64)) *hostedUploadProgress {
+	return &hostedUploadProgress{
+		expectedSize: expectedSize,
+		interval:     interval,
+		emit:         emit,
+		lastEmitTime: time.Now(),
+	}
+}
+
+func (p *hostedUploadProgress) beginPayloadWrite(n int64) {
+	if p == nil || n <= 0 {
+		return
+	}
+	p.mu.Lock()
+	p.inPayload = true
+	p.chunkBase = p.forwarded
+	p.chunkLimit = min(p.chunkBase+n, p.expectedSize)
+	p.mu.Unlock()
+}
+
+func (p *hostedUploadProgress) noteRead(n int64) {
+	if p == nil || n <= 0 {
+		return
+	}
+	p.mu.Lock()
+	if !p.inPayload || p.forwarded >= p.chunkLimit {
+		p.mu.Unlock()
+		return
+	}
+	p.forwarded = min(p.forwarded+n, p.chunkLimit)
+	forwarded := p.forwarded
+	now := time.Now()
+	shouldEmit := forwarded > p.lastEmitted && now.Sub(p.lastEmitTime) >= p.interval
+	if shouldEmit {
+		p.lastEmitted = forwarded
+		p.lastEmitTime = now
+	}
+	p.mu.Unlock()
+	if shouldEmit {
+		p.emit(forwarded)
+	}
+}
+
+func (p *hostedUploadProgress) endPayloadWrite(written int64) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if written > 0 {
+		target := min(p.chunkBase+written, p.expectedSize)
+		if target > p.forwarded {
+			p.forwarded = target
+		}
+	}
+	p.inPayload = false
+	p.chunkLimit = p.forwarded
+	forwarded := p.forwarded
+	shouldEmit := forwarded > p.lastEmitted
+	if shouldEmit {
+		p.lastEmitted = forwarded
+		p.lastEmitTime = time.Now()
+	}
+	p.mu.Unlock()
+	if shouldEmit {
+		p.emit(forwarded)
+	}
+}
+
+type hostedPayloadWriter struct {
+	w        io.Writer
+	progress *hostedUploadProgress
+}
+
+func (w *hostedPayloadWriter) Write(p []byte) (int, error) {
+	w.progress.beginPayloadWrite(int64(len(p)))
+	n, err := w.w.Write(p)
+	w.progress.endPayloadWrite(int64(n))
+	return n, err
+}
+
 type hostedUploadPipeReader struct {
 	pr       *io.PipeReader
 	watchdog *hostedUploadWatchdog
+	progress *hostedUploadProgress
 }
 
 func (r *hostedUploadPipeReader) Read(p []byte) (int, error) {
 	n, err := r.pr.Read(p)
 	if n > 0 {
 		r.watchdog.noteProgress()
+		r.progress.noteRead(int64(n))
 	}
 	return n, err
 }
@@ -218,7 +324,6 @@ func (r *hostedWebUploadReader) Read(p []byte) (int, error) {
 
 func readHostedUploadFrames(
 	readCtx context.Context,
-	uploadCtx context.Context,
 	cancelUpload context.CancelCauseFunc,
 	conn *websocket.Conn,
 	requestID string,
@@ -242,9 +347,11 @@ func readHostedUploadFrames(
 			}
 			select {
 			case frames <- hostedUploadFrame{data: data}:
-			case <-uploadCtx.Done():
-				return
-			case <-readCtx.Done():
+			default:
+				// The browser exceeded the bounded flow-control window. Fail
+				// immediately rather than blocking conn.Read behind data
+				// backpressure.
+				cancelUpload(errWebUploadProtocol)
 				return
 			}
 		case websocket.MessageText:
@@ -430,7 +537,7 @@ func streamHostedWebUpload(
 		return fn(writeCtx)
 	}
 
-	frames := make(chan hostedUploadFrame, 1)
+	frames := make(chan hostedUploadFrame, hostedUploadMaxWindowFrames)
 	reader := &hostedWebUploadReader{
 		ctx:        uploadCtx,
 		frames:     frames,
@@ -439,7 +546,7 @@ func streamHostedWebUpload(
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
-		readHostedUploadFrames(readCtx, uploadCtx, cancelUpload, conn, req.requestID, frames, &reader.ended)
+		readHostedUploadFrames(readCtx, cancelUpload, conn, req.requestID, frames, &reader.ended)
 	}()
 
 	stopReader := func() bool {
@@ -452,6 +559,70 @@ func streamHostedWebUpload(
 		return false
 	}
 
+	var latestProgress atomic.Int64
+	progressSignal := make(chan struct{}, 1)
+	progressStop := make(chan struct{})
+	progressDone := make(chan struct{})
+	var progressStopOnce sync.Once
+	stopProgress := func() {
+		progressStopOnce.Do(func() {
+			close(progressStop)
+		})
+		<-progressDone
+	}
+	defer stopProgress()
+
+	go func() {
+		defer close(progressDone)
+		var lastSent int64
+		for {
+			select {
+			case <-progressStop:
+				return
+			case <-uploadCtx.Done():
+				return
+			case <-progressSignal:
+				select {
+				case <-progressStop:
+					return
+				case <-uploadCtx.Done():
+					return
+				default:
+				}
+				forwarded := latestProgress.Load()
+				if forwarded <= lastSent {
+					continue
+				}
+				if err := writeWithTimeout(func(wctx context.Context) error {
+					return wsjson.Write(wctx, conn, webUploadMessage{
+						Type: "upload_progress", RequestID: req.requestID, VerifiedSize: forwarded,
+					})
+				}); err != nil {
+					cancelUpload(fmt.Errorf("%w: %w", errWebUploadDisconnected, err))
+					return
+				}
+				lastSent = forwarded
+			}
+		}
+	}()
+
+	notifyProgress := func(forwarded int64) {
+		for {
+			cur := latestProgress.Load()
+			if forwarded <= cur {
+				return
+			}
+			if latestProgress.CompareAndSwap(cur, forwarded) {
+				break
+			}
+		}
+		select {
+		case progressSignal <- struct{}{}:
+		default:
+		}
+	}
+	progress := newHostedUploadProgress(req.expectedSize, hostedUploadProgressInterval, notifyProgress)
+
 	pipeReader, pipeWriter := io.Pipe()
 	stopPipeAbort := context.AfterFunc(uploadCtx, func() {
 		err := context.Cause(uploadCtx)
@@ -463,14 +634,14 @@ func streamHostedWebUpload(
 	defer stopPipeAbort()
 
 	watchedWriter := &hostedUploadPipeWriter{pw: pipeWriter, watchdog: watchdog}
-	watchedReader := &hostedUploadPipeReader{pr: pipeReader, watchdog: watchdog}
+	watchedReader := &hostedUploadPipeReader{pr: pipeReader, watchdog: watchdog, progress: progress}
 	multipartWriter := multipart.NewWriter(watchedWriter)
 	writeDone := make(chan struct{})
 	var writeErr error
 
 	go func() {
 		defer close(writeDone)
-		writeErr = writeHostedMultipartBody(multipartWriter, req, reader)
+		writeErr = writeHostedMultipartBody(multipartWriter, req, reader, progress)
 		if writeErr != nil {
 			_ = pipeWriter.CloseWithError(writeErr)
 			return
@@ -511,6 +682,7 @@ func streamHostedWebUpload(
 		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
 			_ = pipeReader.Close()
 			<-writeDone
+			stopProgress()
 			watchdog.beginResponse()
 			raw, readErr := readBoundedBody(resp.Body, hostedBrowserMaxResponseBytes)
 			if writeErr != nil || readErr != nil {
@@ -562,6 +734,7 @@ func streamHostedWebUpload(
 		// before disconnect.
 		watchdog.beginResponse()
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, hostedBrowserMaxErrorBytes))
+		stopProgress()
 		var writeMsgErr error
 		if readErr != nil && errors.Is(context.Cause(uploadCtx), context.DeadlineExceeded) {
 			writeMsgErr = writeWithTimeout(func(wctx context.Context) error {
@@ -584,6 +757,7 @@ func streamHostedWebUpload(
 	}
 
 	// svc.Do returned an error without an HTTP response.
+	stopProgress()
 	cause := context.Cause(uploadCtx)
 	if errors.Is(cause, errWebUploadDisconnected) {
 		cancelRead()
@@ -650,6 +824,7 @@ func writeHostedMultipartBody(
 	multipartWriter *multipart.Writer,
 	req hostedWebUploadRequest,
 	reader *hostedWebUploadReader,
+	progress *hostedUploadProgress,
 ) error {
 	header := make(textproto.MIMEHeader)
 	header.Set("Content-Disposition", multipart.FileContentDisposition("file", req.name))
@@ -658,9 +833,10 @@ func writeHostedMultipartBody(
 	if err != nil {
 		return fmt.Errorf("creating upload multipart part: %w", err)
 	}
+	payloadWriter := &hostedPayloadWriter{w: part, progress: progress}
 	hasher := sha256.New()
 	limited := &io.LimitedReader{R: reader, N: req.expectedSize + 1}
-	written, err := io.CopyBuffer(io.MultiWriter(part, hasher), limited, make([]byte, 256<<10))
+	written, err := io.CopyBuffer(io.MultiWriter(payloadWriter, hasher), limited, make([]byte, 256<<10))
 	if err != nil {
 		return err
 	}
