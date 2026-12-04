@@ -227,22 +227,15 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 			continue
 		}
 		service, retained, err := setup.CandidateTarget(target, name)
-		candidates = append(candidates, targetCandidate{name: name, service: service, retained: retained, reason: candidateReason(err)})
+		candidate := targetCandidate{name: name, service: service, retained: retained}
 		if errors.Is(err, ErrProfileNotConfigured) {
-			continue
+			candidate.reason = err.Error()
+		} else if err != nil {
+			return append(candidates, candidate), err
 		}
-		if err != nil {
-			return candidates, err
-		}
+		candidates = append(candidates, candidate)
 	}
 	return candidates, nil
-}
-
-func candidateReason(err error) string {
-	if errors.Is(err, ErrProfileNotConfigured) {
-		return err.Error()
-	}
-	return ""
 }
 
 func candidateRefusal(candidates []targetCandidate) error {
@@ -334,7 +327,7 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 				defer candidate.service.Stop()
 			}
 		}
-		if _, retained := errors.AsType[*LocalTextRetainedError](err); retained || errors.Is(err, ErrRestartPending) {
+		if errors.Is(err, ErrRestartPending) {
 			refusal = err.Error()
 		} else if err != nil {
 			return LocalTextLaneReport{}, err
