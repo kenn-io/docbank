@@ -383,7 +383,7 @@ func batesPlanOutputSchema() schema {
 
 func batesAllocationProperties() schema {
 	return schema{
-		"allocation_id": uuidSchema(), "namespace_id": uuidSchema(), "snapshot_id": uuidSchema(),
+		allocationIDField: uuidSchema(), "namespace_id": uuidSchema(), "snapshot_id": uuidSchema(),
 		"recipe_sha256": sha256Schema(), "request_sha256": sha256Schema(), schemaStateField: enumSchema("reserved", "committed"),
 		"start_sequence": integerSchema(1, 0), "end_sequence": integerSchema(1, 0),
 		"labels": arraySchema(batesPageLabelSchema(), maxBatesLabels), schemaCreatedAtField: dateTimeSchema(),

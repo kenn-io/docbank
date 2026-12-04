@@ -25,6 +25,7 @@ import (
 )
 
 func registerProcessingRoutes(api huma.API, d Deps) {
+	registerFaceSetupRoutes(api, d)
 	registerLocalTextRoutes(api, d)
 	registerTextCitationRoute(api, d)
 	registerRedactionPreparationRoute(api, d)

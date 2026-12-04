@@ -407,6 +407,7 @@ func checkEmbeddingJobLeaseCannotRenewAfterExpiry(t *testing.T, open func(*testi
 	assert.Greater(t, resumed.Epoch, claim.Epoch)
 }
 
+//nolint:unused // retained for the backend contract matrix when stale-vector coverage is enabled.
 func checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
@@ -1677,6 +1678,7 @@ func checkEmbeddingJobReconciliationCreatesSuccessorForFreshGrant(t *testing.T, 
 	fence.Close()
 }
 
+//nolint:unused // retained for the backend contract matrix when authorization-retry coverage is enabled.
 func checkEmbeddingAuthorizationRequeueResetsClaimCount(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()

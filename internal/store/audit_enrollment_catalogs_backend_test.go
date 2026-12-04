@@ -122,7 +122,6 @@ func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	for name, seed := range retainedMetadataCatalogSeeds() {
-
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			setup, owner := pgtest.NewDatabase(t)

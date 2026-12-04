@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/pgtest"
 )
 
+//nolint:unused // retained for the migration contract matrix when upgrade coverage is enabled.
 func checkOwnerMigration(t *testing.T, owner, runtime *sql.DB, cfg Config) {
 	t.Helper()
 	ctx := t.Context()
@@ -98,6 +99,7 @@ func checkOwnerMigration(t *testing.T, owner, runtime *sql.DB, cfg Config) {
 	require.NoError(t, err)
 }
 
+//nolint:unused // retained for migration rollback coverage.
 func appendTestMigrations(t *testing.T, statements ...string) []migration {
 	t.Helper()
 	files := fstest.MapFS{}
