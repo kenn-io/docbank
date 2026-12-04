@@ -26,11 +26,7 @@ type getPersonInput struct {
 // cannot be paginated even when the actual response still fits.
 const personEnvelopeBudget = maxToolResponseBytes - 8<<10
 
-func getPerson(ctx context.Context, lease *daemonLease, raw []byte) (personDetailToolOutput, error) {
-	return getPersonWithBudget(ctx, lease, raw, personEnvelopeBudget)
-}
-
-func getPersonWithBudget(ctx context.Context, lease *daemonLease, raw []byte, envelopeBudget int) (personDetailToolOutput, error) {
+func getPerson(ctx context.Context, lease *daemonLease, raw []byte, envelopeBudget int) (personDetailToolOutput, error) {
 	var input getPersonInput
 	if err := decodeReadArguments(raw, &input); err != nil {
 		return personDetailToolOutput{}, err

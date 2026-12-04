@@ -95,7 +95,7 @@ func executeReadTool(
 	case "find_people":
 		output, err = findPeople(ctx, lease, raw)
 	case "get_person":
-		output, err = getPerson(ctx, lease, raw)
+		output, err = getPerson(ctx, lease, raw, personEnvelopeBudget)
 	case "list_packages":
 		output, err = listPackages(ctx, lease, raw)
 	case "get_package":
@@ -121,7 +121,7 @@ func executeReadTool(
 	case "get_photo_asset":
 		output, err = getPhotoAsset(ctx, lease, raw)
 	case "get_photo_faces":
-		output, err = getPhotoFaces(ctx, lease, raw)
+		output, err = getPhotoFaces(ctx, lease, raw, photoFacesPageBudget)
 	default:
 		return nil, errors.New("unknown Docbank read tool")
 	}

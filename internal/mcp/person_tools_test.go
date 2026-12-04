@@ -132,7 +132,7 @@ func TestGetPersonMCPFitsAssertionEnvelope(t *testing.T) {
 	for {
 		arguments, err := json.Marshal(map[string]any{"person_id": detail.PersonID, "assertion_cursor": cursor})
 		require.NoError(t, err)
-		page, err := getPersonWithBudget(t.Context(), lease, arguments, envelopeBudget)
+		page, err := getPerson(t.Context(), lease, arguments, envelopeBudget)
 		require.NoError(t, err)
 		pages++
 		result, err := boundedToolSuccess(validator, page, nil)

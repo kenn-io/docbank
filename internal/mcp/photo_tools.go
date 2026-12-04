@@ -101,11 +101,7 @@ func getPhotoAsset(ctx context.Context, lease *daemonLease, raw []byte) (photoAs
 // escaped text copy.
 const photoFacesPageBudget = maxToolResponseBytes/3 - 8<<10
 
-func getPhotoFaces(ctx context.Context, lease *daemonLease, raw []byte) (photoFacesToolOutput, error) {
-	return getPhotoFacesWithBudget(ctx, lease, raw, photoFacesPageBudget)
-}
-
-func getPhotoFacesWithBudget(ctx context.Context, lease *daemonLease, raw []byte, pageBudget int) (photoFacesToolOutput, error) {
+func getPhotoFaces(ctx context.Context, lease *daemonLease, raw []byte, pageBudget int) (photoFacesToolOutput, error) {
 	var input struct {
 		ContentVersionID string `json:"content_version_id"`
 		Offset           int    `json:"offset"`

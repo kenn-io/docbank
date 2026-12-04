@@ -153,7 +153,7 @@ func TestGetPhotoFacesMCPFitsRejectionEnvelope(t *testing.T) {
 	for offset := 0; ; {
 		arguments, err := json.Marshal(map[string]any{"content_version_id": version, "offset": offset})
 		require.NoError(t, err)
-		output, err := getPhotoFacesWithBudget(t.Context(), lease, arguments, pageBudget)
+		output, err := getPhotoFaces(t.Context(), lease, arguments, pageBudget)
 		require.NoError(t, err)
 		pages++
 		encoded, err := json.Marshal(output)
