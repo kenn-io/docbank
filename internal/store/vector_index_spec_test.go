@@ -302,7 +302,7 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 	genNames[update1.GenerationID] = "g2"
 	trace.observe("PrepareRebuild", observe("g1", "none"))
 	require.NoError(t, d.s.SaveVectorIndexSets(ctx, claim1, update1.GenerationID, []IndexedVectorSet{
-		{VectorSetID: s1ID, Set: document.VectorSetV1{Vectors: vecs[s1ID]}},
+		{VectorSetID: s1ID, Set: document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: vecs[s1ID]}},
 	}, now.Add(2*time.Second)))
 	trace.observe("SaveSet", observe("g1", "none"))
 	_, err = d.s.PublishVectorIndexGeneration(ctx, claim1, update1.GenerationID, now.Add(2*time.Second))
@@ -340,7 +340,7 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 	require.NoError(t, err)
 	trace.observe("PrepareInPlace", observe("g2", "none"))
 	require.NoError(t, d.s.SaveVectorIndexSets(ctx, claim2, update2.GenerationID, []IndexedVectorSet{
-		{VectorSetID: s2ID, Set: document.VectorSetV1{Vectors: vecs[s2ID]}},
+		{VectorSetID: s2ID, Set: document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: vecs[s2ID]}},
 	}, now.Add(6*time.Second)))
 	trace.observe("SaveSet", observe("g2", "none"))
 	_, err = d.s.PublishVectorIndexGeneration(ctx, claim2, update2.GenerationID, now.Add(6*time.Second))

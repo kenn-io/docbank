@@ -203,9 +203,13 @@ DeleteReclaimedMeta(g) ==
     /\ reclaiming' = [reclaiming EXCEPT ![g] = FALSE]
     /\ UNCHANGED <<head, headUpdating, kitData, genRev, claimOwner, builderGen, leasedGen, leasedRev, leasedSnap, readOutcome>>
 
-(* Canonical orphan purge: removes a set's logical rows across every generation
-   that still referenced it, bumping affected generation revisions when
-   RevisionFence is enabled and invalidating any affected head checksum. *)
+(* Canonical orphan purge (collectOrphanEmbeddingArtifactsTx): in SQL,
+   deleting embedding_vector_sets cascades to embedding_vector_rows while
+   vector_index_sets and Kit chunks remain until index cleanup. This model
+   abstracts that loss of resolvable rows as removing s from kitData[g],
+   bumping genRev[g] on affected generations when RevisionFence is enabled, and
+   clearing vector_index_heads.source_manifest_checksum (headUpdating = TRUE)
+   so leased readers observe ErrVectorIndexSourceStale instead of missing rows. *)
 PurgeCanonicalSet(s) ==
     /\ s \in Sets
     /\ \E g \in Gens : genExists[g] /\ s \in kitData[g]

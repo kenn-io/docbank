@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"sync"
@@ -102,11 +101,16 @@ func (s *Store) openVectorStore(ctx context.Context) (*vectorStore, error) {
 			return nil, ErrVectorIndexBackendUnavailable
 		}
 		chunksSchema := pgschema.VectorSchema(s.postgresSchema)
-		var chunksSchemaExists bool
-		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)`, chunksSchema).Scan(&chunksSchemaExists); err != nil {
+		var chunksSchemaReady bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM pg_namespace n
+			WHERE n.nspname=$1
+			  AND has_schema_privilege(current_user, n.oid, 'USAGE')
+			  AND has_schema_privilege(current_user, n.oid, 'CREATE')
+		)`, chunksSchema).Scan(&chunksSchemaReady); err != nil {
 			return nil, fmt.Errorf("checking postgres vector chunks schema: %w", err)
 		}
-		if !chunksSchemaExists {
+		if !chunksSchemaReady {
 			return nil, ErrVectorIndexBackendUnavailable
 		}
 		pg, err := pgvector.New[int64, string](ctx, s.db, pgvector.Schema{
@@ -300,16 +304,14 @@ func (v *vectorStore) search(ctx context.Context, tx *sql.Tx, generationID strin
 	query []float32, setKeys []int64, limit int, exact bool,
 ) ([]vector.Hit[int64], error) {
 	if v.pg != nil {
-		var predicate sqlquery.Predicate
-		if setKeys != nil {
-			encoded, err := json.Marshal(setKeys)
-			if err != nil {
-				return nil, err
-			}
-			predicate = sqlquery.Predicate{SQL: "d.set_key IN (SELECT jsonb_array_elements_text(?::jsonb)::bigint)", Args: []any{string(encoded)}}
-		}
-		hits, err := v.pg.QueryGenerationWithPredicateTx(ctx, tx, generationID, query, limit, predicate)
+		// Scoped PostgreSQL searches (SearchRows / SearchSimilarRows) read
+		// selected chunks via setVectors and score them in Go; search is only
+		// used for whole-generation HNSW queries on PostgreSQL.
+		hits, err := v.pg.QueryGenerationWithPredicateTx(ctx, tx, generationID, query, limit, sqlquery.Predicate{})
 		if err != nil {
+			if errors.Is(err, pgvector.ErrVectorRange) {
+				return nil, fmt.Errorf("%w: %w", ErrVectorIndexSpaceUnsupported, err)
+			}
 			return nil, fmt.Errorf("searching vector index: %w", err)
 		}
 		return hits, nil

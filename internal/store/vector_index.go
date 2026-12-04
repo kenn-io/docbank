@@ -13,9 +13,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"go.kenn.io/kit/vector"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
 var (
@@ -968,18 +970,41 @@ func (s *Store) ReclaimVectorIndexGenerations(ctx context.Context, at time.Time)
 			return removed, err
 		}
 	}
-	// Also drop any orphaned non-retired Kit generation rows that no longer
-	// have a matching vector_index_generations record (for example after an
-	// interrupted cleanup). Kit retains retired tombstone rows intentionally,
-	// so filter to live states. PrepareVectorIndexUpdate always commits
-	// vector_index_generations before registering with Kit, so a Kit-only
-	// generation cannot belong to a live build.
+	// Also drop any orphaned Kit generation that no longer has a matching
+	// vector_index_generations record and still owns physical storage (whether
+	// not yet retired, or retired before a crash interrupted dropping its
+	// stamps/chunks/table). Kit retains retired tombstone rows once storage is
+	// gone, so completed tombstones are skipped. PrepareVectorIndexUpdate
+	// always commits vector_index_generations before registering with Kit, so a
+	// Kit-only generation cannot belong to a live build.
 	if backend != nil {
+		var orphanQuery string
+		var orphanArgs []any
+		if s.postgresSchema != "" {
+			chunksSchema := pgx.Identifier{pgschema.VectorSchema(s.postgresSchema)}.Sanitize()
+			orphanQuery = `SELECT k.gen_key FROM vector_store_generations k
+				WHERE NOT EXISTS(SELECT 1 FROM vector_index_generations g WHERE g.generation_id=k.gen_key)
+				  AND (
+					k.state<>$1
+					OR EXISTS(SELECT 1 FROM vector_store_stamps st WHERE st.generation_id=k.id)
+					OR to_regclass($2 || '.vector_store_chunks_g' || k.id) IS NOT NULL
+				  )
+				ORDER BY k.gen_key`
+			orphanArgs = []any{string(vector.StateRetired), chunksSchema}
+		} else {
+			orphanQuery = `SELECT k.gen_key FROM vector_store_generations k
+				WHERE NOT EXISTS(SELECT 1 FROM vector_index_generations g WHERE g.generation_id=k.gen_key)
+				  AND (
+					k.state<>$1
+					OR EXISTS(SELECT 1 FROM vector_store_stamps st WHERE st.ordinal=k.ordinal)
+					OR EXISTS(SELECT 1 FROM vector_store_chunks c WHERE c.ordinal=k.ordinal)
+					OR EXISTS(SELECT 1 FROM sqlite_master m WHERE m.type='table' AND m.name='vector_store_v' || k.ordinal)
+				  )
+				ORDER BY k.gen_key`
+			orphanArgs = []any{string(vector.StateRetired)}
+		}
 		var orphans []string
-		if err := queryRows(ctx, s.db, `SELECT k.gen_key FROM vector_store_generations k
-			WHERE k.state<>$1
-			  AND NOT EXISTS(SELECT 1 FROM vector_index_generations g WHERE g.generation_id=k.gen_key)
-			ORDER BY k.gen_key`, []any{string(vector.StateRetired)}, func(rows *sql.Rows) error {
+		if err := queryRows(ctx, s.db, orphanQuery, orphanArgs, func(rows *sql.Rows) error {
 			var genKey string
 			if err := rows.Scan(&genKey); err != nil {
 				return err

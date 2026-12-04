@@ -195,7 +195,7 @@ jobs:
           DOCBANK_TEST_POSTGRES_DSN: postgres://docbank_test:docbank_test@127.0.0.1:5432/docbank_test?sslmode=disable
         run: >-
           go test -tags fts5 -count=1 ./internal/store/pgschema ./docbank -run 'TestSetup|TestRuntimeCannotChangeSchema|TestGrantRuntimePostgres' &&
-          go test -tags fts5 -count=1 ./internal/store -run 'TestBackendContracts/VectorIndexWithoutPgvector'
+          go test -tags fts5 -count=1 ./internal/store -run '^TestBackendContractsPostgres$/^vector-index-publication$/^VectorIndexWithoutPgvector$'
 
   docs:
     needs: changes

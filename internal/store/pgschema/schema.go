@@ -3,8 +3,10 @@ package pgschema
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	_ "embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -28,32 +30,47 @@ var vectorStoreSQL string
 // privileges, and owner sessions never put the companion schema on search_path.
 const VectorSchemaSuffix = "_vectors"
 
-// VectorSchema returns the companion vector-chunk schema name for schema.
-func VectorSchema(schema string) string { return schema + VectorSchemaSuffix }
+// VectorSchema returns the deterministic companion vector-chunk schema name for
+// schema. Names up to 55 bytes use "<schema>_vectors"; longer names (up to
+// PostgreSQL's 63-byte identifier limit) use a hash-suffixed 57-byte name so
+// all released v0.19.0+ schema names remain supported.
+func VectorSchema(schema string) string {
+	if len(schema)+len(VectorSchemaSuffix) <= 63 {
+		return schema + VectorSchemaSuffix
+	}
+	sum := sha256.Sum256([]byte(schema))
+	return schema[:42] + "_v_" + hex.EncodeToString(sum[:6])
+}
+
+func vectorSchemaComment(schema string) string {
+	return "docbank:vector_chunks:" + schema
+}
 
 // VectorExtensionSupported reports whether a pgvector extversion string meets
-// the 0.8.0 minimum required for iterative HNSW scans.
+// the 0.8.0 minimum required for iterative HNSW scans, matching Kit's
+// pgvector version parser (three dot-separated unsigned integers).
 func VectorExtensionSupported(version string) bool {
 	parts := strings.Split(strings.TrimSpace(version), ".")
-	if len(parts) < 2 {
+	if len(parts) != 3 {
 		return false
 	}
-	major, err := strconv.Atoi(parts[0])
-	if err != nil {
-		return false
-	}
-	minorStr := parts[1]
-	for i := range len(minorStr) {
-		if minorStr[i] < '0' || minorStr[i] > '9' {
-			minorStr = minorStr[:i]
-			break
+	nums := make([]int, 3)
+	for i, part := range parts {
+		if part == "" {
+			return false
 		}
+		for j := range len(part) {
+			if part[j] < '0' || part[j] > '9' {
+				return false
+			}
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil {
+			return false
+		}
+		nums[i] = n
 	}
-	minor, err := strconv.Atoi(minorStr)
-	if err != nil {
-		return false
-	}
-	return major > 0 || (major == 0 && minor >= 8)
+	return nums[0] > 0 || (nums[0] == 0 && nums[1] >= 8)
 }
 
 // Config names an application's dedicated schema and its setup role. The
@@ -64,14 +81,12 @@ type Config struct {
 	SchemaOwner string
 }
 
-// Leave room for VectorSchemaSuffix within PostgreSQL's 63-byte identifier limit.
-var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,54}$`)
+var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
 // Validate rejects ambient schemas and invalid names before connecting.
 func (c Config) Validate() error {
-	if !identifier.MatchString(c.Schema) || c.Schema == "public" || c.Schema == "information_schema" ||
-		strings.HasPrefix(c.Schema, "pg_") || strings.HasSuffix(c.Schema, VectorSchemaSuffix) {
-		return errors.New("postgres metadata requires a dedicated lowercase schema name of at most 55 bytes")
+	if !identifier.MatchString(c.Schema) || c.Schema == "public" || c.Schema == "information_schema" || strings.HasPrefix(c.Schema, "pg_") {
+		return errors.New("postgres metadata requires a dedicated lowercase schema name")
 	}
 	if c.SchemaOwner == "" || len(c.SchemaOwner) > 63 || strings.ContainsRune(c.SchemaOwner, 0) {
 		return errors.New("postgres metadata requires an explicit schema owner name of at most 63 bytes")
@@ -122,9 +137,11 @@ func setup(ctx context.Context, db *sql.DB, c Config, chain []migration, upgrade
 		return uuid.Nil(), err
 	}
 	var owner string
+	freshSchema := false
 	err = tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname=$1`, c.Schema).Scan(&owner)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		freshSchema = true
 		// Use pgx's identifier quoting for the restricted schema and provisioned role.
 		if _, err := tx.ExecContext(ctx, `CREATE SCHEMA `+pgx.Identifier{c.Schema}.Sanitize()+` AUTHORIZATION `+pgx.Identifier{c.SchemaOwner}.Sanitize()); err != nil {
 			return uuid.Nil(), fmt.Errorf("create postgres metadata schema: %w", err)
@@ -183,7 +200,7 @@ func setup(ctx context.Context, db *sql.DB, c Config, chain []migration, upgrade
 			return uuid.Nil(), err
 		}
 	}
-	if err := installVectorStore(ctx, tx, c); err != nil {
+	if err := installVectorStore(ctx, tx, c, freshSchema); err != nil {
 		return uuid.Nil(), err
 	}
 	if err := tx.Commit(); err != nil {
@@ -350,13 +367,13 @@ func readIdentity(ctx context.Context, tx *sql.Tx, c Config) (schemaIdentity, er
 }
 
 // installVectorStore adds Kit's pgvector bookkeeping tables and the companion
-// <schema>_vectors chunk schema when pgvector 0.8.0+ is available. Semantic
-// search is optional on PostgreSQL: a server without a supported pgvector
-// extension keeps the rest of the vault, and its searches report that the
-// vector index is unavailable. If the extension is not installed yet, setup
-// tries installing it in public (never pg_catalog); a refusal only skips the
-// vector index objects.
-func installVectorStore(ctx context.Context, tx *sql.Tx, c Config) error {
+// vector-chunk schema when pgvector 0.8.0+ is available. Semantic search is
+// optional on PostgreSQL: a server without a supported pgvector extension, or
+// an owner role without database CREATE (and no pre-created empty companion
+// schema), keeps the rest of the vault and reports the vector index as
+// unavailable. If the extension is not installed yet, setup tries installing
+// it in public (never pg_catalog); a refusal only skips the vector index.
+func installVectorStore(ctx context.Context, tx *sql.Tx, c Config, freshSchema bool) error {
 	var extVersion string
 	err := tx.QueryRowContext(ctx, `SELECT extversion FROM pg_extension WHERE extname='vector'`).Scan(&extVersion)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -386,21 +403,89 @@ func installVectorStore(ctx context.Context, tx *sql.Tx, c Config) error {
 		return nil
 	}
 	vectorSchema := VectorSchema(c.Schema)
-	var owner string
-	err = tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname=$1`, vectorSchema).Scan(&owner)
+	vectorIdent := pgx.Identifier{vectorSchema}.Sanitize()
+	wantComment := vectorSchemaComment(c.Schema)
+	var owner, comment string
+	err = tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(nspowner), COALESCE(obj_description(oid, 'pg_namespace'), '')
+		FROM pg_namespace WHERE nspname=$1`, vectorSchema).Scan(&owner, &comment)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		if _, err := tx.ExecContext(ctx, `CREATE SCHEMA `+pgx.Identifier{vectorSchema}.Sanitize()+` AUTHORIZATION `+pgx.Identifier{c.SchemaOwner}.Sanitize()); err != nil {
-			return fmt.Errorf("create postgres vector chunks schema: %w", err)
+		// An owner role that received a pre-created metadata schema may lack
+		// CREATE ON DATABASE; degrade to unavailable instead of failing Setup.
+		if _, spErr := tx.ExecContext(ctx, `SAVEPOINT docbank_vector_schema`); spErr != nil {
+			return spErr
+		}
+		created := true
+		if _, createErr := tx.ExecContext(ctx, `CREATE SCHEMA `+vectorIdent+` AUTHORIZATION `+pgx.Identifier{c.SchemaOwner}.Sanitize()); createErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			created = false
+			if _, rbErr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT docbank_vector_schema`); rbErr != nil {
+				return rbErr
+			}
+		}
+		if _, relErr := tx.ExecContext(ctx, `RELEASE SAVEPOINT docbank_vector_schema`); relErr != nil {
+			return relErr
+		}
+		if !created {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `COMMENT ON SCHEMA `+vectorIdent+` IS '`+wantComment+`'`); err != nil {
+			return fmt.Errorf("tag postgres vector chunks schema: %w", err)
 		}
 	case err != nil:
 		return fmt.Errorf("read postgres vector chunks schema: %w", err)
 	case owner != c.SchemaOwner:
-		return errors.New("postgres vector chunks schema has a different owner")
+		// Another role owns a schema with this name; leave it untouched and
+		// keep the vault working without pgvector indexing.
+		return nil
+	case comment == wantComment:
+		if freshSchema {
+			// Guard against reusing leftover chunk tables from a dropped vault
+			// whose companion schema was not dropped alongside it.
+			hasObjects, err := schemaHasObjectsTx(ctx, tx, vectorSchema)
+			if err != nil {
+				return fmt.Errorf("inspect postgres vector chunks schema: %w", err)
+			}
+			if hasObjects {
+				return fmt.Errorf("postgres vector chunks schema %q contains leftover objects from a previous vault; drop it before reinstalling %q", vectorSchema, c.Schema)
+			}
+		}
+	case comment == "":
+		// Allow operators whose owner lacks CREATE ON DATABASE to pre-create an
+		// empty companion schema owned by SchemaOwner, but never adopt a
+		// non-empty unrelated schema (such as another vault named *_vectors).
+		hasObjects, err := schemaHasObjectsTx(ctx, tx, vectorSchema)
+		if err != nil {
+			return fmt.Errorf("inspect postgres vector chunks schema: %w", err)
+		}
+		if hasObjects {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `COMMENT ON SCHEMA `+vectorIdent+` IS '`+wantComment+`'`); err != nil {
+			return fmt.Errorf("tag postgres vector chunks schema: %w", err)
+		}
+	default:
+		// Tagged for a different vault schema; never adopt it.
+		return nil
 	}
 	ddl := strings.ReplaceAll(vectorStoreSQL, "{{schema}}", pgx.Identifier{c.Schema}.Sanitize())
 	if _, err := tx.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("install postgres vector index tables: %w", err)
 	}
 	return nil
+}
+
+func schemaHasObjectsTx(ctx context.Context, tx *sql.Tx, schema string) (bool, error) {
+	var hasObjects bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM pg_namespace n WHERE n.nspname=$1 AND (
+			EXISTS(SELECT 1 FROM pg_class c WHERE c.relnamespace=n.oid)
+			OR EXISTS(SELECT 1 FROM pg_proc p WHERE p.pronamespace=n.oid)
+			OR EXISTS(SELECT 1 FROM pg_type t WHERE t.typnamespace=n.oid)
+			OR EXISTS(SELECT 1 FROM pg_operator o WHERE o.oprnamespace=n.oid)
+		)
+	)`, schema).Scan(&hasObjects)
+	return hasObjects, err
 }

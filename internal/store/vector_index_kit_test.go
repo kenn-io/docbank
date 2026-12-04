@@ -451,6 +451,21 @@ func checkVectorIndexWithoutPgvectorPostgres(t *testing.T) {
 	var tables int
 	require.NoError(t, setup.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pg_tables WHERE schemaname='documents' AND tablename LIKE 'vector_store%'`).Scan(&tables))
 	assert.Zero(t, tables, "the store never creates pgvector tables at runtime")
+
+	// Even when setup installed vector_store_generations and documents_vectors,
+	// revoking runtime CREATE on documents_vectors must surface
+	// ErrVectorIndexBackendUnavailable instead of a raw permission error.
+	setup2, owner2, login2 := newTemplateDatabase(t)
+	var hasCompanion bool
+	require.NoError(t, setup2.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='documents_vectors')`).Scan(&hasCompanion))
+	if hasCompanion {
+		_, err := setup2.ExecContext(t.Context(), `REVOKE CREATE ON SCHEMA documents_vectors FROM `+pgx.Identifier{login2.User}.Sanitize())
+		require.NoError(t, err)
+		s2 := openPostgresStore(t, owner2, login2)
+		avail2, err := s2.VectorIndexAvailable(t.Context())
+		require.NoError(t, err)
+		assert.False(t, avail2, "missing CREATE on companion schema must report vector backend unavailable")
+	}
 }
 
 // TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit verifies that when more
@@ -986,15 +1001,19 @@ func checkVectorIndexSearchRowsAndSimilarRowsExactPostgres(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	setup, owner, login := newTemplateDatabase(t)
-	// Cap HNSW iterative scan to a single tuple on this runtime role so any
-	// HNSW-backed SearchRows/SearchSimilarRows call would miss selected rows.
-	_, err := setup.ExecContext(ctx, `ALTER ROLE `+pgx.Identifier{login.User}.Sanitize()+` SET hnsw.max_scan_tuples = 1`)
+	// Cap HNSW iterative scan to a single tuple on this test's isolated
+	// database (never altering the shared template role) and index 50 rows
+	// (above Kit's minimum ef_search=40) so an HNSW-backed scan cannot reach
+	// every selected row.
+	var dbName string
+	require.NoError(t, setup.QueryRowContext(ctx, `SELECT current_database()`).Scan(&dbName))
+	_, err := setup.ExecContext(ctx, `ALTER DATABASE `+pgx.Identifier{dbName}.Sanitize()+` SET hnsw.max_scan_tuples = 1`)
 	require.NoError(t, err)
 	s := openPostgresStore(t, owner, login)
-	d := newVectorIndexDocuments(t, func(*testing.T) *Store { return s }, 8)
+	d := newVectorIndexDocuments(t, func(*testing.T) *Store { return s }, 50)
 	vecs := make(map[string][][]float32, len(d.rows))
 	for i, row := range d.rows {
-		angle := float64(i) * 0.2
+		angle := float64(i) * (math.Pi / 100)
 		vecs[row.SetID] = [][]float32{vectorIndexQuery(float32(math.Cos(angle)), float32(math.Sin(angle)))}
 	}
 	gen := publishVectorIndexForTest(t, d.s, d.space, time.Now().UTC(), vectorIndexPublish{Vectors: vecs})
@@ -1076,8 +1095,11 @@ func TestVectorIndexUnleasedReclaimingRowVectorsAndOrphanKitReclaim(t *testing.T
 	_, err = view.Search(ctx, vectorIndexQuery(1, 0), 1)
 	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
 
-	// Seed an orphaned Kit generation row absent from vector_index_generations
-	// and verify ReclaimVectorIndexGenerations cleans it up.
+	// Simulate an interrupted reclaim where Kit already marked state='retired'
+	// before crashing prior to dropping chunks/stamps, and verify
+	// ReclaimVectorIndexGenerations still sweeps the leaked storage.
+	_, err = d.s.writeDB.ExecContext(ctx, `UPDATE vector_store_generations SET state='retired' WHERE gen_key=$1`, gen.ID)
+	require.NoError(t, err)
 	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_heads WHERE vector_space_id=$1`, d.space)
 	require.NoError(t, err)
 	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_sets WHERE generation_id=$1`, gen.ID)
@@ -1089,11 +1111,11 @@ func TestVectorIndexUnleasedReclaimingRowVectorsAndOrphanKitReclaim(t *testing.T
 	assert.Equal(t, 1, removed)
 	var state string
 	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT state FROM vector_store_generations WHERE gen_key=$1`, gen.ID).Scan(&state))
-	assert.Equal(t, "retired", state, "orphaned Kit generation must be retired and reclaimed")
+	assert.Equal(t, "retired", state, "orphaned Kit generation must remain retired")
 	var chunksLeft int
 	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_store_chunks WHERE ordinal=$1`, ord).Scan(&chunksLeft))
-	assert.Zero(t, chunksLeft, "orphaned Kit chunks must be deleted")
+	assert.Zero(t, chunksLeft, "orphaned Kit chunks must be deleted even if state was already retired")
 	removedAgain, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(2*time.Minute))
 	require.NoError(t, err)
-	assert.Zero(t, removedAgain, "already-retired tombstone must not be counted again")
+	assert.Zero(t, removedAgain, "completed retired tombstone with no physical storage must not be counted again")
 }

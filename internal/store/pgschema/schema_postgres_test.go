@@ -403,3 +403,95 @@ func TestSetupUsesPreinstalledVectorExtensionInCustomSchema(t *testing.T) {
 	assert.True(t, chunksSchemaExists, "setup must create companion <schema>_vectors schema")
 	assert.True(t, generationsExists, "setup must install vector_store_generations table")
 }
+
+func TestSetupAndGrantCompanionVectorSchemaBoundaries(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	admin, _ := pgtest.NewDatabase(t)
+	var available bool
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name='vector')`).Scan(&available))
+	if !available {
+		t.Skip("pgvector extension not available on test server")
+	}
+	_, err := admin.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public`)
+	require.NoError(t, err)
+
+	var database string
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT current_database()`).Scan(&database))
+	idSuffix := uuid.New()
+	owner := fmt.Sprintf("owner_nocreate_%x", idSuffix[:])
+	runtimeRole := fmt.Sprintf("runtime_nocreate_%x", idSuffix[:])
+	quotedOwner := pgx.Identifier{owner}.Sanitize()
+	quotedRuntime := pgx.Identifier{runtimeRole}.Sanitize()
+	_, err = admin.ExecContext(ctx, "CREATE ROLE "+quotedOwner+" LOGIN PASSWORD 'fixture'; CREATE ROLE "+quotedRuntime+" LOGIN PASSWORD 'fixture'")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanupCtx := context.WithoutCancel(ctx)
+		for _, s := range []string{"documents", "documents_vectors", "unrelated_vault", "unrelated_vault_vectors"} {
+			_, err := admin.ExecContext(cleanupCtx, "DROP SCHEMA IF EXISTS "+pgx.Identifier{s}.Sanitize()+" CASCADE")
+			require.NoError(t, err)
+		}
+		_, err := admin.ExecContext(cleanupCtx, "DROP OWNED BY "+quotedRuntime+", "+quotedOwner+" CASCADE; DROP ROLE "+quotedRuntime+", "+quotedOwner)
+		require.NoError(t, err)
+	})
+
+	connect := func(role string) *sql.DB {
+		c, err := pgx.ParseConfig(os.Getenv("DOCBANK_TEST_POSTGRES_DSN"))
+		require.NoError(t, err)
+		c.Database, c.User, c.Password = database, role, "fixture"
+		db := stdlib.OpenDB(*c)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		return db
+	}
+	ownerDB := connect(owner)
+
+	// 1. Existing vault whose owner does NOT have CREATE ON DATABASE: first
+	// install with CREATE, drop vector objects, revoke CREATE ON DATABASE, and
+	// verify Setup still succeeds (degrading cleanly instead of failing).
+	_, err = admin.ExecContext(ctx, "GRANT CREATE ON DATABASE "+pgx.Identifier{database}.Sanitize()+" TO "+quotedOwner)
+	require.NoError(t, err)
+	cfg := Config{Schema: "documents", SchemaOwner: owner}
+	_, err = setupFreshSchema(t, ownerDB, cfg)
+	require.NoError(t, err)
+	_, err = admin.ExecContext(ctx, `DROP SCHEMA documents_vectors CASCADE; DROP TABLE documents.vector_store_stamps, documents.vector_store_generations`)
+	require.NoError(t, err)
+	_, err = admin.ExecContext(ctx, "REVOKE CREATE ON DATABASE "+pgx.Identifier{database}.Sanitize()+" FROM "+quotedOwner)
+	require.NoError(t, err)
+	_, err = Setup(ctx, ownerDB, cfg)
+	require.NoError(t, err, "setup must degrade cleanly when owner lacks database CREATE")
+	var vecExists bool
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT to_regclass('documents.vector_store_generations') IS NOT NULL`).Scan(&vecExists))
+	assert.False(t, vecExists)
+
+	// Pre-creating an empty companion schema owned by SchemaOwner lets Setup
+	// adopt it and enable vector storage without database CREATE.
+	_, err = admin.ExecContext(ctx, "CREATE SCHEMA documents_vectors AUTHORIZATION "+quotedOwner)
+	require.NoError(t, err)
+	_, err = Setup(ctx, ownerDB, cfg)
+	require.NoError(t, err)
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT to_regclass('documents.vector_store_generations') IS NOT NULL`).Scan(&vecExists))
+	assert.True(t, vecExists, "setup must adopt a pre-created empty companion schema owned by SchemaOwner")
+
+	// 2. GrantRuntime must never grant access to an unrelated non-empty
+	// same-owner <schema>_vectors schema.
+	_, err = admin.ExecContext(ctx, "GRANT CREATE ON DATABASE "+pgx.Identifier{database}.Sanitize()+" TO "+quotedOwner)
+	require.NoError(t, err)
+	_, err = admin.ExecContext(ctx, "CREATE SCHEMA unrelated_vault_vectors AUTHORIZATION "+quotedOwner+"; CREATE TABLE unrelated_vault_vectors.keep(id int)")
+	require.NoError(t, err)
+	unrelatedCfg := Config{Schema: "unrelated_vault", SchemaOwner: owner}
+	_, err = setupFreshSchema(t, ownerDB, unrelatedCfg)
+	require.NoError(t, err)
+	require.NoError(t, GrantRuntime(ctx, ownerDB, unrelatedCfg, runtimeRole))
+	var runtimeCanCreate bool
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT has_schema_privilege($1, 'unrelated_vault_vectors', 'CREATE')`, runtimeRole).Scan(&runtimeCanCreate))
+	assert.False(t, runtimeCanCreate, "GrantRuntime must never grant CREATE on an unrelated same-owner schema")
+
+	// 3. Reinstalling a fresh metadata schema must refuse a leftover non-empty
+	// companion schema from a dropped vault.
+	_, err = ownerDB.ExecContext(ctx, `CREATE TABLE documents_vectors.leftover(id int)`)
+	require.NoError(t, err)
+	_, err = admin.ExecContext(ctx, `DROP SCHEMA documents CASCADE`)
+	require.NoError(t, err)
+	_, err = setupFreshSchema(t, ownerDB, cfg)
+	require.ErrorContains(t, err, "leftover objects")
+}

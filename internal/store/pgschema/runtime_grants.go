@@ -58,22 +58,31 @@ func GrantRuntime(ctx context.Context, db *sql.DB, c Config, role string) error 
 	return tx.Commit()
 }
 
-// grantVectorChunksSchema grants USAGE and CREATE on the companion
-// <schema>_vectors schema (plus REFERENCES on vector_index_sets for chunk FKs)
-// when setup installed pgvector storage. The metadata schema itself never
-// grants CREATE to the runtime role.
+// grantVectorChunksSchema grants USAGE and CREATE on the companion vector
+// chunks schema (plus REFERENCES on vector_index_sets for chunk FKs) only when
+// setup installed pgvector bookkeeping for c.Schema and bound that companion
+// schema to c.Schema. Unrelated same-owner schemas are never granted access,
+// and the metadata schema itself never grants CREATE to the runtime role.
 func grantVectorChunksSchema(ctx context.Context, tx *sql.Tx, c Config, schemaIdent, roleIdent string) error {
+	var installed bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, schemaIdent+".vector_store_generations").Scan(&installed); err != nil {
+		return err
+	}
+	if !installed {
+		return nil
+	}
 	vectorSchema := VectorSchema(c.Schema)
-	var owner string
-	err := tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname=$1`, vectorSchema).Scan(&owner)
+	var owner, comment string
+	err := tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(nspowner), COALESCE(obj_description(oid, 'pg_namespace'), '')
+		FROM pg_namespace WHERE nspname=$1`, vectorSchema).Scan(&owner, &comment)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if owner != c.SchemaOwner {
-		return fmt.Errorf("vector chunks schema %q is owned by %q", vectorSchema, owner)
+	if owner != c.SchemaOwner || comment != vectorSchemaComment(c.Schema) {
+		return nil
 	}
 	vectorIdent := pgx.Identifier{vectorSchema}.Sanitize()
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`GRANT USAGE, CREATE ON SCHEMA %s TO %s`, vectorIdent, roleIdent)); err != nil {
