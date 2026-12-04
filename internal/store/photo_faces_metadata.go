@@ -65,7 +65,7 @@ func validatePhotoFaceMetadataState(ctx context.Context, q metadataQuerier, vers
 
 func validatePhotoFaceDecisionReferences(ctx context.Context, q metadataQuerier, rejectionLimit int) error {
 	if rejectionLimit <= 0 {
-		rejectionLimit = 1000
+		rejectionLimit = maxPhotoFaceRejections
 	}
 	if err := requirePhotoFaceRejectionBound(ctx, q, "", "", "", rejectionLimit); err != nil {
 		return fmt.Errorf("%w: validating face rejection bounds: %w", ErrInvalidPhotoFace, err)

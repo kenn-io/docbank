@@ -16,6 +16,9 @@ var (
 	ErrPhotoFaceLimit          = errors.New("photo version already has 1,000 faces or 1,000 depicted people")
 )
 
+// maxPhotoFaceRejections bounds the distinct people rejected for one face.
+const maxPhotoFaceRejections = 1000
+
 type photoFaceExistsError struct{}
 
 func (photoFaceExistsError) Error() string {

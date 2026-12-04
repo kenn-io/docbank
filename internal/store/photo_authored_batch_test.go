@@ -94,7 +94,7 @@ func TestPhotoPreparedReadDoesNotTakeWriter(t *testing.T) {
 	require.Len(t, prepared.Targets, 2)
 }
 
-func TestPhotoPreparedThousandTargetsAndScopeLimits(t *testing.T) {
+func TestPhotoPreparedTargetsAtLimitAndScopeLimits(t *testing.T) {
 	t.Parallel()
 	const (
 		chunkSize   = 8

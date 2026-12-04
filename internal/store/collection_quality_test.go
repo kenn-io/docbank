@@ -343,10 +343,9 @@ func BenchmarkCollectionQualityScale(b *testing.B) {
 					require.Empty(b, got.SourceFingerprint)
 					continue
 				}
-				if err != nil {
-					require.ErrorIs(b, err, ErrQualityUnavailable)
-					continue
-				}
+				// A timed-out census returns ErrQualityUnavailable; timing that
+				// refusal would report the timeout, not the census cost.
+				require.NoError(b, err)
 				require.Equal(b, int64(target), got.Collection.FileCount)
 				require.Equal(b, CoverageCounts{Complete: int64(target)}, *got.Collection.Coverage.Counts)
 				require.Equal(b, int64(target), got.DuplicateDocuments)

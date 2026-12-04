@@ -590,7 +590,7 @@ func (s *Store) photoFaceRejectionLimit() int {
 	if s != nil && s.photoFaceMaxRejections > 0 {
 		return s.photoFaceMaxRejections
 	}
-	return 1000
+	return maxPhotoFaceRejections
 }
 
 func requirePhotoFaceRejectionBound(ctx context.Context, tx metadataQuerier, faceID, versionID, candidateID string, limit int) error {
@@ -1084,7 +1084,7 @@ func (s *Store) readFaceDecisionsQuery(ctx context.Context, tx *sql.Tx, faces []
 		if personID == "" {
 			faces[i].Dismissed = true
 		} else {
-			if len(faces[i].RejectedPersonIDs) == 1000 {
+			if len(faces[i].RejectedPersonIDs) == maxPhotoFaceRejections {
 				return ErrInvalidPhotoFace
 			}
 			faces[i].RejectedPersonIDs = append(faces[i].RejectedPersonIDs, personID)

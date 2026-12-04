@@ -25,6 +25,8 @@ const (
 	querySnapshotFacetTimeout = 5 * time.Second
 	querySnapshotFacetMembers = int64(250000)
 	querySnapshotDefaultPage  = 100
+	// querySnapshotPhotoLexicalCap bounds a lexical fallback photo ranking.
+	querySnapshotPhotoLexicalCap = int64(1000)
 )
 
 // ErrInvalidSnapshotRequest reports an unsupported page size, facet list, or
@@ -166,9 +168,10 @@ type savedQuerySnapshotInput struct {
 func defaultSnapshotMaterializeOptions() snapshotMaterializeOptions {
 	return snapshotMaterializeOptions{
 		MaxRows: querySnapshotMaxRows, MaxRowBytes: querySnapshotMaxRowBytes,
-		MaxSerializedBytes: querySnapshotMaxBytes,
-		FacetMemberLimit:   querySnapshotFacetMembers,
-		BuildTimeout:       querySnapshotBuildTimeout, FacetTimeout: querySnapshotFacetTimeout,
+		MaxSerializedBytes:      querySnapshotMaxBytes,
+		FacetMemberLimit:        querySnapshotFacetMembers,
+		PhotoLexicalFallbackCap: querySnapshotPhotoLexicalCap,
+		BuildTimeout:            querySnapshotBuildTimeout, FacetTimeout: querySnapshotFacetTimeout,
 		Now:    time.Now,
 		Charge: func(int64, int64) error { return nil },
 	}
@@ -187,6 +190,9 @@ func (options snapshotMaterializeOptions) withDefaults() snapshotMaterializeOpti
 	}
 	if options.FacetMemberLimit == 0 {
 		options.FacetMemberLimit = defaults.FacetMemberLimit
+	}
+	if options.PhotoLexicalFallbackCap == 0 {
+		options.PhotoLexicalFallbackCap = defaults.PhotoLexicalFallbackCap
 	}
 	if options.BuildTimeout == 0 {
 		options.BuildTimeout = defaults.BuildTimeout
@@ -224,13 +230,6 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 ) (SnapshotProjection, error) {
 	postgres := s.postgresSchema != ""
 	options = options.withDefaults()
-	if options.PhotoLexicalFallbackCap <= 0 {
-		if s.photoLexicalFallbackCap > 0 {
-			options.PhotoLexicalFallbackCap = s.photoLexicalFallbackCap
-		} else {
-			options.PhotoLexicalFallbackCap = 1000
-		}
-	}
 	options.PhotoRanking = request.PhotoRanking
 	pageSize, facets := request.PageSize, request.Facets
 	coverage, err := normalizeCoverageSelection(request.Coverage)

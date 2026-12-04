@@ -113,10 +113,6 @@ func renditionMarkdownFromXHTMLWithAttrLimit(source []byte, maxRunes, maxAttribu
 
 const maxRenditionXHTMLAttributes = 1 << 18
 
-func checkRenditionXHTMLAttributeBound(source []byte) error {
-	return checkRenditionXHTMLAttributeBoundWithLimit(source, maxRenditionXHTMLAttributes)
-}
-
 func checkRenditionXHTMLAttributeBoundWithLimit(source []byte, maxAttributes int) error {
 	for index := 0; index < len(source); {
 		if source[index] != '<' || index+1 >= len(source) {

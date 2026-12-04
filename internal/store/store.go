@@ -56,18 +56,17 @@ type Store struct {
 	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu    sync.Mutex
 	photoHiddenSessions      map[string]time.Time
-	exportChunkSize          int   // Test override; zero uses bundle.ChunkMembers.
-	maxPeopleInputRows       int   // Test override; zero uses document.MaxPersonEdgesPerVersion+1.
-	maxSearchSourceFenceIDs  int   // Test override; zero uses MaxSearchSourceFenceIDs.
-	maxOpenPersonCandidates  int   // Test override; zero uses maxOpenPersonCandidates.
-	photoEditReceiptMaxBytes int   // Test override; zero uses maxBatchTagReceiptJSONBytes.
-	mailboxMaxChunks         int   // Test override; zero uses MailboxMaxChunks.
-	photoFaceMaxRejections   int   // Test override; zero uses 1000.
-	photoSetReceiptChunkSize int   // Test override; zero uses 256.
-	maxAuditEvidenceScopes   int   // Test override; zero uses MaxAuditEvidenceScopes.
-	maxPhotoAuthoredTargets  int   // Test override; zero uses maxBatchTagTargets.
-	photoSelectChunkSize     int   // Test override; zero uses photoSelectionChunkSize.
-	photoLexicalFallbackCap  int64 // Test override; zero uses 1000.
+	exportChunkSize          int // Test override; zero uses bundle.ChunkMembers.
+	maxPeopleInputRows       int // Test override; zero uses document.MaxPersonEdgesPerVersion+1.
+	maxSearchSourceFenceIDs  int // Test override; zero uses MaxSearchSourceFenceIDs.
+	maxOpenPersonCandidates  int // Test override; zero uses maxOpenPersonCandidates.
+	photoEditReceiptMaxBytes int // Test override; zero uses maxBatchTagReceiptJSONBytes.
+	mailboxMaxChunks         int // Test override; zero uses MailboxMaxChunks.
+	photoFaceMaxRejections   int // Test override; zero uses maxPhotoFaceRejections.
+	photoSetReceiptChunkSize int // Test override; zero uses 256.
+	maxAuditEvidenceScopes   int // Test override; zero uses MaxAuditEvidenceScopes.
+	maxPhotoAuthoredTargets  int // Test override; zero uses maxBatchTagTargets.
+	photoSelectChunkSize     int // Test override; zero uses photoSelectionChunkSize.
 }
 
 // currentStorageSchemaVersion identifies the canonical SQLite layout created

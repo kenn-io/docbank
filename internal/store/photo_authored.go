@@ -248,17 +248,23 @@ func (s *Store) SetPhotoEditReceiptLimitForTest(limit int) {
 }
 
 // photoAuthoredReceiptLimit keeps XMP imports bounded independently of large stack decisions.
-func (s *Store) photoAuthoredReceiptLimit(sidecar *PhotoSidecarProvenance) int {
+func photoAuthoredReceiptLimit(sidecar *PhotoSidecarProvenance) int {
 	if sidecar != nil {
-		if s != nil && s.photoEditReceiptMaxBytes > 0 {
-			return s.photoEditReceiptMaxBytes
-		}
 		return maxBatchTagReceiptJSONBytes
 	}
 	return maxPhotoAuthoredReceiptJSONBytes
 }
 
+// checkPhotoAuthoredReceiptSize applies the store's sidecar receipt override.
 func (s *Store) checkPhotoAuthoredReceiptSize(r PhotoAuthoredReceipt) error {
+	limit := photoAuthoredReceiptLimit(r.Sidecar)
+	if r.Sidecar != nil && s.photoEditReceiptMaxBytes > 0 {
+		limit = s.photoEditReceiptMaxBytes
+	}
+	return checkPhotoAuthoredReceiptSizeWithLimit(r, limit)
+}
+
+func checkPhotoAuthoredReceiptSizeWithLimit(r PhotoAuthoredReceipt, limit int) error {
 	before, after := slices.Clone(r.Before), slices.Clone(r.After)
 	for i := range before {
 		before[i].Revision = math.MaxInt64
@@ -282,14 +288,10 @@ func (s *Store) checkPhotoAuthoredReceiptSize(r PhotoAuthoredReceipt) error {
 	if err != nil {
 		return err
 	}
-	if len(b)+len(a) > s.photoAuthoredReceiptLimit(r.Sidecar) {
+	if len(b)+len(a) > limit {
 		return ErrPhotoEditReceiptLimit
 	}
 	return nil
-}
-
-func checkPhotoAuthoredReceiptSize(r PhotoAuthoredReceipt) error {
-	return (*Store)(nil).checkPhotoAuthoredReceiptSize(r)
 }
 
 func decodePhotoAuthoredReceipt(beforeJSON, afterJSON []byte, id string) (PhotoAuthoredReceipt, error) {
@@ -322,7 +324,7 @@ func decodePhotoAuthoredReceipt(beforeJSON, afterJSON []byte, id string) (PhotoA
 			return r, err
 		}
 	}
-	if len(beforeJSON)+len(afterJSON) > (*Store)(nil).photoAuthoredReceiptLimit(r.Sidecar) || !bytes.Equal(values[0], values[2]) || !bytes.Equal(values[1], values[3]) {
+	if len(beforeJSON)+len(afterJSON) > photoAuthoredReceiptLimit(r.Sidecar) || !bytes.Equal(values[0], values[2]) || !bytes.Equal(values[1], values[3]) {
 		return r, ErrInvalidPhotoAsset
 	}
 	return r, nil
@@ -725,7 +727,7 @@ func validatePhotoAuthoredReceipt(r PhotoAuthoredReceipt, id string) error {
 			return err
 		}
 	}
-	return checkPhotoAuthoredReceiptSize(r)
+	return checkPhotoAuthoredReceiptSizeWithLimit(r, photoAuthoredReceiptLimit(r.Sidecar))
 }
 
 // ValidatePhotoXMPText enforces the XML 1.0 character range for saved decisions.

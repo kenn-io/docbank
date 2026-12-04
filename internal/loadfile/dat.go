@@ -44,13 +44,9 @@ func ParseDAT(source io.Reader, profile Profile) ([]Record, []Diagnostic, error)
 }
 
 func collectRecords(scan func(func(Record) error) ([]Diagnostic, error)) ([]Record, []Diagnostic, error) {
-	return collectRecordsWithLimit(MaxRowsPerPage, scan)
-}
-
-func collectRecordsWithLimit(maxRows int, scan func(func(Record) error) ([]Diagnostic, error)) ([]Record, []Diagnostic, error) {
-	rows := make([]Record, 0, min(maxRows, 100))
+	rows := make([]Record, 0, 100)
 	diagnostics, err := scan(func(row Record) error {
-		if len(rows) == maxRows {
+		if len(rows) == MaxRowsPerPage {
 			return ErrLoadfileLimit
 		}
 		rows = append(rows, row)
