@@ -470,7 +470,7 @@ func batesRecipeSchema() schema {
 		"opacity": schema{"type": jsonSchemaNumber, jsonSchemaConst: 1}, "units": schema{"type": "string", jsonSchemaConst: "point"},
 		"rotation_policy": schema{"type": "string", jsonSchemaConst: "follow_page"}, "restamp": schema{"type": "boolean", jsonSchemaConst: false},
 		"engine_identity": objectSchema(schema{
-			"name": schema{"type": "string", jsonSchemaConst: "pdfcpu"}, "version": schema{"type": "string", jsonSchemaConst: "v0.15.0"},
+			"name": schema{"type": "string", jsonSchemaConst: "pdfcpu"}, "version": schema{"type": "string", jsonSchemaConst: "v0.16.4"},
 			"api":     schema{"type": "string", jsonSchemaConst: "AddWatermarksMap"},
 			"options": schema{"type": "array", jsonSchemaConst: []string{"onTop=true", "update=restamp"}},
 		}, "name", "version", "api", "options"),
@@ -535,7 +535,10 @@ func selectorExcludes(fields ...string) schema {
 func exportBatesFileSchemas() (schema, schema) {
 	return rootObjectSchema(schema{
 			"allocation_id": uuidSchema(), "destination_path": schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
-			"overwrite": booleanSchema(),
+			"overwrite":        booleanSchema(),
+			"preparation_path": schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
+			"masks_path":       schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
+			"review_path":      schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
 		}, "allocation_id", "destination_path", "overwrite"), rootObjectSchema(withPrivateCache(schema{
 			"allocation_id": uuidSchema(), "artifact_id": uuidSchema(), "destination_path": stringSchema(maxPathCharacters),
 			"blob_sha256": sha256Schema(), "manifest_sha256": sha256Schema(), "size": integerSchema(1, 512<<20), "verification": enumSchema("recorded_bytes_and_numbers", "masks_text_and_numbers", "stamped_labels"),
