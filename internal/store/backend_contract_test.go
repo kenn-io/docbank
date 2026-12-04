@@ -878,12 +878,12 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkExportSourceRetryFreezesHistoricalMembershipAndProtectsPrune(t, newPostgresQueryStore)
 		}},
-		{"ExportUpload1001MembersRequiresEveryChunkAndExactDigest", func(t *testing.T) {
+		{"ExportUploadMultiChunkRequiresEveryChunkAndExactDigest", func(t *testing.T) {
 			t.Helper()
-			checkExportUpload1001MembersRequiresEveryChunkAndExactDigest(t, newTestStore)
+			checkExportUploadMultiChunkRequiresEveryChunkAndExactDigest(t, newTestStore)
 		}, func(t *testing.T) {
 			t.Helper()
-			checkExportUpload1001MembersRequiresEveryChunkAndExactDigest(t, newPostgresQueryStore)
+			checkExportUploadMultiChunkRequiresEveryChunkAndExactDigest(t, newPostgresQueryStore)
 		}}}},
 	{name: "sealed-delivery", postgres: "native operations", scope: "Inline and streaming sealed snapshots, package identity and preflights, Bates reservations and verified artifacts with history and custodian evidence; excludes query selection, received-package imports and filesystem delivery.", scenarios: []backendScenario{
 		{"SealedDeliveryReservationRollback", nil, checkSealedDeliveryReservationRollbackPostgres},
@@ -2229,9 +2229,9 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEmbeddingJobsRetainQueuedInputsUntilExplicitPurge(t, newPostgresQueryStore)
 		}},
-		{"EmbeddingJobReleasePreservesSuccessorClaim", func(t *testing.T) { t.Helper(); checkEmbeddingJobReleasePreservesSuccessorClaim(t, newTestStore) }, func(t *testing.T) {
+		{"EmbeddingJobReleaseSemantics", func(t *testing.T) { t.Helper(); checkEmbeddingJobReleaseSemantics(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
-			checkEmbeddingJobReleasePreservesSuccessorClaim(t, newPostgresQueryStore)
+			checkEmbeddingJobReleaseSemantics(t, newPostgresQueryStore)
 		}},
 		{"EmbeddingJobAbandonmentPreservesSuccessorClaim", func(t *testing.T) { t.Helper(); checkEmbeddingJobAbandonmentPreservesSuccessorClaim(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
@@ -2279,7 +2279,10 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEmbeddingReconciliationAdvancesPastUnreadableGeneration(t, newPostgresQueryStore)
 		}},
-		{"EmbeddingJobExpiredClaimsExhaustBudget", func(t *testing.T) { t.Helper(); checkEmbeddingJobExpiredClaimsExhaustBudget(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobExpiredClaimsExhaustBudget(t, newPostgresQueryStore) }},
+		{"EmbeddingJobExpiredClaimsPastBudgetAreReclaimed", func(t *testing.T) { t.Helper(); checkEmbeddingJobExpiredClaimsPastBudgetAreReclaimed(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkEmbeddingJobExpiredClaimsPastBudgetAreReclaimed(t, newPostgresQueryStore)
+		}},
 	}},
 	{name: "renditions", postgres: "native operations", scope: "Original-file consent, jobs, leases, staging, publication and exact text readback; excludes derived-photo jobs and search.", scenarios: []backendScenario{
 		{"RenditionRetryErrors", nil, checkRenditionRetryErrorsPostgres},

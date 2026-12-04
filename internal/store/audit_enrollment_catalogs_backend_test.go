@@ -10,12 +10,8 @@ import (
 	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
-// Enrollment must validate retained catalogs even when their documents are
-// outside the new scope. Use native publications so nested readers see real rows.
-func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
-	t.Helper()
-	t.Parallel()
-	for name, seed := range map[string]func(*testing.T) *Store{
+func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
+	return map[string]func(*testing.T) *Store{
 		"processing": func(t *testing.T) *Store {
 			t.Helper()
 			s := newTestStore(t)
@@ -88,10 +84,7 @@ func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
 			t.Helper()
 			fixture := newFaceDetectionTestFixture(t)
 			require.NoError(t, fixture.scan("b1",
-				document.FaceObservation{
-					Box:  document.FaceBox{X: .1, Y: .1, Width: .2, Height: .2},
-					Roll: new(0.0), Facing: new(.9), EyesOpen: new(true), Smile: new(false),
-				},
+				document.FaceObservation{Box: document.FaceBox{X: .1, Y: .1, Width: .2, Height: .2}, Roll: new(0.0), Facing: new(.9), EyesOpen: new(true), Smile: new(false)},
 				document.FaceObservation{Box: document.FaceBox{X: .7, Y: .7, Width: .2, Height: .2}},
 			))
 			return fixture.s
@@ -114,19 +107,22 @@ func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
 			person, identity := addTestPersonIdentity(t, s, person, "email", "person@example.test", "enrollment")
 			operationID, err := newUUIDv4()
 			require.NoError(t, err)
-			_, err = s.SplitPerson(t.Context(), PersonSplitRequest{
-				PersonID: person.PersonID, OperationID: operationID, DisplayName: "Other Person",
-				Revision: person.Revision, IdentityIDs: []string{identity.IdentityID},
-			})
+			_, err = s.SplitPerson(t.Context(), PersonSplitRequest{PersonID: person.PersonID, OperationID: operationID, DisplayName: "Other Person", Revision: person.Revision, IdentityIDs: []string{identity.IdentityID}})
 			require.NoError(t, err)
-			_, err = s.SetCustodian(t.Context(), CustodianRequest{
-				Scope:    CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID},
-				RawLabel: "Example Person", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1,
-			})
+			_, err = s.SetCustodian(t.Context(), CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID}, RawLabel: "Example Person", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1})
 			require.NoError(t, err)
 			return s
 		},
-	} {
+	}
+}
+
+// Enrollment must validate retained catalogs even when their documents are
+// outside the new scope. Use native publications so nested readers see real rows.
+func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	for name, seed := range retainedMetadataCatalogSeeds() {
+
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			setup, owner := pgtest.NewDatabase(t)

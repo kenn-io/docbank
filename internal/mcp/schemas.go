@@ -13,11 +13,14 @@ import (
 )
 
 const (
+	allocationIDField         = "allocation_id"
 	jsonSchemaDraft           = "https://json-schema.org/draft/2020-12/schema"
 	packageIDField            = "package_id"
 	versionField              = "content_version_id"
 	personIDField             = "person_id"
 	schemaStateField          = "state"
+	destinationPathField      = "destination_path"
+	schemaSizeField           = "size"
 	schemaVaultIDField        = "vault_id"
 	schemaRevisionField       = "revision"
 	schemaLimitField          = "limit"
@@ -1078,4 +1081,13 @@ func promotePhotoNodeSchemas() (schema, schema) {
 
 func fenceFingerprintSchema() schema {
 	return schema{"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "maxLength": 71}
+}
+
+func publishNumberedPDFSchemas() (schema, schema) {
+	return rootObjectSchema(schema{
+		allocationIDField: uuidSchema(), "review_sha256": sha256Schema(),
+		"preparation_path": schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
+		"masks_path":       schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
+		"review_path":      schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
+	}, allocationIDField, "review_sha256", "preparation_path", "masks_path", "review_path"), batesExportOutputSchema()
 }
