@@ -12,6 +12,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -994,21 +996,26 @@ func TestEmbeddingEndpoint(t *testing.T) {
 	}{
 		{"openai", "http://127.0.0.1:11434", "http://127.0.0.1:11434/v1", ""},
 		{"kit", "http://127.0.0.1:11434/api/v1/servers/example", "http://127.0.0.1:11434/api/v1/servers/example", embedconfig.APIKit},
-		{"managed", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
 			profile.API, profile.Origin = tc.api, tc.origin
-			if tc.name == "managed" {
-				profile.ManagedService, profile.SelectionMode = "kit-embed", "local"
-				profile.ResolveOrigin = func(context.Context) (string, error) { return "http://127.0.0.1:11434", nil }
-			}
 			profile.Descriptor = descriptorFor(t, profile)
 			client := newTestClient(t, profile, nil, staticSuccessTransport())
 			require.Equal(t, tc.want, client.EmbeddingEndpoint(t.Context()))
 		})
 	}
+}
+
+func TestManagedEmbeddingEndpointUnavailable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	client := &Client{profile: Profile{ManagedService: "kit-embed", SelectionMode: "local"}}
+	require.Empty(t, client.EmbeddingEndpoint(t.Context()))
+	_, err := os.Stat(filepath.Join(home, ".kenn"))
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestManagedServiceMovesPortsWithoutChangingVectors(t *testing.T) {

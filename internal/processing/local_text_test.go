@@ -892,6 +892,10 @@ func TestLocalTextReportMovingFallbackNote(t *testing.T) {
 			require.NoError(t, err)
 			report, err := setup.ReportLanes(t.Context(), target)
 			require.NoError(t, err)
+			kitIndex := slices.IndexFunc(report.Lanes, func(row LocalTextLane) bool { return row.Binding == "media-kit" })
+			require.NotEqual(t, -1, kitIndex)
+			require.True(t, report.Lanes[kitIndex].Moves)
+			require.Equal(t, "fallback coverage", report.Lanes[kitIndex].Reason)
 			moved := make(map[string]bool)
 			binding := "media"
 			if existingKit {
@@ -1071,6 +1075,9 @@ func TestLocalTextReportProfileWithoutCandidate(t *testing.T) {
 	t.Parallel()
 	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
 	setup.Service.profiles["other"] = setup.Service.profiles["pdf"]
+	inactive := setup.Service.profiles["pdf"]
+	inactive.record.Fingerprint = workerHash("inactive-profile")
+	setup.Service.profiles["inactive"] = inactive
 	var saved string
 	move := newLocalTextMoveSetup(t, setup.Service, &saved)
 	setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
@@ -1083,13 +1090,174 @@ func TestLocalTextReportProfileWithoutCandidate(t *testing.T) {
 	report, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2})
 	require.NoError(t, err)
 	require.Empty(t, report.Reason)
-	require.Len(t, report.Lanes, 2)
+	require.Len(t, report.Lanes, 3)
 	for _, lane := range report.Lanes {
-		if lane.Profile == "other" {
+		switch lane.Profile {
+		case "other":
 			require.False(t, lane.Moves)
 			require.Equal(t, ErrProfileNotConfigured.Error(), lane.Reason)
-		} else {
+		case "inactive":
+			require.False(t, lane.Moves)
+			require.Equal(t, "profile consent is not active", lane.Reason)
+		case "pdf":
 			require.True(t, lane.Moves)
+		default:
+			t.Fatalf("unexpected profile %q", lane.Profile)
 		}
 	}
+}
+
+func TestLocalTextReportBindingMoves(t *testing.T) {
+	t.Parallel()
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {
+			t.Parallel()
+			fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+			source := original.Service.profiles["pdf"]
+			portable := source.portable
+			portable.Embeddings = append([]document.EmbeddingBindingV1(nil), portable.Embeddings...)
+			second := portable.Embeddings[0]
+			second.Name = "second"
+			portable.Embeddings = append(portable.Embeddings, second)
+			serviceFor := func(profile document.ProcessingProfileV1) *Service {
+				service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"pdf": {Profile: profile, RenditionProvider: source.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": source.embedders["chunk"], "second": source.embedders["chunk"]}, Tokenizers: map[string]document.Tokenizer{"chunk": source.tokenizers["chunk"], "second": source.tokenizers["chunk"]}}}})
+				require.NoError(t, err)
+				t.Cleanup(service.Stop)
+				return service
+			}
+			current := serviceFor(portable)
+			require.NoError(t, current.grantProfileConsent(t.Context(), current.profiles["pdf"], nil))
+			setup := &LocalTextSetup{Service: current}
+			setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+				next := portable
+				next.Embeddings = append([]document.EmbeddingBindingV1(nil), portable.Embeddings...)
+				if changed {
+					next.Embeddings[0].AuthorizationFingerprint = workerHash("changed-binding")
+				}
+				return serviceFor(next), nil, nil
+			}
+			target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+			plan, err := setup.PlanTarget(t.Context(), target)
+			require.NoError(t, err)
+			require.Len(t, plan.Profiles, 1)
+			require.Equal(t, "pdf", plan.Profiles[0].Name)
+			report, err := setup.ReportLanes(t.Context(), target)
+			require.NoError(t, err)
+			require.Len(t, report.Lanes, 2)
+			for _, lane := range report.Lanes {
+				if lane.Binding == "chunk" && changed {
+					require.True(t, lane.Moves)
+				} else {
+					require.False(t, lane.Moves)
+					require.Equal(t, "This lane keeps its current provider binding.", lane.Reason)
+				}
+			}
+		})
+	}
+}
+
+func TestLocalTextReportReleasesCandidateEndpoints(t *testing.T) {
+	t.Parallel()
+	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+	source := setup.Service.profiles["pdf"]
+	descriptor := embeddingWorkerDescriptor(t)
+	descriptor.Fingerprint = ""
+	descriptor.PolicyFingerprint = workerHash("candidate-policy")
+	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
+	require.NoError(t, err)
+	next := source.portable
+	next.Embeddings = append([]document.EmbeddingBindingV1(nil), next.Embeddings...)
+	next.Embeddings[0].Descriptor.Fingerprint = descriptor.Fingerprint
+	setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), EmbeddingHoldsFrom: setup.Service, Profiles: map[string]ProfileConfig{"pdf": {Profile: next, RenditionProvider: source.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": &localTextEmbeddingProvider{descriptor: descriptor}}, Tokenizers: source.tokenizers}}})
+		return service, nil, err
+	}
+	holds := setup.Service.embeddings.holds
+	holds.mu.Lock()
+	before := len(holds.endpoints)
+	holds.mu.Unlock()
+	for range 2 {
+		_, err = setup.ReportLanes(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2})
+		require.NoError(t, err)
+	}
+	holds.mu.Lock()
+	after := len(holds.endpoints)
+	_, present := holds.endpoints[source.portable.Embeddings[0].Descriptor.Fingerprint]
+	holds.mu.Unlock()
+	require.Equal(t, before, after)
+	require.True(t, present)
+}
+
+type localTextReportedEndpoint struct {
+	document.EmbeddingProvider
+
+	endpoint string
+}
+
+func (provider localTextReportedEndpoint) EmbeddingEndpoint(context.Context) string {
+	return provider.endpoint
+}
+
+func TestLocalTextReportManagedEndpoint(t *testing.T) {
+	t.Parallel()
+	for _, endpoint := range []string{"", "http://127.0.0.1:1234/v1"} {
+		t.Run(fmt.Sprintf("running=%t", endpoint != ""), func(t *testing.T) {
+			t.Parallel()
+			_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+			profile := setup.Service.profiles["pdf"]
+			profile.embedders["chunk"] = localTextReportedEndpoint{EmbeddingProvider: profile.embedders["chunk"], endpoint: endpoint}
+			profile.embedDisclosures["chunk"] = RuntimeDisclosure{Endpoint: "managed://kit-embed/local"}
+			setup.CheckLocal = func() error { return ErrRemoteEmbeddingSelected }
+			report, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "local"})
+			require.NoError(t, err)
+			require.Len(t, report.Lanes, 1)
+			require.Equal(t, endpoint, report.Lanes[0].Endpoint)
+		})
+	}
+}
+
+func TestLocalTextReportPreservesSharedEndpoints(t *testing.T) {
+	t.Parallel()
+	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+	source := setup.Service.profiles["pdf"]
+	setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), EmbeddingHoldsFrom: setup.Service, Profiles: map[string]ProfileConfig{"pdf": {Profile: source.portable, RenditionProvider: source.provider, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
+		return service, nil, err
+	}
+	_, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2})
+	require.NoError(t, err)
+	holds := setup.Service.embeddings.holds
+	holds.mu.Lock()
+	_, present := holds.endpoints[source.portable.Embeddings[0].Descriptor.Fingerprint]
+	holds.mu.Unlock()
+	require.True(t, present)
+}
+
+func TestCandidateEndpointRegistrationWaitsForActiveRun(t *testing.T) {
+	t.Parallel()
+	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+	source := setup.Service.profiles["pdf"]
+	candidate, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), EmbeddingHoldsFrom: setup.Service, Profiles: map[string]ProfileConfig{"pdf": {Profile: source.portable, RenditionProvider: source.provider, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
+	require.NoError(t, err)
+	_, finish, err := candidate.beginRun(t.Context())
+	require.NoError(t, err)
+	candidate.Stop()
+	holds := setup.Service.embeddings.holds
+	fingerprint := source.portable.Embeddings[0].Descriptor.Fingerprint
+	holds.mu.Lock()
+	before := holds.endpointRefs[fingerprint]
+	holds.mu.Unlock()
+	finish()
+	holds.mu.Lock()
+	after := holds.endpointRefs[fingerprint]
+	_, present := holds.endpoints[fingerprint]
+	holds.mu.Unlock()
+	setup.Service.Stop()
+	holds.mu.Lock()
+	_, remaining := holds.endpoints[fingerprint]
+	holds.mu.Unlock()
+	require.Equal(t, 2, before)
+	require.Equal(t, 1, after)
+	require.True(t, present)
+	require.False(t, remaining)
 }
