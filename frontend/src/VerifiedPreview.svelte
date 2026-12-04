@@ -8,6 +8,7 @@
   import EmailViewer from "./EmailViewer.svelte";
   import { readRelatedSource, type AttachmentIdentity } from "./attachments.js";
   import DownloadButton from "./DownloadButton.svelte";
+  import { hostedVaultKey, type HostedVaultTarget } from "./hostedVault.js";
   import InspectorDetails from "./InspectorDetails.svelte";
   import DuplicatesTab from "./DuplicatesTab.svelte";
   import OriginalPreview from "./OriginalPreview.svelte";
@@ -25,6 +26,7 @@
   type HighlightChoice = { id: string; name: string; terms: HighlightTerm[] };
   let {
     session,
+    hosted,
     source,
     authorizationRevision,
     processingRevision = 0,
@@ -43,9 +45,11 @@
     onreturnfocus = () => undefined,
     onprocess,
     onauthfailure,
+    onhostederror,
     ondisplay,
   }: {
     session: string;
+    hosted?: HostedVaultTarget;
     source: SelectedSource;
     authorizationRevision: number;
     processingRevision?: number;
@@ -64,6 +68,7 @@
     onreturnfocus?: () => void;
     onprocess?: (source: SelectedSource) => void;
     onauthfailure: (cause: unknown) => void;
+    onhostederror?: (cause: APIError) => void;
     ondisplay?: (source: SelectedSource, revision: number) => void;
   } = $props();
   let visited = $state<{ key: string; tabs: string[] }>({ key: "", tabs: [] });
@@ -99,7 +104,9 @@
   const displayedRevision = $derived(
     relatedSource?.mutationRevision ?? duplicateSource?.mutationRevision ?? authorizationRevision,
   );
-  const contentKey = $derived(`${session}:${displayedSource.key}:${displayedRevision}`);
+  const contentKey = $derived(
+    `${hosted ? hostedVaultKey(hosted) : "local"}:${session}:${displayedSource.key}:${displayedRevision}`,
+  );
   const visitedTabs = $derived(visited.key === contentKey ? visited.tabs : []);
 
   $effect(() => {
@@ -194,144 +201,168 @@
   {#if !ondisplay}<div class="preview-actions">
       <DownloadButton
         {session}
+        {hosted}
         source={displayedSource}
         authorizationRevision={displayedRevision}
         {onauthfailure}
+        {onhostederror}
       />
     </div>{/if}
-  {#if relatedSource}
-    <div class="separate-context related-context" role="status">
-      <strong>Attachment</strong>
-      <InspectorDetails
-        label="Preview file"
-        facts={[
-          { label: "Path", value: relatedSource.path, copy: true },
-          { label: "Version", value: relatedSource.versionID, copy: true },
-          { label: "SHA-256", value: relatedSource.blobHash, copy: true },
-        ]}
-      />
-      <div class="related-actions">
-        <Button size="sm" surface="soft" onclick={backRelated}>Back to previous document</Button>
-        <Button size="sm" surface="soft" onclick={() => void returnToOrigin()}
+  {#if hosted}
+    <div class="tab-content-frame" bind:this={tabContentFrame}>
+      <div
+        class="tab-content inspector-content"
+        {@attach overlayScrollbars({ axis: "both", host: tabContentFrame })}
+      >
+        {#key contentKey}
+          <OriginalPreview
+            {session}
+            {hosted}
+            source={displayedSource}
+            authorizationRevision={displayedRevision}
+            {onauthfailure}
+            {onhostederror}
+          />
+        {/key}
+      </div>
+    </div>
+  {:else}
+    {#if relatedSource}
+      <div class="separate-context related-context" role="status">
+        <strong>Attachment</strong>
+        <InspectorDetails
+          label="Preview file"
+          facts={[
+            { label: "Path", value: relatedSource.path, copy: true },
+            { label: "Version", value: relatedSource.versionID, copy: true },
+            { label: "SHA-256", value: relatedSource.blobHash, copy: true },
+          ]}
+        />
+        <div class="related-actions">
+          <Button size="sm" surface="soft" onclick={backRelated}>Back to previous document</Button>
+          <Button size="sm" surface="soft" onclick={() => void returnToOrigin()}
+            >Return to selected document</Button
+          >
+        </div>
+      </div>
+    {:else if duplicateSource}
+      <div class="separate-context" role="status">
+        <strong>Duplicate</strong>
+        <InspectorDetails
+          label="Preview file"
+          facts={[
+            { label: "Path", value: duplicateSource.path, copy: true },
+            { label: "Version", value: duplicateSource.versionID, copy: true },
+            { label: "SHA-256", value: duplicateSource.blobHash, copy: true },
+          ]}
+        />
+        <Button size="sm" surface="soft" onclick={closeDuplicate}
           >Return to selected document</Button
         >
       </div>
-    </div>
-  {:else if duplicateSource}
-    <div class="separate-context" role="status">
-      <strong>Duplicate</strong>
-      <InspectorDetails
-        label="Preview file"
-        facts={[
-          { label: "Path", value: duplicateSource.path, copy: true },
-          { label: "Version", value: duplicateSource.versionID, copy: true },
-          { label: "SHA-256", value: duplicateSource.blobHash, copy: true },
-        ]}
-      />
-      <Button size="sm" surface="soft" onclick={closeDuplicate}>Return to selected document</Button>
-    </div>
-  {/if}
-  {#if !duplicateSource && !relatedSource && snapshotPosition !== undefined && snapshotTotal !== undefined}
-    <nav class="document-navigation" aria-label="Document navigation">
-      <Button
-        size="sm"
-        surface="soft"
-        disabled={!canPrevious || snapshotExpired}
-        onclick={() => void onnavigate("previous")}>Previous</Button
+    {/if}
+    {#if !duplicateSource && !relatedSource && snapshotPosition !== undefined && snapshotTotal !== undefined}
+      <nav class="document-navigation" aria-label="Document navigation">
+        <Button
+          size="sm"
+          surface="soft"
+          disabled={!canPrevious || snapshotExpired}
+          onclick={() => void onnavigate("previous")}>Previous</Button
+        >
+        <span aria-live="polite">Document {snapshotPosition + 1} of {snapshotTotal}</span>
+        <Button
+          size="sm"
+          surface="soft"
+          disabled={!canNext || snapshotExpired}
+          onclick={() => void onnavigate("next")}>Next</Button
+        >
+      </nav>
+      {#if snapshotExpired}<p class="expired" role="status">
+          These results expired. Run the query again to continue.
+        </p>{/if}
+    {/if}
+    <TabStrip
+      tabs={tabList}
+      value={displayedTab}
+      ariaLabel="Verified content view"
+      onchange={(tab) => chooseTab(tab as typeof activeTab)}
+    />
+    {#if navigationPending}<p role="status">Loading document…</p>{/if}
+    {#if navigationError}<p role="status">Related document unavailable: {navigationError}</p>{/if}
+    <div class="tab-content-frame" bind:this={tabContentFrame}>
+      <div
+        class="tab-content inspector-content"
+        {@attach overlayScrollbars({ axis: "both", host: tabContentFrame })}
       >
-      <span aria-live="polite">Document {snapshotPosition + 1} of {snapshotTotal}</span>
-      <Button
-        size="sm"
-        surface="soft"
-        disabled={!canNext || snapshotExpired}
-        onclick={() => void onnavigate("next")}>Next</Button
-      >
-    </nav>
-    {#if snapshotExpired}<p class="expired" role="status">
-        These results expired. Run the query again to continue.
-      </p>{/if}
-  {/if}
-  <TabStrip
-    tabs={tabList}
-    value={displayedTab}
-    ariaLabel="Verified content view"
-    onchange={(tab) => chooseTab(tab as typeof activeTab)}
-  />
-  {#if navigationPending}<p role="status">Loading document…</p>{/if}
-  {#if navigationError}<p role="status">Related document unavailable: {navigationError}</p>{/if}
-  <div class="tab-content-frame" bind:this={tabContentFrame}>
-    <div
-      class="tab-content inspector-content"
-      {@attach overlayScrollbars({ axis: "both", host: tabContentFrame })}
-    >
-      {#key contentKey}
-        {#each tabList as tab (tab.value)}
-          {#if tab.value === displayedTab || visitedTabs.includes(tab.value)}
-            <div hidden={tab.value !== displayedTab}>
-              {#if tab.value === "preview"}
-                {#if parseMediaType(displayedSource.mimeType) === "application/pdf" || displayedSource.mimeType === "image/png"}
-                  <PageViewer
-                    {session}
-                    source={displayedSource}
-                    authorizationRevision={displayedRevision}
-                    {onauthfailure}
-                  />
-                {:else}
-                  <OriginalPreview
-                    {session}
-                    source={displayedSource}
-                    authorizationRevision={displayedRevision}
-                    {onauthfailure}
-                  />
-                {/if}
-              {:else}
-                {#if tab.value === "email"}
-                  {#key `${session}:${displayedSource.key}:${displayedRevision}`}
-                    <EmailViewer
+        {#key contentKey}
+          {#each tabList as tab (tab.value)}
+            {#if tab.value === displayedTab || visitedTabs.includes(tab.value)}
+              <div hidden={tab.value !== displayedTab}>
+                {#if tab.value === "preview"}
+                  {#if parseMediaType(displayedSource.mimeType) === "application/pdf" || displayedSource.mimeType === "image/png"}
+                    <PageViewer
                       {session}
                       source={displayedSource}
                       authorizationRevision={displayedRevision}
-                      onattachments={() => chooseTab("attachments")}
                       {onauthfailure}
                     />
-                  {/key}
-                {:else if tab.value === "text"}
-                  <VerifiedText
-                    {session}
-                    active={displayedTab === "text"}
-                    {processingRevision}
-                    source={displayedSource}
-                    authorizationRevision={displayedRevision}
-                    {profileName}
-                    observed={displayedObservation}
-                    {queryTerms}
-                    {queryHighlightError}
-                    {highlightSets}
-                    onprocess={onprocess ? () => onprocess?.(displayedSource) : undefined}
-                    {onauthfailure}
-                  />
-                {:else if tab.value === "attachments"}
-                  <AttachmentsTab
-                    {session}
-                    source={displayedSource}
-                    onopen={(target) => void openRelated(target)}
-                    {onauthfailure}
-                  />
+                  {:else}
+                    <OriginalPreview
+                      {session}
+                      source={displayedSource}
+                      authorizationRevision={displayedRevision}
+                      {onauthfailure}
+                    />
+                  {/if}
                 {:else}
-                  <DuplicatesTab
-                    {session}
-                    source={displayedSource}
-                    onopen={openDuplicate}
-                    {onauthfailure}
-                  />
+                  {#if tab.value === "email"}
+                    {#key `${session}:${displayedSource.key}:${displayedRevision}`}
+                      <EmailViewer
+                        {session}
+                        source={displayedSource}
+                        authorizationRevision={displayedRevision}
+                        onattachments={() => chooseTab("attachments")}
+                        {onauthfailure}
+                      />
+                    {/key}
+                  {:else if tab.value === "text"}
+                    <VerifiedText
+                      {session}
+                      active={displayedTab === "text"}
+                      {processingRevision}
+                      source={displayedSource}
+                      authorizationRevision={displayedRevision}
+                      {profileName}
+                      observed={displayedObservation}
+                      {queryTerms}
+                      {queryHighlightError}
+                      {highlightSets}
+                      onprocess={onprocess ? () => onprocess?.(displayedSource) : undefined}
+                      {onauthfailure}
+                    />
+                  {:else if tab.value === "attachments"}
+                    <AttachmentsTab
+                      {session}
+                      source={displayedSource}
+                      onopen={(target) => void openRelated(target)}
+                      {onauthfailure}
+                    />
+                  {:else}
+                    <DuplicatesTab
+                      {session}
+                      source={displayedSource}
+                      onopen={openDuplicate}
+                      {onauthfailure}
+                    />
+                  {/if}
                 {/if}
-              {/if}
-            </div>
-          {/if}
-        {/each}
-      {/key}
+              </div>
+            {/if}
+          {/each}
+        {/key}
+      </div>
     </div>
-  </div>
+  {/if}
 </section>
 
 <style>

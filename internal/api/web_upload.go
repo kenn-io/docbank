@@ -82,39 +82,44 @@ type webPhotoReceipt struct {
 }
 
 type webUploadMessage struct {
-	SourceID      *uuid.UUID          `json:"source_id,omitzero"`
-	ImportID      string              `json:"import_id,omitzero"`
-	Files         []webPhotoFile      `json:"files,omitzero"`
-	Groups        [][]int             `json:"groups,omitzero"`
-	Present       []int               `json:"present,omitzero"`
-	Unsupported   []int               `json:"unsupported,omitzero"`
-	SkipReasons   map[int]string      `json:"skip_reasons,omitzero"`
-	Destination   string              `json:"destination,omitzero"`
-	Group         int                 `json:"group,omitzero"`
-	Hashes        []string            `json:"hashes,omitzero"`
-	Indexes       []int               `json:"indexes,omitzero"`
-	PhotoReceipt  *webPhotoReceipt    `json:"photo_group_receipt,omitempty"`
-	ContainerID   string              `json:"container_id,omitzero"`
-	ChunkIndex    int                 `json:"chunk_index,omitzero"`
-	ChunkReceipt  *store.MailboxChunk `json:"chunk_receipt,omitempty"`
-	Type          string              `json:"type"`
-	Token         string              `json:"token,omitzero"`
-	Nonce         string              `json:"nonce,omitzero"`
-	Proof         string              `json:"proof,omitzero"`
-	RequestID     string              `json:"request_id,omitzero"`
-	ParentID      int64               `json:"parent_id,omitzero"`
-	Name          string              `json:"name,omitzero"`
-	MIMEType      string              `json:"mime_type,omitzero"`
-	ExpectedHash  string              `json:"expected_hash,omitzero"`
-	ExpectedSize  int64               `json:"expected_size,omitzero"`
-	CheckExisting bool                `json:"check_existing,omitzero"`
-	Recovering    bool                `json:"recovering,omitzero"`
-	Checkpointed  bool                `json:"checkpointed,omitzero"`
-	VerifiedSize  int64               `json:"verified_size,omitzero"`
-	Receipt       *UploadReceipt      `json:"receipt,omitempty"`
-	Status        int                 `json:"status,omitzero"`
-	Code          string              `json:"code,omitzero"`
-	Detail        string              `json:"detail,omitzero"`
+	SourceID       *uuid.UUID          `json:"source_id,omitzero"`
+	ImportID       string              `json:"import_id,omitzero"`
+	Files          []webPhotoFile      `json:"files,omitzero"`
+	Groups         [][]int             `json:"groups,omitzero"`
+	Present        []int               `json:"present,omitzero"`
+	Unsupported    []int               `json:"unsupported,omitzero"`
+	SkipReasons    map[int]string      `json:"skip_reasons,omitzero"`
+	Destination    string              `json:"destination,omitzero"`
+	Group          int                 `json:"group,omitzero"`
+	Hashes         []string            `json:"hashes,omitzero"`
+	Indexes        []int               `json:"indexes,omitzero"`
+	PhotoReceipt   *webPhotoReceipt    `json:"photo_group_receipt,omitempty"`
+	ContainerID    string              `json:"container_id,omitzero"`
+	ChunkIndex     int                 `json:"chunk_index,omitzero"`
+	ChunkReceipt   *store.MailboxChunk `json:"chunk_receipt,omitempty"`
+	Type           string              `json:"type"`
+	Token          string              `json:"token,omitzero"`
+	Nonce          string              `json:"nonce,omitzero"`
+	Proof          string              `json:"proof,omitzero"`
+	RequestID      string              `json:"request_id,omitzero"`
+	Provider       string              `json:"provider,omitzero"`
+	VaultID        string              `json:"vault_id,omitzero"`
+	ConfigRevision string              `json:"config_revision,omitzero"`
+	ParentID       int64               `json:"parent_id,omitzero"`
+	ParentPath     string              `json:"parent_path,omitzero"`
+	Name           string              `json:"name,omitzero"`
+	MIMEType       string              `json:"mime_type,omitzero"`
+	ExpectedHash   string              `json:"expected_hash,omitzero"`
+	ExpectedSize   int64               `json:"expected_size,omitzero"`
+	CheckExisting  bool                `json:"check_existing,omitzero"`
+	Recovering     bool                `json:"recovering,omitzero"`
+	Checkpointed   bool                `json:"checkpointed,omitzero"`
+	VerifiedSize   int64               `json:"verified_size,omitzero"`
+	Receipt        *UploadReceipt      `json:"receipt,omitempty"`
+	Status         int                 `json:"status,omitzero"`
+	Code           string              `json:"code,omitzero"`
+	Detail         string              `json:"detail,omitzero"`
+	ApprovalURL    string              `json:"approval_url,omitzero"`
 }
 
 type webUploadRequest struct {
@@ -252,6 +257,7 @@ func handleWebUploadConnection(
 		_ = conn.Close(websocket.StatusPolicyViolation, "upload session unavailable")
 		return
 	}
+	isLoginSession := sessions.isLoginSession(auth.Token)
 	defer sessions.releaseUpload(auth.Token, conn)
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(sessionCtx, cancel)
@@ -289,6 +295,12 @@ func handleWebUploadConnection(
 		}
 		if begin.Type == "begin_mailbox_chunk" {
 			if !handleWebMailboxChunk(ctx, conn, d, g, begin) {
+				return
+			}
+			continue
+		}
+		if isHostedWebUploadBegin(begin) {
+			if !handleHostedWebUpload(ctx, conn, d, request, isLoginSession, begin) {
 				return
 			}
 			continue
@@ -694,15 +706,30 @@ func (r *webUploadReader) Read(p []byte) (int, error) {
 	}
 }
 
+const (
+	webUploadTypeReady = "ready"
+	webUploadTypeError = "error"
+)
+
 func writeWebUploadProblem(
 	ctx context.Context,
 	conn *websocket.Conn,
 	requestID string,
 	problem *Error,
 ) error {
+	return writeWebUploadError(ctx, conn, requestID, problem.Status, problem.Code, problem.Detail, "")
+}
+
+func writeWebUploadError(
+	ctx context.Context,
+	conn *websocket.Conn,
+	requestID string,
+	status int,
+	code, detail, approvalURL string,
+) error {
 	if err := wsjson.Write(ctx, conn, webUploadMessage{
-		Type: "error", RequestID: requestID, Status: problem.Status,
-		Code: problem.Code, Detail: problem.Detail,
+		Type: webUploadTypeError, RequestID: requestID, Status: status,
+		Code: code, Detail: detail, ApprovalURL: approvalURL,
 	}); err != nil {
 		return fmt.Errorf("writing browser upload problem: %w", err)
 	}

@@ -25,7 +25,7 @@ func TestBatesDownloadHEADPreservesTicket(t *testing.T) {
 	token, err := downloads.issue(webDownloadTicket{path: path, name: "bates.pdf", mediaType: "application/pdf", blobHash: hex.EncodeToString(digest[:]), size: int64(len(content)), archiveFile: file, releaseArchive: func() { _ = file.Close() }})
 	require.NoError(t, err)
 	mux := http.NewServeMux()
-	registerWebDownload(mux, false, Deps{}, downloads, nil, nil)
+	registerWebDownload(mux, false, Deps{}, downloads, nil, nil, nil)
 	address := webDownloadFilePath + "?ticket=" + token
 	head := httptest.NewRecorder()
 	mux.ServeHTTP(head, httptest.NewRequestWithContext(t.Context(), http.MethodHead, address, nil))

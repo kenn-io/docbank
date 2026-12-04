@@ -126,9 +126,14 @@ func (s HostedProviderStore) Update(change func(*HostedProvidersFile) error) err
 	return nil
 }
 
+// ValidHostedProviderName reports whether name satisfies hosted provider naming rules.
+func ValidHostedProviderName(name string) bool {
+	return providerNamePattern.MatchString(name)
+}
+
 // ValidateHostedProvider checks one provider and its name.
 func ValidateHostedProvider(name string, p HostedProvider) error {
-	if !providerNamePattern.MatchString(name) {
+	if !ValidHostedProviderName(name) {
 		return fmt.Errorf("provider name %q must be 1 to 63 lowercase letters, digits, hyphens, or underscores", name)
 	}
 	if err := provider.ValidateConnection(p.Origin, p.MountPrefix); err != nil {

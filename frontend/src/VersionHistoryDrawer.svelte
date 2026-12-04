@@ -6,6 +6,12 @@
   import HistoryIcon from "@lucide/svelte/icons/history";
   import { Button, Chip, EmptyState, Spinner } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
+  import {
+    hostedSessionOptions,
+    hostedVaultKey,
+    isHostedBlockingError,
+    type HostedVaultTarget,
+  } from "./hostedVault.js";
   import { readHistory, retryableHistoryError } from "./historyRead.js";
   import { type ContentVersion, type ContentVersionPage, type Node } from "./generated/docbank.js";
   import DownloadButton from "./DownloadButton.svelte";
@@ -16,6 +22,7 @@
 
   interface Props {
     session: string;
+    hosted?: HostedVaultTarget;
     node: Node;
     path: string;
     pinnedVersion?: ContentVersion;
@@ -24,10 +31,12 @@
     onselect?: (version: ContentVersion) => void;
     onclose: () => void;
     onauthfailure: (cause: unknown) => void;
+    onhostederror?: (cause: APIError) => void;
   }
 
   let {
     session,
+    hosted,
     node,
     path,
     pinnedVersion,
@@ -36,6 +45,7 @@
     onselect,
     onclose,
     onauthfailure,
+    onhostederror,
   }: Props = $props();
 
   let page = $state<ContentVersionPage | null>(null);
@@ -65,7 +75,9 @@
       : [],
   );
 
-  const timelineKey = $derived(`${session}:${node.id}:${onselect ? node.current_version_id : ""}`);
+  const timelineKey = $derived(
+    `${hosted ? hostedVaultKey(hosted) : "local"}:${session}:${node.id}:${onselect ? node.current_version_id : ""}`,
+  );
 
   $effect(() => {
     void timelineKey;
@@ -89,7 +101,7 @@
           generated.listContentVersions(
             node.id,
             { limit: 1000, offset: 0 },
-            { session, signal: pending.signal },
+            hostedSessionOptions(session, hosted, pending.signal),
           ),
         pending.signal,
         automatic,
@@ -100,6 +112,11 @@
       if (request !== generation) return;
       if (cause instanceof APIError && cause.status === 401) {
         onauthfailure(cause);
+        if (!onselect) onclose();
+        return;
+      }
+      if (hosted && onhostederror && isHostedBlockingError(cause)) {
+        onhostederror(cause);
         if (!onselect) onclose();
         return;
       }
@@ -197,7 +214,15 @@
                 <Chip size="xs" tone="success" uppercase={false}>Current</Chip>
               {/if}
               {#if !node.trashed_at && !locked}
-                <DownloadButton {session} {node} {version} surface="soft" {onauthfailure} />
+                <DownloadButton
+                  {session}
+                  {hosted}
+                  {node}
+                  {version}
+                  surface="soft"
+                  {onauthfailure}
+                  {onhostederror}
+                />
               {/if}
             </div>
             <button
@@ -215,7 +240,7 @@
             {#if expanded}
               <div class="details">
                 <InspectorDetails label="Version details" facts={facts(version)} />
-                {#if !node.trashed_at && version.mime_type === "message/rfc822"}
+                {#if !hosted && !node.trashed_at && version.mime_type === "message/rfc822"}
                   <EmailPDFButton {session} {node} {version} {onauthfailure} />
                 {/if}
               </div>

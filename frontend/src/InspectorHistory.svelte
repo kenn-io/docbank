@@ -4,21 +4,30 @@
   import { Button, Spinner } from "@kenn-io/kit-ui";
   import * as api from "./generated/docbank.js";
   import { APIError } from "./api-transport.js";
+  import {
+    hostedSessionOptions,
+    isHostedBlockingError,
+    type HostedVaultTarget,
+  } from "./hostedVault.js";
   import AppTooltip from "./AppTooltip.svelte";
   import CopyValue from "./CopyValue.svelte";
 
   let {
     session,
+    hosted,
     node,
     onversions,
     onprovenance,
     onauthfailure,
+    onhostederror,
   }: {
     session: string;
+    hosted?: HostedVaultTarget;
     node: api.Node;
     onversions?: () => void;
-    onprovenance: () => void;
+    onprovenance?: () => void;
     onauthfailure: (cause: unknown) => void;
+    onhostederror?: (cause: APIError) => void;
   } = $props();
   let versions = $state<api.ContentVersion[]>([]);
   let imports = $state<api.ProvenanceFact[]>([]);
@@ -56,23 +65,33 @@
     void node.revision;
     void retry;
     const token = session;
+    const target = hosted;
     const controller = new AbortController();
     versions = [];
     imports = [];
     loading = true;
     error = "";
-    const options = { session: token, signal: controller.signal };
-    void Promise.allSettled([
-      api.listContentVersions(id, { limit: 5, offset: 0 }, options),
-      api.listNodeProvenance(id, { limit: 5, offset: 0 }, options),
-    ]).then(([history, provenance]) => {
+    const options = hostedSessionOptions(token, target, controller.signal);
+    const requests = target
+      ? [api.listContentVersions(id, { limit: 5, offset: 0 }, options)]
+      : [
+          api.listContentVersions(id, { limit: 5, offset: 0 }, options),
+          api.listNodeProvenance(id, { limit: 5, offset: 0 }, options),
+        ];
+    void Promise.allSettled(requests).then((results) => {
       if (controller.signal.aborted) return;
-      if (history.status === "fulfilled") versions = history.value.items;
-      if (provenance.status === "fulfilled") imports = provenance.value.items;
-      for (const result of [history, provenance]) {
+      const history = results[0];
+      const provenance = results[1];
+      if (history?.status === "fulfilled")
+        versions = (history.value as api.ContentVersionPage).items;
+      if (provenance?.status === "fulfilled")
+        imports = (provenance.value as api.ProvenancePage).items;
+      for (const result of results) {
         if (result.status !== "rejected") continue;
         if (result.reason instanceof APIError && result.reason.status === 401)
           untrack(() => onauthfailure(result.reason));
+        else if (target && onhostederror && isHostedBlockingError(result.reason))
+          untrack(() => onhostederror(result.reason));
         else error = "Some history couldn't be loaded.";
       }
       loading = false;
@@ -110,7 +129,7 @@
         </li>
       {:else}{#if !error}<li class="muted">No history recorded</li>{/if}{/each}
     </ol>
-    {#if imports.length}<div>
+    {#if imports.length && onprovenance}<div>
         <Button size="sm" surface="soft" onclick={onprovenance}>All imports</Button>
       </div>{/if}
   {/if}

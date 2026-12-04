@@ -9593,17 +9593,21 @@ ticket: string;
 
 export type PrepareWebDownloadBody = {
   blob_hash: string;
+  config_revision?: string;
   email_pdf_attachment?: string;
   email_pdf_profile?: string;
   node_id: number;
+  provider?: string;
   purpose?: string;
   revision: number;
   size: number;
+  vault_id?: string;
   version_id: string;
 };
 
 export type PrepareWebDownload200 = {
   blob_hash?: string;
+  code?: string;
   detail?: string;
   name?: string;
   phase: string;

@@ -23640,6 +23640,8 @@ paths:
               properties:
                 blob_hash:
                   type: string
+                config_revision:
+                  type: string
                 email_pdf_attachment:
                   type: string
                 email_pdf_profile:
@@ -23647,6 +23649,8 @@ paths:
                 node_id:
                   format: int64
                   type: integer
+                provider:
+                  type: string
                 purpose:
                   type: string
                 revision:
@@ -23655,6 +23659,8 @@ paths:
                 size:
                   format: int64
                   type: integer
+                vault_id:
+                  type: string
                 version_id:
                   type: string
               required:
@@ -23673,6 +23679,8 @@ paths:
                 additionalProperties: false
                 properties:
                   blob_hash:
+                    type: string
+                  code:
                     type: string
                   detail:
                     type: string

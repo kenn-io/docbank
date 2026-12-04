@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-02
 title: Web application
 description: Find, read, organize, and export documents in the local, authenticated web app.
 ---
@@ -34,6 +34,7 @@ Choose a task:
 - [Inspect versions](#inspect-immutable-versions) and [source records](#understand-where-a-document-came-from).
 - [Read permanent history](#read-permanent-audited-history) or [verify its evidence](#verify-permanent-audit-evidence).
 - Inspect [background jobs](#inspect-background-work), [storage](#inspect-physical-storage), or [backup snapshots](#inspect-backup-snapshots).
+- [Open a hosted vault](#open-a-hosted-vault) from a configured provider.
 
 The browser has limited permissions. See [Browser authentication](#browser-authentication)
 for what it can do and [Current limits](#current-limits) for workflows that
@@ -1178,6 +1179,15 @@ not document defects.
 ![An import collection with a saved label and its document members](https://docbank.ai/assets/generated/web-collections.png)
 
 ![An import collection showing file types and processing coverage](https://docbank.ai/assets/generated/web-collection-quality.png)
+
+## Open a hosted vault
+
+When you configure at least one provider, local `docbank web` sessions show a
+vault switcher in the sidebar. Choose a hosted vault to browse, search,
+preview, verify, download, and upload documents while Docbank hides local-only
+features. See
+[Hosted vault providers](providers.md#open-a-hosted-vault-in-the-web-application)
+for supported workflows, approval steps, limits, and refusal codes.
 
 ## Sign in on a server or container
 
