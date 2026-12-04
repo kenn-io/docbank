@@ -870,11 +870,11 @@ func (s *Store) ReleaseVectorIndexGeneration(ctx context.Context, leaseID string
 }
 
 // ReclaimVectorIndexGenerations atomically reserves generations that no head,
-// unexpired reader lease, or unexpired build in their space still needs, drops
-// their Kit vector storage, and deletes their catalog rows. Reserving
-// candidates with reclaiming=1 before leaving the transaction prevents a
-// concurrent builder from resuming or publishing a generation while its
-// vectors are being destroyed.
+// unexpired reader lease, unexpired build, or resumable partial build for
+// unchanged source membership still needs, drops their Kit vector storage, and
+// deletes their catalog rows. Reserving candidates with reclaiming=1 before
+// leaving the transaction prevents a concurrent builder from resuming or
+// publishing a generation while its vectors are being destroyed.
 func (s *Store) ReclaimVectorIndexGenerations(ctx context.Context, at time.Time) (int, error) {
 	var generations []string
 	err := s.withBookkeepingTx(ctx, func(tx *sql.Tx) error {
@@ -883,13 +883,47 @@ func (s *Store) ReclaimVectorIndexGenerations(ctx context.Context, at time.Time)
 			WHERE lease_expires_at<=$1`, cutoff); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE vector_index_generations SET reclaiming=1
-			WHERE reclaiming=0
-			  AND NOT EXISTS(SELECT 1 FROM vector_index_heads h WHERE h.generation_id=vector_index_generations.generation_id)
-			  AND NOT EXISTS(SELECT 1 FROM vector_index_reader_leases l WHERE l.generation_id=vector_index_generations.generation_id)
+		type candidate struct {
+			id    string
+			space string
+		}
+		var candidates []candidate
+		spaces := map[string]struct{}{}
+		if err := queryRows(ctx, tx, `SELECT g.generation_id, g.vector_space_id FROM vector_index_generations g
+			WHERE g.reclaiming=0
+			  AND NOT EXISTS(SELECT 1 FROM vector_index_heads h WHERE h.generation_id=g.generation_id)
+			  AND NOT EXISTS(SELECT 1 FROM vector_index_reader_leases l WHERE l.generation_id=g.generation_id)
 			  AND NOT EXISTS(SELECT 1 FROM vector_index_build_jobs j
-			      WHERE j.vector_space_id=vector_index_generations.vector_space_id AND j.lease_expires_at>$1)`, cutoff); err != nil {
+			      WHERE j.vector_space_id=g.vector_space_id AND j.lease_expires_at>$1)
+			ORDER BY g.generation_id`, []any{cutoff}, func(rows *sql.Rows) error {
+			var item candidate
+			if err := rows.Scan(&item.id, &item.space); err != nil {
+				return err
+			}
+			candidates = append(candidates, item)
+			spaces[item.space] = struct{}{}
+			return nil
+		}); err != nil {
 			return err
+		}
+		keep := map[string]bool{}
+		for space := range spaces {
+			gen, err := s.resumablePartialGenerationTx(ctx, tx, space)
+			if err != nil {
+				return err
+			}
+			if gen != "" {
+				keep[gen] = true
+			}
+		}
+		for _, item := range candidates {
+			if keep[item.id] {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE vector_index_generations SET reclaiming=1
+				WHERE generation_id=$1 AND reclaiming=0`, item.id); err != nil {
+				return err
+			}
 		}
 		return queryRows(ctx, tx, `SELECT generation_id FROM vector_index_generations
 			WHERE reclaiming=1 ORDER BY generation_id`, nil, func(rows *sql.Rows) error {
@@ -935,6 +969,46 @@ func (s *Store) ReclaimVectorIndexGenerations(ctx context.Context, at time.Time)
 		}
 	}
 	return removed, nil
+}
+
+// resumablePartialGenerationTx returns the newest unpublished building
+// generation whose space still has the same source membership as its last build
+// attempt and no published head matching that membership. Keeping it lets later
+// scans retry only missing payloads instead of re-indexing healthy sets.
+func (s *Store) resumablePartialGenerationTx(ctx context.Context, tx *sql.Tx, space string) (string, error) {
+	var jobChecksum string
+	err := tx.QueryRowContext(ctx, `SELECT source_manifest_checksum FROM vector_index_build_jobs
+		WHERE vector_space_id=$1`, space).Scan(&jobChecksum)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	currentChecksum, err := s.vectorIndexSourceChecksumTx(ctx, tx, space)
+	if errors.Is(err, ErrNotFound) || (err == nil && currentChecksum != jobChecksum) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	head, err := activeVectorIndexHeadTx(ctx, tx, space)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return "", err
+	}
+	if err == nil && head.SourceManifestChecksum == currentChecksum {
+		return "", nil
+	}
+	if s.postgresSchema != "" {
+		var installed bool
+		if err := tx.QueryRowContext(ctx, `SELECT to_regclass('vector_store_generations') IS NOT NULL`).Scan(&installed); err != nil {
+			return "", err
+		}
+		if !installed {
+			return "", nil
+		}
+	}
+	return s.unpublishedVectorIndexGenerationTx(ctx, tx, space, head.GenerationID)
 }
 
 // vectorIndexSetCoverageTx maps each vector set of generationID to whether Kit

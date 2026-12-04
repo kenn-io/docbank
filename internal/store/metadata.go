@@ -1082,8 +1082,12 @@ func (s *Store) importMetadata(ctx context.Context, r io.Reader, beforeCommit fu
 			return fmt.Errorf("restoring node ID high-water mark: %w", err)
 		}
 		if postgres {
-			if _, err := tx.ExecContext(ctx, `SELECT setval(pg_get_serial_sequence('photo_hidden_failures','failure_id'),
-                COALESCE(MAX(failure_id),1),COUNT(*)>0) FROM photo_hidden_failures`); err != nil {
+			if _, err := tx.ExecContext(ctx, `SELECT pg_catalog.setval(
+				pg_catalog.pg_get_serial_sequence($1,'failure_id')::pg_catalog.regclass,
+				COALESCE(pg_catalog.max(failure_id),1),
+				pg_catalog.count(*)>0
+			) FROM `+pgx.Identifier{s.postgresSchema}.Sanitize()+`.photo_hidden_failures`,
+				pgx.Identifier{s.postgresSchema, "photo_hidden_failures"}.Sanitize()); err != nil {
 				return fmt.Errorf("restoring hidden failure insertion order: %w", err)
 			}
 		}
@@ -1092,7 +1096,17 @@ func (s *Store) importMetadata(ctx context.Context, r io.Reader, beforeCommit fu
 		}
 		vaultID = header.VaultID
 		if beforeCommit != nil {
-			return beforeCommit(tx, vaultID)
+			if err := beforeCommit(tx, vaultID); err != nil {
+				return err
+			}
+		}
+		if postgres {
+			if _, err := tx.ExecContext(ctx, `SET LOCAL search_path = pg_catalog, pg_temp`); err != nil {
+				return fmt.Errorf("restoring secure search path after import: %w", err)
+			}
+			if err := requireNoForeignPostgresObjects(ctx, tx, s.postgresSchema); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -1137,29 +1151,21 @@ func requirePristineMetadataTarget(ctx context.Context, tx *sql.Tx, postgresSche
 		if _, err := tx.ExecContext(ctx, `SET LOCAL search_path = pg_catalog, pg_temp`); err != nil {
 			return fmt.Errorf("securing pristine target check search path: %w", err)
 		}
-		var foreignObjects bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname=$1 AND (
-				EXISTS(SELECT 1 FROM pg_catalog.pg_proc p WHERE p.pronamespace=n.oid AND p.proowner<>n.nspowner)
-				OR EXISTS(SELECT 1 FROM pg_catalog.pg_operator o WHERE o.oprnamespace=n.oid AND o.oprowner<>n.nspowner)
-				OR EXISTS(SELECT 1 FROM pg_catalog.pg_class c WHERE c.relnamespace=n.oid AND c.relowner<>n.nspowner)
-				OR EXISTS(SELECT 1 FROM pg_catalog.pg_type t WHERE t.typnamespace=n.oid AND t.typowner<>n.nspowner)
-				OR EXISTS(SELECT 1 FROM pg_catalog.pg_collation col WHERE col.collnamespace=n.oid AND col.collowner<>n.nspowner)
-				OR EXISTS(SELECT 1 FROM pg_catalog.pg_opclass opc WHERE opc.opcnamespace=n.oid AND opc.opcowner<>n.nspowner)
-				OR EXISTS(SELECT 1 FROM pg_catalog.pg_opfamily opf WHERE opf.opfnamespace=n.oid AND opf.opfowner<>n.nspowner)
-			)
-		)`, postgresSchema).Scan(&foreignObjects); err != nil {
-			return fmt.Errorf("checking postgres schema objects on pristine target: %w", err)
-		}
-		if foreignObjects {
-			return errors.New("metadata import target contains non-owner schema objects")
-		}
 		var bound bool
 		if err := tx.QueryRowContext(ctx, `SELECT primary_storage_bound FROM `+prefix+`vault_metadata WHERE singleton=1`).Scan(&bound); err != nil {
 			return fmt.Errorf("checking postgres primary storage binding: %w", err)
 		}
 		if bound {
 			return ErrPostgresPrimaryBound
+		}
+		// Lock nodes before checking schema objects so a runtime session
+		// holding a row lock on the bootstrap root cannot stall DELETE FROM
+		// nodes after validation to plant functions before import completes.
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE `+prefix+`nodes IN ACCESS EXCLUSIVE MODE`); err != nil {
+			return fmt.Errorf("locking postgres pristine target nodes: %w", err)
+		}
+		if err := requireNoForeignPostgresObjects(ctx, tx, postgresSchema); err != nil {
+			return err
 		}
 		tables = strings.ReplaceAll(pristinePostgresMetadataTables, "{{schema}}", quotedSchema)
 	}
@@ -1216,6 +1222,27 @@ func requirePristineMetadataTarget(ctx context.Context, tx *sql.Tx, postgresSche
 		if rows != 0 {
 			return fmt.Errorf("metadata import target is not pristine: %s_rows=%d", name, rows)
 		}
+	}
+	return nil
+}
+
+func requireNoForeignPostgresObjects(ctx context.Context, tx *sql.Tx, postgresSchema string) error {
+	var foreignObjects bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname=$1 AND (
+			EXISTS(SELECT 1 FROM pg_catalog.pg_proc p WHERE p.pronamespace=n.oid AND p.proowner<>n.nspowner)
+			OR EXISTS(SELECT 1 FROM pg_catalog.pg_operator o WHERE o.oprnamespace=n.oid AND o.oprowner<>n.nspowner)
+			OR EXISTS(SELECT 1 FROM pg_catalog.pg_class c WHERE c.relnamespace=n.oid AND c.relowner<>n.nspowner)
+			OR EXISTS(SELECT 1 FROM pg_catalog.pg_type t WHERE t.typnamespace=n.oid AND t.typowner<>n.nspowner)
+			OR EXISTS(SELECT 1 FROM pg_catalog.pg_collation col WHERE col.collnamespace=n.oid AND col.collowner<>n.nspowner)
+			OR EXISTS(SELECT 1 FROM pg_catalog.pg_opclass opc WHERE opc.opcnamespace=n.oid AND opc.opcowner<>n.nspowner)
+			OR EXISTS(SELECT 1 FROM pg_catalog.pg_opfamily opf WHERE opf.opfnamespace=n.oid AND opf.opfowner<>n.nspowner)
+		)
+	)`, postgresSchema).Scan(&foreignObjects); err != nil {
+		return fmt.Errorf("checking postgres schema objects on pristine target: %w", err)
+	}
+	if foreignObjects {
+		return errors.New("metadata import target contains non-owner schema objects")
 	}
 	return nil
 }

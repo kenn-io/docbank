@@ -2,11 +2,14 @@ package store
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -140,6 +143,10 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 	g1 := publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{Vectors: vecs})
 	genNames := map[string]string{g1.ID: "g1"}
 	setNames := map[string]string{s1ID: "s1", s2ID: "s2"}
+	// Remember (generation -> set_key -> set alias) before deletion so we can
+	// observe Kit's physical chunk/stamp tables even after vector_index_sets
+	// rows are removed.
+	knownSetKeys := map[string]map[int64]string{}
 
 	observe := func(leasedGen string, readOutcome string) map[string]any {
 		var headID, headSum string
@@ -161,19 +168,94 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 			}
 		}
 		require.NoError(t, rows.Err())
-		srows, err := d.s.db.QueryContext(ctx, `SELECT generation_id, vector_set_id FROM vector_index_sets WHERE vector_space_id=$1 ORDER BY vector_set_id`, d.space)
+		srows, err := d.s.db.QueryContext(ctx, `SELECT generation_id, vector_set_id, set_key FROM vector_index_sets WHERE vector_space_id=$1`, d.space)
 		require.NoError(t, err)
 		defer func() { _ = srows.Close() }()
 		for srows.Next() {
 			var gid, sid string
-			require.NoError(t, srows.Scan(&gid, &sid))
+			var setKey int64
+			require.NoError(t, srows.Scan(&gid, &sid, &setKey))
 			if ga, ok := genNames[gid]; ok {
 				if sa, ok2 := setNames[sid]; ok2 {
-					kitData[ga] = append(kitData[ga], sa)
+					if knownSetKeys[ga] == nil {
+						knownSetKeys[ga] = map[int64]string{}
+					}
+					knownSetKeys[ga][setKey] = sa
 				}
 			}
 		}
 		require.NoError(t, srows.Err())
+		for gid, ga := range genNames {
+			present := map[string]bool{}
+			addDocKey := func(docKey int64) {
+				if sa, ok := knownSetKeys[ga][docKey]; ok {
+					present[sa] = true
+				} else {
+					present[fmt.Sprintf("unknown_%d", docKey)] = true
+				}
+			}
+			if d.s.postgresSchema != "" {
+				var kitID int64
+				err := d.s.db.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, gid).Scan(&kitID)
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				require.NoError(t, err)
+				require.NoError(t, queryRows(ctx, d.s.db, `SELECT DISTINCT doc_key FROM vector_store_stamps WHERE generation_id=$1`, []any{kitID}, func(r *sql.Rows) error {
+					var key int64
+					if err := r.Scan(&key); err != nil {
+						return err
+					}
+					addDocKey(key)
+					return nil
+				}))
+				chunkTable := fmt.Sprintf("vector_store_chunks_g%d", kitID)
+				var exists bool
+				require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunkTable).Scan(&exists))
+				if exists {
+					require.NoError(t, queryRows(ctx, d.s.db, `SELECT DISTINCT doc_key FROM `+chunkTable, nil, func(r *sql.Rows) error {
+						var key int64
+						if err := r.Scan(&key); err != nil {
+							return err
+						}
+						addDocKey(key)
+						return nil
+					}))
+				}
+			} else {
+				var ord int64
+				err := d.s.db.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, gid).Scan(&ord)
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				require.NoError(t, err)
+				require.NoError(t, queryRows(ctx, d.s.db, `SELECT DISTINCT doc_key FROM vector_store_stamps WHERE ordinal=$1
+					UNION SELECT DISTINCT doc_key FROM vector_store_chunks WHERE ordinal=$1`, []any{ord}, func(r *sql.Rows) error {
+					var key int64
+					if err := r.Scan(&key); err != nil {
+						return err
+					}
+					addDocKey(key)
+					return nil
+				}))
+				var vecTable string
+				vecName := fmt.Sprintf("vector_store_v%d", ord)
+				err = d.s.db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE name=$1`, vecName).Scan(&vecTable)
+				if err == nil {
+					var vecRows int
+					require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+vecName).Scan(&vecRows))
+					if vecRows > 0 && len(present) == 0 {
+						present["orphan_vec"] = true
+					}
+				} else {
+					require.ErrorIs(t, err, sql.ErrNoRows)
+				}
+			}
+			for sa := range present {
+				kitData[ga] = append(kitData[ga], sa)
+			}
+			slices.Sort(kitData[ga])
+		}
 		return map[string]any{
 			"head":         genNames[headID],
 			"headUpdating": headSum == "",

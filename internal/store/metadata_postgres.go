@@ -67,7 +67,7 @@ func (s *Store) refreshImportedCatalogsTx(ctx context.Context, tx *sql.Tx) error
 	if _, err := tx.ExecContext(ctx, `INSERT INTO person_candidate_faces(candidate_id,face_id,content_version_id)
         SELECT c.candidate_id,e.value->>'evidence_id',e.value->>'content_version_id'
         FROM person_match_candidates c
-        CROSS JOIN LATERAL jsonb_array_elements(convert_from(c.evidence_json,'UTF8')::jsonb) e(value)
+        CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(pg_catalog.convert_from(c.evidence_json,'UTF8')::pg_catalog.jsonb) e(value)
         WHERE c.reason=$1 AND e.value->>'evidence_kind'='face'`, personCandidateReasonFaceMatch); err != nil {
 		return fmt.Errorf("restoring candidate face membership: %w", err)
 	}

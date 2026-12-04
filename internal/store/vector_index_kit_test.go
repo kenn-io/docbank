@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
@@ -54,7 +55,13 @@ func (d vectorIndexDocuments) currentRows(t *testing.T) []vectorindex.RowIdentit
 				return nil
 			}))
 	}
-	slices.SortFunc(rows, vectorindex.CompareIdentity)
+	slices.SortFunc(rows, func(a, b vectorindex.RowIdentity) int {
+		return cmp.Or(
+			cmp.Compare(a.SetID, b.SetID),
+			cmp.Compare(a.InputKey, b.InputKey),
+			cmp.Compare(a.InputChecksum, b.InputChecksum),
+		)
+	})
 	return rows
 }
 
@@ -126,9 +133,9 @@ func checkVectorIndexViewOrdersEqualScoresByIdentity(t *testing.T, open func(*te
 	similar, err := view.SearchSimilarRows(t.Context(), sources, []vectorindex.RowIdentity{d.rows[1], d.rows[3], d.rows[4]})
 	require.NoError(t, err)
 	assert.Equal(t, []vectorindex.RowIdentity{d.rows[4], d.rows[1], d.rows[3]}, neighborRows(similar))
-	lowest := slices.MinFunc(sources, vectorindex.CompareIdentity)
+	require.Less(t, d.rows[0].SetID, d.rows[2].SetID)
 	for _, neighbor := range similar {
-		assert.Equal(t, lowest, neighbor.SourceRow, "candidate %s", neighbor.SetID)
+		assert.Equal(t, d.rows[0], neighbor.SourceRow, "candidate %s", neighbor.SetID)
 	}
 }
 
@@ -627,6 +634,13 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, neighbors, 1)
 	assert.Equal(t, setLowID, neighbors[0].SetID, "lowest identity inserted past 4,096 tied rows must win deterministic tie-break")
+
+	// Requesting the full SQLite KNN cap (4,096) must also fall back to exact
+	// scoring when the 4,096th row ties with rows beyond the cap.
+	full, err := view.Search(ctx, unit, sqliteVectorSearchLimit)
+	require.NoError(t, err)
+	require.Len(t, full, sqliteVectorSearchLimit)
+	assert.Equal(t, setLowID, full[0].SetID, "capped 4,096-result search must include the lowest identity past the KNN cap")
 }
 
 // checkVectorIndexConcurrencyAndIsolation verifies:
@@ -849,4 +863,63 @@ func TestVectorIndexClassifiesOversizedDimensionsUnsupported(t *testing.T) {
 	var generations int
 	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_index_generations WHERE vector_space_id=$1`, wide.VectorSpace.ID).Scan(&generations))
 	assert.Zero(t, generations, "refused oversized space must not leave an empty generation behind")
+}
+
+// TestVectorIndexReclaimRetainsPartialProgressUntilMembershipChanges verifies
+// that an abandoned partial build for unchanged source membership survives
+// reclamation so later scans retry only missing sets, while membership changes
+// make obsolete partial generations reclaimable again.
+func TestVectorIndexReclaimRetainsPartialProgressUntilMembershipChanges(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	d := newVectorIndexDocuments(t, newTestStore, 2)
+	source, err := d.s.CaptureVectorIndexSource(ctx, d.space)
+	require.NoError(t, err)
+	require.Len(t, source.Members, 2)
+
+	// First scan saves only the healthy set and abandons because the other set is unavailable.
+	claim1, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, source.ManifestChecksum, "scan-1", now, time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	plan1, err := d.s.PrepareVectorIndexUpdate(ctx, claim1, source, false, now)
+	require.NoError(t, err)
+	require.True(t, plan1.Created)
+	require.Len(t, plan1.Add, 2)
+	healthy := plan1.Add[0]
+	missing := plan1.Add[1]
+	require.NoError(t, d.s.SaveVectorIndexSets(ctx, claim1, plan1.GenerationID, []IndexedVectorSet{{
+		VectorSetID: healthy.VectorSetID,
+		Set:         document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: [][]float32{vectorIndexQuery(1, 0)}},
+	}}, now))
+	require.NoError(t, d.s.AbandonVectorIndexBuild(ctx, claim1, now.Add(time.Second)))
+
+	// Reclamation must keep the resumable partial generation while membership is unchanged.
+	removed, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(2*time.Second))
+	require.NoError(t, err)
+	assert.Zero(t, removed, "reclamation must retain partial progress for unchanged source membership")
+	assert.True(t, vectorIndexGenerationExistsForTest(t, d.s, plan1.GenerationID))
+
+	// A later scan resumes the partial generation and asks only for the missing set.
+	claim2, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, source.ManifestChecksum, "scan-2", now.Add(3*time.Second), time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	plan2, err := d.s.PrepareVectorIndexUpdate(ctx, claim2, source, false, now.Add(3*time.Second))
+	require.NoError(t, err)
+	assert.Equal(t, plan1.GenerationID, plan2.GenerationID)
+	require.Len(t, plan2.Add, 1, "already-saved healthy set must not be re-indexed")
+	assert.Equal(t, missing.VectorSetID, plan2.Add[0].VectorSetID)
+	require.NoError(t, d.s.AbandonVectorIndexBuild(ctx, claim2, now.Add(4*time.Second)))
+
+	// Once membership changes, the abandoned partial generation becomes obsolete and is reclaimed.
+	var missingNodeID int64
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT n.id FROM nodes n
+		JOIN embedding_sets e ON e.content_version_id=n.current_version_id
+		WHERE e.vector_set_id=$1`, missing.VectorSetID).Scan(&missingNodeID))
+	_, _, err = d.s.Trash(ctx, missingNodeID, UnconditionalRev)
+	require.NoError(t, err)
+	removed, err = d.s.ReclaimVectorIndexGenerations(ctx, now.Add(5*time.Second))
+	require.NoError(t, err)
+	assert.Equal(t, 1, removed, "obsolete partial generation must be reclaimed once membership changes")
+	assert.False(t, vectorIndexGenerationExistsForTest(t, d.s, plan1.GenerationID))
 }

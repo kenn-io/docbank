@@ -129,16 +129,19 @@ func (v *VectorIndexView) Search(ctx context.Context, query []float32, limit int
 				return err
 			}
 			vectorindex.SortNeighbors(v.space.Metric, neighbors)
-			if len(neighbors) <= limit {
+			clamped := v.SearchLimit() > 0 && !exact && fetch == v.SearchLimit()
+			if len(neighbors) <= limit && (!clamped || len(hits) < fetch) {
 				result = neighbors
 				return nil
 			}
-			last := neighbors[len(neighbors)-1]
-			if len(hits) < fetch || vectorindex.Better(v.space.Metric, neighbors[limit-1], last) {
-				result = neighbors[:limit]
-				return nil
+			if len(neighbors) > limit {
+				last := neighbors[len(neighbors)-1]
+				if len(hits) < fetch || vectorindex.Better(v.space.Metric, neighbors[limit-1], last) {
+					result = neighbors[:limit]
+					return nil
+				}
 			}
-			if v.SearchLimit() > 0 && !exact && fetch == v.SearchLimit() {
+			if clamped {
 				exact = true
 			}
 			fetch *= 2
