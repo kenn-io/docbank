@@ -19760,7 +19760,7 @@ export const getReportLocalTextLanesUrl = () => {
 /**
  * @summary Report embedding lane moves
  */
-export const reportLocalTextLanes = async (localTextPlanRequest: NonReadonly<LocalTextPlanRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<LanesOutputBody> => {
+export const reportLocalTextLanes = async (localTextPlanRequest: LocalTextPlanRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LanesOutputBody> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
