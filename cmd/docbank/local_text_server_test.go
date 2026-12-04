@@ -357,6 +357,11 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	waitForDaemon(t, root)
 	connection, err = daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
+	laneReport, err := connection.API().ReportLocalTextLanes(t.Context(), &apiclient.ReportLocalTextLanesRequestOptions{Body: &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: server.URL + "/api/v1/servers/example", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}})
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(laneReport.Lanes, func(lane processing.LocalTextLane) bool {
+		return lane.Profile == "archive" && lane.Binding == "semantic" && lane.Endpoint == server.URL+"/api/v1/servers/example"
+	}))
 	text := "lease renewal document"
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 	textReceipt, err := connection.Upload(t.Context(), rootID, "new.txt", "text/plain", hash, int64(len(text)), strings.NewReader(text))

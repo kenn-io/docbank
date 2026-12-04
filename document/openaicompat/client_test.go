@@ -24,6 +24,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/providerhttp"
+	"go.kenn.io/kit/embedconfig"
 )
 
 //go:embed testdata/success-indexed.json
@@ -985,6 +986,26 @@ func TestSharedAdmissionRejectsBeforeTransport(t *testing.T) {
 	assert.Zero(t, calls.Load())
 }
 
+func TestEmbeddingEndpoint(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, origin, want string
+		api                embedconfig.API
+	}{
+		{"openai", "http://127.0.0.1:11434", "http://127.0.0.1:11434/v1", ""},
+		{"kit", "http://127.0.0.1:11434/api/v1/servers/example", "http://127.0.0.1:11434/api/v1/servers/example", embedconfig.APIKit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
+			profile.API, profile.Origin = tc.api, tc.origin
+			profile.Descriptor = descriptorFor(t, profile)
+			client := newTestClient(t, profile, nil, staticSuccessTransport())
+			require.Equal(t, tc.want, client.EmbeddingEndpoint(t.Context()))
+		})
+	}
+}
+
 func TestManagedServiceMovesPortsWithoutChangingVectors(t *testing.T) {
 	t.Parallel()
 	var firstCalls, secondCalls atomic.Int64
@@ -1014,6 +1035,7 @@ func TestManagedServiceMovesPortsWithoutChangingVectors(t *testing.T) {
 	p.Descriptor = descriptorFor(t, p)
 	client, err := New(p, nil, &http.Client{})
 	require.NoError(t, err)
+	require.Empty(t, client.EmbeddingEndpoint(t.Context()))
 	for _, endpoint := range []string{first.URL, second.URL} {
 		origin = endpoint
 		_, err := document.ExecuteEmbedding(t.Context(), client, testInputs(), testAuthorization(p.Descriptor))

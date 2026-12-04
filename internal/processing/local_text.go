@@ -337,7 +337,7 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 		}
 	} else {
 		plan, service, err := setup.review(ctx, target.Server)
-		if _, retained := errors.AsType[*LocalTextRetainedError](err); errors.Is(err, ErrRemoteEmbeddingSelected) || retained {
+		if errors.Is(err, ErrRemoteEmbeddingSelected) {
 			refusal = err.Error()
 		} else if err != nil {
 			return LocalTextLaneReport{}, err
