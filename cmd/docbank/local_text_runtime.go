@@ -290,6 +290,7 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 			continue
 		}
 		if !direct && !kitMedia && p.InputKind != string(document.EmbeddingInputRenditionChunk) {
+			retained = append(retained, processing.LocalTextRetained{Binding: binding, Reason: p.InputKind + " input stays with its provider because the embedding server switch does not support it"})
 			continue
 		}
 		outputName, fallback := binding, ""

@@ -154,6 +154,7 @@ type Service struct {
 	lifecycle           context.Context
 	renditions          *RenditionRuntimeRegistry
 	embeddings          *EmbeddingRuntimeRegistry
+	embeddingEndpoints  map[string]string
 	mediaEvidence       *retrieval.MediaEvidenceResolver
 	runsMu              sync.Mutex
 	runs                int
@@ -620,7 +621,10 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 					name, binding.Name, disclosureErr)
 			}
 			configured.embedDisclosures[binding.Name] = disclosure
-			service.embeddings.holds.registerEndpoint(descriptor.Fingerprint, disclosure.Endpoint)
+			if service.embeddingEndpoints == nil {
+				service.embeddingEndpoints = make(map[string]string)
+			}
+			service.embeddingEndpoints[descriptor.Fingerprint] = disclosure.Endpoint
 			classifier, customClassifier := supplied.EmbeddingClassifiers[binding.Name]
 			if !customClassifier || classifier == nil {
 				classifier = classifyEmbeddingProviderError
@@ -689,6 +693,9 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		return nil, fmt.Errorf("computing format coverage: %w", err)
 	}
 	service.formatCoverage = formatCoverage
+	for descriptor, endpoint := range service.embeddingEndpoints {
+		service.embeddings.holds.registerEndpoint(descriptor, endpoint)
+	}
 	service.lifecycle, service.stop = context.WithCancel(config.Lifecycle)
 	service.drained = make(chan struct{})
 	return service, nil
@@ -707,7 +714,14 @@ func (service *Service) Stop() {
 	service.stopping = true
 	service.stop()
 	if service.runs == 0 {
+		service.releaseEmbeddingEndpoints()
 		close(service.drained)
+	}
+}
+
+func (service *Service) releaseEmbeddingEndpoints() {
+	for descriptor := range service.embeddingEndpoints {
+		service.embeddings.holds.releaseEndpoint(descriptor)
 	}
 }
 
@@ -3192,6 +3206,7 @@ func (service *Service) beginRun(ctx context.Context) (context.Context, func(), 
 		defer service.runsMu.Unlock()
 		service.runs--
 		if service.stopping && service.runs == 0 {
+			service.releaseEmbeddingEndpoints()
 			close(service.drained)
 		}
 	}, nil

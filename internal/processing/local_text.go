@@ -348,7 +348,7 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 	return LocalTextLaneReport{Lanes: setup.reportLaneRows(ctx, candidates, refusal), Reason: refusal}, nil
 }
 
-// reportLaneRows lists current lanes, plus the lanes of a profile setup would add.
+// reportLaneRows lists current lanes and bindings setup would add.
 func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[string]targetCandidate, refusal string) []LocalTextLane {
 	rows := make([]LocalTextLane, 0)
 	names := slices.AppendSeq(slices.Collect(maps.Keys(setup.Service.profiles)), maps.Keys(candidates))
@@ -362,9 +362,20 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 		if !exists {
 			profile = candidate.service.profiles[name]
 		}
-		bindings := slices.SortedFunc(slices.Values(profile.portable.Embeddings), func(a, b document.EmbeddingBindingV1) int { return strings.Compare(a.Name, b.Name) })
+		bindings := slices.Clone(profile.portable.Embeddings)
+		for _, next := range nextBindings {
+			if !slices.ContainsFunc(bindings, func(current document.EmbeddingBindingV1) bool { return current.Name == next.Name }) {
+				bindings = append(bindings, next)
+			}
+		}
+		slices.SortFunc(bindings, func(a, b document.EmbeddingBindingV1) int { return strings.Compare(a.Name, b.Name) })
 		for _, binding := range bindings {
-			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: laneEndpoint(ctx, profile, binding.Name), Dimensions: binding.Dimensions, Moves: !exists}
+			added := !exists || !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool { return current.Name == binding.Name })
+			endpointProfile := profile
+			if added && exists {
+				endpointProfile = candidate.service.profiles[name]
+			}
+			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: laneEndpoint(ctx, endpointProfile, binding.Name), Dimensions: binding.Dimensions, Moves: added}
 			fallback, noteBindings := false, []string{binding.Name}
 			for _, next := range nextBindings {
 				if next.Name == binding.Name {
@@ -389,7 +400,7 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 			case len(notes) > 0 && (!row.Moves || fallback):
 				row.Reason = strings.Join(notes, "; ")
 			case !row.Moves:
-				row.Reason = cmp.Or(candidate.reason, refusal, "setup leaves this lane as it is")
+				row.Reason = cmp.Or(candidate.reason, refusal, "This lane keeps its current provider binding.")
 			}
 			rows = append(rows, row)
 		}
@@ -401,7 +412,7 @@ func laneEndpoint(ctx context.Context, profile configuredProfile, binding string
 	if provider, ok := profile.embedders[binding].(interface {
 		EmbeddingEndpoint(ctx context.Context) string
 	}); ok {
-		if endpoint := provider.EmbeddingEndpoint(ctx); endpoint != "" {
+		if endpoint := provider.EmbeddingEndpoint(ctx); endpoint != "" || strings.HasPrefix(profile.embedDisclosures[binding].Endpoint, "managed://") {
 			return endpoint
 		}
 	}

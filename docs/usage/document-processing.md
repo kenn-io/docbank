@@ -64,14 +64,16 @@ within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error.
 
 To see what setup would do before you run it, add `--dry-run --json` to either
-command. It lists each current or newly selected embedding lane, one binding of a profile such as
-text chunks or original media, with its provider, model, endpoint without
-credentials, and dimensions. `moves` is `true` for a lane setup would move to the
-new server. A lane that stays on its saved provider has `moves: false` and a
-reason, such as missing consent or an input kind the server doesn't serve. A
-partly moving Voyage media lane has `moves: true` and names the files Voyage
-keeps. If setup would refuse, the report gives a top-level reason. With `--server local`, the
-chosen profile can move even after consent was revoked because setup grants it
+command. It lists each current or newly selected embedding lane, with its
+provider, model, endpoint without credentials, and dimensions. A managed local
+endpoint is empty because its address is unavailable in the report. A lane is
+one binding of a profile, such as text chunks or original media. `moves` is `true` when setup changes the binding or moves part of its
+content to a new binding. A lane that keeps its binding has `moves: false` and
+a reason, such as missing consent or an input kind the server doesn't serve.
+Setup may still rebuild vectors for an unchanged binding. A partly moving Voyage
+media lane has `moves: true` and names the files Voyage keeps. The report also
+lists the new Kit binding. If setup would refuse, the report gives a top-level
+reason. With `--server local`, the chosen profile can move even after consent was revoked because setup grants it
 again. Invalid server settings return the same error as setup. The report changes nothing and
 starts no daemon. Without a running daemon this CLI can use, it prints
 `{"available":false,"reason":"daemon_unavailable"}`; start or restart the daemon

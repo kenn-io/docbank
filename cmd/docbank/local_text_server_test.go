@@ -325,6 +325,11 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		_, err = connection.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: review.Fingerprint}})
 		require.NoError(t, err)
 	}
+	report, err := connection.API().ReportLocalTextLanes(t.Context(), &apiclient.ReportLocalTextLanesRequestOptions{Body: &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: server.URL + "/api/v1/servers/example", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}})
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(report.Lanes, func(lane processing.LocalTextLane) bool {
+		return lane.Profile == "photos" && lane.Binding == "media-kit" && lane.Moves && lane.Endpoint == server.URL+"/api/v1/servers/example"
+	}), "report must include the selected Kit media binding and its endpoint")
 	require.NoError(t, connection.Close())
 	output, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", server.URL+"/api/v1/servers/example", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
 	require.NoError(t, err, string(output))
@@ -643,4 +648,18 @@ func TestLocalTextReportCLI(t *testing.T) {
 			require.JSONEq(t, tc.want, out)
 		})
 	}
+}
+
+func TestLocalTextServerRetainsUnsupportedInput(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
+	profile := cfg.EmbeddingProfiles["media"]
+	profile.InputKind = string(document.EmbeddingInputImage)
+	profile.Runtime.AdapterContract = "docbank-standard-embedding-bridge/v2"
+	profile.Runtime.CapabilityManifest = ""
+	profile.Runtime.Endpoint = "http://127.0.0.1:12345"
+	cfg.EmbeddingProfiles["media"] = profile
+	_, retained, err := localTextServerCandidateWithBindings(cfg, processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}, "photos", nil)
+	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
+	require.Contains(t, retained, processing.LocalTextRetained{Binding: "media", Reason: "image input stays with its provider because the embedding server switch does not support it"})
 }

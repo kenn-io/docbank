@@ -1439,13 +1439,16 @@ reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
 
 Pass `--dry-run --json` together to preview setup without running it. The
-output is `{"available":true,"lanes":[...]}`, with one entry per current or newly selected
-embedding lane: `profile`, `binding`, `input_kind`, `provider`, `model`,
-`endpoint` (without credentials), `dimensions`, `moves`, and `reason`. `moves`
-is `true` when setup would move the lane to the selected server; otherwise the
-lane stays on its saved provider and `reason` says why. A partly moving lane has
-`moves: true` and names what its provider keeps, such as the GIFs Voyage keeps. When setup would
-refuse, the report includes a top-level `reason`. Without a running
+output is `{"available":true,"lanes":[...]}`, with one entry per current or
+newly selected lane: `profile`, `binding`, `input_kind`,
+`provider`, `model`, `endpoint` (without credentials), `dimensions`, `moves`,
+and `reason`. A managed local endpoint is empty because its address is unavailable in the report.
+`moves` is `true` when setup changes the binding or moves part of
+its content to a new binding. An unchanged binding has `moves: false` and a
+reason; setup may still rebuild its vectors. A partly moving lane has
+`moves: true` and names what its provider keeps, such as the GIFs Voyage keeps.
+The report also lists the new binding. When setup would refuse, the report
+includes a top-level `reason`. Without a running
 daemon this CLI can use, the output is
 `{"available":false,"reason":"daemon_unavailable"}`. The report starts no daemon
 and makes no changes. Start or restart the daemon to use the current CLI.

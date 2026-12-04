@@ -326,6 +326,7 @@ type embeddingAuthorizationHolds struct {
 	items         map[embeddingCredential]time.Time
 	hidden        map[embeddingCredential]time.Time
 	endpoints     map[string]string
+	endpointRefs  map[string]int
 	outages       map[string]time.Time
 	reportChanged func()
 	storageErr    error
@@ -333,7 +334,7 @@ type embeddingAuthorizationHolds struct {
 }
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
-	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time), hidden: make(map[embeddingCredential]time.Time), endpoints: make(map[string]string)}
+	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time), hidden: make(map[embeddingCredential]time.Time), endpoints: make(map[string]string), endpointRefs: make(map[string]int)}
 }
 
 func (holds *embeddingAuthorizationHolds) credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredential {
@@ -346,7 +347,18 @@ func (holds *embeddingAuthorizationHolds) credentialForBinding(binding document.
 func (holds *embeddingAuthorizationHolds) registerEndpoint(descriptor, endpoint string) {
 	holds.mu.Lock()
 	holds.endpoints[descriptor] = endpoint
+	holds.endpointRefs[descriptor]++
 	holds.mu.Unlock()
+}
+
+func (holds *embeddingAuthorizationHolds) releaseEndpoint(descriptor string) {
+	holds.mu.Lock()
+	defer holds.mu.Unlock()
+	holds.endpointRefs[descriptor]--
+	if holds.endpointRefs[descriptor] == 0 {
+		delete(holds.endpointRefs, descriptor)
+		delete(holds.endpoints, descriptor)
+	}
 }
 
 // PendingEmbeddingRetries reports credential waits with eligible work.
