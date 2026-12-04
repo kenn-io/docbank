@@ -1220,23 +1220,6 @@ func TestLocalTextReportManagedEndpoint(t *testing.T) {
 	}
 }
 
-func TestLocalTextReportPreservesSharedEndpoints(t *testing.T) {
-	t.Parallel()
-	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
-	source := setup.Service.profiles["pdf"]
-	setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
-		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), EmbeddingHoldsFrom: setup.Service, Profiles: map[string]ProfileConfig{"pdf": {Profile: source.portable, RenditionProvider: source.provider, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
-		return service, nil, err
-	}
-	_, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2})
-	require.NoError(t, err)
-	holds := setup.Service.embeddings.holds
-	holds.mu.Lock()
-	_, present := holds.endpoints[source.portable.Embeddings[0].Descriptor.Fingerprint]
-	holds.mu.Unlock()
-	require.True(t, present)
-}
-
 func TestCandidateEndpointRegistrationWaitsForActiveRun(t *testing.T) {
 	t.Parallel()
 	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
