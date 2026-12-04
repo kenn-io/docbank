@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -183,6 +184,18 @@ func TestDocumentEventsCodecSourcesHaveIndependentByteBudget(t *testing.T) {
 	value.Sources = make([]DocumentEventSourceV1, limits.maxEncodedBytes/64+1)
 	_, _, err = marshalDocumentEventsV1WithLimits(value, limits)
 	require.ErrorContains(t, err, "too many child records")
+}
+
+// TestDocumentEventsCodecSourceCountIsNotCappedByEventCount checks the real
+// limits: sources are bounded by the byte budget, so a record may carry more
+// sources than MaxDocumentEvents.
+func TestDocumentEventsCodecSourceCountIsNotCappedByEventCount(t *testing.T) {
+	value := validDocumentEvents()
+	// Repeated sources are cheap to build. Validation must get past the count
+	// preflight and reject them one by one as duplicates.
+	value.Sources = slices.Repeat(value.Sources[:1], MaxDocumentEvents+1)
+	_, _, err := MarshalDocumentEventsV1(value)
+	require.ErrorContains(t, err, "document event source 1 is duplicated")
 }
 
 func TestDocumentEventsCodecRejectsInvalidPrimaryScopes(t *testing.T) {

@@ -3,6 +3,7 @@ package document_test
 import (
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,4 +61,39 @@ func TestEmailDocumentJSONCollectionCountsAttachmentObjects(t *testing.T) {
 	var got document.EmailDocumentRelationPage
 	require.NoError(t, document.UnmarshalEmailDocumentJSON(raw, &got))
 	require.Equal(t, page, got)
+}
+
+// TestEmailDocumentMaximumReceiptFitsJSONByteLimit checks that the JSON byte
+// limit admits a receipt with the most relations the codec accepts when every
+// relation field is as long as the receipt validator allows.
+func TestEmailDocumentMaximumReceiptFitsJSONByteLimit(t *testing.T) {
+	const maxSafeInteger = 1<<53 - 1
+	identity := document.EmailDocumentIdentity{
+		NodeID: maxSafeInteger, VersionID: "ffffffff-ffff-4fff-bfff-ffffffffffff",
+		SHA256: strings.Repeat("f", 64), Size: 128 << 20,
+	}
+	operationID := "a" + strings.Repeat("z", 127)
+	relation := document.EmailDocumentRelation{
+		OperationID: operationID, Order: 1, Parent: identity,
+		GenerationID: strings.Repeat("c", 64), AttachmentID: strings.Repeat("d", 64),
+		PartPath:     strings.Repeat("999999999.", 15) + "999999999",
+		SiblingOrder: document.EmailDocumentMaxParts,
+		Filename:     strings.Repeat("n", 240), Outcome: "decoded", Child: &identity,
+	}
+	receipt := document.EmailDocumentPublicationReceipt{
+		OperationID: operationID, RequestDigest: strings.Repeat("b", 64),
+		CreatedAt: "2026-01-01T00:00:00.999999999+14:00", InventoryState: "partial",
+		Relations: []document.EmailDocumentRelation{relation},
+	}
+	require.NoError(t, document.ValidateEmailDocumentReceipt(receipt), "every relation field is at its validated maximum")
+
+	// The widest Order on every relation over-counts the real receipt, so it
+	// is an upper bound on any valid receipt's encoded size.
+	relation.Order = document.EmailDocumentMaxParts
+	receipt.Relations = slices.Repeat([]document.EmailDocumentRelation{relation}, document.EmailDocumentMaxParts)
+	raw, err := json.Marshal(receipt)
+	require.NoError(t, err)
+	var got document.EmailDocumentPublicationReceipt
+	require.NoError(t, document.UnmarshalEmailDocumentJSON(raw, &got), "maximum receipt is %d bytes", len(raw))
+	require.Len(t, got.Relations, document.EmailDocumentMaxParts)
 }
