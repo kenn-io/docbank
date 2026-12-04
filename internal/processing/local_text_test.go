@@ -702,12 +702,14 @@ func BenchmarkLocalTextIdleSweep(b *testing.B) {
 func TestLocalTextInheritedConsent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		revoke  bool
-		partial bool
-		active  bool
+		name      string
+		revoke    bool
+		partial   bool
+		active    bool
+		unmanaged bool
 	}{
 		{name: "undecided", active: true},
+		{name: "shared server", active: true, unmanaged: true},
 		{name: "revoked before grant", revoke: true},
 		{name: "revoked after grant", revoke: true},
 		{name: "reapproved after revocation", revoke: true, active: true},
@@ -728,7 +730,7 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 			defer service.Stop()
 			calls := 0
 			setup = &LocalTextSetup{Service: service, Selected: "inherited", Startup: func(_ context.Context, managed bool, mode string) error {
-				require.True(t, managed)
+				require.Equal(t, !tc.unmanaged, managed)
 				require.Equal(t, "local", mode)
 				calls++
 				if tc.name == "failure" {
@@ -762,7 +764,7 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 			if tc.name == "active" {
 				require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["inherited"], nil))
 			}
-			admitted, err := setup.InitializeInherited(t.Context(), true)
+			admitted, err := setup.InitializeInherited(t.Context(), !tc.unmanaged)
 			if tc.name == "failure" {
 				require.Error(t, err)
 			} else {
