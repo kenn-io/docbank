@@ -200,10 +200,8 @@ func TestProduceVisualPreviewAppliesPNGEXIFOrientation(t *testing.T) {
 	oversized := appendSyntheticPNGChunk(untilIEND(original), "eXIf", make([]byte, visualPreviewMaxEXIFBytes+1))
 	oversized = appendSyntheticPNGChunk(oversized, "eXIf", exif)
 	oversized = appendSyntheticPNGChunk(oversized, "IEND", nil)
-	manyText := untilIEND(original)
-	for range visualPreviewMaxPNGChunks + 1 {
-		manyText = appendSyntheticPNGChunk(manyText, "tEXt", []byte("comment\x00text"))
-	}
+	textChunk := appendSyntheticPNGChunk(nil, "tEXt", []byte("comment\x00text"))
+	manyText := append(untilIEND(original), bytes.Repeat(textChunk, visualPreviewMaxPNGChunks+1)...)
 	manyText = appendSyntheticPNGChunk(manyText, "eXIf", exif)
 	manyText = appendSyntheticPNGChunk(manyText, "IEND", nil)
 	for name, test := range map[string]struct {

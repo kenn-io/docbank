@@ -55,11 +55,15 @@ func TestParseSubRipRejects(t *testing.T) {
 		})
 	}
 
-	tooMany := strings.Builder{}
-	for index := 1; index <= maxSegments+1; index++ {
-		tooMany.WriteString("1\n00:00:00,000 --> 00:00:00,100\nx\n\n")
+	const limit = 8
+	var atLimit strings.Builder
+	for range limit {
+		atLimit.WriteString("1\n00:00:00,000 --> 00:00:00,100\nx\n\n")
 	}
-	_, err := ParseSubRip([]byte(tooMany.String()), "loom", "")
+	_, err := parseSubRipWithLimit([]byte(atLimit.String()), "loom", "", limit)
+	require.NoError(t, err)
+	atLimit.WriteString("1\n00:00:00,000 --> 00:00:00,100\nx\n\n")
+	_, err = parseSubRipWithLimit([]byte(atLimit.String()), "loom", "", limit)
 	require.Error(t, err)
 	_, err = ParseSubRip([]byte(strings.Repeat("x", MaxSubRipBytes+1)), "loom", "")
 	require.Error(t, err)

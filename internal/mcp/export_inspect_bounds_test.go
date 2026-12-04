@@ -17,9 +17,14 @@ import (
 )
 
 func TestExportInspectionLargePlan(t *testing.T) {
+	const (
+		chunkSize    = 8
+		totalMembers = 17
+	)
 	f := newNativeExportFixture(t)
+	f.catalog.SetExportChunkSizeForTest(chunkSize)
 	var members []bundle.Member
-	for i := range 1001 {
+	for i := range totalMembers {
 		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(),
 			fmt.Sprintf("synthetic-%04d.bin", i), strings.Repeat("a", 64), 12, "application/octet-stream")
 		require.NoError(t, err)
@@ -31,8 +36,9 @@ func TestExportInspectionLargePlan(t *testing.T) {
 		MemberHash: store.ExportMemberHash(members),
 	}, nil)
 	require.NoError(t, err)
-	require.NoError(t, f.catalog.PutExportChunk(t.Context(), "master", source.ID, 0, members[:1000]))
-	require.NoError(t, f.catalog.PutExportChunk(t.Context(), "master", source.ID, 1, members[1000:]))
+	require.NoError(t, f.catalog.PutExportChunk(t.Context(), "master", source.ID, 0, members[:chunkSize]))
+	require.NoError(t, f.catalog.PutExportChunk(t.Context(), "master", source.ID, 1, members[chunkSize:2*chunkSize]))
+	require.NoError(t, f.catalog.PutExportChunk(t.Context(), "master", source.ID, 2, members[2*chunkSize:]))
 	source, err = f.catalog.SealExportSource(t.Context(), "master", source.ID)
 	require.NoError(t, err)
 	plan, err := f.catalog.CreateExportPlan(t.Context(), "master", bundle.PlanRequest{
@@ -44,9 +50,9 @@ func TestExportInspectionLargePlan(t *testing.T) {
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, f.lease)
 	output := exportCall(t, server, "get_export_plan", map[string]any{"plan_id": plan.ID})
 	got := objectField(t, output, "plan")
-	require.EqualValues(t, 1001, got["total"])
+	require.EqualValues(t, totalMembers, got["total"])
 	require.Equal(t, "upload", objectField(t, got, "source")["kind"])
-	require.EqualValues(t, 501, got["volumes"])
+	require.EqualValues(t, (totalMembers+1)/2, got["volumes"])
 	problems := objectField(t, exportCall(t, server, "get_export_problems",
 		map[string]any{"plan_id": plan.ID}), "problems")
 	require.EqualValues(t, 0, problems["total"])

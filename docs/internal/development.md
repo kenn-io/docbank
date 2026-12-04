@@ -2715,6 +2715,18 @@ The analyzers cannot read durations in configuration text, such as an
 budget of one second or more may bound a hung test, but the test must never
 wait for it to expire.
 
+`make lint` also runs kit's `benchtest` analyzer. In a `Test*` function it
+reports loops of 1,000 or more iterations, SQL generators of 1,000 or more rows,
+wall-clock timing assertions, and process memory probes. Measure speed and
+allocations in a `Benchmark*` function instead.
+
+To cover a limit with a small fixture, lower the limit for that test. Give the
+code an unexported helper that takes the limit, or a field on `store.Store` or
+the runner where zero means the production default. Add an exported
+`Set*ForTest` method only when a test in another package needs the override.
+Build large inputs with `slices.Repeat`, `bytes.Repeat`, `strings.Repeat`, or
+`make`, which the analyzer does not treat as loops.
+
 ## Verification contract
 
 Repository workflows use GitHub-hosted runners. The main CI workflow uses

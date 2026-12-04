@@ -279,7 +279,10 @@ func TestDecodeTextMapRejectsOversizedRawInputBeforeDecode(t *testing.T) {
 }
 
 func TestTextMapCanonicalizationRejectsPathologicalNormalizationBeforeWork(t *testing.T) {
-	const count = 7072 // count^2 is just over the existing normalization work limit.
+	const (
+		workLimit = 1000
+		count     = 32 // count^2 (1024) exceeds workLimit.
+	)
 	value := TextMap{
 		Contract:       "aligned-text/v1",
 		PDFSHA256:      strings.Repeat("a", 64),
@@ -297,7 +300,7 @@ func TestTextMapCanonicalizationRejectsPathologicalNormalizationBeforeWork(t *te
 		value.Units[0].Spans[i] = Span{Start: offset, End: offset + 1}
 	}
 
-	_, _, err := CanonicalTextMap(value)
+	_, _, err := canonicalTextMapWithWorkLimit(value, workLimit)
 	require.ErrorContains(t, err, "normalization work exceeds bounds")
 
 	identity := struct {
@@ -313,7 +316,7 @@ func TestTextMapCanonicalizationRejectsPathologicalNormalizationBeforeWork(t *te
 	raw, err := canonical.Marshal(identity)
 	require.NoError(t, err)
 	require.Less(t, int64(len(raw)), maxResolveMapBytes)
-	_, _, err = DecodeTextMap(raw)
+	_, _, err = decodeTextMapWithWorkLimit(raw, workLimit)
 	var problem *Problem
 	require.ErrorAs(t, err, &problem)
 	require.Equal(t, "invalid_map", problem.Code)

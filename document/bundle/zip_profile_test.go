@@ -13,6 +13,7 @@ import (
 func TestZIP64DirectoryCountAndUnsafeEntryRefusal(t *testing.T) {
 	var dst bytes.Buffer
 	writer := zip.NewWriter(&dst)
+	//nolint:kennlint // benchtest: ZIP64 EOCD 16-bit entry count overflow requires 65535 entries (0xffff sentinel)
 	for i := range 65535 {
 		h := &zip.FileHeader{Name: fmt.Sprintf("documents/%06d", i), Method: zip.Store, ModifiedDate: 33} //nolint:staticcheck // Exact DOS date without timestamp extras is the bundle profile.
 		h.SetMode(0600)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -286,13 +285,10 @@ func qualityDimension(t *testing.T, quality CollectionQuality, field string) Qua
 	return QualityDimension{}
 }
 
-// Opt in explicitly: this proof creates 250001 real current versions and is
-// intentionally excluded from routine test runs. All files and text are synthetic.
-func TestCollectionQualityScaleProof(t *testing.T) { //nolint:paralleltest // reports timings that other tests would skew
-	if os.Getenv("DOCBANK_COLLECTION_QUALITY_SCALE") != "1" {
-		t.Skip("set DOCBANK_COLLECTION_QUALITY_SCALE=1 for the large synthetic census proof")
-	}
-	s, run, _, profile := collectionCoverageFixture(t, 0)
+// BenchmarkCollectionQualityScale measures synthetic collection quality censuses
+// up to 250001 real current versions. All files and text are synthetic.
+func BenchmarkCollectionQualityScale(b *testing.B) {
+	s, run, _, profile := collectionCoverageFixture(b, 0)
 	selection := CoverageSelection{"configured", profile.Fingerprint}
 	const sourceCount = 1024
 	texts := make([]string, sourceCount)
@@ -306,14 +302,14 @@ func TestCollectionQualityScaleProof(t *testing.T) { //nolint:paralleltest // re
 		seedStarted := time.Now()
 		for seeded < target {
 			batchEnd := min(seeded+1000, target)
-			require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-				if _, err := s.ensureIngestRunTx(t.Context(), tx, run); err != nil {
+			require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
+				if _, err := s.ensureIngestRunTx(b.Context(), tx, run); err != nil {
 					return err
 				}
 				for index := seeded; index < batchEnd; index++ {
 					name := fmt.Sprintf("synthetic-census-%06d.txt", index)
 					source := index % sourceCount
-					node, _, err := s.createFileTx(t.Context(), tx, s.RootID(), name, hashes[source], int64(len(texts[source])), "text/plain")
+					node, _, err := s.createFileTx(b.Context(), tx, s.RootID(), name, hashes[source], int64(len(texts[source])), "text/plain")
 					if err != nil {
 						return err
 					}
@@ -322,7 +318,7 @@ func TestCollectionQualityScaleProof(t *testing.T) { //nolint:paralleltest // re
 					if err != nil {
 						return err
 					}
-					if _, err := tx.ExecContext(t.Context(), `INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES(?,?,?,?)`, identity, node.ID, run.ID(), name); err != nil {
+					if _, err := tx.ExecContext(b.Context(), `INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES(?,?,?,?)`, identity, node.ID, run.ID(), name); err != nil {
 						return err
 					}
 				}
@@ -330,41 +326,30 @@ func TestCollectionQualityScaleProof(t *testing.T) { //nolint:paralleltest // re
 			}))
 			seeded = batchEnd
 			if seeded%25000 == 0 {
-				t.Logf("seed progress current_members=%d target=%d stage_elapsed=%s", seeded, target, time.Since(seedStarted))
+				b.Logf("seed progress current_members=%d target=%d stage_elapsed=%s", seeded, target, time.Since(seedStarted))
 			}
 		}
-		t.Logf("seed current_members=%d elapsed=%s", target, time.Since(seedStarted))
+		b.Logf("seed current_members=%d elapsed=%s", target, time.Since(seedStarted))
 		if target == 25000 {
 			for i, hash := range hashes {
-				require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: hash, Extractor: "synthetic-scale-native", ExtractorVersion: 1, Status: ExtractionOK, Text: texts[i]}))
+				require.NoError(b, s.RecordExtraction(b.Context(), ExtractionResult{BlobHash: hash, Extractor: "synthetic-scale-native", ExtractorVersion: 1, Status: ExtractionOK, Text: texts[i]}))
 			}
 		}
-		started := time.Now()
-		cold, err := s.CollectionQuality(t.Context(), run.ID(), selection, nil)
-		coldElapsed := time.Since(started)
-		if target > 250000 {
-			require.ErrorIs(t, err, ErrQualityTooLarge)
-			require.Empty(t, cold.SourceFingerprint)
-			t.Logf("rejected current_members=%d elapsed=%s error=%v", target, coldElapsed, err)
-			continue
-		}
-		if err != nil {
-			require.ErrorIs(t, err, ErrQualityUnavailable)
-			t.Logf("bounded unavailable current_members=%d cold=%s error=%v", target, coldElapsed, err)
-			continue
-		}
-		require.Equal(t, int64(target), cold.Collection.FileCount)
-		require.Equal(t, CoverageCounts{Complete: int64(target)}, *cold.Collection.Coverage.Counts)
-		require.Equal(t, int64(target), cold.DuplicateDocuments)
-		started = time.Now()
-		warm, err := s.CollectionQuality(t.Context(), run.ID(), selection, nil)
-		warmElapsed := time.Since(started)
-		if err != nil {
-			require.ErrorIs(t, err, ErrQualityUnavailable)
-			t.Logf("bounded unavailable current_members=%d cold=%s warm=%s error=%v", target, coldElapsed, warmElapsed, err)
-			continue
-		}
-		require.Equal(t, cold, warm)
-		t.Logf("census current_members=%d native_sources=%d complete=%d cold=%s warm=%s fingerprint=%s", target, sourceCount, cold.Collection.Coverage.Counts.Complete, coldElapsed, warmElapsed, cold.SourceFingerprint)
+		b.Run(fmt.Sprintf("members=%d", target), func(b *testing.B) {
+			for b.Loop() {
+				got, err := s.CollectionQuality(b.Context(), run.ID(), selection, nil)
+				if target > 250000 {
+					require.ErrorIs(b, err, ErrQualityTooLarge)
+					require.Empty(b, got.SourceFingerprint)
+					continue
+				}
+				// A timed-out census returns ErrQualityUnavailable; timing that
+				// refusal would report the timeout, not the census cost.
+				require.NoError(b, err)
+				require.Equal(b, int64(target), got.Collection.FileCount)
+				require.Equal(b, CoverageCounts{Complete: int64(target)}, *got.Collection.Coverage.Counts)
+				require.Equal(b, int64(target), got.DuplicateDocuments)
+			}
+		})
 	}
 }

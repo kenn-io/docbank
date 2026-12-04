@@ -166,10 +166,18 @@ type PDFTextRunner struct {
 	Service          *Service
 	mu               sync.Mutex
 	skips            map[string]bool
+	skipLimit        int
 	skipWarned       bool
 	passwordFile     os.FileInfo
 	passwordFileErr  string
 	passwordRevision uint64
+}
+
+func (r *PDFTextRunner) maxSkips() int {
+	if r.skipLimit > 0 {
+		return r.skipLimit
+	}
+	return localTextSkipLimit
 }
 
 // Initialize grants local consent only when no prior decision exists.
@@ -302,10 +310,10 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 		if r.skips == nil {
 			r.skips = make(map[string]bool)
 		}
-		if len(r.skips) < localTextSkipLimit {
+		if len(r.skips) < r.maxSkips() {
 			r.skips[item.ContentVersionID] = true
 		} else if !r.skipWarned {
-			slog.Warn("PDF text skip limit reached; additional ineligible files will be inspected again", "limit", localTextSkipLimit)
+			slog.Warn("PDF text skip limit reached; additional ineligible files will be inspected again", "limit", r.maxSkips())
 			r.skipWarned = true
 		}
 		return nil

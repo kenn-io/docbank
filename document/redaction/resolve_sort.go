@@ -14,7 +14,7 @@ func (budget *resolveWorkBudget) chargeSort(length int) error {
 		return nil
 	}
 	perElement := 3 * bits.Len(uint(length-1))
-	if length > (maxResolveWork-budget.used)/perElement {
+	if length > (budget.max()-budget.used)/perElement {
 		return &Problem{Code: problemRenderLimit}
 	}
 	return budget.spend(length * perElement)

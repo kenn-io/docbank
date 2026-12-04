@@ -126,20 +126,34 @@ func TestHTMLRejectsIncompleteAndInvalidPageSize(t *testing.T) {
 }
 
 func TestHTMLRejectsExcessiveParserComplexity(t *testing.T) {
+	limits := htmlComplexityLimits{maxTokens: 16, maxAttributes: 16, maxDepth: 8}
 	var attributes strings.Builder
-	for i := range 100_001 {
+	for i := range limits.maxAttributes + 1 {
 		fmt.Fprintf(&attributes, "x%d='y' ", i)
 	}
 	for name, body := range map[string]string{
-		"tokens":     strings.Repeat("<br>", 100_001),
-		"depth":      strings.Repeat("<div>", 513) + "body" + strings.Repeat("</div>", 513),
+		"tokens":     strings.Repeat("<br>", limits.maxTokens+1),
 		"attributes": "<p " + attributes.String() + ">body</p>",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := decodedHTML(t, "Content-Type: text/html\r\n\r\n"+body, "A4")
+			var out htmlOutput
+			err := sanitizeWithLimits(t.Context(), &out, []byte(body), document.EmailMessageV1{}, nil, nil, limits)
 			require.ErrorContains(t, err, "complexity limit")
 		})
 	}
+	var out htmlOutput
+	require.NoError(t, sanitizeWithLimits(t.Context(), &out, []byte(strings.Repeat("<br>", limits.maxTokens-1)), document.EmailMessageV1{}, nil, nil, limits))
+
+	// The token budget must admit the nested fixture so only the depth guard
+	// can reject it. html.Parse adds html and body above the divs.
+	depthLimits := htmlComplexityLimits{maxTokens: 64, maxAttributes: 16, maxDepth: 8}
+	nested := func(divs int) []byte {
+		return []byte(strings.Repeat("<div>", divs) + "body" + strings.Repeat("</div>", divs))
+	}
+	var deep htmlOutput
+	require.ErrorContains(t, sanitizeWithLimits(t.Context(), &deep, nested(depthLimits.maxDepth+1), document.EmailMessageV1{}, nil, nil, depthLimits), "complexity limit")
+	var shallow htmlOutput
+	require.NoError(t, sanitizeWithLimits(t.Context(), &shallow, nested(4), document.EmailMessageV1{}, nil, nil, depthLimits))
 }
 
 func TestHTMLBoundsEscapingAndCIDBeforeAllocation(t *testing.T) {

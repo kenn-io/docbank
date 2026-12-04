@@ -14,6 +14,10 @@ import (
 // UnmarshalEmailDocumentJSON checks finite JSON byte, collection, nesting and
 // integer budgets before allocating typed request or response collections.
 func UnmarshalEmailDocumentJSON(raw []byte, out any) error {
+	return unmarshalEmailDocumentJSONWithLimit(raw, out, EmailDocumentMaxParts)
+}
+
+func unmarshalEmailDocumentJSONWithLimit(raw []byte, out any, maxParts int) error {
 	if len(raw) > EmailDocumentMaxJSONBytes {
 		return errors.New("email document JSON exceeds byte limit")
 	}
@@ -48,7 +52,7 @@ func UnmarshalEmailDocumentJSON(raw []byte, out any) error {
 		}
 		if len(stack) > 0 && stack[len(stack)-1].kind == '[' {
 			stack[len(stack)-1].count++
-			if stack[len(stack)-1].count > EmailDocumentMaxParts {
+			if stack[len(stack)-1].count > maxParts {
 				return errors.New("email document JSON collection exceeds limit")
 			}
 		}
@@ -77,10 +81,14 @@ func UnmarshalEmailDocumentJSON(raw []byte, out any) error {
 // ValidateEmailDocumentReceipt validates portable shape. The catalog also
 // checks every relation against retained MIME and ordinary version authority.
 func ValidateEmailDocumentReceipt(r EmailDocumentPublicationReceipt) error {
+	return validateEmailDocumentReceiptWithLimit(r, EmailDocumentMaxParts)
+}
+
+func validateEmailDocumentReceiptWithLimit(r EmailDocumentPublicationReceipt, maxParts int) error {
 	if err := ValidateEmailDocumentOperationID(r.OperationID); err != nil {
 		return err
 	}
-	if !emailDocumentHash(r.RequestDigest) || len(r.Relations) > EmailDocumentMaxParts {
+	if !emailDocumentHash(r.RequestDigest) || len(r.Relations) > maxParts {
 		return errors.New("invalid email document receipt")
 	}
 	if r.InventoryState != "complete" && r.InventoryState != "partial" {
@@ -90,7 +98,7 @@ func ValidateEmailDocumentReceipt(r EmailDocumentPublicationReceipt) error {
 		return fmt.Errorf("invalid email document receipt timestamp: %w", err)
 	}
 	for i, v := range r.Relations {
-		if v.OperationID != r.OperationID || v.Order != i+1 || v.SiblingOrder < 0 || v.SiblingOrder > EmailDocumentMaxParts || !emailDocumentHash(v.GenerationID) || !emailDocumentHash(v.AttachmentID) || len(v.Filename) > 240 {
+		if v.OperationID != r.OperationID || v.Order != i+1 || v.SiblingOrder < 0 || v.SiblingOrder > maxParts || !emailDocumentHash(v.GenerationID) || !emailDocumentHash(v.AttachmentID) || len(v.Filename) > 240 {
 			return errors.New("invalid email document relation")
 		}
 		if err := ValidateEmailDocumentIdentity(v.Parent); err != nil {

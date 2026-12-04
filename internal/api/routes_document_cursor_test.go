@@ -27,14 +27,24 @@ func TestDocumentCursorPagingHasNoProcessWideCapacity(t *testing.T) {
 	now := time.Date(2026, 8, 28, 10, 0, 0, 0, time.UTC)
 	service := newDocumentCursorTestService(&now)
 	query, request := documentCursorTestQuery(), documentCursorTestRequest()
-	for range 5000 {
-		cursors, err := service.encodeCursors(query, []documentCursorRequest{request})
+	var firstCursor string
+	for i := range 32 {
+		req := request
+		req.position.NodeID = int64(i + 1)
+		cursors, err := service.encodeCursors(query, []documentCursorRequest{req})
 		require.NoError(t, err)
+		if i == 0 {
+			firstCursor = cursors[0]
+		}
 		position, traversal, err := service.decodeCursor(cursors[0], query)
 		require.NoError(t, err)
-		require.Equal(t, request.position, position)
-		require.Equal(t, request.traversal, traversal)
+		require.Equal(t, req.position, position)
+		require.Equal(t, req.traversal, traversal)
 	}
+	position, traversal, err := service.decodeCursor(firstCursor, query)
+	require.NoError(t, err)
+	require.Equal(t, request.position, position)
+	require.Equal(t, request.traversal, traversal)
 }
 
 func TestDocumentCursorIsSelfContained(t *testing.T) {

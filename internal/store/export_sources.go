@@ -364,6 +364,11 @@ func sealExportMembers(ctx context.Context, tx *sql.Tx, owner string, source *bu
 	return err
 }
 
+// SetExportChunkSizeForTest overrides the upload chunk size for tests.
+func (s *Store) SetExportChunkSizeForTest(size int) {
+	s.exportChunkSize = size
+}
+
 func (s *Store) exportChunkMembers() int {
 	if s.exportChunkSize > 0 {
 		return s.exportChunkSize

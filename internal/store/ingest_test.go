@@ -461,8 +461,9 @@ func TestWatchSourceLookupUsesPrimaryKeyAtArchiveScale(t *testing.T) {
 		VALUES(?,?,?,?,?)`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, watchStmt.Close()) }()
+	const seeded = 20
 	stamp := nowRFC3339()
-	for i := range 10_000 {
+	for i := range seeded {
 		versionID, idErr := newUUIDv4()
 		require.NoError(t, idErr)
 		operationID, idErr := newUUIDv4()
@@ -488,7 +489,7 @@ func TestWatchSourceLookupUsesPrimaryKeyAtArchiveScale(t *testing.T) {
 	rows, err := s.db.QueryContext(ctx, `
 		EXPLAIN QUERY PLAN
 		SELECT node_id, blob_hash, size FROM watch_sources
-		WHERE watch_name = ? AND source_ref = ?`, "archive", "file-09999")
+		WHERE watch_name = ? AND source_ref = ?`, "archive", fmt.Sprintf("file-%05d", seeded-1))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var details []string

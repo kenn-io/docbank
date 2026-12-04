@@ -38,11 +38,19 @@ type resolvedDecision struct {
 }
 
 type resolveWorkBudget struct {
-	used int
+	used  int
+	limit int
+}
+
+func (budget *resolveWorkBudget) max() int {
+	if budget.limit > 0 {
+		return budget.limit
+	}
+	return maxResolveWork
 }
 
 func (budget *resolveWorkBudget) spend(count int) error {
-	if count < 0 || count > maxResolveWork-budget.used {
+	if count < 0 || count > budget.max()-budget.used {
 		return &Problem{Code: problemRenderLimit}
 	}
 	budget.used += count
@@ -55,7 +63,11 @@ func (budget *resolveWorkBudget) compare() error { return budget.spend(1) }
 // removal plan. It performs no lookup and therefore cannot drift to a newer
 // document head.
 func Resolve(m TextMap, mode string, decisions []Decision, recipe Recipe) (Resolved, error) {
-	if err := preflightResolve(m, decisions); err != nil {
+	return resolveWithWorkLimit(m, mode, decisions, recipe, maxResolveWork)
+}
+
+func resolveWithWorkLimit(m TextMap, mode string, decisions []Decision, recipe Recipe, workLimit int) (Resolved, error) {
+	if err := preflightResolve(m, decisions, workLimit); err != nil {
 		return Resolved{}, err
 	}
 	if err := ValidateMap(m); err != nil {
@@ -77,7 +89,7 @@ func Resolve(m TextMap, mode string, decisions []Decision, recipe Recipe) (Resol
 		return Resolved{}, err
 	}
 	recipeSHA := sha256Hex(recipeBytes)
-	work := &resolveWorkBudget{}
+	work := &resolveWorkBudget{limit: workLimit}
 	ordered, err := canonicalDecisionOrder(decisions, work)
 	if err != nil {
 		return Resolved{}, err
@@ -205,7 +217,7 @@ func Resolve(m TextMap, mode string, decisions []Decision, recipe Recipe) (Resol
 	return plan, nil
 }
 
-func preflightResolve(m TextMap, decisions []Decision) error {
+func preflightResolve(m TextMap, decisions []Decision, workLimit int) error {
 	if len(m.Text) > int(maxResolveMapBytes) || len(m.Pages) == 0 || len(m.Pages) > maxResolvePages ||
 		len(m.Atoms) > maxResolveAtoms || len(m.Units) > maxResolveAtoms || len(m.Gaps) > maxResolveAtoms ||
 		len(decisions) > maxResolveAtoms {
@@ -242,20 +254,20 @@ func preflightResolve(m TextMap, decisions []Decision) error {
 			return &Problem{Code: problemRenderLimit}
 		}
 	}
-	if len(decisions) != 0 && len(m.Atoms) > maxResolveWork/len(decisions) {
+	if len(decisions) != 0 && len(m.Atoms) > workLimit/len(decisions) {
 		return &Problem{Code: problemRenderLimit}
 	}
-	if len(decisions) != 0 && len(m.Units) > maxResolveWork/len(decisions) {
+	if len(decisions) != 0 && len(m.Units) > workLimit/len(decisions) {
 		return &Problem{Code: problemRenderLimit}
 	}
-	if len(decisions) != 0 && len(m.Pages) > maxResolveWork/len(decisions) {
+	if len(decisions) != 0 && len(m.Pages) > workLimit/len(decisions) {
 		return &Problem{Code: problemRenderLimit}
 	}
 	if len(m.Atoms) != 0 {
-		if len(m.Units) > maxResolveWork/len(m.Atoms) {
+		if len(m.Units) > workLimit/len(m.Atoms) {
 			return &Problem{Code: problemRenderLimit}
 		}
-		remaining := maxResolveWork - len(m.Atoms)*len(m.Units)
+		remaining := workLimit - len(m.Atoms)*len(m.Units)
 		if unitSpans > remaining/len(m.Atoms) {
 			return &Problem{Code: problemRenderLimit}
 		}
@@ -631,7 +643,7 @@ func filterDecisions(input []resolvedDecision, action string) []resolvedDecision
 }
 
 func checkDecisionConflicts(keeps, redacts []resolvedDecision, work *resolveWorkBudget) error {
-	if len(keeps) != 0 && len(redacts) > maxResolveWork/len(keeps) {
+	if len(keeps) != 0 && len(redacts) > work.max()/len(keeps) {
 		return &Problem{Code: problemRenderLimit}
 	}
 	for _, keep := range keeps {
@@ -649,7 +661,7 @@ func checkDecisionConflicts(keeps, redacts []resolvedDecision, work *resolveWork
 }
 
 func checkLabelConflicts(redacts []resolvedDecision, work *resolveWorkBudget) error {
-	if len(redacts) > 1 && len(redacts) > maxResolveWork/(len(redacts)-1) {
+	if len(redacts) > 1 && len(redacts) > work.max()/(len(redacts)-1) {
 		return &Problem{Code: problemRenderLimit}
 	}
 	for left := range redacts {
@@ -704,7 +716,7 @@ func complementPage(page Page, protected []pixelRect, recipe Recipe, work *resol
 }
 
 func complementRects(canvas pixelRect, protected []pixelRect, work *resolveWorkBudget) ([]pixelRect, error) {
-	if len(protected) != 0 && len(protected) > maxResolveWork/max(2, len(protected)*2) {
+	if len(protected) != 0 && len(protected) > work.max()/max(2, len(protected)*2) {
 		return nil, &Problem{Code: problemRenderLimit}
 	}
 	xs := []int64{canvas.x0, canvas.x1}
@@ -769,7 +781,7 @@ func unionPixelRects(input []pixelRect, work *resolveWorkBudget) ([]pixelRect, e
 	if len(input) == 0 {
 		return []pixelRect{}, nil
 	}
-	if len(input) > maxResolveWork/max(2, len(input)*2) {
+	if len(input) > work.max()/max(2, len(input)*2) {
 		return nil, &Problem{Code: problemRenderLimit}
 	}
 	byPage := make(map[int][]pixelRect)
@@ -974,7 +986,7 @@ func resolvedRuns(m TextMap, removed []Span, masks map[int][]pixelRect, recipe R
 		heapSort(anchors, cmp.Compare[int64])
 		anchors = slices.Compact(anchors)
 		workUnits := 2*len(pageRemoved) + len(anchors) + 1
-		if len(m.Atoms) != 0 && workUnits > maxResolveWork/len(m.Atoms) {
+		if len(m.Atoms) != 0 && workUnits > work.max()/len(m.Atoms) {
 			return nil, &Problem{Code: problemRenderLimit}
 		}
 		if err := work.spend(len(m.Atoms) * workUnits); err != nil {

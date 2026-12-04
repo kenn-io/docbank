@@ -59,23 +59,34 @@ func validateMailboxContainerRequest(r MailboxContainerRequest) error {
 	}
 	return nil
 }
-func validateMailboxChunk(size int64, ch MailboxChunk) error {
-	if ch.Index < 0 || ch.Index >= MailboxMaxChunks || int64(ch.Index)*MailboxChunkBytes >= size || ch.Size != min(MailboxChunkBytes, size-int64(ch.Index)*MailboxChunkBytes) || !mailboxHash(ch.SHA256) {
+func (s *Store) mailboxMaxChunksLimit() int {
+	if s.mailboxMaxChunks > 0 {
+		return s.mailboxMaxChunks
+	}
+	return MailboxMaxChunks
+}
+
+func validateMailboxChunkWithLimit(size int64, ch MailboxChunk, maxChunks int) error {
+	if ch.Index < 0 || ch.Index >= maxChunks || int64(ch.Index)*MailboxChunkBytes >= size || ch.Size != min(MailboxChunkBytes, size-int64(ch.Index)*MailboxChunkBytes) || !mailboxHash(ch.SHA256) {
 		return ErrMailboxInvalid
 	}
 	return nil
 }
 
 func mailboxManifest(c MailboxContainer) (string, error) {
+	return mailboxManifestWithLimit(c, MailboxMaxChunks)
+}
+
+func mailboxManifestWithLimit(c MailboxContainer, maxChunks int) (string, error) {
 	if err := validateMailboxContainerRequest(c.MailboxContainerRequest); err != nil {
 		return "", err
 	}
 	count := (c.Size + MailboxChunkBytes - 1) / MailboxChunkBytes
-	if len(c.Chunks) != int(count) || len(c.Chunks) > MailboxMaxChunks {
+	if len(c.Chunks) != int(count) || len(c.Chunks) > maxChunks {
 		return "", ErrMailboxInvalid
 	}
 	for i, ch := range c.Chunks {
-		if ch.Index != i || validateMailboxChunk(c.Size, ch) != nil {
+		if ch.Index != i || validateMailboxChunkWithLimit(c.Size, ch, maxChunks) != nil {
 			return "", ErrMailboxInvalid
 		}
 	}
@@ -91,6 +102,9 @@ func mailboxManifest(c MailboxContainer) (string, error) {
 	return hex.EncodeToString(h[:]), nil
 }
 func loadMailboxContainer(ctx context.Context, q metadataQuerier, owner, id string, postgres bool) (MailboxContainer, error) {
+	return loadMailboxContainerWithLimit(ctx, q, owner, id, postgres, MailboxMaxChunks)
+}
+func loadMailboxContainerWithLimit(ctx context.Context, q metadataQuerier, owner, id string, postgres bool, maxChunks int) (MailboxContainer, error) {
 	var c MailboxContainer
 	err := q.QueryRowContext(ctx, `SELECT id,owner,sha256,size,format,state,created_at,manifest_sha256 FROM mailbox_containers WHERE id=$1 AND owner=$2`, storedString(postgres, id), storedString(postgres, owner)).Scan(&c.ID, &c.Owner, &c.SHA256, &c.Size, &c.Format, &c.State, &c.CreatedAt, &c.ManifestSHA256)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -105,7 +119,7 @@ func loadMailboxContainer(ctx context.Context, q metadataQuerier, owner, id stri
 	if c.State != "uploading" && c.State != mailboxContainerSealed {
 		return c, ErrMailboxInvalid
 	}
-	rows, err := q.QueryContext(ctx, `SELECT chunk_index,blob_hash,size FROM mailbox_chunks WHERE container_id=$1 ORDER BY chunk_index LIMIT 4097`, storedString(postgres, id))
+	rows, err := q.QueryContext(ctx, `SELECT chunk_index,blob_hash,size FROM mailbox_chunks WHERE container_id=$1 ORDER BY chunk_index LIMIT $2`, storedString(postgres, id), maxChunks+1)
 	if err != nil {
 		return c, err
 	}
@@ -116,7 +130,7 @@ func loadMailboxContainer(ctx context.Context, q metadataQuerier, owner, id stri
 		if err = rows.Scan(&ch.Index, &ch.SHA256, &ch.Size); err != nil {
 			return c, err
 		}
-		if err = validateMailboxChunk(c.Size, ch); err != nil {
+		if err = validateMailboxChunkWithLimit(c.Size, ch, maxChunks); err != nil {
 			return c, err
 		}
 		c.Chunks = append(c.Chunks, ch)
@@ -124,11 +138,11 @@ func loadMailboxContainer(ctx context.Context, q metadataQuerier, owner, id stri
 	if err = rows.Err(); err != nil {
 		return c, err
 	}
-	if len(c.Chunks) > MailboxMaxChunks {
+	if len(c.Chunks) > maxChunks {
 		return c, ErrMailboxLimit
 	}
 	if c.State == mailboxContainerSealed {
-		h, e := mailboxManifest(c)
+		h, e := mailboxManifestWithLimit(c, maxChunks)
 		if e != nil || h != c.ManifestSHA256 {
 			return c, ErrMailboxInvalid
 		}
@@ -190,18 +204,19 @@ func (s *Store) BeginMailboxContainer(ctx context.Context, r MailboxContainerReq
 	return c, err
 }
 func (s *Store) MailboxContainer(ctx context.Context, owner, id string) (MailboxContainer, error) {
-	return loadMailboxContainer(ctx, s.db, owner, id, s.postgresSchema != "")
+	return loadMailboxContainerWithLimit(ctx, s.db, owner, id, s.postgresSchema != "", s.mailboxMaxChunksLimit())
 }
 
 // PutMailboxChunk records a verified durable blob under the caller's mutation
 // lease. It never replaces an accepted index with a different digest.
 func (s *Store) PutMailboxChunk(ctx context.Context, owner, id string, ch MailboxChunk) error {
+	maxChunks := s.mailboxMaxChunksLimit()
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		c, err := loadMailboxContainer(ctx, tx, owner, id, s.postgresSchema != "")
+		c, err := loadMailboxContainerWithLimit(ctx, tx, owner, id, s.postgresSchema != "", maxChunks)
 		if err != nil {
 			return err
 		}
-		if err = validateMailboxChunk(c.Size, ch); err != nil {
+		if err = validateMailboxChunkWithLimit(c.Size, ch, maxChunks); err != nil {
 			return err
 		}
 		for _, old := range c.Chunks {
@@ -230,17 +245,18 @@ func (s *Store) PutMailboxChunk(ctx context.Context, owner, id string, ch Mailbo
 // SealMailboxContainer accepts the full digest/size freshly verified by the
 // streaming service under its blob mutation lease, then binds ordered identity.
 func (s *Store) SealMailboxContainer(ctx context.Context, owner, id, verifiedHash string, verifiedSize int64) (MailboxContainer, error) {
+	maxChunks := s.mailboxMaxChunksLimit()
 	var c MailboxContainer
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		c, err = loadMailboxContainer(ctx, tx, owner, id, s.postgresSchema != "")
+		c, err = loadMailboxContainerWithLimit(ctx, tx, owner, id, s.postgresSchema != "", maxChunks)
 		if err != nil {
 			return err
 		}
 		if c.SHA256 != verifiedHash || c.Size != verifiedSize {
 			return ErrMailboxConflict
 		}
-		h, err := mailboxManifest(c)
+		h, err := mailboxManifestWithLimit(c, maxChunks)
 		if err != nil {
 			return err
 		}

@@ -320,7 +320,8 @@ func TestPhotoExportInputCaptureBoundsKeywordsWithoutWaitingForWriter(t *testing
 	tags, err := s.writeDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tags.Rollback() }()
-	for index := range 1001 {
+	const keywordCount = 32
+	for index := range keywordCount {
 		id := uuid.New().String()
 		_, err = tags.ExecContext(ctx, `INSERT INTO tags(id,name,assignment_count) VALUES(?,?,1)`, id, fmt.Sprintf("tag-%04d", index))
 		require.NoError(t, err)
@@ -341,7 +342,7 @@ func TestPhotoExportInputCaptureBoundsKeywordsWithoutWaitingForWriter(t *testing
 	request.PhotoRender.IncludeMetadata = true
 	inputs, err = s.ExportPhotoInputs(bounded, "owner", request)
 	require.NoError(t, err)
-	require.Len(t, inputs[0].Keywords, 1001)
+	require.Len(t, inputs[0].Keywords, keywordCount)
 	require.NoError(t, writer.Rollback())
 	tag, err := s.CreateTag(ctx, strings.Repeat("x", maxPhotoExportKeywordBytes))
 	require.NoError(t, err)

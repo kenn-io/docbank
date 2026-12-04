@@ -216,8 +216,17 @@ func (s *Store) PrepareDocumentPeopleInputs(ctx context.Context, versionID strin
 	return input, nil
 }
 
+// SetMaxDocumentPeopleInputRowsForTest overrides the per-version custodian and
+// assertion input row limit for tests.
+func (s *Store) SetMaxDocumentPeopleInputRowsForTest(limit int) {
+	s.maxPeopleInputRows = limit
+}
+
 func (s *Store) checkDocumentPeopleInputRowBoundsTx(ctx context.Context, tx *sql.Tx, versionID string) error {
-	const maxRows = document.MaxPersonEdgesPerVersion + 1
+	maxRows := int64(document.MaxPersonEdgesPerVersion + 1)
+	if s.maxPeopleInputRows > 0 {
+		maxRows = int64(s.maxPeopleInputRows)
+	}
 	var custodians int64
 	err := tx.QueryRowContext(ctx, `WITH `+collectionMembershipSQL(s.postgresSchema != "")+`
 		SELECT count(*) FROM custodian_assignments ca WHERE ca.retired_at IS NULL AND (

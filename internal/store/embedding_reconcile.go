@@ -45,6 +45,7 @@ type EmbeddingReconcileRequest struct {
 	SkipGenerations        bool
 	SkipImages             bool
 	ImageRejections        map[ImagePreparationRejectionKey]struct{}
+	MaxImageRejections     int
 	ImageProfiles          []ProcessingProfileRecord
 	ImageAfter             ImageReconcilePosition
 	PrepareImageGeneration func(context.Context, ProcessingProfileRecord, document.EmbeddingBindingV1, string) (EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error)
@@ -484,7 +485,11 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 				return ImageReconcilePosition{}, err
 			}
 			if preparation.Rejected && preparation.EvidenceFingerprint == target.checksum && request.ImageRejections != nil {
-				if len(request.ImageRejections) >= 1024 {
+				rejectionLimit := request.MaxImageRejections
+				if rejectionLimit <= 0 {
+					rejectionLimit = 1024
+				}
+				if len(request.ImageRejections) >= rejectionLimit {
 					clear(request.ImageRejections)
 				}
 				request.ImageRejections[ImagePreparationRejectionKey{target.profile.Fingerprint, target.binding.Name, target.version, target.checksum}] = struct{}{}

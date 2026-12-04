@@ -3,6 +3,8 @@ package formatdetect_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"strings"
 	"testing"
@@ -69,12 +71,28 @@ func TestCountPDFPagesPasswordPolicy(t *testing.T) {
 		"<< /Type /Catalog /Pages 2 0 R >>",
 		"",
 	}
-	kids := make([]string, 0, 1500)
-	for index := range 1500 {
-		kids = append(kids, fmt.Sprintf("%d 0 R", index+3))
-		objects = append(objects, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>")
+	// Streams cannot live inside /ObjStm, so an incompressible content stream
+	// raises len(encrypted) above the decoded /ObjStm size without inflating
+	// the page count, while WriteObjectStream=false still expands decrypted > encrypted.
+	var padding bytes.Buffer
+	var counter [8]byte
+	for i := range 256 {
+		binary.BigEndian.PutUint64(counter[:], uint64(i))
+		sum := sha256.Sum256(counter[:])
+		fmt.Fprintf(&padding, "%% %x\n", sum)
 	}
-	objects[1] = "<< /Type /Pages /Kids [" + strings.Join(kids, " ") + "] /Count 1500 >>"
+	objects = append(objects, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", padding.Len(), padding.String()))
+	const compressedPages = 64
+	kids := make([]string, 0, compressedPages)
+	for index := range compressedPages {
+		kids = append(kids, fmt.Sprintf("%d 0 R", index+4))
+		pageObj := "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>"
+		if index == 0 {
+			pageObj = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 3 0 R >>"
+		}
+		objects = append(objects, pageObj)
+	}
+	objects[1] = fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), compressedPages)
 	compressed := mediatest.PDFObjects("compressed page count", objects)
 	var packed, decrypted bytes.Buffer
 	require.NoError(t, api.Optimize(t.Context(), bytes.NewReader(compressed), &packed, model.NewStatelessConfiguration(), nil))
@@ -98,7 +116,7 @@ func TestCountPDFPagesPasswordPolicy(t *testing.T) {
 		{"user password", formatdetect.CountPDFPagesWithEmptyPassword, protected, 0, formatdetect.ErrPDFEncrypted},
 		{"strict owner password", formatdetect.CountPDFPages, ownerOnly, 0, formatdetect.ErrPDFEncrypted},
 		{"strict user password", formatdetect.CountPDFPages, protected, 0, formatdetect.ErrPDFEncrypted},
-		{"compressed owner password", formatdetect.CountPDFPagesWithEmptyPassword, encrypted, 1500, nil},
+		{"compressed owner password", formatdetect.CountPDFPagesWithEmptyPassword, encrypted, compressedPages, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pages, err := tc.count(t.Context(), tc.data)
@@ -121,7 +139,7 @@ func TestUnlockPDFBoundsExpandedObjectOutput(t *testing.T) {
 		"",
 	}
 	var annotations strings.Builder
-	for i := range 1500 {
+	for i := range 40 {
 		fmt.Fprintf(&annotations, "%d 0 R ", i+4)
 		objects = append(objects, "<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /Contents ("+strings.Repeat("synthetic ", 800)+") >>")
 	}
@@ -131,8 +149,9 @@ func TestUnlockPDFBoundsExpandedObjectOutput(t *testing.T) {
 	require.NoError(t, api.Optimize(t.Context(), bytes.NewReader(plain), &packed, model.NewStatelessConfiguration(), nil))
 	encrypted, err := mediatest.EncryptPDF(t.Context(), packed.Bytes(), "open", "owner", 128)
 	require.NoError(t, err)
-	require.Less(t, len(encrypted), 1<<20)
-	unlocked, _, err := formatdetect.UnlockPDF(t.Context(), encrypted, []string{"open"}, 1<<20)
+	const maxExpandedBytes = 64 << 10
+	require.Less(t, len(encrypted), maxExpandedBytes)
+	unlocked, _, err := formatdetect.UnlockPDF(t.Context(), encrypted, []string{"open"}, maxExpandedBytes)
 	require.ErrorIs(t, err, formatdetect.ErrPDFExpandedBytes)
 	require.Nil(t, unlocked)
 }

@@ -161,6 +161,10 @@ func ValidateMap(value TextMap) error {
 // to decoded bytes and caller-built values alike. Producers may pass partial
 // maps before allocating; ValidateMap still checks the complete map contract.
 func ValidateTextMapBounds(value TextMap) error {
+	return validateTextMapBoundsWithWorkLimit(value, maxResolveWork)
+}
+
+func validateTextMapBoundsWithWorkLimit(value TextMap, workLimit int) error {
 	if len(value.Text) > int(maxResolveMapBytes) || len(value.Pages) > maxResolvePages ||
 		len(value.Atoms) > maxResolveAtoms || len(value.Units) > maxResolveAtoms || len(value.Gaps) > maxResolveAtoms ||
 		len(value.Contract) > 64 || len(value.SHA256) > 64 || len(value.PDFSHA256) > 64 || len(value.EvidenceSHA256) > 64 {
@@ -226,7 +230,7 @@ func ValidateTextMapBounds(value TextMap) error {
 	work := 0
 	for _, unit := range value.Units {
 		spanCount := len(unit.Spans)
-		if spanCount != 0 && len(value.Atoms) > (maxResolveWork-work)/spanCount {
+		if spanCount != 0 && len(value.Atoms) > (workLimit-work)/spanCount {
 			return mapProblem("aligned-text normalization work exceeds bounds")
 		}
 		work += len(value.Atoms) * spanCount

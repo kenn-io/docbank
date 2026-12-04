@@ -528,19 +528,26 @@ func TestInventoryReadsDuringPacking(t *testing.T) {
 	t.Parallel()
 	gate := api.NewOperationGate()
 	ts, s := newTestServer(t, func(d *api.Deps) { d.Gate = gate })
-	const documents = 1000
+	const documents = 32
 	for i := range documents {
 		createFileWithContent(t, ts, s,
 			fmt.Sprintf("/record-%d.txt", i), fmt.Sprintf("synthetic record %d", i))
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
+	inMaintenance := make(chan struct{})
+	releaseMaintenance := make(chan struct{})
 	done := make(chan struct{})
 	var packErr error
 	go func() {
 		defer close(done)
 		packErr = gate.MaintainContext(ctx, func() error {
+			close(inMaintenance)
 			_, err := processing.Pack(ctx, s.Store, s.Blobs, 0)
+			select {
+			case <-releaseMaintenance:
+			case <-ctx.Done():
+			}
 			return err
 		})
 	}()
@@ -549,18 +556,13 @@ func TestInventoryReadsDuringPacking(t *testing.T) {
 		<-done
 	})
 
-reading:
-	for {
-		for _, path := range []string{"/api/v1/info", "/api/v1/storage"} {
-			resp, body := get(t, ts, path, nil)
-			assert.Equal(t, http.StatusOK, resp.StatusCode, "%s: %s", path, body)
-		}
-		select {
-		case <-done:
-			break reading
-		default:
-		}
+	<-inMaintenance
+	for _, path := range []string{"/api/v1/info", "/api/v1/storage"} {
+		resp, body := get(t, ts, path, nil)
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "%s: %s", path, body)
 	}
+	close(releaseMaintenance)
+	<-done
 	require.NoError(t, packErr)
 	stats, err := s.Blobs.Stats(t.Context())
 	require.NoError(t, err)

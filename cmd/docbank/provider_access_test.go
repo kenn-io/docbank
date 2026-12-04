@@ -219,13 +219,33 @@ func TestProviderAccessEndsAnOpenTheServiceSaysItAlreadyAnswered(t *testing.T) {
 func TestProviderAccessStopsWaitingWhenTheHelperStalls(t *testing.T) {
 	state := exampleProvider(t, faultStallsWaiting)
 	poll := providerAccessPoll
-	t.Cleanup(func() { providerAccessPoll = poll })
+	exchange := providerAccessExchange
+	t.Cleanup(func() {
+		providerAccessPoll = poll
+		providerAccessExchange = exchange
+	})
 	providerAccessPoll = 10 * time.Millisecond
 
-	started := time.Now()
+	var openCalls int
+	var stalledHadDeadline bool
+	var stalledErr error
+	providerAccessExchange = func(ctx context.Context, helper []string, request provider.Request) (provider.Response, error) {
+		resp, err := exchange(ctx, helper, request)
+		if request.Operation == provider.OperationOpen {
+			openCalls++
+			if openCalls == 2 {
+				_, stalledHadDeadline = ctx.Deadline()
+				stalledErr = ctx.Err()
+			}
+		}
+		return resp, err
+	}
+
 	out, err := runCLI(t, "provider", "access", "work", "Studio documents", "--wait", "5s")
 	require.ErrorContains(t, err, "waiting for your approval at https://app.example.test/approve/", out)
 	require.FileExists(t, state+".stalled", "the command asked again and the helper stalled")
-	require.Less(t, time.Since(started), provider.AttemptTimeout/2, "--wait ends the stalled call, not the helper timeout")
+	require.GreaterOrEqual(t, openCalls, 2, "the command attempted a second open call")
+	require.True(t, stalledHadDeadline, "--wait bounds the second open call with a deadline")
+	require.ErrorIs(t, stalledErr, context.DeadlineExceeded, "--wait ends the stalled call, not the helper timeout")
 	require.Len(t, exampleServiceState(t, state).Pending, 1, "the person can still approve the request")
 }

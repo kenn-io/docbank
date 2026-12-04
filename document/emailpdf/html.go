@@ -69,7 +69,19 @@ func (o *htmlOutput) escape(s string) string {
 	return stdhtml.EscapeString(s)
 }
 
-func checkHTMLComplexity(ctx context.Context, body []byte) error {
+type htmlComplexityLimits struct {
+	maxTokens     int
+	maxAttributes int
+	maxDepth      int
+}
+
+var defaultHTMLComplexityLimits = htmlComplexityLimits{
+	maxTokens:     100_000,
+	maxAttributes: 100_000,
+	maxDepth:      512,
+}
+
+func checkHTMLComplexity(ctx context.Context, body []byte, limits htmlComplexityLimits) error {
 	z := html.NewTokenizer(bytes.NewReader(body))
 	attributes := 0
 	for count := 0; ; count++ {
@@ -83,7 +95,7 @@ func checkHTMLComplexity(ctx context.Context, body []byte) error {
 			}
 			return z.Err()
 		}
-		if count >= 100_000 {
+		if count >= limits.maxTokens {
 			return errors.New("email PDF HTML complexity limit exceeded")
 		}
 		if kind == html.StartTagToken || kind == html.SelfClosingTagToken {
@@ -91,7 +103,7 @@ func checkHTMLComplexity(ctx context.Context, body []byte) error {
 			for more {
 				_, _, more = z.TagAttr()
 				attributes++
-				if attributes > 100_000 {
+				if attributes > limits.maxAttributes {
 					return errors.New("email PDF HTML complexity limit exceeded")
 				}
 			}
@@ -253,7 +265,11 @@ func BuildHTML(ctx context.Context, e document.EmailV1, paper string, open OpenA
 }
 
 func sanitize(ctx context.Context, out *htmlOutput, body []byte, message document.EmailMessageV1, parts map[string]document.EmailPartV1, open OpenArtifact) error {
-	if err := checkHTMLComplexity(ctx, body); err != nil {
+	return sanitizeWithLimits(ctx, out, body, message, parts, open, defaultHTMLComplexityLimits)
+}
+
+func sanitizeWithLimits(ctx context.Context, out *htmlOutput, body []byte, message document.EmailMessageV1, parts map[string]document.EmailPartV1, open OpenArtifact, limits htmlComplexityLimits) error {
+	if err := checkHTMLComplexity(ctx, body, limits); err != nil {
 		return err
 	}
 	n, err := html.Parse(bytes.NewReader(body))
@@ -263,7 +279,7 @@ func sanitize(ctx context.Context, out *htmlOutput, body []byte, message documen
 	allowed := " p div span pre blockquote br hr b strong i em u s sub sup h1 h2 h3 h4 h5 h6 ul ol li dl dt dd table thead tbody tfoot tr td th caption code "
 	var walk func(*html.Node, int) error
 	walk = func(n *html.Node, depth int) error {
-		if depth > 512 {
+		if depth > limits.maxDepth {
 			return errors.New("email PDF HTML complexity limit exceeded")
 		}
 		if err := ctx.Err(); err != nil {
