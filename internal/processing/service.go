@@ -458,7 +458,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		principal:      config.Principal,
 		scope:          config.Scope,
 		spoolDirectory: config.SpoolDirectory, clock: config.Clock, lifecycle: config.Lifecycle,
-		renditions: renditionRuntimes, embeddings: NewEmbeddingRuntimeRegistry(),
+		renditions: renditionRuntimes, embeddings: NewEmbeddingRuntimeRegistry(), embeddingEndpoints: make(map[string]string),
 		mediaEvidence: retrieval.NewMediaEvidenceResolver(config.Blobs),
 		mediaMaxBytes: config.MediaMaxBytes,
 		mediaOrigins:  mediaOrigins, mediaOriginProbes: mediaOriginProbes,
@@ -621,9 +621,6 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 					name, binding.Name, disclosureErr)
 			}
 			configured.embedDisclosures[binding.Name] = disclosure
-			if service.embeddingEndpoints == nil {
-				service.embeddingEndpoints = make(map[string]string)
-			}
 			service.embeddingEndpoints[descriptor.Fingerprint] = disclosure.Endpoint
 			classifier, customClassifier := supplied.EmbeddingClassifiers[binding.Name]
 			if !customClassifier || classifier == nil {
