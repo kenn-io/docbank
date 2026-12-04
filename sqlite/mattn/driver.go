@@ -1,4 +1,4 @@
-//go:build cgo
+//go:build cgo && !windows
 
 // Package mattn adapts github.com/mattn/go-sqlite3 to Docbank.
 package mattn
@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	vecext "github.com/asg017/sqlite-vec-go-bindings/cgo"
 	sqlite3 "github.com/mattn/go-sqlite3"
 
 	"go.kenn.io/docbank/internal/query"
@@ -44,6 +46,20 @@ func init() {
 		return nil
 	}})
 }
+
+// prepareSQLiteOnce runs on the first Open through Driver.
+var prepareSQLiteOnce = sync.OnceValue(func() error {
+	// Registering an auto extension initializes SQLite, after which memory
+	// statistics can no longer be turned off. So it comes second.
+	if err := disableMemoryStatus(); err != nil {
+		return err
+	}
+	// The vector index keeps sqlite-vec vec0 tables in the vault database, so
+	// every vault connection needs the extension. Auto extensions are
+	// process-wide: connections the application opens later also load it.
+	vecext.Auto()
+	return nil
+})
 
 // Driver is Docbank's CGO-backed SQLite implementation.
 type Driver struct{}
@@ -83,7 +99,7 @@ func (Driver) Open(path string, opts docsqlite.OpenOptions) (*sql.DB, error) {
 			query.Set("_synchronous", "OFF")
 		}
 	}
-	if err := disableMemoryStatusOnce(); err != nil {
+	if err := prepareSQLiteOnce(); err != nil {
 		return nil, err
 	}
 	return sql.Open(driverName, sqliteURI(path, query))

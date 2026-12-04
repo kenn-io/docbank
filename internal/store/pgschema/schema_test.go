@@ -42,6 +42,7 @@ func TestRejectInvalidNamesBeforeConnecting(t *testing.T) {
 		{Schema: "public", SchemaOwner: "owner"},
 		{Schema: "pg_temp", SchemaOwner: "owner"},
 		{Schema: "information_schema", SchemaOwner: "owner"},
+		{Schema: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SchemaOwner: "owner"},
 		{Schema: "MixedCase", SchemaOwner: "owner"},
 		{Schema: `docs"; DROP SCHEMA public; --`, SchemaOwner: "owner"},
 		{Schema: "documents", SchemaOwner: ""},
@@ -52,4 +53,33 @@ func TestRejectInvalidNamesBeforeConnecting(t *testing.T) {
 		_, err = Validate(t.Context(), nil, c)
 		require.Error(t, err)
 	}
+}
+
+func TestVectorSchemaPreservesReleased63ByteAndSuffixNames(t *testing.T) {
+	t.Parallel()
+	max63 := "a" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	require.Len(t, max63, 63)
+	for _, schema := range []string{"documents", "documents_vectors", max63} {
+		require.NoError(t, Config{Schema: schema, SchemaOwner: "owner"}.Validate())
+		companion := VectorSchema(schema)
+		require.True(t, identifier.MatchString(companion), "companion %q must be a valid <=63-byte identifier", companion)
+		require.NotEqual(t, schema, companion)
+	}
+	require.Equal(t, "documents_vectors", VectorSchema("documents"))
+	require.Equal(t, "documents_vectors_vectors", VectorSchema("documents_vectors"))
+	// Distinct 63-byte names with the same 42-byte prefix get distinct companion names.
+	other63 := max63[:62] + "c"
+	require.NotEqual(t, VectorSchema(max63), VectorSchema(other63))
+}
+
+func TestVectorExtensionSupported(t *testing.T) {
+	t.Parallel()
+	require.False(t, VectorExtensionSupported(""))
+	require.False(t, VectorExtensionSupported("0.7.4"))
+	require.False(t, VectorExtensionSupported("0.8"))
+	require.False(t, VectorExtensionSupported("0.8.7-beta1"))
+	require.False(t, VectorExtensionSupported(" 0.8.0 "))
+	require.True(t, VectorExtensionSupported("0.8.0"))
+	require.True(t, VectorExtensionSupported("0.8.7"))
+	require.True(t, VectorExtensionSupported("1.0.0"))
 }

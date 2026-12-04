@@ -1137,11 +1137,37 @@ func TestImportMetadataRejectsOperationalRestoreState(t *testing.T) {
 		},
 		{
 			name: "vector index generation",
-			insert: `INSERT INTO vector_index_generations(generation_id,vector_space_id,
-				source_manifest_checksum,index_manifest_checksum,generation_bytes,byte_size,row_count,built_at)
-				VALUES('` + metadataHashCurrent + `','` + metadataHashCurrent + `','` + metadataHashCurrent + `',
-					'` + metadataHashCurrent + `',X'01',1,1,'2026-01-01T00:00:00.000000000Z')`,
+			insert: `INSERT INTO vector_index_generations(generation_id,vector_space_id,created_at)
+				VALUES('` + metadataHashCurrent + `','` + metadataHashCurrent + `','2026-01-01T00:00:00.000000000Z')`,
 			countQuery: `SELECT COUNT(*) FROM vector_index_generations`,
+			input:      header + root,
+		},
+		{
+			name: "vector index set",
+			insert: `INSERT INTO vector_index_generations(generation_id,vector_space_id,created_at)
+				VALUES('` + metadataHashCurrent + `','` + metadataHashCurrent + `','2026-01-01T00:00:00.000000000Z');
+				INSERT INTO vector_index_sets(generation_id,vector_set_id,vector_space_id)
+				VALUES('` + metadataHashCurrent + `','` + metadataHashCurrent + `','` + metadataHashCurrent + `')`,
+			countQuery: `SELECT COUNT(*) FROM vector_index_sets`,
+			input:      header + root,
+		},
+		{
+			name: "kit vector generation",
+			insert: `INSERT INTO vector_store_generations(gen_key,fingerprint,dimension,state,metric)
+				VALUES('` + metadataHashCurrent + `','fingerprint',2,'building','cosine')`,
+			countQuery: `SELECT COUNT(*) FROM vector_store_generations`,
+			input:      header + root,
+		},
+		{
+			name:       "kit vector chunk",
+			insert:     `INSERT INTO vector_store_chunks(ordinal,doc_key,chunk_index,vec_rowid) VALUES(1,1,0,1)`,
+			countQuery: `SELECT COUNT(*) FROM vector_store_chunks`,
+			input:      header + root,
+		},
+		{
+			name:       "kit vector stamp",
+			insert:     `INSERT INTO vector_store_stamps(ordinal,doc_key,revision) VALUES(1,1,NULL)`,
+			countQuery: `SELECT COUNT(*) FROM vector_store_stamps`,
 			input:      header + root,
 		},
 		{

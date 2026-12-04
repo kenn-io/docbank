@@ -49,9 +49,7 @@ type Store struct {
 	tagTrashMemos            map[string]tagTrashMemo
 	vectorSourceMu           sync.Mutex
 	vectorSourceMemos        map[string]vectorSourceMemo
-	photoStackVectorsMu      sync.Mutex
-	vectorCacheVersion       map[string]uint64
-	photoStackVectors        map[string]photoStackOpenedGeneration
+	vectorBackend            vectorStoreState
 	photoHiddenNow           func() time.Time
 	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu    sync.Mutex
@@ -73,7 +71,7 @@ type Store struct {
 // by this binary. It is intentionally independent of metadata JSONL's logical
 // format version: physical schema changes can rebuild through the same logical
 // format without changing that portable contract.
-const currentStorageSchemaVersion = 48
+const currentStorageSchemaVersion = 49
 const auditEventSequenceStorageSchemaVersion = 46
 const photoSuggestionsStorageSchemaVersion = 43
 const photoFaceDetectionStorageSchemaVersion = 43
@@ -229,6 +227,13 @@ func openCurrentStoreOnce(
 	writeDB.SetMaxOpenConns(1)
 	s := &Store{db: db, writeDB: writeDB, path: path, vaultDir: filepath.Dir(path), driver: driver, providerEgressMu: NewWaitRWMutex(), photoHiddenSessions: make(map[string]time.Time), photoExportSlot: make(chan struct{}, 1)}
 	if err := s.bootstrap(ctx, incarnation, deferNonUniqueIndexes); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	// Initialize Kit's SQLite vector store outside any caller write transaction
+	// so a cold write path (such as DecidePersonCandidate) cannot deadlock
+	// waiting on s.writeDB's single connection.
+	if _, err := s.vectorStore(ctx); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
@@ -423,9 +428,6 @@ func (s *Store) Close() error {
 	if s.writeDB != nil {
 		err = errors.Join(err, s.writeDB.Close())
 	}
-	s.photoStackVectorsMu.Lock()
-	s.photoStackVectors = nil
-	s.photoStackVectorsMu.Unlock()
 	return err
 }
 

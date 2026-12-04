@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -11,9 +10,10 @@ import (
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
-// photoStackVectorReader holds the immutable generations selected for one request.
+// photoStackVectorReader holds the published generations selected for one
+// request.
 type photoStackVectorReader struct {
-	indexes   []*vectorindex.Generation
+	indexes   []*VectorIndexView
 	heads     map[string]string
 	onHydrate func(int)
 }
@@ -27,12 +27,6 @@ func (s *Store) hydratePhotoStackVectors(ctx context.Context, q metadataQuerier,
 		return err
 	}
 	return reader.hydrate(ctx, q, frames)
-}
-
-type photoStackOpenedGeneration struct {
-	id     string
-	record VectorIndexGenerationRecord
-	index  *vectorindex.Generation
 }
 
 func vectorHeads(ctx context.Context, q metadataQuerier, kind string) (heads map[string]string, err error) {
@@ -64,73 +58,23 @@ func (s *Store) newPhotoStackVectorReader(ctx context.Context, q metadataQuerier
 	return s.openVectorReader(ctx, q, heads)
 }
 
+// openVectorReader opens a view of each head. Vector rows are immutable per
+// identity, so a head updated while the reader runs still returns correct
+// rows; rows it no longer holds are simply absent. A vault whose backend is
+// unavailable reads no index vectors.
 func (s *Store) openVectorReader(ctx context.Context, q metadataQuerier, heads map[string]string) (*photoStackVectorReader, error) {
 	reader := &photoStackVectorReader{heads: heads}
-	for space, id := range heads {
-		opened, err := s.openVectorGeneration(ctx, q, space, id)
-		if errors.Is(err, errUnusableVectorIndexGeneration) {
-			continue
+	for _, space := range slices.Sorted(maps.Keys(heads)) {
+		view, err := s.openVectorIndexView(ctx, q, space, heads[space], 0, 0)
+		if errors.Is(err, ErrVectorIndexBackendUnavailable) {
+			return reader, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		reader.indexes = append(reader.indexes, opened.index)
+		reader.indexes = append(reader.indexes, view)
 	}
 	return reader, nil
-}
-
-type vectorCacheSnapshotKey struct{}
-
-func (s *Store) snapshotVectorCache(ctx context.Context) context.Context {
-	s.photoStackVectorsMu.Lock()
-	versions := maps.Clone(s.vectorCacheVersion)
-	s.photoStackVectorsMu.Unlock()
-	return context.WithValue(ctx, vectorCacheSnapshotKey{}, versions)
-}
-
-// openVectorGeneration reuses an opened generation without holding the cache lock during I/O.
-func (s *Store) openVectorGeneration(ctx context.Context, q metadataQuerier, space, id string) (photoStackOpenedGeneration, error) {
-	s.photoStackVectorsMu.Lock()
-	if opened := s.photoStackVectors[space]; opened.id == id {
-		s.photoStackVectorsMu.Unlock()
-		return opened, nil
-	}
-	s.photoStackVectorsMu.Unlock()
-	versions, hasSnapshot := ctx.Value(vectorCacheSnapshotKey{}).(map[string]uint64)
-	record, err := loadVectorIndexGenerationTx(ctx, q, id)
-	if err != nil {
-		return photoStackOpenedGeneration{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return photoStackOpenedGeneration{}, err
-	}
-	index, err := vectorindex.OpenGeneration(bytes.NewReader(record.Bytes), int64(len(record.Bytes)))
-	if err != nil {
-		return photoStackOpenedGeneration{}, errors.Join(errUnusableVectorIndexGeneration, err)
-	}
-	record.Bytes = nil
-	opened := photoStackOpenedGeneration{id: id, record: record, index: index}
-	s.photoStackVectorsMu.Lock()
-	defer s.photoStackVectorsMu.Unlock()
-	if hasSnapshot && versions[space] == s.vectorCacheVersion[space] {
-		if s.photoStackVectors == nil {
-			s.photoStackVectors = make(map[string]photoStackOpenedGeneration)
-		}
-		s.photoStackVectors[space] = opened
-	}
-	return opened, nil
-}
-
-func (s *Store) invalidateVectorCache(space, current string) {
-	s.photoStackVectorsMu.Lock()
-	defer s.photoStackVectorsMu.Unlock()
-	if s.vectorCacheVersion == nil {
-		s.vectorCacheVersion = make(map[string]uint64)
-	}
-	s.vectorCacheVersion[space]++
-	if s.photoStackVectors[space].id != current {
-		delete(s.photoStackVectors, space)
-	}
 }
 
 func (reader *photoStackVectorReader) hydrate(ctx context.Context, q metadataQuerier, frames map[string]photoStackFrame) error {
@@ -148,7 +92,7 @@ func (reader *photoStackVectorReader) hydrate(ctx context.Context, q metadataQue
 	return nil
 }
 
-func hydratePhotoStackVectorSpace(ctx context.Context, q metadataQuerier, index *vectorindex.Generation, frames map[string]photoStackFrame) error {
+func hydratePhotoStackVectorSpace(ctx context.Context, q metadataQuerier, index *VectorIndexView, frames map[string]photoStackFrame) error {
 	ids := make([]string, 0, len(frames))
 	for id := range frames {
 		ids = append(ids, id)
@@ -178,7 +122,10 @@ func hydratePhotoStackVectorSpace(ctx context.Context, q metadataQuerier, index 
 	// Multiple bindings may publish different vectors for one asset in this
 	// space. Pick the lowest indexed row identity before hydrating its frame.
 	slices.SortFunc(selected, vectorindex.CompareIdentity)
-	vectors := index.RowVectors(selected)
+	vectors, err := index.RowVectorsTx(ctx, q, selected)
+	if err != nil {
+		return err
+	}
 	chosen := make(map[string][]float32)
 	for _, identity := range selected {
 		id := identities[identity]

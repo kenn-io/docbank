@@ -500,6 +500,52 @@ var backendSuites = []backendSuite{
 		{"VectorReaderInvalidationRollback", nil, checkVectorReaderInvalidationRollbackPostgres},
 		{"VectorIndexPublicationRollback", nil, checkVectorIndexPublicationRollbackPostgres},
 		{"VectorIndexGenerationSnapshot", nil, checkVectorIndexGenerationSnapshotPostgres},
+		{"VectorIndexViewOrdersEqualScoresByIdentity", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexViewOrdersEqualScoresByIdentity(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexViewOrdersEqualScoresByIdentity(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexUpdatesPublishedGenerationInPlace", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexUpdatesPublishedGenerationInPlace(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexUpdatesPublishedGenerationInPlace(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexRebuildKeepsLeasedGenerationSearchable", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexRebuildKeepsLeasedGenerationSearchable(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexRebuildKeepsLeasedGenerationSearchable(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexConcurrencyAndIsolation", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexConcurrencyAndIsolation(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexConcurrencyAndIsolation(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexLifecycleConform", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexLifecycleConform(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexLifecycleConform(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexPurgeFencesLeasedReader", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexPurgeFencesLeasedReader(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexPurgeFencesLeasedReader(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexSearchRowsAndSimilarRowsExactPostgres", nil, checkVectorIndexSearchRowsAndSimilarRowsExactPostgres},
+		{"VectorIndexHalfvecOverflowPostgres", nil, checkVectorIndexHalfvecOverflowPostgres},
+		{"VectorIndexOrphanKitReclaimPostgres", nil, checkVectorIndexOrphanKitReclaimPostgres},
+		{"VectorIndexWithoutPgvector", nil, checkVectorIndexWithoutPgvectorPostgres},
 	}},
 
 	{name: "metadata-import", postgres: "native operations", scope: "Owner-only logical import into fresh PostgreSQL, SQLite round trips and derived-state recovery; excludes blob-byte verification, physical pack recovery and public opening.", scenarios: []backendScenario{

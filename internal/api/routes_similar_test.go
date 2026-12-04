@@ -82,13 +82,8 @@ func TestSimilarDocumentsRouteGroupsCopiesAndNeverEmbeds(t *testing.T) {
 	db, err := catalog.SQLiteDriver().Open(catalog.DBPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	newID := strings.Repeat("a", 64)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO vector_index_generations
-		(generation_id, vector_space_id, source_manifest_checksum, index_manifest_checksum, generation_bytes, byte_size, row_count, built_at)
-		SELECT ?, g.vector_space_id, ?, g.index_manifest_checksum, g.generation_bytes, g.byte_size, g.row_count, g.built_at
-		FROM vector_index_generations g JOIN vector_index_heads h ON h.generation_id = g.generation_id`, newID, strings.Repeat("f", 64))
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `UPDATE vector_index_heads SET generation_id=?`, newID)
+	// The published head now names a membership the vault no longer has.
+	_, err = db.ExecContext(t.Context(), `UPDATE vector_index_heads SET source_manifest_checksum=?`, strings.Repeat("f", 64))
 	require.NoError(t, err)
 	for _, test := range []struct {
 		path   string

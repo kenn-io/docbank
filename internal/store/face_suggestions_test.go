@@ -2,14 +2,19 @@ package store
 
 import (
 	"bytes"
+	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/kit/packstore"
 )
 
 func TestFaceCandidateRejectionAfterSourceUnavailable(t *testing.T) {
@@ -597,4 +602,57 @@ func checkFaceCandidateCurrentScope(t *testing.T, newStore func(*testing.T) *Sto
 	require.NoError(t, err)
 	require.EqualValues(t, 2, total)
 	require.Len(t, page, 2)
+}
+
+type noopRenditionBlobReader struct{}
+
+func (noopRenditionBlobReader) OpenStreamContext(context.Context, string) (packstore.VerifiedReadCloser, int64, error) {
+	return nil, 0, os.ErrNotExist
+}
+
+// TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock verifies that
+// calling DecidePersonCandidate with a non-nil blob reader on a freshly
+// reopened SQLite store does not deadlock waiting for s.writeDB while opening
+// Kit's vector store inside the write transaction.
+func TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "vault.db")
+	s, err := Open(ctx, dbPath, DefaultSQLiteDriver())
+	require.NoError(t, err)
+
+	var faces []FaceSuggestionFace
+	for _, name := range []string{"a.jpg", "b.jpg"} {
+		node := browsePhotoNode(t, s, name, fakeHash("a1"), "image/jpeg")
+		face, _, err := s.CreatePhotoFace(ctx, node.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
+		require.NoError(t, err)
+		faces = append(faces, FaceSuggestionFace{PhotoFace: face})
+	}
+	group, err := NewFaceCandidate(faces, "", "")
+	require.NoError(t, err)
+	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{group}))
+	d := newVectorIndexDocuments(t, func(*testing.T) *Store { return s }, 1)
+	publishVectorIndexForTest(t, s, d.space, time.Now().UTC(), vectorIndexPublish{
+		Vectors: map[string][][]float32{d.rows[0].SetID: {vectorIndexQuery(1, 0)}},
+	})
+	page, total, err := s.FaceCandidates(ctx, nil, 24, 0)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, page, 1)
+	require.NoError(t, s.Close())
+
+	// Reopen a cold Store and immediately decide the candidate with a non-nil
+	// blob reader so authorizedFaceCandidatesTx enters openVectorReader inside
+	// the write transaction.
+	reopened, err := Open(ctx, dbPath, DefaultSQLiteDriver())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	decided, err := reopened.DecidePersonCandidate(ctx, noopRenditionBlobReader{}, CandidateDecision{
+		CandidateID:      page[0].CandidateID,
+		ExpectedRevision: page[0].Revision,
+		Action:           "reject",
+		FaceOnly:         true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "rejected", decided.State)
 }

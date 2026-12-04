@@ -2151,7 +2151,8 @@ func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []
 				}
 				continue
 			}
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
+			// Without pgvector, semantic search is off for this vault.
+			if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrVectorIndexBackendUnavailable) {
 				return err
 			}
 			break

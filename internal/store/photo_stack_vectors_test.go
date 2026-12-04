@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json/v2"
 	"testing"
 	"time"
 
@@ -25,141 +24,70 @@ func (q photoStackGenerationQuerier) QueryRowContext(ctx context.Context, query 
 	return q.DB.QueryRowContext(ctx, query, args...)
 }
 
-func stageCursorIndexGeneration(t *testing.T, index *cursorIndexFixture, claim VectorIndexBuildClaim, label string, now time.Time) string {
-	t.Helper()
-	manifest, err := vectorindex.NewManifest(index.checksums)
-	require.NoError(t, err)
-	opened, err := vectorindex.BuildGeneration(manifest, index.vectors, vectorindex.Options{})
-	require.NoError(t, err)
-	record := VectorIndexGenerationRecord{ID: browseHash(label), VectorSpaceID: index.space, SourceManifestChecksum: claim.SourceManifestChecksum, IndexManifestChecksum: manifest.Checksum, Bytes: opened.Bytes(), RowCount: opened.Metadata().RowCount, BuiltAt: metadataEmbeddingTimeForTest(now)}
-	require.NoError(t, index.f.s.StageVectorIndexGeneration(t.Context(), claim, record, now))
-	return record.ID
-}
-
-func TestPhotoStackPagesReuseOpenedGeneration(t *testing.T) {
+func TestPhotoStackVectorReaderFollowsPublishedHeads(t *testing.T) {
 	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
 	record, vector := f.publish(t)
 	index := newCursorIndexFixture(f)
 	index.add(record, vector)
-	index.generation(t, "reused-image-generation")
-	t.Run("cancellation", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		reads := 0
-		q := photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() {
-			reads++
-			cancel()
-		}}
-		reader, err := f.s.newPhotoStackVectorReader(ctx, q)
-		require.Equal(t, 1, reads)
-		require.Nil(t, reader)
-		require.ErrorIs(t, err, context.Canceled)
-	})
-	generationReads := 0
-	q := &photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() { generationReads++ }}
-	first, err := f.s.newPhotoStackVectorReader(f.s.snapshotVectorCache(t.Context()), q)
+	published := index.generation(t, "reader-image-generation")
+	reader, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
 	require.NoError(t, err)
-	require.Len(t, first.indexes, 1)
-	second, err := f.s.newPhotoStackVectorReader(f.s.snapshotVectorCache(t.Context()), q)
+	require.Len(t, reader.indexes, 1)
+	require.Equal(t, published.ID, reader.indexes[0].GenerationID())
+	identity := vectorindex.RowIdentity{SetID: record.VectorSet.ID, InputKey: vector.InputKeys[0],
+		InputChecksum: vector.InputChecksums[0]}
+	rows, err := reader.indexes[0].RowVectors(t.Context(), []vectorindex.RowIdentity{identity})
 	require.NoError(t, err)
-	require.Same(t, first.indexes[0], second.indexes[0], "the immutable generation is reused")
-	require.Equal(t, 1, generationReads)
-	ctx := f.s.snapshotVectorCache(t.Context())
-	tx, err := f.s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
-	heads, err := vectorHeads(ctx, tx, "image")
-	require.NoError(t, err)
-	source, err := f.s.CaptureVectorIndexSource(t.Context(), index.space)
-	require.NoError(t, err)
-	now := time.Now()
-	claim, found, err := f.s.ClaimVectorIndexBuild(t.Context(), index.space, source.ManifestChecksum, "builder", now, time.Minute)
-	require.NoError(t, err)
-	require.True(t, found)
-	replacementID := stageCursorIndexGeneration(t, index, claim, "replacement-image-generation", now)
-	require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, replacementID, now))
-	require.Empty(t, f.s.photoStackVectors, "publication releases the old index")
-	late, err := f.s.openVectorReader(ctx, tx, heads)
-	require.NoError(t, err)
-	require.Len(t, late.indexes, 1)
-	require.Empty(t, f.s.photoStackVectors, "an old snapshot must not cache a replaced index")
-	require.NoError(t, tx.Rollback())
-	replacement, err := f.s.newPhotoStackVectorReader(f.s.snapshotVectorCache(t.Context()), q)
-	require.NoError(t, err)
-	require.Len(t, replacement.indexes, 1)
-	require.NotSame(t, late.indexes[0], replacement.indexes[0])
-	require.Equal(t, 2, generationReads)
-	require.Len(t, f.s.photoStackVectors, 1, "retain only the current generation per space")
-	_, err = f.s.newPhotoStackVectorReader(f.s.snapshotVectorCache(t.Context()), f.s.db)
-	require.NoError(t, err)
-	require.Len(t, f.s.photoStackVectors, 1)
+	require.Equal(t, vector.Vectors[0], rows[identity], "SQLite returns the exact stored row")
+
 	_, err = f.s.db.ExecContext(t.Context(), "DELETE FROM embedding_heads")
 	require.NoError(t, err)
 	require.NoError(t, f.s.RetireEmptyVectorIndexHead(t.Context(), index.space, time.Now()))
 	retired, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
 	require.NoError(t, err)
-	require.Empty(t, retired.indexes)
-	require.Empty(t, f.s.photoStackVectors, "the retired generation must be released")
-}
-
-func TestVectorCacheColdOpenAcrossPublication(t *testing.T) {
-	t.Parallel()
-	f := newImageEmbeddingCatalogFixture(t)
-	record, vector := f.publish(t)
-	index := newCursorIndexFixture(f)
-	index.add(record, vector)
-	index.generation(t, "snapshot-old")
-	other := embeddingSetFixture(t.Context(), f.s, record.ContentVersionID, embeddingCatalogProfile(t).Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
-	require.NotEqual(t, index.space, other.VectorSpace.ID)
-	require.NoError(t, f.s.StageEmbeddingSet(t.Context(), other))
-	require.NoError(t, f.s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
-		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: other.ContentVersionID, BindingID: other.BindingID, InputKind: other.InputKind},
-		SetID: other.ID, VectorSpaceID: other.VectorSpace.ID, ProcessingProfileFingerprint: other.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
-	}))
-	source, err := f.s.CaptureVectorIndexSource(t.Context(), other.VectorSpace.ID)
-	require.NoError(t, err)
-	now := time.Now()
-	generation := vectorIndexGenerationFixture("unrelated-space-new", source, []byte("index"), now)
-	require.NoError(t, putVectorIndexGenerationForTest(t, f.s, generation))
-	claim, found, err := f.s.ClaimVectorIndexBuild(t.Context(), other.VectorSpace.ID, source.ManifestChecksum, "builder", now, time.Minute)
-	require.NoError(t, err)
-	require.True(t, found)
-	ctx := f.s.snapshotVectorCache(t.Context())
-	require.NoError(t, f.s.PublishVectorIndexGeneration(t.Context(), claim, generation.ID, now))
-	loads := 0
-	q := photoStackGenerationQuerier{DB: f.s.db, beforeLoad: func() { loads++ }}
-	first, err := f.s.openVectorGeneration(ctx, q, index.space, browseHash("snapshot-old"))
-	require.NoError(t, err)
-	second, err := f.s.openVectorGeneration(f.s.snapshotVectorCache(t.Context()), q, index.space, browseHash("snapshot-old"))
-	require.NoError(t, err)
-	require.Same(t, first.index, second.index)
-	require.Equal(t, 1, loads)
+	require.Empty(t, retired.indexes, "a retired head contributes no vectors")
 }
 
 func TestPhotoStackDecisionKeepsUnchangedStackAcrossIndexPublication(t *testing.T) {
 	t.Parallel()
-	f := newImageEmbeddingCatalogFixture(t)
-	ids := burstPhotos(t, f.s, 2)
-	index := newCursorIndexFixture(f)
-	for _, id := range ids {
-		index.publish(t, id, []float64{1, 0, 0, 0, 0, 0, 0, 0})
+	for _, tc := range []struct {
+		name    string
+		rebuild bool
+	}{
+		{name: "in-place update", rebuild: false},
+		{name: "generation replacement", rebuild: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newImageEmbeddingCatalogFixture(t)
+			ids := burstPhotos(t, f.s, 2)
+			index := newCursorIndexFixture(f)
+			for _, id := range ids {
+				index.publish(t, id, []float64{1, 0, 0, 0, 0, 0, 0, 0})
+			}
+			before := index.generation(t, "unchanged-before")
+			targets := preparedPhotoTargets(t.Context(), t, f.s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets})
+			vectors, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
+			require.NoError(t, err)
+			run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic unrelated photo")
+			require.NoError(t, err)
+			unrelated := stackPhoto(t, f.s, run, "/other/unrelated.jpg", "2024-06-11T12:00:00Z", document.SourceMetadataPrecisionSecond)
+			index.publish(t, unrelated, []float64{1, 0, 0, 0, 0, 0, 0, 0})
+			decision := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: targets, Decision: "current", CurrentID: ids[0]}
+			after := index.publishGeneration(t, "unchanged-after", tc.rebuild)
+			if tc.rebuild {
+				require.NotEqual(t, before.ID, after.ID, "replacement must publish a new generation ID")
+			} else {
+				require.Equal(t, before.ID, after.ID, "in-place update keeps the generation ID")
+			}
+			_, err = f.s.decidePhotoStack(t.Context(), decision, vectors)
+			require.NoError(t, err)
+			flags, err := f.s.LookupPhotoFlags(t.Context(), ids)
+			require.NoError(t, err)
+			require.ElementsMatch(t, []PhotoFlagRow{{AssetID: ids[0], Flag: "pick"}, {AssetID: ids[1], Flag: "reject"}}, flags)
+		})
 	}
-	index.generation(t, "unchanged-before")
-	targets := preparedPhotoTargets(t.Context(), t, f.s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets})
-	vectors, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
-	require.NoError(t, err)
-	run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic unrelated photo")
-	require.NoError(t, err)
-	unrelated := stackPhoto(t, f.s, run, "/other/unrelated.jpg", "2024-06-11T12:00:00Z", document.SourceMetadataPrecisionSecond)
-	index.publish(t, unrelated, []float64{1, 0, 0, 0, 0, 0, 0, 0})
-	decision := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: targets, Decision: "current", CurrentID: ids[0]}
-	index.generation(t, "unchanged-after")
-	_, err = f.s.decidePhotoStack(t.Context(), decision, vectors)
-	require.NoError(t, err)
-	flags, err := f.s.LookupPhotoFlags(t.Context(), ids)
-	require.NoError(t, err)
-	require.ElementsMatch(t, []PhotoFlagRow{{AssetID: ids[0], Flag: "pick"}, {AssetID: ids[1], Flag: "reject"}}, flags)
 }
 
 func TestPhotoStackKeeperSuggestionsForImageSimilarity(t *testing.T) {
@@ -253,22 +181,7 @@ func TestPhotoStackVectorsUseOnlyCosineCompatibleSpaces(t *testing.T) {
 	t.Parallel()
 	for _, metric := range []string{document.VectorMetricDotProduct, document.VectorMetricL2} {
 		t.Run(metric, func(t *testing.T) {
-			f := newImageEmbeddingCatalogFixture(t)
-			f.request.Descriptor.Metric = metric
-			var err error
-			f.request.Descriptor, err = document.NewEmbeddingDescriptor(f.request.Descriptor)
-			require.NoError(t, err)
-			var profile document.ProcessingProfileV1
-			require.NoError(t, json.Unmarshal(f.request.Profile.CanonicalProfile, &profile))
-			for i := range profile.Embeddings {
-				if profile.Embeddings[i].Name == f.binding.Name {
-					profile.Embeddings[i].Metric = metric
-					profile.Embeddings[i].Descriptor.Fingerprint = f.request.Descriptor.Fingerprint
-				}
-			}
-			fingerprints := refingerprintImageEmbeddingProfile(t, &f, profile)
-			_, err = f.s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{Principal: f.request.Authorization.Principal, Scope: f.request.Authorization.Scope, ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: f.binding.DisclosureFingerprint, InputClasses: f.request.Authorization.InputClasses, RetainedArtifactClasses: f.request.Authorization.RetainedArtifactClasses})
-			require.NoError(t, err)
+			f := imageFixtureWithMetric(t, newImageEmbeddingCatalogFixture(t), metric)
 			run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic metric stacks")
 			require.NoError(t, err)
 			ids := []string{
