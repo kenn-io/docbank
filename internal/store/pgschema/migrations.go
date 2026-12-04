@@ -21,6 +21,9 @@ var migrationFiles embed.FS
 var migrationName = regexp.MustCompile(`^[0-9]{6}_[a-z0-9_]+\.up\.sql$`)
 var migrations, migrationLoadErr = loadMigrations(migrationFiles)
 
+// SchemaVersion is the current PostgreSQL catalog migration version.
+var SchemaVersion = len(migrations)
+
 type migration struct {
 	name, ddl, fingerprint string
 }

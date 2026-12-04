@@ -175,15 +175,15 @@ func TestRuntimeCannotChangeSchema(t *testing.T) {
 	t.Run("schema version mismatch", func(t *testing.T) {
 		// Both the setup and runtime entry points must refuse incompatible
 		// schemas without rewriting the version, identity or existing data.
-		checkRefused := func(t *testing.T) {
+		checkRefused := func(t *testing.T, message string) {
 			t.Helper()
 			var before, after sql.NullString
 			query := `SELECT to_jsonb(m)->>'schema_version' FROM documents.vault_metadata m`
 			require.NoError(t, admin.QueryRowContext(t.Context(), query).Scan(&before))
 			_, err := Setup(t.Context(), setup, cfg)
-			require.ErrorContains(t, err, "recreate this schema")
+			require.ErrorContains(t, err, message)
 			_, err = Validate(t.Context(), runtime, cfg)
-			require.ErrorContains(t, err, "recreate this schema")
+			require.ErrorContains(t, err, message)
 			require.NoError(t, admin.QueryRowContext(t.Context(), query).Scan(&after))
 			require.Equal(t, before, after)
 			var kept uuid.UUID
@@ -195,7 +195,7 @@ func TestRuntimeCannotChangeSchema(t *testing.T) {
 			t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
 				_, err := admin.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET schema_version=$1`, version)
 				require.NoError(t, err)
-				checkRefused(t)
+				checkRefused(t, "recreate this schema")
 			})
 		}
 		_, err := admin.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET schema_version=$1`, SchemaVersion)
@@ -222,7 +222,7 @@ func TestRuntimeCannotChangeSchema(t *testing.T) {
 		t.Run("unversioned schema", func(t *testing.T) {
 			_, err := admin.ExecContext(t.Context(), `ALTER TABLE documents.vault_metadata DROP COLUMN schema_version`)
 			require.NoError(t, err)
-			checkRefused(t)
+			checkRefused(t, "recreate this schema")
 		})
 	})
 }
