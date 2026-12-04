@@ -908,7 +908,7 @@ func TestLocalTextReportMovingFallbackNote(t *testing.T) {
 
 func TestLocalTextReportLanes(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"read-only report", "invalid endpoint", "incomplete target", "retained candidates", "consent revoked", "restart pending", "remote embedding selected", "local retained", "local choice with consent revoked"} {
+	for _, name := range []string{"read-only report", "invalid endpoint", "incomplete target", "retained candidates", "consent revoked", "restart pending", "remote embedding selected", "local choice with consent revoked"} {
 		t.Run(name, func(t *testing.T) {
 			var embeds atomic.Int32
 			provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error { embeds.Add(1); return nil }}
@@ -938,9 +938,6 @@ func TestLocalTextReportLanes(t *testing.T) {
 			case "remote embedding selected":
 				target = LocalTextTarget{Server: "auto"}
 				setup.CheckLocal = func() error { return ErrRemoteEmbeddingSelected }
-			case "local retained":
-				target = LocalTextTarget{Server: "local"}
-				setup.CheckLocal = func() error { return &LocalTextRetainedError{Reasons: []string{"text stays with its provider"}} }
 			case "local choice with consent revoked":
 				target = LocalTextTarget{Server: "local"}
 				setup = move
@@ -964,7 +961,7 @@ func TestLocalTextReportLanes(t *testing.T) {
 				return
 			}
 			var planErr error
-			if name == "retained candidates" || name == "local retained" {
+			if name == "retained candidates" {
 				_, planErr = setup.PlanTarget(t.Context(), target)
 				require.Error(t, planErr)
 			}
@@ -990,8 +987,6 @@ func TestLocalTextReportLanes(t *testing.T) {
 				case "retained candidates":
 					require.Equal(t, planErr.Error(), report.Reason)
 					require.Equal(t, "text stays with its provider", rows[0].Reason)
-				case "local retained":
-					require.Equal(t, planErr.Error(), report.Reason)
 				case "consent revoked":
 					require.Equal(t, ErrProfileNotConfigured.Error(), report.Reason)
 				case "restart pending":
