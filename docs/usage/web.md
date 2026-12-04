@@ -1185,7 +1185,9 @@ not document defects.
 When you configure at least one provider, local `docbank web` sessions show a
 vault switcher in the sidebar. Choose a hosted vault to browse, search,
 preview, verify, download, and upload documents while Docbank hides local-only
-features. You can also launch directly onto a provider or vault:
+features. You can also launch directly onto a provider or vault.
+
+Not in the latest release yet:
 
 ```bash
 docbank web --provider work
