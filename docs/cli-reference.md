@@ -1494,8 +1494,7 @@ reason; setup may still rebuild its vectors. A partly moving lane has
 The report also lists the new binding. When setup would refuse, the report
 includes a top-level `reason`. Without a running
 daemon this CLI can use, the output is
-`{"available":false,"reason":"daemon_unavailable"}`. The report starts no daemon
-and makes no changes. Start or restart the daemon to use the current CLI.
+`{"available":false,"reason":"daemon_unavailable"}`. The report leaves the saved processing choice unchanged and starts no daemon. Start or restart the daemon to use the current CLI.
 
 To switch consented processing profiles to an embedding server instead, pass
 its URL, model, and vector width without `--server`:

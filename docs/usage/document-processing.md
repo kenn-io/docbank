@@ -75,8 +75,7 @@ Setup may still rebuild vectors for an unchanged binding. A partly moving Voyage
 media lane has `moves: true` and names the files Voyage keeps. The report also
 lists the new Kit binding. If setup would refuse, the report gives a top-level
 reason. With `--server local`, the chosen profile can move even after consent was revoked because setup grants it
-again. Invalid server settings return the same error as setup. The report changes nothing and
-starts no daemon. Without a running daemon this CLI can use, it prints
+again. Invalid server settings return the same error as setup. The report leaves the saved processing choice unchanged and starts no daemon. Without a running daemon this CLI can use, it prints
 `{"available":false,"reason":"daemon_unavailable"}`; start or restart the daemon
 and run it again.
 
