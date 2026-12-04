@@ -210,7 +210,7 @@ func TestSupersessionDegreeLimit(t *testing.T) {
 	}
 }
 
-func seedSupersessionTree(t *testing.T, ctx context.Context, tx *sql.Tx, stmt *sql.Stmt, nodes []Node) {
+func seedSupersessionTree(ctx context.Context, t *testing.T, tx *sql.Tx, stmt *sql.Stmt, nodes []Node) {
 	t.Helper()
 	for i := 1; i < 4095; i++ {
 		now := nowRFC3339()
@@ -239,7 +239,7 @@ func TestSupersessionNodeBudget(t *testing.T) {
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO node_supersessions(successor_node_id,predecessor_node_id,note,recorded_at) VALUES(?,?,?,?)`)
 	require.NoError(t, err)
 	defer func() { _ = stmt.Close() }()
-	seedSupersessionTree(t, ctx, tx, stmt, nodes)
+	seedSupersessionTree(ctx, t, tx, stmt, nodes)
 	require.NoError(t, tx.Commit())
 
 	parent := nodes[2047]
