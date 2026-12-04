@@ -26,6 +26,7 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
@@ -790,4 +791,65 @@ func TestLocalTextServerRetainsUnsupportedInput(t *testing.T) {
 	_, retained, err := localTextServerCandidateWithBindings(cfg, processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}, "photos", nil)
 	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
 	require.Contains(t, retained, processing.LocalTextRetained{Binding: "media", Reason: "image input stays with its provider because the embedding server switch does not support it"})
+}
+
+func TestLocalTextReportUnsupportedInput(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
+	profile := cfg.EmbeddingProfiles["media"]
+	profile.InputKind = string(document.EmbeddingInputImage)
+	profile.Runtime.AdapterContract = bridgeEmbeddingAdapterV2
+	profile.Runtime.CapabilityManifest = ""
+	profile.Runtime.Endpoint = "http://127.0.0.1:12345"
+	cfg.EmbeddingProfiles["media"] = profile
+	input, err := cfg.EmbeddingModelInput("media")
+	require.NoError(t, err)
+	descriptor, err := document.NewEmbeddingDescriptor(config.EmbeddingDescriptor(profile, input))
+	require.NoError(t, err)
+	profile.DescriptorFingerprint = descriptor.Fingerprint
+	cfg.EmbeddingProfiles["media"] = profile
+	resolved, err := cfg.ProcessingProfile("photos")
+	require.NoError(t, err)
+	layout := home.Layout{Root: t.TempDir()}
+	require.NoError(t, layout.Ensure())
+	catalog, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
+	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), SpoolDirectory: layout.BlobTmpDir(), Profiles: map[string]processing.ProfileConfig{"photos": {Profile: resolved.Document, EmbeddingProviders: map[string]document.EmbeddingProvider{"media": inertEmbeddingProvider{descriptor: descriptor}}, EmbeddingDisclosures: map[string]processing.RuntimeDisclosure{"media": {Endpoint: "http://127.0.0.1:12345"}}}}})
+	require.NoError(t, err)
+	t.Cleanup(service.Stop)
+	written, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(4, 4, color.White)))
+	require.NoError(t, err)
+	encoding, err := written.EncodingName()
+	require.NoError(t, err)
+	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "image.png", written.Hash, written.Size, "image/png", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+	require.NoError(t, err)
+	selector := processing.Selector{Profile: "photos", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	_, err = service.GrantConsent(t.Context(), processing.ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+	require.NoError(t, err)
+	setup := &processing.LocalTextSetup{Service: service, CandidateTarget: func(target processing.LocalTextTarget, name string) (*processing.Service, []processing.LocalTextRetained, error) {
+		_, retained, err := localTextServerCandidateWithBindings(cfg, target, name, nil)
+		return nil, retained, err
+	}}
+	cfg.Server.APIKey = "synthetic-api-key"
+	server := api.NewServer(api.Deps{Store: catalog, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, LocalText: setup})
+	body := `{"server":"auto","embedding_server":"http://127.0.0.1:12346/v1","embedding_model":"gemini-embedding-2","embedding_dimensions":2}`
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1/api/v1/processing/local/lanes", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Api-Key", cfg.Server.APIKey)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var report struct {
+		Lanes []processing.LocalTextLane `json:"lanes"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &report))
+	require.Len(t, report.Lanes, 1)
+	require.False(t, report.Lanes[0].Moves)
+	require.Equal(t, "image input stays with its provider because the embedding server switch does not support it", report.Lanes[0].Reason)
 }
