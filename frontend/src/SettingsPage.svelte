@@ -271,10 +271,6 @@
     column-gap: var(--space-6);
   }
 
-  .row :global(.kit-search-by-meaning--no-action) {
-    align-items: center;
-  }
-
   .row :global(.kit-search-by-meaning__name) {
     display: none;
   }
