@@ -81,8 +81,10 @@ type ProfileConfig struct {
 	EmbeddingProviders        map[string]document.EmbeddingProvider
 	EmbeddingSimilarityFloors map[string]float64
 	EmbeddingDisclosures      map[string]RuntimeDisclosure
-	EmbeddingClassifiers      map[string]func(error) (EmbeddingProviderFailure, time.Duration)
-	Tokenizers                map[string]document.Tokenizer
+	// EmbeddingServers holds the bindings that embed through a Kit embedding server.
+	EmbeddingServers     map[string]bool
+	EmbeddingClassifiers map[string]func(error) (EmbeddingProviderFailure, time.Duration)
+	Tokenizers           map[string]document.Tokenizer
 }
 
 // PDFSourceIneligibleError carries the reason found after unlocking a PDF.

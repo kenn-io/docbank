@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/kit/embedclient"
+	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/secretref"
 )
@@ -264,6 +265,12 @@ func executableProcessingProfiles(cfg config.Config,
 					Model:              binding.Model,
 					ModelRevision:      runtime.ModelRevision,
 				}
+			}
+			if bindingConfig.Embedder != nil && bindingConfig.Embedder.API == embedconfig.APIKit {
+				if configured.EmbeddingServers == nil {
+					configured.EmbeddingServers = make(map[string]bool)
+				}
+				configured.EmbeddingServers[binding.Name] = true
 			}
 			if config.ManagedEmbedding(bindingConfig) {
 				disclosure := configured.EmbeddingDisclosures[binding.Name]

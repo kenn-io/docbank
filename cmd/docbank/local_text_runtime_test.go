@@ -567,18 +567,21 @@ func TestLocalTextStatusProvider(t *testing.T) {
 	t.Setenv("USERPROFILE", homeDir)
 	for _, tc := range []struct {
 		name, endpoint, provider string
+		server, shown            string
 		pending                  bool
 		moveFirst                bool
 		inherited                bool
 		startupFailed            bool
 	}{
-		{"off", "", "", false, false, false, false},
-		{"restart_pending", "", "", true, false, false, false},
-		{"ollama", "http://127.0.0.1:11434", "ollama", false, false, false, false},
-		{"configured", "http://127.0.0.1:12345", "configured", false, false, false, false},
-		{"shared_binding_after_move", "http://127.0.0.1:11434", "local", false, true, false, false},
-		{"inherited_revoked", "", "", false, false, true, false},
-		{"inherited_startup_failed", "", "", false, false, true, true},
+		{"off", "", "", "", "", false, false, false, false},
+		{"restart_pending", "", "", "", "", true, false, false, false},
+		{"ollama", "http://127.0.0.1:11434", "ollama", "", "", false, false, false, false},
+		{"configured", "http://127.0.0.1:12345", "configured", "", "", false, false, false, false},
+		{"server_on_ollama_port", "", "configured", "http://127.0.0.1:11434", "127.0.0.1:11434", false, false, false, false},
+		{"server_with_path", "", "configured", "http://embed.example.test:4600/api/v1/servers/alpha", "embed.example.test:4600/api/v1/servers/alpha", false, false, false, false},
+		{"shared_binding_after_move", "http://127.0.0.1:11434", "local", "", "", false, true, false, false},
+		{"inherited_revoked", "", "", "", "", false, false, true, false},
+		{"inherited_startup_failed", "", "", "", "", false, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := home.Layout{Root: t.TempDir()}
@@ -596,6 +599,10 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			}
 			if tc.endpoint != "" {
 				cfg = localTextSourceConfig(t, tc.endpoint, "synthetic-revision", "prefix-free", "DOCBANK_TEST_STATUS_KEY")
+			}
+			if tc.server != "" {
+				cfg, _, err = localTextServerCandidateWithBindings(cfg, processing.LocalTextTarget{EmbeddingServer: tc.server, EmbeddingModel: "text-model", EmbeddingDimensions: 2}, config.LocalTextProfile, nil)
+				require.NoError(t, err)
 			}
 			if tc.moveFirst {
 				cfg.ProcessingProfiles["later"] = cfg.ProcessingProfiles["archive"]
@@ -641,9 +648,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			status, err := localTextStatus(t.Context(), profiles, service, restartPending.Load(), tc.inherited, inheritedReady)
 			require.NoError(t, err)
 			require.Equal(t, tc.provider, status.Provider)
-			if tc.provider == "configured" {
-				require.Equal(t, "127.0.0.1:12345", status.Server)
-			}
+			require.Equal(t, tc.shown, status.Server)
 			require.Equal(t, tc.pending, status.RestartRequired)
 			require.Equal(t, tc.provider != "", status.Active)
 			if tc.provider == "" {

@@ -608,48 +608,104 @@ func TestLocalTextServerPlaintextEgress(t *testing.T) {
 }
 
 func TestSharedEmbeddingServerAfterRestart(t *testing.T) {
-	for _, listed := range []bool{true, false} {
-		t.Run(fmt.Sprintf("listed=%t", listed), func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		listed, revoke bool
+	}{{"listed", true, false}, {"unlisted", false, false}, {"revoked", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("USERPROFILE", os.Getenv("HOME"))
 			t.Setenv("DO_NOT_TRACK", "1")
 			root := t.TempDir()
 			t.Setenv("DOCBANK_HOME", root)
-			server := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{"text-model"}))
+			server := httptest.NewServer(http.StripPrefix("/api/v1/servers/alpha", embedserver.Handler(serverTestBackend{}, []string{"text-model"})))
 			defer server.Close()
+			// A media-only profile the shared choice doesn't select.
+			cfg := addSyntheticVoyageMedia(t, root, localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY"))
+			cfg.ProcessingProfiles = map[string]config.ProcessingProfileConfig{"photos": cfg.ProcessingProfiles["photos"]}
+			delete(cfg.EmbeddingProfiles, "semantic")
+			writeDaemonEmbeddingConfig(t, root, cfg)
+			configPath := filepath.Join(root, "config.toml")
+			configData, err := os.ReadFile(configPath)
+			require.NoError(t, err)
+			configData = bytes.Replace(configData, []byte("[embedding_profiles.media.runtime]\n"), []byte(fmt.Sprintf("[embedding_profiles.media.runtime]\ncapability_manifest = %q\n", cfg.EmbeddingProfiles["media"].Runtime.CapabilityManifest)), 1)
+			require.NoError(t, os.WriteFile(configPath, configData, 0600))
 			apps := []string{"other-app"}
-			if listed {
+			if tc.listed {
 				apps = append(apps, sharedChoiceApp)
 			}
-			require.NoError(t, embedlocal.RecordServer(embedlocal.Server{URL: server.URL, Model: "text-model", Dimensions: 2, Apps: apps}))
-			stop, _ := startServeReady(t)
-			defer stop()
-			connection, err := daemonconn.Ensure(t.Context())
-			require.NoError(t, err)
-			defer func() { require.NoError(t, connection.Close()) }()
+			require.NoError(t, embedlocal.RecordServer(embedlocal.Server{URL: server.URL + "/api/v1/servers/alpha", Model: "text-model", Dimensions: 2, Apps: apps}))
 			layout, err := home.Resolve()
 			require.NoError(t, err)
-			catalog, err := store.Open(t.Context(), layout.DBPath())
-			require.NoError(t, err)
-			rootID := catalog.RootID()
-			require.NoError(t, catalog.Close())
-			text := "lease renewal document"
-			receipt, err := connection.Upload(t.Context(), rootID, "lease.txt", "text/plain", fmt.Sprintf("%x", sha256.Sum256([]byte(text))), int64(len(text)), strings.NewReader(text))
-			require.NoError(t, err)
-			settleDaemon(t)
+			var rootID int64
+			start := func() (func(), *daemonconn.Connection) {
+				stop, _ := startServeReady(t)
+				connection, err := daemonconn.Ensure(t.Context())
+				require.NoError(t, err)
+				if rootID == 0 {
+					catalog, err := store.Open(t.Context(), layout.DBPath())
+					require.NoError(t, err)
+					rootID = catalog.RootID()
+					require.NoError(t, catalog.Close())
+				}
+				return stop, connection
+			}
+			restart := func(stop func(), connection *daemonconn.Connection) (func(), *daemonconn.Connection) {
+				require.NoError(t, connection.Close())
+				stop()
+				waitForDaemonStop(t, root)
+				return start()
+			}
+			upload := func(connection *daemonconn.Connection, name, text string) int64 {
+				receipt, err := connection.Upload(t.Context(), rootID, name, "text/plain", fmt.Sprintf("%x", sha256.Sum256([]byte(text))), int64(len(text)), strings.NewReader(text))
+				require.NoError(t, err)
+				settleDaemon(t)
+				return receipt.Node.ID
+			}
+			found := func(connection *daemonconn.Connection, query string, id int64) bool {
+				results, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: query, Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+				require.NoError(t, err)
+				return slices.ContainsFunc(results.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == id })
+			}
+			stop, connection := start()
+			defer func() { _ = connection.Close(); stop() }()
+			lease := upload(connection, "lease.txt", "lease renewal document")
 			status, err := connection.API().GetLocalTextStatus(t.Context())
 			require.NoError(t, err)
+			require.Equal(t, tc.listed, status.Active)
+			if !tc.listed {
+				return
+			}
+			require.Equal(t, "configured", status.Provider)
+			require.Equal(t, strings.TrimPrefix(server.URL, "http://")+"/api/v1/servers/alpha", status.Server)
+			require.True(t, found(connection, "lease renewal", lease))
+			image := string(mediatest.PNG(16, 16, color.White))
+			receipt, err := connection.Upload(t.Context(), rootID, "photo.png", "image/png", fmt.Sprintf("%x", sha256.Sum256([]byte(image))), int64(len(image)), strings.NewReader(image))
+			require.NoError(t, err)
+			photos := func() {
+				plan, err := connection.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: api.ProcessingSelector{Profile: "photos", NodeID: receipt.Node.ID, ContentVersionID: receipt.Node.CurrentVersionID}}})
+				require.NoError(t, err)
+				require.True(t, slices.ContainsFunc(plan.Flow, func(hop api.ProcessingFlowHop) bool { return hop.RuntimeDisclosure.Endpoint == voyage.DefaultEndpoint }))
+			}
+			photos()
+			if tc.revoke {
+				_, err = connection.API().RevokeDocumentProcessingConsent(t.Context())
+				require.NoError(t, err)
+			}
+			stop, connection = restart(stop, connection)
+			settleDaemon(t)
+			status, err = connection.API().GetLocalTextStatus(t.Context())
+			require.NoError(t, err)
 			require.NoFileExists(t, filepath.Join(root, "local-text.json"))
-			if !listed {
+			if tc.revoke {
 				require.False(t, status.Active)
 				return
 			}
 			require.True(t, status.Active)
-			require.Equal(t, "configured", status.Provider)
-			require.Equal(t, strings.TrimPrefix(server.URL, "http://"), status.Server)
-			results, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "lease renewal", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
-			require.NoError(t, err)
-			require.True(t, slices.ContainsFunc(results.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == receipt.Node.ID }))
+			require.True(t, found(connection, "lease renewal", lease))
+			notice := upload(connection, "notice.txt", "notice to vacate")
+			require.True(t, found(connection, "notice to vacate", notice))
+			photos()
 		})
 	}
 }

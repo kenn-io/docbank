@@ -499,15 +499,16 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 				continue
 			}
 		}
-		binding := profiles[profile.Name].EmbeddingDisclosures[profile.QueryEmbeddingBindings[0]]
+		name := profile.QueryEmbeddingBindings[0]
+		binding := profiles[profile.Name].EmbeddingDisclosures[name]
 		status.Active, status.Provider = true, "configured"
 		if endpoint, err := url.Parse(binding.Endpoint); err == nil {
 			if endpoint.Scheme == "managed" {
 				status.Provider = "local"
+			} else if profiles[profile.Name].EmbeddingServers[name] {
+				status.Server = endpoint.Host + strings.TrimRight(endpoint.EscapedPath(), "/")
 			} else if endpoint.Port() == "11434" {
 				status.Provider = "ollama"
-			} else {
-				status.Server = endpoint.Host
 			}
 		}
 		return status, nil
