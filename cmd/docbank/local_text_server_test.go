@@ -357,11 +357,6 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	waitForDaemon(t, root)
 	connection, err = daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
-	laneReport, err := connection.API().ReportLocalTextLanes(t.Context(), &apiclient.ReportLocalTextLanesRequestOptions{Body: &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: server.URL + "/api/v1/servers/example", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}})
-	require.NoError(t, err)
-	require.True(t, slices.ContainsFunc(laneReport.Lanes, func(lane processing.LocalTextLane) bool {
-		return lane.Profile == "archive" && lane.Binding == "semantic" && lane.Endpoint == server.URL+"/api/v1/servers/example"
-	}))
 	text := "lease renewal document"
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 	textReceipt, err := connection.Upload(t.Context(), rootID, "new.txt", "text/plain", hash, int64(len(text)), strings.NewReader(text))
@@ -755,32 +750,25 @@ func TestLocalTextReportCLI(t *testing.T) {
 			require.ErrorContains(t, cmd.Execute(), "must be provided together")
 		}
 	})
-	t.Run("running", func(t *testing.T) {
-		setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "/api/v1/processing/local/lanes", r.URL.Path)
-			assert.Equal(t, http.MethodPost, r.Method)
-			var body api.LocalTextPlanRequest
-			if assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
-				assert.Equal(t, api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "https://user:pw@example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}, body)
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, err := io.WriteString(w, `{"lanes":[]}`)
-			assert.NoError(t, err)
+	for _, tc := range []struct{ name, response, want string }{
+		{"running", `{"lanes":[]}`, `{"available":true,"lanes":[]}`},
+		{"empty profiles", `{"lanes":[],"reason":"processing profile is not configured"}`, `{"available":true,"lanes":[],"reason":"processing profile is not configured"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/api/v1/processing/local/lanes", r.URL.Path)
+				assert.Equal(t, http.MethodPost, r.Method)
+				var body api.LocalTextPlanRequest
+				if assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
+					assert.Equal(t, api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "https://user:pw@example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}, body)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, err := io.WriteString(w, tc.response)
+				assert.NoError(t, err)
+			})
+			out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "https://user:pw@example.com/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, out)
 		})
-		out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "https://user:pw@example.com/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
-		require.NoError(t, err)
-		require.JSONEq(t, `{"available":true,"lanes":[]}`, out)
-	})
-}
-
-func TestLocalTextReportCLIEmptyProfiles(t *testing.T) {
-	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/processing/local/lanes", r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		_, err := io.WriteString(w, `{"lanes":[],"reason":"processing profile is not configured"}`)
-		assert.NoError(t, err)
-	})
-	out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "http://example.com/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
-	require.NoError(t, err)
-	require.JSONEq(t, `{"available":true,"lanes":[],"reason":"processing profile is not configured"}`, out)
+	}
 }

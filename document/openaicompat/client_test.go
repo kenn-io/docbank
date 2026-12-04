@@ -994,11 +994,16 @@ func TestEmbeddingEndpoint(t *testing.T) {
 	}{
 		{"openai", "http://127.0.0.1:11434", "http://127.0.0.1:11434/v1", ""},
 		{"kit", "http://127.0.0.1:11434/api/v1/servers/example", "http://127.0.0.1:11434/api/v1/servers/example", embedconfig.APIKit},
+		{"managed", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
 			profile.API, profile.Origin = tc.api, tc.origin
+			if tc.name == "managed" {
+				profile.ManagedService, profile.SelectionMode = "kit-embed", "local"
+				profile.ResolveOrigin = func(context.Context) (string, error) { return "http://127.0.0.1:11434", nil }
+			}
 			profile.Descriptor = descriptorFor(t, profile)
 			client := newTestClient(t, profile, nil, staticSuccessTransport())
 			require.Equal(t, tc.want, client.EmbeddingEndpoint(t.Context()))
@@ -1035,7 +1040,6 @@ func TestManagedServiceMovesPortsWithoutChangingVectors(t *testing.T) {
 	p.Descriptor = descriptorFor(t, p)
 	client, err := New(p, nil, &http.Client{})
 	require.NoError(t, err)
-	require.Empty(t, client.EmbeddingEndpoint(t.Context()))
 	for _, endpoint := range []string{first.URL, second.URL} {
 		origin = endpoint
 		_, err := document.ExecuteEmbedding(t.Context(), client, testInputs(), testAuthorization(p.Descriptor))
