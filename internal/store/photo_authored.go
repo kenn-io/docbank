@@ -241,6 +241,12 @@ func (r PhotoAuthoredReceipt) afterState() photoAuthoredReceiptAfter {
 
 const maxPhotoAuthoredReceiptJSONBytes = 2 << 20
 
+// SetPhotoEditReceiptLimitForTest overrides the sidecar photo edit receipt
+// byte limit for tests.
+func (s *Store) SetPhotoEditReceiptLimitForTest(limit int) {
+	s.photoEditReceiptMaxBytes = limit
+}
+
 // photoAuthoredReceiptLimit keeps XMP imports bounded independently of large stack decisions.
 func photoAuthoredReceiptLimit(sidecar *PhotoSidecarProvenance) int {
 	if sidecar != nil {
@@ -249,7 +255,16 @@ func photoAuthoredReceiptLimit(sidecar *PhotoSidecarProvenance) int {
 	return maxPhotoAuthoredReceiptJSONBytes
 }
 
-func checkPhotoAuthoredReceiptSize(r PhotoAuthoredReceipt) error {
+// checkPhotoAuthoredReceiptSize applies the store's sidecar receipt override.
+func (s *Store) checkPhotoAuthoredReceiptSize(r PhotoAuthoredReceipt) error {
+	limit := photoAuthoredReceiptLimit(r.Sidecar)
+	if r.Sidecar != nil && s.photoEditReceiptMaxBytes > 0 {
+		limit = s.photoEditReceiptMaxBytes
+	}
+	return checkPhotoAuthoredReceiptSizeWithLimit(r, limit)
+}
+
+func checkPhotoAuthoredReceiptSizeWithLimit(r PhotoAuthoredReceipt, limit int) error {
 	before, after := slices.Clone(r.Before), slices.Clone(r.After)
 	for i := range before {
 		before[i].Revision = math.MaxInt64
@@ -273,7 +288,7 @@ func checkPhotoAuthoredReceiptSize(r PhotoAuthoredReceipt) error {
 	if err != nil {
 		return err
 	}
-	if len(b)+len(a) > photoAuthoredReceiptLimit(r.Sidecar) {
+	if len(b)+len(a) > limit {
 		return ErrPhotoEditReceiptLimit
 	}
 	return nil
@@ -545,7 +560,7 @@ func (s *Store) persistPhotoRepresentativeReceiptTx(ctx context.Context, tx *sql
 	if result.ReceiptID, err = newUUIDv4(); err != nil {
 		return result, err
 	}
-	if err := checkPhotoAuthoredReceiptSize(result); err != nil {
+	if err := s.checkPhotoAuthoredReceiptSize(result); err != nil {
 		return result, err
 	}
 	return result, s.persistPhotoAuthoredReceiptTx(ctx, tx, result)
@@ -712,7 +727,7 @@ func validatePhotoAuthoredReceipt(r PhotoAuthoredReceipt, id string) error {
 			return err
 		}
 	}
-	return checkPhotoAuthoredReceiptSize(r)
+	return checkPhotoAuthoredReceiptSizeWithLimit(r, photoAuthoredReceiptLimit(r.Sidecar))
 }
 
 // ValidatePhotoXMPText enforces the XML 1.0 character range for saved decisions.

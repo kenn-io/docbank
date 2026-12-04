@@ -662,10 +662,12 @@ func TestSearchAllLiveBeyondExplicitFenceLimit(t *testing.T) {
 		_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 		require.NoError(t, err)
 	}
+	const fenceLimit = 16
+	f.catalog.SetMaxSearchSourceFenceIDsForTest(fenceLimit)
 	f.grant(t, service, true)
 	receipt, err := f.blobs.WriteDetailedContext(t.Context(), strings.NewReader("unprocessed synthetic text"))
 	require.NoError(t, err)
-	for index := range 4097 {
+	for index := range fenceLimit + 1 {
 		_, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), fmt.Sprintf("extra-%d.txt", index), receipt.Hash, receipt.Size, "text/plain", processingBlobPhysical(t, receipt))
 		require.NoError(t, err)
 	}
@@ -673,7 +675,7 @@ func TestSearchAllLiveBeyondExplicitFenceLimit(t *testing.T) {
 	report, err := service.Search(t.Context(), request)
 	require.NoError(t, err)
 	require.Len(t, report.Results, 2)
-	assert.Equal(t, 4099, report.Coverage.ScopedDocuments)
+	assert.Equal(t, fenceLimit+3, report.Coverage.ScopedDocuments)
 	assert.Equal(t, 2, report.Coverage.CompleteDocuments)
 	assert.True(t, report.Coverage.BindingRequired)
 	assert.Equal(t, retrieval.CoverageState("incomplete"), report.Coverage.State)

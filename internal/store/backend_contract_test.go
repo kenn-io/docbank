@@ -535,6 +535,15 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkVectorIndexLifecycleConform(t, newPostgresQueryStore)
 		}},
+		{"VectorIndexPurgeFencesLeasedReader", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexPurgeFencesLeasedReader(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexPurgeFencesLeasedReader(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexSearchRowsAndSimilarRowsExactPostgres", nil, checkVectorIndexSearchRowsAndSimilarRowsExactPostgres},
+		{"VectorIndexHalfvecOverflowPostgres", nil, checkVectorIndexHalfvecOverflowPostgres},
 		{"VectorIndexWithoutPgvector", nil, checkVectorIndexWithoutPgvectorPostgres},
 	}},
 

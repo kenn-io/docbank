@@ -64,10 +64,9 @@ func OpenPostgres(ctx context.Context, connection *pgx.ConnConfig, cfg pgschema.
 func (s *Store) PostgresPrimaryBound() bool { return s.postgresPrimaryBound }
 
 func selectPostgresStorageSchema(ctx context.Context, tx *sql.Tx, schema string) error {
-	// Search pg_catalog first so built-in operators and functions resolve
-	// before a runtime-writable vault schema, and list pg_temp last so a
-	// reused owner session gives the vault catalog priority over temp objects.
-	if _, err := tx.ExecContext(ctx, `SET LOCAL search_path=pg_catalog,`+pgx.Identifier{schema}.Sanitize()+`,pg_temp`); err != nil {
+	// PostgreSQL implicitly searches temporary relations first. List pg_temp
+	// last so a reused owner session gives the vault catalog priority.
+	if _, err := tx.ExecContext(ctx, `SET LOCAL search_path=`+pgx.Identifier{schema}.Sanitize()+`,pg_catalog,pg_temp`); err != nil {
 		return fmt.Errorf("selecting postgres storage schema: %w", err)
 	}
 	return nil

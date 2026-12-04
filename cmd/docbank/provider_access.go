@@ -34,6 +34,8 @@ var (
 			return nil
 		}
 	}
+	// providerAccessExchange runs one helper exchange.
+	providerAccessExchange = provider.Exchange
 )
 
 // providerAccess is what provider access reports. It never carries the
@@ -264,7 +266,7 @@ func (check providerAccessCheck) release(ctx context.Context, open provider.Requ
 }
 
 func (check providerAccessCheck) ask(ctx context.Context, request provider.Request, verb string) (provider.Response, error) {
-	response, err := provider.Exchange(ctx, check.helper, request)
+	response, err := providerAccessExchange(ctx, check.helper, request)
 	if err != nil {
 		return provider.Response{}, unanswered{fmt.Errorf("asking provider %s to %s the vault: %w", check.name, verb, err)}
 	}

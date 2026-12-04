@@ -38,7 +38,8 @@ func TestWatchNotificationsBoundAndCoalesce(t *testing.T) {
 	hints = pending.Drain()
 	require.True(t, hints.matches("nested/child.txt"))
 	require.False(t, hints.matches("elsewhere.txt"))
-	for i := range 1025 {
+	pending.maxHints = 8
+	for i := range pending.maxHints + 1 {
 		pending.Add(filepath.Join(root, fmt.Sprintf("%d.txt", i)))
 	}
 	pending.Add(filepath.Join(root, "another.txt"))

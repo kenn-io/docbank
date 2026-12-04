@@ -306,6 +306,7 @@ type EmbeddingWorker struct {
 	reconcileAt                                    time.Time
 	reconcile                                      embeddingReconcileState
 	imageRejections                                map[store.ImagePreparationRejectionKey]struct{}
+	maxImageRejections                             int
 	pendingReleases                                []EmbeddingWorkClaim
 
 	// injectedWait makes wait replace the idle wait between scans too.
@@ -745,6 +746,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 				After: worker.reconcileAfter, Limit: 100, At: worker.clock().UTC(),
 				SkipGenerations: worker.reconcileTextDone, SkipImages: worker.reconcileImageDone,
 				ImageRejections:        worker.imageRejections,
+				MaxImageRejections:     worker.maxImageRejections,
 				DescriptorFingerprints: worker.descriptorFingerprints, VectorSpaces: spaces,
 				ObserveEligibleBinding: func(binding document.EmbeddingBindingV1) {
 					worker.reconcile.observe(worker.holds.credentialForBinding(binding))

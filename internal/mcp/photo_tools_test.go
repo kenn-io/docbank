@@ -129,13 +129,13 @@ func TestGetPhotoFacesMCPPaginatesFacesAndAssertions(t *testing.T) {
 func TestGetPhotoFacesMCPFitsRejectionEnvelope(t *testing.T) {
 	version := "00000000-0000-4000-8000-000000000001"
 	page := api.PhotoFacePage{Assertions: []api.PhotoPersonAssertion{}}
-	for i := range 14 {
+	for i := range 6 {
 		f := api.PhotoFace{FaceID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+10), ContentVersionID: version, Box: document.FaceBox{Width: .2, Height: .2}, Revision: 1, CreatedAt: "2026-10-01T00:00:00Z"}
 		f.AssertionID = fmt.Sprintf("00000000-0000-4000-8000-%012d", i+30)
 		personID := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+50)
 		page.Assertions = append(page.Assertions, api.PhotoPersonAssertion{AssertionID: f.AssertionID, ContentVersionID: version, PersonID: personID, Role: "depicted", Action: "assert", RecordedAt: f.CreatedAt, Revision: 1})
 		page.People = append(page.People, api.PhotoFacePerson{PersonID: personID, DisplayName: strings.Repeat("\x01", 200), State: "curated"})
-		for j := range 1000 {
+		for j := range 500 {
 			f.RejectedPersonIDs = append(f.RejectedPersonIDs, fmt.Sprintf("00000000-0000-4000-8000-%012d", j+100))
 		}
 		page.Faces = append(page.Faces, f)
@@ -145,17 +145,23 @@ func TestGetPhotoFacesMCPFitsRejectionEnvelope(t *testing.T) {
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		return daemonconn.New(daemon.URL, "synthetic-key"), nil
 	}, func(*daemonconn.Connection) error { return nil })
+	// Each face carries about 20 KiB of rejected IDs, so a 160 KiB response
+	// limit forces the six faces across several pages.
+	const maxResponseBytes = 160 << 10
+	validator := mustResolveSchema(catalogMap(toolCatalog(ServerOptions{}))["get_photo_faces"].OutputSchema)
 	var all []photoFaceToolItem
+	pages := 0
 	for offset := 0; ; {
-		result, err := invokeReadTool(t.Context(), lease, "get_photo_faces", map[string]any{"content_version_id": version, "offset": offset})
+		arguments, err := json.Marshal(map[string]any{"content_version_id": version, "offset": offset})
+		require.NoError(t, err)
+		output, err := getPhotoFaces(t.Context(), lease, arguments, maxResponseBytes)
+		require.NoError(t, err)
+		pages++
+		result, err := boundedToolSuccess(validator, output, nil)
 		require.NoError(t, err)
 		wire, err := json.Marshal(result)
 		require.NoError(t, err)
-		require.Less(t, len(wire), maxToolResponseBytes)
-		raw, err := json.Marshal(result.StructuredContent)
-		require.NoError(t, err)
-		var output photoFacesToolOutput
-		require.NoError(t, json.Unmarshal(raw, &output))
+		require.LessOrEqual(t, len(wire), maxResponseBytes)
 		require.NotEmpty(t, output.Faces)
 		require.Equal(t, offset, output.Offset)
 		all = append(all, output.Faces...)
@@ -165,6 +171,7 @@ func TestGetPhotoFacesMCPFitsRejectionEnvelope(t *testing.T) {
 		require.Equal(t, offset+len(output.Faces), *output.NextOffset)
 		offset = *output.NextOffset
 	}
+	require.Greater(t, pages, 2)
 	require.Equal(t, photoFaceToolItems(page.Faces, page.Assertions), all)
 }
 

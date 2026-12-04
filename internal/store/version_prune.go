@@ -284,6 +284,10 @@ func snapshotRetainedVersionTx(ctx context.Context, tx *sql.Tx, candidates map[s
 }
 
 func retainMediaAuthorityVersionsTx(ctx context.Context, tx *sql.Tx, candidates, retained map[string]bool) error {
+	return retainMediaAuthorityVersionsWithBatchSizeTx(ctx, tx, candidates, retained, 200)
+}
+
+func retainMediaAuthorityVersionsWithBatchSizeTx(ctx context.Context, tx *sql.Tx, candidates, retained map[string]bool, batchSize int) error {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -292,7 +296,6 @@ func retainMediaAuthorityVersionsTx(ctx context.Context, tx *sql.Tx, candidates,
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	const batchSize = 200
 	for start := 0; start < len(ids); start += batchSize {
 		batch := ids[start:min(start+batchSize, len(ids))]
 		args := make([]any, 0, len(batch))

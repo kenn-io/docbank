@@ -20,7 +20,13 @@ type getPersonInput struct {
 	AssertionLimit  int    `json:"assertion_limit"`
 }
 
-func getPerson(ctx context.Context, lease *daemonLease, raw []byte) (personDetailToolOutput, error) {
+// personEnvelopeBudget bounds the complete MCP envelope boundedToolSuccess
+// builds for every read tool: the structured content plus its duplicate
+// escaped-text copy. A fraction of the raw struct rejects identities that
+// cannot be paginated even when the actual response still fits.
+const personEnvelopeBudget = maxToolResponseBytes - 8<<10
+
+func getPerson(ctx context.Context, lease *daemonLease, raw []byte, envelopeBudget int) (personDetailToolOutput, error) {
 	var input getPersonInput
 	if err := decodeReadArguments(raw, &input); err != nil {
 		return personDetailToolOutput{}, err
@@ -32,11 +38,6 @@ func getPerson(ctx context.Context, lease *daemonLease, raw []byte) (personDetai
 		return personDetailToolOutput{}, err
 	}
 	output := personDetailToolOutput{privateCache: newPrivateCache(), PersonDetail: detail}
-	// The real ceiling is the complete MCP envelope boundedToolSuccess
-	// builds for every read tool: the structured content plus its duplicate
-	// escaped-text copy. A fraction of the raw struct rejects identities
-	// that cannot be paginated even when the actual response still fits.
-	const envelopeBudget = maxToolResponseBytes - 8<<10
 	for {
 		envelope, err := toolEnvelopeBytes(output, nil)
 		if err != nil {

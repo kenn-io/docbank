@@ -50,9 +50,7 @@ func TestTransferHashesBindActualBytesAndStableMeaning(t *testing.T) {
 
 func TestManifestOverflowNamesItsBound(t *testing.T) {
 	manifest := testPackageManifest()
-	for range 16000 {
-		manifest.Selection.Sources = append(manifest.Selection.Sources, strings.Repeat("a", 64))
-	}
+	manifest.Selection.Sources = append(manifest.Selection.Sources, strings.Repeat("a", MaxManifestBytes+1))
 	_, _, err := MarshalManifestV1(manifest)
 	require.ErrorContains(t, err, "manifest size limit")
 }

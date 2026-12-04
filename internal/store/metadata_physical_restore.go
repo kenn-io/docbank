@@ -23,7 +23,7 @@ func RestorePostgresMetadata(
 	}
 	s := &Store{db: db, writeDB: db, postgresSchema: cfg.Schema}
 	return s.importMetadata(ctx, input, func(tx *sql.Tx, _ string) error {
-		ownership, err := bindPostgresPrimaryTx(ctx, tx, cfg.Schema)
+		ownership, err := bindPostgresPrimaryTx(ctx, tx)
 		if err != nil {
 			return err
 		}

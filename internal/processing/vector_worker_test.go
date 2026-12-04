@@ -432,6 +432,8 @@ func (c *fakeIndexCatalog) CaptureVectorIndexSource(_ context.Context, space str
 }
 
 func (c *fakeIndexCatalog) ListVectorIndexSpaces(context.Context) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.listTimes = append(c.listTimes, time.Now())
 	if c.listFailures != 0 {
 		c.listFailures--
@@ -701,19 +703,25 @@ func TestIndexWorkerRunRetriesTransientErrorsWithCappedBackoff(t *testing.T) {
 		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
 		assert.Contains(t, snapshot.Error, catalog.listErr.Error())
 		assert.Equal(t, "Last attempt failed; retrying automatically.", snapshot.ErrorSummary)
+		catalog.mu.Lock()
 		catalog.spaces = []string{space}
+		catalog.mu.Unlock()
 		time.Sleep(32767*time.Millisecond + 30*time.Second)
 		synctest.Wait()
-		require.GreaterOrEqual(t, len(catalog.listTimes), 17)
+		catalog.mu.Lock()
+		listTimes := append([]time.Time(nil), catalog.listTimes...)
+		_, hasSpace := catalog.active[space]
+		catalog.mu.Unlock()
+		require.GreaterOrEqual(t, len(listTimes), 17)
 		for i := range 16 {
-			require.Equal(t, time.Duration((1<<i)-1)*time.Millisecond, catalog.listTimes[i].Sub(started))
+			require.Equal(t, time.Duration((1<<i)-1)*time.Millisecond, listTimes[i].Sub(started))
 		}
-		require.Equal(t, 30*time.Second, catalog.listTimes[16].Sub(catalog.listTimes[15]))
+		require.Equal(t, 30*time.Second, listTimes[16].Sub(listTimes[15]))
 		snapshot = supervisor.Snapshot()[0]
 		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
 		assert.Empty(t, snapshot.Error)
 		assert.Empty(t, snapshot.ErrorSummary)
-		assert.Contains(t, catalog.active, space)
+		assert.True(t, hasSpace)
 	})
 }
 
@@ -753,15 +761,22 @@ type retryAbandonIndexCatalog struct {
 }
 
 func (c *retryAbandonIndexCatalog) ClaimVectorIndexBuild(ctx context.Context, space, source, owner string, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, bool, error) {
+	c.mu.Lock()
 	if c.reserved {
+		c.mu.Unlock()
 		return store.VectorIndexBuildClaim{}, false, nil
 	}
+	c.mu.Unlock()
 	claim, claimed, err := c.fakeIndexCatalog.ClaimVectorIndexBuild(ctx, space, source, owner, at, lease)
+	c.mu.Lock()
 	c.reserved = claimed
+	c.mu.Unlock()
 	return claim, claimed, err
 }
 
 func (c *retryAbandonIndexCatalog) AbandonVectorIndexBuild(_ context.Context, claim store.VectorIndexBuildClaim, _ time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.abandonErr != nil {
 		return c.abandonErr
 	}
@@ -787,16 +802,25 @@ func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
 		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
 		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
 		synctest.Wait()
-		require.True(t, catalog.reserved)
+		catalog.mu.Lock()
+		reserved := catalog.reserved
+		catalog.mu.Unlock()
+		require.True(t, reserved)
 		assert.Contains(t, supervisor.Snapshot()[0].Error, outage.Error())
 		time.Sleep(time.Millisecond)
 		synctest.Wait()
 		assert.Contains(t, supervisor.Snapshot()[0].Error, outage.Error())
+		fixture.mu.Lock()
 		fixture.publishErr, fixture.abandonErr = nil, nil
+		fixture.mu.Unlock()
 		time.Sleep(2 * time.Millisecond)
 		synctest.Wait()
-		assert.Equal(t, 1, catalog.abandoned)
-		assert.Contains(t, catalog.active, space)
+		catalog.mu.Lock()
+		abandoned := catalog.abandoned
+		_, hasSpace := catalog.active[space]
+		catalog.mu.Unlock()
+		assert.Equal(t, 1, abandoned)
+		assert.True(t, hasSpace)
 		assert.Empty(t, supervisor.Snapshot()[0].Error)
 	})
 }
@@ -822,4 +846,23 @@ func TestIndexWorkerRestoreSkipsUnsupportedDimensionsAndFailsOnCorruption(t *tes
 	catalog.payloads[catalog.sources[okSpace].Members[0].PayloadBlobHash] = []byte("corrupt-vector-set")
 	_, err = worker.Restore(ctx)
 	require.ErrorIs(t, err, ErrVectorIndexCandidateInvalid, "corrupt canonical vector payload must remain fatal during restore")
+}
+
+func TestIndexWorkerScanDoesNotChurnUnsupportedSpace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	catalog, okSpace, wideSpace, _ := newTwoSpaceCatalog(t)
+	catalog.prepareErrBySpace = map[string]error{
+		wideSpace: fmt.Errorf("%w: 16384 dimensions exceeds sqlite-vec limit of 8192", store.ErrVectorIndexSpaceUnsupported),
+	}
+	worker := newIndexWorkerForTest(t, catalog)
+
+	require.NoError(t, worker.scan(ctx))
+	assert.Contains(t, catalog.active, okSpace)
+	firstClaims := catalog.claim.FencingToken
+	assert.Equal(t, int64(2), firstClaims, "first scan should claim okSpace and wideSpace once each")
+
+	// A second scan with unchanged source membership must not claim/abandon again.
+	require.NoError(t, worker.scan(ctx))
+	assert.Equal(t, firstClaims, catalog.claim.FencingToken, "unchanged unsupported space must not churn build claims on every scan")
 }

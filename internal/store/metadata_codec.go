@@ -304,12 +304,8 @@ func pristineMetadataTableSum(codecs map[string]metadataRecordCodec, postgres bo
 		})
 	}
 	terms := make([]string, len(tables))
-	prefix := ""
-	if postgres {
-		prefix = "{{schema}}."
-	}
 	for index, table := range tables {
-		terms[index] = `(SELECT COUNT(*) FROM ` + prefix + table + `)`
+		terms[index] = `(SELECT COUNT(*) FROM ` + table + `)`
 	}
 	return strings.Join(terms, " + ")
 }

@@ -92,10 +92,12 @@ func TestRebuildDocumentPeopleDrainsMultipleBatches(t *testing.T) {
 func TestRebuildDocumentPeopleAcceptsUnavailableInputs(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
+		const maxRows = 8
 		catalog := openDocumentEventTestStore(t)
+		catalog.SetMaxDocumentPeopleInputRowsForTest(maxRows)
 		file, err := catalog.CreateFile(t.Context(), catalog.RootID(), "bounded.txt", testDigest("bounded"), 8, "text/plain")
 		require.NoError(t, err)
-		for i := range document.MaxPersonEdgesPerVersion + 2 {
+		for i := range maxRows + 1 {
 			_, err := catalog.SetCustodian(t.Context(), store.CustodianRequest{
 				Scope:    store.CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID},
 				RawLabel: fmt.Sprintf("Synthetic custodian %d", i), Rank: "additional", Basis: "operator_assigned", IfMatchRevision: 1,
@@ -203,11 +205,12 @@ func TestDocumentPeopleResolutionAppliesEvidencePrivacyAndAssertions(t *testing.
 
 func TestDocumentPeopleResolutionBoundsCombinedEdges(t *testing.T) {
 	t.Parallel()
+	const maxEdges = 16
 	input := store.DocumentPeopleInputs{
 		ContentVersionID: "00000000-0000-4000-8000-000000000021",
 		Persons:          map[string]store.Person{},
 	}
-	for index := 0; index <= document.MaxPersonEdgesPerVersion; index++ {
+	for index := range maxEdges {
 		personID := fmt.Sprintf("00000000-0000-4000-8000-%012x", index+1)
 		input.Persons[personID] = store.Person{PersonID: personID, State: "curated"}
 		input.Custodians = append(input.Custodians, store.CustodianAssignment{
@@ -215,7 +218,17 @@ func TestDocumentPeopleResolutionBoundsCombinedEdges(t *testing.T) {
 			RawLabel: "Synthetic custodian", Basis: "operator_assigned",
 		})
 	}
-	output, report := ResolveDocumentPeople(input)
+	output, report := resolveDocumentPeopleWithEdgeLimit(input, maxEdges)
+	require.Len(t, output.Edges, maxEdges)
+	require.False(t, report.OverLimit)
+
+	extraID := fmt.Sprintf("00000000-0000-4000-8000-%012x", maxEdges+1)
+	input.Persons[extraID] = store.Person{PersonID: extraID, State: "curated"}
+	input.Custodians = append(input.Custodians, store.CustodianAssignment{
+		AssignmentID: fmt.Sprintf("assignment-%04d", maxEdges), PersonID: &extraID,
+		RawLabel: "Synthetic custodian", Basis: "operator_assigned",
+	})
+	output, report = resolveDocumentPeopleWithEdgeLimit(input, maxEdges)
 	require.Empty(t, output.Edges)
 	require.True(t, report.OverLimit)
 }

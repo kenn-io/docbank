@@ -203,10 +203,25 @@ DeleteReclaimedMeta(g) ==
     /\ reclaiming' = [reclaiming EXCEPT ![g] = FALSE]
     /\ UNCHANGED <<head, headUpdating, kitData, genRev, claimOwner, builderGen, leasedGen, leasedRev, leasedSnap, readOutcome>>
 
+(* Canonical orphan purge: removes a set's logical rows across every generation
+   that still referenced it, bumping affected generation revisions when
+   RevisionFence is enabled and invalidating any affected head checksum. *)
+PurgeCanonicalSet(s) ==
+    /\ s \in Sets
+    /\ \E g \in Gens : genExists[g] /\ s \in kitData[g]
+    /\ \A g \in Gens : (genExists[g] /\ s \in kitData[g]) => genRev[g] < MaxRev
+    /\ kitData' = [g \in Gens |-> IF genExists[g] THEN kitData[g] \ {s} ELSE kitData[g]]
+    /\ genRev' = IF RevisionFence
+                 THEN [g \in Gens |-> IF genExists[g] /\ s \in kitData[g] THEN genRev[g] + 1 ELSE genRev[g]]
+                 ELSE genRev
+    /\ headUpdating' = IF head /= None /\ s \in kitData[head] THEN TRUE ELSE headUpdating
+    /\ UNCHANGED <<head, genExists, reclaiming, claimOwner, builderGen, leasedGen, leasedRev, leasedSnap, readOutcome>>
+
 Next ==
     \/ \E b \in Builders : Claim(b) \/ PrepareInPlace(b) \/ Publish(b)
     \/ \E b \in Builders, g \in Gens : PrepareRebuild(b, g)
     \/ \E b \in Builders, s \in Sets : RemoveSet(b, s) \/ SaveSet(b, s)
+    \/ \E s \in Sets : PurgeCanonicalSet(s)
     \/ AcquireLease \/ ReadLeased \/ ReleaseLease
     \/ \E g \in Gens : ReserveReclaim(g) \/ DropReclaimedKitData(g) \/ DeleteReclaimedMeta(g)
 

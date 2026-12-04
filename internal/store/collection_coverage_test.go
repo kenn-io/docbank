@@ -248,30 +248,30 @@ func TestCollectionCoverageLatestExactAttemptUsesWaiterAndJobTimes(t *testing.T)
 	require.Equal(t, CoverageCounts{Failed: 1}, *got.Collection.Coverage.Counts)
 }
 
-func collectionCoverageFixture(t *testing.T, count int) (*Store, IngestRun, []Node, ProcessingProfileRecord) {
-	t.Helper()
-	return collectionCoverageFixtureWithStore(t, newTestStore(t), count)
+func collectionCoverageFixture(tb testing.TB, count int) (*Store, IngestRun, []Node, ProcessingProfileRecord) {
+	tb.Helper()
+	return collectionCoverageFixtureWithStore(tb, newTestStore(tb), count)
 }
 
-func collectionCoverageFixtureWithStore(t *testing.T, s *Store, count int) (*Store, IngestRun, []Node, ProcessingProfileRecord) {
-	t.Helper()
-	run, err := s.BeginIngest(t.Context(), "cli", "Synthetic coverage collection")
-	require.NoError(t, err)
+func collectionCoverageFixtureWithStore(tb testing.TB, s *Store, count int) (*Store, IngestRun, []Node, ProcessingProfileRecord) {
+	tb.Helper()
+	run, err := s.BeginIngest(tb.Context(), "cli", "Synthetic coverage collection")
+	require.NoError(tb, err)
 	nodes := make([]Node, count)
 	for i := range nodes {
-		nodes[i], err = s.IngestFileExact(t.Context(), run, s.RootID(), fmt.Sprintf("source-%d.pdf", i),
+		nodes[i], err = s.IngestFileExact(tb.Context(), run, s.RootID(), fmt.Sprintf("source-%d.pdf", i),
 			testSHA256([]byte(fmt.Sprintf("synthetic source %d", i))), 20, "application/pdf", fmt.Sprintf("source-%d.pdf", i), "")
-		require.NoError(t, err)
+		require.NoError(tb, err)
 	}
-	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	require.NoError(tb, s.withStorageTx(tb.Context(), func(tx *sql.Tx) error {
 		for _, hash := range []string{catalogEvidenceBlobHash, catalogMarkdownBlobHash} {
-			if err := s.EnsureBlobTx(t.Context(), tx, hash, int64(len(catalogBlobContents[hash]))); err != nil {
+			if err := s.EnsureBlobTx(tb.Context(), tx, hash, int64(len(catalogBlobContents[hash]))); err != nil {
 				return err
 			}
 		}
 		return nil
 	}))
-	return s, run, nodes, catalogProcessingProfile(t, false)
+	return s, run, nodes, catalogProcessingProfile(tb, false)
 }
 
 func collectionCoveragePublish(t *testing.T, s *Store, node Node, profile ProcessingProfileRecord, state string) {

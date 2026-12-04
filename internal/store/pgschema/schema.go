@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -21,6 +22,40 @@ var schemaSQL string
 //go:embed vector_store.sql
 var vectorStoreSQL string
 
+// VectorSchemaSuffix names the companion schema that holds runtime-created
+// per-generation pgvector chunk tables and HNSW indexes. Keeping it separate
+// from the metadata schema leaves the metadata schema free of runtime CREATE
+// privileges, and owner sessions never put the companion schema on search_path.
+const VectorSchemaSuffix = "_vectors"
+
+// VectorSchema returns the companion vector-chunk schema name for schema.
+func VectorSchema(schema string) string { return schema + VectorSchemaSuffix }
+
+// VectorExtensionSupported reports whether a pgvector extversion string meets
+// the 0.8.0 minimum required for iterative HNSW scans.
+func VectorExtensionSupported(version string) bool {
+	parts := strings.Split(strings.TrimSpace(version), ".")
+	if len(parts) < 2 {
+		return false
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return false
+	}
+	minorStr := parts[1]
+	for i := range len(minorStr) {
+		if minorStr[i] < '0' || minorStr[i] > '9' {
+			minorStr = minorStr[:i]
+			break
+		}
+	}
+	minor, err := strconv.Atoi(minorStr)
+	if err != nil {
+		return false
+	}
+	return major > 0 || (major == 0 && minor >= 8)
+}
+
 // Config names an application's dedicated schema and its setup role. The
 // operator provisions roles; this package never creates roles or
 // shares ownership with a runtime credential.
@@ -29,12 +64,14 @@ type Config struct {
 	SchemaOwner string
 }
 
-var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+// Leave room for VectorSchemaSuffix within PostgreSQL's 63-byte identifier limit.
+var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,54}$`)
 
 // Validate rejects ambient schemas and invalid names before connecting.
 func (c Config) Validate() error {
-	if !identifier.MatchString(c.Schema) || c.Schema == "public" || c.Schema == "information_schema" || strings.HasPrefix(c.Schema, "pg_") {
-		return errors.New("postgres metadata requires a dedicated lowercase schema name")
+	if !identifier.MatchString(c.Schema) || c.Schema == "public" || c.Schema == "information_schema" ||
+		strings.HasPrefix(c.Schema, "pg_") || strings.HasSuffix(c.Schema, VectorSchemaSuffix) {
+		return errors.New("postgres metadata requires a dedicated lowercase schema name of at most 55 bytes")
 	}
 	if c.SchemaOwner == "" || len(c.SchemaOwner) > 63 || strings.ContainsRune(c.SchemaOwner, 0) {
 		return errors.New("postgres metadata requires an explicit schema owner name of at most 63 bytes")
@@ -146,7 +183,7 @@ func setup(ctx context.Context, db *sql.DB, c Config, chain []migration, upgrade
 			return uuid.Nil(), err
 		}
 	}
-	if err := installVectorStore(ctx, tx, c.Schema); err != nil {
+	if err := installVectorStore(ctx, tx, c); err != nil {
 		return uuid.Nil(), err
 	}
 	if err := tx.Commit(); err != nil {
@@ -157,8 +194,7 @@ func setup(ctx context.Context, db *sql.DB, c Config, chain []migration, upgrade
 
 // Validate reads an installed schema through a runtime role. It performs no
 // DDL, grants or repairs. The runtime may read the identity, but must neither
-// own the schema, assume its owner role nor change the identity. It may create
-// objects: Kit's pgvector store adds a table per embedding generation.
+// own the schema, assume its owner role, create objects nor change the identity.
 func Validate(ctx context.Context, db *sql.DB, c Config) (uuid.UUID, error) {
 	if migrationLoadErr != nil {
 		return uuid.Nil(), migrationLoadErr
@@ -182,19 +218,22 @@ func validate(ctx context.Context, db *sql.DB, c Config, chain []migration) (uui
 		return uuid.Nil(), err
 	}
 	var owner string
-	var canAssumeOwner bool
+	var canCreate, canAssumeOwner bool
 	// SET ROLE follows session_user, even if the pool changed current_user.
 	// PostgreSQL resolves indirect SET grants and inherited object privileges.
 	// Ownership survives revoked object ACLs; reject owner membership for both
 	// identities independently. MEMBER includes indirect role memberships.
 	if err := tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(nspowner),
+		EXISTS(SELECT 1 FROM pg_roles r
+			WHERE (r.rolname=current_user OR pg_has_role(session_user, r.oid, 'SET'))
+			AND has_schema_privilege(r.oid, n.oid, 'CREATE')),
 		pg_has_role(current_user, nspowner, 'MEMBER')
 			OR pg_has_role(session_user, nspowner, 'MEMBER')
-		FROM pg_namespace n WHERE nspname=$1`, c.Schema).Scan(&owner, &canAssumeOwner); err != nil {
+		FROM pg_namespace n WHERE nspname=$1`, c.Schema).Scan(&owner, &canCreate, &canAssumeOwner); err != nil {
 		return uuid.Nil(), fmt.Errorf("read postgres metadata schema: %w", err)
 	}
-	if owner != c.SchemaOwner || canAssumeOwner {
-		return uuid.Nil(), errors.New("postgres metadata requires a separate runtime role without schema ownership")
+	if owner != c.SchemaOwner || canCreate || canAssumeOwner {
+		return uuid.Nil(), errors.New("postgres metadata requires a separate runtime role without schema ownership or CREATE")
 	}
 	installed, err := readIdentity(ctx, tx, c)
 	if err != nil {
@@ -310,36 +349,56 @@ func readIdentity(ctx context.Context, tx *sql.Tx, c Config) (schemaIdentity, er
 	return installed, nil
 }
 
-// installVectorStore adds Kit's pgvector tables when the vector extension is
-// available. Semantic search is optional on PostgreSQL: a server without
-// pgvector keeps the rest of the vault, and its searches report that the
-// vector index is unavailable. The owner may create the extension when the
-// server allows it; a refusal only skips the vector tables.
-func installVectorStore(ctx context.Context, tx *sql.Tx, schema string) error {
-	if _, err := tx.ExecContext(ctx, `SAVEPOINT docbank_vector_extension`); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS vector`); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+// installVectorStore adds Kit's pgvector bookkeeping tables and the companion
+// <schema>_vectors chunk schema when pgvector 0.8.0+ is available. Semantic
+// search is optional on PostgreSQL: a server without a supported pgvector
+// extension keeps the rest of the vault, and its searches report that the
+// vector index is unavailable. If the extension is not installed yet, setup
+// tries installing it in public (never pg_catalog); a refusal only skips the
+// vector index objects.
+func installVectorStore(ctx context.Context, tx *sql.Tx, c Config) error {
+	var extVersion string
+	err := tx.QueryRowContext(ctx, `SELECT extversion FROM pg_extension WHERE extname='vector'`).Scan(&extVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, spErr := tx.ExecContext(ctx, `SAVEPOINT docbank_vector_extension`); spErr != nil {
+			return spErr
 		}
-		if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT docbank_vector_extension`); err != nil {
-			return err
+		if _, createErr := tx.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public`); createErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if _, rbErr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT docbank_vector_extension`); rbErr != nil {
+				return rbErr
+			}
 		}
+		if _, relErr := tx.ExecContext(ctx, `RELEASE SAVEPOINT docbank_vector_extension`); relErr != nil {
+			return relErr
+		}
+		err = tx.QueryRowContext(ctx, `SELECT extversion FROM pg_extension WHERE extname='vector'`).Scan(&extVersion)
 	}
-	if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT docbank_vector_extension`); err != nil {
-		return err
-	}
-	var extensionSchema string
-	err := tx.QueryRowContext(ctx, `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector'`).Scan(&extensionSchema)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("find pgvector extension: %w", err)
 	}
-	ddl := strings.NewReplacer("{{schema}}", pgx.Identifier{schema}.Sanitize(),
-		"{{vector}}", pgx.Identifier{extensionSchema}.Sanitize()).Replace(vectorStoreSQL)
+	if !VectorExtensionSupported(extVersion) {
+		return nil
+	}
+	vectorSchema := VectorSchema(c.Schema)
+	var owner string
+	err = tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname=$1`, vectorSchema).Scan(&owner)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if _, err := tx.ExecContext(ctx, `CREATE SCHEMA `+pgx.Identifier{vectorSchema}.Sanitize()+` AUTHORIZATION `+pgx.Identifier{c.SchemaOwner}.Sanitize()); err != nil {
+			return fmt.Errorf("create postgres vector chunks schema: %w", err)
+		}
+	case err != nil:
+		return fmt.Errorf("read postgres vector chunks schema: %w", err)
+	case owner != c.SchemaOwner:
+		return errors.New("postgres vector chunks schema has a different owner")
+	}
+	ddl := strings.ReplaceAll(vectorStoreSQL, "{{schema}}", pgx.Identifier{c.Schema}.Sanitize())
 	if _, err := tx.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("install postgres vector index tables: %w", err)
 	}

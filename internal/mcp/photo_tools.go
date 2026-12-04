@@ -97,7 +97,10 @@ func getPhotoAsset(ctx context.Context, lease *daemonLease, raw []byte) (photoAs
 	return photoAssetOutput(asset, input.FileOffset)
 }
 
-func getPhotoFaces(ctx context.Context, lease *daemonLease, raw []byte) (photoFacesToolOutput, error) {
+// getPhotoFaces pages faces so one page, its escaped text copy, and the
+// result envelope fit in maxResponseBytes.
+func getPhotoFaces(ctx context.Context, lease *daemonLease, raw []byte, maxResponseBytes int) (photoFacesToolOutput, error) {
+	pageBudget := maxResponseBytes/3 - 8<<10
 	var input struct {
 		ContentVersionID string `json:"content_version_id"`
 		Offset           int    `json:"offset"`
@@ -135,8 +138,6 @@ func getPhotoFaces(ctx context.Context, lease *daemonLease, raw []byte) (photoFa
 	if end < total {
 		output.NextOffset = new(end)
 	}
-	// Leave room for both the structured data and its escaped text copy.
-	const pageBudget = maxToolResponseBytes/3 - 8<<10
 	for {
 		personIDs := make(map[string]bool)
 		for _, face := range output.Faces {

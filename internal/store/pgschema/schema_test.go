@@ -42,6 +42,8 @@ func TestRejectInvalidNamesBeforeConnecting(t *testing.T) {
 		{Schema: "public", SchemaOwner: "owner"},
 		{Schema: "pg_temp", SchemaOwner: "owner"},
 		{Schema: "information_schema", SchemaOwner: "owner"},
+		{Schema: "documents_vectors", SchemaOwner: "owner"},
+		{Schema: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SchemaOwner: "owner"},
 		{Schema: "MixedCase", SchemaOwner: "owner"},
 		{Schema: `docs"; DROP SCHEMA public; --`, SchemaOwner: "owner"},
 		{Schema: "documents", SchemaOwner: ""},
@@ -52,4 +54,15 @@ func TestRejectInvalidNamesBeforeConnecting(t *testing.T) {
 		_, err = Validate(t.Context(), nil, c)
 		require.Error(t, err)
 	}
+}
+
+func TestVectorExtensionSupported(t *testing.T) {
+	t.Parallel()
+	require.False(t, VectorExtensionSupported(""))
+	require.False(t, VectorExtensionSupported("0.7.4"))
+	require.False(t, VectorExtensionSupported("0.7"))
+	require.True(t, VectorExtensionSupported("0.8.0"))
+	require.True(t, VectorExtensionSupported("0.8.7"))
+	require.True(t, VectorExtensionSupported("0.8.7-beta1"))
+	require.True(t, VectorExtensionSupported("1.0.0"))
 }

@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/store/pgschema"
 	"go.kenn.io/kit/search/sqlquery"
 	"go.kenn.io/kit/vector"
 	"go.kenn.io/kit/vector/pgvector"
@@ -89,9 +90,29 @@ func (s *Store) openVectorStore(ctx context.Context) (*vectorStore, error) {
 		if !installed {
 			return nil, ErrVectorIndexBackendUnavailable
 		}
+		var extVersion string
+		err := s.db.QueryRowContext(ctx, `SELECT extversion FROM pg_extension WHERE extname='vector'`).Scan(&extVersion)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrVectorIndexBackendUnavailable
+		}
+		if err != nil {
+			return nil, fmt.Errorf("checking pgvector extension version: %w", err)
+		}
+		if !pgschema.VectorExtensionSupported(extVersion) {
+			return nil, ErrVectorIndexBackendUnavailable
+		}
+		chunksSchema := pgschema.VectorSchema(s.postgresSchema)
+		var chunksSchemaExists bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)`, chunksSchema).Scan(&chunksSchemaExists); err != nil {
+			return nil, fmt.Errorf("checking postgres vector chunks schema: %w", err)
+		}
+		if !chunksSchemaExists {
+			return nil, ErrVectorIndexBackendUnavailable
+		}
 		pg, err := pgvector.New[int64, string](ctx, s.db, pgvector.Schema{
 			DocsTable: vectorIndexSetsTable, IDColumn: "set_key", ContentColumn: "content",
 			RevisionColumn: "revision", Prefix: vectorStorePrefix,
+			ChunksSchema: chunksSchema,
 			Begin: func(ctx context.Context, _ *sql.TxOptions) (*sql.Tx, error) {
 				return s.writeDB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 			},
@@ -107,9 +128,13 @@ func (s *Store) openVectorStore(ctx context.Context) (*vectorStore, error) {
 		DocsTable: vectorIndexSetsTable, IDColumn: "set_key", ContentColumn: "content",
 		EmbedGenColumn: "embed_gen", VectorsPrefix: vectorStorePrefix, VectorChunkSize: vectorStoreChunkSize,
 	}
-	writer, err := sqlitevec.New[int64, string](ctx, s.writeDB, schema)
-	if err != nil {
-		return nil, fmt.Errorf("opening sqlite vector index: %w", err)
+	var writer *sqlitevec.Store[int64, string]
+	if s.writeDB != nil {
+		var err error
+		writer, err = sqlitevec.New[int64, string](ctx, s.writeDB, schema)
+		if err != nil {
+			return nil, fmt.Errorf("opening sqlite vector index: %w", err)
+		}
 	}
 	reader, err := sqlitevec.New[int64, string](ctx, s.db, schema)
 	if err != nil {
@@ -255,6 +280,9 @@ func (v *vectorStore) savePostgres(ctx context.Context, tx *sql.Tx, generationID
 	}
 	stale, err := v.pg.SaveDocuments(ctx, tx, generationID, documents)
 	if err != nil {
+		if errors.Is(err, pgvector.ErrVectorRange) {
+			return fmt.Errorf("%w: %w", ErrVectorIndexSpaceUnsupported, err)
+		}
 		return fmt.Errorf("saving vector sets: %w", err)
 	}
 	if len(stale) != 0 {
@@ -332,7 +360,13 @@ func (v *vectorStore) setVectors(ctx context.Context, q metadataQuerier, generat
 		return result, nil
 	}
 	if v.pg != nil {
-		byDoc, err := v.pg.ReadChunks(ctx, q, generationID, setKeys)
+		var byDoc map[int64][]vector.ChunkVector
+		var err error
+		if tx, ok := q.(*sql.Tx); ok {
+			byDoc, err = v.pg.ReadChunksTx(ctx, tx, generationID, setKeys)
+		} else {
+			byDoc, err = v.pg.ReadChunks(ctx, generationID, setKeys)
+		}
 		if errors.Is(err, vector.ErrGenerationNotFound) {
 			return result, nil
 		}

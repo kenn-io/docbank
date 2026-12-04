@@ -3055,9 +3055,9 @@ func (s *Store) normalizeSearchOptionsWithQuerier(
 		}
 		opts.pdfPredicate = predicate
 	}
-	if len(opts.ContentVersionIDs) > MaxSearchSourceFenceIDs {
+	if fenceLimit := s.searchSourceFenceLimit(); len(opts.ContentVersionIDs) > fenceLimit {
 		return SearchOptions{}, fmt.Errorf("search source fence exceeds %d content versions",
-			MaxSearchSourceFenceIDs)
+			fenceLimit)
 	}
 	if len(opts.ContentVersionIDs) != 0 {
 		ids := slices.Clone(opts.ContentVersionIDs)

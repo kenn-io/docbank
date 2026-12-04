@@ -22,7 +22,7 @@ func postgresArchiveFixture(t *testing.T) *archiveFixture {
 	discard := fixture.discard
 	fixture.discard = func() {
 		discard()
-		_, err := setup.ExecContext(t.Context(), `DROP SCHEMA documents CASCADE`)
+		_, err := setup.ExecContext(t.Context(), `DROP SCHEMA IF EXISTS documents_vectors CASCADE; DROP SCHEMA documents CASCADE`)
 		require.NoError(t, err)
 	}
 	return fixture

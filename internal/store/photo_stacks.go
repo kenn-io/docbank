@@ -676,7 +676,7 @@ func (s *Store) applyPhotoStackFlagsTx(ctx context.Context, tx *sql.Tx, targets 
 	if err != nil || result.ReceiptID == "" {
 		return result, err
 	}
-	if err := checkPhotoAuthoredReceiptSize(result); err != nil {
+	if err := s.checkPhotoAuthoredReceiptSize(result); err != nil {
 		return result, err
 	}
 	return result, s.persistPhotoAuthoredReceiptTx(ctx, tx, result)

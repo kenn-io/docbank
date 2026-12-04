@@ -25,6 +25,8 @@ const (
 	querySnapshotFacetTimeout = 5 * time.Second
 	querySnapshotFacetMembers = int64(250000)
 	querySnapshotDefaultPage  = 100
+	// querySnapshotPhotoLexicalCap bounds a lexical fallback photo ranking.
+	querySnapshotPhotoLexicalCap = int64(1000)
 )
 
 // ErrInvalidSnapshotRequest reports an unsupported page size, facet list, or
@@ -143,18 +145,19 @@ type SnapshotProjection struct {
 }
 
 type snapshotMaterializeOptions struct {
-	PhotoRanking       *PhotoRanking
-	MaterializeFacet   func(context.Context, string) (SnapshotFacet, error)
-	MaxRows            int64
-	MaxRowBytes        int64
-	MaxSerializedBytes int64
-	FacetMemberLimit   int64
-	BuildTimeout       time.Duration
-	FacetTimeout       time.Duration
-	Now                func() time.Time
-	Charge             func(rows, bytes int64) error
-	Photos             bool
-	SavedQuery         *savedQuerySnapshotInput
+	PhotoRanking            *PhotoRanking
+	MaterializeFacet        func(context.Context, string) (SnapshotFacet, error)
+	MaxRows                 int64
+	MaxRowBytes             int64
+	MaxSerializedBytes      int64
+	FacetMemberLimit        int64
+	PhotoLexicalFallbackCap int64
+	BuildTimeout            time.Duration
+	FacetTimeout            time.Duration
+	Now                     func() time.Time
+	Charge                  func(rows, bytes int64) error
+	Photos                  bool
+	SavedQuery              *savedQuerySnapshotInput
 }
 
 type savedQuerySnapshotInput struct {
@@ -165,9 +168,10 @@ type savedQuerySnapshotInput struct {
 func defaultSnapshotMaterializeOptions() snapshotMaterializeOptions {
 	return snapshotMaterializeOptions{
 		MaxRows: querySnapshotMaxRows, MaxRowBytes: querySnapshotMaxRowBytes,
-		MaxSerializedBytes: querySnapshotMaxBytes,
-		FacetMemberLimit:   querySnapshotFacetMembers,
-		BuildTimeout:       querySnapshotBuildTimeout, FacetTimeout: querySnapshotFacetTimeout,
+		MaxSerializedBytes:      querySnapshotMaxBytes,
+		FacetMemberLimit:        querySnapshotFacetMembers,
+		PhotoLexicalFallbackCap: querySnapshotPhotoLexicalCap,
+		BuildTimeout:            querySnapshotBuildTimeout, FacetTimeout: querySnapshotFacetTimeout,
 		Now:    time.Now,
 		Charge: func(int64, int64) error { return nil },
 	}
@@ -186,6 +190,9 @@ func (options snapshotMaterializeOptions) withDefaults() snapshotMaterializeOpti
 	}
 	if options.FacetMemberLimit == 0 {
 		options.FacetMemberLimit = defaults.FacetMemberLimit
+	}
+	if options.PhotoLexicalFallbackCap == 0 {
+		options.PhotoLexicalFallbackCap = defaults.PhotoLexicalFallbackCap
 	}
 	if options.BuildTimeout == 0 {
 		options.BuildTimeout = defaults.BuildTimeout
@@ -412,7 +419,7 @@ func materializeSnapshotRows(
 		}
 		limit := options.MaxRows
 		if options.PhotoRanking != nil && options.PhotoRanking.ActualMode == query.ModeLexical {
-			limit = min(limit, 1000)
+			limit = min(limit, options.PhotoLexicalFallbackCap)
 		}
 		population, err = photoSnapshotPopulation(compiled, generationID, coverage, limit, suggestions)
 		if options.PhotoRanking != nil && (options.PhotoRanking.Members != nil || options.PhotoRanking.ActualMode != query.ModeLexical) {
@@ -496,7 +503,7 @@ func materializeSnapshotRows(
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		if options.Photos && options.PhotoRanking != nil && options.PhotoRanking.ActualMode == query.ModeLexical && len(projection.Rows) == 1000 {
+		if options.Photos && options.PhotoRanking != nil && options.PhotoRanking.ActualMode == query.ModeLexical && int64(len(projection.Rows)) == options.PhotoLexicalFallbackCap {
 			ranking := *projection.PhotoRanking
 			ranking.Truncated = true
 			projection.PhotoRanking = &ranking

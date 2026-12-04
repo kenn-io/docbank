@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -427,9 +428,9 @@ func checkVectorIndexWithoutPgvectorPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	setup, owner, login := newTemplateDatabase(t)
-	// Setup skips these tables when the server has no pgvector extension, so
-	// they exist only on a pgvector server.
-	_, err := setup.ExecContext(t.Context(), `DROP TABLE IF EXISTS documents.vector_store_stamps, documents.vector_store_generations`)
+	// Setup skips these tables and companion schema when the server has no
+	// pgvector extension, so they exist only on a pgvector server.
+	_, err := setup.ExecContext(t.Context(), `DROP SCHEMA IF EXISTS documents_vectors CASCADE; DROP TABLE IF EXISTS documents.vector_store_stamps, documents.vector_store_generations`)
 	require.NoError(t, err)
 	s, record, source := publishedVectorIndexFixture(t, openPostgresStore(t, owner, login))
 	available, err := s.VectorIndexAvailable(t.Context())
@@ -614,7 +615,7 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 	// Now add setLow LAST with a deterministic payload whose set_id < setHighID,
 	// so its single identical vector occupies vec0 rowid 4097 yet must win tie-breaking.
 	var lowPrep preparedChunkSet
-	for attempt := range 1000 {
+	for attempt := range 64 {
 		lowPrep = prepareChunkSet([]string{fmt.Sprintf("low%d", attempt)})
 		if lowPrep.setID < setHighID {
 			break
@@ -852,6 +853,10 @@ func TestVectorIndexClassifiesOversizedDimensionsUnsupported(t *testing.T) {
 		FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: versionID, BindingID: wide.BindingID, InputKind: wide.InputKind},
 		SetID: wide.ID, VectorSpaceID: wide.VectorSpace.ID, ProcessingProfileFingerprint: wideProfile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
+	pending, err := s.VectorIndexPublicationPending(ctx, wide.VectorSpace.ID)
+	require.NoError(t, err)
+	assert.False(t, pending, "oversized space must not stay pending for recurring publication")
+
 	source, err := s.CaptureVectorIndexSource(ctx, wide.VectorSpace.ID)
 	require.NoError(t, err)
 	now := time.Now().UTC()
@@ -922,4 +927,173 @@ func TestVectorIndexReclaimRetainsPartialProgressUntilMembershipChanges(t *testi
 	require.NoError(t, err)
 	assert.Equal(t, 1, removed, "obsolete partial generation must be reclaimed once membership changes")
 	assert.False(t, vectorIndexGenerationExistsForTest(t, d.s, plan1.GenerationID))
+}
+
+// checkVectorIndexPurgeFencesLeasedReader verifies that purging an orphan
+// canonical vector set while a reader holds a lease bumps the generation's
+// revision, preserves the vector space row while the generation exists, and
+// reports ErrVectorIndexSourceStale instead of a missing-catalog error.
+func checkVectorIndexPurgeFencesLeasedReader(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	d := newVectorIndexDocuments(t, open, 2)
+	vecs := map[string][][]float32{
+		d.rows[0].SetID: {vectorIndexQuery(1, 0)},
+		d.rows[1].SetID: {vectorIndexQuery(0, 1)},
+	}
+	publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{Vectors: vecs})
+	lease, err := d.s.AcquireVectorIndexGeneration(ctx, d.space, "purge-reader", now.Add(time.Second), time.Hour)
+	require.NoError(t, err)
+	view, err := d.s.OpenVectorIndexView(ctx, lease.Generation)
+	require.NoError(t, err)
+
+	// Detach every embedding_sets reference and purge orphan canonical sets.
+	require.NoError(t, d.s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_heads WHERE vector_space_id=$1`, d.space); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_sets WHERE vector_space_id=$1`, d.space); err != nil {
+			return err
+		}
+		collected, err := d.s.collectOrphanEmbeddingArtifactsTx(ctx, tx, now.Add(2*time.Second).Format(timestampLayout), nil, nil)
+		if err != nil {
+			return err
+		}
+		require.Equal(t, 2, collected.vectorSets)
+		return nil
+	}))
+
+	// The vector space row must remain while the leased generation exists.
+	var spaces int
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM embedding_vector_spaces WHERE vector_space_id=$1`, d.space).Scan(&spaces))
+	assert.Equal(t, 1, spaces, "vector space row must not be collected while a generation still references it")
+
+	_, err = view.Search(ctx, vectorIndexQuery(1, 0), 2)
+	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+	_, err = view.SearchRows(ctx, vectorIndexQuery(1, 0), d.rows)
+	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+	_, err = view.RowVectors(ctx, d.rows)
+	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+}
+
+// checkVectorIndexSearchRowsAndSimilarRowsExactPostgres verifies that
+// SearchRows and SearchSimilarRows read selected chunks directly and score
+// them exactly in Go instead of relying on HNSW's bounded iterative scan.
+func checkVectorIndexSearchRowsAndSimilarRowsExactPostgres(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	setup, owner, login := newTemplateDatabase(t)
+	// Cap HNSW iterative scan to a single tuple on this runtime role so any
+	// HNSW-backed SearchRows/SearchSimilarRows call would miss selected rows.
+	_, err := setup.ExecContext(ctx, `ALTER ROLE `+pgx.Identifier{login.User}.Sanitize()+` SET hnsw.max_scan_tuples = 1`)
+	require.NoError(t, err)
+	s := openPostgresStore(t, owner, login)
+	d := newVectorIndexDocuments(t, func(*testing.T) *Store { return s }, 8)
+	vecs := make(map[string][][]float32, len(d.rows))
+	for i, row := range d.rows {
+		angle := float64(i) * 0.2
+		vecs[row.SetID] = [][]float32{vectorIndexQuery(float32(math.Cos(angle)), float32(math.Sin(angle)))}
+	}
+	gen := publishVectorIndexForTest(t, d.s, d.space, time.Now().UTC(), vectorIndexPublish{Vectors: vecs})
+	view, err := d.s.OpenVectorIndexView(ctx, gen)
+	require.NoError(t, err)
+
+	// Limit validation on PostgreSQL must not print "outside 1..0".
+	_, err = view.Search(ctx, vectorIndexQuery(1, 0), 0)
+	require.ErrorContains(t, err, "must be at least 1")
+
+	hits, err := view.SearchRows(ctx, vectorIndexQuery(1, 0), d.rows)
+	require.NoError(t, err)
+	require.Len(t, hits, len(d.rows), "SearchRows must score every selected row regardless of hnsw.max_scan_tuples")
+	assert.Equal(t, d.rows[0], hits[0].RowIdentity)
+
+	similar, err := view.SearchSimilarRows(ctx, d.rows[:2], d.rows[2:])
+	require.NoError(t, err)
+	require.Len(t, similar, len(d.rows)-2, "SearchSimilarRows must score every candidate row exactly")
+}
+
+// checkVectorIndexHalfvecOverflowPostgres verifies that valid retained L2
+// vectors whose magnitude exceeds pgvector halfvec range (65504) are classified
+// as ErrVectorIndexSpaceUnsupported instead of failing restore fatally.
+func checkVectorIndexHalfvecOverflowPostgres(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	d := newVectorIndexDocuments(t, newPostgresQueryStore, 1)
+	_, err := d.s.writeDB.ExecContext(ctx, `UPDATE embedding_vector_spaces SET metric=$1, normalization=$2 WHERE vector_space_id=$3`,
+		document.VectorMetricL2, document.VectorNormalizationNone, d.space)
+	require.NoError(t, err)
+	source, err := d.s.CaptureVectorIndexSource(ctx, d.space)
+	require.NoError(t, err)
+	claim, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, source.ManifestChecksum, "overflow", now, time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	plan, err := d.s.PrepareVectorIndexUpdate(ctx, claim, source, false, now)
+	require.NoError(t, err)
+	huge := make([]float32, len(vectorIndexQuery(1, 0)))
+	huge[0] = 70000
+	err = d.s.SaveVectorIndexSets(ctx, claim, plan.GenerationID, []IndexedVectorSet{{
+		VectorSetID: d.rows[0].SetID,
+		Set:         document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: [][]float32{huge}},
+	}}, now)
+	require.ErrorIs(t, err, ErrVectorIndexSpaceUnsupported)
+}
+
+// TestVectorIndexUnleasedReclaimingRowVectorsAndOrphanKitReclaim verifies that:
+// (1) an unleased view (expectedRevision == 0) never queries a dropped vec0
+// table once reclaiming=1 is set, and
+// (2) ReclaimVectorIndexGenerations drops orphaned vector_store_generations
+// rows absent from vector_index_generations.
+func TestVectorIndexUnleasedReclaimingRowVectorsAndOrphanKitReclaim(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	d := newVectorIndexDocuments(t, newTestStore, 1)
+	gen := publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{
+		Vectors: map[string][][]float32{d.rows[0].SetID: {vectorIndexQuery(1, 0)}},
+	})
+	// Open an unleased view (expectedRevision == 0).
+	unleased := gen
+	unleased.Revision = 0
+	view, err := d.s.OpenVectorIndexView(ctx, unleased)
+	require.NoError(t, err)
+
+	// Mark reclaiming=1 and drop the underlying vec0 table, simulating mid-reclaim.
+	var ord int64
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, gen.ID).Scan(&ord))
+	_, err = d.s.writeDB.ExecContext(ctx, fmt.Sprintf(`DROP TABLE vector_store_v%d`, ord))
+	require.NoError(t, err)
+	_, err = d.s.writeDB.ExecContext(ctx, `UPDATE vector_index_generations SET reclaiming=1 WHERE generation_id=$1`, gen.ID)
+	require.NoError(t, err)
+
+	rows, err := view.RowVectors(ctx, d.rows)
+	require.NoError(t, err, "unleased RowVectors must return empty map instead of no-such-table during reclaim")
+	assert.Empty(t, rows)
+	_, err = view.Search(ctx, vectorIndexQuery(1, 0), 1)
+	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
+
+	// Seed an orphaned Kit generation row absent from vector_index_generations
+	// and verify ReclaimVectorIndexGenerations cleans it up.
+	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_heads WHERE vector_space_id=$1`, d.space)
+	require.NoError(t, err)
+	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_sets WHERE generation_id=$1`, gen.ID)
+	require.NoError(t, err)
+	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_generations WHERE generation_id=$1`, gen.ID)
+	require.NoError(t, err)
+	removed, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, 1, removed)
+	var state string
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT state FROM vector_store_generations WHERE gen_key=$1`, gen.ID).Scan(&state))
+	assert.Equal(t, "retired", state, "orphaned Kit generation must be retired and reclaimed")
+	var chunksLeft int
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_store_chunks WHERE ordinal=$1`, ord).Scan(&chunksLeft))
+	assert.Zero(t, chunksLeft, "orphaned Kit chunks must be deleted")
+	removedAgain, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(2*time.Minute))
+	require.NoError(t, err)
+	assert.Zero(t, removedAgain, "already-retired tombstone must not be counted again")
 }

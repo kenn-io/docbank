@@ -115,6 +115,15 @@ func Euclidean(left, right []float32) float64 {
 	return math.Sqrt(squared)
 }
 
+// DotProduct returns the inner product of equal-length vectors.
+func DotProduct(left, right []float32) float64 {
+	sum := 0.0
+	for index := range left {
+		sum += float64(left[index]) * float64(right[index])
+	}
+	return sum
+}
+
 // CompareIdentity orders rows by vector set, input key, and input checksum.
 func CompareIdentity(left, right RowIdentity) int {
 	if comparison := strings.Compare(left.SetID, right.SetID); comparison != 0 {

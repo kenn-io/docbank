@@ -21,6 +21,10 @@ var errInvalidSubRip = errors.New("invalid subrip caption")
 // ParseSubRip maps one exact SubRip caption file to a supplied timed
 // transcript. It never infers language, speakers, or timing.
 func ParseSubRip(raw []byte, provider, language string) (ArtifactV1, error) {
+	return parseSubRipWithLimit(raw, provider, language, maxSegments)
+}
+
+func parseSubRipWithLimit(raw []byte, provider, language string, segmentLimit int) (ArtifactV1, error) {
 	if len(raw) == 0 || len(raw) > MaxSubRipBytes || !utf8.Valid(raw) {
 		return ArtifactV1{}, errInvalidSubRip
 	}
@@ -61,7 +65,7 @@ func ParseSubRip(raw []byte, provider, language string) (ArtifactV1, error) {
 		}
 		previousStart = segment.StartMS
 		segments = append(segments, segment)
-		if len(segments) > maxSegments {
+		if len(segments) > segmentLimit {
 			return ArtifactV1{}, errInvalidSubRip
 		}
 		for position < end && isSubRipBlank(lines[position]) {

@@ -17,13 +17,17 @@ var ErrRenditionXHTMLBudget = errors.New("XHTML rendition exceeds its work or ou
 
 // RenditionMarkdownFromXHTML converts a complete UTF-8 XML document to bounded Markdown.
 func RenditionMarkdownFromXHTML(source []byte, maxRunes int) (string, error) {
+	return renditionMarkdownFromXHTMLWithAttrLimit(source, maxRunes, maxRenditionXHTMLAttributes)
+}
+
+func renditionMarkdownFromXHTMLWithAttrLimit(source []byte, maxRunes, maxAttributes int) (string, error) {
 	if maxRunes < 0 || len(source) > 100<<20 {
 		return "", ErrRenditionXHTMLBudget
 	}
 	if !utf8.Valid(source) {
 		return "", errors.New("XHTML must be UTF-8")
 	}
-	if err := checkRenditionXHTMLAttributeBound(source); err != nil {
+	if err := checkRenditionXHTMLAttributeBoundWithLimit(source, maxAttributes); err != nil {
 		return "", err
 	}
 	maxRunes = min(maxRunes, maxEvidenceTextBytes)
@@ -109,7 +113,7 @@ func RenditionMarkdownFromXHTML(source []byte, maxRunes int) (string, error) {
 
 const maxRenditionXHTMLAttributes = 1 << 18
 
-func checkRenditionXHTMLAttributeBound(source []byte) error {
+func checkRenditionXHTMLAttributeBoundWithLimit(source []byte, maxAttributes int) error {
 	for index := 0; index < len(source); {
 		if source[index] != '<' || index+1 >= len(source) {
 			index++
@@ -195,7 +199,7 @@ func checkRenditionXHTMLAttributeBound(source []byte) error {
 				quote = character
 			} else if character == '=' {
 				attributes++
-				if attributes > maxRenditionXHTMLAttributes {
+				if attributes > maxAttributes {
 					return ErrRenditionXHTMLBudget
 				}
 			} else if character == '>' {

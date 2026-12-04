@@ -51,10 +51,14 @@ func validateAuditAuthorityForLayout(
 		}
 		return nil
 	}
-	if counts[1] > int64(MaxAuditEvidenceScopes) {
+	maxScopes := MaxAuditEvidenceScopes
+	if layout.maxAuditEvidenceScopes > 0 {
+		maxScopes = layout.maxAuditEvidenceScopes
+	}
+	if counts[1] > int64(maxScopes) {
 		return fmt.Errorf(
 			"audit authority has %d permanent scopes (maximum %d): %w",
-			counts[1], MaxAuditEvidenceScopes, ErrAuditScopeLimit,
+			counts[1], maxScopes, ErrAuditScopeLimit,
 		)
 	}
 	if counts[0] != 1 || counts[1] < 1 || counts[2] < counts[1] || counts[3] == 0 {

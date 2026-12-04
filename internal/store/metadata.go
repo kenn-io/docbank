@@ -15,7 +15,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/document"
@@ -444,9 +443,11 @@ type metadataQuerier interface {
 // export reads from. Export and validation select record kinds by this
 // version; they never inspect sqlite_schema to guess which tables exist.
 type metadataSourceLayout struct {
-	schemaVersion int
-	backupScoped  bool
-	postgres      bool // SQL dialect; schemaVersion selects the logical record shape.
+	schemaVersion          int
+	backupScoped           bool
+	postgres               bool // SQL dialect; schemaVersion selects the logical record shape.
+	photoFaceMaxRejections int
+	maxAuditEvidenceScopes int
 }
 
 func currentMetadataLayout() metadataSourceLayout {
@@ -1018,15 +1019,13 @@ func (s *Store) importMetadata(ctx context.Context, r io.Reader, beforeCommit fu
 	vaultID := ""
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		postgres := s.postgresSchema != ""
-		// Validate target pristineness before adding the vault schema to
-		// search_path so runtime-planted routines/operators cannot execute as owner.
-		if err := requirePristineMetadataTarget(ctx, tx, s.postgresSchema); err != nil {
-			return err
-		}
 		if postgres {
 			if err := selectPostgresStorageSchema(ctx, tx, s.postgresSchema); err != nil {
 				return err
 			}
+		}
+		if err := requirePristineMetadataTarget(ctx, tx, postgres); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM nodes`); err != nil {
 			return fmt.Errorf("removing bootstrap root: %w", err)
@@ -1082,12 +1081,8 @@ func (s *Store) importMetadata(ctx context.Context, r io.Reader, beforeCommit fu
 			return fmt.Errorf("restoring node ID high-water mark: %w", err)
 		}
 		if postgres {
-			if _, err := tx.ExecContext(ctx, `SELECT pg_catalog.setval(
-				pg_catalog.pg_get_serial_sequence($1,'failure_id')::pg_catalog.regclass,
-				COALESCE(pg_catalog.max(failure_id),1),
-				pg_catalog.count(*)>0
-			) FROM `+pgx.Identifier{s.postgresSchema}.Sanitize()+`.photo_hidden_failures`,
-				pgx.Identifier{s.postgresSchema, "photo_hidden_failures"}.Sanitize()); err != nil {
+			if _, err := tx.ExecContext(ctx, `SELECT setval(pg_get_serial_sequence('photo_hidden_failures','failure_id'),
+                COALESCE(MAX(failure_id),1),COUNT(*)>0) FROM photo_hidden_failures`); err != nil {
 				return fmt.Errorf("restoring hidden failure insertion order: %w", err)
 			}
 		}
@@ -1096,17 +1091,7 @@ func (s *Store) importMetadata(ctx context.Context, r io.Reader, beforeCommit fu
 		}
 		vaultID = header.VaultID
 		if beforeCommit != nil {
-			if err := beforeCommit(tx, vaultID); err != nil {
-				return err
-			}
-		}
-		if postgres {
-			if _, err := tx.ExecContext(ctx, `SET LOCAL search_path = pg_catalog, pg_temp`); err != nil {
-				return fmt.Errorf("restoring secure search path after import: %w", err)
-			}
-			if err := requireNoForeignPostgresObjects(ctx, tx, s.postgresSchema); err != nil {
-				return err
-			}
+			return beforeCommit(tx, vaultID)
 		}
 		return nil
 	})
@@ -1139,51 +1124,33 @@ var metadataPristineStateTables = []string{
 var pristineMetadataTables = pristineMetadataTableSum(metadataCodecs, false)
 var pristinePostgresMetadataTables = pristineMetadataTableSum(metadataCodecs, true)
 
-func requirePristineMetadataTarget(ctx context.Context, tx *sql.Tx, postgresSchema string) error {
-	postgres := postgresSchema != ""
-	prefix := ""
+func requirePristineMetadataTarget(ctx context.Context, tx *sql.Tx, postgres bool) error {
 	tables := pristineMetadataTables
 	if postgres {
-		quotedSchema := pgx.Identifier{postgresSchema}.Sanitize()
-		prefix = quotedSchema + "."
-		// Keep the vault schema off search_path while validating a target as
-		// owner so runtime-planted operators or functions cannot execute.
-		if _, err := tx.ExecContext(ctx, `SET LOCAL search_path = pg_catalog, pg_temp`); err != nil {
-			return fmt.Errorf("securing pristine target check search path: %w", err)
-		}
 		var bound bool
-		if err := tx.QueryRowContext(ctx, `SELECT primary_storage_bound FROM `+prefix+`vault_metadata WHERE singleton=1`).Scan(&bound); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT primary_storage_bound FROM vault_metadata WHERE singleton=1`).Scan(&bound); err != nil {
 			return fmt.Errorf("checking postgres primary storage binding: %w", err)
 		}
 		if bound {
 			return ErrPostgresPrimaryBound
 		}
-		// Lock nodes before checking schema objects so a runtime session
-		// holding a row lock on the bootstrap root cannot stall DELETE FROM
-		// nodes after validation to plant functions before import completes.
-		if _, err := tx.ExecContext(ctx, `LOCK TABLE `+prefix+`nodes IN ACCESS EXCLUSIVE MODE`); err != nil {
-			return fmt.Errorf("locking postgres pristine target nodes: %w", err)
-		}
-		if err := requireNoForeignPostgresObjects(ctx, tx, postgresSchema); err != nil {
-			return err
-		}
-		tables = strings.ReplaceAll(pristinePostgresMetadataTables, "{{schema}}", quotedSchema)
+		tables = pristinePostgresMetadataTables
 	}
 	var nodes, other, packs int64
 	if err := tx.QueryRowContext(ctx, `
 		SELECT
-		  (SELECT COUNT(*) FROM `+prefix+`nodes),
+		  (SELECT COUNT(*) FROM nodes),
 		  `+tables+`
-		    + ABS((SELECT COUNT(*) FROM `+prefix+`document_people_state) - 1)
-		    + (SELECT COUNT(*) FROM `+prefix+`document_people_state
+		    + ABS((SELECT COUNT(*) FROM document_people_state) - 1)
+		    + (SELECT COUNT(*) FROM document_people_state
 		       WHERE singleton != 1 OR binding_epoch != 1 OR publication_epoch != 1 OR resolver_fingerprint != '')
-		    + (SELECT COUNT(*) FROM `+prefix+`processing_incarnations
+		    + (SELECT COUNT(*) FROM processing_incarnations
 		       WHERE incarnation_id != (SELECT incarnation_id
-		         FROM `+prefix+`current_processing_incarnation WHERE singleton=1)),
-		  (SELECT COUNT(*) FROM `+prefix+`blob_locations)
-		    + (SELECT COUNT(*) FROM `+prefix+`blob_packs)
-		    + (SELECT COUNT(*) FROM `+prefix+`blob_pack_entries)
-		    + (SELECT COUNT(*) FROM `+prefix+`gc_loose_retirements)
+		         FROM current_processing_incarnation WHERE singleton=1)),
+		  (SELECT COUNT(*) FROM blob_locations)
+		    + (SELECT COUNT(*) FROM blob_packs)
+		    + (SELECT COUNT(*) FROM blob_pack_entries)
+		    + (SELECT COUNT(*) FROM gc_loose_retirements)
 	`).Scan(&nodes, &other, &packs); err != nil {
 		return fmt.Errorf("checking metadata import target: %w", err)
 	}
@@ -1204,45 +1171,22 @@ func requirePristineMetadataTarget(ctx context.Context, tx *sql.Tx, postgresSche
 	for _, name := range optionalTables {
 		var exists bool
 		existsQuery := `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=$1)`
-		existsArg := name
 		if postgres {
-			existsQuery = `SELECT pg_catalog.to_regclass($1) IS NOT NULL`
-			existsArg = prefix + name
+			existsQuery = `SELECT to_regclass($1) IS NOT NULL`
 		}
-		if err := tx.QueryRowContext(ctx, existsQuery, existsArg).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, existsQuery, name).Scan(&exists); err != nil {
 			return fmt.Errorf("checking metadata import target for %s: %w", name, err)
 		}
 		if !exists {
 			continue
 		}
 		var rows int64
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+prefix+name).Scan(&rows); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+name).Scan(&rows); err != nil {
 			return fmt.Errorf("counting metadata import target table %s: %w", name, err)
 		}
 		if rows != 0 {
 			return fmt.Errorf("metadata import target is not pristine: %s_rows=%d", name, rows)
 		}
-	}
-	return nil
-}
-
-func requireNoForeignPostgresObjects(ctx context.Context, tx *sql.Tx, postgresSchema string) error {
-	var foreignObjects bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname=$1 AND (
-			EXISTS(SELECT 1 FROM pg_catalog.pg_proc p WHERE p.pronamespace=n.oid AND p.proowner<>n.nspowner)
-			OR EXISTS(SELECT 1 FROM pg_catalog.pg_operator o WHERE o.oprnamespace=n.oid AND o.oprowner<>n.nspowner)
-			OR EXISTS(SELECT 1 FROM pg_catalog.pg_class c WHERE c.relnamespace=n.oid AND c.relowner<>n.nspowner)
-			OR EXISTS(SELECT 1 FROM pg_catalog.pg_type t WHERE t.typnamespace=n.oid AND t.typowner<>n.nspowner)
-			OR EXISTS(SELECT 1 FROM pg_catalog.pg_collation col WHERE col.collnamespace=n.oid AND col.collowner<>n.nspowner)
-			OR EXISTS(SELECT 1 FROM pg_catalog.pg_opclass opc WHERE opc.opcnamespace=n.oid AND opc.opcowner<>n.nspowner)
-			OR EXISTS(SELECT 1 FROM pg_catalog.pg_opfamily opf WHERE opf.opfnamespace=n.oid AND opf.opfowner<>n.nspowner)
-		)
-	)`, postgresSchema).Scan(&foreignObjects); err != nil {
-		return fmt.Errorf("checking postgres schema objects on pristine target: %w", err)
-	}
-	if foreignObjects {
-		return errors.New("metadata import target contains non-owner schema objects")
 	}
 	return nil
 }
@@ -1717,6 +1661,8 @@ func validateProvenanceTime(value string) error {
 func (s *Store) validateMetadataState(ctx context.Context, tx *sql.Tx, nodeSequence int64) error {
 	layout := currentMetadataLayout()
 	layout.postgres = s.postgresSchema != ""
+	layout.photoFaceMaxRejections = s.photoFaceRejectionLimit()
+	layout.maxAuditEvidenceScopes = s.maxAuditEvidenceScopes
 	return validateMetadataStateWithVaultIdentity(ctx, tx, nodeSequence, layout)
 }
 
@@ -1787,7 +1733,7 @@ func validateMetadataStateWithVaultIdentity(
 			}
 		}
 		if layout.schemaVersion >= photoFaceDecisionsStorageSchemaVersion {
-			if err := validatePhotoFaceDecisionReferences(ctx, tx); err != nil {
+			if err := validatePhotoFaceDecisionReferences(ctx, tx, layout.photoFaceMaxRejections); err != nil {
 				return err
 			}
 		}

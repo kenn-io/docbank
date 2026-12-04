@@ -92,12 +92,18 @@ type IndexWorker struct {
 	idleDelay     time.Duration
 	clock         func() time.Time
 
-	mu              sync.Mutex
-	inflight        map[string]*indexBuildCall
-	pendingAbandons []store.VectorIndexBuildClaim
+	mu                sync.Mutex
+	inflight          map[string]*indexBuildCall
+	pendingAbandons   []store.VectorIndexBuildClaim
+	unsupportedSpaces map[string]unsupportedSpaceMemo
 	// rebuilt records that a scan started an index rebuild since Run last
 	// waited between scans.
 	rebuilt atomic.Bool
+}
+
+type unsupportedSpaceMemo struct {
+	checksum string
+	err      error
 }
 
 func NewIndexWorker(config IndexWorkerConfig) (*IndexWorker, error) {
@@ -122,7 +128,7 @@ func NewIndexWorker(config IndexWorkerConfig) (*IndexWorker, error) {
 	return &IndexWorker{mutate: config.Mutate, retryable: config.Retryable, transient: config.Transient, readVectorSet: config.ReadVectorSet, catalog: config.Catalog, owner: config.Owner,
 		buildLease: config.BuildLease, readerLease: config.ReaderLease,
 		idleDelay: config.IdleDelay, clock: config.Clock,
-		inflight: make(map[string]*indexBuildCall)}, nil
+		inflight: make(map[string]*indexBuildCall), unsupportedSpaces: make(map[string]unsupportedSpaceMemo)}, nil
 }
 
 func (worker *IndexWorker) Rebuild(ctx context.Context, vectorSpaceID string) (store.VectorIndexGenerationRecord, error) {
@@ -557,16 +563,34 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 			return err
 		}
 		if err == nil && head.SourceManifestChecksum == source.ManifestChecksum {
+			worker.mu.Lock()
+			delete(worker.unsupportedSpaces, space)
+			worker.mu.Unlock()
 			return nil
+		}
+		worker.mu.Lock()
+		memo, skipped := worker.unsupportedSpaces[space]
+		worker.mu.Unlock()
+		if skipped && memo.checksum == source.ManifestChecksum {
+			// Avoid churning build claims/abandons every scan tick while the
+			// space's unsupported source membership is unchanged.
+			return memo.err
 		}
 	}
 	jobs.ReportBusy(ctx, true)
 	defer jobs.ReportBusy(ctx, false)
-	_, err = worker.Rebuild(ctx, space)
-	if err == nil || errors.Is(err, store.ErrNotFound) {
+	_, rebuildErr := worker.Rebuild(ctx, space)
+	if rebuildErr == nil || errors.Is(rebuildErr, store.ErrNotFound) {
+		worker.mu.Lock()
+		delete(worker.unsupportedSpaces, space)
+		worker.mu.Unlock()
 		// Only a published or retired head is progress. A space that keeps
 		// failing must not keep Settle polling.
 		worker.rebuilt.Store(true)
+	} else if errors.Is(rebuildErr, store.ErrVectorIndexSpaceUnsupported) && err == nil {
+		worker.mu.Lock()
+		worker.unsupportedSpaces[space] = unsupportedSpaceMemo{checksum: source.ManifestChecksum, err: rebuildErr}
+		worker.mu.Unlock()
 	}
-	return err
+	return rebuildErr
 }

@@ -471,29 +471,29 @@ all retained IDs and restore that exact counter in the import transaction;
 Value validation and immutable-record rules belong to the Go mutation paths;
 these tables alone do not provide a complete writable store.
 
-The vector index's Kit tables need pgvector, so they are not in the canonical
-DDL or the migration chain. After migrations, setup runs
-`CREATE EXTENSION IF NOT EXISTS vector` inside a savepoint and, when the
-extension exists, applies `pgschema/vector_store.sql` into the vault schema.
-A server without pgvector still sets up and opens; the Store then reports
-`ErrVectorIndexBackendUnavailable`, and semantic search reports
-`vector_backend_unavailable`. Kit's pgvector store creates a
-`vector_store_chunks_g<id>` table with a fixed-length `halfvec` column and an
-HNSW index when the worker registers a generation, and drops it on reclaim.
-The runtime role runs that DDL, so `GrantPostgresRuntime` grants it schema
-`CREATE` and `REFERENCES` on `vector_index_sets`, and scopes table/routine
-grants to objects owned by the schema owner so re-running grants skips
-runtime-owned chunk tables. Owner sessions (`Setup`, `GrantPostgresRuntime`,
-primary initialization, and logical metadata import) pin
-`search_path = pg_catalog, pg_temp` and explicitly schema-qualify catalog
-tables, and logical import rejects non-owner objects in the target schema.
-`vector_index_sets` is Kit's documents table and is
-part of the canonical DDL, so catalog validation does not depend on the
-extension. See [Vector index](../architecture/document-processing.md#vector-index)
-for the behavior.
+The vector index's Kit tables need pgvector 0.8.0 or later, so they are not in
+the canonical DDL or the migration chain. After migrations, setup checks for an
+installed `vector` extension (and, if absent, tries `CREATE EXTENSION IF NOT
+EXISTS vector WITH SCHEMA public` inside a savepoint so it never installs into
+`pg_catalog`). When pgvector 0.8.0+ is present, setup creates the owner-owned
+companion `<schema>_vectors` schema and applies `pgschema/vector_store.sql`
+into the vault metadata schema. A server without pgvector 0.8.0+ still sets up
+and opens; the Store then reports `ErrVectorIndexBackendUnavailable`, and
+semantic search reports `vector_backend_unavailable`. Kit's pgvector store
+creates each generation's `vector_store_chunks_g<id>` table (fixed-length
+`halfvec` column and HNSW index) inside `<schema>_vectors`, and drops it on
+reclaim. `GrantPostgresRuntime` grants the runtime role `USAGE` and `CREATE`
+only on `<schema>_vectors` (plus `REFERENCES` on `<schema>.vector_index_sets`)
+while leaving the metadata schema itself free of runtime `CREATE` privileges.
+Owner sessions never place `<schema>_vectors` on `search_path`.
+`vector_index_sets` is Kit's documents table and is part of the canonical DDL,
+so catalog validation does not depend on the extension. See
+[Vector index](../architecture/document-processing.md#vector-index) for the
+behavior.
 
 `Validate` only reads. Its runtime role must be separate from the owner, unable
-to assume the owner role, and lack identity-table write privileges. Validation checks the current role and every role the session login
+to assume the owner role, unable to create objects in the metadata schema, and
+lack identity-table write privileges. Validation checks the current role and every role the session login
 can assume, including indirect memberships. `NOINHERIT` alone does not prevent
 `SET ROLE`; PostgreSQL's [role privilege checks](https://www.postgresql.org/docs/16/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
 resolve those grants. The operator provisions both roles. `Setup` and
@@ -2736,6 +2736,18 @@ The analyzers cannot read durations in configuration text, such as an
 `idle_timeout` written to `config.toml`. The same rule applies to them. A
 budget of one second or more may bound a hung test, but the test must never
 wait for it to expire.
+
+`make lint` also runs kit's `benchtest` analyzer. In a `Test*` function it
+reports loops of 1,000 or more iterations, SQL generators of 1,000 or more rows,
+wall-clock timing assertions, and process memory probes. Measure speed and
+allocations in a `Benchmark*` function instead.
+
+To cover a limit with a small fixture, lower the limit for that test. Give the
+code an unexported helper that takes the limit, or a field on `store.Store` or
+the runner where zero means the production default. Add an exported
+`Set*ForTest` method only when a test in another package needs the override.
+Build large inputs with `slices.Repeat`, `bytes.Repeat`, `strings.Repeat`, or
+`make`, which the analyzer does not treat as loops.
 
 ## Verification contract
 

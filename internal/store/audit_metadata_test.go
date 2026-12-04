@@ -181,8 +181,9 @@ func TestAuditAuthorityImportRejectsUntrustedScopeCounts(t *testing.T) {
 	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
 	original := firstAuditScopeMetadataRecord(t, exported.Bytes())
 
-	scopes := make([]any, 0, MaxAuditEvidenceScopes)
-	for index := range MaxAuditEvidenceScopes {
+	const maxScopes = 16
+	scopes := make([]any, 0, maxScopes)
+	for index := range maxScopes {
 		scope := original
 		scope.ScopeID = fmt.Sprintf("10000000-0000-4000-8000-%012x", index)
 		scope.EnableOperationID = fmt.Sprintf("20000000-0000-4000-8000-%012x", index)
@@ -192,10 +193,11 @@ func TestAuditAuthorityImportRejectsUntrustedScopeCounts(t *testing.T) {
 	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
+	restored.maxAuditEvidenceScopes = maxScopes
 	originalVaultID := restored.VaultID()
 
 	err = restored.ImportMetadata(t.Context(), bytes.NewReader(input))
-	require.ErrorContains(t, err, "maximum 1000")
+	require.ErrorContains(t, err, fmt.Sprintf("maximum %d", maxScopes))
 	assert.Equal(t, originalVaultID, restored.VaultID())
 	var nodes, scopeCount int64
 	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT

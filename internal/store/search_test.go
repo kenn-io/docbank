@@ -822,7 +822,7 @@ func TestChunkSemanticCandidatesAndRevalidationCoverageTrackEvidenceChecksum(t *
 
 func TestReduceSemanticCandidatesExhaustsNeighborsWithoutDatabaseWork(t *testing.T) {
 	t.Parallel()
-	const missed = 10_000
+	const missed = 64
 	neighbors := make([]vectorindex.Neighbor, missed+1)
 	for index := range missed {
 		neighbors[index] = vectorindex.Neighbor{

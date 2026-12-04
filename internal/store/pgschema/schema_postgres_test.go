@@ -163,6 +163,7 @@ func TestRuntimeCannotChangeSchema(t *testing.T) {
 	_, err = Validate(t.Context(), setup, cfg)
 	require.Error(t, err, "the owner must not be accepted as a runtime credential")
 	for _, tc := range []struct{ name, grant, revoke string }{
+		{"schema create", "GRANT CREATE ON SCHEMA documents TO ", "REVOKE CREATE ON SCHEMA documents FROM "},
 		{"identity write", "GRANT UPDATE ON documents.vault_metadata TO ", "REVOKE UPDATE ON documents.vault_metadata FROM "},
 		{"identity column write", "GRANT UPDATE(vault_uid) ON documents.vault_metadata TO ", "REVOKE UPDATE(vault_uid) ON documents.vault_metadata FROM "},
 		{"owner membership", "GRANT " + quotedOwner + " TO ", "REVOKE " + quotedOwner + " FROM "},
@@ -377,4 +378,28 @@ func TestSetupCancellationDoesNotPublish(t *testing.T) {
 	require.NoError(t, tx.Rollback())
 	_, err = Setup(t.Context(), db, cfg)
 	require.NoError(t, err)
+}
+
+func TestSetupUsesPreinstalledVectorExtensionInCustomSchema(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, owner := pgtest.NewDatabase(t)
+	var available bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name='vector')`).Scan(&available))
+	if !available {
+		t.Skip("pgvector extension not available on test server")
+	}
+	_, err := db.ExecContext(ctx, `CREATE SCHEMA extensions; CREATE EXTENSION vector WITH SCHEMA extensions`)
+	require.NoError(t, err)
+	cfg := Config{Schema: "documents", SchemaOwner: owner}
+	_, err = setupFreshSchema(t, db, cfg)
+	require.NoError(t, err)
+	var extSchema string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector'`).Scan(&extSchema))
+	assert.Equal(t, "extensions", extSchema, "setup must keep preinstalled pgvector in its existing schema")
+	var chunksSchemaExists, generationsExists bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='documents_vectors')`).Scan(&chunksSchemaExists))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT to_regclass('documents.vector_store_generations') IS NOT NULL`).Scan(&generationsExists))
+	assert.True(t, chunksSchemaExists, "setup must create companion <schema>_vectors schema")
+	assert.True(t, generationsExists, "setup must install vector_store_generations table")
 }

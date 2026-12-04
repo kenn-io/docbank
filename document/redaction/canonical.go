@@ -10,20 +10,24 @@ import (
 )
 
 func DecodeTextMap(raw []byte) (TextMap, string, error) {
+	return decodeTextMapWithWorkLimit(raw, maxResolveWork)
+}
+
+func decodeTextMapWithWorkLimit(raw []byte, workLimit int) (TextMap, string, error) {
 	if int64(len(raw)) > maxResolveMapBytes {
 		return TextMap{}, "", mapProblem("aligned-text bytes exceed bounds")
 	}
 	value, err := canonical.DecodeWith(raw, func(value TextMap) ([]byte, error) {
-		if err := ValidateTextMapBounds(value); err != nil {
+		if err := validateTextMapBoundsWithWorkLimit(value, workLimit); err != nil {
 			return nil, err
 		}
-		encoded, _, err := CanonicalTextMap(value)
+		encoded, _, err := canonicalTextMapWithWorkLimit(value, workLimit)
 		return encoded, err
 	})
 	if err != nil {
 		return TextMap{}, "", err
 	}
-	_, checksum, err := CanonicalTextMap(value)
+	_, checksum, err := canonicalTextMapWithWorkLimit(value, workLimit)
 	if err != nil {
 		return TextMap{}, "", err
 	}
@@ -100,7 +104,11 @@ func CanonicalResolved(value Resolved) ([]byte, string, error) {
 // CanonicalTextMap returns the self-digest-free canonical payload and digest.
 // Producers use it once after canonical ordering; validators recompute it.
 func CanonicalTextMap(value TextMap) ([]byte, string, error) {
-	if err := ValidateTextMapBounds(value); err != nil {
+	return canonicalTextMapWithWorkLimit(value, maxResolveWork)
+}
+
+func canonicalTextMapWithWorkLimit(value TextMap, workLimit int) ([]byte, string, error) {
+	if err := validateTextMapBoundsWithWorkLimit(value, workLimit); err != nil {
 		return nil, "", err
 	}
 	value = NormalizeTextMap(value)

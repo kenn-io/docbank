@@ -1040,17 +1040,23 @@ func TestRetainMediaAuthorityVersionsBatchesCheckoutHolds(t *testing.T) {
 			require.NoError(t, err)
 			_, _, _, err = s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 			require.NoError(t, err)
+			const (
+				batchSize = 4
+				extra     = 15
+			)
 			candidates := map[string]bool{node.CurrentVersionID: true}
-			for i := range 12000 {
-				candidates[fmt.Sprintf("candidate-%05d", i)] = true
+			// "-" sorts before every hex digit, so the held UUID always lands
+			// in the last batch.
+			for i := range extra {
+				candidates[fmt.Sprintf("-candidate-%05d", i)] = true
 			}
 			retained := map[string]bool{}
 			tx, err := s.db.BeginTx(t.Context(), nil)
 			require.NoError(t, err)
 			defer func() { _ = tx.Rollback() }()
-			require.NoError(t, retainMediaAuthorityVersionsTx(t.Context(), tx, candidates, retained))
+			require.NoError(t, retainMediaAuthorityVersionsWithBatchSizeTx(t.Context(), tx, candidates, retained, batchSize))
 			require.Equal(t, map[string]bool{node.CurrentVersionID: true}, retained)
-			require.Len(t, candidates, 12000)
+			require.Len(t, candidates, extra)
 			require.NotContains(t, candidates, node.CurrentVersionID)
 		})
 	}

@@ -245,7 +245,7 @@ func checkPhotoReviewRetainedVectorsPostgres(t *testing.T) {
 	require.NoError(t, err)
 	// An index that lost its vectors falls back to capture-time grouping.
 	var chunks string
-	require.NoError(t, setup.QueryRowContext(ctx, `SELECT 'documents.vector_store_chunks_g'||id FROM documents.vector_store_generations WHERE state='active'`).Scan(&chunks))
+	require.NoError(t, setup.QueryRowContext(ctx, `SELECT 'documents_vectors.vector_store_chunks_g'||id FROM documents.vector_store_generations WHERE state='active'`).Scan(&chunks))
 	_, err = setup.ExecContext(ctx, `DELETE FROM `+chunks)
 	require.NoError(t, err)
 	groups, unavailable, _, _, err = s.PhotoStackGroups(ctx, ids, false, "")

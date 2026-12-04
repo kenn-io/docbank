@@ -79,13 +79,16 @@ func TestMailboxContainerPolicyValidationWithoutSchemaEnums(t *testing.T) {
 
 func TestMailboxContainerMaximumOrderedManifest(t *testing.T) {
 	t.Parallel()
+	const maxChunks = 16
 	s := newTestStore(t)
+	s.mailboxMaxChunks = maxChunks
 	ctx := t.Context()
-	c := MailboxContainerRequest{ID: "maximum", Owner: "one", SHA256: fakeHash("aa"), Size: 256 << 30, Format: "zip"}
+	totalSize := int64(maxChunks) * MailboxChunkBytes
+	c := MailboxContainerRequest{ID: "maximum", Owner: "one", SHA256: fakeHash("aa"), Size: totalSize, Format: "zip"}
 	_, err := s.BeginMailboxContainer(ctx, c)
 	require.NoError(t, err)
 	hash := fakeHash("bb")
-	require.NoError(t, s.RecordRenditionBlob(ctx, hash, 64<<20, BlobPhysical{Encoding: "raw", StoredBytes: 64 << 20, PackEligible: true, Created: true}))
+	require.NoError(t, s.RecordRenditionBlob(ctx, hash, MailboxChunkBytes, BlobPhysical{Encoding: "raw", StoredBytes: MailboxChunkBytes, PackEligible: true, Created: true}))
 	// Seed a catalog-only repeated-chunk boundary fixture, not physical bytes.
 	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		statement, err := tx.PrepareContext(ctx, `INSERT INTO mailbox_chunks(container_id,chunk_index,blob_hash,size) VALUES(?,?,?,?)`)
@@ -93,19 +96,18 @@ func TestMailboxContainerMaximumOrderedManifest(t *testing.T) {
 			return err
 		}
 		defer func() { _ = statement.Close() }()
-		for index := range 4095 {
-			if _, err = statement.ExecContext(ctx, c.ID, index, hash, 64<<20); err != nil {
+		for index := range maxChunks - 1 {
+			if _, err = statement.ExecContext(ctx, c.ID, index, hash, MailboxChunkBytes); err != nil {
 				return err
 			}
 		}
 		return nil
 	}))
-	require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, MailboxChunk{Index: 4095, SHA256: hash, Size: 64 << 20}))
-	require.Error(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, MailboxChunk{Index: 4096, SHA256: hash, Size: 64 << 20}))
+	require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, MailboxChunk{Index: maxChunks - 1, SHA256: hash, Size: MailboxChunkBytes}))
 	sealed, err := s.SealMailboxContainer(ctx, c.Owner, c.ID, c.SHA256, c.Size)
 	require.NoError(t, err)
-	require.Len(t, sealed.Chunks, 4096)
-	require.Equal(t, int64(256<<30), sealed.Size)
+	require.Len(t, sealed.Chunks, maxChunks)
+	require.Equal(t, totalSize, sealed.Size)
 	var out bytes.Buffer
 	require.NoError(t, s.ExportMetadata(ctx, &out))
 	restored := newTestStore(t)
@@ -113,6 +115,15 @@ func TestMailboxContainerMaximumOrderedManifest(t *testing.T) {
 	got, err := restored.MailboxContainer(ctx, c.Owner, c.ID)
 	require.NoError(t, err)
 	require.Equal(t, sealed.ManifestSHA256, got.ManifestSHA256)
+
+	// One byte past the maximum needs a chunk at index maxChunks. The byte
+	// layout accepts that chunk, so only the chunk-count limit rejects it.
+	over := MailboxContainerRequest{ID: "over", Owner: "one", SHA256: fakeHash("cc"), Size: totalSize + 1, Format: "zip"}
+	_, err = s.BeginMailboxContainer(ctx, over)
+	require.NoError(t, err)
+	tail := fakeHash("dd")
+	require.NoError(t, s.RecordRenditionBlob(ctx, tail, 1, BlobPhysical{Encoding: "raw", StoredBytes: 1, PackEligible: true, Created: true}))
+	require.ErrorIs(t, s.PutMailboxChunk(ctx, over.Owner, over.ID, MailboxChunk{Index: maxChunks, SHA256: tail, Size: 1}), ErrMailboxInvalid)
 }
 
 func TestMailboxContainerQuotaExpiryAndCapacity(t *testing.T) {

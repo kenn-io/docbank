@@ -440,7 +440,7 @@ func (s *Store) decidePhotoFaceTx(ctx context.Context, tx *sql.Tx, versionID str
 		return PhotoFaceDecisionReceipt{}, err
 	}
 	if request.Action == faceDecisionReject {
-		if err = requirePhotoFaceRejectionBound(ctx, tx, face.FaceID, versionID, ""); err != nil {
+		if err = requirePhotoFaceRejectionBound(ctx, tx, face.FaceID, versionID, "", s.photoFaceRejectionLimit()); err != nil {
 			return PhotoFaceDecisionReceipt{}, err
 		}
 	}
@@ -586,7 +586,14 @@ func keyFaceVersionTx(ctx context.Context, tx *sql.Tx, personID, fallback string
 	return versionID, nil
 }
 
-func requirePhotoFaceRejectionBound(ctx context.Context, tx metadataQuerier, faceID, versionID, candidateID string) error {
+func (s *Store) photoFaceRejectionLimit() int {
+	if s.photoFaceMaxRejections > 0 {
+		return s.photoFaceMaxRejections
+	}
+	return maxPhotoFaceRejections
+}
+
+func requirePhotoFaceRejectionBound(ctx context.Context, tx metadataQuerier, faceID, versionID, candidateID string, limit int) error {
 	var exceeded bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT m.face_id FROM person_candidate_faces m
@@ -595,8 +602,8 @@ func requirePhotoFaceRejectionBound(ctx context.Context, tx metadataQuerier, fac
 		WHERE (($1='' AND $2='' AND $3='') OR (m.face_id=$4 AND ($5='' OR m.content_version_id=$6)) OR EXISTS(
 			SELECT 1 FROM person_candidate_faces target WHERE target.candidate_id=$7 AND target.face_id=m.face_id AND target.content_version_id=m.content_version_id
 		)) AND c.state='rejected'
-		GROUP BY m.face_id,m.content_version_id HAVING COUNT(DISTINCT c.suggested_person_id)>1000
-	)`, faceID, versionID, candidateID, faceID, versionID, versionID, candidateID).Scan(&exceeded)
+		GROUP BY m.face_id,m.content_version_id HAVING COUNT(DISTINCT c.suggested_person_id)>$8
+	)`, faceID, versionID, candidateID, faceID, versionID, versionID, candidateID, limit).Scan(&exceeded)
 	if err != nil {
 		return err
 	}
@@ -1077,7 +1084,7 @@ func (s *Store) readFaceDecisionsQuery(ctx context.Context, tx *sql.Tx, faces []
 		if personID == "" {
 			faces[i].Dismissed = true
 		} else {
-			if len(faces[i].RejectedPersonIDs) == 1000 {
+			if len(faces[i].RejectedPersonIDs) == maxPhotoFaceRejections {
 				return ErrInvalidPhotoFace
 			}
 			faces[i].RejectedPersonIDs = append(faces[i].RejectedPersonIDs, personID)
@@ -1206,7 +1213,7 @@ func (s *Store) clearNamedFaceCandidatesTx(ctx context.Context, tx *sql.Tx, befo
 			return e
 		}
 		if c.State == personCandidateStateOpen && existing.State == "superseded" {
-			_, full, err := openPersonCandidateCount(ctx, tx)
+			_, full, err := s.openPersonCandidateCount(ctx, tx)
 			if err != nil {
 				return err
 			}

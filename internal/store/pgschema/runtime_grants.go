@@ -45,9 +45,6 @@ func GrantRuntime(ctx context.Context, db *sql.DB, c Config, role string) error 
 	}
 	schemaIdent := pgx.Identifier{c.Schema}.Sanitize()
 	roleIdent := pgx.Identifier{role}.Sanitize()
-	if err := grantOwnedObjects(ctx, tx, c.Schema, c.SchemaOwner, schemaIdent, roleIdent); err != nil {
-		return fmt.Errorf("apply postgres runtime grants: %w", err)
-	}
 	grants := strings.NewReplacer(
 		"{{schema}}", schemaIdent,
 		"{{role}}", roleIdent,
@@ -55,80 +52,37 @@ func GrantRuntime(ctx context.Context, db *sql.DB, c Config, role string) error 
 	if _, err := tx.ExecContext(ctx, grants); err != nil {
 		return fmt.Errorf("apply postgres runtime grants: %w", err)
 	}
+	if err := grantVectorChunksSchema(ctx, tx, c, schemaIdent, roleIdent); err != nil {
+		return fmt.Errorf("apply postgres vector chunks grants: %w", err)
+	}
 	return tx.Commit()
 }
 
-// grantOwnedObjects grants table DML and routine execution only on catalog
-// objects owned by the schema owner. Blanket ON ALL TABLES/ROUTINES IN SCHEMA
-// fails once the runtime login creates generation-scoped pgvector chunk tables
-// (owned by the runtime role) in the same schema.
-func grantOwnedObjects(ctx context.Context, tx *sql.Tx, schema, owner, schemaIdent, roleIdent string) error {
-	tables, err := listOwnedTables(ctx, tx, schema, owner)
+// grantVectorChunksSchema grants USAGE and CREATE on the companion
+// <schema>_vectors schema (plus REFERENCES on vector_index_sets for chunk FKs)
+// when setup installed pgvector storage. The metadata schema itself never
+// grants CREATE to the runtime role.
+func grantVectorChunksSchema(ctx context.Context, tx *sql.Tx, c Config, schemaIdent, roleIdent string) error {
+	vectorSchema := VectorSchema(c.Schema)
+	var owner string
+	err := tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname=$1`, vectorSchema).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	for _, table := range tables {
-		stmt := fmt.Sprintf("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s.%s TO %s",
-			schemaIdent, pgx.Identifier{table}.Sanitize(), roleIdent)
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return err
-		}
+	if owner != c.SchemaOwner {
+		return fmt.Errorf("vector chunks schema %q is owned by %q", vectorSchema, owner)
 	}
-	routines, err := listOwnedRoutines(ctx, tx, schema, owner)
-	if err != nil {
+	vectorIdent := pgx.Identifier{vectorSchema}.Sanitize()
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`GRANT USAGE, CREATE ON SCHEMA %s TO %s`, vectorIdent, roleIdent)); err != nil {
 		return err
 	}
-	for _, sig := range routines {
-		stmt := fmt.Sprintf("GRANT EXECUTE ON ROUTINE %s TO %s", sig, roleIdent)
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return err
-		}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`GRANT REFERENCES ON %s.vector_index_sets TO %s`, schemaIdent, roleIdent)); err != nil {
+		return err
 	}
 	return nil
-}
-
-func listOwnedTables(ctx context.Context, tx *sql.Tx, schema, owner string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT c.relname::text
-		FROM pg_catalog.pg_class c
-		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-		JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
-		WHERE n.nspname = $1 AND r.rolname::text = $2 AND c.relkind IN ('r','p','v','m','f')
-		ORDER BY c.relname`, schema, owner)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var tables []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		tables = append(tables, name)
-	}
-	return tables, rows.Err()
-}
-
-func listOwnedRoutines(ctx context.Context, tx *sql.Tx, schema, owner string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT p.oid::regprocedure::text
-		FROM pg_catalog.pg_proc p
-		JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-		JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
-		WHERE n.nspname = $1 AND r.rolname::text = $2
-		ORDER BY p.oid`, schema, owner)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var routines []string
-	for rows.Next() {
-		var sig string
-		if err := rows.Scan(&sig); err != nil {
-			return nil, err
-		}
-		routines = append(routines, sig)
-	}
-	return routines, rows.Err()
 }
 
 func validateRuntimeGrantTarget(ctx context.Context, tx *sql.Tx, c Config, role string) error {

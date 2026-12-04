@@ -935,7 +935,7 @@ func (s *Store) ReclaimVectorIndexGenerations(ctx context.Context, at time.Time)
 			return nil
 		})
 	})
-	if err != nil || len(generations) == 0 {
+	if err != nil {
 		return 0, err
 	}
 	backend, err := s.vectorStore(ctx)
@@ -966,6 +966,34 @@ func (s *Store) ReclaimVectorIndexGenerations(ctx context.Context, at time.Time)
 		})
 		if err != nil {
 			return removed, err
+		}
+	}
+	// Also drop any orphaned non-retired Kit generation rows that no longer
+	// have a matching vector_index_generations record (for example after an
+	// interrupted cleanup). Kit retains retired tombstone rows intentionally,
+	// so filter to live states. PrepareVectorIndexUpdate always commits
+	// vector_index_generations before registering with Kit, so a Kit-only
+	// generation cannot belong to a live build.
+	if backend != nil {
+		var orphans []string
+		if err := queryRows(ctx, s.db, `SELECT k.gen_key FROM vector_store_generations k
+			WHERE k.state<>$1
+			  AND NOT EXISTS(SELECT 1 FROM vector_index_generations g WHERE g.generation_id=k.gen_key)
+			ORDER BY k.gen_key`, []any{string(vector.StateRetired)}, func(rows *sql.Rows) error {
+			var genKey string
+			if err := rows.Scan(&genKey); err != nil {
+				return err
+			}
+			orphans = append(orphans, genKey)
+			return nil
+		}); err != nil {
+			return removed, fmt.Errorf("listing orphaned vector store generations: %w", err)
+		}
+		for _, orphan := range orphans {
+			if err := backend.reclaim(ctx, orphan); err != nil {
+				return removed, fmt.Errorf("reclaiming orphaned vector store generation %s: %w", orphan, err)
+			}
+			removed++
 		}
 	}
 	return removed, nil
@@ -1070,9 +1098,30 @@ func (s *Store) ReplaceVectorIndexUnavailableCoverage(ctx context.Context, cover
 
 // VectorIndexPublicationPending reports work the recurring publisher can finish.
 // Missing payloads already reported for this exact source require external
-// re-embedding, so they do not keep background work active indefinitely.
+// re-embedding, and spaces exceeding backend index limits cannot be indexed,
+// so neither keeps background work active indefinitely.
 func (s *Store) VectorIndexPublicationPending(ctx context.Context, space string) (bool, error) {
-	if available, err := s.VectorIndexAvailable(ctx); err != nil || !available {
+	backend, err := s.vectorStore(ctx)
+	if errors.Is(err, ErrVectorIndexBackendUnavailable) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	vecSpace, err := loadVectorSpaceTx(ctx, s.db, space)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	model, err := vectorStoreModel(vecSpace)
+	if err != nil {
+		return false, err
+	}
+	if err := backend.validateSpaceShape(model); errors.Is(err, ErrVectorIndexSpaceUnsupported) {
+		return false, nil
+	} else if err != nil {
 		return false, err
 	}
 	source, err := s.CaptureVectorIndexSource(ctx, space)

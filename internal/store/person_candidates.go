@@ -182,7 +182,7 @@ func (s *Store) retainPersonCandidate(ctx context.Context, tx *sql.Tx, candidate
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM person_match_candidates WHERE state='open'`).Scan(&openCount); err != nil {
 		return PersonMatchCandidate{}, false, err
 	}
-	if !terminal && openCount >= maxOpenPersonCandidates {
+	if !terminal && openCount >= s.openPersonCandidateLimit() {
 		return PersonMatchCandidate{}, false, nil
 	}
 	if candidate.CandidateID == "" {
@@ -269,6 +269,18 @@ func (s *Store) PersonCandidates(ctx context.Context, state string, limit, offse
 	return candidates, total, rows.Err()
 }
 
+// SetMaxOpenPersonCandidatesForTest overrides the open person candidate cap for tests.
+func (s *Store) SetMaxOpenPersonCandidatesForTest(limit int) {
+	s.maxOpenPersonCandidates = limit
+}
+
+func (s *Store) openPersonCandidateLimit() int64 {
+	if s.maxOpenPersonCandidates > 0 {
+		return int64(s.maxOpenPersonCandidates)
+	}
+	return maxOpenPersonCandidates
+}
+
 func (s *Store) OpenPersonCandidateCount(ctx context.Context) (int64, bool, error) {
 	var count int64
 	var full bool
@@ -279,18 +291,18 @@ func (s *Store) OpenPersonCandidateCount(ctx context.Context) (int64, bool, erro
 		}
 		var global int64
 		e = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(CASE WHEN `+visible+` THEN 1 ELSE 0 END),0) FROM person_match_candidates WHERE state='open'`).Scan(&global, &count)
-		full = global >= maxOpenPersonCandidates
+		full = global >= s.openPersonCandidateLimit()
 		return e
 	})
 	return count, full, err
 }
 
-func openPersonCandidateCount(ctx context.Context, q metadataQuerier) (int64, bool, error) {
+func (s *Store) openPersonCandidateCount(ctx context.Context, q metadataQuerier) (int64, bool, error) {
 	var count int64
 	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM person_match_candidates WHERE state='open'`).Scan(&count); err != nil {
 		return 0, false, err
 	}
-	return count, count >= maxOpenPersonCandidates, nil
+	return count, count >= s.openPersonCandidateLimit(), nil
 }
 
 func (s *Store) DecidePersonCandidate(ctx context.Context, reader RenditionBlobReader, decision CandidateDecision) (PersonMatchCandidate, error) {
@@ -467,7 +479,7 @@ func (s *Store) DecidePersonCandidate(ctx context.Context, reader RenditionBlobR
 			}
 		}
 		if candidate.Reason == personCandidateReasonFaceMatch && state == personCandidateStateRejected {
-			if err := requirePhotoFaceRejectionBound(ctx, tx, "", "", candidate.CandidateID); err != nil {
+			if err := requirePhotoFaceRejectionBound(ctx, tx, "", "", candidate.CandidateID, s.photoFaceRejectionLimit()); err != nil {
 				return err
 			}
 		}

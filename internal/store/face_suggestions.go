@@ -211,7 +211,7 @@ func (s *Store) ReplaceFaceSuggestions(ctx context.Context, captured FaceMatchin
 				}
 			}
 			if opened.State == "superseded" || opened.State == "linked" {
-				_, full, err := openPersonCandidateCount(ctx, tx)
+				_, full, err := s.openPersonCandidateCount(ctx, tx)
 				if err != nil {
 					return err
 				}

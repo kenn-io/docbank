@@ -300,16 +300,22 @@ func TestLocalTextIdleStopsCatalogScansAndWakesOnWrite(t *testing.T) {
 
 func TestLocalTextSkipsIneligibleSweepAndPrunesAbsentInputs(t *testing.T) {
 	t.Parallel()
+	const (
+		pageSize  = 16
+		batchSize = 10
+		extra     = 24
+	)
 	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	setup.pageSize = pageSize
 	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
 	require.NoError(t, err)
-	for i := range 1029 {
+	for i := range extra {
 		_, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("ineligible-%04d.pdf", i), version.BlobHash, version.Size, "application/pdf")
 		require.NoError(t, err)
 	}
 	count, after := 0, ""
 	for {
-		targets, err := setup.targets(t.Context(), after, 50)
+		targets, err := setup.targets(t.Context(), after, batchSize)
 		require.NoError(t, err)
 		if len(targets) == 0 {
 			break
@@ -319,15 +325,15 @@ func TestLocalTextSkipsIneligibleSweepAndPrunesAbsentInputs(t *testing.T) {
 		}
 		count += len(targets)
 		after = targets[len(targets)-1].ContentVersionID
-		if len(targets) < 50 {
-			targets, err := setup.targets(t.Context(), after, 50)
+		if len(targets) < batchSize {
+			targets, err := setup.targets(t.Context(), after, batchSize)
 			require.NoError(t, err)
 			require.Empty(t, targets, "the last examined cursor stays at the end of the sweep")
 			break
 		}
 	}
-	require.Equal(t, 1030, count)
-	targets, err := setup.targets(t.Context(), "", 50)
+	require.Equal(t, extra+1, count)
+	targets, err := setup.targets(t.Context(), "", batchSize)
 	require.NoError(t, err)
 	require.Empty(t, targets, "a fully ineligible sweep lets the lane idle")
 	node, err := fixture.catalog.NodeByID(t.Context(), version.NodeID)

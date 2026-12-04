@@ -39,8 +39,16 @@ func (h watchScanHints) matches(ref string) bool {
 
 type watchHintAccumulator struct {
 	root      string
+	maxHints  int
 	dirty     map[string]struct{}
 	reconcile bool
+}
+
+func (a *watchHintAccumulator) hintLimit() int {
+	if a.maxHints > 0 {
+		return a.maxHints
+	}
+	return maxWatchHints
 }
 
 // Add accepts only names under the pinned root. A root-level or unmappable
@@ -65,7 +73,7 @@ func (a *watchHintAccumulator) Add(name string) {
 		a.dirty = make(map[string]struct{})
 	}
 	a.dirty[ref] = struct{}{}
-	if len(a.dirty) > maxWatchHints {
+	if len(a.dirty) > a.hintLimit() {
 		a.dirty = nil
 		a.reconcile = true
 	}

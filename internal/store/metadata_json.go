@@ -43,14 +43,14 @@ func (d metadataJSONDialect) number(expression, path string) string {
 func (d metadataJSONDialect) receiptArray(path string) string {
 	expression := d.receiptColumn("r")
 	if d.postgres {
-		return "pg_catalog.jsonb_array_elements(" + expression + "::pg_catalog.jsonb #> '{" + strings.ReplaceAll(path, ".", ",") + "}')"
+		return "jsonb_array_elements(" + expression + "::jsonb #> '{" + strings.ReplaceAll(path, ".", ",") + "}')"
 	}
 	return "json_each(" + expression + ",'$." + path + "')"
 }
 
 func (d metadataJSONDialect) kind(expression, path string) string {
 	if d.postgres {
-		return "pg_catalog.jsonb_typeof(" + expression + "::pg_catalog.jsonb #> '{" + strings.ReplaceAll(path, ".", ",") + "}')"
+		return "jsonb_typeof(" + expression + "::jsonb #> '{" + strings.ReplaceAll(path, ".", ",") + "}')"
 	}
 	return "json_type(" + expression + ",'$." + path + "')"
 }
@@ -65,7 +65,7 @@ func (d metadataJSONDialect) maximum() string {
 // arrayValues expands a JSON array parameter. Callers use [] for an empty set.
 func (d metadataJSONDialect) arrayValues(parameter string) string {
 	if d.postgres {
-		return "pg_catalog.jsonb_array_elements_text(CAST(" + parameter + " AS pg_catalog.jsonb)) AS items(value)"
+		return "jsonb_array_elements_text(CAST(" + parameter + " AS jsonb)) AS items(value)"
 	}
 	return "json_each(" + parameter + ")"
 }
@@ -73,7 +73,7 @@ func (d metadataJSONDialect) arrayValues(parameter string) string {
 // originalFileWaiter excludes jobs that disclose a derived photo artifact.
 func (d metadataJSONDialect) originalFileWaiter() string {
 	if d.postgres {
-		return `NOT EXISTS(SELECT 1 FROM pg_catalog.json_array_elements(w.input_classes_json::pg_catalog.json) AS items(value) WHERE value::text='"derived_upload"')`
+		return `NOT EXISTS(SELECT 1 FROM json_array_elements(w.input_classes_json::json) AS items(value) WHERE value::text='"derived_upload"')`
 	}
 	return "NOT EXISTS(SELECT 1 FROM " + d.arrayValues("w.input_classes_json") + " WHERE value='derived_upload')"
 }
@@ -82,7 +82,7 @@ func (d metadataJSONDialect) originalFileWaiter() string {
 func (d metadataJSONDialect) byteText(path string) string {
 	text := d.text("value", path)
 	if d.postgres {
-		return "pg_catalog.decode(" + text + ",'hex')"
+		return "decode(" + text + ",'hex')"
 	}
 	return text
 }

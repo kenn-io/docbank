@@ -339,12 +339,14 @@ func TestPDFTextRunnerSkipPolicy(t *testing.T) {
 				require.NoError(t, err)
 				require.False(t, pending)
 			case "cap":
-				runner.skips = make(map[string]bool, localTextSkipLimit)
-				for i := range localTextSkipLimit {
+				const limit = 16
+				runner.skipLimit = limit
+				runner.skips = make(map[string]bool, limit)
+				for i := range limit {
 					runner.skips[strconv.Itoa(i)] = true
 				}
 				require.NoError(t, runner.process(t.Context(), item))
-				require.Len(t, runner.skips, localTextSkipLimit)
+				require.Len(t, runner.skips, limit)
 			}
 		})
 	}
