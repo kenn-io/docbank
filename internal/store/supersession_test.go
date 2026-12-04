@@ -208,6 +208,16 @@ func TestSupersessionDegreeLimit(t *testing.T) {
 	}
 }
 
+func seedSupersessionTree(t *testing.T, ctx context.Context, tx *sql.Tx, stmt *sql.Stmt, nodes []Node) {
+	t.Helper()
+	for i := 1; i < 4095; i++ {
+		now := nowRFC3339()
+		_, err := stmt.ExecContext(ctx, nodes[i].ID, nodes[(i-1)/2].ID, "", now)
+		require.NoError(t, err)
+		require.NoError(t, bumpRevisionTx(ctx, tx, nodes[(i-1)/2].ID, now))
+	}
+}
+
 // A binary tree stays within the degree limit at the node budget.
 func TestSupersessionNodeBudget(t *testing.T) {
 	t.Parallel()
@@ -227,11 +237,7 @@ func TestSupersessionNodeBudget(t *testing.T) {
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO node_supersessions(successor_node_id,predecessor_node_id,note,recorded_at) VALUES(?,?,?,?)`)
 	require.NoError(t, err)
 	defer func() { _ = stmt.Close() }()
-	for i := 1; i < 4095; i++ {
-		_, err = stmt.ExecContext(ctx, nodes[i].ID, nodes[(i-1)/2].ID, "", nowRFC3339())
-		require.NoError(t, err)
-		require.NoError(t, bumpRevisionTx(ctx, tx, nodes[(i-1)/2].ID, nowRFC3339()))
-	}
+	seedSupersessionTree(t, ctx, tx, stmt, nodes)
 	require.NoError(t, tx.Commit())
 
 	parent := nodes[2047]
