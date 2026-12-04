@@ -122,18 +122,24 @@ func TestGetPersonMCPFitsAssertionEnvelope(t *testing.T) {
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		return daemonconn.New(daemon.URL, "synthetic-key"), nil
 	}, func(*daemonconn.Connection) error { return nil })
+	// Each assertion's escaped note costs about 13 KiB of envelope, so a
+	// 40 KiB budget forces the 24 assertions across several pages.
+	const envelopeBudget = 40 << 10
+	validator := mustResolveSchema(catalogMap(toolCatalog(ServerOptions{}))["get_person"].OutputSchema)
 	var all []api.PhotoPersonAssertion
 	cursor := ""
+	pages := 0
 	for {
-		result, err := invokeReadTool(t.Context(), lease, "get_person", map[string]any{"person_id": detail.PersonID, "assertion_cursor": cursor})
+		arguments, err := json.Marshal(map[string]any{"person_id": detail.PersonID, "assertion_cursor": cursor})
+		require.NoError(t, err)
+		page, err := getPersonWithBudget(t.Context(), lease, arguments, envelopeBudget)
+		require.NoError(t, err)
+		pages++
+		result, err := boundedToolSuccess(validator, page, nil)
 		require.NoError(t, err)
 		wire, err := json.Marshal(result)
 		require.NoError(t, err)
-		require.Less(t, len(wire), maxToolResponseBytes)
-		raw, err := json.Marshal(result.StructuredContent)
-		require.NoError(t, err)
-		var page personDetailToolOutput
-		require.NoError(t, json.Unmarshal(raw, &page))
+		require.LessOrEqual(t, len(wire), envelopeBudget)
 		require.NotEmpty(t, page.Assertions)
 		all = append(all, page.Assertions...)
 		if !page.AssertionsTruncated {
@@ -143,6 +149,7 @@ func TestGetPersonMCPFitsAssertionEnvelope(t *testing.T) {
 		require.Equal(t, page.Assertions[len(page.Assertions)-1].AssertionID, page.AssertionsNextCursor)
 		cursor = page.AssertionsNextCursor
 	}
+	require.Greater(t, pages, 2)
 	require.Equal(t, detail.Assertions, all)
 }
 

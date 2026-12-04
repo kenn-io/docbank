@@ -133,7 +133,6 @@ func TestHTMLRejectsExcessiveParserComplexity(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"tokens":     strings.Repeat("<br>", limits.maxTokens+1),
-		"depth":      strings.Repeat("<div>", limits.maxDepth+1) + "body" + strings.Repeat("</div>", limits.maxDepth+1),
 		"attributes": "<p " + attributes.String() + ">body</p>",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -144,6 +143,17 @@ func TestHTMLRejectsExcessiveParserComplexity(t *testing.T) {
 	}
 	var out htmlOutput
 	require.NoError(t, sanitizeWithLimits(t.Context(), &out, []byte(strings.Repeat("<br>", limits.maxTokens-1)), document.EmailMessageV1{}, nil, nil, limits))
+
+	// The token budget must admit the nested fixture so only the depth guard
+	// can reject it. html.Parse adds html and body above the divs.
+	depthLimits := htmlComplexityLimits{maxTokens: 64, maxAttributes: 16, maxDepth: 8}
+	nested := func(divs int) []byte {
+		return []byte(strings.Repeat("<div>", divs) + "body" + strings.Repeat("</div>", divs))
+	}
+	var deep htmlOutput
+	require.ErrorContains(t, sanitizeWithLimits(t.Context(), &deep, nested(depthLimits.maxDepth+1), document.EmailMessageV1{}, nil, nil, depthLimits), "complexity limit")
+	var shallow htmlOutput
+	require.NoError(t, sanitizeWithLimits(t.Context(), &shallow, nested(4), document.EmailMessageV1{}, nil, nil, depthLimits))
 }
 
 func TestHTMLBoundsEscapingAndCIDBeforeAllocation(t *testing.T) {

@@ -145,17 +145,20 @@ func TestGetPhotoFacesMCPFitsRejectionEnvelope(t *testing.T) {
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		return daemonconn.New(daemon.URL, "synthetic-key"), nil
 	}, func(*daemonconn.Connection) error { return nil })
+	// Each face carries about 20 KiB of rejected IDs, so a 50 KiB budget
+	// forces the six faces across several pages.
+	const pageBudget = 50 << 10
 	var all []photoFaceToolItem
+	pages := 0
 	for offset := 0; ; {
-		result, err := invokeReadTool(t.Context(), lease, "get_photo_faces", map[string]any{"content_version_id": version, "offset": offset})
+		arguments, err := json.Marshal(map[string]any{"content_version_id": version, "offset": offset})
 		require.NoError(t, err)
-		wire, err := json.Marshal(result)
+		output, err := getPhotoFacesWithBudget(t.Context(), lease, arguments, pageBudget)
 		require.NoError(t, err)
-		require.Less(t, len(wire), maxToolResponseBytes)
-		raw, err := json.Marshal(result.StructuredContent)
+		pages++
+		encoded, err := json.Marshal(output)
 		require.NoError(t, err)
-		var output photoFacesToolOutput
-		require.NoError(t, json.Unmarshal(raw, &output))
+		require.LessOrEqual(t, len(encoded), pageBudget)
 		require.NotEmpty(t, output.Faces)
 		require.Equal(t, offset, output.Offset)
 		all = append(all, output.Faces...)
@@ -165,6 +168,7 @@ func TestGetPhotoFacesMCPFitsRejectionEnvelope(t *testing.T) {
 		require.Equal(t, offset+len(output.Faces), *output.NextOffset)
 		offset = *output.NextOffset
 	}
+	require.Greater(t, pages, 2)
 	require.Equal(t, photoFaceToolItems(page.Faces, page.Assertions), all)
 }
 

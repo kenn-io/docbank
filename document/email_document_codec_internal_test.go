@@ -39,10 +39,14 @@ func TestEmailDocumentJSONCollectionLimitCountsArrayElements(t *testing.T) {
 	require.NoError(t, validateEmailDocumentReceiptWithLimit(got, limit))
 	require.Equal(t, receipt, got)
 
-	receipt.Relations = append(receipt.Relations, receipt.Relations[0])
+	// The extra relation is valid on its own, so only the relation count can
+	// reject the receipt.
+	extra := receipt.Relations[0]
+	extra.Order = limit + 1
+	receipt.Relations = append(receipt.Relations, extra)
 	raw, err = json.Marshal(receipt)
 	require.NoError(t, err)
 	var oversized EmailDocumentPublicationReceipt
 	require.ErrorContains(t, unmarshalEmailDocumentJSONWithLimit(raw, &oversized, limit), "collection exceeds limit")
-	require.Error(t, validateEmailDocumentReceiptWithLimit(receipt, limit))
+	require.EqualError(t, validateEmailDocumentReceiptWithLimit(receipt, limit), "invalid email document receipt")
 }
