@@ -1486,7 +1486,7 @@ Pass `--dry-run --json` together to preview setup without running it. The
 output is `{"available":true,"lanes":[...]}`, with one entry per current or
 newly selected lane: `profile`, `binding`, `input_kind`,
 `provider`, `model`, `endpoint` (without credentials), `dimensions`, `moves`,
-and `reason`. A managed local endpoint is empty because its address is unavailable in the report.
+and `reason`. A managed local endpoint uses the running server address, or `managed://kit-embed/<mode>` when no server can be discovered.
 `moves` is `true` when setup changes the binding or moves part of
 its content to a new binding. An unchanged binding has `moves: false` and a
 reason; setup may still rebuild its vectors. A partly moving lane has

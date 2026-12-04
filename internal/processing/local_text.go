@@ -413,7 +413,7 @@ func laneEndpoint(ctx context.Context, profile configuredProfile, binding string
 	if provider, ok := profile.embedders[binding].(interface {
 		EmbeddingEndpoint(ctx context.Context) string
 	}); ok {
-		if endpoint := provider.EmbeddingEndpoint(ctx); endpoint != "" || strings.HasPrefix(profile.embedDisclosures[binding].Endpoint, "managed://") {
+		if endpoint := provider.EmbeddingEndpoint(ctx); endpoint != "" {
 			return endpoint
 		}
 	}
