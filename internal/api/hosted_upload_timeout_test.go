@@ -228,6 +228,7 @@ func TestHostedWebUploadResponseTimeoutCancelsStalledUpstream(t *testing.T) {
 					Type: "end", RequestID: req.requestID,
 				}))
 				<-bodyReceived
+				synctest.Wait()
 
 				// Upstream remains active up to the response timeout boundary.
 				time.Sleep(hostedUploadResponseTimeout - time.Nanosecond)
@@ -300,6 +301,14 @@ func TestHostedWebUploadResponseTimeoutReleasesSessionBindingAfterDisconnect(t *
 			Type: "end", RequestID: req.requestID,
 		}))
 		<-bodyReceived
+		// Drain the final upload_progress frame before disconnecting so the
+		// disconnect simulates a browser timeout during the stalled upstream
+		// response wait rather than racing the progress write itself.
+		var progressMsg webUploadMessage
+		require.NoError(t, wsjson.Read(t.Context(), conn, &progressMsg))
+		assert.Equal(t, "upload_progress", progressMsg.Type)
+		assert.Equal(t, req.requestID, progressMsg.RequestID)
+		assert.Equal(t, req.expectedSize, progressMsg.VerifiedSize)
 		// Simulate the browser timing out and disconnecting while the host is stalled.
 		require.NoError(t, conn.CloseNow())
 		synctest.Wait()
