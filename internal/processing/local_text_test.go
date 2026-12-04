@@ -1203,7 +1203,11 @@ func TestLocalTextReportManagedEndpoint(t *testing.T) {
 			report, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "local"})
 			require.NoError(t, err)
 			require.Len(t, report.Lanes, 1)
-			require.Equal(t, endpoint, report.Lanes[0].Endpoint)
+			want := endpoint
+			if want == "" {
+				want = "managed://kit-embed/local"
+			}
+			require.Equal(t, want, report.Lanes[0].Endpoint)
 		})
 	}
 }

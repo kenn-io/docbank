@@ -66,7 +66,8 @@ If nothing can move, the command saves nothing and exits with an error.
 To see what setup would do before you run it, add `--dry-run --json` to either
 command. It lists each current or newly selected embedding lane, with its
 provider, model, endpoint without credentials, and dimensions. A managed local
-endpoint is empty because its address is unavailable in the report. A lane is
+endpoint uses the running server address, or `managed://kit-embed/<mode>` when
+no server can be discovered. A lane is
 one binding of a profile, such as text chunks or original media. `moves` is `true` when setup changes the binding or moves part of its
 content to a new binding. A lane that keeps its binding has `moves: false` and
 a reason, such as missing consent or an input kind the server doesn't serve.

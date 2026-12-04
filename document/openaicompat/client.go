@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,7 +33,9 @@ import (
 	"go.kenn.io/docbank/document/providerhttp"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/safefileio"
 	"go.kenn.io/kit/vector"
 )
 
@@ -320,9 +323,14 @@ func (client *Client) textEndpoint() string {
 }
 
 // EmbeddingEndpoint reports the configured request base.
-func (client *Client) EmbeddingEndpoint(_ context.Context) string {
+func (client *Client) EmbeddingEndpoint(ctx context.Context) string {
 	if client.profile.ManagedService != "" {
-		return ""
+		dir, err := embedlocal.DefaultDir()
+		if err != nil || safefileio.ValidatePrivateDir(dir) != nil || (runtime.GOOS == "windows" && safefileio.ValidatePrivateDirForWrite(dir) != nil) {
+			return ""
+		}
+		endpoint, _ := embedlocal.Endpoint(ctx, embedlocal.Options{DataDir: dir, SkipOllama: true, Model: embedlocal.TextModel})
+		return endpoint
 	}
 	return client.textEndpoint()
 }
