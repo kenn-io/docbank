@@ -22,8 +22,11 @@ lists the checks contributors must preserve.
 
 The root also holds project entry points, legal notices, module metadata, and
 configuration discovered there by development tools. Go code lives in
-packages under directories, never at the root. Keep tests beside the package
-they exercise.
+packages under directories, never at the root. Keep the Go package tree flat:
+add new code to an existing owning package by default (packages with many files
+are normal and preferred), and create a new package only when an import cycle,
+binary/visibility boundary, heavy dependency boundary, or explicit public API
+requires one. Keep tests beside the package they exercise.
 
 `make build` writes the local executable to ignored `bin/` (`bin/docbank.exe`
 on Windows). `make clean` removes those binaries and built frontend assets.
@@ -351,9 +354,15 @@ Add new PostgreSQL cases to the registry so the report and CI select the same
 functions. Prefer one shared scenario where both backends have the same contract;
 keep backend-specific failure and concurrency evidence where it adds coverage.
 Do not repeat shared Go rejection cases on both databases merely to increase
-counts. Port a complete operation with its access indexes, validation, catalog
-effects and rollback behavior, then remove the relevant exceptions. Keep
-remaining implementation work in Kata rather than adding task lists to this guide.
+counts. Group PostgreSQL work into complete native operations—keeping the
+catalogs, access indexes, queries, validation, catalog effects, rollback
+behavior, and tests in one pull request rather than prerequisite-only splits—then
+remove resolved exceptions and state the resulting capability and remaining
+public API boundary. Changes to catalogs read by shared metadata validation must
+update both canonical schemas in the same change (even when PostgreSQL writes
+are not ported yet), keep SQL in qualified operations portable, and run
+`make test-pg` with the new retained state populated. Keep remaining
+implementation work in Kata rather than adding task lists to this guide.
 
 ### PostgreSQL schema lifecycle
 
@@ -1330,10 +1339,13 @@ cannot recover those bytes. See the [physical restore contract](../architecture/
 The `metadata-export` and `metadata-import` contracts cover pinned snapshots,
 native audited transfer, retained-catalog round trips, backup blob selection,
 failed streams and destinations, late database failures, runtime refusal and
-fresh processing consent. PostgreSQL imports are read through the runtime role
-and exported back through the existing SQLite importer. Retained fixtures
-qualify the transfer, not their producers. Runtime SELECT grants cover export;
-import uses the separate schema-owner credentials.
+fresh processing consent. Metadata-transfer tests populate every custom import
+hook with native records and assert expected derived rows exist before comparing
+backend projections; equality between empty lists does not qualify recovery.
+PostgreSQL imports are read through the runtime role and exported back through
+the existing SQLite importer. Retained fixtures qualify the transfer, not their
+producers. Runtime SELECT grants cover export; import uses the separate
+schema-owner credentials.
 
 #### PostgreSQL reference implementations
 
@@ -2643,6 +2655,15 @@ docker buildx bake oci
 The archives go to ignored `dist/` unless `OCI_OUTPUT_DIR` names another
 directory.
 
+### Releases
+
+Release creation and publication belong to the central distribution pipeline;
+follow its operator instructions and review release notes before approving
+publication. Ordinary CI, local builds, installers, and documentation
+deployment stay in this repository. Post-tag changelog entries land in a
+documentation-only pull request as described in
+[How do I deploy documentation?](../README.md#how-do-i-deploy-documentation).
+
 ## Design and documentation updates
 
 For every material design change:
@@ -2728,7 +2749,11 @@ Workflow validation runs against the proposed workflow changes.
 The exception is the `CI gate` job in `ci-pr.yml`, which checks the CI
 run's result and preserves schema records from the pull request or merge-group
 base. It runs on the Namespace profile `namespace-profile-linux-1cpu` so
-it does not wait in the GitHub-hosted queue after CI finishes.
+it does not wait in the GitHub-hosted queue after CI finishes. That profile
+uses Namespace's
+[Restricted access level](https://namespace.so/docs/solutions/github-actions/runner-controls/access-levels),
+which disables workload access to Namespace features and APIs; GitHub fork
+approvals, token permissions, and secrets remain separate controls.
 
 ### Merge queue checks
 

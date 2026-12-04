@@ -54,6 +54,7 @@ type Store struct {
 	photoHiddenAuthMu      sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu  sync.Mutex
 	photoHiddenSessions    map[string]time.Time
+	exportChunkSize        int // Test override; zero uses bundle.ChunkMembers.
 }
 
 // currentStorageSchemaVersion identifies the canonical SQLite layout created
@@ -81,6 +82,22 @@ const pushSourcesStorageSchemaVersion = 35
 // builds use mattn/go-sqlite3 and no-CGO builds use modernc.org/sqlite.
 func DefaultSQLiteDriver() docsqlite.Driver { return defaultSQLiteDriver() }
 
+// OpenOptions controls which long-running maintenance steps Open performs
+// synchronously versus deferring to caller-managed background jobs.
+type OpenOptions struct {
+	Driver docsqlite.Driver
+	// DeferBackgroundMaintenance skips non-unique index builds on existing
+	// current-schema databases, legacy plain-text migration, and photo
+	// technical metadata re-projection during Open. Callers that enable this
+	// must run EnsureNonUniqueIndexes, MigrateLegacyPlainText, and
+	// RefreshPhotoTechnicalMetadata in background jobs.
+	DeferBackgroundMaintenance bool
+	// SkipReleasedSchemaUpgrade skips prepareReleasedSchemaUpgrade. Callers
+	// use this after checking InspectReleasedSchemaUpgrade and completing any
+	// required cutover themselves.
+	SkipReleasedSchemaUpgrade bool
+}
+
 // Open opens (creating if needed) the database at path, applies the schema,
 // and guarantees the root directory node exists. When driver is omitted, CGO
 // builds use mattn/go-sqlite3 and no-CGO builds use modernc.org/sqlite.
@@ -88,25 +105,40 @@ func Open(ctx context.Context, path string, drivers ...docsqlite.Driver) (*Store
 	if len(drivers) > 1 {
 		return nil, errors.New("opening database: at most one sqlite driver may be supplied")
 	}
-	driver := DefaultSQLiteDriver()
+	var driver docsqlite.Driver
 	if len(drivers) == 1 {
 		driver = drivers[0]
+	}
+	return OpenWithOptions(ctx, path, OpenOptions{Driver: driver})
+}
+
+// OpenWithOptions opens the database at path with explicit control over whether
+// schema cutovers and long-running maintenance run synchronously or in
+// caller-owned background jobs.
+func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store, error) {
+	driver := opts.Driver
+	if driver == nil {
+		driver = DefaultSQLiteDriver()
 	}
 	if err := docsqlite.Validate(driver); err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
-	if err := prepareReleasedSchemaUpgrade(ctx, path, driver); err != nil {
-		return nil, err
+	if !opts.SkipReleasedSchemaUpgrade {
+		if err := prepareReleasedSchemaUpgrade(ctx, path, driver); err != nil {
+			return nil, err
+		}
 	}
-	s, err := openCurrentStore(ctx, path, driver, nil)
+	s, err := openCurrentStoreWithOptions(ctx, path, driver, nil, opts.DeferBackgroundMaintenance)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.MigrateLegacyPlainText(ctx); err != nil {
-		return nil, errors.Join(err, s.Close())
-	}
-	if err := s.refreshPhotoTechnicalMetadata(ctx); err != nil {
-		return nil, errors.Join(err, s.Close())
+	if !opts.DeferBackgroundMaintenance {
+		if _, err := s.MigrateLegacyPlainText(ctx); err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
+		if err := s.refreshPhotoTechnicalMetadata(ctx); err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
 	}
 	return s, nil
 }
@@ -129,6 +161,14 @@ func openCurrentStore(
 	ctx context.Context,
 	path string, driver docsqlite.Driver, incarnation *metadataProcessingIncarnation,
 ) (*Store, error) {
+	return openCurrentStoreWithOptions(ctx, path, driver, incarnation, false)
+}
+
+func openCurrentStoreWithOptions(
+	ctx context.Context,
+	path string, driver docsqlite.Driver, incarnation *metadataProcessingIncarnation,
+	deferNonUniqueIndexes bool,
+) (*Store, error) {
 	createFromSchemaTemplate(ctx, path, driver)
 	// On Windows, SQLite's winOpen silently downgrades a read-write open to
 	// SQLITE_OPEN_READONLY without retrying when a concurrent file creation or
@@ -136,7 +176,7 @@ func openCurrentStore(
 	// holds a read-only handle, close and reopen until the file opens writable.
 	deadline := time.Now().Add(5 * time.Second)
 	s, err := backoff.Retry(ctx, func() (*Store, error) {
-		s, err := openCurrentStoreOnce(ctx, path, driver, incarnation)
+		s, err := openCurrentStoreOnce(ctx, path, driver, incarnation, deferNonUniqueIndexes)
 		if err == nil {
 			return s, nil
 		}
@@ -158,6 +198,7 @@ func openCurrentStore(
 func openCurrentStoreOnce(
 	ctx context.Context,
 	path string, driver docsqlite.Driver, incarnation *metadataProcessingIncarnation,
+	deferNonUniqueIndexes bool,
 ) (*Store, error) {
 	db, err := driver.Open(path, docsqlite.OpenOptions{
 		Access: docsqlite.Create, TransactionMode: docsqlite.Deferred,
@@ -175,7 +216,7 @@ func openCurrentStoreOnce(
 	// Read snapshots use the separate deferred pool and do not reserve the writer.
 	writeDB.SetMaxOpenConns(1)
 	s := &Store{db: db, writeDB: writeDB, path: path, vaultDir: filepath.Dir(path), driver: driver, providerEgressMu: NewWaitRWMutex(), photoHiddenSessions: make(map[string]time.Time), photoExportSlot: make(chan struct{}, 1)}
-	if err := s.bootstrap(ctx, incarnation); err != nil {
+	if err := s.bootstrap(ctx, incarnation, deferNonUniqueIndexes); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
@@ -212,10 +253,10 @@ func defaultCheckReadOnlyOpenRetryable(path string) bool {
 // idempotent, so retrying the whole transaction is safe. The root
 // insert-then-select stays a single atomic statement as extra insurance
 // against racing a read-then-insert into the one_root unique index.
-func (s *Store) bootstrap(ctx context.Context, incarnation *metadataProcessingIncarnation) error {
+func (s *Store) bootstrap(ctx context.Context, incarnation *metadataProcessingIncarnation, deferNonUniqueIndexes bool) error {
 	deadline := time.Now().Add(5 * time.Second)
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
-		err := s.bootstrapTx(ctx, incarnation)
+		err := s.bootstrapTx(ctx, incarnation, deferNonUniqueIndexes)
 		if err == nil {
 			return struct{}{}, nil
 		}
@@ -245,10 +286,24 @@ func applySchema(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessingIncarnation) error {
+func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessingIncarnation, deferNonUniqueIndexes bool) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		if err := applySchema(ctx, tx); err != nil {
-			return fmt.Errorf("applying schema: %w", err)
+		useCriticalOnly := false
+		if deferNonUniqueIndexes {
+			if err := tx.QueryRowContext(ctx,
+				`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='vault_metadata')`,
+			).Scan(&useCriticalOnly); err != nil {
+				return fmt.Errorf("checking existing schema tables: %w", err)
+			}
+		}
+		if useCriticalOnly {
+			if err := applyCriticalSchema(ctx, tx); err != nil {
+				return fmt.Errorf("applying schema: %w", err)
+			}
+		} else {
+			if err := applySchema(ctx, tx); err != nil {
+				return fmt.Errorf("applying schema: %w", err)
+			}
 		}
 		epoch, err := newUUIDv4()
 		if err != nil {
@@ -396,6 +451,9 @@ func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) error {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("committing read transaction: %w", errors.Join(err, ctxErr))
+		}
 		return fmt.Errorf("committing read transaction: %w", err)
 	}
 	return nil

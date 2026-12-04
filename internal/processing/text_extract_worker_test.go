@@ -3,6 +3,7 @@ package processing
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/store"
+	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
 type transientBlobReader struct {
@@ -260,5 +262,85 @@ func TestWorkerRetriesTransientOpenFailure(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, 2, reader.calls)
 		require.Equal(t, 1, search())
+	})
+}
+
+func TestWorkerUsesBatchedStartupSeedingOutsideMutationGate(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "docbank.db")
+		s, err := store.Open(t.Context(), dbPath)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, s.Close()) }()
+		blobs, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, blobs.Close()) }()
+
+		for i := range 3 {
+			content := fmt.Sprintf("batched startup aurora token-%d\n", i)
+			hash, size, writeErr := blobs.WriteContext(t.Context(), strings.NewReader(content))
+			require.NoError(t, writeErr)
+			_, createErr := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("doc-%d.txt", i), hash, size, "text/plain")
+			require.NoError(t, createErr)
+		}
+
+		// Clear the extraction queue so Run must rediscover all three files during startup seeding.
+		rawDB, err := store.DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
+			Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
+		})
+		require.NoError(t, err)
+		_, err = rawDB.ExecContext(t.Context(), `DELETE FROM text_extraction_queue`)
+		require.NoError(t, err)
+		require.NoError(t, rawDB.Close())
+
+		var seedMutateCalls atomic.Int32
+		var totalMutateCalls atomic.Int32
+		w, err := NewTextExtractWorker(s, blobs, func(_ context.Context, fn func() error) error {
+			call := totalMutateCalls.Add(1)
+			if call <= 2 {
+				seedMutateCalls.Add(1)
+			}
+			return fn()
+		})
+		require.NoError(t, err)
+		w.seedBatchSize = 2
+		w.interval = 5 * time.Millisecond
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- w.Run(ctx) }()
+
+		synctest.Wait()
+		cancel()
+		require.NoError(t, <-done)
+
+		// 3 missing files with seedBatchSize=2 take 2 seed gate calls + 3 extraction writes.
+		assert.Equal(t, int32(2), seedMutateCalls.Load())
+		assert.Equal(t, int32(5), totalMutateCalls.Load())
+
+		hits, _, err := s.SearchPage(t.Context(), "aurora", 10)
+		require.NoError(t, err)
+		assert.Len(t, hits, 3)
+
+		// Re-running once all files are extracted performs discovery outside the mutation gate
+		// and never enters mutate when there is nothing left to seed or extract.
+		var noopMutateCalls atomic.Int32
+		w2, err := NewTextExtractWorker(s, blobs, func(_ context.Context, fn func() error) error {
+			noopMutateCalls.Add(1)
+			return fn()
+		})
+		require.NoError(t, err)
+		w2.seedBatchSize = 2
+		w2.interval = 5 * time.Millisecond
+
+		ctx2, cancel2 := context.WithCancel(t.Context())
+		done2 := make(chan error, 1)
+		go func() { done2 <- w2.Run(ctx2) }()
+
+		synctest.Wait()
+		cancel2()
+		require.NoError(t, <-done2)
+		assert.Zero(t, noopMutateCalls.Load(), "discovery scan with no missing work must not acquire the mutation gate")
 	})
 }

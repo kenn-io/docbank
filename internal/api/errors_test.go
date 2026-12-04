@@ -97,6 +97,7 @@ func TestProcessingErrorsPreserveRenditionOutcomes(t *testing.T) {
 		detail string
 	}{
 		{processing.ErrRenditionFailed, "rendition_failed", ""},
+		{processing.ErrPDFPasswordIncorrect, "pdf_password_incorrect", "That password doesn't open this PDF."},
 		{fmt.Errorf("%w: %w: open /synthetic/private/passwords.txt: permission denied", processing.ErrRenditionOperatorRequired, processing.ErrPDFPasswordsUnreadable), "rendition_operator_required", "PDF passwords file can't be read; check media.pdf_passwords_file"},
 		{processing.ErrRenditionOperatorRequired, "rendition_operator_required", "document rendition requires operator intervention"},
 		{vectorindex.ErrSimilarSearchScoringBudgetExceeded, "similar_search_too_large", ""},

@@ -16,20 +16,29 @@
 
   let {
     align,
+    hosted = false,
     disabledReason = "",
     onselect,
   }: {
     align: MenuAlign;
+    hosted?: boolean;
     disabledReason?: string;
     onselect: (choice: AddChoice) => void;
   } = $props();
 
-  const choices = [
-    { id: "files", label: "Upload files" },
-    { id: "folder", label: "Upload folder" },
-    { id: "mailbox", label: "Import mailbox" },
-    { id: "loadFile", label: "Import load files" },
-  ] as const;
+  const choices = $derived(
+    hosted
+      ? ([
+          { id: "files", label: "Upload files" },
+          { id: "folder", label: "Upload folder" },
+        ] as const)
+      : ([
+          { id: "files", label: "Upload files" },
+          { id: "folder", label: "Upload folder" },
+          { id: "mailbox", label: "Import mailbox" },
+          { id: "loadFile", label: "Import load files" },
+        ] as const),
+  );
 </script>
 
 <Menu {align}>

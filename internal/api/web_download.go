@@ -83,6 +83,9 @@ func (t webDownloadTicket) release() {
 }
 
 type webDownloadRequest struct {
+	Provider           string `json:"provider,omitzero"`
+	VaultID            string `json:"vault_id,omitzero"`
+	ConfigRevision     string `json:"config_revision,omitzero"`
 	EmailPDFProfile    string `json:"email_pdf_profile,omitzero"`
 	EmailPDFAttachment string `json:"email_pdf_attachment,omitzero"`
 	NodeID             int64  `json:"node_id"`
@@ -101,6 +104,7 @@ type webDownloadEvent struct {
 	Name      string `json:"name,omitzero"`
 	VersionID string `json:"version_id,omitzero"`
 	BlobHash  string `json:"blob_hash,omitzero"`
+	Code      string `json:"code,omitzero"`
 	Detail    string `json:"detail,omitzero"`
 }
 
@@ -229,6 +233,7 @@ func registerWebDownload(
 	enabled bool,
 	d Deps,
 	downloads *webDownloadRegistry,
+	hostedStaging *hostedDownloadStaging,
 	sessions *webSessionRegistry,
 	reports *store.ReportCache,
 ) {
@@ -241,6 +246,10 @@ func registerWebDownload(
 		request, decodeErr := decodeWebDownloadRequest(w, r)
 		if decodeErr != nil {
 			writeError(w, decodeErr)
+			return
+		}
+		if request.Provider != "" || request.VaultID != "" || request.ConfigRevision != "" {
+			handleHostedWebDownload(w, r, d, downloads, hostedStaging, sessions, request)
 			return
 		}
 		view, err := d.Store.ContentVersionViewByID(

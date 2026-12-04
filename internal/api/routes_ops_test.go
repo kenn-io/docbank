@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -360,6 +362,23 @@ func TestTrashListAndEmpty(t *testing.T) {
 	assert.Equal(t, 1, trash.Total)
 	assert.Equal(t, 1, trash.Limit)
 
+	assert.Empty(t, trash.NextTrashedAt)
+	for _, query := range []string{
+		"?limit=1&offset=0&after_trashed_at=2026-01-01T00:00:00.000000000Z&after_id=1",
+		"?limit=1&offset=&after_trashed_at=2026-01-01T00:00:00.000000000Z&after_id=1",
+		"?limit=1&after_id=1",
+		"?limit=1&after_trashed_at=2026-01-01T00:00:00.000000000Z",
+		"?limit=1&after_trashed_at=&after_id=",
+		"?limit=1&after_trashed_at=&after_id=0",
+		"?limit=1&after_trashed_at=2026-01-01T00:00:00.000000000Z&after_id=0",
+		"?limit=1&after_trashed_at=2026-01-01T00:00:00Z&after_id=1",
+		"?limit=1&after_trashed_at=invalid&after_id=1",
+		"?after_trashed_at=2026-01-01T00:00:00.000000000Z&after_id=1",
+	} {
+		resp, _ = get(t, ts, "/api/v1/trash"+query, nil)
+		assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, query)
+	}
+
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/trash/empty", nil,
 		map[string]any{"older_than": ""})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -384,6 +403,33 @@ func TestTrashListAndEmpty(t *testing.T) {
 	resp, _ = do(t, ts, http.MethodPost, "/api/v1/trash/empty", nil,
 		map[string]any{"older_than": "-3d"})
 	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+}
+
+func TestTrashCursor(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	for _, name := range []string{"one.txt", "two.txt", "three.txt"} {
+		f := createFileWithContent(t, ts, s, "/"+name, "x")
+		_, etag := etagOf(t, ts, f.ID)
+		resp, _ := do(t, ts, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/trash", f.ID), map[string]string{"If-Match": etag}, nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+	resp, body := get(t, ts, "/api/v1/trash?limit=2", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var first api.TrashPage
+	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	require.Len(t, first.Items, 2)
+	require.NotEmpty(t, first.NextTrashedAt)
+	require.NotZero(t, first.NextID)
+	query := url.Values{"limit": {"2"}, "after_trashed_at": {first.NextTrashedAt}, "after_id": {strconv.FormatInt(first.NextID, 10)}}
+	resp, body = get(t, ts, "/api/v1/trash?"+query.Encode(), nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var last api.TrashPage
+	require.NoError(t, json.Unmarshal([]byte(body), &last))
+	require.Len(t, last.Items, 1)
+	assert.Equal(t, "one.txt", last.Items[0].Name)
+	assert.Empty(t, last.NextTrashedAt)
+	assert.Zero(t, last.NextID)
 }
 
 func TestStorageStatusReportsLooseAndPackedUsage(t *testing.T) {

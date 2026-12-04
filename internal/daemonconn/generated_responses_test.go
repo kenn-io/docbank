@@ -108,7 +108,7 @@ func TestGeneratedStreamOwnershipAndStatus(t *testing.T) {
 	}
 }
 
-func TestEmptyAcceptedResponseRequiresBodyExceptShutdown(t *testing.T) {
+func TestEmptyAcceptedResponseRequiresBodyExceptShutdownAndSettingsRestart(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }))
 	t.Cleanup(server.Close)
 	c := New(server.URL, "")
@@ -116,6 +116,8 @@ func TestEmptyAcceptedResponseRequiresBodyExceptShutdown(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, IsResponseDecodeError(err))
 	_, err = c.API().ShutdownDaemon(t.Context(), &apiclient.ShutdownDaemonRequestOptions{})
+	require.NoError(t, err)
+	_, err = c.API().RestartForSettings(t.Context())
 	require.NoError(t, err)
 }
 

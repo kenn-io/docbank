@@ -16,24 +16,29 @@
     type DownloadProgress,
   } from "./download.js";
   import { formatBytes } from "./format.js";
+  import { hostedVaultKey, isHostedBlockingError, type HostedVaultTarget } from "./hostedVault.js";
   import type { SelectedSource } from "./selectedSource.js";
 
   let {
     session,
+    hosted,
     node,
     version,
     source,
     authorizationRevision,
     surface = "solid",
     onauthfailure,
+    onhostederror,
   }: {
     session: string;
+    hosted?: HostedVaultTarget;
     node?: Node;
     version?: ContentVersion;
     source?: SelectedSource;
     authorizationRevision?: number;
     surface?: "solid" | "soft";
     onauthfailure: (cause: unknown) => void;
+    onhostederror?: (cause: APIError) => void;
   } = $props();
 
   let controller = $state<AbortController | null>(null);
@@ -48,7 +53,8 @@
   );
 
   $effect(() => {
-    const identity = `${session}:${sourceIdentity}:${authorizationRevision ?? node?.revision ?? 0}`;
+    const scope = hosted ? hostedVaultKey(hosted) : "local";
+    const identity = `${scope}:${session}:${sourceIdentity}:${authorizationRevision ?? node?.revision ?? 0}`;
     return () => {
       void identity;
       const active = controller;
@@ -84,11 +90,19 @@
             "native",
             active.signal,
             report,
+            hosted,
           )
         : version && node
-          ? await prepareVersionDownload(activeSession, node, version, active.signal, report)
+          ? await prepareVersionDownload(
+              activeSession,
+              node,
+              version,
+              active.signal,
+              report,
+              hosted,
+            )
           : node
-            ? await prepareCurrentDownload(activeSession, node, active.signal, report)
+            ? await prepareCurrentDownload(activeSession, node, active.signal, report, hosted)
             : (() => {
                 throw new Error("The selected document does not have download authority.");
               })();
@@ -105,6 +119,8 @@
         outcome = "Download cancelled; no file was published.";
       } else if (cause instanceof APIError && cause.status === 401) {
         onauthfailure(cause);
+      } else if (hosted && onhostederror && isHostedBlockingError(cause)) {
+        onhostederror(cause);
       } else {
         reportFailure(activeSession, "open");
         failed = true;

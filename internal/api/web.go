@@ -38,7 +38,7 @@ type webMapTiles struct {
 	MaxZoom     int    `json:"max_zoom"`
 }
 
-var documentPages = []string{"/searches", "/productions", "/imports", "/trash"}
+var documentPages = []string{"/searches", "/productions", "/imports", "/trash", "/settings"}
 
 // registerWeb serves the embedded SPA without granting it a privileged data
 // path. JavaScript and styles are public static bytes; every vault read still
@@ -81,6 +81,13 @@ func registerWeb(mux *http.ServeMux, enabled bool, webURL, loginOrigin, basePath
 	mux.HandleFunc("GET /photos/albums", index)
 	mux.HandleFunc("GET /photos/albums/{set_id}", func(w http.ResponseWriter, r *http.Request) {
 		if !isPhotoAlbumPage(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		index(w, r)
+	})
+	mux.HandleFunc("GET /vaults/{provider}/{vault_id}", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() != r.URL.Path || !isHostedVaultPage(r.URL.Path) {
 			http.NotFound(w, r)
 			return
 		}

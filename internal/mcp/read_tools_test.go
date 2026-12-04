@@ -313,28 +313,51 @@ func TestReadToolMapsSanitizedDaemonDomainErrors(t *testing.T) {
 	}
 }
 
-func TestUnavailableDaemonReturnsDomainErrorAndSafeDiagnostics(t *testing.T) {
-	var logs bytes.Buffer
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return nil, errors.New("private /synthetic/path key=secret raw-provider-response")
-	}, func(*daemonconn.Connection) error { return nil })
-	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{
-		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
-	}, lease)
-
-	wire := exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "list_documents", "arguments": map[string]any{},
-	}))
-	result := decodeResult(t, wire)
-	assert.Equal(t, true, result["isError"])
-	assert.Equal(t, "daemon_unavailable", objectField(t, result, "structuredContent")["code"])
-	assert.NotContains(t, string(wire), "/synthetic/path")
-	assert.NotContains(t, string(wire), "raw-provider-response")
-	assert.Contains(t, logs.String(), "operation=list_documents")
-	assert.Contains(t, logs.String(), "error_code=daemon_unavailable")
-	assert.NotContains(t, logs.String(), "/synthetic/path")
-	assert.NotContains(t, logs.String(), "secret")
-	assert.NotContains(t, logs.String(), "raw-provider-response")
+func TestDaemonAcquisitionErrorsReachMCPClients(t *testing.T) {
+	versionErr := &daemonconn.VersionOrderError{DaemonVersion: "v0.19.0", BinaryVersion: "v0.18.0", PID: 4242}
+	for _, tc := range []struct {
+		name    string
+		err     error
+		code    string
+		message string
+	}{
+		{"opaque", errors.New("private /synthetic/path key=secret raw-provider-response"), "daemon_unavailable", ""},
+		{"version order", fmt.Errorf("acquire: %w", versionErr), "daemon_version_order", versionErr.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+				return nil, tc.err
+			}, func(*daemonconn.Connection) error { return nil })
+			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{
+				Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+			}, lease)
+			wire := exchangeRaw(t, server, requestFor("tools/call", map[string]any{
+				"name": "list_documents", "arguments": map[string]any{},
+			}))
+			result := decodeResult(t, wire)
+			assert.Equal(t, true, result["isError"])
+			structured := objectField(t, result, "structuredContent")
+			assert.Equal(t, tc.code, structured["code"])
+			if tc.message != "" {
+				assert.Equal(t, tc.message, structured["message"])
+				resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
+					"uri": canonicalTestRenditionURI(),
+				})))
+				assert.Equal(t, tc.message, resourceErr.Message)
+				assert.Contains(t, logs.String(), "operation=resources/read error_code="+tc.code)
+			}
+			assert.Contains(t, logs.String(), "operation=list_documents")
+			assert.Contains(t, logs.String(), "error_code="+tc.code)
+			if tc.name == "opaque" {
+				assert.NotContains(t, string(wire), "/synthetic/path")
+				assert.NotContains(t, string(wire), "raw-provider-response")
+				assert.NotContains(t, logs.String(), "/synthetic/path")
+				assert.NotContains(t, logs.String(), "secret")
+				assert.NotContains(t, logs.String(), "raw-provider-response")
+			}
+		})
+	}
 }
 
 func TestReadToolRejectsDaemonOutputOutsidePublishedSchema(t *testing.T) {

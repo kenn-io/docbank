@@ -8,6 +8,7 @@ import {
 import { sha256Digest } from "./crypto.js";
 import {
   canonicalQuery,
+  canonicalQueryBody,
   normalizeCaptureDate,
   parseQuery,
   queryFingerprint as fingerprintQuery,
@@ -861,9 +862,8 @@ export async function createSnapshot(
   signal: AbortSignal,
 ): Promise<SnapshotPage> {
   const normalized = normalizedOptions(options);
-  const canonical = canonicalQuery(query);
   const response = await createWorkspaceQuery(
-    { query: JSON.parse(canonical), ...normalized },
+    { query: canonicalQueryBody(query), ...normalized },
     { session, signal },
   );
   const result = await parseSnapshot(await boundedJSON(response), query);
@@ -882,7 +882,7 @@ export async function fetchPhotoTimeline(
   signal: AbortSignal,
 ): Promise<PhotoTimelineCounts> {
   const response = await getPhotoTimeline(
-    { query: JSON.parse(canonicalQuery(query)) },
+    { query: canonicalQueryBody(query) },
     { session, signal },
   );
   const raw = record(await boundedJSON(response), "timeline");

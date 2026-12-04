@@ -325,13 +325,11 @@ before answering. If inspection refuses the source,
 `rendition_ineligible_reason` names the reason, such as
 `unbounded_media_family`, `semantic_units_exceeded`, or
 `unsupported_media_type`, and starting the plan fails with
-`rendition_source_ineligible`. Locked PDFs are the exception: when no
-configured password opens a PDF or no password file is configured, starting the
-plan creates a job that ends `failed` with `failure_code=pdf_password_required`.
+`rendition_source_ineligible`. Locked PDFs are the exception: the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created.
 If the daemon refuses the configured password file, planning or starting
 returns 409 `rendition_operator_required` with the fixed detail
 `PDF passwords file can't be read; check media.pdf_passwords_file`, omitting
-the file's path. Other operator-required errors use
+the file's path. A working typed password is tried before the file. If inspection refuses the unlocked PDF, the 422 response includes `rendition_ineligible_reason` with the reason. Other operator-required errors use
 `document rendition requires operator intervention`.
 
 Each flow names the provider, capability, trust boundary, input classes, any
@@ -1008,7 +1006,8 @@ envelope. Common processing codes include:
 | 422 | `invalid_processing_consent_expiry`, `search_query_required`, `validation` | Invalid expiry, blank query, or request schema violation |
 | 422 | `semantic_unavailable` | The profile has no query-capable binding for semantic search, or no embeddings for hybrid search |
 | 422 | `rendition_failed` | Required rendition work failed |
-| 422 | `rendition_source_ineligible` | Local inspection refuses to send this source to the rendition provider; the plan's `rendition_ineligible_reason` says why. A locked PDF that no configured password opens instead creates a job that ends `failed` with `failure_code=pdf_password_required` |
+| 422 | `pdf_password_incorrect` | The supplied password does not open the PDF; no job or consent is created |
+| 422 | `rendition_source_ineligible` | Local inspection refuses to send this source to the rendition provider; the plan's `rendition_ineligible_reason` says why |
 | 404 | `not_found` | Requested node, version, binding, job, or active rendition is absent |
 | 503 | `processing_unavailable` | The processing service is not configured |
 | 500 | `processing_failed` | An otherwise unclassified processing failure |
@@ -1914,10 +1913,12 @@ Boxes use normalized coordinates in the EXIF-oriented preview before authored
 rotation. API-key clients can call every face route. Browser sessions can list
 faces, create boxed faces, mark an existing person or create a person by name
 in a whole photo, and name, clear, reject, or remove a face through
-revision-fenced `name`, `retract`, `reject`, or `dismiss` decisions; they can
+revision-fenced `name`, `retract`, `reject`, or `dismiss` decisions. They can
 also clear an existing whole-photo mark with `retract`, its `assertion_id`, and
-its assertion `revision`. `withdraw_rejection` and `key` require the API key,
-and Hidden photos also require the existing unlock cookie. Replies carry
+its assertion `revision`, and review and enable face suggestions through
+`POST /api/v1/processing/faces/plans` and
+`POST /api/v1/processing/faces/setup`. `withdraw_rejection` and `key` require
+the API key, and Hidden photos also require the existing unlock cookie. Replies carry
 `Cache-Control: no-store`, and audited vault writes fail with
 `audit_mutation_unsupported`.
 [Automatic face detection](https://github.com/kenn-io/docbank/blob/main/docs/configuration.md#automatic-face-detection)
@@ -2029,7 +2030,15 @@ active unlock at both steps.
 Paginated `GET /trash?limit=&offset=` groups independently trashed photo
 members into one item with optional `photo_asset_id` and `photo_file_count`
 (the count of trashed files recovered together), while unpaged listing stays
-per node. Restoring any member recovers its entire group atomically, including
+per node. A paginated response with more items after it returns
+`next_trashed_at` and `next_id`. To read the next page without skipping items
+when others leave Trash, pass both as `after_trashed_at` and `after_id` with a
+positive `limit` up to 1,000 and no `offset`. The timestamp uses canonical UTC
+with nine fractional digits, and the ID must be positive. Both next fields are
+omitted on the last page. The `total` counts all current
+restorable roots, including those before the cursor.
+
+Restoring any member recovers its entire group atomically, including
 companions inside trashed folders, under the selected member's revision.
 Ordinary Documents deletion can trash one member, but permanent deletion waits
 until every connected member is trashed, old enough, and free of retention

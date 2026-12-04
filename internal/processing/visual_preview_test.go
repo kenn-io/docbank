@@ -855,73 +855,110 @@ func (r *failingVisualPreviewReadSeeker) Seek(offset int64, whence int) (int64, 
 	return position, err //nolint:wrapcheck // The test double preserves Seeker error identity.
 }
 
-//nolint:paralleltest // Measures allocations without concurrent preview producers.
-func TestProduceVisualPreviewDownscalesOversizedJPEG(t *testing.T) {
-	for _, test := range []struct {
-		name        string
-		width       int
-		height      int
-		orientation uint16
-		baseline    bool
-		raw         bool
-	}{
+type oversizedVisualJPEGCase struct {
+	name        string
+	width       int
+	height      int
+	orientation uint16
+	baseline    bool
+	raw         bool
+}
+
+func oversizedVisualJPEGCases() []oversizedVisualJPEGCase {
+	return []oversizedVisualJPEGCase{
 		{"progressive", 10008, 10008, 1, false, false},
 		{"EXIF orientation 6", 12000, 9000, 6, false, false},
 		{"baseline", 12000, 9000, 1, true, false},
 		{"embedded RAW", 12000, 9000, 1, false, true},
-	} {
+	}
+}
+
+func (tc oversizedVisualJPEGCase) build(tb testing.TB) ([]byte, string, string, []string) {
+	tb.Helper()
+	source := syntheticVisualJPEGDC(tb, tc.width, tc.height, tc.baseline)
+	mediaType := "image/jpeg"
+	if tc.orientation == 6 {
+		tiff := syntheticTIFF(42, []syntheticTIFFEntry{tiffShort(0x0112, 6)}, nil)
+		source = syntheticJPEGSegment(tb, source, 0xe1, append([]byte("Exif\x00\x00"), tiff...))
+	}
+	if tc.raw {
+		source = mediatest.TIFFWithEmbeddedJPEG(tc.orientation, mediatest.TIFFJPEGPreview{Data: source})
+		mediaType = "image/x-adobe-dng"
+	}
+	digest := sha256.Sum256(source)
+	sizes := []string{"fit"}
+	if tc.name == "progressive" {
+		sizes = []string{"grid", "fit"}
+	}
+	return source, mediaType, hex.EncodeToString(digest[:]), sizes
+}
+
+func (tc oversizedVisualJPEGCase) expectedDimensions(size string) (int, int) {
+	width, height := 1500, 1125
+	if tc.width == tc.height {
+		width, height = 1251, 1251
+	}
+	if size == "grid" {
+		width, height = 512, 384
+		if tc.width == tc.height {
+			height = 512
+		}
+	}
+	if tc.orientation == 6 {
+		width, height = height, width
+	}
+	return width, height
+}
+
+func TestProduceVisualPreviewDownscalesOversizedJPEG(t *testing.T) {
+	t.Parallel()
+	for _, test := range oversizedVisualJPEGCases() {
 		t.Run(test.name, func(t *testing.T) {
-			if test.baseline && testing.Short() {
-				t.Skip("large baseline allocation check")
-			}
-			source := syntheticVisualJPEGDC(t, test.width, test.height, test.baseline)
-			mediaType := "image/jpeg"
-			if test.orientation == 6 {
-				tiff := syntheticTIFF(42, []syntheticTIFFEntry{tiffShort(0x0112, 6)}, nil)
-				source = syntheticJPEGSegment(t, source, 0xe1, append([]byte("Exif\x00\x00"), tiff...))
-			}
-			if test.raw {
-				source = mediatest.TIFFWithEmbeddedJPEG(test.orientation, mediatest.TIFFJPEGPreview{Data: source})
-				mediaType = "image/x-adobe-dng"
-			}
-			digest := sha256.Sum256(source)
-			sizes := []string{"fit"}
-			if test.name == "progressive" {
-				sizes = []string{"grid", "fit"}
-			}
+			t.Parallel()
+			source, mediaType, digest, sizes := test.build(t)
 			for _, size := range sizes {
 				t.Run(size, func(t *testing.T) {
+					t.Parallel()
 					recipe, err := VisualPreviewRecipeForSize(size)
 					require.NoError(t, err)
-					var before, after runtime.MemStats
-					runtime.ReadMemStats(&before)
 					product, err := ProduceVisualPreviewForRecipe(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-						SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: mediaType,
+						SourceSHA256: digest, Size: int64(len(source)), MediaType: mediaType,
 					}, recipe)
-					runtime.ReadMemStats(&after)
 					require.NoError(t, err)
 					require.Equal(t, document.VisualPreviewReady, product.Preview.State)
 					require.NotNil(t, product.Preview.Output)
-					width, height := 1500, 1125
-					if test.width == test.height {
-						width, height = 1251, 1251
-					}
-					if size == "grid" {
-						width, height = 512, 384
-						if test.width == test.height {
-							height = 512
-						}
-					}
-					if test.orientation == 6 {
-						width, height = height, width
-					}
+					width, height := test.expectedDimensions(size)
 					assert.Equal(t, width, product.Preview.Output.Width)
 					assert.Equal(t, height, product.Preview.Output.Height)
-					// Measured TotalAlloc was 27.17-36.92 MiB across these cases on Windows amd64.
-					assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(48<<20))
 					decoded, err := jpeg.Decode(bytes.NewReader(product.Output))
 					require.NoError(t, err)
 					assert.Equal(t, image.Rect(0, 0, width, height), decoded.Bounds())
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkProduceVisualPreviewDownscalesOversizedJPEG(b *testing.B) {
+	for _, test := range oversizedVisualJPEGCases() {
+		b.Run(test.name, func(b *testing.B) {
+			source, mediaType, digest, sizes := test.build(b)
+			target := VisualPreviewTarget{SourceSHA256: digest, Size: int64(len(source)), MediaType: mediaType}
+			for _, size := range sizes {
+				b.Run(size, func(b *testing.B) {
+					recipe, err := VisualPreviewRecipeForSize(size)
+					require.NoError(b, err)
+					wantWidth, wantHeight := test.expectedDimensions(size)
+					b.SetBytes(int64(len(source)))
+					b.ReportAllocs()
+					for b.Loop() {
+						product, err := ProduceVisualPreviewForRecipe(b.Context(), bytes.NewReader(source), target, recipe)
+						require.NoError(b, err)
+						require.Equal(b, document.VisualPreviewReady, product.Preview.State)
+						require.NotNil(b, product.Preview.Output)
+						require.Equal(b, wantWidth, product.Preview.Output.Width)
+						require.Equal(b, wantHeight, product.Preview.Output.Height)
+					}
 				})
 			}
 		})

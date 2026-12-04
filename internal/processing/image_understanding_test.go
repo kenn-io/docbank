@@ -190,7 +190,7 @@ func TestImageUnderstandingInvalidRepliesStopAfterAllowedAttempts(t *testing.T) 
 	_, version, profile, err := service.resolve(t.Context(), Selector{Profile: "images", NodeID: node.ID, ContentVersionID: node.CurrentVersionID})
 	require.NoError(t, err)
 	require.NoError(t, service.grantProfileConsent(t.Context(), profile, nil))
-	job, _, err := service.enqueueRendition(t.Context(), node, version, profile, service.renditionConsentRequest(profile), "", false)
+	job, _, err := service.enqueueRendition(t.Context(), node, version, profile, service.renditionConsentRequest(profile), "")
 	require.NoError(t, err)
 	// Advance only retry scheduling; provider authorization keeps real time.
 	var retrySkew atomic.Int64

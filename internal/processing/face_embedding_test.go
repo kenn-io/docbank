@@ -102,10 +102,10 @@ func faceEmbeddingFixtureWithPhoto(t *testing.T, unmatched bool, f *photoDescrip
 }
 func (x *faceEmbeddingFixture) enable(t *testing.T) {
 	t.Helper()
-	setup := FaceSetup{Service: x.service, Startup: func(context.Context) error { return nil }}
+	setup := FaceSetup{Service: x.service, Startup: func(context.Context, bool, int64) error { return nil }}
 	plan, err := setup.Plan(t.Context())
 	require.NoError(t, err)
-	_, err = setup.Apply(t.Context(), plan.Fingerprint)
+	_, err = setup.Apply(t.Context(), plan.Fingerprint, false, 0)
 	require.NoError(t, err)
 }
 
@@ -159,11 +159,21 @@ func checkFaceEmbeddingBoxesAndNilResults(t *testing.T, open faceEmbeddingFixtur
 
 func TestFaceEmbeddingCompletionStorageFailure(t *testing.T) {
 	t.Parallel()
-	x := newFaceEmbeddingFixture(t, true)
+	checkFaceEmbeddingCompletionStorageError(t, newFaceEmbeddingFixture)
+}
+
+func checkFaceEmbeddingCompletionStorageError(t *testing.T, open faceEmbeddingFixtureFactory) {
+	t.Helper()
+	x := open(t, true)
 	x.enable(t)
+	x.worker.reconcileAt = time.Time{}
 	x.worker.catalog = &failingFaceCompletionCatalog{Store: x.f.catalog, err: errors.New("synthetic storage outage")}
 	_, err := x.worker.ScanOnce(t.Context())
 	require.ErrorIs(t, err, ErrEmbeddingPersistence)
+	x.worker.catalog = x.f.catalog
+	processed, err := x.worker.ScanOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, processed)
 }
 
 type failingFaceCompletionCatalog struct {
@@ -718,7 +728,7 @@ func checkFaceSetupDisclosesScopeAndRequiresCurrentConsent(t *testing.T, open fa
 	t.Helper()
 	x := open(t, false)
 	starts := 0
-	setup := FaceSetup{Service: x.service, Startup: func(context.Context) error {
+	setup := FaceSetup{Service: x.service, Startup: func(context.Context, bool, int64) error {
 		starts++
 		return nil
 	}}
@@ -730,7 +740,7 @@ func checkFaceSetupDisclosesScopeAndRequiresCurrentConsent(t *testing.T, open fa
 	require.NoError(t, err)
 	require.Zero(t, n)
 	require.Zero(t, x.calls)
-	_, err = setup.Apply(t.Context(), "stale")
+	_, err = setup.Apply(t.Context(), "stale", true, 0)
 	require.ErrorIs(t, err, ErrPlanChanged)
 	require.Zero(t, starts, "a stale plan must not start the runtime")
 	x.worker.reconcileAt = time.Time{}
@@ -738,7 +748,7 @@ func checkFaceSetupDisclosesScopeAndRequiresCurrentConsent(t *testing.T, open fa
 	require.NoError(t, err)
 	require.Zero(t, n)
 	require.Zero(t, x.calls)
-	_, err = setup.Apply(t.Context(), reviewed.Fingerprint)
+	_, err = setup.Apply(t.Context(), reviewed.Fingerprint, false, 0)
 	require.NoError(t, err)
 	require.Equal(t, 1, starts)
 	x.worker.reconcileAt = time.Time{}

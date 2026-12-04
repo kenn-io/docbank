@@ -43,6 +43,7 @@ function setup(
   run: () => Promise<Response> = async () => completed(),
   initiallyGranted: string[] = [],
   failing: string[] = [],
+  coverageState: string | Promise<string> = "partial",
 ) {
   const granted = new Set<string>(initiallyGranted);
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -71,7 +72,7 @@ function setup(
       return Response.json({
         vault_uid: plans[Object.keys(plans)[0]!]!.vault_uid,
         profile_fingerprint: "a".repeat(64),
-        state: "partial",
+        state: await coverageState,
         renditions: { name: "rendition", state: "missing", complete: 0, total: 1 },
         embeddings: [],
       });
@@ -204,16 +205,109 @@ describe("processing dialog", () => {
     expect(jobRequests(view.fetchMock)[1].consent).toBe(false);
   });
 
-  it.each([
-    ["pdf_password_required", "This PDF is locked. Add its password to the PDF password file."],
-    ["source_bytes_exceeded", "This file is too large for this profile."],
-  ] as const)("blocks a run the file can't take and says why: %s", async (reason, sentence) => {
-    setup({ docling: plan("docling", { rendition_ineligible_reason: reason }) });
-    expect(await screen.findByText(sentence)).toBeTruthy();
-    expect(screen.queryByRole("checkbox")).toBeNull();
+  it.each([["source_bytes_exceeded", "This file is too large for this profile."]] as const)(
+    "blocks a run the file can't take and says why: %s",
+    async (reason, sentence) => {
+      setup({ docling: plan("docling", { rendition_ineligible_reason: reason }) });
+      expect(await screen.findByText(sentence)).toBeTruthy();
+      expect(screen.queryByRole("checkbox")).toBeNull();
+      expect(screen.getByRole("button", { name: "Extract text" }).hasAttribute("disabled")).toBe(
+        true,
+      );
+    },
+  );
+
+  it("unlocks a PDF after a wrong password and asks for consent", async () => {
+    let attempts = 0;
+    const view = setup(
+      { docling: plan("docling", { rendition_ineligible_reason: "pdf_password_required" }) },
+      async () => {
+        attempts++;
+        if (attempts === 1)
+          return Response.json(
+            { code: "pdf_password_incorrect", detail: "That password doesn't open this PDF." },
+            { status: 422 },
+          );
+        return completed();
+      },
+    );
+    const input = await screen.findByLabelText("PDF password");
+    const run = screen.getByRole("button", { name: "Extract text" });
+    expect(run.hasAttribute("disabled")).toBe(true);
+    await fireEvent.input(input, { target: { value: "wrong" } });
+    await fireEvent.click(screen.getByRole("checkbox"));
+    await fireEvent.click(run);
+    expect(await screen.findByText("That password doesn't open this PDF.")).toBeTruthy();
+    expect((input as HTMLInputElement).value).toBe("wrong");
+    await fireEvent.input(input, { target: { value: "open" } });
+    await fireEvent.click(run);
+    expect(await screen.findByText("Text extracted.")).toBeTruthy();
+    expect(screen.queryByLabelText("PDF password")).toBeNull();
+    expect(screen.queryByText("This PDF is locked. Enter its password to continue.")).toBeNull();
+    expect(jobRequests(view.fetchMock)).toMatchObject([
+      { pdf_password: "wrong" },
+      { pdf_password: "open" },
+    ]);
+  });
+
+  it("explains a refusal found after unlocking", async () => {
+    const plans = {
+      docling: plan("docling", {
+        rendition_ineligible_reason: "pdf_password_required",
+        consent_required: false,
+        consent_state: "active",
+      }),
+    };
+    setup(plans, async () => {
+      return Response.json(
+        {
+          code: "rendition_source_ineligible",
+          rendition_ineligible_reason: "semantic_units_exceeded",
+          detail:
+            "source is not eligible for the rendition profile; see the plan's rendition_ineligible_reason",
+        },
+        { status: 422 },
+      );
+    });
+    await fireEvent.input(await screen.findByLabelText("PDF password"), {
+      target: { value: "open" },
+    });
+    await fireEvent.click(await enabledRun());
+    expect(
+      await screen.findByText("This file has more pages than this profile allows."),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("PDF password")).toBeNull();
     expect(screen.getByRole("button", { name: "Extract text" }).hasAttribute("disabled")).toBe(
       true,
     );
+  });
+
+  it("doesn't ask for a password when reopened with the text already extracted", async () => {
+    let finish!: (state: string) => void;
+    setup(
+      { docling: plan("docling", { rendition_ineligible_reason: "pdf_password_required" }) },
+      undefined,
+      [],
+      [],
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await screen.findByRole("button", { name: "Extract text" });
+    expect(screen.queryByLabelText("PDF password")).toBeNull();
+    finish("complete");
+    expect(await screen.findByText("Done for this version.")).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        screen
+          .getByText("Revoke all processing permissions")
+          .closest("button")!
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    expect(screen.queryByLabelText("PDF password")).toBeNull();
+    expect(screen.queryByText("This PDF is locked. Enter its password to continue.")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
   it("keeps the job after a truncated status stream", async () => {

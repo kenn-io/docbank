@@ -914,12 +914,12 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkExportSourceRetryFreezesHistoricalMembershipAndProtectsPrune(t, newPostgresQueryStore)
 		}},
-		{"ExportUpload1001MembersRequiresEveryChunkAndExactDigest", func(t *testing.T) {
+		{"ExportUploadMultiChunkRequiresEveryChunkAndExactDigest", func(t *testing.T) {
 			t.Helper()
-			checkExportUpload1001MembersRequiresEveryChunkAndExactDigest(t, newTestStore)
+			checkExportUploadMultiChunkRequiresEveryChunkAndExactDigest(t, newTestStore)
 		}, func(t *testing.T) {
 			t.Helper()
-			checkExportUpload1001MembersRequiresEveryChunkAndExactDigest(t, newPostgresQueryStore)
+			checkExportUploadMultiChunkRequiresEveryChunkAndExactDigest(t, newPostgresQueryStore)
 		}}}},
 	{name: "sealed-delivery", postgres: "native operations", scope: "Inline and streaming sealed snapshots, package identity and preflights, Bates reservations and verified artifacts with history and custodian evidence; excludes query selection, received-package imports and filesystem delivery.", scenarios: []backendScenario{
 		{"SealedDeliveryReservationRollback", nil, checkSealedDeliveryReservationRollbackPostgres},
@@ -2244,6 +2244,10 @@ var backendSuites = []backendSuite{
 			checkEmbeddingJobReconciliationRequiresExactChunkBindingPolicy(t, newPostgresQueryStore)
 		}},
 		{"EmbeddingJobLeaseCannotRenewAfterExpiry", func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newPostgresQueryStore) }},
+		{"EmbeddingRetryLookupSkipsStaleVectorSpaces", func(t *testing.T) { t.Helper(); checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t, newPostgresQueryStore)
+		}},
 		{"EmbeddingJobProviderUnavailableRetryBudgetIsDurable", func(t *testing.T) {
 			t.Helper()
 			checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t, newTestStore)
@@ -2268,6 +2272,10 @@ var backendSuites = []backendSuite{
 		{"EmbeddingJobReleaseSemantics", func(t *testing.T) { t.Helper(); checkEmbeddingJobReleaseSemantics(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkEmbeddingJobReleaseSemantics(t, newPostgresQueryStore)
+		}},
+		{"EmbeddingAuthorizationRequeueResetsClaimCount", func(t *testing.T) { t.Helper(); checkEmbeddingAuthorizationRequeueResetsClaimCount(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkEmbeddingAuthorizationRequeueResetsClaimCount(t, newPostgresQueryStore)
 		}},
 		{"EmbeddingJobAbandonmentPreservesSuccessorClaim", func(t *testing.T) { t.Helper(); checkEmbeddingJobAbandonmentPreservesSuccessorClaim(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
@@ -2315,7 +2323,10 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEmbeddingReconciliationAdvancesPastUnreadableGeneration(t, newPostgresQueryStore)
 		}},
-		{"EmbeddingJobExpiredClaimsExhaustBudget", func(t *testing.T) { t.Helper(); checkEmbeddingJobExpiredClaimsExhaustBudget(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobExpiredClaimsExhaustBudget(t, newPostgresQueryStore) }},
+		{"EmbeddingJobExpiredClaimsPastBudgetAreReclaimed", func(t *testing.T) { t.Helper(); checkEmbeddingJobExpiredClaimsPastBudgetAreReclaimed(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkEmbeddingJobExpiredClaimsPastBudgetAreReclaimed(t, newPostgresQueryStore)
+		}},
 	}},
 	{name: "renditions", postgres: "native operations", scope: "Original-file consent, jobs, leases, staging, publication and exact text readback; excludes derived-photo jobs and search.", scenarios: []backendScenario{
 		{"RenditionRetryErrors", nil, checkRenditionRetryErrorsPostgres},

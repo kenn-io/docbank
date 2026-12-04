@@ -878,6 +878,11 @@ components:
           format: uri
           readOnly: true
           type: string
+        expected_backup_folder:
+          description: Reject capture if the configured backup folder has changed.
+          type:
+            - string
+            - "null"
         force_unlock:
           type: boolean
         jobs:
@@ -6906,6 +6911,9 @@ components:
           type: string
         detail:
           type: string
+        download_bytes:
+          format: int64
+          type: integer
         errors:
           items:
             type: string
@@ -6934,6 +6942,8 @@ components:
           $ref: "#/components/schemas/ErrorPosition"
         redaction:
           $ref: "#/components/schemas/PDFRedactionProblem"
+        rendition_ineligible_reason:
+          type: string
         status:
           format: int64
           type: integer
@@ -7405,9 +7415,15 @@ components:
           type: string
         consent:
           type: boolean
+        download_bytes:
+          format: int64
+          minimum: 0
+          type: integer
         plan_fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
+        restart_server:
+          type: boolean
       required:
         - plan_fingerprint
         - consent
@@ -8686,6 +8702,11 @@ components:
           format: uri
           readOnly: true
           type: string
+        download_bytes:
+          format: int64
+          type: integer
+        enabled:
+          type: boolean
         fingerprint:
           type: string
         flow:
@@ -20154,6 +20175,29 @@ components:
           format: int64
           type: integer
       type: object
+    SavedWatches:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/SavedWatches.json
+          format: uri
+          readOnly: true
+          type: string
+        items:
+          items:
+            $ref: "#/components/schemas/WatchSettings"
+          type: array
+        restart_required:
+          type: boolean
+        revision:
+          type: string
+      required:
+        - items
+        - revision
+        - restart_required
+      type: object
     SealExportSourceRequest:
       additionalProperties: false
       properties:
@@ -20500,6 +20544,25 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    SetSettingsRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/SetSettingsRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        backup_folder:
+          type:
+            - string
+            - "null"
+        date_search_timezone:
+          type:
+            - string
+            - "null"
+      type: object
     Sort:
       additionalProperties: false
       properties:
@@ -20838,6 +20901,9 @@ components:
           type: string
         consent:
           type: boolean
+        pdf_password:
+          maxLength: 1024
+          type: string
         plan_fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
@@ -21672,6 +21738,7 @@ components:
             - document
             - packages
             - operations
+            - settings
           type: string
         search_type:
           enum:
@@ -22227,6 +22294,13 @@ components:
         limit:
           format: int64
           type: integer
+        next_id:
+          description: ID to use as after_id for the next page
+          format: int64
+          type: integer
+        next_trashed_at:
+          description: Timestamp to use as after_trashed_at for the next page
+          type: string
         offset:
           format: int64
           type: integer
@@ -22689,6 +22763,49 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    WatchSettings:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/WatchSettings.json
+          format: uri
+          readOnly: true
+          type: string
+        default_excludes:
+          type: boolean
+        destination:
+          type: string
+        exclude:
+          items:
+            type: string
+          type: array
+        exclude_patterns:
+          items:
+            type: string
+          type: array
+        name:
+          type: string
+        source:
+          type: string
+        tags:
+          items:
+            type: string
+          type: array
+      required:
+        - name
+        - source
+        - destination
+        - tags
+        - exclude
+        - exclude_patterns
+        - default_excludes
+      type: object
+      x-go-type: config.WatchSettings
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/config
+        name: config
     WatchedInbox:
       additionalProperties: false
       properties:
@@ -22799,6 +22916,24 @@ components:
       required:
         - token
         - upload_secret
+      type: object
+    WindowSettings:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/WindowSettings.json
+          format: uri
+          readOnly: true
+          type: string
+        backup_folder:
+          type: string
+        date_search_timezone:
+          type: string
+      required:
+        - backup_folder
+        - date_search_timezone
       type: object
     WorkspaceFacetValue:
       additionalProperties: false
@@ -23505,6 +23640,8 @@ paths:
               properties:
                 blob_hash:
                   type: string
+                config_revision:
+                  type: string
                 email_pdf_attachment:
                   type: string
                 email_pdf_profile:
@@ -23512,6 +23649,8 @@ paths:
                 node_id:
                   format: int64
                   type: integer
+                provider:
+                  type: string
                 purpose:
                   type: string
                 revision:
@@ -23520,6 +23659,8 @@ paths:
                 size:
                   format: int64
                   type: integer
+                vault_id:
+                  type: string
                 version_id:
                   type: string
               required:
@@ -23538,6 +23679,8 @@ paths:
                 additionalProperties: false
                 properties:
                   blob_hash:
+                    type: string
+                  code:
                     type: string
                   detail:
                     type: string
@@ -25487,6 +25630,9 @@ paths:
                     type: string
                   detail:
                     type: string
+                  download_bytes:
+                    format: int64
+                    type: integer
                   errors:
                     items:
                       type: string
@@ -25515,6 +25661,8 @@ paths:
                     $ref: "#/components/schemas/ErrorPosition"
                   redaction:
                     $ref: "#/components/schemas/PDFRedactionProblem"
+                  rendition_ineligible_reason:
+                    type: string
                   status:
                     format: int64
                     type: integer
@@ -31537,6 +31685,18 @@ paths:
               schema:
                 $ref: "#/components/schemas/PushUploadReceipt"
           description: New file node created
+        "408":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Upload stopped after inactivity
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Upload temporarily unavailable
         default:
           content:
             application/problem+json:
@@ -33201,6 +33361,172 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Validate document-search semantics without executing a search
+  /api/v1/settings:
+    get:
+      operationId: getSettings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowSettings"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Read machine-local settings
+    put:
+      operationId: setSettings
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetSettingsRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowSettings"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Save machine-local settings
+  /api/v1/settings/restart:
+    post:
+      operationId: restartForSettings
+      responses:
+        "202":
+          description: Accepted
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Restart Docbank after changing search by meaning or watched folders
+  /api/v1/settings/watches:
+    delete:
+      operationId: removeSettingsWatch
+      parameters:
+        - in: header
+          name: If-Match
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WatchSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedWatches"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: remove a watched folder
+    get:
+      operationId: getSettingsWatches
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedWatches"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Read saved watched folders
+    post:
+      operationId: addSettingsWatch
+      parameters:
+        - in: header
+          name: If-Match
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WatchSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedWatches"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: add a watched folder
+    put:
+      operationId: updateSettingsWatch
+      parameters:
+        - in: header
+          name: If-Match
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WatchSettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedWatches"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: update a watched folder
   /api/v1/storage:
     get:
       operationId: storageStatus
@@ -34108,20 +34434,40 @@ paths:
     get:
       operationId: listTrash
       parameters:
-        - explode: false
+        - description: Maximum items to return; 0 returns all roots without grouping
+          explode: false
           in: query
           name: limit
           schema:
             default: 0
+            description: Maximum items to return; 0 returns all roots without grouping
             format: int64
             maximum: 1000
             minimum: 0
             type: integer
-        - explode: false
+        - description: Number of items to skip; cannot be combined with after_trashed_at and after_id
+          explode: false
           in: query
           name: offset
           schema:
             default: 0
+            description: Number of items to skip; cannot be combined with after_trashed_at and after_id
+            format: int64
+            minimum: 0
+            type: integer
+        - description: Timestamp from next_trashed_at; supply with after_id and a positive limit
+          explode: false
+          in: query
+          name: after_trashed_at
+          schema:
+            description: Timestamp from next_trashed_at; supply with after_id and a positive limit
+            type: string
+        - description: ID from next_id; supply with after_trashed_at and a positive limit
+          explode: false
+          in: query
+          name: after_id
+          schema:
+            description: ID from next_id; supply with after_trashed_at and a positive limit
             format: int64
             minimum: 0
             type: integer
@@ -34234,6 +34580,18 @@ paths:
               schema:
                 $ref: "#/components/schemas/UploadReceipt"
           description: New file node created
+        "408":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Upload stopped after inactivity
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Upload temporarily unavailable
         default:
           content:
             application/problem+json:

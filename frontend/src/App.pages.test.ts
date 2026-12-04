@@ -43,7 +43,12 @@ async function savedQueriesPage() {
   });
 }
 
-function start(path = "/", fragment = "", packages?: Promise<Response>) {
+function start(
+  path = "/",
+  fragment = "",
+  packages?: Promise<Response>,
+  respond?: (url: URL, init?: RequestInit) => Response | undefined,
+) {
   history.replaceState(
     null,
     "",
@@ -61,8 +66,10 @@ function start(path = "/", fragment = "", packages?: Promise<Response>) {
     configurable: true,
     value: vi.fn(),
   });
-  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
+    const response = respond?.(new URL(url, location.origin), init);
+    if (response) return response;
     if (url === "/api/v1/processing/profiles")
       return Response.json(
         ["archive", "default"].map((name) => ({
@@ -174,6 +181,24 @@ it.each([
   expect(history.length).toBe(entries + 1);
 });
 
+it("goes from empty Imports to All files", async () => {
+  const fetch = start();
+  await screen.findByText("No documents yet");
+  const original = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input, init) => {
+    if (String(input).startsWith("/api/v1/collections?"))
+      return Response.json({ items: [], total: 0, limit: 100, offset: 0 });
+    return original(input, init);
+  });
+  await fireEvent.click(await screen.findByRole("button", { name: "Imports" }));
+  await screen.findByText("No imports yet");
+  expect(screen.queryByText(/docbank document add/)).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Go to All files" }));
+  await screen.findByText("No documents yet");
+  expect(location.pathname).toBe("/");
+  expect(screen.getAllByRole("button", { name: "Add" }).length).toBeGreaterThan(0);
+});
+
 it("retains unfinished Advanced input and execution settings across Imports navigation", async () => {
   start();
   await screen.findByText("No documents yet");
@@ -278,4 +303,107 @@ it("seeds Run report from the current search", async () => {
     "value",
     "alpha",
   );
+});
+
+function serveSettings(fetch: ReturnType<typeof start>) {
+  const original = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/v1/settings")
+      return Response.json({ backup_folder: "", date_search_timezone: "" });
+    if (url === "/api/v1/backup/schedule")
+      return Response.json({ effective_interval_seconds: 0, effective_keep_last: 0, revision: 1 });
+    if (url === "/api/v1/photos/settings")
+      return Response.json({ burst_gap_seconds: 3, revision: 1 });
+    return original(input, init);
+  });
+}
+
+it("restores Settings sections through browser history", async () => {
+  serveSettings(start());
+  await screen.findByText("No documents yet");
+  await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const settings = await screen.findByRole("main", { name: "Settings" });
+  const current = () => within(settings).getByRole("button", { current: true }).textContent?.trim();
+  expect(current()).toBe("Backups");
+  await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  expect(current()).toBe("Backups");
+  history.back();
+  await waitFor(() => expect(current()).toBe("Photos"));
+  history.forward();
+  await waitFor(() => expect(current()).toBe("Backups"));
+  history.back();
+  await waitFor(() => expect(current()).toBe("Photos"));
+  history.back();
+  await screen.findByText("No documents yet");
+});
+
+it("keeps the kept query in the URL after returning from Settings", async () => {
+  serveSettings(start("/", `&query=${encodeURIComponent(JSON.stringify(query))}`));
+  await screen.findByRole("button", { name: "Settings" });
+  await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("main", { name: "Settings" });
+  await fireEvent.click(screen.getByRole("button", { name: "All files" }));
+  await waitFor(() => expect(screen.queryByRole("main", { name: "Settings" })).toBeNull());
+  expect(new URLSearchParams(location.hash.slice(1)).has("query")).toBe(true);
+});
+
+it("opens the section named by a System link again", async () => {
+  serveSettings(start());
+  await screen.findByText("No documents yet");
+  const openFromSystem = async () => {
+    await fireEvent.click(screen.getByRole("button", { name: "System" }));
+    const system = await screen.findByRole("dialog", { name: "System" });
+    const links = within(within(system).getByRole("navigation", { name: "Settings" }));
+    await fireEvent.click(links.getByRole("link", { name: "Search by meaning" }));
+    return screen.findByRole("main", { name: "Settings" });
+  };
+  let settings = await openFromSystem();
+  expect(within(settings).getByRole("button", { current: true }).textContent?.trim()).toBe(
+    "Search by meaning",
+  );
+  await fireEvent.click(within(settings).getByRole("button", { name: "Photos" }));
+  settings = await openFromSystem();
+  expect(within(settings).getByRole("button", { current: true }).textContent?.trim()).toBe(
+    "Search by meaning",
+  );
+});
+
+it("offers tags from every page and new tags when adding a watched folder", async () => {
+  const tag = (name: string) => ({ id: `tag-${name}`, name, revision: 1, assignment_count: 0 });
+  const catalog = [tag("Alpha"), tag("Beta"), tag("Receipts"), tag("Travel")];
+  start("/settings", "", undefined, (url, init) => {
+    if (url.pathname === "/api/v1/backup/schedule")
+      return Response.json({ effective_interval_seconds: 0, effective_keep_last: 0, revision: 1 });
+    if (url.pathname === "/api/v1/settings/watches")
+      return Response.json({ items: [], revision: "one", restart_required: false });
+    if (url.pathname === "/api/v1/tags" && init?.method === "POST") {
+      const created = tag((JSON.parse(String(init.body)) as { name: string }).name);
+      catalog.push(created);
+      return Response.json(created);
+    }
+    if (url.pathname === "/api/v1/tags") {
+      const offset = Number(url.searchParams.get("offset"));
+      return Response.json({ items: catalog.slice(offset, offset + 2), total: catalog.length });
+    }
+  });
+  const settings = await screen.findByRole("main", { name: "Settings" });
+  await fireEvent.click(within(settings).getByRole("button", { name: "Watched folders" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  const search = async (value: string) => {
+    const picker = screen.getByRole("combobox", { name: "Add tag" });
+    await waitFor(() => expect(picker).toHaveProperty("disabled", false));
+    await fireEvent.input(picker, { target: { value } });
+  };
+  await search("rece");
+  await fireEvent.click(await screen.findByRole("option", { name: /Receipts/ }));
+  expect(await screen.findByRole("button", { name: "Remove Receipts" })).toBeTruthy();
+  await search("Projects");
+  await fireEvent.click(await screen.findByRole("option", { name: "Create “Projects”" }));
+  expect(await screen.findByRole("button", { name: "Remove Projects" })).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
+  await search("Projects");
+  expect(await screen.findByRole("option", { name: "Projects (0)" })).toBeTruthy();
 });

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"image"
-	"os"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -24,15 +23,8 @@ func TestNativeVisibilityAmbiguityStopsOnCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-func TestInspectNativeTextAcrossPages(t *testing.T) {
-	// A live 512 MiB backing buffer can delay GC past the worker's RSS ceiling.
-	// Exercise all 16 supported native pages without relying on earlier GC.
-	previousGC := debug.SetGCPercent(300)
-	defer debug.SetGCPercent(previousGC)
-	count := 16
-	if os.Getenv("DOCBANK_PDF_QUALIFICATION") == "1" {
-		count = 1000 // Exercises a document that exceeds one page's deadline.
-	}
+func buildNativeTextPDF(tb testing.TB, count int) ([]byte, document.PageSource, []document.PageFrameV1) {
+	tb.Helper()
 	pdf := fpdf.New("P", "pt", "Letter", "")
 	pdf.SetFont("Helvetica", "", 12)
 	for range count {
@@ -40,40 +32,68 @@ func TestInspectNativeTextAcrossPages(t *testing.T) {
 		pdf.Text(72, 72, "alpha")
 	}
 	var encoded bytes.Buffer
-	require.NoError(t, pdf.Output(&encoded))
+	require.NoError(tb, pdf.Output(&encoded))
+	data := encoded.Bytes()
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
-		SHA256: hashBytes(encoded.Bytes()), Size: int64(encoded.Len())}
+		SHA256: hashBytes(data), Size: int64(len(data))}
 	frames := make([]document.PageFrameV1, count)
 	for index := range frames {
 		var err error
 		frames[index], err = document.NewPDFPageFrame(source, index+1,
 			[4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-		require.NoError(t, err)
+		require.NoError(tb, err)
 	}
-	pages, err := InspectNativeText(t.Context(), Source{t.TempDir(),
-		bytes.NewReader(encoded.Bytes()), source.Size, source.SHA256}, frames, nil)
-	require.NoError(t, err)
-	require.Len(t, pages, count)
+	return data, source, frames
+}
+
+func assertAlphaNativePages(tb testing.TB, pages []NativeTextPage, count int) {
+	tb.Helper()
+	require.Len(tb, pages, count)
 	for index, page := range pages {
-		require.Equal(t, index+1, page.Number)
+		require.Equal(tb, index+1, page.Number)
 		var text strings.Builder
 		for _, glyph := range page.Glyphs {
 			text.WriteString(glyph.Text)
 		}
-		require.Equal(t, "alpha", text.String())
+		require.Equal(tb, "alpha", text.String())
 	}
-	if count == 16 {
-		// Each page fits on its own, but retaining both must honor the
-		// document observation budget before alignment builds the map.
-		first, _, err := canonical.BoundedSize(pages[0], 1<<20)
-		require.NoError(t, err)
-		second, _, err := canonical.BoundedSize(pages[1], 1<<20)
-		require.NoError(t, err)
-		_, err = inspectNativeText(t.Context(), nativeTextInput{source: Source{t.TempDir(),
-			bytes.NewReader(encoded.Bytes()), source.Size, source.SHA256}, frames: frames, maxObservationBytes: first + second - 1})
-		var problem *redaction.Problem
-		require.ErrorAs(t, err, &problem)
-		require.Equal(t, "render_limit", problem.Code)
+}
+
+func TestInspectNativeTextAcrossPages(t *testing.T) {
+	// A live 512 MiB backing buffer can delay GC past the worker's RSS ceiling.
+	// Exercise all 16 supported native pages without relying on earlier GC.
+	previousGC := debug.SetGCPercent(300)
+	defer debug.SetGCPercent(previousGC)
+	const count = 16
+	data, source, frames := buildNativeTextPDF(t, count)
+	pages, err := InspectNativeText(t.Context(), Source{t.TempDir(),
+		bytes.NewReader(data), source.Size, source.SHA256}, frames, nil)
+	require.NoError(t, err)
+	assertAlphaNativePages(t, pages, count)
+	// Each page fits on its own, but retaining both must honor the
+	// document observation budget before alignment builds the map.
+	first, _, err := canonical.BoundedSize(pages[0], 1<<20)
+	require.NoError(t, err)
+	second, _, err := canonical.BoundedSize(pages[1], 1<<20)
+	require.NoError(t, err)
+	_, err = inspectNativeText(t.Context(), nativeTextInput{source: Source{t.TempDir(),
+		bytes.NewReader(data), source.Size, source.SHA256}, frames: frames, maxObservationBytes: first + second - 1})
+	var problem *redaction.Problem
+	require.ErrorAs(t, err, &problem)
+	require.Equal(t, "render_limit", problem.Code)
+}
+
+func BenchmarkInspectNativeText1000Pages(b *testing.B) {
+	previousGC := debug.SetGCPercent(300)
+	defer debug.SetGCPercent(previousGC)
+	const count = 1000
+	data, source, frames := buildNativeTextPDF(b, count)
+	b.ReportAllocs()
+	for b.Loop() {
+		pages, err := InspectNativeText(b.Context(), Source{b.TempDir(),
+			bytes.NewReader(data), source.Size, source.SHA256}, frames, nil)
+		require.NoError(b, err)
+		assertAlphaNativePages(b, pages, count)
 	}
 }
 

@@ -6,7 +6,7 @@ import {
   reviewFaces,
   suggestionCounts,
   suggestionTitle,
-} from "./people.svelte.js";
+} from "./peopleState.svelte.js";
 import * as api from "./generated/docbank.js";
 import { APIError } from "./api-transport.js";
 import {
@@ -36,6 +36,152 @@ const merging = (people: People) => {
   people.keep(grace.person_id);
   people.confirmMerge(true);
 };
+
+const facePlan: api.LocalTextPlan = {
+  fingerprint: "a".repeat(64),
+  vault_uid: "vault",
+  profile: "local-faces",
+  profile_fingerprint: "c".repeat(64),
+  server: "local",
+  models: ["auraface-v1"],
+  vector_effect: "Adds local face suggestions",
+  managed: true,
+  flow: [],
+  retained_classes: [],
+  scope: "Reviewed scope",
+  enabled: false,
+  download_bytes: 0,
+};
+
+it("asks again when the installer finds a larger download", async () => {
+  vi.spyOn(api, "planFaces").mockResolvedValue(facePlan);
+  const apply = vi
+    .spyOn(api, "applyFaces")
+    .mockRejectedValueOnce(
+      new APIError(
+        "Download changed",
+        409,
+        "face_download_changed",
+        undefined,
+        [],
+        undefined,
+        1234,
+      ),
+    )
+    .mockResolvedValueOnce(facePlan);
+  const people = new People("session", vi.fn());
+  await people.faceSetup.load();
+  await people.faceSetup.turnOn();
+  expect(people.faceSetup.plan?.download_bytes).toBe(1234);
+  expect(apply).toHaveBeenCalledTimes(1);
+  await people.faceSetup.turnOn();
+  expect(apply.mock.calls[1]![0].download_bytes).toBe(1234);
+  people.dispose();
+});
+
+it("refreshes a changed face plan and clears stale restart details", async () => {
+  const plan = facePlan;
+  const reread = { ...plan, fingerprint: "d".repeat(64) };
+  const next = { ...plan, fingerprint: "b".repeat(64), download_bytes: 100 };
+  vi.spyOn(api, "planFaces")
+    .mockResolvedValueOnce(plan)
+    .mockResolvedValueOnce(reread)
+    .mockResolvedValue(next);
+  const apply = vi
+    .spyOn(api, "applyFaces")
+    .mockRejectedValueOnce(new APIError("restart PID 123", 409, "embedding_restart_required"))
+    .mockRejectedValueOnce(new APIError("open locally", 403, "loopback_only"))
+    .mockRejectedValueOnce(new APIError("changed", 409, "processing_plan_changed"));
+  const people = new People("session", vi.fn());
+  await people.faceSetup.load();
+  await people.faceSetup.turnOn();
+  expect(apply.mock.calls[0]![0]).toEqual({
+    plan_fingerprint: plan.fingerprint,
+    consent: true,
+    download_bytes: plan.download_bytes,
+  });
+  expect(people.faceSetup.restartNeeded).toBe(true);
+  await people.faceSetup.turnOn(true);
+  expect(apply.mock.calls[1]![0]).toEqual({
+    plan_fingerprint: plan.fingerprint,
+    consent: true,
+    download_bytes: plan.download_bytes,
+    restart_server: true,
+  });
+  expect(people.faceSetup.restartHint).toBeTruthy();
+  await people.faceSetup.load();
+  expect(people.faceSetup.restartHint).toBe("");
+  expect(people.faceSetup.restartNeeded).toBe(false);
+  expect(people.faceSetup.plan).toEqual(reread);
+  await people.faceSetup.turnOn();
+  expect(people.faceSetup.plan).toEqual(next);
+  people.dispose();
+});
+
+it.each(["visible", "away", "returned", "returned with failure"])(
+  "updates face setup when applying finishes: %s",
+  async (when) => {
+    vi.spyOn(api, "planFaces").mockResolvedValue(facePlan);
+    let finish!: (plan: api.LocalTextPlan) => void;
+    let fail!: (cause: Error) => void;
+    vi.spyOn(api, "applyFaces").mockReturnValue(
+      new Promise((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+      }),
+    );
+    const people = new People("session", vi.fn());
+    await people.faceSetup.load();
+    const pending = people.faceSetup.turnOn();
+    if (when !== "visible") people.faceSetup.conceal();
+    if (when.startsWith("returned")) await people.faceSetup.load();
+    if (when === "returned with failure") {
+      fail(new Error("Download failed"));
+    } else {
+      finish(facePlan);
+    }
+    await pending;
+    if (when === "away") expect(people.faceSetup.plan).toBeUndefined();
+    else if (when === "returned with failure") {
+      expect(people.faceSetup.error).toContain("Download failed");
+      expect(people.faceSetup.plan).toEqual(facePlan);
+    } else expect(people.faceSetup.plan).toEqual({ ...facePlan, enabled: true });
+    people.dispose();
+  },
+);
+
+it("keeps face setup hidden when a read started after returning resolves after setup succeeds", async () => {
+  let reread!: (plan: api.LocalTextPlan) => void;
+  vi.spyOn(api, "planFaces")
+    .mockResolvedValueOnce(facePlan)
+    .mockReturnValueOnce(new Promise((resolve) => (reread = resolve)));
+  let finish!: (plan: api.LocalTextPlan) => void;
+  vi.spyOn(api, "applyFaces").mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  const people = new People("session", vi.fn());
+  await people.faceSetup.load();
+  const pending = people.faceSetup.turnOn();
+  people.faceSetup.conceal();
+  const returned = people.faceSetup.load();
+  finish(facePlan);
+  await pending;
+  reread(facePlan);
+  await returned;
+  expect(people.faceSetup.plan).toBeUndefined();
+  people.dispose();
+});
+
+it("retries a failed face plan read", async () => {
+  vi.spyOn(api, "planFaces")
+    .mockRejectedValueOnce(new Error("Try again"))
+    .mockResolvedValueOnce(facePlan);
+  const people = new People("session", vi.fn());
+  await people.faceSetup.load();
+  expect(people.faceSetup.error).toContain("Try again");
+  expect(people.faceSetup.plan).toBeUndefined();
+  await people.faceSetup.load();
+  expect(people.faceSetup.plan).toEqual(facePlan);
+  people.dispose();
+});
 
 it("clears cards without loading while a failed Hidden lock is unresolved", async () => {
   const access = new HiddenAccess("session", vi.fn());
@@ -914,15 +1060,20 @@ it.each(["initial load", "refresh"])(
     try {
       await vi.advanceTimersByTimeAsync(29_999);
       expect(locked).toBe(false);
-      expect(fetcher.mock.calls[0]![1].signal!.aborted).toBe(false);
+      expect(
+        fetcher.mock.calls.find(([url]) => url.includes("face-candidates"))![1].signal!.aborted,
+      ).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(locked).toBe(true);
-      expect(fetcher.mock.calls[0]![1].signal!.aborted).toBe(true);
+      expect(
+        fetcher.mock.calls.find(([url]) => url.includes("face-candidates"))![1].signal!.aborted,
+      ).toBe(true);
       expect(people.items).toEqual([ada]);
       expect(people.suggestions.loading).toBe(false);
       expect(people.suggestions.error).toContain("Timed out");
       expect(people.suggestions.items).toEqual(entry === "refresh" ? [isAda] : []);
       expect(fetcher.mock.calls.map(([url]) => url.split("?")[0])).toEqual([
+        ...(entry === "initial load" ? ["/api/v1/processing/faces/plans"] : []),
         "/api/v1/people/face-candidates",
         "/api/v1/photos/hidden/lock",
       ]);

@@ -12,23 +12,28 @@
     type VerifiedPreview as Preview,
   } from "./download.js";
   import { formatBytes } from "./format.js";
+  import { hostedVaultKey, isHostedBlockingError, type HostedVaultTarget } from "./hostedVault.js";
   import type { SelectedSource } from "./selectedSource.js";
   import { isMarkdown } from "./documentReader.js";
 
   let {
     session,
+    hosted,
     source,
     authorizationRevision,
     onauthfailure,
+    onhostederror,
     expanded = false,
     review,
     onstatus,
     onbridge,
   }: {
     session: string;
+    hosted?: HostedVaultTarget;
     source: SelectedSource;
     authorizationRevision: number;
     onauthfailure: (cause: unknown) => void;
+    onhostederror?: (cause: APIError) => void;
     expanded?: boolean;
     review?: ReaderReview;
     onstatus?: (status: ReaderReviewStatus) => void;
@@ -50,7 +55,9 @@
   }
   onDestroy(revokePublishedURL);
 
-  const previewKey = $derived(`${session}:${source.key}`);
+  const previewKey = $derived(
+    `${hosted ? hostedVaultKey(hosted) : "local"}:${session}:${source.key}`,
+  );
   $effect(() => {
     const key = previewKey,
       revision = authorizationRevision;
@@ -67,9 +74,16 @@
       progress = { received: 0, total: source.size };
       loading = true;
       error = "";
-      void readVerifiedPreview(session, source, revision, controller.signal, (next) => {
-        if (current) progress = next;
-      })
+      void readVerifiedPreview(
+        session,
+        source,
+        revision,
+        controller.signal,
+        (next) => {
+          if (current) progress = next;
+        },
+        hosted,
+      )
         .then((next) => {
           if (!current) {
             if (next.kind !== "text") URL.revokeObjectURL(next.url);
@@ -82,6 +96,7 @@
         .catch((cause: unknown) => {
           if (!current || (cause instanceof DOMException && cause.name === "AbortError")) return;
           if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
+          else if (hosted && onhostederror && isHostedBlockingError(cause)) onhostederror(cause);
           else error = cause instanceof Error ? cause.message : String(cause);
         })
         .finally(() => {

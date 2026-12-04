@@ -1,12 +1,3 @@
-<script module lang="ts">
-  export type SnapshotActionScope = "selection" | "query";
-  export interface SnapshotActionChoice {
-    scope: SnapshotActionScope;
-    tagID: string;
-    assign: boolean;
-  }
-</script>
-
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import CheckIcon from "@lucide/svelte/icons/check";
@@ -29,6 +20,7 @@
   import { checkTagResults, type TagResult } from "./checkTagResults.js";
   import { TagChangeRun } from "./tagChangeRun.svelte.js";
   import { documentCount, tagChangeConsequence, tagChangeDone } from "./tagChangeText.js";
+  import type { SnapshotActionChoice, SnapshotActionScope } from "./snapshotWorkspace.svelte.js";
 
   interface Props {
     session: string;

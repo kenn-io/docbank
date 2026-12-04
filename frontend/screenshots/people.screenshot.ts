@@ -1,19 +1,17 @@
 import { expect, test } from "@playwright/test";
 import { mkdir, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import * as api from "../src/generated/docbank.js";
 import { captureTheme } from "./capture-themes.js";
-import { photoFixture, repository, withPhotoAPI } from "./photo-fixture.js";
+import { photoFixture, withPhotoAPI } from "./photo-fixture.js";
 
 const output = process.env.DOCBANK_PEOPLE_SCREENSHOT_DIR;
 test.skip(!output, "DOCBANK_PEOPLE_SCREENSHOT_DIR enables synthetic People proof");
 
 test("People cards, rename, merge, and Library navigation", async ({ page }) => {
   test.setTimeout(300_000);
-  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const fixture = photoFixture(
-    await mkdtemp(path.join(repository, ".superpowers", "people-proof-")),
-  );
+  const fixture = photoFixture(await mkdtemp(path.join(tmpdir(), "docbank-people-proof-")));
   try {
     await fixture.seed(3);
     const ada = JSON.parse(await fixture.run("people", "create", "Ada"));
@@ -46,9 +44,31 @@ test("People cards, rename, merge, and Library navigation", async ({ page }) => 
       grace.person_id,
     );
     url.pathname = "/photos/people";
+    // Hold the daemon's reply so the Suggestions section stays rendered.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route("**/api/v1/people/face-candidates?*", async (route) => {
+      await held;
+      await route.continue();
+    });
     await page.goto(url.href);
     await page.setViewportSize({ width: 1440, height: 800 });
     const people = page.getByRole("main", { name: "People", exact: true });
+    try {
+      await expect(people.getByRole("button", { name: "Turn on", exact: true })).toBeVisible();
+      await expect(people.getByRole("heading", { name: "Suggestions", exact: true })).toBeVisible();
+      const setup = await people
+        .getByRole("region", { name: "Face suggestions", exact: true })
+        .boundingBox();
+      const heading = await people
+        .getByRole("heading", { name: "Suggestions", exact: true })
+        .boundingBox();
+      expect(heading!.y - (setup!.y + setup!.height)).toBeGreaterThanOrEqual(24);
+      await mkdir(output!, { recursive: true });
+      await captureTheme(page, output!, "after-people-setup", "dark");
+    } finally {
+      release();
+    }
     await expect(people.getByRole("img")).toHaveCount(2);
     await expect(people.getByRole("button", { name: /Ada 1 Library photo$/ })).toBeVisible();
     await expect(

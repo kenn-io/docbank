@@ -877,10 +877,9 @@ it.each([
     const note = await screen.findByText(/Search by meaning is off/);
     expect(screen.getByText("/late.txt")).toBeTruthy();
     await fireEvent.click(within(note).getByRole("button", { name: "Turn on" }));
-    const drawer = await screen.findByRole("dialog", { name: "System" });
-    expect(
-      within(drawer).getByRole("tab", { name: "Search by meaning", selected: true }),
-    ).toBeTruthy();
+    await screen.findByRole("main", { name: "Settings" });
+    expect(location.pathname).toBe("/settings");
+    expect(location.hash).toBe("#search-by-meaning");
   },
 );
 
@@ -1165,18 +1164,18 @@ function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
 async function openSearchByMeaning(): Promise<HTMLElement> {
   const note = await screen.findByText(/Search by meaning is off/);
   await fireEvent.click(within(note).getByRole("button", { name: "Turn on" }));
-  return screen.findByRole("dialog", { name: "System" });
+  return screen.findByRole("main", { name: "Settings" });
 }
 
-async function closeSystem(): Promise<void> {
-  await fireEvent.click(screen.getByRole("button", { name: "Close System" }));
+async function closeSettings(): Promise<void> {
+  await fireEvent.click(screen.getByRole("button", { name: "Documents" }));
 }
 
-async function openSearchByMeaningTab(): Promise<HTMLElement> {
-  await fireEvent.click(screen.getByRole("button", { name: "System" }));
-  const drawer = await screen.findByRole("dialog", { name: "System" });
-  await fireEvent.click(within(drawer).getByRole("tab", { name: "Search by meaning" }));
-  return screen.findByRole("dialog", { name: "System" });
+async function openSearchByMeaningSettings(): Promise<HTMLElement> {
+  await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const settings = await screen.findByRole("main", { name: "Settings" });
+  await fireEvent.click(within(settings).getByRole("button", { name: "Search by meaning" }));
+  return screen.findByRole("main", { name: "Settings" });
 }
 
 async function turnOnAndClose(): Promise<void> {
@@ -1185,10 +1184,10 @@ async function turnOnAndClose(): Promise<void> {
   const drawer = await openSearchByMeaning();
   await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
   expect(await within(drawer).findByText("Turning on")).toBeTruthy();
-  await closeSystem();
+  await closeSettings();
 }
 
-it("keeps setup running across drawer visits and drops the off hint once saved", async () => {
+it("keeps setup running across Settings visits and drops the off hint once saved", async () => {
   let status: unknown = localOff;
   let applied: (response: Response) => void = () => {};
   const harness = searchWithMeaningOff({
@@ -1201,19 +1200,16 @@ it("keeps setup running across drawer visits and drops the off hint once saved",
   ]);
   let drawer = await openSearchByMeaning();
   expect(await within(drawer).findByText("Turning on")).toBeTruthy();
-  await closeSystem();
+  await closeSettings();
 
   status = localSaved;
   applied(json(localPlan));
   await submitSearch("notes again");
-  drawer = await openSearchByMeaningTab();
+  drawer = await openSearchByMeaningSettings();
   expect(await within(drawer).findByText("Restart required")).toBeTruthy();
-  expect(within(drawer).getByText(/to finish\./).textContent).toBe(
-    "Run docbank daemon restart to finish.",
-  );
   expect(within(drawer).queryByRole("button", { name: "Turn on" })).toBeNull();
   expect(harness.localSetups).toHaveLength(1);
-  await closeSystem();
+  await closeSettings();
   expect(harness.legacyCalls()).toBe(2);
   expect(screen.queryByText(/Search by meaning is off/)).toBeNull();
 });
@@ -1235,7 +1231,7 @@ it.each([
   expect(
     await within(drawer).findByText("Downloads 290 MB once, shared by all Kenn apps"),
   ).toBeTruthy();
-  await closeSystem();
+  await closeSettings();
 
   status = fixed;
   drawer = await openSearchByMeaning();
@@ -1277,11 +1273,11 @@ it("keeps the restart step after setup when the first re-read fails", async () =
   let drawer = await openSearchByMeaning();
   await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
   expect(await within(drawer).findByText("Restart required")).toBeTruthy();
-  await closeSystem();
+  await closeSettings();
   expect(screen.queryByText(/Search by meaning is off/)).toBeNull();
 
   status = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
-  drawer = await openSearchByMeaningTab();
+  drawer = await openSearchByMeaningSettings();
   expect(await within(drawer).findByText("Daemon busy")).toBeTruthy();
   expect(within(drawer).getByText("Restart required")).toBeTruthy();
 });
@@ -1299,7 +1295,7 @@ it.each(["reading status", "turning on"])(
     if (step === "turning on")
       await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
     expect(await screen.findByText(/browser session expired or was rejected/)).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "System" })).toBeNull();
+    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
   },
 );
 

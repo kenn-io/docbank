@@ -94,18 +94,31 @@ func TreeSHA256(root string) (string, error) {
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
+// ValidateBundleConfig checks the operator-configured Chromium, bundle, and
+// font pin syntax without opening files or hashing directory trees.
+func ValidateBundleConfig(chromium, version, bundle, bundleSHA256, fonts, fontsSHA256 string) error {
+	if !filepath.IsAbs(chromium) || version == "" ||
+		!filepath.IsAbs(bundle) || filepath.Clean(bundle) != bundle ||
+		!filepath.IsAbs(fonts) || filepath.Clean(fonts) != fonts ||
+		len(bundleSHA256) != 64 || len(fontsSHA256) != 64 {
+		return errors.New("email PDF unavailable: configure a pinned Chromium bundle and fonts")
+	}
+	rel, err := filepath.Rel(bundle, chromium)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return errors.New("email PDF Chromium must be inside its pinned bundle")
+	}
+	return nil
+}
+
 func NewRuntime(c RuntimeConfig) (*Runtime, error) {
 	if runtime.GOOS != "linux" {
 		return nil, errors.New("email PDF unavailable: isolated Chromium currently requires Linux with systemd; configure a qualified Linux daemon")
 	}
-	if !filepath.IsAbs(c.Chromium) || !filepath.IsAbs(c.Worker) ||
-		len(c.WorkerSHA256) != 64 ||
-		c.Version == "" || len(c.BundleSHA256) != 64 || len(c.FontsSHA256) != 64 {
+	if !filepath.IsAbs(c.Worker) || len(c.WorkerSHA256) != 64 {
 		return nil, errors.New("email PDF unavailable: configure a pinned Chromium bundle and fonts")
 	}
-	rel, err := filepath.Rel(c.Bundle, c.Chromium)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil, errors.New("email PDF Chromium must be inside its pinned bundle")
+	if err := ValidateBundleConfig(c.Chromium, c.Version, c.Bundle, c.BundleSHA256, c.Fonts, c.FontsSHA256); err != nil {
+		return nil, err
 	}
 	r := &Runtime{config: c, slots: make(chan struct{}, 2)}
 	if err := r.verifyPin(); err != nil {
@@ -164,17 +177,46 @@ func FileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// NewProbedRuntime constructs a pin-verified runtime, confirms host cgroup and
+// sandbox prerequisites, and runs a lightweight Chromium startup probe while
+// reusing the pin check performed by NewRuntime instead of hashing the bundle
+// and fonts trees twice.
+func NewProbedRuntime(ctx context.Context, c RuntimeConfig) (*Runtime, error) {
+	r, err := NewRuntime(c)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.CheckAvailable(ctx); err != nil {
+		return nil, err
+	}
+	if err := r.probe(ctx); err != nil {
+		return nil, fmt.Errorf("%w: Chromium startup probe failed; verify its version and allow its sandbox's nested user namespaces inside bubblewrap, including host AppArmor policy: %w", ErrUnavailable, err)
+	}
+	return r, nil
+}
+
+func (r *Runtime) probe(ctx context.Context) error {
+	_, _, err := r.render(ctx, HTML{Bytes: []byte("<!doctype html><html><body>Docbank startup probe</body></html>")}, false)
+	return err
+}
+
 // Render bounds the entire Chromium descendant group. Cancellation stops and
 // drains the unit before staging is removed or any output is returned.
-func (r *Runtime) Render(ctx context.Context, input HTML) (_ []byte, pages int64, retErr error) {
+func (r *Runtime) Render(ctx context.Context, input HTML) ([]byte, int64, error) {
+	return r.render(ctx, input, true)
+}
+
+func (r *Runtime) render(ctx context.Context, input HTML, verifyPins bool) (_ []byte, pages int64, retErr error) {
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
 	case <-ctx.Done():
 		return nil, 0, ctx.Err()
 	}
-	if err := r.verifyPin(); err != nil {
-		return nil, 0, err
+	if verifyPins {
+		if err := r.verifyPin(); err != nil {
+			return nil, 0, err
+		}
 	}
 	// Full pin verification remains outside the browser's execution budget.
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)

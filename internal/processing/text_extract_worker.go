@@ -23,6 +23,7 @@ const (
 	// MaxExtractTextBytes bounds both memory and SQLite/FTS growth for one document.
 	MaxExtractTextBytes        = int64(16 << 20)
 	textExtractBatchSize       = 64
+	textExtractSeedBatchSize   = 256
 	textExtractDefaultInterval = 2 * time.Second
 	textExtractDefaultRetry    = 30 * time.Second
 )
@@ -36,15 +37,23 @@ type textExtractCatalog interface {
 	RecordExtraction(ctx context.Context, result store.ExtractionResult) error
 }
 
+type batchedTextExtractCatalog interface {
+	SeedTextExtractionQueueBatched(
+		ctx context.Context, extractor string, version int64, batchSize int,
+		mutate func(context.Context, func() error) error,
+	) error
+}
+
 // TextExtractWorker discovers text blobs, verifies each complete stream, and writes only
 // derived cache rows. mutate shares the daemon's mutation/maintenance gate so
 // GC cannot retire a candidate between opening it and recording its result.
 type TextExtractWorker struct {
-	catalog  textExtractCatalog
-	blobs    verifiedBlobReader
-	mutate   func(context.Context, func() error) error
-	interval time.Duration
-	retry    time.Duration
+	catalog       textExtractCatalog
+	blobs         verifiedBlobReader
+	mutate        func(context.Context, func() error) error
+	seedBatchSize int
+	interval      time.Duration
+	retry         time.Duration
 }
 
 func NewTextExtractWorker(
@@ -60,7 +69,8 @@ func NewTextExtractWorker(
 	}
 	return &TextExtractWorker{
 		catalog: catalog, blobs: blobs, mutate: mutate,
-		interval: textExtractDefaultInterval, retry: textExtractDefaultRetry,
+		seedBatchSize: textExtractSeedBatchSize,
+		interval:      textExtractDefaultInterval, retry: textExtractDefaultRetry,
 	}, nil
 }
 
@@ -68,7 +78,13 @@ func NewTextExtractWorker(
 // and then watches for newly admitted versions until the daemon stops.
 func (w *TextExtractWorker) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
-	if err := w.mutate(ctx, func() error {
+	if batched, ok := w.catalog.(batchedTextExtractCatalog); ok {
+		if err := batched.SeedTextExtractionQueueBatched(
+			ctx, TextExtractorName, TextExtractorVersion, w.seedBatchSize, w.mutate,
+		); err != nil {
+			return err
+		}
+	} else if err := w.mutate(ctx, func() error {
 		return w.catalog.SeedTextExtractionQueue(
 			ctx, TextExtractorName, TextExtractorVersion,
 		)

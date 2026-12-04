@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-02
 title: Web application
 description: Find, read, organize, and export documents in the local, authenticated web app.
 ---
@@ -34,6 +34,7 @@ Choose a task:
 - [Inspect versions](#inspect-immutable-versions) and [source records](#understand-where-a-document-came-from).
 - [Read permanent history](#read-permanent-audited-history) or [verify its evidence](#verify-permanent-audit-evidence).
 - Inspect [background jobs](#inspect-background-work), [storage](#inspect-physical-storage), or [backup snapshots](#inspect-backup-snapshots).
+- [Open a hosted vault](#open-a-hosted-vault) from a configured provider.
 
 The browser has limited permissions. See [Browser authentication](#browser-authentication)
 for what it can do and [Current limits](#current-limits) for workflows that
@@ -60,9 +61,9 @@ and Trash open full pages at `/searches`, `/productions`, `/imports`, and
 `/trash`. Browser Back and Forward keep you on the right page. Reloading also
 keeps the page when you sign in with an API key, while `docbank web` starts at
 the root. Under **Export**, you can choose **Download files…** or
-**Bates-numbered PDFs…**. **System** groups **Disk use**, **Running now**,
-**Backups**, **Protected folders**, and **Search by meaning**. On a narrow
-screen, choose **Open navigation** to reveal the same menu.
+**Bates-numbered PDFs…**. **System** has **Disk use**, **Running now**, and
+**Backups** tabs, plus links to **Search by meaning** and **Protected folders**
+in Settings. On a narrow screen, choose **Open navigation** to reveal the same menu.
 
 Folder breadcrumbs let you jump straight to any parent folder. Each file shows
 an icon and a plain type name, so you do not need to recognize its media type.
@@ -598,8 +599,9 @@ reclaim packed space, or erase permanent audited history.
 
 ## Restore from recoverable trash
 
-Open the **Trash** page at `/trash` in the Documents sidebar to see the newest
-1,000 independently restorable roots. Each entry shows its name, kind, node ID,
+Open the **Trash** page at `/trash` in the Documents sidebar to see independently
+restorable roots, 100 per page. Use **Previous** and **Next** to browse them.
+Each entry shows its name, kind, node ID,
 revision, trash time, and logical size for files. A folder entry represents the
 complete subtree that left the live tree in that trash operation.
 
@@ -613,7 +615,7 @@ this browser trashed the item, and counts the files of a photo group. Choose
 
 If the revision changed, the notice shows the error and the item stays on the
 page. After a successful restore, the browser removes the item from the trash
-page and reloads the current view.
+page and reloads the same trash page, or page 1 if that page became empty.
 
 The browser cannot empty trash. Permanent tree-metadata deletion, subsequent
 garbage collection, and packed-space reclamation stay CLI or
@@ -732,6 +734,8 @@ documents for search by meaning.
 
 To withdraw permission, open **Details** and choose **Revoke all processing
 permissions**. That applies to every profile.
+
+When a PDF is locked, enter its password in the processing dialog. Closing or reloading the dialog, or changing profiles, clears the password. A failed run keeps it in the open dialog so you can retry.
 
 ![The processing plan discloses local extraction and a configured network embedding service](https://docbank.ai/assets/generated/web-document-processing-plan.png)
 
@@ -918,11 +922,11 @@ external-content pinning are not browser workflows.
 
 ## Browse tags and search text
 
-To enable text search by meaning, open **System → Search by meaning**, review
-the download size, and choose **Turn on** to approve setup. Then run
-`docbank daemon restart` when prompted and reopen the web app. Indexing starts
+To enable text search by meaning, open **Settings → Search by meaning**, review
+the download size, and choose **Turn on** to approve setup. Choose **Restart Docbank**
+when prompted. A new window opens while Docbank restarts and signs you in. Indexing starts
 after the restart and covers existing documents and new imports. The
-search-results hint opens this tab when search by meaning is off. A successful
+search-results hint opens this section when search by meaning is off. A successful
 built-in Turn on records the choice for other tools on this computer that share
 the built-in server. If another tool recorded it, Docbank installs any missing
 shared files and starts indexing at its next launch. If setup fails, choose
@@ -996,9 +1000,9 @@ from an empty or non-empty timeline.
 
 ## Verify permanent audit evidence
 
-Choose **System → Protected folders** to check protection status. If nothing is
-protected, the section shows the command to protect a folder and skips
-verification. Otherwise, including when status cannot be read, Docbank runs the
+Choose **Settings → Protected folders** to check protection status. If nothing is
+protected, the section shows **No folders are protected** and the command to protect a folder, and skips verification.
+Otherwise, including when status cannot be read, Docbank runs the
 vault-wide permanent audit verifier. It replays canonical audit history against
 the current node, version, membership, topology, tag, and provenance
 projections, then reads and recomputes SHA-256 for every unique blob retained
@@ -1081,10 +1085,42 @@ for structured or scripted inspection, see [Multi-store storage](storage.md)
 for repair and placement, and run `docbank storage repack` when you intend to
 rewrite eligible sparse packs and retire their old files.
 
+## Change settings
+
+Choose **Settings → Watched folders** to add or edit local import folders. Restart Docbank after saving a change. Removing a folder leaves its archived documents in place. A reused watch name keeps adding versions to its archived documents, as [Watched inboxes](../configuration.md#watched-inboxes) explains.
+
+Choose the gear in the header to open **Settings**, or link to a section at
+`/settings#backups`, `/settings#date-search`, `/settings#photos`, or
+`/settings#watched-folders`. Each change saves when you make it. Watched folder
+changes take effect after restarting Docbank; other changes take effect immediately.
+
+- **Backups.** Enter a folder and choose **Set up folder**. Docbank creates a
+  backup repository there, or opens the one already there, and saves the
+  folder as `[backup] repo` in `config.toml`. The folder must be empty or hold
+  a Docbank backup repository, and it must be outside the vault. A `~/...` path
+  expands against the home directory of the user running Docbank. **Back up
+  now** captures a manual snapshot. **Schedule** sets how often scheduled
+  backups run, and **Scheduled backups kept** sets how many retention keeps.
+  Turning on a schedule with no retention count set keeps 14.
+- **Date search.** **Time zone** sets the zone for document date searches that
+  name none, saved as `[web] timeline_timezone`. Saved searches keep their own
+  zone.
+- **Photos.** **Display** chooses whether a photo with both files shows its
+  RAW file or its processed image. **Automatic** uses the default, RAW first.
+  A photo's own display choice still wins. **Hidden photos stay unlocked for** sets how long
+  the next unlock of **Hidden** lasts.
+
+Only a browser on Docbank's own computer can change the backup folder. Such a
+browser can create a backup repository at any path the Docbank process can
+write. A browser signed in from another computer sees the error instead. If
+another window changes the schedule or photo settings first, the section
+reloads and shows **Changed in another window.**
+
 ## Inspect backup snapshots
 
 Choose **System → Backups** to inspect the recovery points in the repository
-selected by `[backup] repo` in `config.toml`. The drawer shows the repository
+selected in [Settings](#change-settings) or by `[backup] repo` in
+`config.toml`. The section shows the repository
 path and repository ID so you can tell which repository you are inspecting.
 Snapshots appear newest first with their tag, creation time, full or
 incremental relationship, file count, logical content bytes, and the bytes
@@ -1092,10 +1128,9 @@ newly added by that capture. Use the copy button on each row to copy its
 snapshot ID.
 
 An initialized repository with no snapshots is different from an unconfigured
-repository, and the browser reports those states separately along with the
-command that fixes each one. The browser does not accept an arbitrary server
-path, initialize a repository, create a snapshot, verify content, restore a
-vault, or delete retention history.
+repository. The drawer reports each state separately and links to
+**Settings → Backups**, where you can set up the folder or back up now. The
+browser does not verify content, restore a vault, or delete retention history.
 
 Seeing a manifest in this list does not prove that its referenced bytes are
 still readable. Run `docbank backup verify` to check repository integrity, and
@@ -1109,6 +1144,8 @@ shows its label or source folder name, import time, document count, and size.
 Select an import to see its source paths (each with a copy button), browse its
 current live members, and open a document by its node identity. Counts show
 current membership rather than a historical import total.
+
+When there are no imports, choose **Go to All files**, then **Add**.
 
 Labels belong to the import group, not its documents. You can rename or clear a
 label under its inspected revision. If another client changes it first, the
@@ -1142,6 +1179,15 @@ not document defects.
 ![An import collection with a saved label and its document members](https://docbank.ai/assets/generated/web-collections.png)
 
 ![An import collection showing file types and processing coverage](https://docbank.ai/assets/generated/web-collection-quality.png)
+
+## Open a hosted vault
+
+When you configure at least one provider, local `docbank web` sessions show a
+vault switcher in the sidebar. Choose a hosted vault to browse, search,
+preview, verify, download, and upload documents while Docbank hides local-only
+features. See
+[Hosted vault providers](providers.md#open-a-hosted-vault-in-the-web-application)
+for supported workflows, approval steps, limits, and refusal codes.
 
 ## Sign in on a server or container
 
@@ -1350,9 +1396,9 @@ history, logs, screenshots, issue trackers, or chat.
 
 ## Current limits
 
-Folder, tag, search, and recoverable-trash views show at most 1,000 rows and
+Folder, tag, and search views show at most 1,000 rows and
 tell you when more exist. Use CLI or HTTP pagination to list complete folders,
-tags, and trash. Search has no continuation cursor; narrow incomplete results
+and tags. Search has no continuation cursor; narrow incomplete results
 as described in [Searching](searching.md#how-do-i-handle-incomplete-results).
 It uses the same name and verified-text matching rules as `docbank search`.
 Results start in the API's relevance ranking, and choosing **Document**,
@@ -1368,7 +1414,7 @@ preserving their structure.
 
 The current web application does not compare versions, edit, revert, prune,
 move live nodes between folders, empty trash, enroll audit scopes, or run
-maintenance, backup creation, backup verification, general metadata/content
+maintenance, backup verification, general metadata/content
 verification, or restore operations. Frozen-query tag actions are capped at
 250,000 documents. Use an authenticated API client for larger or different bulk
 workflows.

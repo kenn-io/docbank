@@ -11,6 +11,8 @@ import type { UploadReceipt } from "./generated/docbank.js";
 import { detectUploadMediaType } from "./uploadMediaType.js";
 
 const hashChunkBytes = 1024 * 1024;
+const hostedUploadChunkBytes = 256 * 1024;
+const hostedUploadWindowBytes = 2 * hostedUploadChunkBytes;
 const uploadSocketPath = "/api/daemon/web-upload";
 const uploadProofDomain = "docbank-web-upload-v1\u0000";
 const uploadHandshakeTimeoutMs = 10_000;
@@ -76,12 +78,16 @@ export function validateUploadReceipt(
   name: string,
   expectedHash: string,
   expectedSize: number,
+  allowAnyParentID = false,
 ): void {
+  const validParent = allowAnyParentID
+    ? typeof receipt.node.parent_id === "number" && receipt.node.parent_id > 0
+    : receipt.node.parent_id === parentID;
   if (
     (receipt.status !== "added" && receipt.status !== "skipped") ||
     receipt.computed_hash !== expectedHash ||
     receipt.computed_size !== expectedSize ||
-    receipt.node.parent_id !== parentID ||
+    !validParent ||
     // New uploads may be collision-suffixed. An idempotent provenance match
     // can identify the same bytes after the existing node was renamed.
     (receipt.status === "added" && !permittedUploadName(name, receipt.node.name)) ||
@@ -197,7 +203,11 @@ interface UploadMessage {
   nonce?: string;
   proof?: string;
   request_id?: string;
+  provider?: string;
+  vault_id?: string;
+  config_revision?: string;
   parent_id?: number;
+  parent_path?: string;
   name?: string;
   mime_type?: string;
   expected_hash?: string;
@@ -208,6 +218,14 @@ interface UploadMessage {
   status?: number;
   code?: string;
   detail?: string;
+  approval_url?: string;
+}
+
+export interface HostedUploadTarget {
+  provider: string;
+  vaultID: string;
+  configRevision?: string;
+  parentPath?: string;
 }
 
 export interface UploadTransport {
@@ -218,6 +236,7 @@ export interface UploadTransport {
     signal: AbortSignal,
     onprogress: (progress: TransferProgress) => void,
     checkExisting?: boolean,
+    hosted?: HostedUploadTarget,
   ): Promise<UploadReceipt>;
 }
 
@@ -253,11 +272,22 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
   private waiter: {
     resolve: (message: UploadMessage) => void;
     reject: (cause: Error) => void;
+    onUploadProgress?: (message: UploadMessage) => void;
   } | null = null;
   private unusable = false;
   private busy = false;
   private transmitting: string | null = null;
   private earlyProblem: UploadMessage | null = null;
+  private cancelAcknowledged = false;
+  private hostedUpload: {
+    requestID: string;
+    total: number;
+    sent: number;
+    forwarded: number;
+    submitted: boolean;
+    canceled: boolean;
+    onprogress: (progress: TransferProgress) => void;
+  } | null = null;
 
   constructor(
     private readonly session: BrowserSession,
@@ -307,6 +337,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     signal: AbortSignal,
     onprogress: (progress: TransferProgress) => void,
     checkExisting = false,
+    hosted?: HostedUploadTarget,
   ): Promise<UploadReceipt> {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN || this.unusable) {
       throw this.channelError();
@@ -316,6 +347,8 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     this.busy = true;
     const requestID = randomUUID();
     const name = file.name.normalize("NFC");
+    const hostedPathTarget = Boolean(hosted?.parentPath);
+    const effectiveCheckExisting = hosted ? false : checkExisting;
     let readyForBytes = false;
     try {
       const mimeType = await detectUploadMediaType(file, signal);
@@ -323,17 +356,24 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       this.send({
         type: "begin",
         request_id: requestID,
-        parent_id: parentID,
+        ...(hosted
+          ? {
+              provider: hosted.provider,
+              vault_id: hosted.vaultID,
+              ...(hosted.configRevision ? { config_revision: hosted.configRevision } : {}),
+            }
+          : {}),
+        ...(hostedPathTarget ? { parent_path: hosted!.parentPath } : { parent_id: parentID }),
         name,
         mime_type: mimeType,
         expected_hash: expectedHash,
         expected_size: file.size,
-        check_existing: checkExisting,
+        check_existing: effectiveCheckExisting,
       });
       let ready = await this.nextMessage(signal, uploadResponseTimeoutMs);
       this.requireMessage(ready, requestID);
       let verifiedSize = 0;
-      while (checkExisting && ready.type === "verification_progress") {
+      while (effectiveCheckExisting && ready.type === "verification_progress") {
         if (
           !Number.isSafeInteger(ready.verified_size) ||
           ready.verified_size! <= verifiedSize ||
@@ -346,7 +386,11 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         this.requireMessage(ready, requestID);
       }
       this.throwProblem(ready);
-      if (checkExisting && ready.type === "receipt" && ready.receipt?.status === "skipped") {
+      if (
+        effectiveCheckExisting &&
+        ready.type === "receipt" &&
+        ready.receipt?.status === "skipped"
+      ) {
         try {
           validateUploadReceipt(ready.receipt, parentID, name, expectedHash, file.size);
         } catch (cause) {
@@ -357,25 +401,40 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       }
       if (ready.type !== "ready") throw this.protocolError();
       readyForBytes = true;
-      const terminal = await this.transmit(requestID, file, signal, onprogress);
+      const terminal = hosted
+        ? await this.transmitHosted(requestID, file, signal, onprogress)
+        : await this.transmit(requestID, file, signal, onprogress);
       this.requireMessage(terminal, requestID);
       this.throwProblem(terminal);
       if (terminal.type !== "receipt" || !terminal.receipt) {
         throw this.protocolError();
       }
       try {
-        validateUploadReceipt(terminal.receipt, parentID, name, expectedHash, file.size);
+        validateUploadReceipt(
+          terminal.receipt,
+          parentID,
+          name,
+          expectedHash,
+          file.size,
+          hostedPathTarget,
+        );
       } catch (cause) {
         this.fail();
         throw new UploadChannelError(cause instanceof Error ? cause.message : String(cause));
       }
       return terminal.receipt;
     } catch (cause) {
-      if (readyForBytes && !(cause instanceof APIError) && !this.unusable) {
+      if (
+        readyForBytes &&
+        !(cause instanceof APIError) &&
+        !this.cancelAcknowledged &&
+        !this.unusable
+      ) {
         this.fail();
       }
       throw cause;
     } finally {
+      this.cancelAcknowledged = false;
       this.busy = false;
     }
   }
@@ -690,6 +749,71 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     }
   }
 
+  private async transmitHosted(
+    requestID: string,
+    data: Blob,
+    signal: AbortSignal,
+    onprogress: (progress: TransferProgress) => void,
+  ): Promise<UploadMessage> {
+    onprogress({ processed: 0, total: data.size });
+    this.transmitting = requestID;
+    const state = {
+      requestID,
+      total: data.size,
+      sent: 0,
+      forwarded: 0,
+      submitted: false,
+      canceled: false,
+      onprogress,
+    };
+    this.hostedUpload = state;
+    try {
+      for (let offset = 0; offset < data.size; offset += hostedUploadChunkBytes) {
+        while (state.sent - state.forwarded >= hostedUploadWindowBytes) {
+          if (signal.aborted) await this.cancelUpload(requestID);
+          let message: UploadMessage;
+          try {
+            message = await this.nextMessage(signal, uploadResponseTimeoutMs, {
+              failOnAbort: false,
+              uploadProgress: "credit",
+            });
+          } catch (cause) {
+            if (cause instanceof DOMException && cause.name === "AbortError") {
+              await this.cancelUpload(requestID);
+            }
+            throw cause;
+          }
+          this.requireMessage(message, requestID);
+          if (message.type === "upload_progress") continue;
+          this.fail();
+          this.throwProblem(message);
+          throw this.protocolError();
+        }
+        if (signal.aborted) await this.cancelUpload(requestID);
+        await this.waitForWritable(signal);
+        const end = Math.min(data.size, offset + hostedUploadChunkBytes);
+        const bytes = await data.slice(offset, end).arrayBuffer();
+        if (signal.aborted) await this.cancelUpload(requestID);
+        state.sent = end;
+        this.sendBinary(bytes);
+      }
+      if (signal.aborted) await this.cancelUpload(requestID);
+      this.send({ type: "end", request_id: requestID });
+      state.submitted = true;
+      onprogress({ processed: state.forwarded, total: data.size, submitted: true });
+      return await this.nextMessage(signal, uploadResponseTimeoutMs, {
+        uploadProgress: "reset-timeout",
+      });
+    } catch (cause) {
+      if (this.earlyProblem) this.throwProblem(this.earlyProblem);
+      throw cause;
+    } finally {
+      this.hostedUpload = null;
+      this.transmitting = null;
+      this.earlyProblem = null;
+    }
+  }
+
   private sendBinary(bytes: ArrayBuffer): void {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN || this.unusable) {
       throw this.channelError();
@@ -700,10 +824,16 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
   private nextMessage(
     signal?: AbortSignal,
     timeoutMs = uploadResponseTimeoutMs,
+    options?: {
+      failOnAbort?: boolean;
+      uploadProgress?: "ignore" | "reset-timeout" | "credit";
+    },
   ): Promise<UploadMessage> {
+    const failOnAbort = options?.failOnAbort ?? true;
+    const uploadProgress = options?.uploadProgress;
     if (this.waiter || this.unusable) return Promise.reject(this.channelError());
     if (signal?.aborted) {
-      this.fail();
+      if (failOnAbort) this.fail();
       return Promise.reject(abortError());
     }
     return new Promise((resolve, reject) => {
@@ -711,6 +841,13 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       const cleanup = (): void => {
         if (timer) window.clearTimeout(timer);
         signal?.removeEventListener("abort", aborted);
+      };
+      const armTimer = (): void => {
+        if (timer) window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          failWait(this.channelError());
+          this.fail();
+        }, timeoutMs);
       };
       const settle = (
         finish: (value: UploadMessage | PromiseLike<UploadMessage>) => void,
@@ -729,26 +866,43 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       };
       const aborted = (): void => {
         failWait(abortError());
-        this.fail();
+        if (failOnAbort) this.fail();
       };
       const waiter = {
         resolve: (message: UploadMessage) => settle(resolve, message),
         reject: failWait,
+        onUploadProgress: uploadProgress
+          ? (message: UploadMessage) => {
+              if (this.waiter !== waiter) return;
+              if (uploadProgress === "ignore") return;
+              armTimer();
+              if (
+                uploadProgress === "credit" &&
+                this.hostedUpload &&
+                this.hostedUpload.sent - this.hostedUpload.forwarded < hostedUploadWindowBytes
+              ) {
+                settle(resolve, message);
+              }
+            }
+          : undefined,
       };
       this.waiter = waiter;
       signal?.addEventListener("abort", aborted, { once: true });
-      timer = window.setTimeout(() => {
-        failWait(this.channelError());
-        this.fail();
-      }, timeoutMs);
+      armTimer();
     });
   }
 
   private async cancelUpload(requestID: string): Promise<never> {
+    if (this.hostedUpload && this.hostedUpload.requestID === requestID) {
+      this.hostedUpload.canceled = true;
+    }
     this.send({ type: "cancel", request_id: requestID });
     try {
-      const canceled = await this.nextMessage(undefined, uploadHandshakeTimeoutMs);
+      const canceled = await this.nextMessage(undefined, uploadHandshakeTimeoutMs, {
+        uploadProgress: "ignore",
+      });
       this.requireMessage(canceled, requestID, "error");
+      this.cancelAcknowledged = true;
     } catch {
       this.fail();
     }
@@ -806,11 +960,6 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
   }
 
   private receive(event: MessageEvent): void {
-    if (!this.waiter) {
-      this.keepEarlyProblem(event);
-      this.fail();
-      return;
-    }
     if (typeof event.data !== "string") {
       this.fail();
       return;
@@ -822,22 +971,41 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       this.fail();
       return;
     }
-    const waiter = this.waiter;
-    waiter.resolve(message);
-  }
-
-  // The server can reject an upload while bytes are still being sent. It
-  // writes the error and closes the socket, so the error arrives before
-  // anything waits for it; transmit reports it instead of a closed channel.
-  private keepEarlyProblem(event: MessageEvent): void {
-    if (!this.transmitting || typeof event.data !== "string") return;
-    try {
-      const message = JSON.parse(event.data) as UploadMessage;
-      if (message.type === "error" && message.request_id === this.transmitting)
-        this.earlyProblem = message;
-    } catch {
+    if (
+      this.hostedUpload &&
+      message.type === "upload_progress" &&
+      message.request_id === this.hostedUpload.requestID
+    ) {
+      const forwarded = message.verified_size;
+      if (
+        !Number.isSafeInteger(forwarded) ||
+        forwarded === undefined ||
+        forwarded <= this.hostedUpload.forwarded ||
+        forwarded > this.hostedUpload.sent ||
+        forwarded > this.hostedUpload.total
+      ) {
+        this.fail();
+        return;
+      }
+      this.hostedUpload.forwarded = forwarded;
+      if (!this.hostedUpload.canceled) {
+        this.hostedUpload.onprogress({
+          processed: forwarded,
+          total: this.hostedUpload.total,
+          ...(this.hostedUpload.submitted ? { submitted: true } : {}),
+        });
+      }
+      this.waiter?.onUploadProgress?.(message);
       return;
     }
+    if (!this.waiter) {
+      if (this.transmitting && message.type === "error" && message.request_id === this.transmitting)
+        this.earlyProblem = message;
+      this.fail();
+      return;
+    }
+    const waiter = this.waiter;
+    waiter.resolve(message);
   }
 
   private requireMessage(message: UploadMessage, requestID: string, type?: string): void {
@@ -852,6 +1020,12 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         message.detail || "Browser upload failed.",
         message.status ?? 500,
         message.code ?? "",
+        undefined,
+        [],
+        undefined,
+        undefined,
+        undefined,
+        typeof message.approval_url === "string" ? message.approval_url : undefined,
       );
     }
   }

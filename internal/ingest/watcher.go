@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
@@ -375,17 +376,31 @@ func NewWatcher(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if err := validateVirtualDestination(cfg.Destination); err != nil {
-		return nil, err
-	}
-	excludes, err := compileExclusions(cfg.Exclude, cfg.EffectiveExcludePatterns())
+	excludes, err := validateWatchSettings(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("watch %q exclusions: %w", cfg.Name, err)
+		return nil, err
 	}
 	return &Watcher{
 		ing: ing, vaultRoot: vaultRoot, config: cfg, excludes: excludes, mutate: mutate,
 		logger: logger, now: time.Now, observations: make(map[string]watchObservation),
 	}, nil
+}
+
+// ValidateWatchSettings checks the destination and exclusion rules used by a watcher.
+func ValidateWatchSettings(cfg config.WatchConfig) error {
+	_, err := validateWatchSettings(cfg)
+	return err
+}
+
+func validateWatchSettings(cfg config.WatchConfig) (exclusions, error) {
+	if err := validateVirtualDestination(cfg.Destination); err != nil {
+		return exclusions{}, err
+	}
+	excludes, err := compileExclusions(cfg.Exclude, cfg.EffectiveExcludePatterns())
+	if err != nil {
+		return exclusions{}, fmt.Errorf("watch %q exclusions: %w", cfg.Name, err)
+	}
+	return excludes, nil
 }
 
 // Run scans immediately, then at the configured interval until cancellation.
@@ -887,33 +902,14 @@ func PathsOverlap(ctx context.Context, left, right string) (bool, error) {
 // resolveExistingPathPrefix resolves aliases in the nearest existing prefix
 // while retaining any missing suffix for containment comparisons.
 func resolveExistingPathPrefixContext(ctx context.Context, pathname string) (string, error) {
-	absolute, err := filepath.Abs(pathname)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	current := filepath.Clean(absolute)
-	var missing []string
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		resolved, resolveErr := filepath.EvalSymlinks(current)
-		if resolveErr == nil {
-			for _, v := range slices.Backward(missing) {
-				resolved = filepath.Join(resolved, v)
-			}
-			return filepath.Clean(resolved), nil
-		}
-		if !CheckoutPathMissing(resolveErr) {
-			return "", resolveErr
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return "", resolveErr
-		}
-		missing = append(missing, filepath.Base(current))
-		current = parent
+	resolved, err := pathresolve.EvalSymlinksAllowMissing(pathname)
+	if err != nil {
+		return "", fmt.Errorf("resolving existing path prefix: %w", err)
 	}
+	return resolved, nil
 }
 
 // WatchBindingOverlap reports whether one filesystem store binding can expose
@@ -933,6 +929,10 @@ func WatchBindingOverlap(ctx context.Context, watches []config.WatchConfig, bind
 		if !overlap {
 			overlap, err = existingPathPrefixMatchesWatch(ctx, binding.Path, watch)
 			if err != nil {
+				var pathErr *os.PathError
+				if errors.As(err, &pathErr) && pathErr.Op == "open" && pathErr.Path == watch.Source && CheckoutPathMissing(err) {
+					continue
+				}
 				return watch.Name, false, err
 			}
 		}

@@ -36,6 +36,11 @@ reclaim their storage. Embedded applications can use the
 
 ## Quick start
 
+In the web app, open **Settings → Backups**, enter a folder such as
+`~/Backups/docbank`, and choose **Set up folder**. Docbank creates the
+repository, saves it as the default, and enables **Back up now** and the
+schedule. See [Change settings](web.md#change-settings). From a terminal:
+
 ```bash
 # One time
 docbank backup init --repo ~/Backups/docbank
@@ -53,7 +58,8 @@ docbank backup verify --repo ~/Backups/docbank
 docbank backup restore --repo ~/Backups/docbank --target ~/Restores/docbank-test
 ```
 
-To omit `--repo`, set a default repository:
+To omit `--repo`, set a default repository in **Settings → Backups**, which
+applies at once, or in `config.toml`:
 
 ```toml
 # $DOCBANK_HOME/config.toml
@@ -61,12 +67,14 @@ To omit `--repo`, set a default repository:
 repo = "~/Backups/docbank"
 ```
 
-Restart the daemon after changing `config.toml`. Docbank reads configuration
+Restart the daemon after editing `config.toml` by hand. Docbank reads the file
 only at daemon startup.
 
 ## Schedule backups
 
-Initialize the repository, then add a schedule in `config.toml`:
+In the web app, choose a **Schedule** in **Settings → Backups**. Turning on a
+schedule with no retention count set keeps 14 scheduled backups. Or initialize
+the repository, then add a schedule in `config.toml`:
 
 ```toml
 [backup]
@@ -75,7 +83,7 @@ interval = "24h"
 keep_last = 14
 ```
 
-Restart the daemon to apply the schedule. The daemon captures immediately when
+Restart the daemon to apply a schedule set in `config.toml`. The daemon captures immediately when
 no scheduled snapshot exists or the newest one is due, and later captures run
 at the configured interval. An overdue capture starts within one minute after
 your computer wakes, and an enabled schedule keeps the background daemon

@@ -9,6 +9,21 @@ import {
 
 afterEach(() => vi.restoreAllMocks());
 
+it("keeps the corrected face download size from a conflict", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json(
+      { code: "face_download_changed", detail: "Download changed", download_bytes: 1234 },
+      { status: 409 },
+    ),
+  );
+  await expect(
+    sessionJSON("/api/v1/processing/faces/setup", { method: "POST" }),
+  ).rejects.toMatchObject({
+    code: "face_download_changed",
+    downloadBytes: 1234,
+  });
+});
+
 it("sends the scoped browser session header and sets redirect behavior", async () => {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ id: 1 }));
   const response = await sessionResponse("/api/v1/tags", { session: "secret" });

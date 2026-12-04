@@ -24,6 +24,8 @@ import (
 	clientruntime "github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/apiclient"
 	kitdaemon "go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/selfupdate"
+	"golang.org/x/mod/semver"
 
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
@@ -394,6 +396,28 @@ func ensureDaemon(
 	return ensureDaemonWithOptions(ctx, root, persistent, startFn, discoverOptions(true))
 }
 
+// VersionOrderError reports why a running daemon was left in place.
+type VersionOrderError struct {
+	DaemonVersion string
+	BinaryVersion string
+	PID           int
+}
+
+func (e *VersionOrderError) Error() string {
+	return fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", e.DaemonVersion, e.PID, e.BinaryVersion)
+}
+
+// replacementError protects newer releases while retaining replacement for source builds.
+func replacementError(rec kitdaemon.RuntimeRecord) error {
+	release := func(v string) bool {
+		return semver.IsValid(v) && !selfupdate.IsDevBuildVersion(v) && !strings.HasSuffix(v, "-dirty")
+	}
+	if release(rec.Version) && release(version.Version) && selfupdate.IsNewer(rec.Version, version.Version) {
+		return &VersionOrderError{DaemonVersion: rec.Version, BinaryVersion: version.Version, PID: rec.PID}
+	}
+	return nil
+}
+
 func ensureDaemonWithOptions(
 	ctx context.Context,
 	root string,
@@ -434,6 +458,9 @@ func ensureDaemonWithOptions(
 			return findErr
 		}
 		if found {
+			if err := replacementError(old); err != nil {
+				return err
+			}
 			if err := stopRecord(ctx, old); err != nil {
 				return fmt.Errorf("stopping incompatible daemon (pid %d, %s): %w",
 					old.PID, old.Version, err)
@@ -450,6 +477,9 @@ func ensureDaemonWithOptions(
 				return liveErr
 			}
 			if live {
+				if err := replacementError(stopping); err != nil {
+					return err
+				}
 				// A pingless endpoint is not authenticated ownership evidence: once
 				// the recorded listener closes, another local process can claim its
 				// port and forge the public ping fields. Stop only the identity-checked
@@ -802,6 +832,11 @@ func stopRecord(ctx context.Context, rec kitdaemon.RuntimeRecord) error {
 		}
 		return forceStopRecord(ctx, rec)
 	}
+	return signalStopRecord(ctx, rec)
+}
+
+// StopRuntimeRecord stops a process only while its recorded identity matches.
+func StopRuntimeRecord(ctx context.Context, rec kitdaemon.RuntimeRecord) error {
 	return signalStopRecord(ctx, rec)
 }
 

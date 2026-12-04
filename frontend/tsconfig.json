@@ -14,5 +14,12 @@
     "strict": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["src/**/*.d.ts", "src/**/*.ts", "src/**/*.svelte", "vite.config.ts"]
+  "include": [
+    "src/**/*.d.ts",
+    "src/**/*.ts",
+    "src/**/*.svelte",
+    "test-support/**/*.ts",
+    "orval.config.ts",
+    "vite.config.ts"
+  ]
 }

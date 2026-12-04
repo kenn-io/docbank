@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -79,6 +80,8 @@ func registerStorageRegistryRoutes(api huma.API, d Deps, g *gate) {
 		if err != nil {
 			return nil, NewError(http.StatusConflict, "storage_preview_stale", err.Error())
 		}
+		d.Settings.writeMu.Lock()
+		defer d.Settings.writeMu.Unlock()
 		paths, err := storageProtectionPaths(ctx, d, plan.binding)
 		if err != nil {
 			return nil, err
@@ -437,9 +440,11 @@ func validateStorageNamespace(
 			if overlap {
 				return NewError(http.StatusConflict, "storage_namespace_overlap", fmt.Sprintf("binding %q overlaps reserved checkout %s", bindingName, checkoutID))
 			}
-			watchName, watchOverlap, err := ingest.WatchBindingOverlap(
-				ctx, d.Cfg.Watches, binding,
-			)
+			watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches)
+			if err != nil {
+				return NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
+			}
+			watchName, watchOverlap, err := ingest.WatchBindingOverlap(ctx, watches, binding)
 			if err != nil {
 				return NewError(
 					http.StatusUnprocessableEntity, "storage_binding_invalid", err.Error(),
@@ -639,12 +644,24 @@ func blobStoreSpec(item store.BlobStore) blob.StoreSpec {
 	}
 }
 
+func protectedWatches(vaultRoot string, startup []config.WatchConfig) ([]config.WatchConfig, error) {
+	cfg, err := config.Load(vaultRoot)
+	if err != nil {
+		return nil, err
+	}
+	return append(slices.Clone(startup), cfg.Watches...), nil
+}
+
 func storageProtectionPaths(ctx context.Context, d Deps, binding config.StoreBindingConfig) ([]string, error) {
 	if binding.Kind != "filesystem" {
 		return nil, nil
 	}
 	paths := []string{d.VaultRoot, binding.Path}
-	for _, watch := range d.Cfg.Watches {
+	watches, err := protectedWatches(d.VaultRoot, d.Cfg.Watches)
+	if err != nil {
+		return nil, NewError(http.StatusUnprocessableEntity, "storage_configuration_stale", err.Error())
+	}
+	for _, watch := range watches {
 		paths = append(paths, watch.Source)
 	}
 	stores, err := d.Store.BlobStores(ctx)

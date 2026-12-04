@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { APIError } from "./api-transport.js";
 import PhotoCullView from "./PhotoCull.svelte";
 import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
-import { PhotoCull } from "./photoCull.svelte.js";
+import { PhotoCull } from "./photoCullState.svelte.js";
 import { Photos } from "./photos.svelte.js";
 import { photo, photoPreparation, preparedPhoto } from "./photo-test-fixtures.js";
 import type { PhotoBrowseRow } from "./generated/docbank.js";

@@ -1,10 +1,18 @@
 <script lang="ts">
   import * as generated from "./generated/docbank.js";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import HardDriveIcon from "@lucide/svelte/icons/hard-drive";
   import SendIcon from "@lucide/svelte/icons/send";
   import ArchiveIcon from "@lucide/svelte/icons/archive";
-  import { Disclosure, Button, Checkbox, Modal, SelectDropdown, Spinner } from "@kenn-io/kit-ui";
+  import {
+    Disclosure,
+    Button,
+    Checkbox,
+    FormField,
+    Modal,
+    SelectDropdown,
+    Spinner,
+  } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
   import { startProcessing, type ProcessingRun } from "./receipts.js";
   import { formatBytes } from "./format.js";
@@ -56,6 +64,8 @@
   let job = $state<ProcessingJob | null>(null);
   let status = $state<ProcessingStatus | null>(null);
   let consented = $state(false);
+  let pdfPassword = $state("");
+  let passwordError = $state("");
   let loading = $state(true);
   let running = $state(false);
   let error = $state("");
@@ -69,9 +79,13 @@
   const title = $derived(labels.title);
   const done = $derived(status?.state === "completed");
   const failed = $derived(status?.state === "failed" || !!status?.failure_code);
+  const passwordRequired = $derived(plan?.rendition_ineligible_reason === "pdf_password_required");
+  const askPassword = $derived(
+    passwordRequired && !loading && !done && coverage?.state !== "complete",
+  );
   const canRun = $derived(
     !!plan &&
-      !plan.rendition_ineligible_reason &&
+      (!plan.rendition_ineligible_reason || (askPassword && !!pdfPassword)) &&
       !running &&
       !loading &&
       (!plan.consent_required || consented),
@@ -92,6 +106,8 @@
   }
 
   function close(): void {
+    pdfPassword = "";
+    passwordError = "";
     generation += 1;
     cancelProcessing();
     onclose();
@@ -125,6 +141,8 @@
     cancelProcessing();
     loading = true;
     error = "";
+    pdfPassword = "";
+    passwordError = "";
     job = null;
     status = null;
     coverage = null;
@@ -186,6 +204,8 @@
     const request = ++generation;
     cancelProcessing();
     profileName = name;
+    pdfPassword = "";
+    passwordError = "";
     consented = false;
     error = "";
     job = null;
@@ -202,6 +222,7 @@
     processingController = active;
     running = true;
     error = "";
+    passwordError = "";
     job = null;
     status = null;
     try {
@@ -215,12 +236,15 @@
         (event) => {
           if (processingController === active && event.job) job = event.job;
         },
+        undefined,
+        pdfPassword,
       );
       onstart?.(run);
       const result = await run;
       if (processingController !== active) return;
       job = result.job;
       status = result.status;
+      if (result.status.state === "completed") pdfPassword = "";
       const fresh = await planProfile(profileName);
       if (processingController !== active) return;
       options = options.map((option) =>
@@ -232,12 +256,31 @@
         processingController === active &&
         !(cause instanceof DOMException && cause.name === "AbortError")
       ) {
-        handleFailure(cause);
+        if (cause instanceof APIError && cause.code === "pdf_password_incorrect") {
+          passwordError = cause.message;
+        } else if (
+          pdfPassword &&
+          cause instanceof APIError &&
+          cause.code === "rendition_source_ineligible" &&
+          cause.renditionIneligibleReason
+        ) {
+          const reason = cause.renditionIneligibleReason;
+          pdfPassword = "";
+          options = options.map((option) =>
+            option.name === profileName
+              ? { ...option, plan: { ...option.plan, rendition_ineligible_reason: reason } }
+              : option,
+          );
+        } else handleFailure(cause);
       }
     } finally {
       if (processingController === active) {
         processingController = null;
         running = false;
+        if (passwordError) {
+          await tick();
+          document.getElementById("processing-pdf-password")?.focus();
+        }
       }
     }
   }
@@ -400,11 +443,36 @@
           <ArchiveIcon size={15} aria-hidden="true" /><span>{keptSentence(plan, purpose)}</span>
         </li>
       </ul>
-      {#if plan.rendition_ineligible_reason}
+      {#if plan.rendition_ineligible_reason && (!passwordRequired || askPassword)}
         <p class="warning" data-kit-tone="warning">
           {ineligibleSentence(plan.rendition_ineligible_reason)}
         </p>
-      {:else if plan.consent_required}
+      {/if}
+      {#if askPassword}
+        <form
+          onsubmit={(event) => {
+            event.preventDefault();
+            void execute();
+          }}
+        >
+          <FormField
+            type="password"
+            field={{
+              id: "processing-pdf-password",
+              label: "PDF password",
+              value: pdfPassword,
+              error: passwordError,
+              disabled: running,
+            }}
+            autocomplete="off"
+            oninput={(value) => {
+              pdfPassword = value;
+              passwordError = "";
+            }}
+          />
+        </form>
+      {/if}
+      {#if (!plan.rendition_ineligible_reason || askPassword) && plan.consent_required}
         <Checkbox
           bind:checked={consented}
           disabled={running}

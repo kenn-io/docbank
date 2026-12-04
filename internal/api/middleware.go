@@ -76,7 +76,7 @@ func timeoutExempt(method, path string) bool {
 	case "/api/v1/push/uploads":
 		return method == http.MethodPost
 	case "/api/v1/ingest", "/api/v1/ingest/stream", "/api/v1/ingest/preflight", "/api/v1/packages/preflights", "/api/v1/packages/exports", "/api/v1/gc", "/api/v1/verify", "/api/v1/audit/verify", "/api/v1/trash/empty",
-		"/api/v1/processing/jobs", "/api/v1/processing/local/setup", "/api/v1/derivatives/purge-jobs",
+		"/api/v1/processing/jobs", "/api/v1/processing/local/setup", "/api/v1/processing/faces/setup", "/api/v1/derivatives/purge-jobs",
 		"/api/v1/exports/sources", "/api/v1/exports/plans", "/api/v1/bates/allocations", "/api/v1/bates/exports",
 		"/api/v1/storage/pack", "/api/v1/storage/repack", "/api/v1/uploads",
 		"/api/v1/backup/snapshots", "/api/v1/backup/snapshots/stream",
@@ -256,7 +256,7 @@ func authExempt(path string) bool {
 	if slices.Contains(documentPages, path) {
 		return true
 	}
-	if isPhotoAlbumPage(path) || isPhotoMapPage(path) {
+	if isPhotoAlbumPage(path) || isPhotoMapPage(path) || isHostedVaultPage(path) {
 		return true
 	}
 	switch path {
@@ -314,6 +314,7 @@ func authMiddleware(next http.Handler, key string, sessions *webSessionRegistry,
 			defer stop()
 			defer cancel()
 			ctx = context.WithValue(ctx, authenticationContextKey{}, "browser")
+			ctx = context.WithValue(ctx, browserSessionLoginContextKey{}, sessions.isLoginSession(webToken))
 			ctx = context.WithValue(ctx, workspaceSnapshotOwnerContextKey{}, owner)
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return

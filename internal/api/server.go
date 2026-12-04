@@ -56,9 +56,12 @@ type PublishEmailDocumentsFunc func(context.Context, *store.Store, *blob.Store, 
 
 // Deps assembles everything a Server needs to build its routes.
 type Deps struct {
+	Settings              *LiveSettings
 	LocalTextStatus       func(context.Context) (LocalTextStatus, error)
+	RestartForSettings    func(context.Context) (string, error)
 	LocalText             *processing.LocalTextSetup
 	Faces                 *processing.FaceSetup
+	FaceDownloadBytes     func(context.Context) (int64, error)
 	Store                 *store.Store
 	Blobs                 *blob.Store
 	VaultRoot             string // live vault root; backup restore must remain disjoint
@@ -84,6 +87,9 @@ type Deps struct {
 	PublishEmailDocuments PublishEmailDocumentsFunc
 
 	EmailPDFUnavailableReason string
+	// EmailPDFStatus, when set, dynamically resolves the current email PDF
+	// submitter and unavailability reason while background qualification runs.
+	EmailPDFStatus func() (func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error), string)
 
 	// DocumentCursorKey and DocumentCursorNow are
 	// deterministic-test seams. Production leaves them unset for process-private
@@ -91,6 +97,9 @@ type Deps struct {
 	DocumentCursorKey []byte
 	DocumentCursorNow func() time.Time
 	PageRuntime       *pagerender.Runtime // nil reports optional page rendering unavailable
+	// PageRuntimeProvider, when set, dynamically resolves the current page
+	// runtime while background qualification runs.
+	PageRuntimeProvider func(context.Context) *pagerender.Runtime
 	// CommitUpload, when set, runs the commit of every upload. See
 	// VaultServiceDeps.CommitUpload.
 	CommitUpload func(ctx context.Context, commit func() error) error
@@ -103,6 +112,32 @@ type Deps struct {
 	// Hosted serves vaults a hosting service holds, below hostedvault.Prefix.
 	// It is behind the same sign-in as the API. Nil serves none.
 	Hosted http.Handler
+
+	// EnforceLocalWebListener restricts browser hosted-vault endpoints to
+	// requests arriving through Server.LocalWebHandler() so reverse proxies
+	// reaching the API listener cannot claim local browser authority.
+	EnforceLocalWebListener bool
+
+	// HostedStagingDir overrides the parent directory for hosted download
+	// staging files. Empty uses os.TempDir(), outside VaultRoot.
+	HostedStagingDir string
+	// HostedStagingMaxBytes overrides the staged-byte budget for hosted
+	// downloads. Non-positive uses the default budget.
+	HostedStagingMaxBytes int64
+}
+
+func (d Deps) pageRuntime(ctx context.Context) *pagerender.Runtime {
+	if d.PageRuntimeProvider != nil {
+		return d.PageRuntimeProvider(ctx)
+	}
+	return d.PageRuntime
+}
+
+func (d Deps) emailPDFSubmitter() (func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error), string) {
+	if d.EmailPDFStatus != nil {
+		return d.EmailPDFStatus()
+	}
+	return d.RequestEmailPDF, d.EmailPDFUnavailableReason
 }
 
 // Server is docbank's HTTP API: a huma-described /api/v1 surface plus a
@@ -114,6 +149,7 @@ type Server struct {
 	auditPreviews *auditPreviewRegistry
 	webSessions   *webSessionRegistry
 	webDownloads  *webDownloadRegistry
+	hostedStaging *hostedDownloadStaging
 	snapshots     *store.QuerySnapshotService
 	termReports   *store.ReportCache
 	reportBudget  report.Budget
@@ -148,6 +184,9 @@ func newHumaConfig() huma.Config {
 // NewServer wires all routes and middleware onto a fresh mux. The handler
 // is safe to mount under httptest; nothing here binds a socket.
 func NewServer(d Deps) *Server {
+	if d.Settings == nil {
+		d.Settings = NewLiveSettings(d.Cfg)
+	}
 	if d.Cfg.Server.APIKey == "" {
 		// A serving daemon always has an effective key (configured or
 		// ephemeral; see cmd/docbank/daemon.go). An empty key here means
@@ -189,7 +228,8 @@ func NewServer(d Deps) *Server {
 	s := &Server{
 		deps: d, api: humaAPI, auditPreviews: newAuditPreviewRegistry(),
 		snapshots: snapshots, masterOwner: masterOwner,
-		webDownloads: newWebDownloadRegistry(d.VaultRoot),
+		webDownloads:  newWebDownloadRegistry(d.VaultRoot),
+		hostedStaging: newHostedDownloadStaging(d.HostedStagingDir, hostedDownloadMaxConcurrent, d.HostedStagingMaxBytes),
 	}
 	if d.Store != nil {
 		s.reportBudget = report.NewBudget(report.DefaultBudgetBytes)
@@ -246,10 +286,12 @@ func NewServer(d Deps) *Server {
 	registerStorageRegistryRoutes(humaAPI, d, g)
 	registerStoragePlacementRoutes(humaAPI, d, g)
 	registerBackupRoutes(humaAPI, d, g)
+	registerSettingsRoutes(humaAPI, d)
 	registerJobRoutes(humaAPI, d)
 	registerWatchRoutes(humaAPI, d)
+	registerHostedProviderRoutes(mux, d)
 	if d.Hosted != nil {
-		mux.Handle(hostedvault.Prefix+"/", d.Hosted)
+		mux.Handle(hostedvault.Prefix+"/", hostedRouteHandler(d))
 	}
 	registerUploadRoute(mux, humaAPI, d, g)
 	registerMailboxRoutes(mux, humaAPI, d, g)
@@ -316,11 +358,12 @@ func NewServer(d Deps) *Server {
 	registerTelemetryEvents(mux, d.TelemetryCapture)
 	registerWebUpload(mux, d.Cfg.Web.Enabled, d.WebURL, d, g, s.webSessions)
 	registerOriginalDownload(humaAPI, d, s.webDownloads)
-	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.webSessions, s.termReports)
+	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.hostedStaging, s.webSessions, s.termReports)
 
 	queryHandler := photoHiddenMiddleware(http.Handler(mux))
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		queryHandler.ServeHTTP(w, r.WithContext(store.WithQueryDefaultTimezone(r.Context(), d.Cfg.Web.TimelineTimezone)))
+		_, zone := d.Settings.values(d.Cfg)
+		queryHandler.ServeHTTP(w, r.WithContext(store.WithQueryDefaultTimezone(r.Context(), zone)))
 	})
 	h = authMiddleware(h, d.Cfg.Server.APIKey, s.webSessions, s.masterOwner)
 	h = webHostMiddleware(h, s.webSessions.login)
@@ -345,7 +388,17 @@ func randomSnapshotOwner() string {
 }
 
 func (s *Server) Handler() http.Handler { return s.handler }
-func (s *Server) API() huma.API         { return s.api }
+
+// LocalWebHandler wraps Handler so hosted-vault browser endpoints know the
+// request arrived on the daemon's dedicated local web listener.
+func (s *Server) LocalWebHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), localWebListenerContextKey{}, true)
+		s.handler.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) API() huma.API { return s.api }
 
 // Close revokes daemon-lifetime browser credentials and closes their
 // hijacked upload connections. net/http shutdown does not own WebSockets, so
@@ -393,6 +446,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.termReports.InvalidateAll()
 	}
 	sessionErr := s.webSessions.closeAll(ctx)
+	if s.hostedStaging != nil {
+		s.hostedStaging.close()
+	}
 	if s.deps.Processing != nil {
 		sessionErr = errors.Join(sessionErr, s.deps.Processing.Shutdown(ctx))
 	}

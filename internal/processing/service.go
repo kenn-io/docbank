@@ -59,6 +59,7 @@ var (
 	ErrRemoteEmbeddingSelected   = errors.New("embedding server is selected; remove local-text.json and restart the daemon before setting up local text search")
 	ErrRenditionFailed           = store.ErrRenditionJobTerminal
 	ErrRenditionOperatorRequired = store.ErrRenditionJobOperatorRequired
+	ErrPDFPasswordIncorrect      = errors.New("incorrect PDF password")
 	ErrPDFPasswordsUnreadable    = errors.New("PDF passwords file can't be read; check media.pdf_passwords_file")
 	ErrPurgePlanChanged          = errors.New("derivative purge plan changed after preview")
 	ErrInvalidPurgeRequest       = errors.New("derivative purge request is invalid")
@@ -84,6 +85,14 @@ type ProfileConfig struct {
 	Tokenizers                map[string]document.Tokenizer
 }
 
+// PDFSourceIneligibleError carries the reason found after unlocking a PDF.
+type PDFSourceIneligibleError struct{ Reason media.CapabilityReason }
+
+func (err *PDFSourceIneligibleError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrSourceIneligible, err.Reason)
+}
+func (err *PDFSourceIneligibleError) Unwrap() error { return ErrSourceIneligible }
+
 type ServiceConfig struct {
 	Catalog  *store.Store
 	Blobs    *blob.Store
@@ -92,15 +101,17 @@ type ServiceConfig struct {
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
-	Principal         string
-	Scope             string
-	SpoolDirectory    string
-	Clock             func() time.Time
-	Lifecycle         context.Context
-	MediaMaxBytes     int64
-	MediaOrigins      map[string]MediaOriginPolicy
-	MediaOriginProbes map[string]MediaOriginProbe
-	MediaTokenKey     [32]byte
+	// EmbeddingHoldsFrom shares credential retry waits with another service for the same vault.
+	EmbeddingHoldsFrom *Service
+	Principal          string
+	Scope              string
+	SpoolDirectory     string
+	Clock              func() time.Time
+	Lifecycle          context.Context
+	MediaMaxBytes      int64
+	MediaOrigins       map[string]MediaOriginPolicy
+	MediaOriginProbes  map[string]MediaOriginProbe
+	MediaTokenKey      [32]byte
 }
 
 type configuredProfile struct {
@@ -146,6 +157,8 @@ type Service struct {
 	mediaEvidence       *retrieval.MediaEvidenceResolver
 	runsMu              sync.Mutex
 	runs                int
+	pdfPasswordsMu      sync.Mutex
+	pdfPasswords        map[string]map[*string]struct{}
 	nativePDFOperation  string
 	redactionPreviews   redactionPreviewStore
 	recipientPackages   recipientPackageStore
@@ -263,13 +276,16 @@ type Plan struct {
 	RenditionIneligibleReason string `json:",omitzero"`
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly bool }
+
+type pdfPasswordKey struct{}
 
 type StartRequest struct {
 	runOptions      processingRunOptions
 	Selector        Selector
 	PlanFingerprint string
 	Consent         bool
+	PDFPassword     string `json:"-"`
 }
 
 type ConsentGrantRequest struct {
@@ -450,6 +466,9 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		visionLocks:         make(map[string]chan struct{}),
 		visionProbeTimeout:  visionProbeTimeout,
 		mediaTokenKey:       config.MediaTokenKey}
+	if config.EmbeddingHoldsFrom != nil {
+		service.embeddings.holds = config.EmbeddingHoldsFrom.embeddings.holds
+	}
 	for id, probe := range service.mediaOriginProbes {
 		if _, ok := service.mediaOrigins[id]; !ok {
 			return nil, errors.New("processing service media origin probe has no registered origin")
@@ -546,7 +565,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			runtime := &providerRenditionRuntime{provider: supplied.RenditionProvider,
 				catalog: config.Catalog, blobs: config.Blobs, spoolDirectory: config.SpoolDirectory, clock: config.Clock,
 				mediaMaxBytes: service.mediaMaxBytes, visionReadiness: service.requireVisionFingerprint,
-				visionProviderFailed: service.invalidateVisionReadiness}
+				visionProviderFailed: service.invalidateVisionReadiness, service: service}
 			if existing, exists := registeredRenditions[descriptor.Fingerprint]; !exists {
 				if err := service.renditions.Register(descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q: %w", name, err)
@@ -601,6 +620,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 					name, binding.Name, disclosureErr)
 			}
 			configured.embedDisclosures[binding.Name] = disclosure
+			service.embeddings.holds.registerEndpoint(descriptor.Fingerprint, disclosure.Endpoint)
 			classifier, customClassifier := supplied.EmbeddingClassifiers[binding.Name]
 			if !customClassifier || classifier == nil {
 				classifier = classifyEmbeddingProviderError
@@ -894,6 +914,17 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	if request.PlanFingerprint == "" || request.PlanFingerprint != plan.Fingerprint {
 		return Job{}, ErrPlanChanged
 	}
+	var prepared *preparedRendition
+	if request.PDFPassword != "" && profile.portable.Rendition != nil {
+		ctx = context.WithValue(ctx, pdfPasswordKey{}, request.PDFPassword)
+		if profileRenditionInput(profile) == document.RenditionInputOriginalFile {
+			result, err := service.prepareRendition(ctx, node, version, profile)
+			if err != nil {
+				return Job{}, err
+			}
+			prepared = &result
+		}
+	}
 	photo := profileRenditionInput(profile) == document.RenditionInputDerivedUpload
 	if photo {
 		capability, err := service.planPhotoDescription(ctx, version, profile)
@@ -931,6 +962,14 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	principal, scope := service.principal, service.scope
 	processingJobID, renditionJobID, attachmentID, consentSetGrantID := "", "", "", ""
 	announced := Job{}
+	heldAtStart := slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
+		return binding.Activation == document.EmbeddingRequired && service.embeddings.holds.held(service.embeddings.holds.credentialForBinding(binding), service.clock())
+	})
+	if onEnqueued != nil && heldAtStart {
+		var cancel context.CancelFunc
+		ctx, cancel = service.continueRun(ctx)
+		defer cancel()
+	}
 	notify := func(job Job) {
 		if announced.ID != "" {
 			return
@@ -941,7 +980,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 		}
 	}
 	var renditionProgress func(renditionRun)
-	if onEnqueued != nil {
+	if onEnqueued != nil && !heldAtStart {
 		renditionProgress = func(run renditionRun) {
 			notify(Job{ID: run.waiterID, RenditionJobID: run.jobID, AttachmentID: resultAttachmentID(photo, run),
 				EmbeddingJobIDs: []string{}, ProfileFingerprint: profile.record.Fingerprint,
@@ -950,7 +989,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	}
 	if profile.portable.Rendition != nil && !request.runOptions.directOnly {
 		var renditionRun renditionRun
-		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, renditionProgress)
+		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, prepared, renditionProgress)
 		if announced.ID != "" {
 			var cancel context.CancelFunc
 			ctx, cancel = service.continueRun(ctx)
@@ -972,7 +1011,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 		consentSetGrantID = renditionRun.authorizationGrantID
 	}
 	var embeddingProgress func([]string)
-	if onEnqueued != nil {
+	if onEnqueued != nil && !heldAtStart {
 		embeddingProgress = func(jobIDs []string) {
 			if len(jobIDs) == 0 {
 				return
@@ -1247,8 +1286,27 @@ func (service *Service) profileConsentGrants(profile configuredProfile, expiresA
 type renditionRun struct{ jobID, waiterID, attachmentID, authorizationGrantID string }
 
 func (service *Service) runRendition(ctx context.Context, node store.Node, version store.ContentVersion,
-	profileName string, profile configuredProfile, principal, scope string, onEnqueued func(renditionRun),
+	profileName string, profile configuredProfile, principal, scope string, prepared *preparedRendition, onEnqueued func(renditionRun),
 ) (renditionRun, error) {
+	if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
+		service.pdfPasswordsMu.Lock()
+		if service.pdfPasswords == nil {
+			service.pdfPasswords = make(map[string]map[*string]struct{})
+		}
+		if service.pdfPasswords[version.BlobHash] == nil {
+			service.pdfPasswords[version.BlobHash] = make(map[*string]struct{})
+		}
+		service.pdfPasswords[version.BlobHash][&password] = struct{}{}
+		service.pdfPasswordsMu.Unlock()
+		defer func() {
+			service.pdfPasswordsMu.Lock()
+			delete(service.pdfPasswords[version.BlobHash], &password)
+			if len(service.pdfPasswords[version.BlobHash]) == 0 {
+				delete(service.pdfPasswords, version.BlobHash)
+			}
+			service.pdfPasswordsMu.Unlock()
+		}()
+	}
 	var source mediaSourceBinding
 	if _, supplied := suppliedInputKind(profileName); supplied {
 		var err error
@@ -1266,13 +1324,13 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 	if err != nil {
 		return renditionRun{}, err
 	}
-	job, waiter, err := service.enqueueRendition(ctx, node, version, profile,
+	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile,
 		store.ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
 			ProfileFingerprint:      profile.record.Fingerprint,
 			DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload)
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}
@@ -1881,12 +1939,25 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	jobIDs := make([]string, 0, len(profile.portable.Embeddings))
 	bindings := make([]document.EmbeddingBindingV1, 0, len(profile.portable.Embeddings))
 	vectorSpaces := make([]string, 0, len(profile.portable.Embeddings))
-	var ineligibleErr error
+	var ineligibleErr, heldErr error
+	existing := make(map[string]bool)
+	if options.missingOnly {
+		jobs, err := service.catalog.EmbeddingJobsForVersionProfileConsentSet(ctx, version.ID, profile.record.Fingerprint, consentSetGrantID)
+		if err != nil {
+			return nil, err
+		}
+		for _, job := range jobs {
+			existing[job.BindingID] = true
+		}
+	}
 	skipped, err := service.mediaSkippedBindings(ctx, version, profile)
 	if err != nil {
 		return nil, err
 	}
 	for _, binding := range profile.portable.Embeddings {
+		if existing[binding.Name] {
+			continue
+		}
 		if options.directOnly && binding.InputKind != document.EmbeddingInputOriginalFile {
 			continue
 		}
@@ -1966,6 +2037,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 	for index, jobID := range jobIDs {
 		binding := bindings[index]
 		worker, err := NewEmbeddingWorker(EmbeddingWorkerConfig{
+			holds:   service.embeddings.holds,
 			Catalog: service.catalog, Authority: service.catalog, Blobs: service.blobs,
 			GenerationBlobs: service.blobs, Runtime: profile.embeddingRuntimes[binding.Name], Gate: service.gate,
 			Owner: "embedded-embedding-worker", LeaseDuration: 5 * time.Minute, IdleDelay: time.Millisecond,
@@ -2002,8 +2074,12 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 				if consentErr != nil {
 					return jobIDs, consentErr
 				}
+				if service.embeddings.holds.held(service.embeddings.holds.credentialForBinding(binding), service.clock()) && binding.Activation == document.EmbeddingRequired {
+					heldErr = ErrEmbeddingAuthorizationHeld
+				}
 			}
-			if status.State == "completed" || status.State == "failed" {
+			if status.State == "completed" || status.State == "failed" ||
+				(status.State == "retry_wait" && status.FailureCode == store.EmbeddingFailureProviderUnavailable && status.ClaimCount >= store.EmbeddingJobMaxClaims) {
 				if status.State == "completed" {
 					vectorSpaces = append(vectorSpaces, profile.vectorSpaces[binding.Name])
 				}
@@ -2018,9 +2094,12 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		}
 	}
 	if len(vectorSpaces) == 0 || options.deferIndex {
-		return jobIDs, nil
+		return jobIDs, heldErr
 	}
-	return jobIDs, service.rebuildVectorSpaces(ctx, vectorSpaces)
+	if err := service.rebuildVectorSpaces(ctx, vectorSpaces); err != nil {
+		return jobIDs, err
+	}
+	return jobIDs, heldErr
 }
 
 func (service *Service) kitMediaEligible(ctx context.Context, version store.ContentVersion, profile configuredProfile, binding document.EmbeddingBindingV1) (bool, error) {
@@ -2285,19 +2364,46 @@ func (service *Service) resolve(ctx context.Context, selector Selector) (store.N
 }
 
 type preparedRendition struct {
-	identity       document.RenditionExecutionIdentityV1
-	capturedPolicy jsontext.Value
+	identity         document.RenditionExecutionIdentityV1
+	capturedPolicy   jsontext.Value
+	capabilityReason media.CapabilityReason
+}
+
+// withSharedPDFPassword adds the password an active run already proved for
+// this source, so admission, preflight, and the worker see the same lock state.
+func (service *Service) withSharedPDFPassword(ctx context.Context, sourceSHA256 string) context.Context {
+	if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
+		return ctx
+	}
+	var password string
+	service.pdfPasswordsMu.Lock()
+	for candidate := range service.pdfPasswords[sourceSHA256] {
+		password = *candidate
+		break
+	}
+	service.pdfPasswordsMu.Unlock()
+	if password == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, pdfPasswordKey{}, password)
 }
 
 func (service *Service) prepareExecutableRendition(ctx context.Context, node store.Node, version store.ContentVersion,
-	profile configuredProfile, inputBinding string,
+	profile configuredProfile, inputBinding string, prior *preparedRendition,
 ) (preparedRendition, error) {
+	ctx = service.withSharedPDFPassword(ctx, version.BlobHash)
 	if profileRenditionInput(profile) == document.RenditionInputDerivedUpload {
 		return service.prepareExecutablePhotoDescription(ctx, version, profile, inputBinding)
 	}
-	prepared, err := service.prepareRendition(ctx, node, version, profile)
-	if err != nil {
-		return preparedRendition{}, err
+	var prepared preparedRendition
+	if prior != nil {
+		prepared = *prior
+	} else {
+		var err error
+		prepared, err = service.prepareRendition(ctx, node, version, profile)
+		if err != nil {
+			return preparedRendition{}, err
+		}
 	}
 	prepared.identity.Upload.InputBinding = inputBinding
 	if _, _, err := document.CanonicalRenditionExecutionIdentityV1(prepared.identity); err != nil {
@@ -2387,10 +2493,11 @@ func (service *Service) prepareRendition(ctx context.Context, node store.Node, v
 		return preparedRendition{}, err
 	}
 	policy, err := capturedPolicy(profile.portable)
-	return preparedRendition{identity: identity, capturedPolicy: policy}, err
+	return preparedRendition{identity: identity, capturedPolicy: policy, capabilityReason: execution.capabilityReason}, err
 }
 
 type providerRenditionRuntime struct {
+	service              *Service
 	catalog              *store.Store
 	mediaMaxBytes        int64
 	provider             document.RenditionProvider
@@ -2427,6 +2534,9 @@ func (upload *boundAuthorizedUpload) CapabilityProof() document.UploadCapability
 func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store.RenditionJobWork,
 	_ time.Time,
 ) (RenditionExecution, error) {
+	if runtime.service != nil {
+		ctx = runtime.service.withSharedPDFPassword(ctx, work.Job.SourceSHA256)
+	}
 	var portable document.ProcessingProfileV1
 	if err := json.Unmarshal(work.Profile.CanonicalProfile, &portable, json.RejectUnknownMembers(true)); err != nil {
 		return RenditionExecution{}, err
@@ -2476,7 +2586,8 @@ func (runtime *providerRenditionRuntime) ResumeProvider(_ context.Context, _ sto
 type providerExecution struct {
 	RenditionExecution
 
-	metadata document.AuthorizedUploadMetadata
+	metadata         document.AuthorizedUploadMetadata
+	capabilityReason media.CapabilityReason
 }
 
 func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *blob.Store, spool string,
@@ -2489,14 +2600,22 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 	if profileRenditionInput(profile) == document.RenditionInputDerivedUpload {
 		return preparePhotoDescription(ctx, catalog, blobs, version, profile, spool, clock, withUpload)
 	}
-	capability, err := inspectRenditionSource(ctx, blobs, node, version, profile)
+	capability, err := inspectRenditionSource(ctx, blobs, node, version, profile, false)
 	if err != nil {
 		return providerExecution{}, err
 	}
-	if capability.Reason == media.CapabilityReasonPDFPasswordRequired && withUpload {
-		return providerExecution{}, ErrPDFPasswordRequired
+	if capability.Reason == media.CapabilityReasonPDFPasswordRequired {
+		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
+			return providerExecution{}, ErrPDFPasswordIncorrect
+		}
+		if withUpload {
+			return providerExecution{}, ErrPDFPasswordRequired
+		}
 	}
 	if !capability.Eligible && capability.Reason != media.CapabilityReasonPDFPasswordRequired {
+		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
+			return providerExecution{}, &PDFSourceIneligibleError{Reason: capability.Reason}
+		}
 		return providerExecution{}, fmt.Errorf("%w: %s", ErrSourceIneligible, capability.Reason)
 	}
 	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)
@@ -2525,6 +2644,7 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 	if err != nil {
 		return providerExecution{}, err
 	}
+	result.capabilityReason = capability.Reason
 	if withUpload {
 		source, size, err := blobs.OpenStreamContext(ctx, version.BlobHash)
 		if err != nil {
@@ -2587,7 +2707,7 @@ func runtimeVersion(work store.RenditionJobWork) store.ContentVersion {
 // InspectCapability treats an empty or oversized source as an invalid policy,
 // so the stored size classifies those sources before inspection.
 func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.Node,
-	version store.ContentVersion, profile configuredProfile,
+	version store.ContentVersion, profile configuredProfile, allowUnreadablePasswords bool,
 ) (media.CapabilityRecord, error) {
 	policy := renditionInspectionPolicy(node, version, profile)
 	switch {
@@ -2615,12 +2735,25 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 		if !ok {
 			return capability, nil
 		}
+		if supported, ok := profile.provider.(interface{ SupportsPDFPasswords() bool }); ok && !supported.SupportsPDFPasswords() {
+			return capability, nil
+		}
+		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
+			reader, _, err := blobs.OpenStreamContext(ctx, version.BlobHash)
+			if err != nil {
+				return media.CapabilityRecord{}, err
+			}
+			policy.UnlockPDF, policy.PDFPasswords = true, []string{password}
+			capability, inspectErr = media.InspectCapability(ctx, reader, policy)
+			closeErr = reader.Close()
+			if inspectErr != nil || closeErr != nil {
+				return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
+			}
+			goto inspected
+		}
 		passwords, supported, passwordErr := provider.PDFPasswords()
 		if !supported {
 			return capability, nil
-		}
-		if passwordErr != nil {
-			return media.CapabilityRecord{}, fmt.Errorf("%w: %w: %w", ErrRenditionOperatorRequired, ErrPDFPasswordsUnreadable, passwordErr)
 		}
 		reader, _, err := blobs.OpenStreamContext(ctx, version.BlobHash)
 		if err != nil {
@@ -2632,7 +2765,13 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 		if inspectErr != nil || closeErr != nil {
 			return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
 		}
+		// An owner-only PDF opens without the file, so only a PDF that
+		// still needs a password makes an unreadable file a refusal.
+		if passwordErr != nil && !allowUnreadablePasswords && capability.Reason == media.CapabilityReasonPDFPasswordRequired {
+			return media.CapabilityRecord{}, fmt.Errorf("%w: %w: %w", ErrRenditionOperatorRequired, ErrPDFPasswordsUnreadable, passwordErr)
+		}
 	}
+inspected:
 	if capability.Eligible && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
 	}) {

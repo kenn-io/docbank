@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
@@ -91,6 +92,17 @@ func (r *webSessionRegistry) issue() (string, string, error) {
 	r.tokens[digest] = webSessionState{uploadSecret: uploadSecret, ctx: sessionCtx, cancel: cancel}
 	r.mu.Unlock()
 	return token, base64.RawURLEncoding.EncodeToString(uploadSecret[:]), nil
+}
+
+func (r *webSessionRegistry) isLoginSession(token string) bool {
+	if r == nil || token == "" {
+		return false
+	}
+	digest := sha256.Sum256([]byte(token))
+	r.mu.Lock()
+	state, ok := r.tokens[digest]
+	r.mu.Unlock()
+	return ok && state.login
 }
 
 func (r *webSessionRegistry) authenticate(token string) (string, context.Context, bool) {
@@ -271,6 +283,27 @@ func (r *webSessionRegistry) waitRevocations() {
 }
 
 func webSessionRequestAllowed(r *http.Request) bool {
+	if hostedProviderRouteAllowed(r) {
+		return true
+	}
+	if strings.HasPrefix(r.URL.Path, hostedvault.Prefix+"/") {
+		_, ok := parseHostedBrowserRoute(r)
+		return ok
+	}
+	if r.URL.RawQuery == "" {
+		switch r.URL.Path {
+		case "/api/v1/settings/watches":
+			return r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete
+		case "/api/v1/settings/restart":
+			return r.Method == http.MethodPost
+		case "/api/v1/settings", "/api/v1/backup/schedule":
+			return r.Method == http.MethodGet || r.Method == http.MethodPut
+		case "/api/v1/backup/snapshots":
+			if r.Method == http.MethodPost {
+				return true
+			}
+		}
+	}
 	if r.URL.Path == "/api/v1/photos/browser-imports" {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		_, invalid := uuid.Parse(values.Get("source_id"))
@@ -458,6 +491,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 	if method == http.MethodPost && r.URL.RawQuery == "" {
 		switch path {
 		case "/api/v1/processing/local/plans", "/api/v1/processing/local/setup",
+			"/api/v1/processing/faces/plans", "/api/v1/processing/faces/setup",
 			"/api/v1/processing/plans", "/api/v1/processing/jobs",
 			"/api/v1/processing/consent/grants", "/api/v1/processing/consent/revocations",
 			"/api/v1/processing/source-fences/resolve", "/api/v1/search", "/api/v1/search/similar":
@@ -569,9 +603,12 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		return resource == "" || resource == "members" || resource == "label" || resource == "quality"
 	}
 	if path == "/api/v1/trash" {
-		// The master API retains the released unbounded form, but a browser
-		// session may request only the UI's fixed bounded page.
-		return r.URL.RawQuery == "limit=1000&offset=0"
+		values, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(values["limit"]) != 1 {
+			return false
+		}
+		limit, limitErr := strconv.Atoi(values.Get("limit"))
+		return limitErr == nil && limit > 0
 	}
 	if path == "/api/v1/processing/local/status" {
 		return r.URL.RawQuery == ""

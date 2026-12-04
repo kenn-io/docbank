@@ -38,7 +38,7 @@ func profileRenditionInput(profile configuredProfile) document.RenditionInputKin
 // photoDiscoveryScope discloses vault-wide photo processing and Hidden face inputs.
 func photoDiscoveryScope(profile configuredProfile) string {
 	if profile.hasFaces() {
-		return "Granting consent automatically queues eligible photos throughout this vault. Faces in Hidden photos are included."
+		return "Turning on face suggestions queues all eligible photos throughout this vault, including faces in Hidden photos."
 	}
 	images := slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
 		return binding.InputKind == document.EmbeddingInputImage
@@ -53,7 +53,7 @@ func (service *Service) inspectPlannedRendition(ctx context.Context, node store.
 	if profileRenditionInput(profile) == document.RenditionInputDerivedUpload {
 		return service.planPhotoDescription(ctx, version, profile)
 	}
-	return inspectRenditionSource(ctx, service.blobs, node, version, profile)
+	return inspectRenditionSource(ctx, service.blobs, node, version, profile, true)
 }
 
 // planPhotoDescription checks the preview bytes a start would upload.
@@ -232,7 +232,7 @@ func (service *Service) admitPhotoDescription(ctx context.Context, value photoDe
 	if err != nil {
 		return err
 	}
-	_, _, err = service.enqueueRendition(ctx, node, value.version, profile, service.renditionConsentRequest(profile), binding, false)
+	_, _, err = service.enqueueRendition(ctx, node, value.version, profile, service.renditionConsentRequest(profile), binding)
 	return err
 }
 

@@ -322,6 +322,9 @@ func daemonProcessingStart[T any](
 }
 
 func daemonStartupAcquisitionError(err error) error {
+	if _, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
+		return err
+	}
 	if errors.Is(err, daemonconn.ErrDaemonConfigInvalid) {
 		return err
 	}

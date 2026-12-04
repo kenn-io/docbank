@@ -27,10 +27,11 @@ import (
 )
 
 type backupCreateRequest struct {
-	Repo        string `json:"repo,omitzero"`
-	Tag         string `json:"tag,omitzero" maxLength:"256"`
-	Jobs        int    `json:"jobs,omitzero" minimum:"0"`
-	ForceUnlock bool   `json:"force_unlock,omitzero"`
+	Repo                 string  `json:"repo,omitzero"`
+	ExpectedBackupFolder *string `json:"expected_backup_folder,omitzero" doc:"Reject capture if the configured backup folder has changed."`
+	Tag                  string  `json:"tag,omitzero" maxLength:"256"`
+	Jobs                 int     `json:"jobs,omitzero" minimum:"0"`
+	ForceUnlock          bool    `json:"force_unlock,omitzero"`
 }
 
 type backupVerifyRequest struct {
@@ -111,7 +112,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 	}, func(ctx context.Context, in *struct {
 		Body backupCreateRequest
 	}) (*createOutput, error) {
-		repo, err := openBackupRepository(ctx, d, in.Body.Repo)
+		repo, err := openBackupForCapture(ctx, d, in.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -141,7 +142,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 	}, func(ctx context.Context, in *struct {
 		Body backupCreateRequest
 	}) (*huma.StreamResponse, error) {
-		repo, err := openBackupRepository(ctx, d, in.Body.Repo)
+		repo, err := openBackupForCapture(ctx, d, in.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -351,6 +352,17 @@ func requireLoopbackPeer(ctx context.Context, message string) error {
 	return nil
 }
 
+func openBackupForCapture(ctx context.Context, d Deps, request backupCreateRequest) (*backup.Repo, error) {
+	repo, err := openBackupRepository(ctx, d, request.Repo)
+	if err != nil {
+		return nil, err
+	}
+	if request.ExpectedBackupFolder != nil && filepath.Clean(*request.ExpectedBackupFolder) != filepath.Clean(repo.Root()) {
+		return nil, NewError(http.StatusConflict, "backup_folder_changed", "Backup folder changed. Refresh settings and try again.")
+	}
+	return repo, nil
+}
+
 func openBackupRepository(ctx context.Context, d Deps, requested string) (*backup.Repo, error) {
 	repoPath, err := backupRepoPath(ctx, d, requested)
 	if err != nil {
@@ -371,6 +383,9 @@ func createBackupSnapshot(
 	in backupCreateRequest,
 	progress func(backup.ProgressEvent),
 ) (BackupSnapshot, error) {
+	if browserSessionRequest(ctx) && in.ForceUnlock {
+		return BackupSnapshot{}, NewError(http.StatusForbidden, "validation", "force unlock is unavailable in the browser")
+	}
 	return captureBackupSnapshot(ctx, g, func() (*backup.Manifest, error) {
 		return backupapp.Create(ctx, repo, version.Version, d.Store, d.Blobs,
 			backup.CreateOptions{
@@ -767,12 +782,15 @@ func responseFlusher(w io.Writer) http.Flusher {
 func backupRepoPath(ctx context.Context, d Deps, requested string) (string, error) {
 	repo := requested
 	if repo != "" {
+		if browserSessionRequest(ctx) {
+			return "", NewError(http.StatusForbidden, "loopback_only", "browser sessions use the configured backup folder")
+		}
 		if err := requireLoopbackPeer(ctx, "explicit backup repository paths are loopback-only; "+
 			"network clients use the configured [backup] repo"); err != nil {
 			return "", err
 		}
 	} else {
-		repo = d.Cfg.Backup.Repo
+		repo = d.backupConfig().Repo
 	}
 	if repo == "" {
 		return "", NewError(http.StatusUnprocessableEntity, "backup_repository",

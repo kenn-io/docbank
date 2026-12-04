@@ -300,6 +300,35 @@ func TestTrashedRootsPageIsBounded(t *testing.T) {
 	require.ErrorContains(t, err, "trash offset")
 }
 
+func TestTrashedRootsAfterConcurrentChanges(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	for _, name := range []string{"first", "second", "third"} {
+		node, err := s.Mkdir(ctx, s.RootID(), name)
+		require.NoError(t, err)
+		_, _, err = s.Trash(ctx, node.ID, node.Revision)
+		require.NoError(t, err)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE nodes SET trashed_at = $1 WHERE trash_name IS NOT NULL`, "2026-01-01T00:00:00.000000000Z")
+	require.NoError(t, err)
+	first, _, err := s.TrashedRootsPage(ctx, 2, 0)
+	require.NoError(t, err)
+	require.Len(t, first, 2)
+	_, _, err = s.Restore(ctx, first[0].ID, first[0].Revision)
+	require.NoError(t, err)
+	node, err := s.Mkdir(ctx, s.RootID(), "new")
+	require.NoError(t, err)
+	_, _, err = s.Trash(ctx, node.ID, node.Revision)
+	require.NoError(t, err)
+	last, total, more, err := s.TrashedRootsAfter(ctx, 2, TrashCursor{TrashedAt: *first[1].TrashedAt, ID: first[1].ID})
+	require.NoError(t, err)
+	require.Equal(t, 3, total)
+	require.False(t, more)
+	require.Len(t, last, 1)
+	assert.Equal(t, "first", last[0].Name)
+}
+
 func TestTrashEmpty(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

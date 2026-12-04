@@ -6,35 +6,43 @@
   import OriginalPreview from "./OriginalPreview.svelte";
   import RedactionReview from "./RedactionReview.svelte";
   import { pdfRedactionAction } from "./documentReader.js";
+  import type { APIError } from "./api-transport.js";
+  import type { HostedVaultTarget } from "./hostedVault.js";
   import type { Node } from "./generated/docbank.js";
   import type { SelectedSource } from "./selectedSource.js";
   let {
     session,
+    hosted,
     source,
     authorizationRevision,
     node,
     actionsDisabled = false,
     onauthfailure,
+    onhostederror,
     onclose,
     startReview = false,
     onpublished,
     onproductions,
   }: {
     session: string;
+    hosted?: HostedVaultTarget;
     source: SelectedSource;
     authorizationRevision: number;
     node?: Node;
     actionsDisabled?: boolean;
     onauthfailure: (cause: unknown) => void;
+    onhostederror?: (cause: APIError) => void;
     onclose: () => void;
     startReview?: boolean;
     onpublished?: () => void;
     onproductions?: () => void;
   } = $props();
-  let redacting = $state(untrack(() => startReview));
+  let redacting = $state(untrack(() => (hosted ? false : startReview)));
   let review = $state<ReturnType<typeof RedactionReview>>();
   let reviewTrigger = $state<HTMLElement>();
-  const redactionAction = $derived(pdfRedactionAction(source, node, actionsDisabled));
+  const redactionAction = $derived(
+    hosted ? null : pdfRedactionAction(source, node, actionsDisabled),
+  );
   const redactionDisabled = $derived(redactionAction?.disabledReason ?? "");
   const pdf = $derived(source.mimeType.split(";")[0]?.trim().toLowerCase() === "application/pdf");
 </script>
@@ -54,7 +62,7 @@
     }}
   >
     <div class="reader-content" class:pdf {@attach overlayScrollbars({ axis: "both" })}>
-      {#if pdf}
+      {#if pdf && !hosted}
         <RedactionReview
           bind:this={review}
           active={redacting}
@@ -72,9 +80,11 @@
         />
       {:else}<OriginalPreview
           {session}
+          {hosted}
           {source}
           {authorizationRevision}
           {onauthfailure}
+          {onhostederror}
           expanded
         />{/if}
     </div>
@@ -83,7 +93,14 @@
 
 {#snippet readingActions()}
   <div class="reading-actions">
-    <DownloadButton {session} {source} {authorizationRevision} {onauthfailure} />
+    <DownloadButton
+      {session}
+      {hosted}
+      {source}
+      {authorizationRevision}
+      {onauthfailure}
+      {onhostederror}
+    />
     {#if redactionAction}
       <span bind:this={reviewTrigger}>
         <AppTooltip text={redactionDisabled}>

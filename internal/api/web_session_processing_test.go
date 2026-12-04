@@ -13,6 +13,8 @@ func TestWebSessionProcessingSurfaceIsNarrowlyAllowed(t *testing.T) {
 	t.Parallel()
 	allowed := []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/processing/local/status"},
+		{http.MethodPost, "/api/v1/processing/faces/plans"},
+		{http.MethodPost, "/api/v1/processing/faces/setup"},
 		{http.MethodPost, "/api/v1/processing/local/plans"},
 		{http.MethodPost, "/api/v1/processing/local/setup"},
 		{http.MethodGet, "/api/v1/processing/profiles"},

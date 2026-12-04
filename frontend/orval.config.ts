@@ -14,6 +14,9 @@ export default defineConfig({
       urlEncodeParameters: true,
       override: {
         splitByContentType: true,
+        // Request bodies keep their read-only `$schema` field, so orval emits no `any`-based
+        // NonReadonly helper types.
+        preserveReadonlyRequestBodies: "preserve",
         transformer: (operation) => {
           // Fetch headers are text, including the contract's integer byte count.
           if (operation.headers) {
@@ -33,6 +36,7 @@ export default defineConfig({
         fetch: { includeHttpResponseReturnType: false, arrayFormat: "repeat" },
         mutator: { path: "src/api-transport.ts", name: "sessionJSON" },
         operations: {
+          restartForSettings: { mutator: { path: "src/api-transport.ts", name: "sessionEmpty" } },
           shutdownDaemon: { mutator: { path: "src/api-transport.ts", name: "sessionEmpty" } },
           readPhotoPreview: {
             mutator: { path: "src/api-transport.ts", name: "sessionPhotoPreview", inferred: true },

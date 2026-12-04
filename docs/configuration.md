@@ -15,7 +15,11 @@ timeout, backup repository, watched inboxes, the optional daemon MCP HTTP
 listener and credential binding, and secondary-store connections. If your vault
 uses only a primary store, you do not need a configuration file. Each registered
 secondary store needs a matching connection profile after a restart, and backup
-commands need either a configured repository or a `--repo` flag.
+commands need either a configured repository or a `--repo` flag. The web app's
+**Settings** page edits `[backup] repo` and `[web] timeline_timezone` in place,
+keeping comments and other keys, and applies them without a restart. It also
+provides Search by meaning setup and Protected folders verification. See
+[Change settings](usage/web.md#change-settings).
 
 For optional pinned local email rendering, see
 [Email PDF configuration](usage/email-pdf.md#configure-the-renderer).
@@ -224,7 +228,8 @@ exclude_patterns = ["*.swp"]
   See [proxy subpaths](usage/web.md#serve-docbank-under-a-path).
 - **`[web] timeline_timezone`.** The zone document date searches use when a
   query names none, such as `America/Toronto`. An empty value means `UTC`. A
-  saved search keeps the zone it was saved with. See
+  saved search keeps the zone it was saved with. **Settings → Date search** in
+  the web app saves this key and applies it without a restart. See
   [Find documents by their own date](usage/searching.md#find-documents-by-their-own-date).
 - **`[mcp.http] enabled`.** Hosts read-only MCP HTTP in the daemon. When unset,
   the daemon hosts MCP HTTP if the API binds loopback, `port` is unset, and the
@@ -253,7 +258,9 @@ exclude_patterns = ["*.swp"]
 - **`[backup] repo`.** The default snapshot repository used when a backup
   command or API request omits `repo`. A `~/...` path expands against the daemon
   user's home directory, and a relative path resolves beneath `$DOCBANK_HOME`.
-  In normal deployments, keep the repository outside the live vault.
+  **Settings → Backups** in the web app saves this key and applies it without a
+  restart; it refuses a folder inside the vault. Keep the repository outside
+  the live vault.
 - **`[backup] zstd_level`.** The repository compression level. Setting `0` uses
   Kit's default; other values must be between `1` and `19`.
 - **`[backup] interval`.** Schedules captures at this interval. Setting `"0"`
@@ -358,7 +365,7 @@ or process manager. This is a fixed bearer, not OAuth. See
 
 ### Watched inboxes
 
-Each `[[watch]]` entry tells the daemon to scan one local directory recursively.
+Each `[[watch]]` entry tells the daemon to scan one local directory recursively. You can also add and edit watched folders in Settings.
 By default, settled mode polls at `scan_interval`. To read files promptly after
 filesystem notifications with periodic reconciliation at the same interval, set
 `capture_on_change = true`.
@@ -1111,8 +1118,8 @@ max_source_bytes = 4294967296 # 4 GiB; the default and maximum
 pdf_passwords_file = "pdf-passwords.txt" # optional; relative to the config root
 ```
 
-`pdf_passwords_file` supplies passwords for locked PDFs sent to Docling or
-Mistral. The file must be a regular file owned by the current user with Unix
+`pdf_passwords_file` supplies passwords for locked PDFs processed by the built-in
+PDF text extractor, Docling, or Mistral. The file must be a regular file owned by the current user with Unix
 mode `0400` or `0600`, or a private protected Windows ACL, and it can hold at
 most 16 KiB and 128 passwords. Put one password per line; Docbank ignores blank
 lines and preserves spaces. When you first set or change this path, restart the
@@ -1431,6 +1438,9 @@ credential_binding = "credential:embedding-primary"
 
 A missing or empty secret leaves ordinary document operations available, while
 affected embedding jobs record an authorization failure and can recover later.
+After an embedding provider rejects access, Docbank waits an hour before
+retrying. `docbank jobs` names the affected credential. Restart the daemon to
+retry immediately after fixing it.
 Startup still fails for an undefined legacy credential binding, invalid runtime
 configuration, or mismatched descriptor.
 

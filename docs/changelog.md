@@ -14,6 +14,10 @@ later are within the
 
 ### Bug fixes
 
+- Retry a rejected embedding provider key hourly and show the error in jobs.
+- Keep retrying search-by-meaning embeddings after a provider outage, every
+  10 minutes at most, so documents index once the provider answers. `docbank
+  jobs` and the Jobs panel show the embedding worker waiting meanwhile.
 - Retry a stalled or interrupted cursor answer during `docbank push --watch`. A
   one-shot push now reports the interruption.
 - End uploads after five minutes without data, so a stalled sender cannot block
@@ -183,6 +187,8 @@ See the [full contribution history](https://github.com/kenn-io/docbank/compare/v
 
 ### Upgrading
 
+- Release binaries from this release leave newer release daemons running.
+  Earlier binaries retain their old behavior.
 - Watches now skip Syncthing partial files, Syncthing conflict copies
   (`*.sync-conflict-*`), and incomplete Chrome downloads (`*.crdownload`).
   Conflict copies are finished files, so existing watches capture fewer files.
@@ -236,8 +242,9 @@ See the [full contribution history](https://github.com/kenn-io/docbank/compare/v
   [Find documents by person and role](usage/searching.md#find-documents-by-person-and-role).
 - Name a person in one photo and get name suggestions for unnamed faces on their
   other photos. Confirm a group of matches together, or use the People picker to
-  see similar people first. Run `docbank processing faces` to see the download
-  size, and unlock Hidden to see matches found only in Hidden photos. See
+  see similar people first. In **Photos → People**, turn on local suggestions
+  after reviewing the download size, or run `docbank processing faces`. Unlock
+  Hidden to see matches found only in Hidden photos. See
   [Face suggestions](usage/people.md#face-suggestions).
 - Find images and memes by their visible words or possible meaning through an
   opt-in image-understanding profile. It sends original JPEG, PNG, or WebP images

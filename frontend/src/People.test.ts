@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { tick } from "svelte";
 import PeopleView from "./People.svelte";
-import { People } from "./people.svelte.js";
+import { People } from "./peopleState.svelte.js";
 import { HiddenAccess } from "./hiddenAccess.svelte.js";
 import { PhotoPreviewCache } from "./photoPreviewCache.js";
 import * as api from "./generated/docbank.js";
@@ -19,6 +20,22 @@ import {
   personResponse,
 } from "./people-test-fixtures.js";
 
+const facePlan: api.LocalTextPlan = {
+  fingerprint: "a".repeat(64),
+  vault_uid: "vault",
+  profile: "local-faces",
+  profile_fingerprint: "c".repeat(64),
+  server: "local",
+  models: ["auraface-v1"],
+  vector_effect: "Adds local face suggestions",
+  managed: true,
+  flow: [],
+  retained_classes: [],
+  scope: "Reviewed scope",
+  enabled: false,
+  download_bytes: 0,
+};
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -27,7 +44,80 @@ afterEach(() => {
 // Cards load face suggestions too; most cases have none.
 beforeEach(() => {
   vi.spyOn(api, "listFaceCandidates").mockResolvedValue({ items: [], total: 0 });
+  vi.spyOn(api, "planFaces").mockResolvedValue({ ...facePlan, enabled: true });
 });
+it("reviews the scope and download before turning on face suggestions", async () => {
+  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada] });
+  const plan = {
+    ...facePlan,
+    scope: "Faces in Hidden photos are included.",
+    download_bytes: 90000000,
+  };
+  vi.mocked(api.planFaces).mockResolvedValueOnce(plan);
+  const apply = vi.spyOn(api, "applyFaces").mockResolvedValue(plan);
+  const people = new People("session", vi.fn());
+  const cache = new PhotoPreviewCache("session", vi.fn());
+  render(PeopleView, { people, cache, onperson: vi.fn() });
+  await act(() => people.load());
+  await screen.findByText(plan.scope);
+  expect(screen.getByText(/Downloads .* once/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Ada 3 Library photos" })).toBeTruthy();
+  expect(apply).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
+  await screen.findByText(/Face suggestions are on/);
+  expect(screen.getByText(/choose Add face, and draw a box/)).toBeTruthy();
+  expect(screen.getByText(/Similar faces appear in Suggestions after processing/)).toBeTruthy();
+  expect(apply).toHaveBeenCalledOnce();
+  people.dispose();
+  await cache.dispose();
+});
+
+it("shows no face setup when suggestions are already on", async () => {
+  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada] });
+  const people = new People("session", vi.fn());
+  const cache = new PhotoPreviewCache("session", vi.fn());
+  render(PeopleView, { people, cache, onperson: vi.fn() });
+  await act(() => people.load());
+  await screen.findByRole("button", { name: "Ada 3 Library photos" });
+  await waitFor(() => expect(api.planFaces).toHaveBeenCalled());
+  await tick();
+  expect(screen.queryByRole("heading", { name: "Face suggestions" })).toBeNull();
+  expect(screen.queryByText(/Face suggestions are on/)).toBeNull();
+  people.dispose();
+  await cache.dispose();
+});
+
+it("offers a helper restart", async () => {
+  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
+  const plan = facePlan;
+  vi.mocked(api.planFaces).mockResolvedValueOnce(plan);
+  const apply = vi
+    .spyOn(api, "applyFaces")
+    .mockRejectedValueOnce(
+      new APIError(
+        "restart kennembed PID 123 to enable face embeddings",
+        409,
+        "embedding_restart_required",
+      ),
+    );
+  apply.mockResolvedValueOnce(plan);
+  const people = new People("session", vi.fn());
+  const turnOn = vi.spyOn(people.faceSetup, "turnOn");
+  const cache = new PhotoPreviewCache("session", vi.fn());
+  render(PeopleView, { people, cache, onperson: vi.fn() });
+  await act(() => people.load());
+  await fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
+  expect(await screen.findByText(/embedding helper needs a restart/)).toBeTruthy();
+  expect(screen.queryByText(/PID|kennembed/)).toBeNull();
+  expect(await screen.findByText(/interrupt requests from other apps/)).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Restart and turn on" }));
+  expect(apply).toHaveBeenCalledTimes(2);
+  expect(turnOn).toHaveBeenLastCalledWith(true);
+  await screen.findByText(/Face suggestions are on/);
+  people.dispose();
+  await cache.dispose();
+});
+
 const unlockedAccess = () => {
   const access = new HiddenAccess("session", vi.fn());
   access.acceptState({ configured: true, expires_in: 60, expires_at: "later" }, Date.now());

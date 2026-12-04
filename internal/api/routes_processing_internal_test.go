@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/retrieval"
 )
@@ -46,6 +47,14 @@ func TestProcessingSourceIneligibleDetails(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestProcessingPDFSourceIneligibleReason(t *testing.T) {
+	t.Parallel()
+	problem, ok := errors.AsType[*Error](fromProcessingError(&processing.PDFSourceIneligibleError{Reason: media.CapabilityReasonSemanticUnits}))
+	require.True(t, ok)
+	assert.Equal(t, "rendition_source_ineligible", problem.Code)
+	assert.Equal(t, "semantic_units_exceeded", problem.RenditionIneligibleReason)
 }
 
 func TestDocumentSearchResponsePreservesTimedEvidence(t *testing.T) {

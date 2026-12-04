@@ -73,10 +73,11 @@ type LocalTextSetup struct {
 	ActivityEnd   func()
 	mu            sync.Mutex
 	// mu also guards the skip cache during the daemon's final idle check.
-	skips      map[localTextSkipKey]*localTextSkip
-	skipWarned bool
-	logger     *slog.Logger
-	strict     bool
+	skips            map[localTextSkipKey]*localTextSkip
+	skipWarned       bool
+	logger           *slog.Logger
+	strict           bool
+	retryUnavailable bool
 
 	CandidateTarget func(LocalTextTarget, string) (*Service, []string, error)
 	SaveTarget      func([]string, LocalTextTarget) error
@@ -311,7 +312,7 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 }
 
 func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) error {
-	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, strict: true}
+	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, strict: true, retryUnavailable: true}
 	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
 		List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
 	return errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
@@ -379,7 +380,7 @@ func (setup *LocalTextSetup) activate(ctx context.Context, service *Service, pla
 		}
 	}()
 	if plan.Profile != config.LocalTextProfile {
-		fill := &LocalTextSetup{Service: service, Selected: plan.Profile, logger: setup.logger}
+		fill := &LocalTextSetup{Service: service, Selected: plan.Profile, logger: setup.logger, retryUnavailable: true}
 		pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
 			List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
 		err = errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[plan.Profile].vectorSpaces))))
@@ -574,7 +575,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		}
 	}
 	job, err := setup.Service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint,
-		runOptions: processingRunOptions{retryUnavailable: true, deferIndex: true, directOnly: directOnly}})
+		runOptions: processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true, directOnly: directOnly}})
 	if errors.Is(err, document.ErrTokenizerLimit) {
 		setup.skip(item, "tokenizer_limit")
 		return nil
@@ -595,8 +596,16 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		if statusErr != nil {
 			return statusErr
 		}
-		if status.State == "failed" {
+		if status.State == "retry_wait" && status.FailureCode == store.EmbeddingFailureProviderUnavailable {
+			err = errors.Join(err, fmt.Errorf("local text embedding job %s failed: %s", id, status.FailureCode))
+		} else if status.State == "failed" {
 			switch status.FailureCode {
+			case store.EmbeddingFailureAuthorization:
+				if setup.strict && slices.Contains(slices.Collect(maps.Values(profile.mediaFallbackBindings)), status.BindingID) {
+					skipCode = string(status.FailureCode)
+				} else {
+					err = errors.Join(err, fmt.Errorf("local text embedding job %s failed: %s", id, status.FailureCode))
+				}
 			case store.EmbeddingFailureInvalidResponse:
 				if setup.strict {
 					err = errors.Join(err, fmt.Errorf("embedding job %s failed: %s", id, status.FailureCode))

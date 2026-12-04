@@ -105,7 +105,7 @@ func (service *Service) EnqueueAuthorized(
 	if err != nil {
 		return Job{}, err
 	}
-	job, waiter, err := service.enqueueRendition(ctx, node, version, profile, authorization, inputBinding, false)
+	job, waiter, err := service.enqueueRendition(ctx, node, version, profile, authorization, inputBinding)
 	if err != nil {
 		return Job{}, processingConsentBoundaryError(err)
 	}
@@ -121,9 +121,21 @@ func (service *Service) enqueueRendition(
 	profile configuredProfile,
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
-	explicitStart bool,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
-	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding)
+	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, nil)
+}
+
+func (service *Service) enqueuePreparedRendition(
+	ctx context.Context,
+	node store.Node,
+	version store.ContentVersion,
+	profile configuredProfile,
+	authorization store.ProviderOperationAuthorizationRequest,
+	inputBinding string,
+	explicitStart bool,
+	prior *preparedRendition,
+) (store.RenditionJob, store.RenditionJobWaiter, error) {
+	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding, prior)
 	if err != nil {
 		return store.RenditionJob{}, store.RenditionJobWaiter{}, err
 	}
@@ -301,6 +313,16 @@ func (service *Service) ContinueMediaProcessing(ctx context.Context, continuatio
 		return service.failMediaProcessing(ctx, continuation, err)
 	}
 	switch {
+	case status.State == "retry_wait" && status.FailureCode == string(store.EmbeddingFailureProviderUnavailable):
+		if _, err := service.runEmbeddings(ctx, version, profile, continuation.ProcessingPrincipal,
+			continuation.ProcessingScope, continuation.ProcessingAuthorization.PriorAuthorization.GrantID,
+			nil, processingRunOptions{missingOnly: true}); err != nil {
+			if ctx.Err() != nil && !isEmbeddingConsentFailure(err) {
+				return err
+			}
+			return service.failMediaProcessing(ctx, continuation, err)
+		}
+		return errEmbeddingProviderWaiting
 	case status.State == statusCompleted || status.Phase == "embedding":
 		if len(profile.portable.Embeddings) != 0 {
 			if _, runErr := service.runEmbeddings(ctx, version, profile,
@@ -365,7 +387,7 @@ func (service *Service) recordMediaProcessingJob(
 }
 
 func (service *Service) mediaProcessingRetryable(err error) bool {
-	return service.catalog.RenditionJobErrorRetryable(err) || errors.Is(err, ErrEmbeddingPersistence)
+	return service.catalog.RenditionJobErrorRetryable(err) || errors.Is(err, ErrEmbeddingPersistence) || errors.Is(err, ErrEmbeddingAuthorizationHeld)
 }
 
 func (service *Service) failMediaProcessing(

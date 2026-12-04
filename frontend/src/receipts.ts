@@ -59,9 +59,15 @@ export async function startProcessing(
   consent: boolean,
   onProgress?: (event: ProcessingJobEvent) => void,
   signal?: AbortSignal,
+  pdfPassword?: string,
 ): Promise<ProcessingRun> {
   const response = await generated.startDocumentProcessing(
-    { selector, plan_fingerprint: planFingerprint, consent },
+    {
+      selector,
+      plan_fingerprint: planFingerprint,
+      consent,
+      pdf_password: pdfPassword || undefined,
+    },
     { session, signal, headers: { Accept: "application/x-ndjson" } },
   );
   if (!(response.headers.get("Content-Type") ?? "").startsWith("application/x-ndjson")) {
@@ -537,7 +543,7 @@ export function validateDocumentSearchReport(
       invalid();
     const item = result as UnknownRecord;
     // Media source selection returns one result per selected content/build pair.
-    const firstEvidence = Array.isArray(item.evidence) ? item.evidence[0] : undefined;
+    const firstEvidence: unknown = Array.isArray(item.evidence) ? item.evidence[0] : undefined;
     const buildKey =
       request.media_sources !== undefined && isRecord(firstEvidence)
         ? String(firstEvidence.build_id ?? "")

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"image/color"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +30,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -68,7 +71,7 @@ func TestProcessingBackfillsRegisterOnceAndPublishPhotoState(t *testing.T) {
 	})
 
 	require.NoError(t, startProcessingJobs(
-		supervisor, catalog, blobs, t.TempDir(), processing.NewRenditionRuntimeRegistry(), 1,
+		supervisor, catalog, blobs, t.TempDir(), processing.NewRenditionRuntimeRegistry(),
 		api.NewOperationGate(), logger,
 	))
 	registered := map[string]int{}
@@ -219,6 +222,33 @@ func TestConfiguredWatchStoresRejectOverlapBeforeDaemonStartup(t *testing.T) {
 	err := validateConfiguredWatchStores(t.Context(), cfg, stores)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "overlaps filesystem store")
+}
+
+func TestServeAllowsMissingWatchSourceWithFilesystemStore(t *testing.T) {
+	home := t.TempDir()
+	storage := filepath.Join(t.TempDir(), "archive")
+	configPath := filepath.Join(home, "config.toml")
+	binding := "[store_bindings.archive]\nkind = \"filesystem\"\npath = " + strconv.Quote(filepath.ToSlash(storage)) + "\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(binding), 0o600))
+	t.Setenv("DOCBANK_HOME", home)
+	stop := startServe(t)
+	out, err := runCLI(t, "storage", "add", "archive", "--binding", "archive", "--json")
+	require.NoError(t, err)
+	var preview api.BlobStorePreview
+	require.NoError(t, json.Unmarshal([]byte(out), &preview))
+	_, err = runCLI(t, "storage", "add", "--run", "--token", preview.PreviewToken)
+	require.NoError(t, err)
+	connection, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	_, err = connection.API().AddSettingsWatch(t.Context(), &apiclient.AddSettingsWatchRequestOptions{Body: &config.WatchSettings{
+		Name: "inbox", Source: filepath.Join(t.TempDir(), "missing"), Destination: "/inbox",
+		Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, connection.Close())
+	stop()
+	startServe(t)
+	waitForDaemon(t, home)
 }
 
 func TestServeLocksExistingAncestorBeforeCreatingVault(t *testing.T) {

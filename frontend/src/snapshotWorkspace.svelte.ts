@@ -8,8 +8,14 @@ import { readActionVaultID } from "./actionRunner.js";
 import { SnapshotSession, type SnapshotState } from "./snapshotState.js";
 import { captureSnapshotTargets, type SnapshotOptions, type SnapshotRow } from "./snapshots.js";
 import type { SnapshotReceiptOverlays } from "./snapshotOverlays.js";
-import type { SnapshotActionChoice, SnapshotActionScope } from "./SnapshotActions.svelte";
 import type { Query } from "./query.js";
+
+export type SnapshotActionScope = "selection" | "query";
+export interface SnapshotActionChoice {
+  scope: SnapshotActionScope;
+  tagID: string;
+  assign: boolean;
+}
 
 export class SnapshotWorkspace {
   state = $state<Readonly<SnapshotState>>({ status: "idle", offset: 0 });

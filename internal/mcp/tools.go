@@ -441,6 +441,9 @@ type searchProfileError struct{ code, message string }
 func (e *searchProfileError) Error() string { return e.message }
 
 func domainToolError(err error) (*sdkmcp.CallToolResult, bool) {
+	if versionErr, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
+		return toolErrorResult(toolErrorOutput{Code: "daemon_version_order", Message: versionErr.Error()})
+	}
 	if render, ok := errors.AsType[*renderError](err); ok {
 		return toolErrorResult(toolErrorOutput{Code: render.code, Message: render.message})
 	}
@@ -845,7 +848,10 @@ func domainErrorMessage(code string) string {
 	}
 }
 
-func sanitizedRPCError(_ error) *jsonrpc.Error {
+func sanitizedRPCError(err error) *jsonrpc.Error {
+	if versionErr, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
+		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: versionErr.Error()}
+	}
 	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "internal Docbank MCP error"}
 }
 
@@ -861,6 +867,7 @@ func logOperationError(logger *slog.Logger, operation string, err error) {
 		if boundary, ok := errors.AsType[*daemonBoundaryError](err); ok {
 			code = boundary.diagnostic
 		}
+		_, versionOrder := errors.AsType[*daemonconn.VersionOrderError](err)
 		switch {
 		case errors.Is(err, errToolResultTooLarge):
 			code = "result_too_large"
@@ -870,6 +877,8 @@ func logOperationError(logger *slog.Logger, operation string, err error) {
 			code = "deadline_exceeded"
 		case errors.Is(err, errDaemonCredentialReuse):
 			code = "daemon_credential_reuse"
+		case versionOrder:
+			code = "daemon_version_order"
 		}
 	}
 	logger.Error("MCP operation failed", "operation", operation, "error_code", code)

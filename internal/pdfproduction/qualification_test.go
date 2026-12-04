@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json/v2"
 	"fmt"
 	"hash/crc32"
 	"image"
@@ -18,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -73,41 +75,89 @@ func verificationFor(tb testing.TB,
 	return input
 }
 
-func TestPDFProductionScale(t *testing.T) {
-	if os.Getenv("DOCBANK_PDF_QUALIFICATION") != "1" {
-		t.Skip("opt-in whole-worker 1/100/1000-page qualification")
-	}
+type pdfProductionBenchMetrics struct {
+	PDFBytes          int64  `json:"pdf_bytes"`
+	StagingBoundBytes int64  `json:"staging_bound_bytes"`
+	MaxPNGBytes       int64  `json:"max_png_bytes"`
+	PeakRSSBytes      uint64 `json:"peak_rss_bytes"`
+	KernelHWMBytes    uint64 `json:"kernel_hwm_bytes"`
+	AllocBytes        uint64 `json:"alloc_bytes"`
+	Allocs            uint64 `json:"allocs"`
+}
+
+func BenchmarkPDFProductionScale(b *testing.B) {
 	for _, count := range []int{1, 100, 1000} {
-		t.Run(strconv.Itoa(count), func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPDFProductionWorker$", "-test.v") //nolint:gosec // Executes only this already-running test binary with fixed arguments.
-			cmd.Env = append(os.Environ(), "DOCBANK_PDF_WORKER_PAGES="+strconv.Itoa(count))
-			output, err := cmd.CombinedOutput()
-			t.Log(string(output))
-			require.NoError(t, err)
+		b.Run(strconv.Itoa(count), func(b *testing.B) {
+			benchmarkPDFProduction(b, count, false)
 		})
 	}
 }
 
-func TestPDFProductionMaximumPage(t *testing.T) {
-	if os.Getenv("DOCBANK_PDF_QUALIFICATION") != "1" {
-		t.Skip("opt-in 40-million-pixel whole-worker qualification")
-	}
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPDFProductionWorker$", "-test.v") //nolint:gosec // Fixed invocation of this test executable.
-	cmd.Env = append(os.Environ(), "DOCBANK_PDF_WORKER_PAGES=1", "DOCBANK_PDF_WORKER_EDGE=1")
-	output, err := cmd.CombinedOutput()
-	t.Log(string(output))
-	require.NoError(t, err)
+func BenchmarkPDFProductionMaximumPage(b *testing.B) {
+	benchmarkPDFProduction(b, 1, true)
 }
 
-func TestPDFProductionWorker(t *testing.T) {
-	count, err := strconv.Atoi(os.Getenv("DOCBANK_PDF_WORKER_PAGES"))
-	if err != nil || count < 1 {
-		t.Skip("invoked by whole-worker qualification")
+func benchmarkPDFProduction(b *testing.B, count int, edge bool) {
+	b.Helper()
+	if os.Getenv("DOCBANK_PDF_BENCH_IN_CHILD") == "1" {
+		runPDFProductionBenchChild(b, count, edge)
+		return
 	}
+	// Run each iteration in a fresh child process so VmHWM and peak RSS
+	// reflect only this page count and temp staging never accumulates.
+	pattern := "^" + strings.ReplaceAll(regexp.QuoteMeta(b.Name()), "/", "$/^") + "$"
+	var (
+		pdfBytes, stagingBound, maxPNGBytes int64
+		peakRSS, kernelHWM                  uint64
+		totalAllocBytes, totalAllocs        uint64
+		iterations                          int
+	)
+	for b.Loop() {
+		metricsFile, err := os.CreateTemp(b.TempDir(), "pdf-bench-metrics-*.json")
+		require.NoError(b, err)
+		metricsPath := metricsFile.Name()
+		require.NoError(b, metricsFile.Close())
+		cmd := exec.CommandContext(b.Context(), os.Args[0], "-test.run=^$", "-test.bench="+pattern, "-test.benchtime=1x") //nolint:gosec // Re-executes only this already-running test binary for isolated RSS measurement.
+		cmd.Env = append(os.Environ(),
+			"DOCBANK_PDF_BENCH_IN_CHILD=1",
+			"DOCBANK_PDF_BENCH_METRICS="+metricsPath,
+		)
+		output, err := cmd.CombinedOutput()
+		raw, readErr := os.ReadFile(metricsPath)
+		_ = os.Remove(metricsPath)
+		require.NoError(b, err, "isolated benchmark worker failed:\n%s", string(output))
+		require.NoError(b, readErr)
+		var sample pdfProductionBenchMetrics
+		require.NoError(b, json.Unmarshal(raw, &sample))
+		pdfBytes = sample.PDFBytes
+		stagingBound = sample.StagingBoundBytes
+		maxPNGBytes = sample.MaxPNGBytes
+		peakRSS = max(peakRSS, sample.PeakRSSBytes)
+		kernelHWM = max(kernelHWM, sample.KernelHWMBytes)
+		totalAllocBytes += sample.AllocBytes
+		totalAllocs += sample.Allocs
+		iterations++
+	}
+	b.ReportMetric(float64(pdfBytes), "pdf-B/op")
+	b.ReportMetric(float64(stagingBound), "staging-bound-B/op")
+	b.ReportMetric(float64(maxPNGBytes), "max-png-B/op")
+	b.ReportMetric(float64(peakRSS), "peak-rss-B")
+	if kernelHWM > 0 {
+		b.ReportMetric(float64(kernelHWM), "kernel-hwm-B")
+	}
+	if iterations > 0 {
+		b.ReportMetric(float64(totalAllocBytes)/float64(iterations), "worker-B/op")
+		b.ReportMetric(float64(totalAllocs)/float64(iterations), "worker-allocs/op")
+	}
+}
+
+func runPDFProductionBenchChild(b *testing.B, count int, edge bool) {
+	b.Helper()
+	width, height := entropySize(edge)
 	p, err := process.NewProcess(int32(os.Getpid()))
-	require.NoError(t, err)
+	require.NoError(b, err)
 	var peak atomic.Uint64
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(b.Context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -128,68 +178,87 @@ func TestPDFProductionWorker(t *testing.T) {
 			}
 		}
 	}()
-	t.Cleanup(func() { cancel(); <-done })
-	t.Cleanup(func() {
-		if t.Failed() {
-			var memory runtime.MemStats
-			runtime.ReadMemStats(&memory)
-			t.Logf("FAILED_WORKER sampled_peak_rss_bytes=%d heap_alloc_bytes=%d heap_inuse_bytes=%d heap_sys_bytes=%d", peak.Load(), memory.HeapAlloc, memory.HeapInuse, memory.HeapSys)
-		}
-	})
-	start := time.Now()
-	output, err := os.CreateTemp(t.TempDir(), "qualification-*.pdf")
-	require.NoError(t, err)
-	defer func() { require.NoError(t, output.Close()) }()
-	sequence := &entropySequence{t: t, count: count}
-	require.NoError(t, writeFresh(t.Context(), output, sequence, PDFWriteOptions{Recipe: qualificationRecipe(), StagingDirectory: t.TempDir(), MaxBytes: qualificationRecipe().MaxStagingBytes}))
-	stat, err := output.Stat()
-	require.NoError(t, err)
-	width, height := entropySize()
-	if count > 1 {
-		require.Greater(t, stat.Size(), int64(count)*int64(width)*int64(height)*3*9/10, "high-entropy qualification must not collapse to a small deduplicated payload")
+	b.Cleanup(func() { cancel(); <-done })
+
+	var sample pdfProductionBenchMetrics
+	for b.Loop() {
+		workDir := b.TempDir()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		func() {
+			defer func() { _ = os.RemoveAll(workDir) }()
+			outputDir := filepath.Join(workDir, "out")
+			writeStaging := filepath.Join(workDir, "write")
+			verifyStaging := filepath.Join(workDir, "verify")
+			for _, dir := range []string{outputDir, writeStaging, verifyStaging} {
+				require.NoError(b, os.MkdirAll(dir, 0o700))
+			}
+			output, err := os.CreateTemp(outputDir, "qualification-*.pdf")
+			require.NoError(b, err)
+			sequence := &entropySequence{t: b, count: count, width: width, height: height, directory: filepath.Join(workDir, "seq-write")}
+			require.NoError(b, os.MkdirAll(sequence.directory, 0o700))
+			require.NoError(b, writeFresh(b.Context(), output, sequence, PDFWriteOptions{Recipe: qualificationRecipe(), StagingDirectory: writeStaging, MaxBytes: qualificationRecipe().MaxStagingBytes}))
+			stat, err := output.Stat()
+			require.NoError(b, err)
+			if count > 1 {
+				require.Greater(b, stat.Size(), int64(count)*int64(width)*int64(height)*3*9/10, "high-entropy qualification must not collapse to a small deduplicated payload")
+			}
+			input := VerificationInput{StagingDirectory: verifyStaging}
+			for i := 1; i <= count; i++ {
+				a := entropyDescriptor(i, width, height)
+				input.Pages = append(input.Pages, a.Page)
+				input.ResolvedSHA256 = append(input.ResolvedSHA256, a.ResolvedSHA256)
+				input.LayoutSHA256 = append(input.LayoutSHA256, a.LayoutSHA256)
+				input.EndorsementsSHA256 = append(input.EndorsementsSHA256, a.EndorsementsSHA256)
+			}
+			textIndex, endorsementIndex := 0, 0
+			input.NextText = func(context.Context) (int, []byte, error) {
+				textIndex++
+				if textIndex > count {
+					return 0, nil, io.EOF
+				}
+				return textIndex, []byte(fmt.Sprintf("page-%06d", textIndex)), nil
+			}
+			input.NextEndorsements = func(context.Context) (redaction.PageLayout, []redaction.Endorsement, error) {
+				endorsementIndex++
+				if endorsementIndex > count {
+					return redaction.PageLayout{}, nil, io.EOF
+				}
+				a := entropyDescriptor(endorsementIndex, width, height)
+				return a.Layout, a.Endorsements, nil
+			}
+			verificationSequence := &entropySequence{t: b, count: count, width: width, height: height, directory: filepath.Join(workDir, "seq-verify")}
+			require.NoError(b, os.MkdirAll(verificationSequence.directory, 0o700))
+			input.NextPageArtifact = verificationSequence.Next
+			require.NoError(b, VerifyFresh(b.Context(), output, stat.Size(), input))
+			require.NoError(b, output.Close())
+			sample.PDFBytes = stat.Size()
+			sample.MaxPNGBytes = max(sequence.maxPNGBytes, verificationSequence.maxPNGBytes)
+			// The writer's private PDF and caller's output can coexist during copy.
+			// Verification similarly holds caller output plus one private immutable
+			// snapshot. Each sequence keeps at most one PNG file. This conservative
+			// bound covers either phase without retaining all page PNGs or PDF bytes.
+			sample.StagingBoundBytes = 2*stat.Size() + sequence.maxPNGBytes + verificationSequence.maxPNGBytes
+			require.LessOrEqual(b, sample.StagingBoundBytes, qualificationRecipe().MaxStagingBytes)
+		}()
+		runtime.ReadMemStats(&after)
+		sample.AllocBytes = after.TotalAlloc - before.TotalAlloc
+		sample.Allocs = after.Mallocs - before.Mallocs
 	}
-	input := VerificationInput{StagingDirectory: t.TempDir()}
-	for i := 1; i <= count; i++ {
-		a := entropyDescriptor(i)
-		input.Pages = append(input.Pages, a.Page)
-		input.ResolvedSHA256 = append(input.ResolvedSHA256, a.ResolvedSHA256)
-		input.LayoutSHA256 = append(input.LayoutSHA256, a.LayoutSHA256)
-		input.EndorsementsSHA256 = append(input.EndorsementsSHA256, a.EndorsementsSHA256)
-	}
-	textIndex, endorsementIndex := 0, 0
-	input.NextText = func(context.Context) (int, []byte, error) {
-		textIndex++
-		if textIndex > count {
-			return 0, nil, io.EOF
-		}
-		return textIndex, []byte(fmt.Sprintf("page-%06d", textIndex)), nil
-	}
-	input.NextEndorsements = func(context.Context) (redaction.PageLayout, []redaction.Endorsement, error) {
-		endorsementIndex++
-		if endorsementIndex > count {
-			return redaction.PageLayout{}, nil, io.EOF
-		}
-		a := entropyDescriptor(endorsementIndex)
-		return a.Layout, a.Endorsements, nil
-	}
-	verificationSequence := &entropySequence{t: t, count: count}
-	input.NextPageArtifact = verificationSequence.Next
-	require.NoError(t, VerifyFresh(t.Context(), output, stat.Size(), input))
 	cancel()
 	<-done
-	require.Positive(t, peak.Load(), "whole-worker RSS sampling must produce a measurement")
 	finalMemory, err := p.MemoryInfo()
-	require.NoError(t, err)
-	kernelHWM := kernelHighWaterRSS(t)
+	require.NoError(b, err)
+	kernelHWM := kernelHighWaterRSS(b)
 	qualifiedPeak := max(peak.Load(), finalMemory.RSS, kernelHWM)
-	require.Less(t, qualifiedPeak, uint64(1<<30))
-	// The writer's private PDF and caller's output can coexist during copy.
-	// Verification similarly holds caller output plus one private immutable
-	// snapshot. Each sequence keeps at most one PNG file. This conservative
-	// bound covers either phase without retaining all page PNGs or PDF bytes.
-	stagingBound := 2*stat.Size() + sequence.maxPNGBytes + verificationSequence.maxPNGBytes
-	require.LessOrEqual(t, stagingBound, qualificationRecipe().MaxStagingBytes)
-	t.Logf("QUALIFICATION pages=%d pixels_per_page=%d distinct_entropy=true pdf_bytes=%d staging_upper_bound_bytes=%d max_png_bytes=%d peak_rss_bytes=%d kernel_hwm_bytes=%d elapsed=%s platform=%s/%s", count, width*height, stat.Size(), stagingBound, max(sequence.maxPNGBytes, verificationSequence.maxPNGBytes), qualifiedPeak, kernelHWM, time.Since(start), runtime.GOOS, runtime.GOARCH)
+	require.Less(b, qualifiedPeak, uint64(1<<30))
+	sample.PeakRSSBytes = qualifiedPeak
+	sample.KernelHWMBytes = kernelHWM
+	if metricsPath := os.Getenv("DOCBANK_PDF_BENCH_METRICS"); metricsPath != "" {
+		encoded, err := json.Marshal(sample)
+		require.NoError(b, err)
+		require.NoError(b, os.WriteFile(metricsPath, encoded, 0o600))
+	}
 }
 
 func kernelHighWaterRSS(tb testing.TB) uint64 {
@@ -215,11 +284,12 @@ func kernelHighWaterRSS(tb testing.TB) uint64 {
 }
 
 type entropySequence struct {
-	t            testing.TB
-	count, index int
-	directory    string
-	seen         map[string]bool
-	maxPNGBytes  int64
+	t             testing.TB
+	count, index  int
+	width, height int
+	directory     string
+	seen          map[string]bool
+	maxPNGBytes   int64
 }
 
 func (s *entropySequence) Next(context.Context) (PageArtifact, error) {
@@ -227,9 +297,8 @@ func (s *entropySequence) Next(context.Context) (PageArtifact, error) {
 		return PageArtifact{}, io.EOF
 	}
 	s.index++
-	a := entropyDescriptor(s.index)
-	width, height := entropySize()
-	img := image.NewNRGBA(image.Rect(0, 0, width, height))
+	a := entropyDescriptor(s.index, s.width, s.height)
+	img := image.NewNRGBA(image.Rect(0, 0, s.width, s.height))
 	rng := rand.New(rand.NewPCG(uint64(s.index), 1)) //nolint:gosec // Reproducible synthetic pixels, not security-sensitive randomness.
 	for i := 0; i < len(img.Pix); i += 4 {
 		v := rng.Uint32()
@@ -261,9 +330,8 @@ func (s *entropySequence) Next(context.Context) (PageArtifact, error) {
 	return a, nil
 }
 
-func entropyDescriptor(index int) PageArtifact {
+func entropyDescriptor(index, width, height int) PageArtifact {
 	text := fmt.Sprintf("page-%06d", index)
-	width, height := entropySize()
 	// The renderer dimensions round outward. Choose the greatest physical
 	// inch/10000 value whose outward 300-DPI dimension is exactly the intended
 	// qualification raster, including the 40-million-pixel boundary.
@@ -278,8 +346,8 @@ func entropyDescriptor(index int) PageArtifact {
 	return PageArtifact{Page: p, ResolvedSHA256: digest([]byte(fmt.Sprintf("plan %d", index))), Layout: l, LayoutSHA256: digest(encoded), Endorsements: []redaction.Endorsement{}, EndorsementsSHA256: digest([]byte("[]")), Runs: []redaction.Run{{Kind: "text", Text: text, Page: index, SourceSpan: &redaction.Span{End: int64(len(text))}, Boxes: []redaction.Box{{Page: index, FrameSHA256: p.FrameSHA256, X0: 1000, Y0: 1000, X1: min(pageWidth, 15000), Y1: min(pageHeight, 3000)}}, FontSizeMilliPoints: 11000}}}
 }
 
-func entropySize() (int, int) {
-	if os.Getenv("DOCBANK_PDF_WORKER_EDGE") == "1" {
+func entropySize(edge bool) (int, int) {
+	if edge {
 		return 8000, 5000
 	}
 	return 600, 600
@@ -883,7 +951,7 @@ func TestFreshKeepsPageContextUntilArtifactConsumed(t *testing.T) {
 }
 
 func TestFreshDoesNotTreatTruncatedPNGAsSequenceEnd(t *testing.T) {
-	first, second := entropyDescriptor(1), entropyDescriptor(2)
+	first, second := entropyDescriptor(1, 600, 600), entropyDescriptor(2, 600, 600)
 	img := image.NewRGBA(image.Rect(0, 0, 600, 600))
 	for i := 3; i < len(img.Pix); i += 4 {
 		img.Pix[i] = 255

@@ -710,10 +710,22 @@ func TestWebSessionIsScopedRevocableAndDaemonLocal(t *testing.T) {
 	require.Len(t, trashPage.Items, 1)
 	assert.Equal(t, document.ID, trashPage.Items[0].ID)
 
-	resp = webRequest(http.MethodGet, "/api/v1/trash")
-	assert.Equal(t, http.StatusForbidden, resp.StatusCode,
-		"browser sessions cannot use the master API's unbounded trash listing")
+	resp = webRequest(http.MethodGet, "/api/v1/trash?limit=100&offset=100")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
+	resp = webRequest(http.MethodGet, "/api/v1/trash?limit=100")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+	for _, query := range []string{"", "?limit=0&offset=0", "?limit=100&limit=0&offset=0"} {
+		resp = webRequest(http.MethodGet, "/api/v1/trash"+query)
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode, query)
+		require.NoError(t, resp.Body.Close())
+	}
+	for _, query := range []string{"?limit=1001&offset=0", "?limit=100&offset=-1", "?limit=100&offset=x"} {
+		resp = webRequest(http.MethodGet, "/api/v1/trash"+query)
+		assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, query)
+		require.NoError(t, resp.Body.Close())
+	}
 
 	restoreRequest, err := http.NewRequestWithContext(t.Context(),
 		http.MethodPost,

@@ -19,22 +19,24 @@ import (
 // "code" extension member. Code is the contract clients branch on; Detail is
 // for humans and may change freely.
 type Error struct {
-	Cursor                   string              `json:"cursor,omitzero"`
-	Redaction                *redaction.Problem  `json:"redaction,omitempty"`
-	BackupForget             *BackupForgetReport `json:"backup_forget,omitempty"`
-	BackupPrune              *BackupPruneReport  `json:"backup_prune,omitempty"`
-	Title                    string              `json:"title"`
-	Status                   int                 `json:"status"`
-	Detail                   string              `json:"detail,omitzero"`
-	Code                     string              `json:"code,omitzero"`
-	Errors                   []string            `json:"errors,omitempty"`
-	ObservedScopeCount       int                 `json:"observed_scope_count,omitzero"`
-	FaceIDs                  []string            `json:"face_ids,omitzero" maxItems:"20"`
-	FaceVersionIDs           []string            `json:"face_version_ids,omitzero" maxItems:"20" doc:"The content version of each face in face_ids, in the same order."`
-	More                     bool                `json:"more,omitzero"`
-	InaccessibleFaceConflict bool                `json:"inaccessible_face_conflict,omitzero"`
-	HiddenFaceConflict       bool                `json:"hidden_face_conflict,omitzero"`
-	Position                 *ErrorPosition      `json:"position,omitempty"`
+	Cursor                    string              `json:"cursor,omitzero"`
+	Redaction                 *redaction.Problem  `json:"redaction,omitempty"`
+	BackupForget              *BackupForgetReport `json:"backup_forget,omitempty"`
+	BackupPrune               *BackupPruneReport  `json:"backup_prune,omitempty"`
+	Title                     string              `json:"title"`
+	Status                    int                 `json:"status"`
+	Detail                    string              `json:"detail,omitzero"`
+	Code                      string              `json:"code,omitzero"`
+	RenditionIneligibleReason string              `json:"rendition_ineligible_reason,omitzero"`
+	Errors                    []string            `json:"errors,omitempty"`
+	ObservedScopeCount        int                 `json:"observed_scope_count,omitzero"`
+	FaceIDs                   []string            `json:"face_ids,omitzero" maxItems:"20"`
+	FaceVersionIDs            []string            `json:"face_version_ids,omitzero" maxItems:"20" doc:"The content version of each face in face_ids, in the same order."`
+	More                      bool                `json:"more,omitzero"`
+	InaccessibleFaceConflict  bool                `json:"inaccessible_face_conflict,omitzero"`
+	HiddenFaceConflict        bool                `json:"hidden_face_conflict,omitzero"`
+	Position                  *ErrorPosition      `json:"position,omitempty"`
+	DownloadBytes             *int64              `json:"download_bytes,omitempty"`
 }
 
 // ErrorPosition is a half-open UTF-8 byte span in the submitted query text.
@@ -74,7 +76,9 @@ func transformHumaError(_ huma.Context, _ string, value any) (any, error) {
 			continue
 		}
 		message := strings.ToValidUTF8(detail.Error(), "\ufffd")
-		if privateMediaValidation(detail) {
+		if privateValidation(detail, "pdf_password") {
+			message = "invalid PDF password"
+		} else if privateValidation(detail, "canonical_url", "reference_url") {
 			message = "invalid media reference body"
 		}
 		envelope.Errors = append(envelope.Errors, message)
@@ -82,18 +86,17 @@ func transformHumaError(_ huma.Context, _ string, value any) (any, error) {
 	return envelope, nil
 }
 
-func privateMediaValidation(detail *huma.ErrorDetail) bool {
-	if strings.HasSuffix(detail.Location, ".canonical_url") ||
-		strings.HasSuffix(detail.Location, ".reference_url") {
-		return true
-	}
+func privateValidation(detail *huma.ErrorDetail, fields ...string) bool {
 	values, ok := detail.Value.(map[string]any)
-	if !ok || !strings.HasPrefix(detail.Location, "body") {
-		return false
+	for _, field := range fields {
+		if strings.HasSuffix(detail.Location, "."+field) {
+			return true
+		}
+		if _, exists := values[field]; ok && exists && strings.HasPrefix(detail.Location, "body") {
+			return true
+		}
 	}
-	_, canonical := values["canonical_url"]
-	_, reference := values["reference_url"]
-	return canonical || reference
+	return false
 }
 
 var storeErrCodes = []struct {

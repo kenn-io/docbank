@@ -54,6 +54,8 @@ type EmbeddingReconcileRequest struct {
 	DescriptorFingerprints []string
 	VectorSpaces           map[string]EmbeddingVectorSpaceRecord
 	HydrateGeneration      func(context.Context, EmbeddingInputGenerationRecord) (EmbeddingInputGenerationRecord, error)
+	// ObserveEligibleBinding runs inside the discovery transaction.
+	ObserveEligibleBinding func(document.EmbeddingBindingV1)
 	// Mutate guards catalog writes; discovery and blob reads run outside it.
 	Mutate func(context.Context, func() error) error
 }
@@ -224,8 +226,12 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
-				recoverableAuthorization := state == "failed" && failure.Valid &&
+				const failedState = "failed"
+				recoverableAuthorization := state == failedState && failure.Valid &&
 					EmbeddingFailureCode(failure.String) == EmbeddingFailureAuthorization
+				if request.ObserveEligibleBinding != nil && (state != failedState || recoverableAuthorization) && state != "completed" {
+					request.ObserveEligibleBinding(binding)
+				}
 				if err == nil && state != "abandoned" && !recoverableAuthorization {
 					continue
 				}
@@ -455,6 +461,9 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 					return err
 				}
 				if found {
+					if request.ObserveEligibleBinding != nil {
+						request.ObserveEligibleBinding(binding)
+					}
 					targets = append(targets, target{version: p.version, profile: profile, binding: binding, checksum: preview.Checksum, consent: consent})
 				}
 			}

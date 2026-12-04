@@ -542,6 +542,26 @@ func TestDaemonStartReplacesIncompatibleDaemon(t *testing.T) {
 	assert.Contains(t, out, "v9.9.9-test")
 }
 
+func TestDataCommandLeavesNewerDaemonRunning(t *testing.T) {
+	oldBin := buildDocbankVersion(t, "v0.18.0")
+	newBin := buildDocbankVersion(t, "v0.19.0")
+	dir := t.TempDir()
+	env := append(os.Environ(), "DOCBANK_HOME="+dir)
+	run := func(bin string, args ...string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), bin, args...)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	out, err := run(newBin, "daemon", "start")
+	require.NoError(t, err, out)
+	t.Cleanup(func() { _, _ = daemonconn.Stop(context.WithoutCancel(t.Context()), dir) })
+	out, err = run(oldBin, "ls", "/")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "is newer than this docbank v0.18.0")
+}
+
 func TestRestartWhenNotRunningStartsFresh(t *testing.T) {
 	bin := buildDocbank(t)
 	// A path that does not exist yet: first-run restart must treat the

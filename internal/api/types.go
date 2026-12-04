@@ -113,6 +113,7 @@ type StartProcessingRequest struct {
 	Selector        ProcessingSelector `json:"selector"`
 	PlanFingerprint string             `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Consent         bool               `json:"consent"`
+	PDFPassword     string             `json:"pdf_password,omitempty" maxLength:"1024"`
 }
 
 type ProcessingConsentGrantRequest struct {
@@ -466,10 +467,12 @@ type NodePage struct {
 
 // TrashPage is one newest-first page of independently restorable trash roots.
 type TrashPage struct {
-	Items  []Node `json:"items"`
-	Total  int    `json:"total"`
-	Limit  int    `json:"limit"`
-	Offset int    `json:"offset"`
+	Items         []Node `json:"items"`
+	Total         int    `json:"total"`
+	Limit         int    `json:"limit"`
+	Offset        int    `json:"offset"`
+	NextTrashedAt string `json:"next_trashed_at,omitzero" doc:"Timestamp to use as after_trashed_at for the next page"`
+	NextID        int64  `json:"next_id,omitzero" doc:"ID to use as after_id for the next page"`
 }
 
 // BatchMoveItem identifies a live source either by absolute virtual path or
