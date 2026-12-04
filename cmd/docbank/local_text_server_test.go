@@ -715,5 +715,13 @@ func TestSharedEmbeddingServer(t *testing.T) {
 		require.Equal(t, "configured", got.Provider)
 		require.NotContains(t, got.Server, strings.TrimPrefix(server.URL, "http://"))
 		require.Zero(t, requests("text-model"))
+		profiles, err := connection.API().ListDocumentProcessingProfiles(t.Context(), &apiclient.ListDocumentProcessingProfilesRequestOptions{})
+		require.NoError(t, err)
+		var names []string
+		for _, profile := range *profiles {
+			names = append(names, profile.Name)
+		}
+		require.Contains(t, names, "archive")
+		require.NotContains(t, names, config.LocalTextProfile)
 	})
 }
