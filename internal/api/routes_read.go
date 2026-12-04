@@ -454,6 +454,15 @@ func registerReadRoutes(api huma.API, d Deps) {
 		}
 		opts := searchFilterOptions(&DocumentSourceFenceFilters{SourcePresent: in.SourcePresent, TagID: in.TagID,
 			MIMEType: mimeType, UnderNodeID: in.UnderNodeID, UnderPath: in.UnderPath, ModifiedSince: since, ModifiedBefore: before})
+		if opts.UnderPath != "" {
+			opts, err = d.Store.NormalizeSearchOptions(ctx, opts)
+			if err != nil {
+				if _, ok := errors.AsType[*query.ExpressionError](err); ok {
+					return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
+				}
+				return nil, FromStoreError(err)
+			}
+		}
 		opts.PDFFilter = in.PDFFilter
 		profile, noTextLayer := pdfSearchTextCoverage(d)
 		var unqueuedPDF func(string, int64) bool

@@ -607,6 +607,7 @@ func fenceInputProperties() schema {
 			"tag_id":          uuidSchema(),
 			"mime_type":       stringSchema(255),
 			"under_node_id":   integerSchema(1, 0),
+			"under_path":      schema{"type": "string", "maxLength": maxPathCharacters, "pattern": "^/"},
 			"modified_since":  dateTimeSchema(),
 			"modified_before": dateTimeSchema(),
 		}),
@@ -708,7 +709,7 @@ func searchDocumentsSchemas() (schema, schema) {
 	properties["explain"] = booleanSchema()
 	properties["as_of"] = calendarDateSchema()
 	properties["rerank"] = booleanSchema()
-	input := rootObjectSchema(properties, "query", "profile")
+	input := rootObjectSchema(properties, "query")
 	// Keep the exactly-one-scope rule without a root oneOf, which Anthropic rejects.
 	input["if"] = schema{"required": []string{"content_version_ids"}}
 	input["then"] = schema{"not": schema{"required": []string{"filters"}}}
@@ -725,6 +726,7 @@ func searchDocumentsSchemas() (schema, schema) {
 		"evidence_ids":       arraySchema(stringSchema(1024), 64),
 	}, "node_id", "content_version_id", "rank", "score", "path", "evidence_ids")
 	output := rootObjectSchema(withPrivateCache(schema{
+		"profile":              stringSchema(128),
 		"as_of":                calendarDateSchema(),
 		schemaVaultIDField:     uuidSchema(),
 		"fence":                fenceAuthoritySchema(),
@@ -739,10 +741,10 @@ func searchDocumentsSchemas() (schema, schema) {
 			schemaStateField:     stringSchema(64),
 		}, "binding_required", "scoped_documents", "complete_documents", schemaStateField),
 		"reranking":       searchRerankingSchema(),
-		"skipped_reasons": arraySchema(stringSchema(64), 64),
+		"skipped_reasons": arraySchema(stringSchema(2048), 64),
 		"results":         arraySchema(result, 100),
 		"truncated":       booleanSchema(),
-	}), cacheRequired("requested_mode",
+	}), cacheRequired("profile", "requested_mode",
 		"actual_mode", "coverage", "skipped_reasons", "results", "truncated")...)
 	output["if"] = schema{kataRequiredField: []string{"fence"}}
 	output["then"] = schema{

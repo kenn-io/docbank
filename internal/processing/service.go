@@ -1820,6 +1820,10 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 		return retrieval.Report{}, err
 	}
 	report.RequestedMode = prepared.requestedMode
+	if err := service.applyValidity(ctx, &report, searchScope, request.AsOf); err != nil {
+		return retrieval.Report{}, err
+	}
+	report.AsOf = request.AsOf
 	return report, nil
 }
 
