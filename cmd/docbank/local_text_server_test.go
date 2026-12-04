@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -608,34 +609,101 @@ func TestLocalTextServerPlaintextEgress(t *testing.T) {
 }
 
 func TestSharedEmbeddingServer(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("USERPROFILE", os.Getenv("HOME"))
-	t.Setenv("DO_NOT_TRACK", "1")
-	root := t.TempDir()
-	t.Setenv("DOCBANK_HOME", root)
-	server := httptest.NewServer(http.StripPrefix("/api/v1/servers/alpha", embedserver.Handler(serverTestBackend{}, []string{"text-model"})))
-	defer server.Close()
-	require.NoError(t, embedlocal.RecordServer(embedlocal.Server{URL: server.URL + "/api/v1/servers/alpha", Model: "text-model", Dimensions: 2, Apps: []string{sharedChoiceApp}}))
-	stop, _ := startServeReady(t)
-	defer stop()
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
-	defer func() { _ = connection.Close() }()
-	layout, err := home.Resolve()
-	require.NoError(t, err)
-	catalog, err := store.Open(t.Context(), layout.DBPath())
-	require.NoError(t, err)
-	rootID := catalog.RootID()
-	require.NoError(t, catalog.Close())
-	text := "lease renewal document"
-	receipt, err := connection.Upload(t.Context(), rootID, "lease.txt", "text/plain", fmt.Sprintf("%x", sha256.Sum256([]byte(text))), int64(len(text)), strings.NewReader(text))
-	require.NoError(t, err)
-	settleDaemon(t)
-	status, err := connection.API().GetLocalTextStatus(t.Context())
-	require.NoError(t, err)
-	require.True(t, status.Active)
-	require.NoFileExists(t, filepath.Join(root, "local-text.json"))
-	results, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "lease renewal", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
-	require.NoError(t, err)
-	require.True(t, slices.ContainsFunc(results.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == receipt.Node.ID }))
+	setup := func(t *testing.T) (string, *httptest.Server, func(string) int) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("USERPROFILE", os.Getenv("HOME"))
+		t.Setenv("DO_NOT_TRACK", "1")
+		root := t.TempDir()
+		t.Setenv("DOCBANK_HOME", root)
+		var mu sync.Mutex
+		models := map[string]int{}
+		handler := embedserver.Handler(serverTestBackend{}, []string{"text-model", "text-model-2"})
+		server := httptest.NewServer(http.StripPrefix("/api/v1/servers/alpha", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			var request struct {
+				Model string `json:"model"`
+			}
+			if json.Unmarshal(body, &request) == nil && request.Model != "" {
+				mu.Lock()
+				models[request.Model]++
+				mu.Unlock()
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			handler.ServeHTTP(w, r)
+		})))
+		t.Cleanup(server.Close)
+		return root, server, func(model string) int { mu.Lock(); defer mu.Unlock(); return models[model] }
+	}
+	record := func(t *testing.T, server *httptest.Server, model string, apps ...string) {
+		require.NoError(t, embedlocal.RecordServer(embedlocal.Server{URL: server.URL + "/api/v1/servers/alpha", Model: model, Dimensions: 2, Apps: apps}))
+	}
+	start := func(t *testing.T) (*daemonconn.Connection, func()) {
+		stop, _ := startServeReady(t)
+		connection, err := daemonconn.Ensure(t.Context())
+		require.NoError(t, err)
+		settleDaemon(t)
+		return connection, func() { require.NoError(t, connection.Close()); stop() }
+	}
+	status := func(t *testing.T, connection *daemonconn.Connection) api.LocalTextStatus {
+		status, err := connection.API().GetLocalTextStatus(t.Context())
+		require.NoError(t, err)
+		return *status
+	}
+
+	t.Run("recorded after documents exist", func(t *testing.T) {
+		root, server, requests := setup(t)
+		connection, stop := start(t)
+		layout, err := home.Resolve()
+		require.NoError(t, err)
+		catalog, err := store.Open(t.Context(), layout.DBPath())
+		require.NoError(t, err)
+		rootID := catalog.RootID()
+		require.NoError(t, catalog.Close())
+		text := "lease renewal document"
+		receipt, err := connection.Upload(t.Context(), rootID, "lease.txt", "text/plain", fmt.Sprintf("%x", sha256.Sum256([]byte(text))), int64(len(text)), strings.NewReader(text))
+		require.NoError(t, err)
+		settleDaemon(t)
+		require.False(t, status(t, connection).Active)
+		restart := func() {
+			stop()
+			waitForDaemonStop(t, root)
+			connection, stop = start(t)
+		}
+		found := func() bool {
+			results, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "lease renewal", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+			require.NoError(t, err)
+			return slices.ContainsFunc(results.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == receipt.Node.ID })
+		}
+
+		record(t, server, "text-model", "other-app")
+		restart()
+		require.False(t, status(t, connection).Active, "a server that doesn't list Docbank is ignored")
+
+		record(t, server, "text-model", "other-app", sharedChoiceApp)
+		restart()
+		require.True(t, status(t, connection).Active)
+		require.NoFileExists(t, filepath.Join(root, "local-text.json"))
+		require.True(t, found(), "the existing document is embedded after restart")
+
+		record(t, server, "text-model-2", sharedChoiceApp)
+		restart()
+		defer stop()
+		require.True(t, status(t, connection).Active)
+		require.Positive(t, requests("text-model-2"))
+		require.True(t, found(), "the existing document is embedded with the new model")
+	})
+
+	t.Run("configured provider keeps precedence", func(t *testing.T) {
+		root, server, requests := setup(t)
+		cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+		writeDaemonEmbeddingConfig(t, root, cfg)
+		record(t, server, "text-model", sharedChoiceApp)
+		connection, stop := start(t)
+		defer stop()
+		got := status(t, connection)
+		require.Equal(t, "configured", got.Provider)
+		require.NotContains(t, got.Server, strings.TrimPrefix(server.URL, "http://"))
+		require.Zero(t, requests("text-model"))
+	})
 }
