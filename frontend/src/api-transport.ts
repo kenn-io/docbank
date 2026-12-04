@@ -9,6 +9,8 @@ export interface Problem {
   redaction?: unknown;
   download_bytes?: unknown;
   rendition_ineligible_reason?: string;
+  approval_url?: string;
+  pending_upload?: boolean;
 }
 
 export class APIError extends Error {
@@ -21,6 +23,8 @@ export class APIError extends Error {
     readonly redaction?: unknown,
     readonly downloadBytes?: unknown,
     readonly renditionIneligibleReason?: string,
+    readonly approvalURL?: string,
+    readonly pendingUpload?: boolean,
   ) {
     super(message);
     this.name = "APIError";
@@ -47,12 +51,14 @@ export function isCurrentSessionError(cause: unknown, activeSession: string): bo
 export interface SessionOptions extends RequestInit {
   session?: string;
   responseLimit?: number;
+  vaultPrefix?: string;
+  providerRevision?: string;
 }
 
 // Reads that use POST for their request body, so scrolling or typing a search never defers a pass.
 // A missed entry only delays one refresh pass.
 const readOnlyPosts =
-  /^\/api\/v1\/(photos\/(assets\/(query|timeline|flags|[^/]+\/preview)|authored\/prepare|rejects\/preflight|stacks\/group|checkouts\/estimate)|queries\/parse|redaction\/(prepare|resolve|previews|recipient-packages))$/;
+  /^(?:\/hosted\/[^/]+\/[^/]+)?\/api\/v1\/(photos\/(assets\/(query|timeline|flags|[^/]+\/preview)|authored\/prepare|rejects\/preflight|stacks\/group|checkouts\/estimate)|queries\/parse|redaction\/(prepare|resolve|previews|recipient-packages)|nodes\/\d+\/verify)$/;
 
 let mutations = 0;
 
@@ -78,27 +84,43 @@ const mutates = (url: string, method = "GET") =>
   !["GET", "HEAD"].includes(method.toUpperCase()) &&
   !readOnlyPosts.test(url.replace(/^[a-z][a-z\d+.-]*:\/\/[^/]*/i, "").split(/[?#]/, 1)[0]!);
 
+function resolveSessionPath(url: string, vaultPrefix?: string): string {
+  if (vaultPrefix && url.startsWith("/api/v1/")) return `${vaultPrefix}${url}`;
+  return url;
+}
+
 // Orval's transport hook adds the scoped credential and preserves problem details.
 export const sessionResponse = <_T>(
   url: string,
   options: SessionOptions,
   allowNotModified = false,
-): Promise<Response> => counted(url, options.method, () => send(url, options, allowNotModified));
+): Promise<Response> =>
+  counted(resolveSessionPath(url, options.vaultPrefix), options.method, () =>
+    send(url, options, allowNotModified),
+  );
 
 async function send(
   url: string,
-  { session = "", responseLimit: _responseLimit, ...init }: SessionOptions,
+  {
+    session = "",
+    responseLimit: _responseLimit,
+    vaultPrefix,
+    providerRevision,
+    ...init
+  }: SessionOptions,
   allowNotModified = false,
 ): Promise<Response> {
+  const targetURL = resolveSessionPath(url, vaultPrefix);
   const headers = new Headers(init.headers);
   if (init.body instanceof Blob && init.body.type.startsWith("multipart/form-data;")) {
     headers.set("Content-Type", init.body.type);
   }
   if (!headers.has("Accept")) headers.set("Accept", "application/json");
   headers.set("X-Docbank-Web-Session", session);
+  if (providerRevision) headers.set("X-Docbank-Provider-Revision", providerRevision);
   let response: Response;
   try {
-    response = await fetch(webURL(url), {
+    response = await fetch(webURL(targetURL), {
       ...init,
       headers,
       credentials: "same-origin",
@@ -110,7 +132,7 @@ async function send(
   if (!response.ok && !(allowNotModified && response.status === 304)) {
     let problem: Problem = {};
     try {
-      const body: unknown = url.startsWith("/api/v1/redaction/")
+      const body: unknown = targetURL.startsWith("/api/v1/redaction/")
         ? await boundedJSON(response, 16 << 20, init.signal)
         : await response.json();
       if (body && typeof body === "object") problem = body as Problem;
@@ -129,6 +151,8 @@ async function send(
       problem.redaction,
       problem.download_bytes,
       problem.rendition_ineligible_reason,
+      typeof problem.approval_url === "string" ? problem.approval_url : undefined,
+      problem.pending_upload === true ? true : undefined,
     );
     requestSessionByError.set(error, session);
     throw error;
@@ -144,7 +168,7 @@ export async function sessionPhotoPreview<_T>(
 }
 
 export function sessionJSON<T>(url: string, options: SessionOptions): Promise<T> {
-  return counted(url, options.method, async () => {
+  return counted(resolveSessionPath(url, options.vaultPrefix), options.method, async () => {
     const response = await send(url, options, false);
     if (response.status === 204) return undefined as T;
     if (options.responseLimit !== undefined)

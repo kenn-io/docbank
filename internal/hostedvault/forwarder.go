@@ -58,9 +58,10 @@ type Options struct {
 type Forwarder struct {
 	options Options
 
-	mu     sync.Mutex
-	closed bool
-	opens  map[openKey]*vaultOpen
+	mu          sync.Mutex
+	closed      bool
+	opens       map[openKey]*vaultOpen
+	discoveries map[discoverKey]*discoverCall
 }
 
 type openKey struct {
@@ -96,7 +97,7 @@ type vaultOpen struct {
 	entry config.HostedProvider
 	// waiting is the provider's last "waiting for approval" answer, repeated
 	// until askAfter.
-	waiting  *refusal
+	waiting  *RefusalError
 	askAfter time.Time
 	// unreleased are earlier opens the service did not confirm as ended.
 	// Close tries again.
@@ -133,10 +134,15 @@ func New(options Options) *Forwarder {
 	if options.Exchange == nil {
 		options.Exchange = provider.Exchange
 	}
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	if options.Client == nil {
-		options.Client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
+		options.Client = &http.Client{CheckRedirect: noRedirect}
+	} else {
+		cloned := *options.Client
+		cloned.CheckRedirect = noRedirect
+		options.Client = &cloned
 	}
 	if options.Now == nil {
 		options.Now = time.Now
@@ -144,7 +150,11 @@ func New(options Options) *Forwarder {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	return &Forwarder{options: options, opens: map[openKey]*vaultOpen{}}
+	return &Forwarder{
+		options:     options,
+		opens:       map[openKey]*vaultOpen{},
+		discoveries: map[discoverKey]*discoverCall{},
+	}
 }
 
 // APIPath returns the vault API path, from /api/v1 on, of a request path
@@ -179,18 +189,19 @@ func splitPath(requestPath string) (name string, vault uuid.UUID, rest string, o
 	return name, vault, "/" + rest, true
 }
 
-// refusal is an answer the forwarder gives instead of the vault's.
-type refusal struct {
-	status      int
-	code        string
-	detail      string
-	approvalURL string
+// RefusalError is an answer the forwarder gives instead of the vault's.
+type RefusalError struct {
+	Status        int
+	Code          string
+	Detail        string
+	ApprovalURL   string
+	PendingUpload bool
 }
 
-func (r *refusal) Error() string { return r.detail }
+func (r *RefusalError) Error() string { return r.Detail }
 
-func refuse(status int, code, format string, args ...any) *refusal {
-	return &refusal{status: status, code: code, detail: fmt.Sprintf(format, args...)}
+func refuse(status int, code, format string, args ...any) *RefusalError {
+	return &RefusalError{Status: status, Code: code, Detail: fmt.Sprintf(format, args...)}
 }
 
 // ServeHTTP forwards one admitted request to the vault its path names.
@@ -200,10 +211,10 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, refuse(http.StatusNotFound, "not_found", "There is no hosted vault route at this address"))
 		return
 	}
-	open, request, access, err := f.access(r.Context(), openKey{name, vault}, NeedsUpload(r.Method, rest))
+	open, request, access, err := f.accessChecked(r.Context(), openKey{name, vault}, "", NeedsUpload(r.Method, rest))
 	if err != nil {
-		var refused *refusal
-		if !errors.As(err, &refused) {
+		refused, ok := errors.AsType[*RefusalError](err)
+		if !ok {
 			f.options.Logger.ErrorContext(r.Context(), "hosted vault is unavailable", "provider", name, "error", err)
 			refused = refuse(http.StatusServiceUnavailable, "provider_unavailable", "Provider %s did not answer; try again", name)
 		}
@@ -257,8 +268,8 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			var refused *refusal
-			if !errors.As(err, &refused) {
+			refused, ok := errors.AsType[*RefusalError](err)
+			if !ok {
 				f.options.Logger.ErrorContext(r.Context(), "hosted vault request failed", "provider", name, "error", err)
 				refused = refuse(http.StatusBadGateway, "vault_unreachable", "Docbank could not reach the vault at provider %s", name)
 			}
@@ -288,27 +299,30 @@ func problemCode(response *http.Response) string {
 	return problem.Code
 }
 
-func writeRefusal(w http.ResponseWriter, refused *refusal) {
+func writeRefusal(w http.ResponseWriter, refused *RefusalError) {
 	body, err := json.Marshal(struct {
 		Title       string `json:"title"`
 		Status      int    `json:"status"`
 		Code        string `json:"code"`
 		Detail      string `json:"detail"`
 		ApprovalURL string `json:"approval_url,omitempty"`
-	}{http.StatusText(refused.status), refused.status, refused.code, refused.detail, refused.approvalURL})
+	}{http.StatusText(refused.Status), refused.Status, refused.Code, refused.Detail, refused.ApprovalURL})
 	if err != nil {
-		http.Error(w, http.StatusText(refused.status), refused.status)
+		http.Error(w, http.StatusText(refused.Status), refused.Status)
 		return
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(refused.status)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(refused.Status)
 	_, _ = w.Write(body)
 }
 
-// access returns a current credential for the vault key names, with upload
-// access when upload is set, and the open it belongs to.
-func (f *Forwarder) access(ctx context.Context, key openKey, upload bool) (*vaultOpen, *provider.Request, provider.Access, error) {
+// accessChecked returns a current credential for the vault key names, with
+// upload access when upload is set, and the open it belongs to. When
+// expectedRevision is non-empty, it refuses with 409 provider_reconfigured if
+// the configured provider changed.
+func (f *Forwarder) accessChecked(ctx context.Context, key openKey, expectedRevision string, upload bool) (*vaultOpen, *provider.Request, provider.Access, error) {
 	stopping := refuse(http.StatusServiceUnavailable, "stopping", "Docbank is stopping")
 	f.mu.Lock()
 	if f.closed {
@@ -334,7 +348,7 @@ func (f *Forwarder) access(ctx context.Context, key openKey, upload bool) (*vaul
 	if closed {
 		return nil, nil, provider.Access{}, stopping
 	}
-	access, err := f.current(ctx, open, key, upload)
+	access, err := f.current(ctx, open, key, expectedRevision, upload)
 	if err != nil {
 		return nil, nil, provider.Access{}, err
 	}
@@ -367,7 +381,7 @@ func (open *vaultOpen) ended(ctx context.Context, request *provider.Request) {
 
 // current opens the vault, or replaces the open's credential when it is due.
 // The caller holds the open's turn.
-func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey, upload bool) (provider.Access, error) {
+func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey, expectedRevision string, upload bool) (provider.Access, error) {
 	file, err := f.options.Providers()
 	if err != nil {
 		return provider.Access{}, err
@@ -381,6 +395,10 @@ func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey, u
 	}
 	if !configured {
 		return provider.Access{}, refuse(http.StatusNotFound, "provider_unknown", "No provider is named %s; run docbank provider list", key.provider)
+	}
+	rev := configRevision(file.InstallationID, entry)
+	if expectedRevision != "" && rev != expectedRevision {
+		return provider.Access{}, refuse(http.StatusConflict, "provider_reconfigured", "Provider %s changed; select the vault again", key.provider)
 	}
 	now := f.options.Now()
 	if open.access != nil && !now.Before(open.access.ApprovalExpiresAt) {
@@ -474,7 +492,7 @@ func (a asker) ask(ctx context.Context, request provider.Request) (provider.Resp
 }
 
 // refused turns a result that grants nothing into the answer for the caller.
-func (a asker) refused(response provider.Response) *refusal {
+func (a asker) refused(response provider.Response) *RefusalError {
 	switch response.Status {
 	case provider.StatusSignInRequired:
 		return refuse(http.StatusForbidden, "sign_in_required", "Sign in to provider %s, then try again", a.name)
@@ -490,18 +508,11 @@ func (a asker) refused(response provider.Response) *refusal {
 func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Connection, vault uuid.UUID, upload bool) error {
 	fresh := open.request == nil
 	if fresh {
-		discover, err := provider.NewDiscoverRequest(connection)
+		listed, err := a.forwarder.discoverConnection(ctx, a.name, a.entry, connection)
 		if err != nil {
 			return err
 		}
-		listed, err := a.ask(ctx, discover)
-		if err != nil {
-			return err
-		}
-		if listed.Status != provider.StatusReady {
-			return a.refused(listed)
-		}
-		index := slices.IndexFunc(listed.Discovery.Vaults, func(v provider.Vault) bool { return v.ID == vault })
+		index := slices.IndexFunc(listed.Vaults, func(v provider.Vault) bool { return v.ID == vault })
 		if index < 0 {
 			return refuse(http.StatusNotFound, "vault_unknown", "Provider %s lists no vault with this ID", a.name)
 		}
@@ -510,7 +521,7 @@ func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Co
 			actions = append(actions, provider.ActionUpload)
 		}
 		request, err := provider.NewOpenRequest(connection, provider.VaultAccess{
-			VaultID: vault, VaultUUID: listed.Discovery.Vaults[index].VaultUUID, Actions: actions,
+			VaultID: vault, VaultUUID: listed.Vaults[index].VaultUUID, Actions: actions,
 		})
 		if err != nil {
 			return err
@@ -535,7 +546,8 @@ func (a asker) open(ctx context.Context, open *vaultOpen, connection provider.Co
 			return refuse(http.StatusBadGateway, "provider_invalid", "Provider %s named an approval page Docbank cannot use", a.name)
 		}
 		refused := refuse(http.StatusForbidden, "approval_required", "Approve this computer at provider %s, then try again", a.name)
-		refused.approvalURL = response.ApprovalURL
+		refused.ApprovalURL = response.ApprovalURL
+		refused.PendingUpload = slices.Contains(open.request.Actions, provider.ActionUpload)
 		open.waiting, open.askAfter = refused, a.forwarder.options.Now().Add(approvalPoll)
 		return refused
 	case provider.StatusConflict:

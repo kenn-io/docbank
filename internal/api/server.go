@@ -112,6 +112,18 @@ type Deps struct {
 	// Hosted serves vaults a hosting service holds, below hostedvault.Prefix.
 	// It is behind the same sign-in as the API. Nil serves none.
 	Hosted http.Handler
+
+	// EnforceLocalWebListener restricts browser hosted-vault endpoints to
+	// requests arriving through Server.LocalWebHandler() so reverse proxies
+	// reaching the API listener cannot claim local browser authority.
+	EnforceLocalWebListener bool
+
+	// HostedStagingDir overrides the parent directory for hosted download
+	// staging files. Empty uses os.TempDir(), outside VaultRoot.
+	HostedStagingDir string
+	// HostedStagingMaxBytes overrides the staged-byte budget for hosted
+	// downloads. Non-positive uses the default budget.
+	HostedStagingMaxBytes int64
 }
 
 func (d Deps) pageRuntime(ctx context.Context) *pagerender.Runtime {
@@ -137,6 +149,7 @@ type Server struct {
 	auditPreviews *auditPreviewRegistry
 	webSessions   *webSessionRegistry
 	webDownloads  *webDownloadRegistry
+	hostedStaging *hostedDownloadStaging
 	snapshots     *store.QuerySnapshotService
 	termReports   *store.ReportCache
 	reportBudget  report.Budget
@@ -215,7 +228,8 @@ func NewServer(d Deps) *Server {
 	s := &Server{
 		deps: d, api: humaAPI, auditPreviews: newAuditPreviewRegistry(),
 		snapshots: snapshots, masterOwner: masterOwner,
-		webDownloads: newWebDownloadRegistry(d.VaultRoot),
+		webDownloads:  newWebDownloadRegistry(d.VaultRoot),
+		hostedStaging: newHostedDownloadStaging(d.HostedStagingDir, hostedDownloadMaxConcurrent, d.HostedStagingMaxBytes),
 	}
 	if d.Store != nil {
 		s.reportBudget = report.NewBudget(report.DefaultBudgetBytes)
@@ -275,8 +289,9 @@ func NewServer(d Deps) *Server {
 	registerSettingsRoutes(humaAPI, d)
 	registerJobRoutes(humaAPI, d)
 	registerWatchRoutes(humaAPI, d)
+	registerHostedProviderRoutes(mux, d)
 	if d.Hosted != nil {
-		mux.Handle(hostedvault.Prefix+"/", d.Hosted)
+		mux.Handle(hostedvault.Prefix+"/", hostedRouteHandler(d))
 	}
 	registerUploadRoute(mux, humaAPI, d, g)
 	registerMailboxRoutes(mux, humaAPI, d, g)
@@ -343,7 +358,7 @@ func NewServer(d Deps) *Server {
 	registerTelemetryEvents(mux, d.TelemetryCapture)
 	registerWebUpload(mux, d.Cfg.Web.Enabled, d.WebURL, d, g, s.webSessions)
 	registerOriginalDownload(humaAPI, d, s.webDownloads)
-	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.webSessions, s.termReports)
+	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.hostedStaging, s.webSessions, s.termReports)
 
 	queryHandler := photoHiddenMiddleware(http.Handler(mux))
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -373,7 +388,17 @@ func randomSnapshotOwner() string {
 }
 
 func (s *Server) Handler() http.Handler { return s.handler }
-func (s *Server) API() huma.API         { return s.api }
+
+// LocalWebHandler wraps Handler so hosted-vault browser endpoints know the
+// request arrived on the daemon's dedicated local web listener.
+func (s *Server) LocalWebHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), localWebListenerContextKey{}, true)
+		s.handler.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) API() huma.API { return s.api }
 
 // Close revokes daemon-lifetime browser credentials and closes their
 // hijacked upload connections. net/http shutdown does not own WebSockets, so
@@ -421,6 +446,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.termReports.InvalidateAll()
 	}
 	sessionErr := s.webSessions.closeAll(ctx)
+	if s.hostedStaging != nil {
+		s.hostedStaging.close()
+	}
 	if s.deps.Processing != nil {
 		sessionErr = errors.Join(sessionErr, s.deps.Processing.Shutdown(ctx))
 	}

@@ -11,7 +11,17 @@
   import { APIError } from "./api-transport.js";
   import { type Node } from "./generated/docbank.js";
   import {
+    cancelPendingHostedUpload,
+    hostedNestedParentPath,
+    isHostedPermanentRefusal,
+    isHostedUncertainUploadOutcome,
+    isHostedVaultWideUploadRefusal,
+    validateApprovalURL,
+    type HostedVaultTarget,
+  } from "./hostedVault.js";
+  import {
     hashFile,
+    type HostedUploadTarget,
     type TransferProgress,
     UploadChannelError,
     type UploadTransport,
@@ -34,18 +44,27 @@
   interface UploadItem {
     id: number;
     file: File;
+    hash?: string;
     state: UploadState;
     progress: TransferProgress;
     error?: string;
   }
 
+  interface HostedUploadPause {
+    code: string;
+    detail: string;
+    approvalURL: string | null;
+  }
+
   interface Props {
     session: string;
-    channel: UploadTransport;
+    hosted?: HostedVaultTarget;
+    channel: UploadTransport | null;
     directory: Node;
     disabledReason?: string;
     connectionState?: UploadConnectionState;
     onreconnect?: () => void;
+    onrefreshvaults?: () => void;
     initialPicker?: PickerKind;
     onclose: () => void;
     oncomplete: () => void | Promise<void>;
@@ -54,11 +73,13 @@
 
   let {
     session,
+    hosted,
     channel,
     directory,
     disabledReason = "",
     connectionState = "fatal",
     onreconnect = () => {},
+    onrefreshvaults,
     initialPicker,
     onclose,
     oncomplete,
@@ -67,6 +88,10 @@
   const directories = new Map<string, number>();
   let items = $state<UploadItem[]>([]);
   let running = $state(false);
+  let hostedPause = $state<HostedUploadPause | null>(null);
+  let cancelingApproval = $state(false);
+  let cancelError = $state("");
+  let refreshWarning = $state("");
   let controller: AbortController | null = null;
   let nextID = 1;
 
@@ -106,10 +131,13 @@
   }
 
   async function start(): Promise<void> {
-    if (running || pending === 0 || disabledReason) return;
+    if (running || pending === 0 || disabledReason || !channel) return;
     const active = new AbortController();
     controller = active;
     running = true;
+    hostedPause = null;
+    cancelError = "";
+    refreshWarning = "";
     let refreshNeeded = false;
     let added = false;
     let failedCause: unknown;
@@ -118,42 +146,71 @@
     for (const queued of items) {
       if (!["ready", "failed", "unconfirmed", "cancelled"].includes(queued.state)) continue;
       if (active.signal.aborted) break;
+      const wasUnconfirmed = queued.state === "unconfirmed";
       let transmissionStarted = false;
-      updateItem(queued.id, {
-        state: "hashing",
-        error: undefined,
-        progress: { processed: 0, total: queued.file.size },
-      });
       try {
-        const hash = await hashFile(queued.file, active.signal, (progress) =>
-          progressFor(queued.id, progress),
-        );
-        const parentID = await uploadParent(
-          queued.file,
-          directory,
-          directories,
-          session,
-          active.signal,
-          () => {
-            refreshNeeded = true;
-          },
-        );
+        let hash = queued.hash;
+        if (!hash) {
+          updateItem(queued.id, {
+            state: "hashing",
+            error: undefined,
+            progress: { processed: 0, total: queued.file.size },
+          });
+          hash = await hashFile(queued.file, active.signal, (progress) =>
+            progressFor(queued.id, progress),
+          );
+          updateItem(queued.id, { hash });
+        } else {
+          updateItem(queued.id, {
+            error: undefined,
+            progress: { processed: 0, total: queued.file.size },
+          });
+        }
+        let parentID = directory.id;
+        let hostedTarget: HostedUploadTarget | undefined;
+        if (hosted) {
+          const parentPath = hostedNestedParentPath(
+            directory.path ?? "/",
+            localFilePath(queued.file),
+          );
+          parentID = parentPath ? 0 : directory.id;
+          hostedTarget = {
+            provider: hosted.provider,
+            vaultID: hosted.vaultID,
+            ...(hosted.configRevision ? { configRevision: hosted.configRevision } : {}),
+            ...(parentPath ? { parentPath } : {}),
+          };
+        } else {
+          parentID = await uploadParent(
+            queued.file,
+            directory,
+            directories,
+            session,
+            active.signal,
+            () => {
+              refreshNeeded = true;
+            },
+          );
+        }
         active.signal.throwIfAborted();
         updateItem(queued.id, {
           state: "uploading",
           progress: { processed: 0, total: queued.file.size },
         });
+        const onUploadProgress = (progress: TransferProgress) => {
+          transmissionStarted = true;
+          refreshNeeded = true;
+          progressFor(queued.id, progress);
+        };
+        const extra = hostedTarget ? ([hostedTarget] as const) : ([] as const);
         const receipt = await channel.uploadFile(
           parentID,
           queued.file,
           hash,
           active.signal,
-          (progress) => {
-            transmissionStarted = true;
-            refreshNeeded = true;
-            progressFor(queued.id, progress);
-          },
-          queued.state === "unconfirmed",
+          onUploadProgress,
+          wasUnconfirmed,
+          ...extra,
         );
         refreshNeeded = true;
         added ||= receipt.status === "added";
@@ -163,7 +220,7 @@
         });
       } catch (cause) {
         if (cause instanceof DOMException && cause.name === "AbortError") {
-          if (transmissionStarted || queued.state === "unconfirmed") {
+          if (transmissionStarted || wasUnconfirmed) {
             updateItem(queued.id, {
               state: "unconfirmed",
               error:
@@ -179,17 +236,56 @@
         }
         if (cause instanceof APIError && cause.status === 401) {
           updateItem(queued.id, {
-            state: queued.state === "unconfirmed" ? "unconfirmed" : "failed",
+            state: wasUnconfirmed ? "unconfirmed" : "failed",
             error: cause.message,
           });
           authFailed = true;
           onauthfailure(cause);
           break;
         }
+        if (hosted && cause instanceof APIError && cause.code === "upload_undecided") {
+          updateItem(queued.id, {
+            state: "unconfirmed",
+            error:
+              cause.message ||
+              "Upload outcome could not be confirmed. Retry this file to verify whether it was added.",
+          });
+          failedCause ??= cause;
+          break;
+        }
+        if (hosted && isHostedVaultWideUploadRefusal(cause) && cause instanceof APIError) {
+          updateItem(queued.id, {
+            state: transmissionStarted || wasUnconfirmed ? "unconfirmed" : "ready",
+            error: undefined,
+            progress: { processed: 0, total: queued.file.size },
+          });
+          hostedPause = {
+            code: cause.code,
+            detail: cause.message,
+            approvalURL:
+              cause.code === "approval_required"
+                ? validateApprovalURL(cause.approvalURL, hosted.browserOrigin)
+                : null,
+          };
+          failedCause ??= cause;
+          break;
+        }
         if (
-          queued.state === "unconfirmed" ||
-          (transmissionStarted && !(cause instanceof APIError))
+          hosted &&
+          transmissionStarted &&
+          cause instanceof APIError &&
+          isHostedUncertainUploadOutcome(cause)
         ) {
+          updateItem(queued.id, {
+            state: "unconfirmed",
+            error:
+              cause.message ||
+              "Upload outcome could not be confirmed. Retry this file to verify whether it was added.",
+          });
+          failedCause ??= cause;
+          break;
+        }
+        if (wasUnconfirmed || (transmissionStarted && !(cause instanceof APIError))) {
           updateItem(queued.id, {
             state: "unconfirmed",
             error:
@@ -214,7 +310,35 @@
     if (controller === active) {
       controller = null;
       running = false;
-      if (refreshNeeded && !authFailed) await oncomplete();
+      if (refreshNeeded && !authFailed) {
+        try {
+          await oncomplete();
+        } catch (cause) {
+          refreshWarning =
+            cause instanceof Error
+              ? `Files uploaded, but the folder view could not refresh: ${cause.message}`
+              : "Files uploaded, but the folder view could not refresh.";
+        }
+      }
+    }
+  }
+
+  async function cancelApprovalRequest(): Promise<void> {
+    if (!hosted || cancelingApproval) return;
+    cancelingApproval = true;
+    cancelError = "";
+    try {
+      await cancelPendingHostedUpload(session, hosted.provider, hosted.vaultID);
+      hostedPause = null;
+    } catch (cause) {
+      if (cause instanceof APIError && cause.status === 401) {
+        onauthfailure(cause);
+      } else {
+        cancelError =
+          cause instanceof Error ? cause.message : "Could not cancel the pending upload request.";
+      }
+    } finally {
+      cancelingApproval = false;
     }
   }
 
@@ -267,7 +391,7 @@
     <Button
       tone="info"
       surface="solid"
-      disabled={pending === 0 || Boolean(disabledReason)}
+      disabled={pending === 0 || Boolean(disabledReason) || !channel}
       onclick={() => void start()}
     >
       <FileUpIcon size="14" aria-hidden="true" />
@@ -284,6 +408,52 @@
   footer={items.length || disabledReason ? uploadFooter : undefined}
 >
   <div class="tool-body">
+    {#if hosted}
+      <p class="hosted-upload-note">
+        Uploading to <strong>{hosted.name}</strong> may ask you to approve upload access at
+        <strong>{hosted.provider}</strong>, which refreshes this computer's approval for this vault.
+      </p>
+    {/if}
+    {#if hostedPause}
+      <div class="hosted-upload-pause" role="alert">
+        <p class="hosted-pause-detail">{hostedPause.detail}</p>
+        <div class="hosted-pause-actions">
+          {#if hostedPause.code === "approval_required" && hostedPause.approvalURL}
+            <a
+              class="hosted-approval-link"
+              href={hostedPause.approvalURL}
+              target="_blank"
+              rel="noopener noreferrer">Open approval page</a
+            >
+          {/if}
+          {#if hostedPause.code === "provider_reconfigured" && onrefreshvaults}
+            <Button size="sm" surface="soft" onclick={onrefreshvaults}>Refresh vault list</Button>
+          {:else if !isHostedPermanentRefusal(hostedPause.code)}
+            <Button
+              size="sm"
+              tone="info"
+              disabled={running || Boolean(disabledReason) || !channel}
+              onclick={() => void start()}
+              >{hostedPause.code === "approval_required" ? "Check approval" : "Try again"}</Button
+            >
+          {/if}
+          {#if hostedPause.code === "approval_required"}
+            <Button
+              size="sm"
+              surface="soft"
+              disabled={cancelingApproval}
+              onclick={() => void cancelApprovalRequest()}>Cancel upload request</Button
+            >
+          {/if}
+        </div>
+      </div>
+    {/if}
+    {#if cancelError}
+      <p class="hosted-upload-note" role="alert">{cancelError}</p>
+    {/if}
+    {#if refreshWarning}
+      <p class="hosted-upload-note" role="status">{refreshWarning}</p>
+    {/if}
     <div class="picker" class:picker-empty={items.length === 0}>
       {#if items.length > 0}
         <span
@@ -418,5 +588,52 @@
     border-radius: inherit;
     background: var(--accent-blue);
     transition: width 100ms linear;
+  }
+
+  .hosted-upload-note {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    line-height: 1.45;
+  }
+
+  .hosted-upload-pause {
+    display: grid;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    background: var(--bg-inset);
+  }
+
+  .hosted-pause-detail {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+    line-height: 1.45;
+  }
+
+  .hosted-pause-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .hosted-approval-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-md);
+    background: var(--accent-blue);
+    color: var(--bg-surface);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    text-decoration: none;
+  }
+
+  .hosted-approval-link:hover {
+    background: color-mix(in srgb, var(--accent-blue) 85%, black);
   }
 </style>

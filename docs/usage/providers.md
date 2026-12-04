@@ -55,6 +55,62 @@ computer use the vault. It opens no documents.
   JSON has `vault`, `actions`, `mount`, and `approval_expires_at`. The command
   never prints the credential.
 
+## Open a hosted vault in the web application
+
+When `providers.toml` has at least one configured provider, `docbank web` shows
+a vault switcher under the Docbank header in the sidebar. Without configured
+providers, Docbank hides the switcher and leaves the web application unchanged.
+
+Opening the switcher asks each configured provider's helper for your vaults on
+demand. Docbank runs no provider helpers at startup. Each provider section
+includes a refresh button to reload its vault list. Selecting a hosted vault
+navigates to `/vaults/<provider>/<vault ID>`, under `base_path` when
+configured. Choosing **This computer** returns to your local vault.
+
+If the provider requires approval for this computer, Docbank shows an approval
+screen with an **Open approval page** link and a **Check approval** button.
+Docbank validates the approval link against the provider's configured
+`browser_origin` before displaying it. Approve on the provider's page, then
+return to the Docbank tab or choose **Check approval**. Returning to the
+Docbank tab checks approval automatically.
+
+Inside a hosted vault, you can:
+
+- Browse folders and breadcrumbs, and sort rows by name, type, modified time,
+  or size.
+- Search with plain words across document names and extracted text. If a search
+  finds no matches while files on the host are still awaiting text extraction,
+  the empty state shows how many files are pending.
+- Preview original files in the inspector or reader for plain text, Markdown,
+  PNG, JPEG, WebP, and PDF. The local daemon verifies each file's SHA-256
+  digest before the browser displays it.
+- Run **Verify** in the inspector to check stored content integrity.
+- Open immutable version history and download any verified version.
+- Upload files or folders with **Add → Upload files** or **Add → Upload
+  folder**. Folder uploads preserve nested folder paths beneath the open
+  directory.
+
+Opening a hosted vault requests read access first. The first upload to a
+read-only hosted vault asks the provider to replace that open with one covering
+both reading and uploading. If the provider asks for approval again, the upload
+drawer pauses and keeps your queued files in place. Choose **Open approval
+page** and then **Check approval** to resume once approved, or choose **Cancel
+upload request** to drop the pending upload open and continue reading.
+
+While a hosted vault is open, Docbank hides local-only features: Photos, tags,
+saved queries, frozen queries, Bates numbering, PDF redaction, trash, imports,
+processing, and audit history.
+
+Folder and search views list at most 1,000 items. Hosted downloads stage up to
+2 GiB total outside the local vault, so the browser cannot download individual
+files larger than 2 GiB. At most 4 hosted downloads run at once.
+
+Hosted vaults in the web application work only from a local `docbank web`
+browser session on loopback. Browser sessions signed in with an API key on a
+server or container cannot open hosted vaults, and the daemon refuses those
+requests with `hosted_browser_disabled`. See [Use a hosted vault](#use-a-hosted-vault)
+for the complete list of daemon refusal codes.
+
 ## Use a hosted vault
 
 The running Docbank daemon serves a hosted vault on its own API at
@@ -80,8 +136,13 @@ curl --fail-with-body --get \
 
 Sign in to the daemon with the daemon's API key, as for the rest of the daemon's
 API, using the `X-Api-Key` header or the same key as a bearer token. The caller
-never sees or sends the hosted vault's credential. A browser session of the web
-application cannot use these addresses.
+never sees or sends the hosted vault's credential. Local `docbank web` browser
+sessions on loopback use `/hosted/<provider>/<vault ID>/api/v1/...` only for
+read and content-verify requests. Other endpoints under `/hosted` answer
+`web_session_read_only`. Verified downloads and previews use
+`/api/daemon/web-download`, and uploads use the browser upload WebSocket
+channel. Browser sessions signed in with an API key on a server or container
+cannot use hosted vaults and receive `hosted_browser_disabled`.
 
 On the first request for a vault, the daemon asks the provider's helper to open
 it for `read`. The first upload, `POST .../api/v1/uploads`, replaces that open
@@ -107,13 +168,22 @@ Refusals from the daemon are JSON problem documents with `status`, `code`, and
 | --- | --- | --- |
 | `approval_required` | 403 | The provider needs your approval. The answer also has `approval_url`, the page where you decide. Open it, approve, and send the request again. |
 | `sign_in_required` | 403 | Sign in to the provider's own application, then send the request again. |
+| `access_ended` | 403 | This computer's approval for the vault ended. Docbank forgets the open so the next request asks the provider again. |
 | `access_denied` | 403 | The provider does not let this computer use the vault. |
 | `action_not_granted` | 403 | The provider approved this computer for the vault, but not to read it or not to add documents, whichever the request needs. |
+| `hosted_browser_disabled` | 403 | Hosted vaults in the web application require a local `docbank web` session on loopback, not an API-key browser sign-in. |
 | `provider_unknown`, `vault_unknown` | 404 | No connection has that name, or the provider lists no vault with that ID. |
-| `provider_unavailable`, `credential_refused`, `open_replaced` | 503 | Temporary problem. Send the request again. |
+| `provider_reconfigured` | 409 | The saved connection for that provider changed in `providers.toml`. Refresh the vault list and select the vault again. |
+| `hosted_download_too_large` | 413 | The file exceeds the 2 GiB hosted download staging limit. |
 | `vault_unreachable` | 502 | The daemon could not reach the vault's address. |
 | `vault_mismatch` | 502 | The address the provider named does not serve this vault. |
 | `vault_redirect` | 502 | The vault answered with a redirect, which Docbank does not follow. |
+| `vault_response_invalid` | 502 | The hosted vault returned an unexpected, oversized, or unreadable response. |
+| `content_verification_failed` | 502 | The downloaded bytes did not match the declared SHA-256 digest or size. |
+| `provider_config_invalid` | 503 | Docbank could not read `providers.toml` or found invalid syntax. Fix the file and try again. |
+| `provider_unavailable`, `credential_refused`, `open_replaced` | 503 | Temporary problem. Send the request again. |
+| `hosted_download_busy` | 503 | Four hosted downloads are already running. Wait a moment and try again. |
+| `hosted_staging_full` | 503 | Active hosted downloads fill the 2 GiB staging budget. Wait for them to finish and try again. |
 
 ## Add or replace a connection
 

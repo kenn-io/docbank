@@ -1,9 +1,10 @@
 import { webURL } from "./web-path.js";
 import * as generated from "./generated/docbank.js";
 import { type ContentVersion, type Node } from "./generated/docbank.js";
-import { sessionResponse } from "./api-transport.js";
+import { APIError, sessionResponse } from "./api-transport.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import type { HostedVaultTarget } from "./hostedVault.js";
 import type { SelectedSource } from "./selectedSource.js";
 import { validatePDFReceipt, type EmailPDFReceipt } from "./email-pdf.js";
 
@@ -28,10 +29,12 @@ interface DownloadEvent {
   name?: string;
   version_id?: string;
   blob_hash?: string;
+  code?: string;
   detail?: string;
 }
 
 interface DownloadAuthority {
+  hosted?: HostedVaultTarget;
   PDFProfile?: string;
   PDFAttachment?: string;
   nodeID: number;
@@ -90,6 +93,7 @@ export async function prepareCurrentDownload(
   node: Node,
   signal: AbortSignal,
   onprogress: (progress: DownloadProgress) => void,
+  hosted?: HostedVaultTarget,
 ): Promise<PreparedDownload> {
   if (
     node.kind !== "file" ||
@@ -103,6 +107,7 @@ export async function prepareCurrentDownload(
   return prepareDownload(
     session,
     {
+      hosted,
       nodeID: node.id,
       revision: node.revision,
       name: node.name,
@@ -122,6 +127,7 @@ export async function prepareVersionDownload(
   version: ContentVersion,
   signal: AbortSignal,
   onprogress: (progress: DownloadProgress) => void,
+  hosted?: HostedVaultTarget,
 ): Promise<PreparedDownload> {
   if (
     node.kind !== "file" ||
@@ -136,6 +142,7 @@ export async function prepareVersionDownload(
   return prepareDownload(
     session,
     {
+      hosted,
       nodeID: node.id,
       revision: node.revision,
       name: node.name,
@@ -156,6 +163,7 @@ export async function prepareExactDownload(
   purpose: DownloadPurpose,
   signal: AbortSignal,
   onprogress: (progress: DownloadProgress) => void,
+  hosted?: HostedVaultTarget,
 ): Promise<PreparedDownload> {
   if (
     source.nodeID < 1 ||
@@ -170,6 +178,7 @@ export async function prepareExactDownload(
   return prepareDownload(
     session,
     {
+      hosted,
       nodeID: source.nodeID,
       revision: authorizationRevision,
       versionID: source.versionID,
@@ -191,6 +200,15 @@ async function prepareDownload(
 ): Promise<PreparedDownload> {
   const response = await generated.prepareWebDownload(
     {
+      ...(authority.hosted
+        ? {
+            provider: authority.hosted.provider,
+            vault_id: authority.hosted.vaultID,
+            ...(authority.hosted.configRevision
+              ? { config_revision: authority.hosted.configRevision }
+              : {}),
+          }
+        : {}),
       node_id: authority.nodeID,
       revision: authority.revision,
       version_id: authority.versionID,
@@ -224,7 +242,9 @@ async function prepareDownload(
         if (ready) throw new Error("The download response continued after publication.");
         const event = JSON.parse(line) as DownloadEvent;
         if (event.phase === "error") {
-          throw new Error(event.detail || "Docbank could not verify this document.");
+          const message = event.detail || "Docbank could not verify this document.";
+          if (event.code) throw new APIError(message, 502, event.code);
+          throw new Error(message);
         }
         if (event.phase === "progress") {
           const progress = validateProgress(event, authority.size, received);
@@ -279,6 +299,7 @@ export async function readVerifiedPreview(
   authorizationRevision: number,
   signal: AbortSignal,
   onprogress: (progress: DownloadProgress) => void,
+  hosted?: HostedVaultTarget,
 ): Promise<VerifiedPreview> {
   const eligibility = previewEligibility(source.mimeType, source.size);
   let prepared: PreparedDownload | undefined;
@@ -290,6 +311,7 @@ export async function readVerifiedPreview(
       "preview",
       signal,
       onprogress,
+      hosted,
     );
     const response = await sessionResponse<Response>(prepared.url, {
       session,

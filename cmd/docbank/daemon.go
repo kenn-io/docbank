@@ -401,6 +401,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	}
 
 	apiHandler := &swappableHandler{}
+	webHandler := &swappableHandler{}
 	var startDeferredMaintenance func() error
 	if !upgradeStatus.Needed {
 		vault, err := initializeDaemonVault(vaultParams)
@@ -408,6 +409,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			return err
 		}
 		apiHandler.Store(vault.srv.Handler())
+		webHandler.Store(vault.srv.LocalWebHandler())
 		startDeferredMaintenance = vault.startMaintenance
 	} else {
 		upgradeState := &daemonStartupStatus{}
@@ -425,6 +427,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			Status:          upgradeState.State,
 		})
 		apiHandler.Store(startupSrv.Handler())
+		webHandler.Store(startupSrv.Handler())
 		if err := jobSupervisor.StartWorker("maintenance:schema-upgrade", func(upgradeCtx context.Context) error {
 			logger.Info("starting background released-schema database upgrade",
 				"source_version", upgradeStatus.SourceVersion,
@@ -451,6 +454,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 				return err
 			}
 			apiHandler.Store(vault.srv.Handler())
+			webHandler.Store(vault.srv.LocalWebHandler())
 			if vault.startMaintenance != nil {
 				if err := vault.startMaintenance(); err != nil && !errors.Is(err, jobs.ErrClosed) {
 					logger.Warn("starting deferred store maintenance after upgrade failed", "error", err)
@@ -509,7 +513,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	}
 	if webListener != nil {
 		servers = append(servers,
-			servingHTTP{name: "web", server: newHTTPServer(apiHandler), listener: webListener})
+			servingHTTP{name: "web", server: newHTTPServer(webHandler), listener: webListener})
 	}
 
 	if mcpHTTP != nil {

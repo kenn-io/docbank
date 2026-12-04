@@ -544,8 +544,8 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	})
 	restartForSettings := settingsRestartLauncher(layout.Root, kitdaemon.StartDetached)
 	srv := api.NewServer(api.Deps{
-		Hosted: hostedVaults,
-		Store:  s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
+		Hosted: hostedVaults, EnforceLocalWebListener: true,
+		Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
 		Settings:           liveSettings,
 		RestartForSettings: restartForSettings,
 		FaceDownloadBytes:  faceDownloadBytes,

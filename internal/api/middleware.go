@@ -256,7 +256,7 @@ func authExempt(path string) bool {
 	if slices.Contains(documentPages, path) {
 		return true
 	}
-	if isPhotoAlbumPage(path) || isPhotoMapPage(path) {
+	if isPhotoAlbumPage(path) || isPhotoMapPage(path) || isHostedVaultPage(path) {
 		return true
 	}
 	switch path {
@@ -314,6 +314,7 @@ func authMiddleware(next http.Handler, key string, sessions *webSessionRegistry,
 			defer stop()
 			defer cancel()
 			ctx = context.WithValue(ctx, authenticationContextKey{}, "browser")
+			ctx = context.WithValue(ctx, browserSessionLoginContextKey{}, sessions.isLoginSession(webToken))
 			ctx = context.WithValue(ctx, workspaceSnapshotOwnerContextKey{}, owner)
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return

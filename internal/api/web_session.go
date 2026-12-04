@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
@@ -91,6 +92,17 @@ func (r *webSessionRegistry) issue() (string, string, error) {
 	r.tokens[digest] = webSessionState{uploadSecret: uploadSecret, ctx: sessionCtx, cancel: cancel}
 	r.mu.Unlock()
 	return token, base64.RawURLEncoding.EncodeToString(uploadSecret[:]), nil
+}
+
+func (r *webSessionRegistry) isLoginSession(token string) bool {
+	if r == nil || token == "" {
+		return false
+	}
+	digest := sha256.Sum256([]byte(token))
+	r.mu.Lock()
+	state, ok := r.tokens[digest]
+	r.mu.Unlock()
+	return ok && state.login
 }
 
 func (r *webSessionRegistry) authenticate(token string) (string, context.Context, bool) {
@@ -271,6 +283,13 @@ func (r *webSessionRegistry) waitRevocations() {
 }
 
 func webSessionRequestAllowed(r *http.Request) bool {
+	if hostedProviderRouteAllowed(r) {
+		return true
+	}
+	if strings.HasPrefix(r.URL.Path, hostedvault.Prefix+"/") {
+		_, ok := parseHostedBrowserRoute(r)
+		return ok
+	}
 	if r.URL.RawQuery == "" {
 		switch r.URL.Path {
 		case "/api/v1/settings/watches":

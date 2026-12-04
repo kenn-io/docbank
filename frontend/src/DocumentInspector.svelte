@@ -25,6 +25,11 @@
   import { pdfRedactionAction } from "./documentReader.js";
   import DocumentReader from "./DocumentReader.svelte";
   import DownloadButton from "./DownloadButton.svelte";
+  import {
+    hostedSessionOptions,
+    isHostedBlockingError,
+    type HostedVaultTarget,
+  } from "./hostedVault.js";
   import type { SelectedSource } from "./selectedSource.js";
   import TagLabel from "./TagLabel.svelte";
   import type { Node, Tag } from "./generated/docbank.js";
@@ -35,6 +40,7 @@
   import Trash2Icon from "@lucide/svelte/icons/trash-2";
 
   let {
+    hosted,
     node,
     path,
     snapshot,
@@ -42,9 +48,9 @@
     snapshotID,
     overlay,
     protected: protectedItem = false,
-    tags,
-    tagsLoading,
-    tagsError,
+    tags = [],
+    tagsLoading = false,
+    tagsError = "",
     tagsDisabled = false,
     tagsDisabledReason = "",
     actionsDisabled = false,
@@ -55,6 +61,7 @@
     source,
     authorizationRevision = 0,
     onauthfailure,
+    onhostederror,
     onpublished,
     onproductions,
     onopen,
@@ -66,7 +73,9 @@
     onhistory,
     ontags,
     onremovetag,
+    extraActions,
   }: {
+    hosted?: HostedVaultTarget;
     node?: Node;
     path: string;
     snapshot?: SnapshotRow;
@@ -74,9 +83,9 @@
     snapshotID?: string;
     overlay?: SnapshotReceiptOverlay;
     protected?: boolean;
-    tags: Tag[];
-    tagsLoading: boolean;
-    tagsError: string;
+    tags?: Tag[];
+    tagsLoading?: boolean;
+    tagsError?: string;
     tagsDisabled?: boolean;
     tagsDisabledReason?: string;
     actionsDisabled?: boolean;
@@ -89,32 +98,41 @@
     onpublished?: () => void;
     onproductions?: () => void;
     onauthfailure?: (cause: unknown) => void;
+    onhostederror?: (cause: APIError) => void;
     onopen?: () => void;
     onversions?: () => void;
-    onprovenance: () => void;
+    onprovenance?: () => void;
     onprocess?: () => void;
     profiles?: api.ProcessingProfileSummary[];
     ontrash?: () => void;
-    onhistory: () => void;
+    onhistory?: () => void;
     ontags?: () => void;
     onremovetag?: (tag: Tag) => void;
+    extraActions?: Snippet;
   } = $props();
   let pdfMetadata = $state<api.SourceMetadata>();
   $effect(() => {
     const selected = source;
+    const target = hosted;
     void authorizationRevision;
     const controller = new AbortController();
     const known = node?.current_version_id === selected?.versionID && node?.source_metadata;
     pdfMetadata = (session && selected && known) || undefined;
     if (!known && selected && session && mediaType(selected.mimeType) === "application/pdf") {
       void api
-        .getContentVersion(selected.versionID, { session, signal: controller.signal })
+        .getContentVersion(
+          selected.versionID,
+          hostedSessionOptions(session, target, controller.signal),
+        )
         .then((version) => {
           if (!controller.signal.aborted) pdfMetadata = version.source_metadata;
         })
         .catch((cause) => {
-          if (!controller.signal.aborted && cause instanceof APIError && cause.status === 401)
+          if (controller.signal.aborted) return;
+          if (cause instanceof APIError && cause.status === 401)
             untrack(() => onauthfailure?.(cause));
+          else if (target && onhostederror && isHostedBlockingError(cause))
+            untrack(() => onhostederror(cause));
         });
     }
     return () => controller.abort();
@@ -179,7 +197,9 @@
   let protect = $state(false);
   let displayed = $state<{ origin: string; source: SelectedSource; revision: number }>();
   let redacting = $state<{ source: SelectedSource; revision: number }>();
-  const redactionAction = $derived(pdfRedactionAction(source, node, actionsDisabled));
+  const redactionAction = $derived(
+    hosted ? null : pdfRedactionAction(source, node, actionsDisabled),
+  );
   const canRedact = $derived(
     !snapshot &&
       redactionAction &&
@@ -225,11 +245,14 @@
   {#if previewAvailable && source && session && onauthfailure}
     <DownloadButton
       {session}
+      {hosted}
       source={download?.source ?? source}
       authorizationRevision={download?.revision ?? authorizationRevision}
       {onauthfailure}
+      {onhostederror}
     />
   {/if}
+  {#if extraActions}{@render extraActions()}{/if}
   {#if canRedact && source && session && onauthfailure}<AppTooltip text={redactionDisabled}
       ><Button
         size="sm"
@@ -244,7 +267,7 @@
         >{canExtract ? "Extract text" : "Index for search"}</Button
       ></AppTooltip
     >{/if}
-  {#if kind === "dir" && node && !protectedItem}<Menu align="end">
+  {#if !hosted && kind === "dir" && node && !protectedItem}<Menu align="end">
       <AppTooltip text="Folder actions"
         ><MenuTrigger ariaLabel="Document actions" title=""><EllipsisIcon size={16} /></MenuTrigger
         ></AppTooltip
@@ -295,27 +318,29 @@
           : []),
       ]}
     />
-    {#if snapshot && diverged}
-      <section class="tags-row" aria-label="Saved tags">
-        <span>Saved tags</span>
-        <div class="tag-values">
-          {#each snapshot.tags as tag (tag.id)}<Chip size="sm" uppercase={false}>{tag.name}</Chip
-            >{:else}<span class="muted">None</span>{/each}
-        </div>
-      </section>
-      {#if overlay}<section class="tags-row" aria-label="Tag changes">
-          <span>Tag changes</span>
+    {#if !hosted}
+      {#if snapshot && diverged}
+        <section class="tags-row" aria-label="Saved tags">
+          <span>Saved tags</span>
           <div class="tag-values">
-            {#each Object.entries(overlay.assignments) as [tagID, assignment] (tagID)}<Chip
-                size="sm"
-                tone={assignment.assign ? "success" : "muted"}
-                uppercase={false}
-                >{assignment.assign ? "Added" : "Removed"}: {assignment.label}</Chip
-              >{/each}
+            {#each snapshot.tags as tag (tag.id)}<Chip size="sm" uppercase={false}>{tag.name}</Chip
+              >{:else}<span class="muted">None</span>{/each}
           </div>
-        </section>{/if}
-    {:else}
-      {@render currentTags()}
+        </section>
+        {#if overlay}<section class="tags-row" aria-label="Tag changes">
+            <span>Tag changes</span>
+            <div class="tag-values">
+              {#each Object.entries(overlay.assignments) as [tagID, assignment] (tagID)}<Chip
+                  size="sm"
+                  tone={assignment.assign ? "success" : "muted"}
+                  uppercase={false}
+                  >{assignment.assign ? "Added" : "Removed"}: {assignment.label}</Chip
+                >{/each}
+            </div>
+          </section>{/if}
+      {:else}
+        {@render currentTags()}
+      {/if}
     {/if}
     {#if pdfAvailable}
       <TechnicalDetails summary="Security" open={pdfFlagged} facts={pdfRows} />
@@ -354,10 +379,12 @@
   {#if kind === "file" && node && session && onauthfailure}
     <InspectorHistory
       {session}
+      {hosted}
       {node}
       onversions={actionsDisabled ? undefined : onversions}
       {onprovenance}
       {onauthfailure}
+      {onhostederror}
     />
   {/if}
 </section>

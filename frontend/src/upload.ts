@@ -76,12 +76,16 @@ export function validateUploadReceipt(
   name: string,
   expectedHash: string,
   expectedSize: number,
+  allowAnyParentID = false,
 ): void {
+  const validParent = allowAnyParentID
+    ? typeof receipt.node.parent_id === "number" && receipt.node.parent_id > 0
+    : receipt.node.parent_id === parentID;
   if (
     (receipt.status !== "added" && receipt.status !== "skipped") ||
     receipt.computed_hash !== expectedHash ||
     receipt.computed_size !== expectedSize ||
-    receipt.node.parent_id !== parentID ||
+    !validParent ||
     // New uploads may be collision-suffixed. An idempotent provenance match
     // can identify the same bytes after the existing node was renamed.
     (receipt.status === "added" && !permittedUploadName(name, receipt.node.name)) ||
@@ -197,7 +201,11 @@ interface UploadMessage {
   nonce?: string;
   proof?: string;
   request_id?: string;
+  provider?: string;
+  vault_id?: string;
+  config_revision?: string;
   parent_id?: number;
+  parent_path?: string;
   name?: string;
   mime_type?: string;
   expected_hash?: string;
@@ -208,6 +216,14 @@ interface UploadMessage {
   status?: number;
   code?: string;
   detail?: string;
+  approval_url?: string;
+}
+
+export interface HostedUploadTarget {
+  provider: string;
+  vaultID: string;
+  configRevision?: string;
+  parentPath?: string;
 }
 
 export interface UploadTransport {
@@ -218,6 +234,7 @@ export interface UploadTransport {
     signal: AbortSignal,
     onprogress: (progress: TransferProgress) => void,
     checkExisting?: boolean,
+    hosted?: HostedUploadTarget,
   ): Promise<UploadReceipt>;
 }
 
@@ -307,6 +324,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     signal: AbortSignal,
     onprogress: (progress: TransferProgress) => void,
     checkExisting = false,
+    hosted?: HostedUploadTarget,
   ): Promise<UploadReceipt> {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN || this.unusable) {
       throw this.channelError();
@@ -316,6 +334,8 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
     this.busy = true;
     const requestID = randomUUID();
     const name = file.name.normalize("NFC");
+    const hostedPathTarget = Boolean(hosted?.parentPath);
+    const effectiveCheckExisting = hosted ? false : checkExisting;
     let readyForBytes = false;
     try {
       const mimeType = await detectUploadMediaType(file, signal);
@@ -323,17 +343,24 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
       this.send({
         type: "begin",
         request_id: requestID,
-        parent_id: parentID,
+        ...(hosted
+          ? {
+              provider: hosted.provider,
+              vault_id: hosted.vaultID,
+              ...(hosted.configRevision ? { config_revision: hosted.configRevision } : {}),
+            }
+          : {}),
+        ...(hostedPathTarget ? { parent_path: hosted!.parentPath } : { parent_id: parentID }),
         name,
         mime_type: mimeType,
         expected_hash: expectedHash,
         expected_size: file.size,
-        check_existing: checkExisting,
+        check_existing: effectiveCheckExisting,
       });
       let ready = await this.nextMessage(signal, uploadResponseTimeoutMs);
       this.requireMessage(ready, requestID);
       let verifiedSize = 0;
-      while (checkExisting && ready.type === "verification_progress") {
+      while (effectiveCheckExisting && ready.type === "verification_progress") {
         if (
           !Number.isSafeInteger(ready.verified_size) ||
           ready.verified_size! <= verifiedSize ||
@@ -346,7 +373,11 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         this.requireMessage(ready, requestID);
       }
       this.throwProblem(ready);
-      if (checkExisting && ready.type === "receipt" && ready.receipt?.status === "skipped") {
+      if (
+        effectiveCheckExisting &&
+        ready.type === "receipt" &&
+        ready.receipt?.status === "skipped"
+      ) {
         try {
           validateUploadReceipt(ready.receipt, parentID, name, expectedHash, file.size);
         } catch (cause) {
@@ -364,7 +395,14 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         throw this.protocolError();
       }
       try {
-        validateUploadReceipt(terminal.receipt, parentID, name, expectedHash, file.size);
+        validateUploadReceipt(
+          terminal.receipt,
+          parentID,
+          name,
+          expectedHash,
+          file.size,
+          hostedPathTarget,
+        );
       } catch (cause) {
         this.fail();
         throw new UploadChannelError(cause instanceof Error ? cause.message : String(cause));
@@ -852,6 +890,12 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         message.detail || "Browser upload failed.",
         message.status ?? 500,
         message.code ?? "",
+        undefined,
+        [],
+        undefined,
+        undefined,
+        undefined,
+        typeof message.approval_url === "string" ? message.approval_url : undefined,
       );
     }
   }

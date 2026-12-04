@@ -86,6 +86,13 @@ func registerWeb(mux *http.ServeMux, enabled bool, webURL, loginOrigin, basePath
 		}
 		index(w, r)
 	})
+	mux.HandleFunc("GET /vaults/{provider}/{vault_id}", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() != r.URL.Path || !isHostedVaultPage(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		index(w, r)
+	})
 	if tiles.TileURL != "" {
 		tileClient, err := newMapTileClient(tiles)
 		if err != nil {

@@ -29111,12 +29111,15 @@ type LoginWebSignInBody struct {
 
 type PrepareWebDownloadBody struct {
 	BlobHash           string  `json:"blob_hash"`
+	ConfigRevision     *string `json:"config_revision,omitempty"`
 	EmailPdfAttachment *string `json:"email_pdf_attachment,omitempty"`
 	EmailPdfProfile    *string `json:"email_pdf_profile,omitempty"`
 	NodeID             int64   `json:"node_id"`
+	Provider           *string `json:"provider,omitempty"`
 	Purpose            *string `json:"purpose,omitempty"`
 	Revision           int64   `json:"revision"`
 	Size               int64   `json:"size"`
+	VaultID            *string `json:"vault_id,omitempty"`
 	VersionID          string  `json:"version_id"`
 }
 
