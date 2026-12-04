@@ -44,7 +44,7 @@ func TestRunWebOpensReadOnlySessionWithoutPrintingMasterKey(t *testing.T) {
 	var opened string
 	var out bytes.Buffer
 	root := t.TempDir()
-	err := runWeb(t.Context(), &out, root, c, false, func(_ context.Context, rawURL string) error {
+	err := runWeb(t.Context(), &out, root, c, webOptions{}, func(_ context.Context, rawURL string) error {
 		opened = rawURL
 		return nil
 	})
@@ -70,7 +70,7 @@ func TestRunWebOpensReadOnlySessionWithoutPrintingMasterKey(t *testing.T) {
 func TestRunWebNoBrowserExplicitlyPrintsAuthenticatedURL(t *testing.T) {
 	c, webOrigin := webSessionClient(t, "read-only-session")
 	var out bytes.Buffer
-	err := runWeb(t.Context(), &out, t.TempDir(), c, true, func(context.Context, string) error {
+	err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true}, func(context.Context, string) error {
 		return errors.New("must not open")
 	})
 	require.NoError(t, err)
@@ -83,7 +83,7 @@ func TestRunWebNoBrowserExplicitlyPrintsAuthenticatedURL(t *testing.T) {
 func TestRunWebBrowserFailureSuggestsNoBrowser(t *testing.T) {
 	c, _ := webSessionClient(t, "browser-session")
 	var out bytes.Buffer
-	err := runWeb(t.Context(), &out, t.TempDir(), c, false, func(context.Context, string) error {
+	err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{}, func(context.Context, string) error {
 		return &exec.Error{Name: "browser-opener", Err: exec.ErrNotFound}
 	})
 	require.ErrorContains(t, err, "opening Docbank web application")
@@ -110,7 +110,7 @@ func TestRunWebRejectsNonLoopbackClientBeforeOpeningOrPrinting(t *testing.T) {
 	c := daemonconn.New("http://example.com:43210", "private")
 	var out bytes.Buffer
 	called := false
-	err := runWeb(t.Context(), &out, t.TempDir(), c, false, func(context.Context, string) error {
+	err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{}, func(context.Context, string) error {
 		called = true
 		return nil
 	})
@@ -128,4 +128,161 @@ enabled=false
 `), 0600))
 	err := webCmd.RunE(webCmd, nil)
 	require.EqualError(t, err, "the web application is disabled by [web] enabled = false")
+}
+
+func TestRunWebHostedProviderAndVaultTargets(t *testing.T) {
+	const (
+		webOrigin = "http://docbank-0123456789abcdef0123456789abcdef.docbank.localhost:43211"
+		vaultA    = "11111111-1111-4111-8111-111111111111"
+		vaultB    = "22222222-2222-4222-8222-222222222222"
+	)
+
+	newServer := func(basePath string, vaults []map[string]string, discoveryStatus int) (*daemonconn.Connection, *int) {
+		discoverCalls := new(int)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "private key", r.Header.Get("X-Api-Key"))
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/providers":
+				_ = json.MarshalWrite(w, map[string]any{
+					"providers": []map[string]string{
+						{
+							"name":            "work",
+							"origin":          "https://vaults.example.test",
+							"browser_origin":  "https://vaults.example.test",
+							"config_revision": strings.Repeat("a", 64),
+						},
+					},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/providers/work/vaults":
+				*discoverCalls++
+				if discoveryStatus != 0 && discoveryStatus != http.StatusOK {
+					w.WriteHeader(discoveryStatus)
+					_ = json.MarshalWrite(w, map[string]any{
+						"status": discoveryStatus,
+						"code":   "sign_in_required",
+						"detail": "Sign in to work",
+					})
+					return
+				}
+				_ = json.MarshalWrite(w, map[string]any{
+					"provider":        "work",
+					"config_revision": strings.Repeat("a", 64),
+					"enabled":         true,
+					"can_create":      true,
+					"vaults":          vaults,
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/daemon/web-session":
+				w.WriteHeader(http.StatusCreated)
+				_ = json.MarshalWrite(w, map[string]string{
+					"token":         "hosted-session",
+					"upload_secret": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+					"url":           webOrigin + basePath + "/",
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(ts.Close)
+		return daemonconn.New(ts.URL, "private key"), discoverCalls
+	}
+
+	t.Run("vault without provider fails validation", func(t *testing.T) {
+		c, _ := newServer("", nil, http.StatusOK)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, vault: vaultA}, nil)
+		require.ErrorContains(t, err, "--vault requires --provider")
+	})
+
+	t.Run("invalid provider name fails validation", func(t *testing.T) {
+		c, _ := newServer("", nil, http.StatusOK)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "Bad Name"}, nil)
+		require.ErrorContains(t, err, "invalid provider name")
+	})
+
+	t.Run("unknown provider fails clearly", func(t *testing.T) {
+		c, _ := newServer("", nil, http.StatusOK)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "missing"}, nil)
+		require.ErrorContains(t, err, `no provider named "missing"`)
+	})
+
+	t.Run("canonical vault UUID opens hosted route under base_path without calling discovery", func(t *testing.T) {
+		c, discoverCalls := newServer("/archive", nil, http.StatusForbidden)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{
+			noBrowser: true,
+			provider:  "work",
+			vault:     vaultA,
+		}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 0, *discoverCalls)
+		assert.True(t, strings.HasPrefix(strings.TrimSpace(out.String()), webOrigin+"/archive/vaults/work/"+vaultA+"#"))
+		assert.Contains(t, out.String(), "web_session=hosted-session")
+	})
+
+	t.Run("vault display name resolves via daemon discovery", func(t *testing.T) {
+		c, discoverCalls := newServer("", []map[string]string{
+			{"id": vaultA, "name": "Studio documents"},
+			{"id": vaultB, "name": "Archive"},
+		}, http.StatusOK)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{
+			noBrowser: true,
+			provider:  "work",
+			vault:     "Studio documents",
+		}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 1, *discoverCalls)
+		assert.True(t, strings.HasPrefix(strings.TrimSpace(out.String()), webOrigin+"/vaults/work/"+vaultA+"#"))
+	})
+
+	t.Run("provider alone opens sole discovered vault directly", func(t *testing.T) {
+		c, _ := newServer("", []map[string]string{
+			{"id": vaultA, "name": "Studio documents"},
+		}, http.StatusOK)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{
+			noBrowser: true,
+			provider:  "work",
+		}, nil)
+		require.NoError(t, err)
+		assert.True(t, strings.HasPrefix(strings.TrimSpace(out.String()), webOrigin+"/vaults/work/"+vaultA+"#"))
+	})
+
+	t.Run("provider alone with multiple vaults opens switcher via hosted_provider fragment", func(t *testing.T) {
+		c, _ := newServer("", []map[string]string{
+			{"id": vaultA, "name": "Studio documents"},
+			{"id": vaultB, "name": "Archive"},
+		}, http.StatusOK)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{
+			noBrowser: true,
+			provider:  "work",
+		}, nil)
+		require.NoError(t, err)
+		parsed, err := url.Parse(strings.TrimSpace(out.String()))
+		require.NoError(t, err)
+		assert.Equal(t, "/", parsed.Path)
+		frag, err := url.ParseQuery(parsed.Fragment)
+		require.NoError(t, err)
+		assert.Equal(t, "work", frag.Get("hosted_provider"))
+		assert.Equal(t, "hosted-session", frag.Get("web_session"))
+	})
+
+	t.Run("provider alone falls back to switcher when discovery needs sign-in", func(t *testing.T) {
+		c, _ := newServer("", nil, http.StatusForbidden)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{
+			noBrowser: true,
+			provider:  "work",
+		}, nil)
+		require.NoError(t, err)
+		parsed, err := url.Parse(strings.TrimSpace(out.String()))
+		require.NoError(t, err)
+		assert.Equal(t, "/", parsed.Path)
+		frag, err := url.ParseQuery(parsed.Fragment)
+		require.NoError(t, err)
+		assert.Equal(t, "work", frag.Get("hosted_provider"))
+	})
 }

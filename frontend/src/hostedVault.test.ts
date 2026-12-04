@@ -1337,6 +1337,92 @@ describe("App hosted route restoration and cross-vault isolation", () => {
     await screen.findByRole("table", { name: "Documents" });
     expect(disposeSpy).not.toHaveBeenCalled();
   });
+
+  it("opens the vault switcher and discovers the requested hosted_provider from launch fragment", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/#web_session=tok6&web_upload_secret=sec6&hosted_provider=work",
+    );
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestURL(input);
+      if (url === "/api/v1/providers") {
+        return Response.json({ providers: [workProvider] });
+      }
+      if (url === "/api/v1/providers/work/vaults") {
+        return Response.json({
+          provider: "work",
+          config_revision: configRev,
+          enabled: true,
+          can_create: true,
+          vaults: [
+            { id: vaultUUID, name: "Team Vault" },
+            { id: "99999999-9999-4999-8999-999999999999", name: "Archive" },
+          ],
+        });
+      }
+      if (url === "/api/v1/path?path=%2F") {
+        return Response.json({
+          id: 1,
+          name: "/",
+          path: "/",
+          kind: "dir",
+          size: 0,
+          revision: 1,
+          created_at: "2026-10-01T00:00:00Z",
+          modified_at: "2026-10-01T00:00:00Z",
+        });
+      }
+      if (url.startsWith("/api/v1/nodes/1/children")) {
+        return Response.json({
+          directory: {
+            id: 1,
+            name: "/",
+            path: "/",
+            kind: "dir",
+            size: 0,
+            revision: 1,
+            created_at: "2026-10-01T00:00:00Z",
+            modified_at: "2026-10-01T00:00:00Z",
+          },
+          items: [],
+          total: 0,
+          limit: 1000,
+          offset: 0,
+        });
+      }
+      return Response.json({ items: [], total: 0 });
+    });
+
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal(
+      "WebSocket",
+      class {
+        static OPEN = 1;
+        readyState = 0;
+        addEventListener() {}
+        removeEventListener() {}
+        close() {}
+      },
+    );
+
+    render(App);
+
+    // Switcher opens automatically and displays discovered vaults for "work".
+    expect(await screen.findByRole("region", { name: "Available vaults" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Team Vault" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Archive" })).toBeTruthy();
+    // hosted_provider fragment was consumed and removed from the URL.
+    expect(window.location.hash).toBe("");
+  });
 });
 
 describe("HostedVaultWorkspace regressions", () => {
