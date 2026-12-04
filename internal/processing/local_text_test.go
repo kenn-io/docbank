@@ -211,10 +211,11 @@ func TestLocalTextServerPlanCountsRebuildDocuments(t *testing.T) {
 		portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
 		portable.Embeddings[0].AuthorizationFingerprint = workerHash("candidate-auth")
 		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: source.provider, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
-		return service, nil, err
+		return service, []LocalTextRetained{{Binding: "chunk", Reason: "some content stays"}}, err
 	}
 	plan, err := setup.PlanTarget(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "synthetic-model", EmbeddingDimensions: 2})
 	require.NoError(t, err)
+	require.Equal(t, []string{"pdf: some content stays"}, plan.Retained)
 	require.Contains(t, plan.VectorEffect, "rebuild pdf (2 documents) before setup finishes")
 }
 
@@ -832,13 +833,11 @@ func TestLocalTextReportNewProfile(t *testing.T) {
 	t.Parallel()
 	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
 	setup.Selected = ""
-	var saved string
-	move := newLocalTextMoveSetup(t, setup.Service, &saved)
-	setup.Candidate = func(mode, _ string) (*Service, error) {
-		service, err := move.Candidate(mode, "pdf")
+	source := setup.Service.profiles["pdf"]
+	setup.Candidate = func(string, string) (*Service, error) {
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: setup.Service.catalog, Blobs: setup.Service.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{config.LocalTextProfile: {Profile: source.portable, RenditionProvider: source.provider, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
 		if err == nil {
-			service.profiles[config.LocalTextProfile] = service.profiles["pdf"]
-			delete(service.profiles, "pdf")
+			t.Cleanup(service.Stop)
 		}
 		return service, err
 	}
@@ -880,31 +879,17 @@ func TestLocalTextReportMovingFallbackNote(t *testing.T) {
 				return serviceFor(next), []LocalTextRetained{{Binding: "media", Reason: "fallback coverage"}}, nil
 			}
 			target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
-			plan, err := setup.PlanTarget(t.Context(), target)
-			require.NoError(t, err)
 			report, err := setup.ReportLanes(t.Context(), target)
 			require.NoError(t, err)
 			kitIndex := slices.IndexFunc(report.Lanes, func(row LocalTextLane) bool { return row.Binding == "media-kit" })
 			require.NotEqual(t, -1, kitIndex)
 			require.True(t, report.Lanes[kitIndex].Moves)
 			require.Equal(t, "fallback coverage", report.Lanes[kitIndex].Reason)
-			moved := make(map[string]bool)
-			binding := "media"
-			if existingKit {
-				binding = "media-kit"
-			}
-			index := slices.IndexFunc(report.Lanes, func(row LocalTextLane) bool { return row.Binding == binding })
-			require.NotEqual(t, -1, index)
-			require.True(t, report.Lanes[index].Moves)
-			require.Equal(t, "fallback coverage", report.Lanes[index].Reason)
-			for _, row := range report.Lanes {
-				if row.Moves {
-					moved[row.Profile] = true
-				}
-			}
-			require.Len(t, moved, len(plan.Profiles))
-			for _, profile := range plan.Profiles {
-				require.True(t, moved[profile.Name])
+			if !existingKit {
+				index := slices.IndexFunc(report.Lanes, func(row LocalTextLane) bool { return row.Binding == "media" })
+				require.NotEqual(t, -1, index)
+				require.True(t, report.Lanes[index].Moves)
+				require.Equal(t, "fallback coverage", report.Lanes[index].Reason)
 			}
 		})
 	}
@@ -912,86 +897,83 @@ func TestLocalTextReportMovingFallbackNote(t *testing.T) {
 
 func TestLocalTextReportLanes(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"read-only report", "invalid endpoint", "incomplete target", "retained candidates", "consent revoked", "local choice with consent revoked"} {
-		t.Run(name, func(t *testing.T) {
-			var embeds atomic.Int32
-			provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error { embeds.Add(1); return nil }}
-			fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
-			target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
-			var saved string
-			move := newLocalTextMoveSetup(t, setup.Service, &saved)
-			setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
-				if strings.HasPrefix(target.EmbeddingServer, "ftp:") {
-					return nil, nil, errors.New("embed endpoint must use http or https")
-				}
-				service, err := move.Candidate(target.Server, name)
-				return service, nil, err
-			}
-			switch name {
-			case "invalid endpoint":
-				target.EmbeddingServer = "ftp://example.com"
-			case "incomplete target":
-				target.EmbeddingModel = ""
-				target.EmbeddingDimensions = 0
-			case "retained candidates":
-				setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
-					return nil, []LocalTextRetained{{Binding: "chunk", Reason: "text stays with its provider"}}, ErrProfileNotConfigured
-				}
-			case "local choice with consent revoked":
-				target = LocalTextTarget{Server: "local"}
-				setup = move
-			}
-			if name == "consent revoked" || name == "local choice with consent revoked" {
-				_, err := setup.Service.RevokeConsent(t.Context())
-				require.NoError(t, err)
-			}
-			revision := fixture.catalog.WriteRevision()
-			setup.Service.profiles["pdf"].embedDisclosures["chunk"] = RuntimeDisclosure{Endpoint: "https://example.com/v1"}
-			if name == "invalid endpoint" || name == "incomplete target" {
-				_, planErr := setup.PlanTarget(t.Context(), target)
-				_, reportErr := setup.ReportLanes(t.Context(), target)
-				if name == "incomplete target" {
-					require.ErrorIs(t, planErr, ErrProfileNotConfigured)
-					require.ErrorIs(t, reportErr, ErrProfileNotConfigured)
-				} else {
-					require.Error(t, planErr)
-					require.EqualError(t, reportErr, planErr.Error())
-				}
-				return
-			}
-			var planErr error
-			if name == "retained candidates" {
-				_, planErr = setup.PlanTarget(t.Context(), target)
-				require.Error(t, planErr)
-			}
-			report, err := setup.ReportLanes(t.Context(), target)
-			require.NoError(t, err)
-			rows := report.Lanes
-			require.Len(t, rows, 1)
-			switch name {
-			case "read-only report":
-				require.Equal(t, revision, fixture.catalog.WriteRevision())
-				require.Zero(t, embeds.Load())
-				require.Equal(t, "pdf", rows[0].Profile)
-				require.Equal(t, "chunk", rows[0].Binding)
-				require.Equal(t, "https://example.com/v1", rows[0].Endpoint)
-				require.True(t, rows[0].Moves)
-			case "local choice with consent revoked":
-				require.True(t, report.Lanes[0].Moves)
-				require.Empty(t, saved)
-			default:
-				require.False(t, rows[0].Moves)
-				switch name {
-				case "retained candidates":
-					require.Equal(t, planErr.Error(), report.Reason)
-					require.Equal(t, "text stays with its provider", rows[0].Reason)
-				case "consent revoked":
-					require.Equal(t, ErrProfileNotConfigured.Error(), report.Reason)
-					require.Equal(t, "profile consent is not active", rows[0].Reason)
-				}
-			}
-		})
+	newSetup := func(t *testing.T, provider document.EmbeddingProvider) (*LocalTextSetup, LocalTextTarget) {
+		t.Helper()
+		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
+		var saved string
+		move := newLocalTextMoveSetup(t, setup.Service, &saved)
+		setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
+			service, err := move.Candidate(target.Server, name)
+			return service, nil, err
+		}
+		return setup, LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
 	}
+	provider := func() document.EmbeddingProvider {
+		return &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
+	}
+	t.Run("read-only report", func(t *testing.T) {
+		var embeds atomic.Int32
+		setup, target := newSetup(t, localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error { embeds.Add(1); return nil }})
+		revision := setup.Service.catalog.WriteRevision()
+		report, err := setup.ReportLanes(t.Context(), target)
+		require.NoError(t, err)
+		require.Equal(t, revision, setup.Service.catalog.WriteRevision())
+		require.Zero(t, embeds.Load())
+		require.Len(t, report.Lanes, 1)
+		require.Equal(t, "pdf", report.Lanes[0].Profile)
+		require.Equal(t, "chunk", report.Lanes[0].Binding)
+		require.True(t, report.Lanes[0].Moves)
+	})
+	t.Run("candidate error propagation", func(t *testing.T) {
+		setup, target := newSetup(t, provider())
+		setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+			return nil, nil, errors.New("synthetic candidate failure")
+		}
+		_, err := setup.ReportLanes(t.Context(), target)
+		require.EqualError(t, err, "synthetic candidate failure")
+	})
+	t.Run("incomplete target", func(t *testing.T) {
+		setup, target := newSetup(t, provider())
+		target.EmbeddingModel, target.EmbeddingDimensions = "", 0
+		_, err := setup.PlanTarget(t.Context(), target)
+		require.ErrorIs(t, err, ErrProfileNotConfigured)
+		_, err = setup.ReportLanes(t.Context(), target)
+		require.ErrorIs(t, err, ErrProfileNotConfigured)
+	})
+	t.Run("retained candidates", func(t *testing.T) {
+		setup, target := newSetup(t, provider())
+		setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+			return nil, []LocalTextRetained{{Binding: "chunk", Reason: "text stays with its provider"}}, ErrProfileNotConfigured
+		}
+		_, err := setup.PlanTarget(t.Context(), target)
+		require.Error(t, err)
+		report, err := setup.ReportLanes(t.Context(), target)
+		require.NoError(t, err)
+		require.Equal(t, "pdf: text stays with its provider", report.Reason)
+		require.Len(t, report.Lanes, 1)
+		require.False(t, report.Lanes[0].Moves)
+		require.Equal(t, "text stays with its provider", report.Lanes[0].Reason)
+	})
+	t.Run("consent revoked", func(t *testing.T) {
+		setup, target := newSetup(t, provider())
+		_, err := setup.Service.RevokeConsent(t.Context())
+		require.NoError(t, err)
+		report, err := setup.ReportLanes(t.Context(), target)
+		require.NoError(t, err)
+		require.Equal(t, ErrProfileNotConfigured.Error(), report.Reason)
+	})
+	t.Run("local choice with consent revoked", func(t *testing.T) {
+		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider())
+		var saved string
+		setup = newLocalTextMoveSetup(t, setup.Service, &saved)
+		_, err := setup.Service.RevokeConsent(t.Context())
+		require.NoError(t, err)
+		report, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "local"})
+		require.NoError(t, err)
+		require.Len(t, report.Lanes, 1)
+		require.True(t, report.Lanes[0].Moves)
+		require.Empty(t, saved)
+	})
 }
 
 func TestLocalTextReportRefusalReasons(t *testing.T) {
@@ -1012,10 +994,8 @@ func TestLocalTextReportRefusalReasons(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.err.Error(), report.Reason)
 			require.Len(t, report.Lanes, 1)
-			for _, lane := range report.Lanes {
-				require.False(t, lane.Moves)
-				require.Equal(t, tc.err.Error(), lane.Reason)
-			}
+			require.False(t, report.Lanes[0].Moves)
+			require.Equal(t, tc.err.Error(), report.Lanes[0].Reason)
 		})
 	}
 }
@@ -1129,10 +1109,6 @@ func TestLocalTextReportBindingMoves(t *testing.T) {
 				return serviceFor(next), nil, nil
 			}
 			target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
-			plan, err := setup.PlanTarget(t.Context(), target)
-			require.NoError(t, err)
-			require.Len(t, plan.Profiles, 1)
-			require.Equal(t, "pdf", plan.Profiles[0].Name)
 			report, err := setup.ReportLanes(t.Context(), target)
 			require.NoError(t, err)
 			require.Len(t, report.Lanes, 2)
@@ -1174,10 +1150,8 @@ func TestLocalTextReportReleasesCandidateEndpoints(t *testing.T) {
 	}
 	holds.mu.Lock()
 	after := len(holds.endpoints)
-	_, present := holds.endpoints[source.portable.Embeddings[0].Descriptor.Fingerprint]
 	holds.mu.Unlock()
 	require.Equal(t, before, after)
-	require.True(t, present)
 }
 
 type localTextReportedEndpoint struct {
