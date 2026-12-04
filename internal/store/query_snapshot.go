@@ -143,18 +143,19 @@ type SnapshotProjection struct {
 }
 
 type snapshotMaterializeOptions struct {
-	PhotoRanking       *PhotoRanking
-	MaterializeFacet   func(context.Context, string) (SnapshotFacet, error)
-	MaxRows            int64
-	MaxRowBytes        int64
-	MaxSerializedBytes int64
-	FacetMemberLimit   int64
-	BuildTimeout       time.Duration
-	FacetTimeout       time.Duration
-	Now                func() time.Time
-	Charge             func(rows, bytes int64) error
-	Photos             bool
-	SavedQuery         *savedQuerySnapshotInput
+	PhotoRanking            *PhotoRanking
+	MaterializeFacet        func(context.Context, string) (SnapshotFacet, error)
+	MaxRows                 int64
+	MaxRowBytes             int64
+	MaxSerializedBytes      int64
+	FacetMemberLimit        int64
+	PhotoLexicalFallbackCap int64
+	BuildTimeout            time.Duration
+	FacetTimeout            time.Duration
+	Now                     func() time.Time
+	Charge                  func(rows, bytes int64) error
+	Photos                  bool
+	SavedQuery              *savedQuerySnapshotInput
 }
 
 type savedQuerySnapshotInput struct {
@@ -223,6 +224,13 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 ) (SnapshotProjection, error) {
 	postgres := s.postgresSchema != ""
 	options = options.withDefaults()
+	if options.PhotoLexicalFallbackCap <= 0 {
+		if s.photoLexicalFallbackCap > 0 {
+			options.PhotoLexicalFallbackCap = s.photoLexicalFallbackCap
+		} else {
+			options.PhotoLexicalFallbackCap = 1000
+		}
+	}
 	options.PhotoRanking = request.PhotoRanking
 	pageSize, facets := request.PageSize, request.Facets
 	coverage, err := normalizeCoverageSelection(request.Coverage)
@@ -412,7 +420,7 @@ func materializeSnapshotRows(
 		}
 		limit := options.MaxRows
 		if options.PhotoRanking != nil && options.PhotoRanking.ActualMode == query.ModeLexical {
-			limit = min(limit, 1000)
+			limit = min(limit, options.PhotoLexicalFallbackCap)
 		}
 		population, err = photoSnapshotPopulation(compiled, generationID, coverage, limit, suggestions)
 		if options.PhotoRanking != nil && (options.PhotoRanking.Members != nil || options.PhotoRanking.ActualMode != query.ModeLexical) {
@@ -496,7 +504,7 @@ func materializeSnapshotRows(
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		if options.Photos && options.PhotoRanking != nil && options.PhotoRanking.ActualMode == query.ModeLexical && len(projection.Rows) == 1000 {
+		if options.Photos && options.PhotoRanking != nil && options.PhotoRanking.ActualMode == query.ModeLexical && int64(len(projection.Rows)) == options.PhotoLexicalFallbackCap {
 			ranking := *projection.PhotoRanking
 			ranking.Truncated = true
 			projection.PhotoRanking = &ranking

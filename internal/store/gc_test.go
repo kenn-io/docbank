@@ -1701,7 +1701,8 @@ func TestBlobHashesPageNearEndUsesResumeKey(t *testing.T) {
 	s := newTestStore(t)
 	tx, err := s.db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	for i := range 5000 {
+	const totalBlobs = 20
+	for i := range totalBlobs {
 		_, err = tx.ExecContext(t.Context(),
 			`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 			fmt.Sprintf("%064x", i), "2026-01-01T00:00:00.000000000Z")
@@ -1709,14 +1710,14 @@ func TestBlobHashesPageNearEndUsesResumeKey(t *testing.T) {
 	}
 	require.NoError(t, tx.Commit())
 
-	after := fmt.Sprintf("%064x", 4995)
+	after := fmt.Sprintf("%064x", totalBlobs-5)
 	hashes, more, err := s.BlobHashesPageFrom(t.Context(), &after, 3)
 	require.NoError(t, err)
 	assert.True(t, more)
 	assert.Equal(t, []string{
-		fmt.Sprintf("%064x", 4996),
-		fmt.Sprintf("%064x", 4997),
-		fmt.Sprintf("%064x", 4998),
+		fmt.Sprintf("%064x", totalBlobs-4),
+		fmt.Sprintf("%064x", totalBlobs-3),
+		fmt.Sprintf("%064x", totalBlobs-2),
 	}, hashes)
 }
 

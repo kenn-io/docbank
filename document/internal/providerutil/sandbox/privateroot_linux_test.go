@@ -57,8 +57,8 @@ func TestPrivateRootControlCapacity(t *testing.T) {
 	content := []byte("discovered runtime bytes")
 	require.NoError(t, os.WriteFile(executable, content, 0o600))
 	digest := sha256.Sum256(content)
-	files := make([]RuntimeFile, 0, 1000)
-	for index := range 1000 {
+	files := make([]RuntimeFile, 0, 400)
+	for index := range 400 {
 		files = append(files, RuntimeFile{
 			SourcePath: executable, GuestPath: "/usr/runtime/file-" + strconv.Itoa(index),
 			SHA256: hex.EncodeToString(digest[:]),
@@ -76,6 +76,7 @@ func TestPrivateRootControlCapacity(t *testing.T) {
 	}
 	encoded, err := encodeControl(launchControl{Policy: policy, StdinSHA256: strings.Repeat("a", 64)})
 	require.NoError(t, err)
+	assert.Greater(t, len(encoded), int(MaxExecControlBytes))
 	assert.Less(t, len(encoded), int(MaxPrivateRootControlBytes))
 }
 

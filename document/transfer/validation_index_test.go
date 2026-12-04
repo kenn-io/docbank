@@ -9,11 +9,12 @@ import (
 )
 
 func TestDiskRelationFindsDuplicatesAndMissingKeysAcrossRuns(t *testing.T) {
-	index, err := newValidationIndex()
+	const runKeys = 4
+	index, err := newValidationIndexWithOptions(validationIndexOptions{runKeys: runKeys, mergeFanIn: validationMergeFanIn})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, index.Close()) })
 	relation := index.relation("sources")
-	for number := range validationRunKeys + 1 {
+	for number := range runKeys*2 + 1 {
 		key := fmt.Sprintf("source-%08d", number)
 		require.NoError(t, relation.addDefinition(key))
 		require.NoError(t, relation.addReference(key))

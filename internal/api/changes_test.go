@@ -110,12 +110,13 @@ func TestVaultChangesLaterPollFailure(t *testing.T) {
 		require.NoError(t, err)
 		_, cursor, err := s.VaultChanges(t.Context(), "", 1)
 		require.NoError(t, err)
-		// Stage a real retention prefix before opening the stream, then commit it
-		// after the response starts so a slow insert cannot race the first poll.
+		// Stage a retention gap before opening the stream, then commit it
+		// after the response starts so the first poll sees the valid cursor and
+		// the next poll observes expiry.
 		tx, err := db.BeginTx(t.Context(), nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		_, err = tx.Exec(`INSERT INTO vault_changes WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<100002) SELECT i,'processed',?,1 FROM n`, node.ID)
+		_, err = tx.Exec(`INSERT INTO vault_changes(seq,kind,node_id,node_revision) VALUES (3,'processed',?,1)`, node.ID)
 		require.NoError(t, err)
 		_, err = tx.Exec(`DELETE FROM vault_changes WHERE seq<=2`)
 		require.NoError(t, err)

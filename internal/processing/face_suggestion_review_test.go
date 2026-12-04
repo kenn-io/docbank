@@ -39,9 +39,11 @@ func TestFaceSuggestionsRecoverAfterQueueSpaceReturns(t *testing.T) {
 	candidate, retained, err := x.f.catalog.OpenPersonCandidate(ctx, tx, store.PersonMatchCandidate{ActorKey: "name_alias:capacity", DisplayName: "Capacity", Reason: "name_only", Evidence: evidence})
 	require.NoError(t, err)
 	require.True(t, retained)
+	const queueLimit = 16
+	x.f.catalog.SetMaxOpenPersonCandidatesForTest(queueLimit)
 	// Fill the queue with the same valid evidence as the candidate above.
 	_, err = tx.ExecContext(ctx, `WITH RECURSIVE seq(n) AS (
-		SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 9999
+		SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 15
 	) INSERT INTO person_match_candidates(
 		candidate_id,actor_key,display_name,suggested_person_id,reason,evidence_json,evidence_sha256,
 		occurrence_count,revision,state,decided_person_id,created_at,decided_at

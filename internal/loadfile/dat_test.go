@@ -15,8 +15,9 @@ import (
 )
 
 func TestLoadfileCollectorNeverAllocatesTheNextPage(t *testing.T) {
-	rows, _, err := collectRecords(func(emit func(Record) error) ([]Diagnostic, error) {
-		for i := 0; i <= MaxRowsPerPage; i++ {
+	const maxRows = 16
+	rows, _, err := collectRecordsWithLimit(maxRows, func(emit func(Record) error) ([]Diagnostic, error) {
+		for i := 0; i <= maxRows; i++ {
 			if err := emit(Record{RowOrdinal: i + 1}); err != nil {
 				return nil, err
 			}
@@ -24,7 +25,7 @@ func TestLoadfileCollectorNeverAllocatesTheNextPage(t *testing.T) {
 		return nil, nil
 	})
 	require.ErrorIs(t, err, ErrLoadfileLimit)
-	require.Len(t, rows, MaxRowsPerPage)
+	require.Len(t, rows, maxRows)
 }
 
 func TestMalformedInputDoesNotBlameTheProfile(t *testing.T) {

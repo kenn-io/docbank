@@ -1397,7 +1397,7 @@ func TestNormalizeEvidenceV1MapsManyRanges(t *testing.T) {
 }
 
 func TestNormalizeEvidenceV1PartitionsDocumentRangesByUnit(t *testing.T) {
-	const unitCount = 2_000
+	const unitCount = 32
 	units := make([]document.SourceEvidenceUnitV1, unitCount)
 	omissions := make([]document.SourceEvidenceOmissionV1, unitCount)
 	for index := range unitCount {

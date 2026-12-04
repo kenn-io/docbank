@@ -443,9 +443,11 @@ type metadataQuerier interface {
 // export reads from. Export and validation select record kinds by this
 // version; they never inspect sqlite_schema to guess which tables exist.
 type metadataSourceLayout struct {
-	schemaVersion int
-	backupScoped  bool
-	postgres      bool // SQL dialect; schemaVersion selects the logical record shape.
+	schemaVersion          int
+	backupScoped           bool
+	postgres               bool // SQL dialect; schemaVersion selects the logical record shape.
+	photoFaceMaxRejections int
+	maxAuditEvidenceScopes int
 }
 
 func currentMetadataLayout() metadataSourceLayout {
@@ -1657,6 +1659,8 @@ func validateProvenanceTime(value string) error {
 func (s *Store) validateMetadataState(ctx context.Context, tx *sql.Tx, nodeSequence int64) error {
 	layout := currentMetadataLayout()
 	layout.postgres = s.postgresSchema != ""
+	layout.photoFaceMaxRejections = s.photoFaceRejectionLimit()
+	layout.maxAuditEvidenceScopes = s.maxAuditEvidenceScopes
 	return validateMetadataStateWithVaultIdentity(ctx, tx, nodeSequence, layout)
 }
 
@@ -1727,7 +1731,7 @@ func validateMetadataStateWithVaultIdentity(
 			}
 		}
 		if layout.schemaVersion >= photoFaceDecisionsStorageSchemaVersion {
-			if err := validatePhotoFaceDecisionReferences(ctx, tx); err != nil {
+			if err := validatePhotoFaceDecisionReferences(ctx, tx, layout.photoFaceMaxRejections); err != nil {
 				return err
 			}
 		}

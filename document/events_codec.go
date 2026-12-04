@@ -17,10 +17,24 @@ import (
 // exceeds the aggregate text or final canonical-byte limit.
 var ErrDocumentEventsOutputBound = errors.New("document events exceed an output bound")
 
+type documentEventsLimits struct {
+	maxEvents       int
+	maxEncodedBytes int
+}
+
+var defaultDocumentEventsLimits = documentEventsLimits{
+	maxEvents:       MaxDocumentEvents,
+	maxEncodedBytes: MaxDocumentEventsEncodedBytes,
+}
+
 // MarshalDocumentEventsV1 validates and returns the single durable byte form
 // of a document-events/v1 record and its SHA-256 checksum.
 func MarshalDocumentEventsV1(value DocumentEventsV1) ([]byte, string, error) {
-	if err := validateDocumentEventsV1(value); err != nil {
+	return marshalDocumentEventsV1WithLimits(value, defaultDocumentEventsLimits)
+}
+
+func marshalDocumentEventsV1WithLimits(value DocumentEventsV1, limits documentEventsLimits) ([]byte, string, error) {
+	if err := validateDocumentEventsV1WithLimits(value, limits); err != nil {
 		return nil, "", err
 	}
 	value = cloneDocumentEventsV1(value)
@@ -66,9 +80,9 @@ func MarshalDocumentEventsV1(value DocumentEventsV1) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("encoding document events: %w", err)
 	}
-	if len(encoded) > MaxDocumentEventsEncodedBytes {
+	if len(encoded) > limits.maxEncodedBytes {
 		return nil, "", fmt.Errorf("%w: document events are longer than %d bytes",
-			ErrDocumentEventsOutputBound, MaxDocumentEventsEncodedBytes)
+			ErrDocumentEventsOutputBound, limits.maxEncodedBytes)
 	}
 	return encoded, sha256Hex(encoded), nil
 }
@@ -76,14 +90,18 @@ func MarshalDocumentEventsV1(value DocumentEventsV1) ([]byte, string, error) {
 // DecodeDocumentEventsV1 accepts only the exact canonical bytes emitted by
 // MarshalDocumentEventsV1.
 func DecodeDocumentEventsV1(encoded []byte) (DocumentEventsV1, string, error) {
-	if len(encoded) > MaxDocumentEventsEncodedBytes {
-		return DocumentEventsV1{}, "", fmt.Errorf("decoding document events: input is longer than %d bytes", MaxDocumentEventsEncodedBytes)
+	return decodeDocumentEventsV1WithLimits(encoded, defaultDocumentEventsLimits)
+}
+
+func decodeDocumentEventsV1WithLimits(encoded []byte, limits documentEventsLimits) (DocumentEventsV1, string, error) {
+	if len(encoded) > limits.maxEncodedBytes {
+		return DocumentEventsV1{}, "", fmt.Errorf("decoding document events: input is longer than %d bytes", limits.maxEncodedBytes)
 	}
 	value, err := canonical.Decode[DocumentEventsV1](encoded)
 	if err != nil {
 		return DocumentEventsV1{}, "", fmt.Errorf("decoding document events: %w", err)
 	}
-	canonicalBytes, checksum, err := MarshalDocumentEventsV1(value)
+	canonicalBytes, checksum, err := marshalDocumentEventsV1WithLimits(value, limits)
 	if err != nil {
 		return DocumentEventsV1{}, "", fmt.Errorf("decoding document events: %w", err)
 	}
@@ -93,22 +111,22 @@ func DecodeDocumentEventsV1(encoded []byte) (DocumentEventsV1, string, error) {
 	return value, checksum, nil
 }
 
-func validateDocumentEventsV1(value DocumentEventsV1) error {
+func validateDocumentEventsV1WithLimits(value DocumentEventsV1, limits documentEventsLimits) error {
 	if value.ContractVersion != DocumentEventsContractV1 {
 		return fmt.Errorf("document events contract version must be %q", DocumentEventsContractV1)
 	}
 	if !ValidDocumentKind(value.DocumentKind) {
 		return errors.New("document events have invalid document kind")
 	}
-	if len(value.Events) > MaxDocumentEvents {
-		return fmt.Errorf("document events contain more than %d events", MaxDocumentEvents)
+	if len(value.Events) > limits.maxEvents {
+		return fmt.Errorf("document events contain more than %d events", limits.maxEvents)
 	}
 	if len(value.Primaries) > 2 {
 		return errors.New("document events contain too many primaries")
 	}
 	// Each source contributes at least its 64-byte digest to the byte budget.
 	// Sources may outnumber dates when evidence supplies only actors or diagnostics.
-	if len(value.Sources) > MaxDocumentEventsEncodedBytes/64 || len(value.Diagnostics) > MaxDocumentEventsEncodedBytes/32 {
+	if len(value.Sources) > limits.maxEncodedBytes/64 || len(value.Diagnostics) > limits.maxEncodedBytes/32 {
 		return errors.New("document events contain too many child records")
 	}
 	if err := validStrings("document events", value.VaultUID, value.ContentVersionID, value.ContractVersion, string(value.DocumentKind)); err != nil {

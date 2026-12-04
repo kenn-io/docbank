@@ -75,6 +75,7 @@ type LocalTextSetup struct {
 	// mu also guards the skip cache during the daemon's final idle check.
 	skips            map[localTextSkipKey]*localTextSkip
 	skipWarned       bool
+	pageSize         int
 	logger           *slog.Logger
 	strict           bool
 	retryUnavailable bool
@@ -490,6 +491,13 @@ func (s *Service) ProfileConsentActive(ctx context.Context, name string) (bool, 
 	return true, nil
 }
 
+func (setup *LocalTextSetup) targetPageSize() int {
+	if setup.pageSize > 0 {
+		return setup.pageSize
+	}
+	return 1000
+}
+
 func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, limit int, sweep bool) ([]store.DocumentSummary, error) {
 	profile := setup.Service.profiles[setup.Selected]
 	bindings := 0
@@ -500,9 +508,10 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 	}
 	// Each pair routes a source to exactly one binding.
 	bindings -= len(profile.mediaFallbackBindings)
+	pageSize := setup.targetPageSize()
 	var result []store.DocumentSummary
 	for len(result) < limit {
-		items, err := setup.Service.catalog.MissingProcessingTargetsAfter(ctx, profile.record.Fingerprint, after, bindings, 1000)
+		items, err := setup.Service.catalog.MissingProcessingTargetsAfter(ctx, profile.record.Fingerprint, after, bindings, pageSize)
 		if err != nil {
 			return nil, err
 		}
@@ -532,7 +541,7 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 				return result, nil
 			}
 		}
-		if len(items) < 1000 {
+		if len(items) < pageSize {
 			if len(result) == 0 && sweep {
 				for key, skip := range setup.skips {
 					if !skip.seen {

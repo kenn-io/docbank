@@ -26,37 +26,48 @@ var schemaSQL string
 
 // Store is the single access path to the docbank database.
 type Store struct {
-	db                     *sql.DB
-	writeDB                *sql.DB
-	writeRevision          atomic.Uint64
-	postgresConfig         *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
-	postgresSchema         string          // Empty for SQLite; PostgreSQL pools use this schema as their search path.
-	postgresPrimaryBound   bool
-	path                   string
-	vaultDir               string
-	rootID                 int64
-	vaultID                string
-	primaryStoreID         string
-	driver                 docsqlite.Driver
-	providerEgressMu       WaitRWMutex // Revocation waits here durably blocked, so synctest can observe it.
-	laneControlsMu         sync.Mutex
-	photoExportSlot        chan struct{}
-	photoPublicationTreeMu sync.RWMutex
-	photoPublicationMu     sync.Mutex
-	photoPublicationLocks  map[string]*photoPublicationLock
-	photoEvents            photoEventFeed
-	tagTrashMemoMu         sync.Mutex
-	tagTrashMemos          map[string]tagTrashMemo
-	vectorSourceMu         sync.Mutex
-	vectorSourceMemos      map[string]vectorSourceMemo
-	photoStackVectorsMu    sync.Mutex
-	vectorCacheVersion     map[string]uint64
-	photoStackVectors      map[string]photoStackOpenedGeneration
-	photoHiddenNow         func() time.Time
-	photoHiddenAuthMu      sync.Mutex // Serialize session creation and revocation across database commits.
-	photoHiddenSessionsMu  sync.Mutex
-	photoHiddenSessions    map[string]time.Time
-	exportChunkSize        int // Test override; zero uses bundle.ChunkMembers.
+	db                       *sql.DB
+	writeDB                  *sql.DB
+	writeRevision            atomic.Uint64
+	postgresConfig           *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
+	postgresSchema           string          // Empty for SQLite; PostgreSQL pools use this schema as their search path.
+	postgresPrimaryBound     bool
+	path                     string
+	vaultDir                 string
+	rootID                   int64
+	vaultID                  string
+	primaryStoreID           string
+	driver                   docsqlite.Driver
+	providerEgressMu         WaitRWMutex // Revocation waits here durably blocked, so synctest can observe it.
+	laneControlsMu           sync.Mutex
+	photoExportSlot          chan struct{}
+	photoPublicationTreeMu   sync.RWMutex
+	photoPublicationMu       sync.Mutex
+	photoPublicationLocks    map[string]*photoPublicationLock
+	photoEvents              photoEventFeed
+	tagTrashMemoMu           sync.Mutex
+	tagTrashMemos            map[string]tagTrashMemo
+	vectorSourceMu           sync.Mutex
+	vectorSourceMemos        map[string]vectorSourceMemo
+	photoStackVectorsMu      sync.Mutex
+	vectorCacheVersion       map[string]uint64
+	photoStackVectors        map[string]photoStackOpenedGeneration
+	photoHiddenNow           func() time.Time
+	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
+	photoHiddenSessionsMu    sync.Mutex
+	photoHiddenSessions      map[string]time.Time
+	exportChunkSize          int   // Test override; zero uses bundle.ChunkMembers.
+	maxPeopleInputRows       int   // Test override; zero uses document.MaxPersonEdgesPerVersion+1.
+	maxSearchSourceFenceIDs  int   // Test override; zero uses MaxSearchSourceFenceIDs.
+	maxOpenPersonCandidates  int   // Test override; zero uses maxOpenPersonCandidates.
+	photoEditReceiptMaxBytes int   // Test override; zero uses maxBatchTagReceiptJSONBytes.
+	mailboxMaxChunks         int   // Test override; zero uses MailboxMaxChunks.
+	photoFaceMaxRejections   int   // Test override; zero uses 1000.
+	photoSetReceiptChunkSize int   // Test override; zero uses 256.
+	maxAuditEvidenceScopes   int   // Test override; zero uses MaxAuditEvidenceScopes.
+	maxPhotoAuthoredTargets  int   // Test override; zero uses maxBatchTagTargets.
+	photoSelectChunkSize     int   // Test override; zero uses photoSelectionChunkSize.
+	photoLexicalFallbackCap  int64 // Test override; zero uses 1000.
 }
 
 // currentStorageSchemaVersion identifies the canonical SQLite layout created

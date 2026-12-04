@@ -63,8 +63,11 @@ func validatePhotoFaceMetadataState(ctx context.Context, q metadataQuerier, vers
 	return validatePhotoFaceReferences(ctx, q)
 }
 
-func validatePhotoFaceDecisionReferences(ctx context.Context, q metadataQuerier) error {
-	if err := requirePhotoFaceRejectionBound(ctx, q, "", "", ""); err != nil {
+func validatePhotoFaceDecisionReferences(ctx context.Context, q metadataQuerier, rejectionLimit int) error {
+	if rejectionLimit <= 0 {
+		rejectionLimit = 1000
+	}
+	if err := requirePhotoFaceRejectionBound(ctx, q, "", "", "", rejectionLimit); err != nil {
 		return fmt.Errorf("%w: validating face rejection bounds: %w", ErrInvalidPhotoFace, err)
 	}
 	return validatePersonKeyFaces(ctx, q, "", ErrInvalidPhotoFace)

@@ -3078,7 +3078,8 @@ func TestEmbeddingWorkerBoundsProcessLocalRejectedPreviewCache(t *testing.T) {
 		}},
 		{name: "evicts after the bound", verify: func(t *testing.T, x *rejectedPreviewFixture) {
 			t.Helper()
-			const limit = 1024
+			const limit = 8
+			x.worker.maxImageRejections = limit
 			for i := range limit + 1 {
 				x.publish("rejected-" + strconv.Itoa(i) + ".jpg")
 			}

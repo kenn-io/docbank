@@ -96,16 +96,22 @@ func TestPhotoPreparedReadDoesNotTakeWriter(t *testing.T) {
 
 func TestPhotoPreparedThousandTargetsAndScopeLimits(t *testing.T) {
 	t.Parallel()
+	const (
+		chunkSize   = 8
+		targetLimit = 24
+	)
 	s := newTestStore(t)
+	s.maxPhotoAuthoredTargets = targetLimit
+	s.photoSelectChunkSize = chunkSize
 	ctx := t.Context()
 	tag, err := s.CreateTag(ctx, "Portfolio")
 	require.NoError(t, err)
-	ids := make([]string, 0, 1000)
+	ids := make([]string, 0, targetLimit)
 	tagged := map[string]bool{}
-	for i := range 1000 {
+	for i := range targetLimit {
 		asset := albumAsset(t, s, fmt.Sprintf("prepared-%04d.jpg", i))
 		ids = append(ids, asset.ID)
-		if i%photoSelectionChunkSize == 0 || i == 999 {
+		if i%chunkSize == 0 || i == targetLimit-1 {
 			file := asset.Files[0]
 			node, err := s.NodeByID(ctx, file.NodeID)
 			require.NoError(t, err)
@@ -120,7 +126,7 @@ func TestPhotoPreparedThousandTargetsAndScopeLimits(t *testing.T) {
 		prepared, err := s.PreparePhotoAuthored(ctx, selection)
 		require.NoError(t, err)
 		require.Empty(t, prepared.Assets)
-		require.Len(t, prepared.Targets, 1000)
+		require.Len(t, prepared.Targets, targetLimit)
 		for i, target := range prepared.Targets {
 			asset, err := s.PhotoAssetByID(ctx, target.AssetID)
 			require.NoError(t, err)

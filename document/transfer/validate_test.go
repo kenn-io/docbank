@@ -48,11 +48,12 @@ func TestValidationPreservesSpoolWriteFailureThroughRecords(t *testing.T) {
 
 func TestValidationFindingsStayBounded(t *testing.T) {
 	var report Report
-	for range 100_000 {
+	const total = 300
+	for range total {
 		report.AddFinding(Finding{Severity: "error", Code: "unknown_field", Path: "records.jsonl"})
 	}
 	require.Len(t, report.Findings, 250)
-	require.Equal(t, int64(100_000), report.FindingsTotal)
+	require.Equal(t, int64(total), report.FindingsTotal)
 	require.True(t, report.FindingsTruncated)
 }
 

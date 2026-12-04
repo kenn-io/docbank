@@ -52,7 +52,8 @@ func TestProcessingCoverageGroupsKeepOneSnapshot(t *testing.T) {
 func TestProcessingCoverageLargeFenceKeepsStatesDisjoint(t *testing.T) {
 	t.Parallel()
 	s, versionID, profile, attachmentID := newEmbeddingCatalogFixture(t)
-	const total = 4096
+	const total = 16
+	s.SetMaxSearchSourceFenceIDsForTest(total)
 	ids := []string{versionID}
 	for i := 1; i < total-1; i++ {
 		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("coverage-%04d.pdf", i), catalogSourceHash, 20, "application/pdf")
@@ -80,13 +81,11 @@ func TestProcessingCoverageLargeFenceKeepsStatesDisjoint(t *testing.T) {
 		_, err := s.EnqueueEmbeddingJob(t.Context(), embeddingJobTestRequest(t, s, id, profile, "coverage-rebuild-"+id))
 		require.NoError(t, err)
 	}
-	started := time.Now()
 	coverage, err := s.ProcessingCoverage(t.Context(), ProcessingCoverageScope{
 		ContentVersionIDs: ids, ProcessingProfileFingerprint: profile.Fingerprint,
 		Bindings: []ProcessingCoverageBinding{{BindingID: "optional"}, {BindingID: "chunk"}},
 	})
 	require.NoError(t, err)
-	t.Logf("coverage of %d versions and 2 bindings: %s", total, time.Since(started))
 	assert.Equal(t, ProcessingClassCoverage{Name: "rendition", State: "partial", Total: total,
 		Complete: 1, Stale: 1, Unavailable: total - 2}, coverage.Renditions)
 	require.Len(t, coverage.Embeddings, 2)

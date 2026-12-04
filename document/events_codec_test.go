@@ -166,21 +166,22 @@ func TestDocumentEventsCodecRejectsContractViolations(t *testing.T) {
 }
 
 func TestDocumentEventsCodecSourcesHaveIndependentByteBudget(t *testing.T) {
+	limits := documentEventsLimits{maxEvents: 4, maxEncodedBytes: 4096}
 	value := validDocumentEvents()
 	// Actor-only and diagnostic evidence can add sources without adding dates.
-	for index := range MaxDocumentEvents {
+	for index := range limits.maxEvents {
 		source := value.Sources[0]
 		source.EvidenceID = "extra/" + strconv.Itoa(index)
 		value.Sources = append(value.Sources, source)
 	}
-	encoded, _, err := MarshalDocumentEventsV1(value)
+	encoded, _, err := marshalDocumentEventsV1WithLimits(value, limits)
 	require.NoError(t, err)
-	decoded, _, err := DecodeDocumentEventsV1(encoded)
+	decoded, _, err := decodeDocumentEventsV1WithLimits(encoded, limits)
 	require.NoError(t, err)
-	require.Len(t, decoded.Sources, MaxDocumentEvents+1)
+	require.Len(t, decoded.Sources, limits.maxEvents+1)
 
-	value.Sources = make([]DocumentEventSourceV1, MaxDocumentEventsEncodedBytes/64+1)
-	_, _, err = MarshalDocumentEventsV1(value)
+	value.Sources = make([]DocumentEventSourceV1, limits.maxEncodedBytes/64+1)
+	_, _, err = marshalDocumentEventsV1WithLimits(value, limits)
 	require.ErrorContains(t, err, "too many child records")
 }
 

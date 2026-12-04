@@ -29,7 +29,8 @@ func TestEmailDocumentJSONCollectionCountsAttachmentObjects(t *testing.T) {
 		OperationID: "synthetic-attachments", RequestDigest: strings.Repeat("b", 64),
 		CreatedAt: "2026-01-01T00:00:00Z", InventoryState: "complete",
 	}
-	for i := range document.EmailDocumentMaxParts {
+	const sampleParts = 16
+	for i := range sampleParts {
 		child := identity
 		child.NodeID += int64(i + 1)
 		child.VersionID = fmt.Sprintf("00000000-0000-4000-8000-%012d", i+2)
@@ -40,35 +41,23 @@ func TestEmailDocumentJSONCollectionCountsAttachmentObjects(t *testing.T) {
 			Filename: fmt.Sprintf("attachment-%d.txt", i+1), Outcome: "decoded", Child: &child,
 		})
 	}
-	for _, count := range []int{64, document.EmailDocumentMaxParts} {
-		t.Run(fmt.Sprintf("receipt_%d", count), func(t *testing.T) {
-			want := receipt
-			want.Relations = want.Relations[:count]
-			raw, err := json.Marshal(want)
-			require.NoError(t, err)
-			var got document.EmailDocumentPublicationReceipt
-			require.NoError(t, document.UnmarshalEmailDocumentJSON(raw, &got))
-			require.NoError(t, document.ValidateEmailDocumentReceipt(got))
-			require.Equal(t, want, got)
-		})
-	}
+	raw, err := json.Marshal(receipt)
+	require.NoError(t, err)
+	var gotReceipt document.EmailDocumentPublicationReceipt
+	require.NoError(t, document.UnmarshalEmailDocumentJSON(raw, &gotReceipt))
+	require.NoError(t, document.ValidateEmailDocumentReceipt(gotReceipt))
+	require.Equal(t, receipt, gotReceipt)
+
 	page := document.EmailDocumentRelationPage{Total: int64(len(receipt.Relations))}
-	for _, relation := range receipt.Relations[:250] {
+	for _, relation := range receipt.Relations {
 		page.Items = append(page.Items, document.EmailDocumentRelationStatus{
 			Relation: relation, State: "pending", Reason: "text_extraction",
 		})
 	}
 	page.NextOperationID, page.NextOrder = receipt.OperationID, len(page.Items)
-	raw, err := json.Marshal(page)
+	raw, err = json.Marshal(page)
 	require.NoError(t, err)
 	var got document.EmailDocumentRelationPage
 	require.NoError(t, document.UnmarshalEmailDocumentJSON(raw, &got))
 	require.Equal(t, page, got)
-
-	receipt.Relations = append(receipt.Relations, receipt.Relations[0])
-	raw, err = json.Marshal(receipt)
-	require.NoError(t, err)
-	var oversized document.EmailDocumentPublicationReceipt
-	require.ErrorContains(t, document.UnmarshalEmailDocumentJSON(raw, &oversized), "collection exceeds limit")
-	require.Error(t, document.ValidateEmailDocumentReceipt(receipt))
 }

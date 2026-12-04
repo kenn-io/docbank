@@ -116,10 +116,15 @@ func TestPhotoSetMembersRejectOversizeSelectionAsAlbumError(t *testing.T) {
 
 func TestPhotoSetQueryReceiptsCoverCompleteLargeScope(t *testing.T) {
 	t.Parallel()
+	const (
+		chunkSize = 8
+		total     = 25
+	)
 	s := newTestStore(t)
+	s.photoSetReceiptChunkSize = chunkSize
 	ctx := t.Context()
 	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		for i := range 10001 {
+		for i := range total {
 			node, _, err := s.createFileTx(ctx, tx, s.RootID(), fmt.Sprintf("photo-%05d.jpg", i), browseHash(strconv.Itoa(i)), 20, "image/jpeg")
 			if err != nil {
 				return err
@@ -138,7 +143,7 @@ func TestPhotoSetQueryReceiptsCoverCompleteLargeScope(t *testing.T) {
 	require.Equal(t, int64(2), set.Revision)
 	summary, err := s.PhotoSet(ctx, set.ID, "")
 	require.NoError(t, err)
-	require.Equal(t, int64(10001), summary.MemberCount)
+	require.Equal(t, int64(total), summary.MemberCount)
 	rows, err := s.db.QueryContext(ctx, `SELECT before_revision,after_revision,before_json,after_json FROM photo_change_receipts WHERE set_id=? AND operation='set_add'`, set.ID)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
@@ -156,7 +161,7 @@ func TestPhotoSetQueryReceiptsCoverCompleteLargeScope(t *testing.T) {
 			AssetIDs []string `json:"asset_ids"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(afterJSON), &state))
-		require.LessOrEqual(t, len(state.AssetIDs), 256)
+		require.LessOrEqual(t, len(state.AssetIDs), chunkSize)
 		for _, id := range state.AssetIDs {
 			require.False(t, seen[id])
 			seen[id] = true
@@ -165,8 +170,8 @@ func TestPhotoSetQueryReceiptsCoverCompleteLargeScope(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	require.NoError(t, rows.Close())
-	require.Equal(t, 40, count)
-	require.Len(t, seen, 10001)
+	require.Equal(t, (total+chunkSize-1)/chunkSize, count)
+	require.Len(t, seen, total)
 	set, err = s.ChangePhotoSetMembers(ctx, set.ID, set.Revision, false, PhotoSetSelection{Query: &value})
 	require.NoError(t, err)
 	require.Equal(t, int64(3), set.Revision)

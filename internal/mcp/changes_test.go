@@ -50,7 +50,7 @@ func TestMCPChangesPageBoundary(t *testing.T) {
 	server := NewServerWithConnection(fixture.provenConnection(t), ServerOptions{})
 	cursor := changesCall(t, server, "").NextCursor
 	var expected, received []int64
-	for i := range 1_000 {
+	for i := range maxChangesPage + 5 {
 		node, err := fixture.catalog.Mkdir(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("folder-%d", i))
 		require.NoError(t, err)
 		expected = append(expected, node.ID)

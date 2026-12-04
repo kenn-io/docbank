@@ -104,7 +104,7 @@ func TestGetPersonMCPFitsAssertionEnvelope(t *testing.T) {
 		PersonID: "00000000-0000-4000-8000-000000000001", Revision: 1, DisplayName: "Ada", Origin: "operator", State: "curated", CreatedAt: stamp, UpdatedAt: stamp,
 		Identities: []api.PersonIdentity{}, ExternalIdentities: []api.PersonExternalIdentity{},
 	}
-	for i := range 1000 {
+	for i := range 24 {
 		detail.Assertions = append(detail.Assertions, api.PhotoPersonAssertion{AssertionID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+10), ContentVersionID: fmt.Sprintf("00000000-0000-4000-9000-%012d", i+10), PersonID: detail.PersonID, Role: "author", Action: "assert", Note: strings.Repeat("\x01", 1000), Revision: 1, RecordedAt: detail.CreatedAt})
 	}
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

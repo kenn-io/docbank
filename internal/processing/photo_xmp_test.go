@@ -2279,21 +2279,23 @@ func TestPhotoXMPResolutionOverflowKeepsConflict(t *testing.T) {
 	})
 	t.Run("receipt exceeds its limit", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
+			const tagCount = 40
 			bag := func(prefix string) string {
 				var items strings.Builder
-				for i := range 7000 {
+				for i := range tagCount {
 					items.WriteString("<rdf:li>" + prefix + strconv.Itoa(i) + "</rdf:li>")
 				}
 				return `<dc:subject><rdf:Bag>` + items.String() + `</rdf:Bag></dc:subject>`
 			}
 			e := newXMPEnv(t, xmpSidecar(` xmp:Rating="3"`, bag("a")))
+			e.catalog.SetPhotoEditReceiptLimitForTest(6_000)
 			e.drain()
 			tags := func() int {
 				_, total, err := e.catalog.NodeTags(t.Context(), e.raw().NodeID, 1, 0)
 				require.NoError(t, err)
 				return total
 			}
-			require.Equal(t, 7000, tags())
+			require.Equal(t, tagCount, tags())
 			e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
 			e.drain()
 			e.observe(xmpSidecar(` xmp:Rating="4"`, bag("b")))
@@ -2302,7 +2304,7 @@ func TestPhotoXMPResolutionOverflowKeepsConflict(t *testing.T) {
 			require.ErrorIs(t, err, store.ErrPhotoEditReceiptLimit)
 			require.Equal(t, conflict.ConflictID, e.state(store.PhotoXMPStateConflict).ConflictID)
 			require.Equal(t, 5, e.raw().Rating)
-			require.Equal(t, 7000, tags())
+			require.Equal(t, tagCount, tags())
 		})
 	})
 }

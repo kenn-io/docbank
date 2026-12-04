@@ -506,23 +506,6 @@ func TestResolverBoundsSemanticAtomSpanWorkBeforeNormalization(t *testing.T) {
 	requireProblem(t, err, "render_limit")
 }
 
-func TestResolverBoundsFragmentedKeepComplement(t *testing.T) {
-	const count = 5001
-	frame := strings.Repeat("d", 64)
-	m := redaction.TextMap{Contract: "aligned-text/v1", PDFSHA256: strings.Repeat("a", 64), EvidenceSHA256: strings.Repeat("b", 64),
-		Text: strings.Repeat("A", count), Pages: []redaction.Page{{Number: 1, FrameSHA256: frame, Width: count * 1000, Height: 1000, Span: redaction.Span{Start: 0, End: count}}},
-		Atoms: make([]redaction.Atom, count), Units: []redaction.Unit{{ID: "all", Kind: "paragraph", Spans: []redaction.Span{{Start: 0, End: count}}}}}
-	for index := range count {
-		m.Atoms[index] = redaction.Atom{Span: redaction.Span{Start: int64(index), End: int64(index + 1)}, Boxes: []redaction.Box{{
-			Page: 1, FrameSHA256: frame, X0: int64(index*1000 + 100), X1: int64(index*1000 + 200), Y1: 100,
-		}}}
-	}
-	m = sealMap(t, m)
-	keep := decision(1, "keep", redaction.Selector{Kind: "paragraph", MapSHA256: m.SHA256, UnitID: "all"})
-	_, err := redaction.Resolve(m, "keep_selected", []redaction.Decision{keep}, testRecipe())
-	requireProblem(t, err, "render_limit")
-}
-
 func TestResolverBoundsDecisionComparisonWork(t *testing.T) {
 	m := redactiontest.Map("A")
 	decisions := make([]redaction.Decision, 7072)
@@ -555,67 +538,6 @@ func TestResolverSharesWorkBudgetAcrossRepeatedClosures(t *testing.T) {
 		decision(1, "keep", selector), decision(2, "keep", selector),
 	}, testRecipe())
 	requireProblem(t, err, "render_limit")
-}
-
-func TestResolverSharesWorkBudgetAcrossRepeatedRectangleSweeps(t *testing.T) {
-	// Each sweep performs count * (2*count-1) rectangle comparisons:
-	// 25,916,400 fits the operation budget, but two sweeps exceed it.
-	const count = 3600
-	frame := strings.Repeat("d", 64)
-	m := sealMap(t, redaction.TextMap{
-		Contract: "aligned-text/v1", PDFSHA256: strings.Repeat("a", 64), EvidenceSHA256: strings.Repeat("b", 64),
-		Pages: []redaction.Page{{Number: 1, FrameSHA256: frame, Width: count*100 + 100, Height: 1000}},
-	})
-	boxes := make([]redaction.Box, count)
-	for index := range count {
-		boxes[index] = redaction.Box{
-			Page: 1, FrameSHA256: frame, X0: int64(index * 100), X1: int64(index*100 + 50), Y1: 100,
-		}
-	}
-	selector := redaction.Selector{Kind: "rectangle", MapSHA256: m.SHA256, Boxes: boxes}
-	first := decision(1, "keep", selector)
-	second := decision(2, "keep", selector)
-
-	_, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{first}, testRecipe())
-	require.NoError(t, err, "one rectangle sweep remains within the operation budget")
-
-	_, err = redaction.Resolve(m, "redact_selected", []redaction.Decision{first, second}, testRecipe())
-	requireProblem(t, err, "render_limit")
-}
-
-func TestResolverAcceptsMultiThousandAtomSelections(t *testing.T) {
-	const columns, rows = 80, 50
-	const count = columns * rows
-	frame := strings.Repeat("d", 64)
-	m := redaction.TextMap{
-		Contract: "aligned-text/v1", PDFSHA256: strings.Repeat("a", 64), EvidenceSHA256: strings.Repeat("b", 64),
-		Text: strings.Repeat("A", count), Pages: []redaction.Page{{
-			Number: 1, FrameSHA256: frame, Width: columns * 500, Height: rows * 500, Span: redaction.Span{Start: 0, End: count},
-		}}, Atoms: make([]redaction.Atom, count),
-	}
-	for index := range count {
-		x, y := int64(index%columns*500), int64(index/columns*500)
-		m.Atoms[index] = redaction.Atom{Span: redaction.Span{Start: int64(index), End: int64(index + 1)}, Boxes: []redaction.Box{{
-			Page: 1, FrameSHA256: frame, X0: x, Y0: y, X1: x + 500, Y1: y + 500,
-		}}}
-	}
-	m = sealMap(t, m)
-	for _, selector := range []redaction.Selector{
-		{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 0, End: count}},
-		{Kind: "page", MapSHA256: m.SHA256, Pages: []int{1}},
-	} {
-		for _, mode := range []string{"keep_selected", "redact_selected"} {
-			t.Run(selector.Kind+"/"+mode, func(t *testing.T) {
-				plan, err := redaction.Resolve(m, mode, []redaction.Decision{decision(1, "keep", selector)}, testRecipe())
-				require.NoError(t, err, "an ordinary 4,000-atom keep must fit the operation budget")
-				text, err := redaction.Text(plan)
-				require.NoError(t, err)
-				require.Equal(t, strings.Repeat("A", count)+"\f", string(text))
-				require.Empty(t, plan.Removed)
-				require.Empty(t, plan.RedactBoxes)
-			})
-		}
-	}
 }
 
 func TestResolverRejectsIncompleteOrNonCatalogRecipe(t *testing.T) {

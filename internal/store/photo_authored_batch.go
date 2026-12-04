@@ -89,9 +89,23 @@ type PhotoAuthoredBatch struct {
 	Keywords      []PhotoKeywordEdit
 }
 
+func (s *Store) photoAuthoredTargetLimit() int {
+	if s.maxPhotoAuthoredTargets > 0 {
+		return s.maxPhotoAuthoredTargets
+	}
+	return maxBatchTagTargets
+}
+
+func (s *Store) photoSelectChunkLimit() int {
+	if s.photoSelectChunkSize > 0 {
+		return s.photoSelectChunkSize
+	}
+	return photoSelectionChunkSize
+}
+
 func (s *Store) PreparePhotoAuthored(ctx context.Context, selection PhotoSetSelection) (PhotoAuthoredPreparation, error) {
 	if selection.Limit != MaxPhotoStackTargets {
-		selection.Limit = maxBatchTagTargets
+		selection.Limit = s.photoAuthoredTargetLimit()
 	}
 	result := PhotoAuthoredPreparation{Assets: []PhotoAsset{}, Targets: []PhotoPreparedTarget{}}
 	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
@@ -108,7 +122,7 @@ func (s *Store) PreparePhotoAuthored(ctx context.Context, selection PhotoSetSele
 			loaded = map[string]photoAuthoredLoaded{}
 		}
 		preparer := photoAuthoredPreparer{store: s, tx: tx, hidden: selection.Hidden, single: len(ids) == 1, settings: settings, result: &result, limit: selection.Limit, loaded: loaded}
-		for chunk := range slices.Chunk(ids, photoSelectionChunkSize) {
+		for chunk := range slices.Chunk(ids, s.photoSelectChunkLimit()) {
 			if err := preparer.prepare(ctx, chunk); err != nil {
 				return err
 			}
@@ -577,7 +591,7 @@ func (s *Store) applyPhotoKeywordsTx(ctx context.Context, tx *sql.Tx, receipt *P
 			*receipt = PhotoAuthoredReceipt{Before: []PhotoAuthoredSnapshot{}, After: []PhotoAuthoredSnapshot{}}
 			return nil
 		}
-		if err := checkPhotoAuthoredReceiptSize(*receipt); err != nil {
+		if err := s.checkPhotoAuthoredReceiptSize(*receipt); err != nil {
 			return err
 		}
 		return s.persistPhotoAuthoredReceiptTx(ctx, tx, *receipt)
@@ -609,7 +623,7 @@ func (s *Store) applyPhotoKeywordsTx(ctx context.Context, tx *sql.Tx, receipt *P
 		receipt.KeywordNodes = append(receipt.KeywordNodes, fence)
 	}
 	slices.SortFunc(receipt.KeywordNodes, func(a, b PhotoKeywordNode) int { return cmp.Compare(a.NodeID, b.NodeID) })
-	if err := checkPhotoAuthoredReceiptSize(*receipt); err != nil {
+	if err := s.checkPhotoAuthoredReceiptSize(*receipt); err != nil {
 		return err
 	}
 	for group := range photoKeywordGroups(changes) {

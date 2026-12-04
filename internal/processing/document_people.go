@@ -36,6 +36,10 @@ type DocumentPeopleBackfillResult struct {
 }
 
 func ResolveDocumentPeople(in store.DocumentPeopleInputs) (document.DocumentPeopleV1, store.DocumentPeopleResolution) {
+	return resolveDocumentPeopleWithEdgeLimit(in, document.MaxPersonEdgesPerVersion)
+}
+
+func resolveDocumentPeopleWithEdgeLimit(in store.DocumentPeopleInputs, maxEdges int) (document.DocumentPeopleV1, store.DocumentPeopleResolution) {
 	out := document.DocumentPeopleV1{
 		ContractVersion: document.PersonContractV1, ContentVersionID: in.ContentVersionID,
 		EventGenerationID: in.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{},
@@ -120,7 +124,7 @@ func ResolveDocumentPeople(in store.DocumentPeopleInputs) (document.DocumentPeop
 		folded = append(folded, edge)
 	}
 	out.Edges = folded
-	if len(out.Edges) > document.MaxPersonEdgesPerVersion {
+	if len(out.Edges) > maxEdges {
 		out.Edges = []document.DocumentPersonEdgeV1{}
 		report.OverLimit = true
 	}

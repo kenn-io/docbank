@@ -43,6 +43,18 @@ type ProcessingSourceFenceResolution struct {
 	ObservedScopeCount int
 }
 
+// SetMaxSearchSourceFenceIDsForTest overrides MaxSearchSourceFenceIDs for tests.
+func (s *Store) SetMaxSearchSourceFenceIDsForTest(limit int) {
+	s.maxSearchSourceFenceIDs = limit
+}
+
+func (s *Store) searchSourceFenceLimit() int {
+	if s.maxSearchSourceFenceIDs > 0 {
+		return s.maxSearchSourceFenceIDs
+	}
+	return MaxSearchSourceFenceIDs
+}
+
 // ResolveProcessingSourceFence resolves one bounded exact search population.
 func (s *Store) ResolveProcessingSourceFence(
 	ctx context.Context, request ProcessingSourceFenceRequest,
@@ -65,7 +77,7 @@ func (s *Store) ResolveProcessingSourceFence(
 					"%w: content version IDs must be unique", ErrInvalidProcessingSourceFence)
 			}
 		}
-		if len(ids) > MaxSearchSourceFenceIDs {
+		if len(ids) > s.searchSourceFenceLimit() {
 			return ProcessingSourceFenceResolution{}, &ProcessingSourceFenceScopeError{
 				ObservedScopeCount: len(ids),
 			}
@@ -160,7 +172,7 @@ func (s *Store) resolveFilteredProcessingSourceFenceSnapshot(
 	if err != nil {
 		return ProcessingSourceFenceResolution{}, fmt.Errorf("counting source-fence scope: %w", err)
 	}
-	if observed > MaxSearchSourceFenceIDs {
+	if observed > s.searchSourceFenceLimit() {
 		return ProcessingSourceFenceResolution{}, &ProcessingSourceFenceScopeError{
 			ObservedScopeCount: observed,
 		}

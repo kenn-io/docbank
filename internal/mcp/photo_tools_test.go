@@ -129,13 +129,13 @@ func TestGetPhotoFacesMCPPaginatesFacesAndAssertions(t *testing.T) {
 func TestGetPhotoFacesMCPFitsRejectionEnvelope(t *testing.T) {
 	version := "00000000-0000-4000-8000-000000000001"
 	page := api.PhotoFacePage{Assertions: []api.PhotoPersonAssertion{}}
-	for i := range 14 {
+	for i := range 6 {
 		f := api.PhotoFace{FaceID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+10), ContentVersionID: version, Box: document.FaceBox{Width: .2, Height: .2}, Revision: 1, CreatedAt: "2026-10-01T00:00:00Z"}
 		f.AssertionID = fmt.Sprintf("00000000-0000-4000-8000-%012d", i+30)
 		personID := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+50)
 		page.Assertions = append(page.Assertions, api.PhotoPersonAssertion{AssertionID: f.AssertionID, ContentVersionID: version, PersonID: personID, Role: "depicted", Action: "assert", RecordedAt: f.CreatedAt, Revision: 1})
 		page.People = append(page.People, api.PhotoFacePerson{PersonID: personID, DisplayName: strings.Repeat("\x01", 200), State: "curated"})
-		for j := range 1000 {
+		for j := range 500 {
 			f.RejectedPersonIDs = append(f.RejectedPersonIDs, fmt.Sprintf("00000000-0000-4000-8000-%012d", j+100))
 		}
 		page.Faces = append(page.Faces, f)

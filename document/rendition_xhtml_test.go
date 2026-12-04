@@ -81,50 +81,54 @@ func TestRenditionXHTMLStructuralAllocationBudget(t *testing.T) {
 }
 
 func TestRenditionXHTMLAttributeAllocationBudget(t *testing.T) {
-	var source strings.Builder
-	source.WriteString(`<html xmlns="http://www.w3.org/1999/xhtml"`)
-	for index := range maxRenditionXHTMLAttributes + 1 {
-		source.WriteString(` a`)
-		source.WriteString(strconv.Itoa(index))
-		source.WriteString(`="x"`)
+	const limit = 16
+	var atLimit strings.Builder
+	atLimit.WriteString(`<html xmlns="http://www.w3.org/1999/xhtml"`)
+	for index := range limit - 1 {
+		atLimit.WriteString(` a`)
+		atLimit.WriteString(strconv.Itoa(index))
+		atLimit.WriteString(`="x"`)
 	}
-	source.WriteString(`><body>text</body></html>`)
+	_, err := renditionMarkdownFromXHTMLWithAttrLimit([]byte(atLimit.String()+`><body>text</body></html>`), 100, limit)
+	require.NoError(t, err)
 
-	_, err := RenditionMarkdownFromXHTML([]byte(source.String()), 16<<20)
+	atLimit.WriteString(` extra="x"><body>text</body></html>`)
+	_, err = renditionMarkdownFromXHTMLWithAttrLimit([]byte(atLimit.String()), 100, limit)
 	require.ErrorIs(t, err, ErrRenditionXHTMLBudget)
 }
 
 func TestRenditionXHTMLAttributePreflightHandlesProcessingInstructions(t *testing.T) {
+	const limit = 16
 	var source strings.Builder
 	source.WriteString(`<html xmlns="http://www.w3.org/1999/xhtml"><?p '?><body`)
-	for index := range maxRenditionXHTMLAttributes + 1 {
+	for index := range limit + 1 {
 		source.WriteString(` a`)
 		source.WriteString(strconv.Itoa(index))
 		source.WriteString(`="x"`)
 	}
 	source.WriteString(`>text</body></html>`)
 
-	require.ErrorIs(t, checkRenditionXHTMLAttributeBound([]byte(source.String())), ErrRenditionXHTMLBudget)
+	require.ErrorIs(t, checkRenditionXHTMLAttributeBoundWithLimit([]byte(source.String()), limit), ErrRenditionXHTMLBudget)
 
 	source.Reset()
 	source.WriteString(`<!DOCTYPE html [<!ENTITY x "<!--">]><html xmlns="http://www.w3.org/1999/xhtml"><body`)
-	for index := range maxRenditionXHTMLAttributes + 1 {
+	for index := range limit + 1 {
 		source.WriteString(` a`)
 		source.WriteString(strconv.Itoa(index))
 		source.WriteString(`="x"`)
 	}
 	source.WriteString(`>text</body></html>`)
-	require.Error(t, checkRenditionXHTMLAttributeBound([]byte(source.String())))
+	require.Error(t, checkRenditionXHTMLAttributeBoundWithLimit([]byte(source.String()), limit))
 
 	source.Reset()
 	source.WriteString(`<!"><html xmlns='http://www.w3.org/1999/xhtml'`)
-	for index := range 4096 {
+	for index := range limit + 1 {
 		source.WriteString(` a`)
 		source.WriteString(strconv.Itoa(index))
 		source.WriteString(`='x'`)
 	}
 	source.WriteString(`><body>text</body></html>`)
-	_, err := RenditionMarkdownFromXHTML([]byte(source.String()), 16<<20)
+	_, err := renditionMarkdownFromXHTMLWithAttrLimit([]byte(source.String()), 100, limit)
 	require.Error(t, err)
 }
 

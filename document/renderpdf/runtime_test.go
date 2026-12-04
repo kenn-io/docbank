@@ -86,7 +86,7 @@ func TestRuntimeDiscoveryMaterializesSelectedFileSymlink(t *testing.T) {
 
 func TestDiscoveredRuntimeManifestControlCapacity(t *testing.T) {
 	root := t.TempDir()
-	for index := range 1_000 {
+	for index := range 320 {
 		path := filepath.Join(root, "runtime-"+strings.Repeat("0", 4-len(strconv.Itoa(index)))+strconv.Itoa(index))
 		require.NoError(t, os.WriteFile(path, []byte("runtime"), 0o644))
 	}
@@ -109,6 +109,7 @@ func TestDiscoveredRuntimeManifestControlCapacity(t *testing.T) {
 		StdinSHA256 string         `json:"stdin_sha256"`
 	}{Policy: policy, StdinSHA256: strings.Repeat("a", 64)})
 	require.NoError(t, err)
+	assert.Greater(t, len(encoded), int(sandbox.MaxExecControlBytes))
 	assert.Less(t, len(encoded), int(sandbox.MaxPrivateRootControlBytes))
 }
 

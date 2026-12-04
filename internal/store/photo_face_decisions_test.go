@@ -1348,7 +1348,9 @@ func TestPhotoFaceNamingPreservesPreparedMetadata(t *testing.T) {
 
 func TestPhotoFaceDecisionRejectionBound(t *testing.T) {
 	t.Parallel()
+	const rejectionLimit = 16
 	s := newTestStore(t)
+	s.photoFaceMaxRejections = rejectionLimit
 	ctx := t.Context()
 	p, err := s.CreatePerson(ctx, "Ada", "operator")
 	require.NoError(t, err)
@@ -1357,28 +1359,32 @@ func TestPhotoFaceDecisionRejectionBound(t *testing.T) {
 	require.NoError(t, err)
 	c, err := normalizePersonCandidate(PersonMatchCandidate{ActorKey: "face:" + f.FaceID, DisplayName: "Face", SuggestedPersonID: p.PersonID, Reason: "face_match", Evidence: raw})
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<1000) INSERT INTO persons(person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at) SELECT '00000000-0000-4000-8000-' || substr('000000000000' || CAST(i AS TEXT),length(CAST(i AS TEXT))+1,12),'Synthetic person','synthetic person','operator','curated',1,$1,$2 FROM slots`, nowRFC3339(), nowRFC3339())
+	_, err = s.db.ExecContext(ctx, `WITH RECURSIVE slots(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM slots WHERE i<16) INSERT INTO persons(person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at) SELECT '00000000-0000-4000-8000-' || substr('000000000000' || CAST(i AS TEXT),length(CAST(i AS TEXT))+1,12),'Synthetic person','synthetic person','operator','curated',1,$1,$2 FROM slots`, nowRFC3339(), nowRFC3339())
 	require.NoError(t, err)
 	_, err = s.db.ExecContext(ctx, `INSERT INTO person_match_candidates(candidate_id,actor_key,display_name,suggested_person_id,reason,evidence_json,evidence_sha256,occurrence_count,revision,state,created_at,decided_at) SELECT person_id,$1,'Face',person_id,'face_match',$2,$3,1,1,'rejected',$4,$5 FROM persons WHERE person_id<>$6`, c.ActorKey, c.Evidence, c.EvidenceSHA256, nowRFC3339(), nowRFC3339(), p.PersonID)
 	require.NoError(t, err)
 	faces, _, _, err := s.PhotoFacePersonNames(ctx, n.CurrentVersionID)
 	require.NoError(t, err)
-	require.Len(t, faces[0].RejectedPersonIDs, 1000)
+	require.Len(t, faces[0].RejectedPersonIDs, rejectionLimit)
 	_, err = s.DecidePhotoFace(ctx, n.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: f.FaceID, PersonID: p.PersonID, Action: "reject", Revision: f.Revision})
 	require.ErrorIs(t, err, ErrPhotoFaceRejectionLimit)
 	faces, _, _, err = s.PhotoFacePersonNames(ctx, n.CurrentVersionID)
 	require.NoError(t, err)
 	require.Equal(t, f.Revision, faces[0].Revision)
-	require.Len(t, faces[0].RejectedPersonIDs, 1000)
+	require.Len(t, faces[0].RejectedPersonIDs, rejectionLimit)
 	var backup bytes.Buffer
 	require.NoError(t, s.ExportMetadata(ctx, &backup))
-	require.NoError(t, newTestStore(t).ImportMetadata(ctx, bytes.NewReader(backup.Bytes())))
+	atLimitStore := newTestStore(t)
+	atLimitStore.photoFaceMaxRejections = rejectionLimit
+	require.NoError(t, atLimitStore.ImportMetadata(ctx, bytes.NewReader(backup.Bytes())))
 	now := nowRFC3339()
 	extra, err := json.Marshal(metadataPersonMatchCandidate{Type: metadataPersonCandidateType, CandidateID: uuid.NewString(), ActorKey: c.ActorKey, DisplayName: c.DisplayName, SuggestedPersonID: &p.PersonID, Reason: c.Reason, EvidenceJSON: c.Evidence, EvidenceSHA256: c.EvidenceSHA256, OccurrenceCount: 1, Revision: 1, State: "rejected", CreatedAt: now, DecidedAt: &now})
 	require.NoError(t, err)
 	backup.Write(extra)
 	backup.WriteByte('\n')
-	require.ErrorIs(t, newTestStore(t).ImportMetadata(ctx, &backup), ErrInvalidPhotoFace)
+	overLimitStore := newTestStore(t)
+	overLimitStore.photoFaceMaxRejections = rejectionLimit
+	require.ErrorIs(t, overLimitStore.ImportMetadata(ctx, &backup), ErrInvalidPhotoFace)
 	var open PersonMatchCandidate
 	require.NoError(t, s.withLogicalTx(ctx, func(tx *sql.Tx) error {
 		var e error

@@ -196,9 +196,17 @@ func insertPhotoSet(ctx context.Context, tx *sql.Tx, name string) (PhotoSet, err
 	return set, err
 }
 
+func (s *Store) photoSetReceiptChunkLimit() int {
+	if s.photoSetReceiptChunkSize > 0 {
+		return s.photoSetReceiptChunkSize
+	}
+	return 256
+}
+
 func (s *Store) writePhotoSetReceipts(ctx context.Context, tx *sql.Tx, operation string, before, after PhotoSet, ids []string) error {
-	for offset := 0; ; offset += 256 {
-		end := min(offset+256, len(ids))
+	chunkSize := s.photoSetReceiptChunkLimit()
+	for offset := 0; ; offset += chunkSize {
+		end := min(offset+chunkSize, len(ids))
 		state := func(set PhotoSet) any {
 			return struct {
 				Set      PhotoSet `json:"set"`
@@ -384,7 +392,7 @@ func (s *Store) photoSetSelectionIDs(ctx context.Context, tx *sql.Tx, selection 
 			return nil, err
 		}
 	}
-	if len(selection.AssetIDs) > maxBatchTagTargets {
+	if len(selection.AssetIDs) > s.photoAuthoredTargetLimit() {
 		return nil, errPhotoSetTooManyAssets
 	}
 	if selection.SkipUnavailable && selection.Query != nil {
