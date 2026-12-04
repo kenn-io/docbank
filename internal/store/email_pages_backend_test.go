@@ -171,7 +171,7 @@ func postgresSnapshotReader(t *testing.T, s *Store, change func()) *Store {
 	require.NoError(t, err)
 	var cfg *pgx.ConnConfig
 	err = conn.Raw(func(c any) error {
-		native, ok := c.(*stdlib.Conn)
+		native, ok := c.(interface{ Conn() *pgx.Conn })
 		if !ok {
 			return fmt.Errorf("unexpected PostgreSQL connection %T", c)
 		}

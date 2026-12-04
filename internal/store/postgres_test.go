@@ -1,11 +1,16 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/pgstoretest"
@@ -149,4 +154,123 @@ func TestSetupFillsOnlyRenewedTablesPostgres(t *testing.T) {
 		}
 	}
 	require.Equal(t, pgstoretest.InitializedTables, filled)
+}
+
+func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
+	t.Parallel()
+	setup, owner := pgtest.NewDatabase(t)
+	cfg := pgschema.Config{Schema: "documents", SchemaOwner: owner}
+	runtime := pgstoretest.RuntimeConfig(t, setup, cfg)
+
+	t.Run("query canceled before send inside tx", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		config := runtime.Copy()
+		config.Tracer = renditionQueryStart(func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) {
+			if strings.Contains(data.SQL, "SELECT 42") {
+				cancel()
+			}
+		})
+		db := openPostgresDB(*config)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		var value int
+		err = tx.QueryRowContext(ctx, "SELECT 42").Scan(&value)
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, driver.ErrBadConn)
+	})
+
+	t.Run("exec canceled before send inside tx", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		config := runtime.Copy()
+		config.Tracer = renditionQueryStart(func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) {
+			if strings.Contains(data.SQL, "SELECT 43") {
+				cancel()
+			}
+		})
+		db := openPostgresDB(*config)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(ctx, "SELECT 43")
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, driver.ErrBadConn)
+	})
+
+	t.Run("deadline exceeded before send inside tx", func(t *testing.T) {
+		t.Parallel()
+		ctx, expire := context.WithCancelCause(t.Context())
+		defer expire(nil)
+		deadlineCtx := deadlineErrorContext{Context: ctx}
+		config := runtime.Copy()
+		config.Tracer = renditionQueryStart(func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) {
+			if strings.Contains(data.SQL, "SELECT 44") {
+				expire(context.DeadlineExceeded)
+			}
+		})
+		db := openPostgresDB(*config)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		tx, err := db.BeginTx(deadlineCtx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		var value int
+		err = tx.QueryRowContext(deadlineCtx, "SELECT 44").Scan(&value)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorIs(t, err, driver.ErrBadConn)
+	})
+
+	t.Run("live disconnect without cancel keeps non-canceled error", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		var terminated bool
+		var termErr error
+		config := runtime.Copy()
+		config.Tracer = renditionQueryStart(func(qctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) {
+			if !terminated && strings.Contains(data.SQL, "SELECT 45") {
+				termErr = setup.QueryRowContext(qctx, `SELECT pg_terminate_backend($1,5000)`, conn.PgConn().PID()).Scan(&terminated)
+			}
+		})
+		db := openPostgresDB(*config)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		var value int
+		err = tx.QueryRowContext(ctx, "SELECT 45").Scan(&value)
+		require.NoError(t, termErr)
+		require.True(t, terminated)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	t.Run("unrelated SQL error is not masked as cancellation", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		db := openPostgresDB(*runtime)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(ctx, "SELECT * FROM nonexistent_table_for_cancel_test")
+		pgErr, ok := errors.AsType[*pgconn.PgError](err)
+		require.True(t, ok, "expected PgError, got %v", err)
+		require.Equal(t, "42P01", pgErr.Code)
+		require.NotErrorIs(t, err, context.Canceled)
+	})
+}
+
+type deadlineErrorContext struct{ context.Context }
+
+func (c deadlineErrorContext) Err() error {
+	if errors.Is(context.Cause(c.Context), context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
 }

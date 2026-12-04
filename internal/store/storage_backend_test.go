@@ -112,7 +112,7 @@ func checkStorageWriterAdmissionPostgres(t *testing.T) {
 			require.NoError(t, err)
 			var config *pgx.ConnConfig
 			err = conn.Raw(func(raw any) error {
-				pgConn, ok := raw.(*stdlib.Conn)
+				pgConn, ok := raw.(interface{ Conn() *pgx.Conn })
 				require.True(t, ok)
 				config = pgConn.Conn().Config().Copy()
 				return nil

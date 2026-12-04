@@ -456,7 +456,10 @@ var (
 func (s *Store) WriteRevision() uint64 { return s.writeRevision.Load() }
 
 // withReadTx runs a consistent snapshot without reserving the writer.
-func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) error {
+func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) (retErr error) {
+	defer func() {
+		retErr = preserveCanceledDBError(ctx, retErr)
+	}()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return fmt.Errorf("beginning read transaction: %w", err)
@@ -489,11 +492,10 @@ func (s *Store) withBookkeepingTx(ctx context.Context, fn func(tx *sql.Tx) error
 
 func (s *Store) storageTx(ctx context.Context, counts bool, fn func(tx *sql.Tx) error) (retErr error) {
 	defer func() {
-		// Cancellation may roll back before the callback or Commit observes it.
-		// Preserve cancellation alongside ErrTxDone.
-		if errors.Is(retErr, sql.ErrTxDone) && ctx.Err() != nil {
-			retErr = errors.Join(ctx.Err(), retErr)
-		}
+		// Cancellation may roll back or drop a driver connection before the
+		// callback or Commit observes it. Preserve cancellation alongside
+		// transaction and connection errors without masking unrelated failures.
+		retErr = preserveCanceledDBError(ctx, retErr)
 	}()
 	conn, err := s.writeDB.Conn(ctx)
 	if err != nil {

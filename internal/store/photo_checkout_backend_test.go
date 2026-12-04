@@ -136,7 +136,7 @@ func checkPhotoCheckoutCommitSnapshotPostgres(t *testing.T) {
 	require.NoError(t, err)
 	var cfg *pgx.ConnConfig
 	err = conn.Raw(func(driver any) error {
-		pgconn, ok := driver.(*stdlib.Conn)
+		pgconn, ok := driver.(interface{ Conn() *pgx.Conn })
 		require.True(t, ok)
 		cfg = pgconn.Conn().Config().Copy()
 		return nil
