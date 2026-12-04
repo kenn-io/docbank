@@ -65,7 +65,10 @@ func TestEmailDocumentJSONCollectionCountsAttachmentObjects(t *testing.T) {
 
 // TestEmailDocumentMaximumReceiptFitsJSONByteLimit checks that the JSON byte
 // limit admits a receipt with the most relations the codec accepts when every
-// relation field is as long as the receipt validator allows.
+// relation field is as long as the receipt validator allows. The filename is
+// plain ASCII, as SafeEmailFilename produces; a filename of control
+// characters passes the validator but encodes up to six bytes per character,
+// so this bound covers receipts built from safe filenames only.
 func TestEmailDocumentMaximumReceiptFitsJSONByteLimit(t *testing.T) {
 	const maxSafeInteger = 1<<53 - 1
 	identity := document.EmailDocumentIdentity{

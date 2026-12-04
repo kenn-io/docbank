@@ -587,7 +587,7 @@ func keyFaceVersionTx(ctx context.Context, tx *sql.Tx, personID, fallback string
 }
 
 func (s *Store) photoFaceRejectionLimit() int {
-	if s != nil && s.photoFaceMaxRejections > 0 {
+	if s.photoFaceMaxRejections > 0 {
 		return s.photoFaceMaxRejections
 	}
 	return maxPhotoFaceRejections

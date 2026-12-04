@@ -150,7 +150,8 @@ func TestRenditionXHTMLRejectsNestedMarkupInDoctype(t *testing.T) {
 }
 
 func TestRenditionXHTMLAttributePreflightRejectsDoctypeBypass(t *testing.T) {
+	const limit = 16
 	source := []byte(`<!DOCTYPE a <x> <? >><html xmlns="http://www.w3.org/1999/xhtml"` +
-		strings.Repeat(` a="x"`, maxRenditionXHTMLAttributes+1) + `><body>text</body></html>`)
-	require.Error(t, checkRenditionXHTMLAttributeBoundWithLimit(source, maxRenditionXHTMLAttributes))
+		strings.Repeat(` a="x"`, limit+1) + `><body>text</body></html>`)
+	require.Error(t, checkRenditionXHTMLAttributeBoundWithLimit(source, limit))
 }
