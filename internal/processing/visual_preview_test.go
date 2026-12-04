@@ -200,45 +200,30 @@ func TestProduceVisualPreviewAppliesPNGEXIFOrientation(t *testing.T) {
 	oversized := appendSyntheticPNGChunk(untilIEND(original), "eXIf", make([]byte, visualPreviewMaxEXIFBytes+1))
 	oversized = appendSyntheticPNGChunk(oversized, "eXIf", exif)
 	oversized = appendSyntheticPNGChunk(oversized, "IEND", nil)
-	const trailingChunkLimit = 16
-	manyText := untilIEND(original)
-	for range trailingChunkLimit + 1 {
-		manyText = appendSyntheticPNGChunk(manyText, "tEXt", []byte("comment\x00text"))
-	}
+	textChunk := appendSyntheticPNGChunk(nil, "tEXt", []byte("comment\x00text"))
+	manyText := append(untilIEND(original), bytes.Repeat(textChunk, visualPreviewMaxPNGChunks+1)...)
 	manyText = appendSyntheticPNGChunk(manyText, "eXIf", exif)
 	manyText = appendSyntheticPNGChunk(manyText, "IEND", nil)
 	for name, test := range map[string]struct {
 		source        []byte
 		width, height int
-		maxPNGChunks  int
 	}{
-		"before IDAT":                      {source: leading, width: 2, height: 3},
-		"after IDAT":                       {source: trailing, width: 2, height: 3},
-		"leading EXIF wins over trailing":  {source: duplicate, width: 2, height: 3},
-		"first of two leading EXIF wins":   {source: twoLeading, width: 2, height: 3},
-		"unusable first leading EXIF wins": {source: unusableThenLeading, width: 3, height: 2},
-		"unusable leading EXIF wins":       {source: unusableLeading, width: 3, height: 2},
-		"empty first trailing EXIF wins":   {source: unusableTrailing, width: 3, height: 2},
-		"malformed first trailing wins":    {source: malformedTrailing, width: 3, height: 2},
-		"oversized first trailing wins":    {source: oversized, width: 3, height: 2},
-		"many trailing text chunks":        {source: manyText, width: 2, height: 3, maxPNGChunks: trailingChunkLimit},
+		"before IDAT":                      {leading, 2, 3},
+		"after IDAT":                       {trailing, 2, 3},
+		"leading EXIF wins over trailing":  {duplicate, 2, 3},
+		"first of two leading EXIF wins":   {twoLeading, 2, 3},
+		"unusable first leading EXIF wins": {unusableThenLeading, 3, 2},
+		"unusable leading EXIF wins":       {unusableLeading, 3, 2},
+		"empty first trailing EXIF wins":   {unusableTrailing, 3, 2},
+		"malformed first trailing wins":    {malformedTrailing, 3, 2},
+		"oversized first trailing wins":    {oversized, 3, 2},
+		"many trailing text chunks":        {manyText, 2, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			digest := sha256.Sum256(test.source)
-			var product VisualPreviewProduct
-			var err error
-			if test.maxPNGChunks > 0 {
-				base := document.VisualPreviewV1{
-					ContractVersion: document.VisualPreviewContractV1,
-					SourceSHA256:    hex.EncodeToString(digest[:]),
-					Recipe:          CurrentVisualPreviewRecipe(),
-				}
-				product, err = produceVisualPreviewPNGWithChunkLimit(t.Context(), bytes.NewReader(test.source), int64(len(test.source)), base, test.maxPNGChunks)
-			} else {
-				product, err = ProduceVisualPreview(t.Context(), bytes.NewReader(test.source), VisualPreviewTarget{
-					SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(test.source)), MediaType: "image/png",
-				})
-			}
+			product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(test.source), VisualPreviewTarget{
+				SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(test.source)), MediaType: "image/png",
+			})
 			require.NoError(t, err)
 			assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 			require.NotNil(t, product.Preview.Output)

@@ -1045,8 +1045,10 @@ func TestRetainMediaAuthorityVersionsBatchesCheckoutHolds(t *testing.T) {
 				extra     = 15
 			)
 			candidates := map[string]bool{node.CurrentVersionID: true}
+			// "-" sorts before every hex digit, so the held UUID always lands
+			// in the last batch.
 			for i := range extra {
-				candidates[fmt.Sprintf("candidate-%05d", i)] = true
+				candidates[fmt.Sprintf("-candidate-%05d", i)] = true
 			}
 			retained := map[string]bool{}
 			tx, err := s.db.BeginTx(t.Context(), nil)

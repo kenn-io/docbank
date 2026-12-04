@@ -121,7 +121,7 @@ func executeReadTool(
 	case "get_photo_asset":
 		output, err = getPhotoAsset(ctx, lease, raw)
 	case "get_photo_faces":
-		output, err = getPhotoFaces(ctx, lease, raw, photoFacesPageBudget)
+		output, err = getPhotoFaces(ctx, lease, raw, maxToolResponseBytes)
 	default:
 		return nil, errors.New("unknown Docbank read tool")
 	}

@@ -97,11 +97,10 @@ func getPhotoAsset(ctx context.Context, lease *daemonLease, raw []byte) (photoAs
 	return photoAssetOutput(asset, input.FileOffset)
 }
 
-// photoFacesPageBudget leaves room for both the structured data and its
-// escaped text copy.
-const photoFacesPageBudget = maxToolResponseBytes/3 - 8<<10
-
-func getPhotoFaces(ctx context.Context, lease *daemonLease, raw []byte, pageBudget int) (photoFacesToolOutput, error) {
+// getPhotoFaces pages faces so one page, its escaped text copy, and the
+// result envelope fit in maxResponseBytes.
+func getPhotoFaces(ctx context.Context, lease *daemonLease, raw []byte, maxResponseBytes int) (photoFacesToolOutput, error) {
+	pageBudget := maxResponseBytes/3 - 8<<10
 	var input struct {
 		ContentVersionID string `json:"content_version_id"`
 		Offset           int    `json:"offset"`

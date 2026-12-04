@@ -117,11 +117,15 @@ func TestPhotoSetMembersRejectOversizeSelectionAsAlbumError(t *testing.T) {
 func TestPhotoSetQueryReceiptsCoverCompleteLargeScope(t *testing.T) {
 	t.Parallel()
 	const (
-		chunkSize = 8
-		total     = 25
+		chunkSize      = 8
+		explicitTarget = 16
+		total          = 25
 	)
 	s := newTestStore(t)
 	s.photoSetReceiptChunkSize = chunkSize
+	// Query selections are bounded by the receipt chunks, not by the explicit
+	// asset ID cap, so the query scope must exceed that cap.
+	s.maxPhotoAuthoredTargets = explicitTarget
 	ctx := t.Context()
 	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		for i := range total {

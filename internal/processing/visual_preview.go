@@ -211,14 +211,8 @@ func produceVisualPreviewJPEGWithOrientation(
 func produceVisualPreviewPNG(
 	ctx context.Context, source io.ReadSeeker, sourceSize int64, base document.VisualPreviewV1,
 ) (VisualPreviewProduct, error) {
-	return produceVisualPreviewPNGWithChunkLimit(ctx, source, sourceSize, base, visualPreviewMaxPNGChunks)
-}
-
-func produceVisualPreviewPNGWithChunkLimit(
-	ctx context.Context, source io.ReadSeeker, sourceSize int64, base document.VisualPreviewV1, maxPNGChunks int,
-) (VisualPreviewProduct, error) {
 	orientation, colorSpace, unsupportedMetadata, malformed, trailingOffset, err :=
-		inspectVisualPreviewPNGWithChunkLimit(ctx, source, sourceSize, maxPNGChunks)
+		inspectVisualPreviewPNG(ctx, source, sourceSize)
 	if err != nil {
 		return VisualPreviewProduct{}, sourceContentUnavailable(
 			fmt.Errorf("inspecting visual preview PNG: %w", err))
@@ -297,11 +291,7 @@ func visualPreviewSourceMediaType(value string) string {
 }
 
 func inspectVisualPreviewPNG(ctx context.Context, source io.ReadSeeker, sourceSize int64) (orientation int, colorSpace visualPreviewColorSpace, unsupportedMetadata, malformed bool, trailingOffset int64, err error) {
-	return inspectVisualPreviewPNGWithChunkLimit(ctx, source, sourceSize, visualPreviewMaxPNGChunks)
-}
-
-func inspectVisualPreviewPNGWithChunkLimit(ctx context.Context, source io.ReadSeeker, sourceSize int64, maxPNGChunks int) (orientation int, colorSpace visualPreviewColorSpace, unsupportedMetadata, malformed bool, trailingOffset int64, err error) {
-	orientation, colorSpace, unsupportedMetadata, _, malformed, trailingOffset, err = inspectVisualPreviewContainerWithPNGChunkLimit(ctx, source, visualFormatPNG, sourceSize, maxPNGChunks)
+	orientation, colorSpace, unsupportedMetadata, _, malformed, trailingOffset, err = inspectVisualPreviewContainer(ctx, source, visualFormatPNG, sourceSize)
 	return
 }
 
@@ -367,18 +357,14 @@ func inspectVisualPreviewJPEG(ctx context.Context, source io.ReadSeeker) (orient
 var errVisualInspectionDone = errors.New("preview inspection complete")
 
 func inspectVisualPreviewContainer(ctx context.Context, source io.ReadSeeker, format string, size int64) (orientation int, colorSpace visualPreviewColorSpace, unsupportedMetadata, animated, malformed bool, trailingOffset int64, err error) {
-	return inspectVisualPreviewContainerWithPNGChunkLimit(ctx, source, format, size, visualPreviewMaxPNGChunks)
-}
-
-func inspectVisualPreviewContainerWithPNGChunkLimit(ctx context.Context, source io.ReadSeeker, format string, size int64, maxPNGChunks int) (orientation int, colorSpace visualPreviewColorSpace, unsupportedMetadata, animated, malformed bool, trailingOffset int64, err error) {
 	orientation = 1
 	chunks := 0
 	sawPNGEXIF := false
 	webpICCFlag := false
 	var jpegICC visualPreviewJPEGICC
-	err = walkVisualContainerWithPNGChunkLimit(ctx, source, format, size, maxPNGChunks, func(kind string, reader io.Reader, length, offset int64) error {
+	err = walkVisualContainer(ctx, source, format, size, func(kind string, reader io.Reader, length, offset int64) error {
 		chunks++
-		if format == visualFormatPNG && chunks > maxPNGChunks {
+		if format == visualFormatPNG && chunks > visualPreviewMaxPNGChunks {
 			return errVisualContainer
 		}
 		if format == visualFormatPNG && kind == "IDAT" {

@@ -19,10 +19,6 @@ var errVisualContainer = errors.New("malformed image container")
 var errVisualMetadataLimit = errors.New("image metadata exceeds inspection limit")
 
 func walkVisualContainer(ctx context.Context, source io.ReadSeeker, format string, size int64, visit func(string, io.Reader, int64, int64) error) (err error) {
-	return walkVisualContainerWithPNGChunkLimit(ctx, source, format, size, visualPreviewMaxPNGChunks, visit)
-}
-
-func walkVisualContainerWithPNGChunkLimit(ctx context.Context, source io.ReadSeeker, format string, size int64, maxPNGChunks int, visit func(string, io.Reader, int64, int64) error) (err error) {
 	defer func() {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			err = errors.Join(errVisualContainer, err)
@@ -111,7 +107,7 @@ func walkVisualContainerWithPNGChunkLimit(ctx context.Context, source io.ReadSee
 		}
 		if format == visualFormatPNG && kind != "IDAT" {
 			pngChunks++
-			if pngChunks > maxPNGChunks {
+			if pngChunks > visualPreviewMaxPNGChunks {
 				return errVisualMetadataLimit
 			}
 		}

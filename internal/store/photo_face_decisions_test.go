@@ -1410,7 +1410,9 @@ func TestPhotoFaceDecisionRejectionBound(t *testing.T) {
 	require.Equal(t, personCandidateStateRejected, decided.State)
 	backup.Reset()
 	require.NoError(t, s.ExportMetadata(ctx, &backup))
-	require.NoError(t, newTestStore(t).ImportMetadata(ctx, &backup))
+	prunedStore := newTestStore(t)
+	prunedStore.photoFaceMaxRejections = rejectionLimit
+	require.NoError(t, prunedStore.ImportMetadata(ctx, &backup))
 }
 
 func checkPhotoFaceCandidateAcceptanceClearsDecisions(t *testing.T, newStore func(*testing.T) *Store) {

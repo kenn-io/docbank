@@ -145,20 +145,23 @@ func TestGetPhotoFacesMCPFitsRejectionEnvelope(t *testing.T) {
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		return daemonconn.New(daemon.URL, "synthetic-key"), nil
 	}, func(*daemonconn.Connection) error { return nil })
-	// Each face carries about 20 KiB of rejected IDs, so a 50 KiB budget
-	// forces the six faces across several pages.
-	const pageBudget = 50 << 10
+	// Each face carries about 20 KiB of rejected IDs, so a 160 KiB response
+	// limit forces the six faces across several pages.
+	const maxResponseBytes = 160 << 10
+	validator := mustResolveSchema(catalogMap(toolCatalog(ServerOptions{}))["get_photo_faces"].OutputSchema)
 	var all []photoFaceToolItem
 	pages := 0
 	for offset := 0; ; {
 		arguments, err := json.Marshal(map[string]any{"content_version_id": version, "offset": offset})
 		require.NoError(t, err)
-		output, err := getPhotoFaces(t.Context(), lease, arguments, pageBudget)
+		output, err := getPhotoFaces(t.Context(), lease, arguments, maxResponseBytes)
 		require.NoError(t, err)
 		pages++
-		encoded, err := json.Marshal(output)
+		result, err := boundedToolSuccess(validator, output, nil)
 		require.NoError(t, err)
-		require.LessOrEqual(t, len(encoded), pageBudget)
+		wire, err := json.Marshal(result)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(wire), maxResponseBytes)
 		require.NotEmpty(t, output.Faces)
 		require.Equal(t, offset, output.Offset)
 		all = append(all, output.Faces...)
