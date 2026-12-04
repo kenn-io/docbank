@@ -610,6 +610,7 @@ func TestLocalTextServerPlaintextEgress(t *testing.T) {
 
 func TestSharedEmbeddingServer(t *testing.T) {
 	setup := func(t *testing.T) (string, *httptest.Server, func(string) int) {
+		t.Helper()
 		t.Setenv("HOME", t.TempDir())
 		t.Setenv("USERPROFILE", os.Getenv("HOME"))
 		t.Setenv("DO_NOT_TRACK", "1")
@@ -620,7 +621,11 @@ func TestSharedEmbeddingServer(t *testing.T) {
 		handler := embedserver.Handler(serverTestBackend{}, []string{"text-model", "text-model-2"})
 		server := httptest.NewServer(http.StripPrefix("/api/v1/servers/alpha", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, err := io.ReadAll(r.Body)
-			require.NoError(t, err)
+			if err != nil {
+				t.Errorf("read request body: %v", err)
+				http.Error(w, "failed to read request body", http.StatusBadRequest)
+				return
+			}
 			var request struct {
 				Model string `json:"model"`
 			}
@@ -636,16 +641,19 @@ func TestSharedEmbeddingServer(t *testing.T) {
 		return root, server, func(model string) int { mu.Lock(); defer mu.Unlock(); return models[model] }
 	}
 	record := func(t *testing.T, server *httptest.Server, model string, apps ...string) {
+		t.Helper()
 		require.NoError(t, embedlocal.RecordServer(embedlocal.Server{URL: server.URL + "/api/v1/servers/alpha", Model: model, Dimensions: 2, Apps: apps}))
 	}
 	start := func(t *testing.T) (*daemonconn.Connection, func()) {
+		t.Helper()
 		stop, _ := startServeReady(t)
 		connection, err := daemonconn.Ensure(t.Context())
 		require.NoError(t, err)
 		settleDaemon(t)
-		return connection, func() { require.NoError(t, connection.Close()); stop() }
+		return connection, func() { t.Helper(); require.NoError(t, connection.Close()); stop() }
 	}
 	status := func(t *testing.T, connection *daemonconn.Connection) api.LocalTextStatus {
+		t.Helper()
 		status, err := connection.API().GetLocalTextStatus(t.Context())
 		require.NoError(t, err)
 		return *status
@@ -666,11 +674,13 @@ func TestSharedEmbeddingServer(t *testing.T) {
 		settleDaemon(t)
 		require.False(t, status(t, connection).Active)
 		restart := func() {
+			t.Helper()
 			stop()
 			waitForDaemonStop(t, root)
 			connection, stop = start(t)
 		}
 		found := func() bool {
+			t.Helper()
 			results, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "lease renewal", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 			require.NoError(t, err)
 			return slices.ContainsFunc(results.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == receipt.Node.ID })
