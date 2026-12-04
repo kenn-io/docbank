@@ -473,10 +473,11 @@ func TestSetupAndGrantCompanionVectorSchemaBoundaries(t *testing.T) {
 	assert.True(t, vecExists, "setup must adopt a pre-created empty companion schema owned by SchemaOwner")
 
 	// 2. GrantRuntime must never grant access to an unrelated non-empty
-	// same-owner <schema>_vectors schema.
+	// same-owner <schema>_vectors schema — even when it holds only a
+	// text-search configuration rather than tables or functions.
 	_, err = admin.ExecContext(ctx, "GRANT CREATE ON DATABASE "+pgx.Identifier{database}.Sanitize()+" TO "+quotedOwner)
 	require.NoError(t, err)
-	_, err = admin.ExecContext(ctx, "CREATE SCHEMA unrelated_vault_vectors AUTHORIZATION "+quotedOwner+"; CREATE TABLE unrelated_vault_vectors.keep(id int)")
+	_, err = ownerDB.ExecContext(ctx, "CREATE SCHEMA unrelated_vault_vectors; CREATE TEXT SEARCH CONFIGURATION unrelated_vault_vectors.custom_cfg (COPY = pg_catalog.simple)")
 	require.NoError(t, err)
 	unrelatedCfg := Config{Schema: "unrelated_vault", SchemaOwner: owner}
 	_, err = setupFreshSchema(t, ownerDB, unrelatedCfg)
@@ -486,10 +487,15 @@ func TestSetupAndGrantCompanionVectorSchemaBoundaries(t *testing.T) {
 	require.NoError(t, admin.QueryRowContext(ctx, `SELECT has_schema_privilege($1, 'unrelated_vault_vectors', 'CREATE')`, runtimeRole).Scan(&runtimeCanCreate))
 	assert.False(t, runtimeCanCreate, "GrantRuntime must never grant CREATE on an unrelated same-owner schema")
 
-	// 3. Reinstalling a fresh metadata schema must refuse a leftover non-empty
-	// companion schema from a dropped vault.
+	// 3. Reinstalling a fresh metadata schema OR enabling pgvector for the
+	// first time on an existing metadata schema must refuse a leftover
+	// non-empty companion schema from a dropped vault.
 	_, err = ownerDB.ExecContext(ctx, `CREATE TABLE documents_vectors.leftover(id int)`)
 	require.NoError(t, err)
+	_, err = admin.ExecContext(ctx, `DROP TABLE documents.vector_store_stamps, documents.vector_store_generations`)
+	require.NoError(t, err)
+	_, err = Setup(ctx, ownerDB, cfg)
+	require.ErrorContains(t, err, "leftover objects", "deferred first-time vector install must also refuse leftover companion objects")
 	_, err = admin.ExecContext(ctx, `DROP SCHEMA documents CASCADE`)
 	require.NoError(t, err)
 	_, err = setupFreshSchema(t, ownerDB, cfg)

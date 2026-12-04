@@ -81,7 +81,7 @@ func grantVectorChunksSchema(ctx context.Context, tx *sql.Tx, c Config, schemaId
 	if err != nil {
 		return err
 	}
-	if owner != c.SchemaOwner || comment != vectorSchemaComment(c.Schema) {
+	if owner != c.SchemaOwner || comment != VectorSchemaComment(c.Schema) {
 		return nil
 	}
 	vectorIdent := pgx.Identifier{vectorSchema}.Sanitize()

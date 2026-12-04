@@ -544,6 +544,7 @@ var backendSuites = []backendSuite{
 		}},
 		{"VectorIndexSearchRowsAndSimilarRowsExactPostgres", nil, checkVectorIndexSearchRowsAndSimilarRowsExactPostgres},
 		{"VectorIndexHalfvecOverflowPostgres", nil, checkVectorIndexHalfvecOverflowPostgres},
+		{"VectorIndexOrphanKitReclaimPostgres", nil, checkVectorIndexOrphanKitReclaimPostgres},
 		{"VectorIndexWithoutPgvector", nil, checkVectorIndexWithoutPgvectorPostgres},
 	}},
 

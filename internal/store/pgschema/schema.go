@@ -42,29 +42,24 @@ func VectorSchema(schema string) string {
 	return schema[:42] + "_v_" + hex.EncodeToString(sum[:6])
 }
 
-func vectorSchemaComment(schema string) string {
+// VectorSchemaComment returns the PostgreSQL schema comment that binds a
+// companion vector-chunk schema to its owning metadata schema.
+func VectorSchemaComment(schema string) string {
 	return "docbank:vector_chunks:" + schema
 }
 
 // VectorExtensionSupported reports whether a pgvector extversion string meets
 // the 0.8.0 minimum required for iterative HNSW scans, matching Kit's
-// pgvector version parser (three dot-separated unsigned integers).
+// pgvector version parser (three dot-separated unsigned 64-bit integers with
+// no surrounding whitespace).
 func VectorExtensionSupported(version string) bool {
-	parts := strings.Split(strings.TrimSpace(version), ".")
+	parts := strings.Split(version, ".")
 	if len(parts) != 3 {
 		return false
 	}
-	nums := make([]int, 3)
+	var nums [3]uint64
 	for i, part := range parts {
-		if part == "" {
-			return false
-		}
-		for j := range len(part) {
-			if part[j] < '0' || part[j] > '9' {
-				return false
-			}
-		}
-		n, err := strconv.Atoi(part)
+		n, err := strconv.ParseUint(part, 10, 64)
 		if err != nil {
 			return false
 		}
@@ -404,7 +399,12 @@ func installVectorStore(ctx context.Context, tx *sql.Tx, c Config, freshSchema b
 	}
 	vectorSchema := VectorSchema(c.Schema)
 	vectorIdent := pgx.Identifier{vectorSchema}.Sanitize()
-	wantComment := vectorSchemaComment(c.Schema)
+	schemaIdent := pgx.Identifier{c.Schema}.Sanitize()
+	wantComment := VectorSchemaComment(c.Schema)
+	var bookkeepingExists bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, schemaIdent+".vector_store_generations").Scan(&bookkeepingExists); err != nil {
+		return fmt.Errorf("check postgres vector index bookkeeping: %w", err)
+	}
 	var owner, comment string
 	err = tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(nspowner), COALESCE(obj_description(oid, 'pg_namespace'), '')
 		FROM pg_namespace WHERE nspname=$1`, vectorSchema).Scan(&owner, &comment)
@@ -441,9 +441,11 @@ func installVectorStore(ctx context.Context, tx *sql.Tx, c Config, freshSchema b
 		// keep the vault working without pgvector indexing.
 		return nil
 	case comment == wantComment:
-		if freshSchema {
+		if freshSchema || !bookkeepingExists {
 			// Guard against reusing leftover chunk tables from a dropped vault
-			// whose companion schema was not dropped alongside it.
+			// whose companion schema was not dropped alongside it — both on a
+			// fresh metadata install and when enabling pgvector for the first
+			// time on an existing metadata schema.
 			hasObjects, err := schemaHasObjectsTx(ctx, tx, vectorSchema)
 			if err != nil {
 				return fmt.Errorf("inspect postgres vector chunks schema: %w", err)
@@ -470,7 +472,7 @@ func installVectorStore(ctx context.Context, tx *sql.Tx, c Config, freshSchema b
 		// Tagged for a different vault schema; never adopt it.
 		return nil
 	}
-	ddl := strings.ReplaceAll(vectorStoreSQL, "{{schema}}", pgx.Identifier{c.Schema}.Sanitize())
+	ddl := strings.ReplaceAll(vectorStoreSQL, "{{schema}}", schemaIdent)
 	if _, err := tx.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("install postgres vector index tables: %w", err)
 	}
@@ -478,14 +480,16 @@ func installVectorStore(ctx context.Context, tx *sql.Tx, c Config, freshSchema b
 }
 
 func schemaHasObjectsTx(ctx context.Context, tx *sql.Tx, schema string) (bool, error) {
+	// Check pg_depend for any namespace-owned object (tables, views,
+	// sequences, functions, types, operators, collations, text-search configs,
+	// extensions, etc.) so an unrelated schema is never misclassified as empty.
 	var hasObjects bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM pg_namespace n WHERE n.nspname=$1 AND (
-			EXISTS(SELECT 1 FROM pg_class c WHERE c.relnamespace=n.oid)
-			OR EXISTS(SELECT 1 FROM pg_proc p WHERE p.pronamespace=n.oid)
-			OR EXISTS(SELECT 1 FROM pg_type t WHERE t.typnamespace=n.oid)
-			OR EXISTS(SELECT 1 FROM pg_operator o WHERE o.oprnamespace=n.oid)
-		)
+		SELECT 1 FROM pg_depend d
+		JOIN pg_namespace n ON n.oid = d.refobjid
+		WHERE n.nspname = $1
+		  AND d.refclassid = 'pg_namespace'::regclass
+		  AND d.deptype IN ('n', 'a', 'i', 'e', 'x')
 	)`, schema).Scan(&hasObjects)
 	return hasObjects, err
 }

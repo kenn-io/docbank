@@ -317,11 +317,11 @@ are reported as unavailable coverage that needs external re-embedding. Portable
 metadata never includes the index.
 
 On PostgreSQL, setup checks for an installed `vector` extension (and installs
-it in `public` when the server allows it), creates a companion
-`<schema>_vectors` schema for per-generation chunk tables, and creates Kit's
-bookkeeping tables in the vault schema. Each generation then gets its own chunk
-table and HNSW index in `<schema>_vectors`, keeping the metadata schema free of
-runtime `CREATE` privileges. An unscoped semantic search reads the nearest rows
+it in `public` when the server allows it), creates a companion vector-chunk
+schema (`<schema>_vectors`, or a deterministic hashed name for 56–63-byte
+schema names), and creates Kit's bookkeeping tables in the vault schema. Each
+generation then gets its own chunk table and HNSW index in the companion
+schema, keeping the metadata schema free of runtime `CREATE` privileges. An unscoped semantic search reads the nearest rows
 from that HNSW index instead of scanning every vector, so its results are
 approximate; scoped searches (`SearchRows` and `SearchSimilarRows`) read
 selected chunks by key and score them exactly. This needs pgvector 0.8.0 or

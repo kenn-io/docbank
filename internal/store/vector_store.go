@@ -104,10 +104,15 @@ func (s *Store) openVectorStore(ctx context.Context) (*vectorStore, error) {
 		var chunksSchemaReady bool
 		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
 			SELECT 1 FROM pg_namespace n
+			JOIN pg_namespace m ON m.nspname=$2
+			JOIN pg_class t ON t.relnamespace=m.oid AND t.relname='vector_index_sets'
 			WHERE n.nspname=$1
+			  AND n.nspowner = m.nspowner
+			  AND COALESCE(obj_description(n.oid, 'pg_namespace'), '') = $3
 			  AND has_schema_privilege(current_user, n.oid, 'USAGE')
 			  AND has_schema_privilege(current_user, n.oid, 'CREATE')
-		)`, chunksSchema).Scan(&chunksSchemaReady); err != nil {
+			  AND has_table_privilege(current_user, t.oid, 'REFERENCES')
+		)`, chunksSchema, s.postgresSchema, pgschema.VectorSchemaComment(s.postgresSchema)).Scan(&chunksSchemaReady); err != nil {
 			return nil, fmt.Errorf("checking postgres vector chunks schema: %w", err)
 		}
 		if !chunksSchemaReady {
@@ -304,6 +309,9 @@ func (v *vectorStore) search(ctx context.Context, tx *sql.Tx, generationID strin
 	query []float32, setKeys []int64, limit int, exact bool,
 ) ([]vector.Hit[int64], error) {
 	if v.pg != nil {
+		if setKeys != nil {
+			return nil, errors.New("pgvector search does not support scoped set keys")
+		}
 		// Scoped PostgreSQL searches (SearchRows / SearchSimilarRows) read
 		// selected chunks via setVectors and score them in Go; search is only
 		// used for whole-generation HNSW queries on PostgreSQL.

@@ -78,6 +78,7 @@ func TestVectorExtensionSupported(t *testing.T) {
 	require.False(t, VectorExtensionSupported("0.7.4"))
 	require.False(t, VectorExtensionSupported("0.8"))
 	require.False(t, VectorExtensionSupported("0.8.7-beta1"))
+	require.False(t, VectorExtensionSupported(" 0.8.0 "))
 	require.True(t, VectorExtensionSupported("0.8.0"))
 	require.True(t, VectorExtensionSupported("0.8.7"))
 	require.True(t, VectorExtensionSupported("1.0.0"))

@@ -13,8 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/search/sqlquery"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/store/pgschema"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -465,6 +467,15 @@ func checkVectorIndexWithoutPgvectorPostgres(t *testing.T) {
 		avail2, err := s2.VectorIndexAvailable(t.Context())
 		require.NoError(t, err)
 		assert.False(t, avail2, "missing CREATE on companion schema must report vector backend unavailable")
+
+		// Replacing the companion schema with an untagged schema (even with
+		// USAGE and CREATE granted) must also be refused at runtime.
+		_, err = setup2.ExecContext(t.Context(), `GRANT CREATE ON SCHEMA documents_vectors TO `+pgx.Identifier{login2.User}.Sanitize()+`; COMMENT ON SCHEMA documents_vectors IS NULL`)
+		require.NoError(t, err)
+		s3 := openPostgresStore(t, owner2, login2)
+		avail3, err := s3.VectorIndexAvailable(t.Context())
+		require.NoError(t, err)
+		assert.False(t, avail3, "untagged companion schema must be rejected at runtime")
 	}
 }
 
@@ -1002,18 +1013,18 @@ func checkVectorIndexSearchRowsAndSimilarRowsExactPostgres(t *testing.T) {
 	ctx := t.Context()
 	setup, owner, login := newTemplateDatabase(t)
 	// Cap HNSW iterative scan to a single tuple on this test's isolated
-	// database (never altering the shared template role) and index 50 rows
-	// (above Kit's minimum ef_search=40) so an HNSW-backed scan cannot reach
-	// every selected row.
+	// database (never altering the shared template role) and index 80 rows
+	// (comfortably past Kit's ef_search=40 initial scan) so an HNSW-backed
+	// scan cannot reach every selected row.
 	var dbName string
 	require.NoError(t, setup.QueryRowContext(ctx, `SELECT current_database()`).Scan(&dbName))
 	_, err := setup.ExecContext(ctx, `ALTER DATABASE `+pgx.Identifier{dbName}.Sanitize()+` SET hnsw.max_scan_tuples = 1`)
 	require.NoError(t, err)
 	s := openPostgresStore(t, owner, login)
-	d := newVectorIndexDocuments(t, func(*testing.T) *Store { return s }, 50)
+	d := newVectorIndexDocuments(t, func(*testing.T) *Store { return s }, 80)
 	vecs := make(map[string][][]float32, len(d.rows))
 	for i, row := range d.rows {
-		angle := float64(i) * (math.Pi / 100)
+		angle := float64(i) * (math.Pi / float64(len(d.rows)))
 		vecs[row.SetID] = [][]float32{vectorIndexQuery(float32(math.Cos(angle)), float32(math.Sin(angle)))}
 	}
 	gen := publishVectorIndexForTest(t, d.s, d.space, time.Now().UTC(), vectorIndexPublish{Vectors: vecs})
@@ -1024,6 +1035,37 @@ func checkVectorIndexSearchRowsAndSimilarRowsExactPostgres(t *testing.T) {
 	_, err = view.Search(ctx, vectorIndexQuery(1, 0), 0)
 	require.ErrorContains(t, err, "must be at least 1")
 
+	// Negative control: with enable_seqscan=off, enable_sort=off, and
+	// hnsw.max_scan_tuples=1, forcing an HNSW-driven predicate query misses the
+	// farthest row (rank 80, beyond Kit's ef_search=40 initial scan), proving
+	// this fixture genuinely distinguishes exact chunk scoring from bounded
+	// HNSW iterative scans.
+	var farthestSetKey int64
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT set_key FROM vector_index_sets WHERE generation_id=$1 AND vector_set_id=$2`,
+		gen.ID, d.rows[len(d.rows)-1].SetID).Scan(&farthestSetKey))
+	var approxHits int
+	require.NoError(t, d.s.withReadTx(ctx, func(tx *sql.Tx) error {
+		var maxScanTuples string
+		if err := tx.QueryRowContext(ctx, `SELECT current_setting('hnsw.max_scan_tuples')`).Scan(&maxScanTuples); err != nil {
+			return err
+		}
+		require.Equal(t, "1", maxScanTuples)
+		if _, err := tx.ExecContext(ctx, `SET LOCAL enable_seqscan = off; SET LOCAL enable_sort = off`); err != nil {
+			return err
+		}
+		h, qErr := view.backend.pg.QueryGenerationWithPredicateTx(ctx, tx, gen.ID, vectorIndexQuery(1, 0), 1,
+			sqlquery.Predicate{
+				SQL:  "d.set_key + 0 = ?",
+				Args: []any{farthestSetKey},
+			})
+		if qErr != nil {
+			return fmt.Errorf("negative control query: %w", qErr)
+		}
+		approxHits = len(h)
+		return nil
+	}))
+	assert.Zero(t, approxHits, "negative control: bounded HNSW iterative scan must miss the farthest row under hnsw.max_scan_tuples=1")
+
 	hits, err := view.SearchRows(ctx, vectorIndexQuery(1, 0), d.rows)
 	require.NoError(t, err)
 	require.Len(t, hits, len(d.rows), "SearchRows must score every selected row regardless of hnsw.max_scan_tuples")
@@ -1032,6 +1074,51 @@ func checkVectorIndexSearchRowsAndSimilarRowsExactPostgres(t *testing.T) {
 	similar, err := view.SearchSimilarRows(ctx, d.rows[:2], d.rows[2:])
 	require.NoError(t, err)
 	require.Len(t, similar, len(d.rows)-2, "SearchSimilarRows must score every candidate row exactly")
+}
+
+// checkVectorIndexOrphanKitReclaimPostgres verifies that PostgreSQL's
+// ReclaimVectorIndexGenerations sweeps a Kit-only orphan that was already
+// marked state='retired' before crashing prior to dropping its chunk table and
+// stamps, and does not double-count the completed tombstone afterward.
+func checkVectorIndexOrphanKitReclaimPostgres(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	d := newVectorIndexDocuments(t, newPostgresQueryStore, 1)
+	gen := publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{
+		Vectors: map[string][][]float32{d.rows[0].SetID: {vectorIndexQuery(1, 0)}},
+	})
+	var kitID int64
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, gen.ID).Scan(&kitID))
+	chunkTable := pgx.Identifier{pgschema.VectorSchema(d.s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitID)}.Sanitize()
+
+	// Simulate an interrupted reclaim where state='retired' committed before
+	// dropping the chunk table/stamps, and catalog metadata was deleted.
+	_, err := d.s.writeDB.ExecContext(ctx, `UPDATE vector_store_generations SET state='retired' WHERE gen_key=$1`, gen.ID)
+	require.NoError(t, err)
+	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_heads WHERE vector_space_id=$1`, d.space)
+	require.NoError(t, err)
+	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_sets WHERE generation_id=$1`, gen.ID)
+	require.NoError(t, err)
+	_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_index_generations WHERE generation_id=$1`, gen.ID)
+	require.NoError(t, err)
+
+	var existsBefore bool
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunkTable).Scan(&existsBefore))
+	require.True(t, existsBefore, "chunk table must exist before orphan reclaim")
+
+	removed, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, 1, removed)
+
+	var existsAfter bool
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunkTable).Scan(&existsAfter))
+	assert.False(t, existsAfter, "orphaned PostgreSQL chunk table must be dropped even if state was already retired")
+
+	removedAgain, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(2*time.Minute))
+	require.NoError(t, err)
+	assert.Zero(t, removedAgain, "completed PostgreSQL retired tombstone must not be swept again")
 }
 
 // checkVectorIndexHalfvecOverflowPostgres verifies that valid retained L2

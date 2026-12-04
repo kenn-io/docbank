@@ -35,15 +35,17 @@ ownership marker. Call `GrantPostgresRuntime(ctx, owner, catalog, runtimeRole)`
 with the embedded application's runtime login before opening. This grants the
 login access to read and write catalog data and execute its routines. The
 metadata schema itself never grants `CREATE` to the runtime login: when
-pgvector 0.8.0 or later is available, setup creates a companion
-`<schema>_vectors` schema (or uses a pre-created empty one owned by the schema
-owner) where Kit's pgvector store adds one chunk table and HNSW index per
-embedding generation, and `GrantPostgresRuntime` grants `USAGE` and `CREATE`
+pgvector 0.8.0 or later is available, setup creates a companion vector-chunk
+schema (`<schema>_vectors`, or a deterministic 57-byte hashed name when
+`<schema>` exceeds 55 bytes) — or adopts a pre-created empty one owned by the
+schema owner — where Kit's pgvector store adds one chunk table and HNSW index
+per embedding generation, and `GrantPostgresRuntime` grants `USAGE` and `CREATE`
 only on that companion schema plus `REFERENCES` on `<schema>.vector_index_sets`.
 Setup and restore retain control of the catalog identity and of every table
 they create. Repeat the call after an upgrade (or after enabling pgvector) to
 apply the grants to the current schema. When dropping a disposable vault
-schema, drop its companion `<schema>_vectors` schema as well.
+schema, also drop its companion schema after verifying its owner and
+`obj_description(oid, 'pg_namespace') = 'docbank:vector_chunks:<schema>'`.
 
 The database operator provides the login and its database privileges. Docbank
 checks that the login has `TEMPORARY` for paged tree walks. If the database
