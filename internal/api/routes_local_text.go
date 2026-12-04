@@ -9,8 +9,10 @@ import (
 )
 
 type LocalTextStatus struct {
-	Active          bool   `json:"active"`
-	Provider        string `json:"provider" enum:",local,ollama,configured"`
+	Active   bool   `json:"active"`
+	Provider string `json:"provider" enum:",local,ollama,configured"`
+	// Server is the host of the embedding server a configured provider uses.
+	Server          string `json:"server,omitempty"`
 	DownloadBytes   int64  `json:"download_bytes"`
 	RestartRequired bool   `json:"restart_required"`
 }

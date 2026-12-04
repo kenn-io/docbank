@@ -762,7 +762,7 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 			if tc.name == "active" {
 				require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["inherited"], nil))
 			}
-			admitted, err := setup.InitializeInherited(t.Context())
+			admitted, err := setup.InitializeInherited(t.Context(), true)
 			if tc.name == "failure" {
 				require.Error(t, err)
 			} else {
@@ -796,7 +796,7 @@ func TestLocalTextInheritedStartupHoldsActivity(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := setup.InitializeInherited(t.Context())
+		_, err := setup.InitializeInherited(t.Context(), true)
 		done <- err
 	}()
 	<-entered

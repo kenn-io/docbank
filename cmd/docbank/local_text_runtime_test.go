@@ -620,13 +620,13 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			inheritedReady := false
 			if tc.inherited {
 				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error { return nil }}
-				active, err := setup.InitializeInherited(t.Context())
+				active, err := setup.InitializeInherited(t.Context(), true)
 				require.NoError(t, err)
 				require.True(t, active)
 				inheritedReady = active
 				if tc.startupFailed {
 					setup.Startup = func(context.Context, bool, string) error { return errors.New("startup failed") }
-					active, err = setup.InitializeInherited(t.Context())
+					active, err = setup.InitializeInherited(t.Context(), true)
 					require.Error(t, err)
 					require.False(t, active)
 					inheritedReady = active
@@ -641,6 +641,9 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			status, err := localTextStatus(t.Context(), profiles, service, restartPending.Load(), tc.inherited, inheritedReady)
 			require.NoError(t, err)
 			require.Equal(t, tc.provider, status.Provider)
+			if tc.provider == "configured" {
+				require.Equal(t, "127.0.0.1:12345", status.Server)
+			}
 			require.Equal(t, tc.pending, status.RestartRequired)
 			require.Equal(t, tc.provider != "", status.Active)
 			if tc.provider == "" {
@@ -731,6 +734,14 @@ func TestInheritedLocalText(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "search-by-meaning"), 0700))
 	_, err = inheritedLocalText(nil)
 	require.Error(t, err)
+	require.NoError(t, os.Remove(filepath.Join(dir, "search-by-meaning")))
+	require.NoError(t, embedlocal.RecordServer(embedlocal.Server{URL: "http://127.0.0.1:4600", Model: "text-model", Dimensions: 2, Apps: []string{sharedChoiceApp}}))
+	choice, err = inheritedLocalText(profiles)
+	require.NoError(t, err)
+	require.Empty(t, choice.Targets)
+	choice, err = inheritedLocalText(nil)
+	require.NoError(t, err)
+	require.Equal(t, config.LocalTextServer{Server: "http://127.0.0.1:4600", Model: "text-model", Dimensions: 2}, choice.Targets[config.LocalTextProfile].Target)
 }
 
 func TestLocalPlanPrintsScope(t *testing.T) {

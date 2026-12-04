@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedclient"
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/embedserver"
 
 	"github.com/stretchr/testify/assert"
@@ -602,6 +603,53 @@ func TestLocalTextServerPlaintextEgress(t *testing.T) {
 			case "denied":
 				require.ErrorIs(t, err, providerhttp.ErrAddressDenied)
 			}
+		})
+	}
+}
+
+func TestSharedEmbeddingServerAfterRestart(t *testing.T) {
+	for _, listed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("listed=%t", listed), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("USERPROFILE", os.Getenv("HOME"))
+			t.Setenv("DO_NOT_TRACK", "1")
+			root := t.TempDir()
+			t.Setenv("DOCBANK_HOME", root)
+			server := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{"text-model"}))
+			defer server.Close()
+			apps := []string{"other-app"}
+			if listed {
+				apps = append(apps, sharedChoiceApp)
+			}
+			require.NoError(t, embedlocal.RecordServer(embedlocal.Server{URL: server.URL, Model: "text-model", Dimensions: 2, Apps: apps}))
+			stop, _ := startServeReady(t)
+			defer stop()
+			connection, err := daemonconn.Ensure(t.Context())
+			require.NoError(t, err)
+			defer func() { require.NoError(t, connection.Close()) }()
+			layout, err := home.Resolve()
+			require.NoError(t, err)
+			catalog, err := store.Open(t.Context(), layout.DBPath())
+			require.NoError(t, err)
+			rootID := catalog.RootID()
+			require.NoError(t, catalog.Close())
+			text := "lease renewal document"
+			receipt, err := connection.Upload(t.Context(), rootID, "lease.txt", "text/plain", fmt.Sprintf("%x", sha256.Sum256([]byte(text))), int64(len(text)), strings.NewReader(text))
+			require.NoError(t, err)
+			settleDaemon(t)
+			status, err := connection.API().GetLocalTextStatus(t.Context())
+			require.NoError(t, err)
+			require.NoFileExists(t, filepath.Join(root, "local-text.json"))
+			if !listed {
+				require.False(t, status.Active)
+				return
+			}
+			require.True(t, status.Active)
+			require.Equal(t, "configured", status.Provider)
+			require.Equal(t, strings.TrimPrefix(server.URL, "http://"), status.Server)
+			results, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "lease renewal", Mode: "semantic", Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+			require.NoError(t, err)
+			require.True(t, slices.ContainsFunc(results.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == receipt.Node.ID }))
 		})
 	}
 }
