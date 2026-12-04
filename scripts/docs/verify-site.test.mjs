@@ -25,9 +25,14 @@ function page({ canonical, body = "", extraHead = "" }) {
 <meta property="og:description" content="Fixture description.">
 <meta property="og:url" content="${canonical}">
 <meta property="og:site_name" content="Docbank">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://docbank.ai/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Docbank — Agent-native document system of record">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Fixture page">
 <meta name="twitter:description" content="Fixture description.">
+<meta name="twitter:image" content="https://docbank.ai/og.png">
 ${extraHead}</head><body><main><h1>Fixture page</h1>${body}</main></body></html>`;
 }
 
@@ -75,6 +80,7 @@ async function fixture(t) {
   await write(docs, "index.md", markdown["docs/index.md"]);
   await write(docs, "setup.md", markdown["docs/setup.md"]);
   await write(site, "assets/generated/capture.png", "png fixture");
+  await write(site, "og.png", "og png fixture");
   await write(
     site,
     "llms.txt",
@@ -251,4 +257,28 @@ test("rejects remote font hosts", async (t) => {
     }),
   );
   await assert.rejects(() => verifySite(input), /index\.html: remote font URL/);
+});
+
+
+test("rejects relative or missing social preview image URLs", async (t) => {
+  const relative = await fixture(t);
+  await write(
+    relative.site,
+    "index.html",
+    page({ canonical: "https://docbank.ai/" }).replace(
+      'content="https://docbank.ai/og.png"',
+      'content="/og.png"',
+    ),
+  );
+  await assert.rejects(
+    () => verifySite(relative),
+    /index\.html: og:image must be an absolute https:\/\/docbank\.ai\/ URL/,
+  );
+
+  const missing = await fixture(t);
+  await rm(path.join(missing.site, "og.png"));
+  await assert.rejects(
+    () => verifySite(missing),
+    /index\.html: broken og:image URL https:\/\/docbank\.ai\/og\.png/,
+  );
 });

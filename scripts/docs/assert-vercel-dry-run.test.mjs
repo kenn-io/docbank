@@ -70,6 +70,7 @@ for (const forbidden of [
   "docs/.env",
   "AGENTS.md",
   "docs/README.md",
+  "website/og.svg",
 ]) {
   test(`rejects forbidden upload ${forbidden}`, () => {
     assert.throws(() => assertUploadBoundary([...required, forbidden]), /forbidden upload/);
