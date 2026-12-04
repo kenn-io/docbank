@@ -50,9 +50,11 @@ schema, also drop its companion schema after verifying its owner and
 The database operator provides the login and its database privileges. Docbank
 checks that the login has `TEMPORARY` for paged tree walks. If the database
 revokes that privilege from `PUBLIC`, grant it to the runtime login on the
-vault database before calling `GrantPostgresRuntime`. The operator also
-manages any additional privileges, including access inherited from other roles
-and from `PUBLIC`.
+vault database before calling `GrantPostgresRuntime`. If pgvector is installed
+in a custom schema other than `public`, also grant `USAGE` on that schema to
+the runtime login so it can use pgvector's types and operators. The operator
+also manages any additional privileges, including access inherited from other
+roles and from `PUBLIC`.
 
 Repeating initialization on the same bound and closed root returns its existing
 vault ID. An existing catalog must already be at the current schema version.

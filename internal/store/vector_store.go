@@ -83,21 +83,27 @@ func (s *Store) vectorStore(ctx context.Context) (*vectorStore, error) {
 func (s *Store) openVectorStore(ctx context.Context) (*vectorStore, error) {
 	if s.postgresSchema != "" {
 		var installed bool
-		if err := s.db.QueryRowContext(ctx, `SELECT to_regclass('vector_store_generations') IS NOT NULL`).Scan(&installed); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM pg_class c
+			JOIN pg_namespace m ON m.oid = c.relnamespace
+			WHERE m.nspname = $1 AND c.relname = 'vector_store_generations'
+		)`, s.postgresSchema).Scan(&installed); err != nil {
 			return nil, fmt.Errorf("checking postgres vector index tables: %w", err)
 		}
 		if !installed {
 			return nil, ErrVectorIndexBackendUnavailable
 		}
 		var extVersion string
-		err := s.db.QueryRowContext(ctx, `SELECT extversion FROM pg_extension WHERE extname='vector'`).Scan(&extVersion)
+		var extSchemaUsable bool
+		err := s.db.QueryRowContext(ctx, `SELECT extversion, has_schema_privilege(current_user, extnamespace, 'USAGE')
+			FROM pg_extension WHERE extname='vector'`).Scan(&extVersion, &extSchemaUsable)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrVectorIndexBackendUnavailable
 		}
 		if err != nil {
 			return nil, fmt.Errorf("checking pgvector extension version: %w", err)
 		}
-		if !pgschema.VectorExtensionSupported(extVersion) {
+		if !extSchemaUsable || !pgschema.VectorExtensionSupported(extVersion) {
 			return nil, ErrVectorIndexBackendUnavailable
 		}
 		chunksSchema := pgschema.VectorSchema(s.postgresSchema)

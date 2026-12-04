@@ -1054,7 +1054,11 @@ func (s *Store) resumablePartialGenerationTx(ctx context.Context, tx *sql.Tx, sp
 	}
 	if s.postgresSchema != "" {
 		var installed bool
-		if err := tx.QueryRowContext(ctx, `SELECT to_regclass('vector_store_generations') IS NOT NULL`).Scan(&installed); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM pg_class c
+			JOIN pg_namespace m ON m.oid = c.relnamespace
+			WHERE m.nspname = $1 AND c.relname = 'vector_store_generations'
+		)`, s.postgresSchema).Scan(&installed); err != nil {
 			return "", err
 		}
 		if !installed {

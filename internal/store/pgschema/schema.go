@@ -483,12 +483,15 @@ func schemaHasObjectsTx(ctx context.Context, tx *sql.Tx, schema string) (bool, e
 	// Check pg_depend for any namespace-owned object (tables, views,
 	// sequences, functions, types, operators, collations, text-search configs,
 	// extensions, etc.) so an unrelated schema is never misclassified as empty.
+	// Exclude pg_default_acl rows created by ALTER DEFAULT PRIVILEGES so an
+	// empty pre-created schema with default privileges still counts as empty.
 	var hasObjects bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM pg_depend d
 		JOIN pg_namespace n ON n.oid = d.refobjid
 		WHERE n.nspname = $1
 		  AND d.refclassid = 'pg_namespace'::regclass
+		  AND d.classid <> 'pg_default_acl'::regclass
 		  AND d.deptype IN ('n', 'a', 'i', 'e', 'x')
 	)`, schema).Scan(&hasObjects)
 	return hasObjects, err

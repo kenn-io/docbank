@@ -391,6 +391,11 @@ func TestSetupUsesPreinstalledVectorExtensionInCustomSchema(t *testing.T) {
 	}
 	_, err := db.ExecContext(ctx, `CREATE SCHEMA extensions; CREATE EXTENSION vector WITH SCHEMA extensions`)
 	require.NoError(t, err)
+	var extVersion string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT extversion FROM pg_extension WHERE extname='vector'`).Scan(&extVersion))
+	if !VectorExtensionSupported(extVersion) {
+		t.Skipf("installed pgvector %s is below 0.8.0", extVersion)
+	}
 	cfg := Config{Schema: "documents", SchemaOwner: owner}
 	_, err = setupFreshSchema(t, db, cfg)
 	require.NoError(t, err)
@@ -415,6 +420,11 @@ func TestSetupAndGrantCompanionVectorSchemaBoundaries(t *testing.T) {
 	}
 	_, err := admin.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public`)
 	require.NoError(t, err)
+	var extVersion string
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT extversion FROM pg_extension WHERE extname='vector'`).Scan(&extVersion))
+	if !VectorExtensionSupported(extVersion) {
+		t.Skipf("installed pgvector %s is below 0.8.0", extVersion)
+	}
 
 	var database string
 	require.NoError(t, admin.QueryRowContext(ctx, `SELECT current_database()`).Scan(&database))
@@ -463,9 +473,12 @@ func TestSetupAndGrantCompanionVectorSchemaBoundaries(t *testing.T) {
 	require.NoError(t, admin.QueryRowContext(ctx, `SELECT to_regclass('documents.vector_store_generations') IS NOT NULL`).Scan(&vecExists))
 	assert.False(t, vecExists)
 
-	// Pre-creating an empty companion schema owned by SchemaOwner lets Setup
-	// adopt it and enable vector storage without database CREATE.
+	// Pre-creating an empty companion schema owned by SchemaOwner (even with
+	// ALTER DEFAULT PRIVILEGES set) lets Setup adopt it and enable vector
+	// storage without database CREATE.
 	_, err = admin.ExecContext(ctx, "CREATE SCHEMA documents_vectors AUTHORIZATION "+quotedOwner)
+	require.NoError(t, err)
+	_, err = ownerDB.ExecContext(ctx, "ALTER DEFAULT PRIVILEGES IN SCHEMA documents_vectors GRANT SELECT ON TABLES TO "+quotedRuntime)
 	require.NoError(t, err)
 	_, err = Setup(ctx, ownerDB, cfg)
 	require.NoError(t, err)

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/pgtest"
+	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
 func TestGrantRuntimePostgres(t *testing.T) {
@@ -51,8 +52,12 @@ func TestGrantRuntimePostgres(t *testing.T) {
 	exec(admin, "REVOKE TEMPORARY ON DATABASE "+quotedDatabase+" FROM PUBLIC")
 	var vectorAvailable bool
 	require.NoError(t, admin.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name='vector')`).Scan(&vectorAvailable))
+	var vectorSupported bool
 	if vectorAvailable {
 		exec(admin, "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
+		var extVersion string
+		require.NoError(t, admin.QueryRowContext(ctx, `SELECT extversion FROM pg_extension WHERE extname='vector'`).Scan(&extVersion))
+		vectorSupported = pgschema.VectorExtensionSupported(extVersion)
 	}
 
 	connect := func(role string) *sql.DB {
@@ -88,7 +93,7 @@ func TestGrantRuntimePostgres(t *testing.T) {
 	// schema itself always forbids runtime object creation.
 	var hasVectorSchema bool
 	require.NoError(t, admin.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='documents_vectors')`).Scan(&hasVectorSchema))
-	require.Equal(t, vectorAvailable, hasVectorSchema)
+	require.Equal(t, vectorSupported, hasVectorSchema)
 	if hasVectorSchema {
 		exec(runtime, "CREATE TABLE documents_vectors.vector_scratch (id int)")
 	}

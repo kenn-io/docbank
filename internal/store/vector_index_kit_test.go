@@ -455,13 +455,20 @@ func checkVectorIndexWithoutPgvectorPostgres(t *testing.T) {
 	assert.Zero(t, tables, "the store never creates pgvector tables at runtime")
 
 	// Even when setup installed vector_store_generations and documents_vectors,
-	// revoking runtime CREATE on documents_vectors must surface
-	// ErrVectorIndexBackendUnavailable instead of a raw permission error.
+	// missing companion/table/extension privileges or an untagged companion
+	// schema must surface ErrVectorIndexBackendUnavailable instead of a raw
+	// permission error.
 	setup2, owner2, login2 := newTemplateDatabase(t)
-	var hasCompanion bool
-	require.NoError(t, setup2.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='documents_vectors')`).Scan(&hasCompanion))
-	if hasCompanion {
-		_, err := setup2.ExecContext(t.Context(), `REVOKE CREATE ON SCHEMA documents_vectors FROM `+pgx.Identifier{login2.User}.Sanitize())
+	var extVersion string
+	extErr := setup2.QueryRowContext(t.Context(), `SELECT extversion FROM pg_extension WHERE extname='vector'`).Scan(&extVersion)
+	vectorSupported := extErr == nil && pgschema.VectorExtensionSupported(extVersion)
+	if vectorSupported {
+		var hasCompanion bool
+		require.NoError(t, setup2.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='documents_vectors')`).Scan(&hasCompanion))
+		require.True(t, hasCompanion, "setup on pgvector >= 0.8.0 must install documents_vectors")
+
+		quotedLogin := pgx.Identifier{login2.User}.Sanitize()
+		_, err := setup2.ExecContext(t.Context(), `REVOKE CREATE ON SCHEMA documents_vectors FROM `+quotedLogin)
 		require.NoError(t, err)
 		s2 := openPostgresStore(t, owner2, login2)
 		avail2, err := s2.VectorIndexAvailable(t.Context())
@@ -469,13 +476,58 @@ func checkVectorIndexWithoutPgvectorPostgres(t *testing.T) {
 		assert.False(t, avail2, "missing CREATE on companion schema must report vector backend unavailable")
 
 		// Replacing the companion schema with an untagged schema (even with
-		// USAGE and CREATE granted) must also be refused at runtime.
-		_, err = setup2.ExecContext(t.Context(), `GRANT CREATE ON SCHEMA documents_vectors TO `+pgx.Identifier{login2.User}.Sanitize()+`; COMMENT ON SCHEMA documents_vectors IS NULL`)
+		// USAGE and CREATE granted) must also be refused at runtime, and
+		// restoring the ownership comment alone must restore availability.
+		_, err = setup2.ExecContext(t.Context(), `GRANT CREATE ON SCHEMA documents_vectors TO `+quotedLogin+`; COMMENT ON SCHEMA documents_vectors IS NULL`)
 		require.NoError(t, err)
 		s3 := openPostgresStore(t, owner2, login2)
 		avail3, err := s3.VectorIndexAvailable(t.Context())
 		require.NoError(t, err)
 		assert.False(t, avail3, "untagged companion schema must be rejected at runtime")
+
+		_, err = setup2.ExecContext(t.Context(), `COMMENT ON SCHEMA documents_vectors IS 'docbank:vector_chunks:documents'`)
+		require.NoError(t, err)
+		s3Restored := openPostgresStore(t, owner2, login2)
+		avail3Restored, err := s3Restored.VectorIndexAvailable(t.Context())
+		require.NoError(t, err)
+		assert.True(t, avail3Restored, "restoring companion schema tag must restore availability")
+
+		// Missing REFERENCES on vector_index_sets must also report unavailable.
+		_, err = setup2.ExecContext(t.Context(), `REVOKE REFERENCES ON documents.vector_index_sets FROM `+quotedLogin)
+		require.NoError(t, err)
+		s4 := openPostgresStore(t, owner2, login2)
+		avail4, err := s4.VectorIndexAvailable(t.Context())
+		require.NoError(t, err)
+		assert.False(t, avail4, "missing REFERENCES on vector_index_sets must report vector backend unavailable")
+		_, err = setup2.ExecContext(t.Context(), `GRANT REFERENCES ON documents.vector_index_sets TO `+quotedLogin)
+		require.NoError(t, err)
+
+		// Moving pgvector into a custom schema without USAGE for the runtime
+		// login must report unavailable before the USAGE grant and succeed
+		// once USAGE is granted.
+		_, err = setup2.ExecContext(t.Context(), `CREATE SCHEMA extensions; ALTER EXTENSION vector SET SCHEMA extensions`)
+		require.NoError(t, err)
+		s5 := openPostgresStore(t, owner2, login2)
+		avail5, err := s5.VectorIndexAvailable(t.Context())
+		require.NoError(t, err)
+		assert.False(t, avail5, "missing USAGE on custom pgvector extension schema must report vector backend unavailable")
+
+		_, err = setup2.ExecContext(t.Context(), `GRANT USAGE ON SCHEMA extensions TO `+quotedLogin)
+		require.NoError(t, err)
+		s6 := openPostgresStore(t, owner2, login2)
+		avail6, err := s6.VectorIndexAvailable(t.Context())
+		require.NoError(t, err)
+		assert.True(t, avail6, "granting USAGE on custom pgvector extension schema must restore availability")
+		d6 := newVectorIndexDocuments(t, func(*testing.T) *Store { return s6 }, 1)
+		gen6 := publishVectorIndexForTest(t, d6.s, d6.space, time.Now().UTC(), vectorIndexPublish{
+			Vectors: map[string][][]float32{d6.rows[0].SetID: {vectorIndexQuery(1, 0)}},
+		})
+		view6, err := d6.s.OpenVectorIndexView(t.Context(), gen6)
+		require.NoError(t, err)
+		hits6, err := view6.Search(t.Context(), vectorIndexQuery(1, 0), 1)
+		require.NoError(t, err)
+		require.Len(t, hits6, 1)
+		assert.Equal(t, d6.rows[0], hits6[0].RowIdentity)
 	}
 }
 
@@ -1012,14 +1064,23 @@ func checkVectorIndexSearchRowsAndSimilarRowsExactPostgres(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	setup, owner, login := newTemplateDatabase(t)
-	// Cap HNSW iterative scan to a single tuple on this test's isolated
-	// database (never altering the shared template role) and index 80 rows
-	// (comfortably past Kit's ef_search=40 initial scan) so an HNSW-backed
-	// scan cannot reach every selected row.
+	// Cap HNSW iterative scan to a single tuple and disable seqscan/sort on
+	// this test's isolated database (never altering the shared template role)
+	// and index 80 rows (comfortably past Kit's ef_search=40 initial scan) so
+	// both the negative control and the public SearchRows/SearchSimilarRows
+	// calls run under the same planner settings where an HNSW-backed scan
+	// cannot reach rank 80.
 	var dbName string
 	require.NoError(t, setup.QueryRowContext(ctx, `SELECT current_database()`).Scan(&dbName))
-	_, err := setup.ExecContext(ctx, `ALTER DATABASE `+pgx.Identifier{dbName}.Sanitize()+` SET hnsw.max_scan_tuples = 1`)
-	require.NoError(t, err)
+	quotedDB := pgx.Identifier{dbName}.Sanitize()
+	for _, setting := range []string{
+		`SET hnsw.max_scan_tuples = 1`,
+		`SET enable_seqscan = off`,
+		`SET enable_sort = off`,
+	} {
+		_, err := setup.ExecContext(ctx, `ALTER DATABASE `+quotedDB+` `+setting)
+		require.NoError(t, err)
+	}
 	s := openPostgresStore(t, owner, login)
 	d := newVectorIndexDocuments(t, func(*testing.T) *Store { return s }, 80)
 	vecs := make(map[string][][]float32, len(d.rows))
@@ -1035,24 +1096,23 @@ func checkVectorIndexSearchRowsAndSimilarRowsExactPostgres(t *testing.T) {
 	_, err = view.Search(ctx, vectorIndexQuery(1, 0), 0)
 	require.ErrorContains(t, err, "must be at least 1")
 
-	// Negative control: with enable_seqscan=off, enable_sort=off, and
-	// hnsw.max_scan_tuples=1, forcing an HNSW-driven predicate query misses the
-	// farthest row (rank 80, beyond Kit's ef_search=40 initial scan), proving
-	// this fixture genuinely distinguishes exact chunk scoring from bounded
-	// HNSW iterative scans.
+	// Negative control: under the database's enable_seqscan=off,
+	// enable_sort=off, and hnsw.max_scan_tuples=1 settings, an HNSW-driven
+	// predicate query misses the farthest row (rank 80, beyond Kit's
+	// ef_search=40 initial scan), proving this fixture genuinely distinguishes
+	// exact chunk scoring from bounded HNSW iterative scans.
 	var farthestSetKey int64
 	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT set_key FROM vector_index_sets WHERE generation_id=$1 AND vector_set_id=$2`,
 		gen.ID, d.rows[len(d.rows)-1].SetID).Scan(&farthestSetKey))
 	var approxHits int
 	require.NoError(t, d.s.withReadTx(ctx, func(tx *sql.Tx) error {
-		var maxScanTuples string
-		if err := tx.QueryRowContext(ctx, `SELECT current_setting('hnsw.max_scan_tuples')`).Scan(&maxScanTuples); err != nil {
+		var maxScanTuples, enableSeqscan, enableSort string
+		if err := tx.QueryRowContext(ctx, `SELECT current_setting('hnsw.max_scan_tuples'), current_setting('enable_seqscan'), current_setting('enable_sort')`).Scan(&maxScanTuples, &enableSeqscan, &enableSort); err != nil {
 			return err
 		}
 		require.Equal(t, "1", maxScanTuples)
-		if _, err := tx.ExecContext(ctx, `SET LOCAL enable_seqscan = off; SET LOCAL enable_sort = off`); err != nil {
-			return err
-		}
+		require.Equal(t, "off", enableSeqscan)
+		require.Equal(t, "off", enableSort)
 		h, qErr := view.backend.pg.QueryGenerationWithPredicateTx(ctx, tx, gen.ID, vectorIndexQuery(1, 0), 1,
 			sqlquery.Predicate{
 				SQL:  "d.set_key + 0 = ?",
@@ -1065,6 +1125,25 @@ func checkVectorIndexSearchRowsAndSimilarRowsExactPostgres(t *testing.T) {
 		return nil
 	}))
 	assert.Zero(t, approxHits, "negative control: bounded HNSW iterative scan must miss the farthest row under hnsw.max_scan_tuples=1")
+
+	// Matching the negative control's single-row candidate set (where an
+	// HNSW-backed query would keep ef_search=40 and miss rank 80), both
+	// SearchRows and SearchSimilarRows must return the farthest row with its
+	// exact half-precision cosine score.
+	farthest := d.rows[len(d.rows)-1]
+	farthestAngle := float64(len(d.rows)-1) * (math.Pi / float64(len(d.rows)))
+	wantFarthestScore := math.Cos(farthestAngle)
+	singleRowHits, err := view.SearchRows(ctx, vectorIndexQuery(1, 0), []vectorindex.RowIdentity{farthest})
+	require.NoError(t, err)
+	require.Len(t, singleRowHits, 1, "SearchRows must score the single farthest row directly")
+	assert.Equal(t, farthest, singleRowHits[0].RowIdentity)
+	assert.InDelta(t, wantFarthestScore, singleRowHits[0].Score, 1e-2)
+
+	singleSimilarHits, err := view.SearchSimilarRows(ctx, d.rows[:1], []vectorindex.RowIdentity{farthest})
+	require.NoError(t, err)
+	require.Len(t, singleSimilarHits, 1, "SearchSimilarRows must score the single farthest row directly")
+	assert.Equal(t, farthest, singleSimilarHits[0].RowIdentity)
+	assert.InDelta(t, wantFarthestScore, singleSimilarHits[0].Score, 1e-2)
 
 	hits, err := view.SearchRows(ctx, vectorIndexQuery(1, 0), d.rows)
 	require.NoError(t, err)
