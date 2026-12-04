@@ -1074,3 +1074,30 @@ func TestLocalTextReportSkipsDocumentCounts(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalTextReportProfileWithoutCandidate(t *testing.T) {
+	t.Parallel()
+	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+	setup.Service.profiles["other"] = setup.Service.profiles["pdf"]
+	var saved string
+	move := newLocalTextMoveSetup(t, setup.Service, &saved)
+	setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
+		if name == "other" {
+			return nil, nil, ErrProfileNotConfigured
+		}
+		service, err := move.Candidate(target.Server, name)
+		return service, nil, err
+	}
+	report, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2})
+	require.NoError(t, err)
+	require.Empty(t, report.Reason)
+	require.Len(t, report.Lanes, 2)
+	for _, lane := range report.Lanes {
+		if lane.Profile == "other" {
+			require.False(t, lane.Moves)
+			require.Equal(t, ErrProfileNotConfigured.Error(), lane.Reason)
+		} else {
+			require.True(t, lane.Moves)
+		}
+	}
+}

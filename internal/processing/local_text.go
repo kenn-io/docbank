@@ -203,6 +203,7 @@ type targetCandidate struct {
 	name     string
 	service  *Service
 	retained []LocalTextRetained
+	reason   string
 	inactive bool
 }
 
@@ -226,7 +227,7 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 			continue
 		}
 		service, retained, err := setup.CandidateTarget(target, name)
-		candidates = append(candidates, targetCandidate{name: name, service: service, retained: retained})
+		candidates = append(candidates, targetCandidate{name: name, service: service, retained: retained, reason: candidateReason(err)})
 		if errors.Is(err, ErrProfileNotConfigured) {
 			continue
 		}
@@ -235,6 +236,13 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 		}
 	}
 	return candidates, nil
+}
+
+func candidateReason(err error) string {
+	if errors.Is(err, ErrProfileNotConfigured) {
+		return err.Error()
+	}
+	return ""
 }
 
 func candidateRefusal(candidates []targetCandidate) error {
@@ -388,7 +396,7 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 			case len(notes) > 0 && (!row.Moves || fallback):
 				row.Reason = strings.Join(notes, "; ")
 			case !row.Moves:
-				row.Reason = cmp.Or(refusal, "setup leaves this lane as it is")
+				row.Reason = cmp.Or(candidate.reason, refusal, "setup leaves this lane as it is")
 			}
 			rows = append(rows, row)
 		}
@@ -478,27 +486,19 @@ func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service
 }
 
 func (setup *LocalTextSetup) Plan(ctx context.Context, mode string) (LocalTextPlan, error) {
-	plan, service, err := setup.reviewForPlan(ctx, mode)
-	if service != nil {
-		service.Stop()
-	}
-	return plan, err
-}
-
-func (setup *LocalTextSetup) reviewForPlan(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
 	plan, service, err := setup.review(ctx, mode)
 	if err != nil {
-		return plan, nil, err
+		return plan, err
 	}
+	defer service.Stop()
 	if plan.Profile != config.LocalTextProfile {
 		count, err := (&LocalTextSetup{Service: service, Selected: plan.Profile}).pendingTargetCount(ctx)
 		if err != nil {
-			service.Stop()
-			return plan, nil, err
+			return plan, err
 		}
 		plan.VectorEffect += fmt.Sprintf("; processes %d documents before setup returns; embeds only new content", count)
 	}
-	return plan, service, nil
+	return plan, nil
 }
 
 func (setup *LocalTextSetup) pendingTargetCount(ctx context.Context) (int, error) {

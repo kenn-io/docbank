@@ -1410,6 +1410,7 @@ Not in the latest release yet
 
 ```
 docbank processing local [--server auto|local] --dry-run --json
+docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> --dry-run --json
 ```
 
 `vision-fingerprints` prints the descriptor and disclosure fingerprints for a
