@@ -37,3 +37,22 @@ it("shows frozen people evidence below the name", () => {
   const plain = render(ResultName, { name: "board-memo.eml", folder: "/synthetic" });
   expect(plain.container.querySelector(".roles")).toBeNull();
 });
+
+it("only uses a validity tooltip when it adds information", () => {
+  const sameReason = render(ResultName, {
+    name: "lease-2024.pdf",
+    validityReason: "expired",
+  });
+  const reason = sameReason.container.querySelector(".validity-reason");
+  expect(reason?.getAttribute("title")).toBeNull();
+  sameReason.unmount();
+
+  const detailed = render(ResultName, {
+    name: "lease-2024.pdf",
+    validityReason: "replaced by lease-2025.pdf",
+    validityReasonTitle: "superseded",
+  });
+  expect(detailed.container.querySelector(".validity-reason")?.getAttribute("title")).toBe(
+    "superseded",
+  );
+});

@@ -284,6 +284,7 @@ func TestAnswerQuestionRelevanceOnlyForRerankedPrefix(t *testing.T) {
 		f.fenceVersions = append(f.fenceVersions, version)
 		f.results = append(f.results, api.DocumentSearchResult{VaultUID: "00000000-0000-4000-8000-000000000001", NodeID: int64(i), ContentVersionID: version, Path: fmt.Sprintf("/example-%d", i), Rank: i, LexicalRank: i, Excerpt: "example", Score: score, Evidence: []api.DocumentEvidenceReference{{Kind: "rendition_segment", BuildID: strings.Repeat("a", 64), SegmentID: "segment-a"}}})
 	}
+	f.results[0].RerankRelevance = new(providerScore)
 	session := func(ctx context.Context, fn func(context.Context, answerClient) error) error { return fn(ctx, f) }
 	out, _, err := answerQuestion(context.Background(), session, []byte(`{"question":"example","rerank":true}`))
 	if err != nil || len(out.Passages) != 2 || out.Passages[0].Relevance == nil || *out.Passages[0].Relevance != providerScore || out.Passages[1].Relevance != nil {

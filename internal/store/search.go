@@ -966,6 +966,10 @@ func liveSearchScopeSQL(filterSQL string, filterArgs []any) (string, []any) {
 		WHERE n.kind='file' AND n.trashed_at IS NULL AND cv.version_id IS NOT NULL ` + filterSQL, filterArgs
 }
 
+func liveSearchScopeSQLForBackend(opts SearchOptions, postgres bool, offset int) (string, []any) {
+	return liveSearchScopeSQL(searchFilterSQL(opts, postgres, offset))
+}
+
 // currentEmbeddingHeadsSQL keeps coverage and semantic retrieval on the same
 // current-source, binding and rendition authority.
 func currentEmbeddingHeadsSQL() string {

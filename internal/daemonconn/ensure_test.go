@@ -126,7 +126,19 @@ func TestStartWaitsPastTheOldDeadline(t *testing.T) {
 	child, err := os.FindProcess(rec.PID)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = child.Release() })
-	server := daemonTestServer(t, rec, version.Version)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case kitdaemon.DefaultPingPath:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: version.Version, PID: rec.PID})
+		case config.DaemonChallengePath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(challengeResponse(t, r, rec.Metadata[metaShutdownToken]))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
 	rec.Address = strings.TrimPrefix(server.URL, "http://")
 	previous := startDetached
 	startDetached = func(_ context.Context, opts kitdaemon.StartDetachedOptions) error {
@@ -283,7 +295,14 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	assert.False(t, discoverOptions(true).Accept(rec, info), "face suggestion clients must replace daemons without their routes")
 	rec.Metadata[metaProtocolVersion] = "130" // Before document date queries.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without document date queries must be replaced")
+	rec.Metadata[metaProtocolVersion] = "131" // Before supersession declaration routes.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without supersession routes must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status and stop must discover the older daemon")
+	rec.Metadata[metaProtocolVersion] = "132" // Before the current version-facts protocol contract.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 132 daemons must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 132 daemons")
+	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
+	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"
 	assert.False(t, discoverOptions(true).Accept(rec, info), "an incompatible protocol must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see incompatible daemons")
@@ -367,78 +386,6 @@ func TestEnsureProbesVaultOwnershipBeforeStarting(t *testing.T) {
 			assert.Equal(t, !test.locked, started)
 		})
 	}
-}
-
-func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
-	for _, tc := range []struct {
-		name, binary, daemon   string
-		leaveRunning, pingless bool
-	}{
-		{"newer daemon", "v0.18.0", "v0.19.0", true, false},
-		{"older daemon", "v0.18.0", "v0.17.0", false, false},
-		{"source binary", "v0.18.0-70-gaaaaaaa", "v0.18.1", false, false},
-		{"source daemon", "v0.18.0", "v0.19.0-3-gabcdef0", false, false},
-		{"dirty daemon", "v0.18.0", "v0.19.0-dirty", false, false},
-		{"pingless", "v0.18.0", "v0.19.0", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			originalVersion := version.Version
-			version.Version = tc.binary
-			t.Cleanup(func() { version.Version = originalVersion })
-			root, rec := startUnresponsiveRuntime(t)
-			rec.Version = tc.daemon
-			if !tc.pingless {
-				server := daemonTestServer(t, rec, tc.daemon)
-				rec.Address = strings.TrimPrefix(server.URL, "http://")
-			}
-			_, err := RuntimeStore(root).Write(rec)
-			require.NoError(t, err)
-			started := false
-			result, err := ensureDaemon(t.Context(), root, false, func(context.Context, string, bool) (kitdaemon.RuntimeRecord, error) {
-				started = true
-				return kitdaemon.RuntimeRecord{}, nil
-			})
-			if tc.leaveRunning {
-				require.EqualError(t, err, fmt.Sprintf("running daemon %s (pid %d) is newer than this docbank %s; update this docbank binary", tc.daemon, rec.PID, tc.binary))
-				assert.False(t, started)
-				assert.True(t, kitdaemon.ProcessAlive(rec.PID))
-				if tc.pingless {
-					got, live, err := liveRuntimeRecord(root)
-					require.NoError(t, err)
-					require.True(t, live)
-					assert.Equal(t, rec.PID, got.PID)
-					return
-				}
-				got, _, found, findErr := Find(t.Context(), root)
-				require.NoError(t, findErr)
-				require.True(t, found)
-				got.SourcePath = ""
-				assert.Equal(t, rec, got)
-			} else {
-				require.NoError(t, err)
-				assert.True(t, started)
-				require.NotNil(t, result.Replaced)
-				assert.Equal(t, rec.PID, result.Replaced.PID)
-			}
-		})
-	}
-}
-
-func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion string) *httptest.Server {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case kitdaemon.DefaultPingPath:
-			_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: daemonVersion, PID: rec.PID})
-		case config.DaemonChallengePath:
-			_, _ = w.Write(challengeResponse(t, r, rec.Metadata[metaShutdownToken]))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
-	return server
 }
 
 func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {

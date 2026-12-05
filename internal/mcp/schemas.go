@@ -228,7 +228,7 @@ func findPeopleSchemas() (schema, schema) {
 func personSchemaProperties() schema {
 	return schema{
 		personIDField: uuidSchema(), "display_name": stringSchema(document.MaxPersonDisplayNameBytes), "origin": stringSchema(64),
-		"state": stringSchema(64), schemaRevisionField: integerSchema(1, 0), "created_at": dateTimeSchema(),
+		schemaStateField: stringSchema(64), schemaRevisionField: integerSchema(1, 0), "created_at": dateTimeSchema(),
 		"updated_at": dateTimeSchema(), "reached_through_person_id": uuidSchema(),
 	}
 }
@@ -392,7 +392,7 @@ func batesAllocationProperties() schema {
 }
 
 func batesAllocationRequired() []string {
-	return []string{allocationIDField, "namespace_id", "snapshot_id", "recipe_sha256", schemaStateField,
+	return []string{"allocation_id", "namespace_id", "snapshot_id", "recipe_sha256", schemaStateField,
 		"start_sequence", "end_sequence", "labels", schemaCreatedAtField}
 }
 
@@ -429,7 +429,7 @@ func reserveBatesRangeSchemas() (schema, schema) {
 }
 
 func getBatesAllocationSchemas() (schema, schema) {
-	return rootObjectSchema(schema{allocationIDField: uuidSchema()}, allocationIDField), batesAllocationOutputSchema()
+	return rootObjectSchema(schema{"allocation_id": uuidSchema()}, "allocation_id"), batesAllocationOutputSchema()
 }
 
 func batesExportPageReceiptSchema() schema {
@@ -444,7 +444,7 @@ func batesExportProperties() schema {
 	allocation := objectSchema(batesAllocationProperties(), batesAllocationRequired()...)
 	return schema{
 		"recipe": schema{"type": "object"}, "allocation": allocation, "namespace": batesNamespaceSchema(),
-		"artifact_id": uuidSchema(), allocationIDField: uuidSchema(), "blob_sha256": sha256Schema(),
+		"artifact_id": uuidSchema(), "allocation_id": uuidSchema(), "blob_sha256": sha256Schema(),
 		"size": integerSchema(1, 0), "media_type": schema{"type": "string", jsonSchemaConst: batesExportMediaType},
 		"page_count": integerSchema(1, maxBatesLabels), "recipe_sha256": sha256Schema(),
 		"manifest_sha256": sha256Schema(), schemaStateField: schema{"type": "string", jsonSchemaConst: "verified"},
@@ -454,7 +454,7 @@ func batesExportProperties() schema {
 
 func batesExportOutputSchema() schema {
 	return rootObjectSchema(withPrivateCache(batesExportProperties()), cacheRequired(
-		"artifact_id", allocationIDField, "blob_sha256", "size", "media_type", "page_count",
+		"artifact_id", "allocation_id", "blob_sha256", "size", "media_type", "page_count",
 		"recipe_sha256", "manifest_sha256", schemaStateField, schemaCreatedAtField, "pages")...)
 }
 
@@ -481,18 +481,18 @@ func batesRecipeSchema() schema {
 func listBatesExportsSchemas() (schema, schema) {
 	input := rootObjectSchema(schema{"after": uuidSchema(), schemaLimitField: integerSchema(1, maxBatesLabels)})
 	output := rootObjectSchema(withPrivateCache(schema{
-		"items": arraySchema(objectSchema(batesExportProperties(), "artifact_id", allocationIDField, "blob_sha256", "size", "media_type", "page_count", "recipe_sha256", "manifest_sha256", schemaStateField, schemaCreatedAtField, "pages"), maxBatesLabels),
+		"items": arraySchema(objectSchema(batesExportProperties(), "artifact_id", "allocation_id", "blob_sha256", "size", "media_type", "page_count", "recipe_sha256", "manifest_sha256", schemaStateField, schemaCreatedAtField, "pages"), maxBatesLabels),
 		"total": integerSchema(0, 0), "next_after": uuidSchema(),
 	}), cacheRequired("items", "total")...)
 	return input, output
 }
 
 func getBatesExportSchemas() (schema, schema) {
-	return rootObjectSchema(schema{allocationIDField: uuidSchema()}, allocationIDField), batesExportOutputSchema()
+	return rootObjectSchema(schema{"allocation_id": uuidSchema()}, "allocation_id"), batesExportOutputSchema()
 }
 
 func publishBatesExportSchemas() (schema, schema) {
-	return rootObjectSchema(schema{allocationIDField: uuidSchema(), "recipe": batesRecipeSchema()}, allocationIDField, "recipe"), batesExportOutputSchema()
+	return rootObjectSchema(schema{"allocation_id": uuidSchema(), "recipe": batesRecipeSchema()}, "allocation_id", "recipe"), batesExportOutputSchema()
 }
 
 func findBatesExportsSchemas() (schema, schema) {
@@ -513,12 +513,12 @@ func findBatesExportsSchemas() (schema, schema) {
 		"package_record_id": sha256Schema(),
 	}, "kind", "occurrence_id")
 	candidate := objectSchema(schema{
-		"artifact_id": uuidSchema(), allocationIDField: uuidSchema(), "snapshot_id": uuidSchema(),
+		"artifact_id": uuidSchema(), "allocation_id": uuidSchema(), "snapshot_id": uuidSchema(),
 		"blob_sha256": sha256Schema(), "size": integerSchema(1, 0), "media_type": schema{"type": "string", jsonSchemaConst: batesExportMediaType},
 		"page_count": integerSchema(1, 1_000_000), "manifest_sha256": sha256Schema(), schemaStateField: enumSchema("verified"),
 		schemaCreatedAtField: dateTimeSchema(), "evidence": arraySchema(evidence, maxBatesCandidateEvidence),
 		"evidence_truncated": booleanSchema(), "evidence_cursor": stringSchema(maxCursorCharacters),
-	}, "artifact_id", allocationIDField, "snapshot_id", "blob_sha256", "size", "media_type", "page_count", "manifest_sha256", schemaStateField, schemaCreatedAtField, "evidence", "evidence_truncated")
+	}, "artifact_id", "allocation_id", "snapshot_id", "blob_sha256", "size", "media_type", "page_count", "manifest_sha256", schemaStateField, schemaCreatedAtField, "evidence", "evidence_truncated")
 	return input, rootObjectSchema(withPrivateCache(schema{
 		"items": arraySchema(candidate, 250), "next_cursor": stringSchema(maxCursorCharacters),
 	}), cacheRequired("items")...)
@@ -534,16 +534,16 @@ func selectorExcludes(fields ...string) schema {
 
 func exportBatesFileSchemas() (schema, schema) {
 	return rootObjectSchema(schema{
-			allocationIDField: uuidSchema(), "destination_path": schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
+			"allocation_id": uuidSchema(), "destination_path": schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
 			"overwrite":        booleanSchema(),
 			"preparation_path": schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
 			"masks_path":       schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
 			"review_path":      schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
-		}, allocationIDField, "destination_path", "overwrite"), rootObjectSchema(withPrivateCache(schema{
-			allocationIDField: uuidSchema(), "artifact_id": uuidSchema(), "destination_path": stringSchema(maxPathCharacters),
+		}, "allocation_id", "destination_path", "overwrite"), rootObjectSchema(withPrivateCache(schema{
+			"allocation_id": uuidSchema(), "artifact_id": uuidSchema(), "destination_path": stringSchema(maxPathCharacters),
 			"blob_sha256": sha256Schema(), "manifest_sha256": sha256Schema(), "size": integerSchema(1, 512<<20), "verification": enumSchema("recorded_bytes_and_numbers", "masks_text_and_numbers", "stamped_labels"),
 			schemaStateField: enumSchema("published", "published_durability_unknown"),
-		}), cacheRequired(allocationIDField, "artifact_id", "destination_path", "blob_sha256", "manifest_sha256", "size", "verification", schemaStateField)...)
+		}), cacheRequired("allocation_id", "artifact_id", "destination_path", "blob_sha256", "manifest_sha256", "size", "verification", schemaStateField)...)
 }
 
 func exportLoadFilePackageSchemas() (schema, schema) {
@@ -610,7 +610,7 @@ func fenceInputProperties() schema {
 			"tag_id":          uuidSchema(),
 			"mime_type":       stringSchema(255),
 			"under_node_id":   integerSchema(1, 0),
-			"under_path":      schema{"type": "string", "minLength": 1, "maxLength": store.MaxSearchUnderPathBytes, "pattern": "^/"},
+			"under_path":      schema{"type": "string", "maxLength": maxPathCharacters, "pattern": "^/"},
 			"modified_since":  dateTimeSchema(),
 			"modified_before": dateTimeSchema(),
 		}),
@@ -684,6 +684,24 @@ func searchCoverageSchema() schema {
 	}, "binding_required", "scoped_documents", "complete_documents", schemaStateField)
 }
 
+func calendarDateSchema() schema {
+	return schema{"type": "string", "format": "date", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+}
+
+func searchResultValiditySchema() schema {
+	successor := objectSchema(schema{
+		"node_id":        integerSchema(1, 0),
+		"path":           schema{"type": "string", "minLength": 2, "maxLength": maxPathCharacters, "pattern": "^/"},
+		"effective_from": calendarDateSchema(),
+	}, "node_id", "path")
+	return objectSchema(schema{
+		"state":          enumSchema("current", "superseded", "expired", "not_yet_effective"),
+		"superseded_by":  arraySchema(successor, 16),
+		"effective_from": calendarDateSchema(),
+		"effective_to":   calendarDateSchema(),
+	}, "state", "superseded_by")
+}
+
 func searchDocumentsSchemas() (schema, schema) {
 	properties := fenceInputProperties()
 	properties["query"] = schema{"type": "string", "minLength": 1, "maxLength": 8192}
@@ -692,6 +710,7 @@ func searchDocumentsSchemas() (schema, schema) {
 	properties["profile"] = schema{"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z][a-z0-9_-]*$"}
 	properties["binding_id"] = stringSchema(128)
 	properties["explain"] = booleanSchema()
+	properties["as_of"] = calendarDateSchema()
 	properties["rerank"] = booleanSchema()
 	input := rootObjectSchema(properties, "query")
 	// Keep the exactly-one-scope rule without a root oneOf, which Anthropic rejects.
@@ -699,6 +718,7 @@ func searchDocumentsSchemas() (schema, schema) {
 	input["then"] = schema{"not": schema{"required": []string{"filters"}}}
 	input["else"] = schema{"required": []string{"filters"}}
 	result := objectSchema(schema{
+		"validity":           searchResultValiditySchema(),
 		"node_id":            integerSchema(1, 0),
 		"content_version_id": uuidSchema(),
 		"rank":               integerSchema(1, 100),
@@ -710,6 +730,7 @@ func searchDocumentsSchemas() (schema, schema) {
 	}, "node_id", "content_version_id", "rank", "score", "path", "evidence_ids")
 	output := rootObjectSchema(withPrivateCache(schema{
 		"profile":              stringSchema(128),
+		"as_of":                calendarDateSchema(),
 		schemaVaultIDField:     uuidSchema(),
 		"fence":                fenceAuthoritySchema(),
 		"fence_fingerprint":    fenceFingerprintSchema(),
@@ -897,9 +918,8 @@ func getProcessingCoverageSchemas() (schema, schema) {
 	output := rootObjectSchema(withPrivateCache(schema{
 		"vault_id": uuidSchema(), "content_version_ids": arraySchema(uuidSchema(), 4096),
 		"profile_fingerprint": sha256Schema(), schemaStateField: stringSchema(64), "coverage": arraySchema(class, 65),
-		"pages_without_text":        arraySchema(objectSchema(schema{versionField: uuidSchema(), "pages": arraySchema(integerSchema(1, 0), 5000)}, versionField, "pages"), 4096),
-		"page_coverage":             enumSchema("partial"),
-		"page_coverage_unavailable": booleanSchema(),
+		"pages_without_text": arraySchema(objectSchema(schema{versionField: uuidSchema(), "pages": arraySchema(integerSchema(1, 0), 5000)}, versionField, "pages"), 4096),
+		"page_coverage":      enumSchema("partial"), "page_coverage_unavailable": booleanSchema(),
 	}), cacheRequired("vault_id", "content_version_ids", "profile_fingerprint", schemaStateField, "coverage")...)
 	return input, output
 }

@@ -404,6 +404,7 @@ var backendByteStringColumns = map[string][]string{
 	"media_input_artifacts":      {"source_id", "source_version_id", "occurrence_id", "input_id", "origin", "provider", "language"},
 	"media_source_versions":      {"source_id", "source_version_id"},
 	"person_document_assertions": {"note"},
+	"node_supersessions":         {"note"},
 	"document_people":            {"raw_label", "evidence_id"},
 	"mailbox_archives":           {"description", "id", "owner"},
 	"media_sources":              {"provider", "origin_scope", "source_id"},

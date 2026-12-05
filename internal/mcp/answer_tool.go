@@ -312,12 +312,12 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 	if result.report.Truncated {
 		out.CoverageReasons = append(out.CoverageReasons, "retrieval_truncated")
 	}
-	for index, item := range result.report.Results {
+	for _, item := range result.report.Results {
 		ids, err := encodeSearchEvidenceIDs(item.Evidence)
 		if err != nil {
 			return answerOutput{}, nil, err
 		}
-		relevance := searchRerankRelevance(item, index, result.report.Reranking)
+		relevance := item.RerankRelevance
 		if answerContentExcerpt(item) {
 			out.Passages = append(out.Passages, AnswerPassage{NodeID: item.NodeID, ContentVersionID: item.ContentVersionID, Path: item.Path, Rank: item.Rank, Text: item.Excerpt, TextBytes: len(item.Excerpt), EvidenceIDs: ids, Relevance: relevance})
 		} else {

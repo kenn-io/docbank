@@ -232,6 +232,7 @@
     match?: generated.SearchHitMatch;
     excerpt?: string;
     evidence?: string[];
+    validity?: generated.DocumentResultValidity;
     naturalMode?: NaturalSearchMode;
   };
   type Snapshot = {
@@ -2884,6 +2885,7 @@
         path: node.path || result.path,
         excerpt: result.excerpt || "",
         evidence: evidenceKindLabels(result.evidence.map((item) => item.kind)),
+        validity: result.validity,
         naturalMode,
       };
       hydrated.push(row);
@@ -3124,6 +3126,22 @@
   function matchExcerpt(row: Row): string {
     const text = row.excerpt?.trim() ?? "";
     return row.naturalMode && text !== row.node.name && text !== row.path ? text : "";
+  }
+
+  function validityReason(
+    validity: generated.DocumentResultValidity | undefined,
+    fullPaths = false,
+  ): string {
+    switch (validity?.state) {
+      case "superseded":
+        return `superseded by ${validity.superseded_by.map((next) => (fullPaths ? next.path : next.path.slice(next.path.lastIndexOf("/") + 1))).join(", ")}`;
+      case "expired":
+        return "expired";
+      case "not_yet_effective":
+        return "not yet effective";
+      default:
+        return "";
+    }
   }
 
   function navigateResults(direction: "previous" | "next"): void {
@@ -5515,6 +5533,8 @@
                                 folder={parentPath(row.path)}
                                 mime={row.node.mime_type}
                                 excerpt={matchExcerpt(row)}
+                                validityReason={validityReason(row.validity)}
+                                validityReasonTitle={validityReason(row.validity, true)}
                               />
                             {:else}
                               <span class="document-name">

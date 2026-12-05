@@ -21,6 +21,9 @@ var migrationFiles embed.FS
 var migrationName = regexp.MustCompile(`^[0-9]{6}_[a-z0-9_]+\.up\.sql$`)
 var migrations, migrationLoadErr = loadMigrations(migrationFiles)
 
+// SchemaVersion is the current PostgreSQL catalog migration version.
+var SchemaVersion = len(migrations)
+
 type migration struct {
 	name, ddl, fingerprint string
 }
@@ -59,10 +62,10 @@ func loadMigrations(files fs.FS) ([]migration, error) {
 func checkMigrationState(installed schemaIdentity, chain []migration, requireCurrent bool) error {
 	version := installed.version
 	if version < 1 || version > len(chain) {
-		return fmt.Errorf("postgres metadata schema version %d is outside this build's supported range 1–%d", version, len(chain))
+		return fmt.Errorf("postgres metadata schema version %d is outside this build's supported range 1–%d; recreate this schema or restore a compatible backup", version, len(chain))
 	}
 	if installed.fingerprint != chain[version-1].fingerprint {
-		return fmt.Errorf("postgres metadata migration history differs at version %d; use a matching build or restore a compatible backup", version)
+		return fmt.Errorf("postgres metadata migration history differs at version %d; recreate this schema, use a matching build, or restore a compatible backup", version)
 	}
 	if requireCurrent && version != len(chain) {
 		return fmt.Errorf("postgres metadata schema is at version %d; run setup as the schema owner to upgrade to version %d", version, len(chain))

@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/pgtest"
+	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
 func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
@@ -82,10 +84,7 @@ func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
 			t.Helper()
 			fixture := newFaceDetectionTestFixture(t)
 			require.NoError(t, fixture.scan("b1",
-				document.FaceObservation{
-					Box:  document.FaceBox{X: .1, Y: .1, Width: .2, Height: .2},
-					Roll: new(0.0), Facing: new(.9), EyesOpen: new(true), Smile: new(false),
-				},
+				document.FaceObservation{Box: document.FaceBox{X: .1, Y: .1, Width: .2, Height: .2}, Roll: new(0.0), Facing: new(.9), EyesOpen: new(true), Smile: new(false)},
 				document.FaceObservation{Box: document.FaceBox{X: .7, Y: .7, Width: .2, Height: .2}},
 			))
 			return fixture.s
@@ -108,15 +107,9 @@ func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
 			person, identity := addTestPersonIdentity(t, s, person, "email", "person@example.test", "enrollment")
 			operationID, err := newUUIDv4()
 			require.NoError(t, err)
-			_, err = s.SplitPerson(t.Context(), PersonSplitRequest{
-				PersonID: person.PersonID, OperationID: operationID, DisplayName: "Other Person",
-				Revision: person.Revision, IdentityIDs: []string{identity.IdentityID},
-			})
+			_, err = s.SplitPerson(t.Context(), PersonSplitRequest{PersonID: person.PersonID, OperationID: operationID, DisplayName: "Other Person", Revision: person.Revision, IdentityIDs: []string{identity.IdentityID}})
 			require.NoError(t, err)
-			_, err = s.SetCustodian(t.Context(), CustodianRequest{
-				Scope:    CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID},
-				RawLabel: "Example Person", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1,
-			})
+			_, err = s.SetCustodian(t.Context(), CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID}, RawLabel: "Example Person", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1})
 			require.NoError(t, err)
 			return s
 		},
@@ -131,11 +124,11 @@ func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
 	for name, seed := range retainedMetadataCatalogSeeds() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			setup, owner, login := newTemplateDatabase(t)
+			setup, owner := pgtest.NewDatabase(t)
 			source := seed(t)
 			target, err := source.Mkdir(t.Context(), source.RootID(), "Audited")
 			require.NoError(t, err)
-			destination := openPostgresStore(t, owner, login)
+			destination := newPostgresSchemaStore(t, setup, pgschema.Config{Schema: "documents", SchemaOwner: owner})
 			destination.vaultID = source.vaultID
 			_, err = setup.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET vault_uid=$1`, source.vaultID)
 			require.NoError(t, err)
@@ -162,8 +155,8 @@ func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
 func checkAuditEnrollmentFreshPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	_, owner, login := newTemplateDatabase(t)
-	s := openPostgresStore(t, owner, login)
+	setup, owner := pgtest.NewDatabase(t)
+	s := newPostgresSchemaStore(t, setup, pgschema.Config{Schema: "documents", SchemaOwner: owner})
 	plan, err := s.PreviewInitialAudit(t.Context(), s.RootID(), "cli", nil)
 	require.NoError(t, err)
 	status, err := s.EnableInitialAudit(t.Context(), plan)
@@ -176,8 +169,8 @@ func checkAuditEnrollmentFreshPostgres(t *testing.T) {
 func checkAuditEnrollmentChangedPreviewPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	setup, owner, login := newTemplateDatabase(t)
-	destination := openPostgresStore(t, owner, login)
+	setup, owner := pgtest.NewDatabase(t)
+	destination := newPostgresSchemaStore(t, setup, pgschema.Config{Schema: "documents", SchemaOwner: owner})
 	source := newTestStore(t)
 	source.vaultID = destination.vaultID
 	_, err := source.writeDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.vaultID)
@@ -214,8 +207,8 @@ func checkAuditEnrollmentChangedPreviewPostgres(t *testing.T) {
 func checkAuditEnrollmentPhotoReceiptPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	setup, owner, login := newTemplateDatabase(t)
-	destination := openPostgresStore(t, owner, login)
+	setup, owner := pgtest.NewDatabase(t)
+	destination := newPostgresSchemaStore(t, setup, pgschema.Config{Schema: "documents", SchemaOwner: owner})
 	source := newTestStore(t)
 	source.vaultID = destination.vaultID
 	_, err := source.writeDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.vaultID)
@@ -235,10 +228,10 @@ func checkAuditEnrollmentPhotoReceiptPostgres(t *testing.T) {
 	require.NoError(t, err)
 	afterJSON, err := json.Marshal(receipt.afterState(), json.Deterministic(true))
 	require.NoError(t, err)
-	lookup, err := photoReceiptQueryJSON("authored", string(afterJSON))
+	queryJSON, err := photoReceiptQueryJSON("authored", string(afterJSON))
 	require.NoError(t, err)
 	_, err = setup.ExecContext(t.Context(), `UPDATE documents.photo_change_receipts
- SET before_json=$1,after_json=$2,query_json=$3 WHERE receipt_id=$4`, string(beforeJSON), string(afterJSON), lookup, receipt.ReceiptID)
+ SET before_json=$1,after_json=$2,query_json=$3 WHERE receipt_id=$4`, string(beforeJSON), string(afterJSON), queryJSON, receipt.ReceiptID)
 	require.NoError(t, err)
 
 	_, err = destination.EnableInitialAudit(t.Context(), plan)

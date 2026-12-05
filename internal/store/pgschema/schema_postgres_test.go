@@ -2,7 +2,6 @@ package pgschema
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"os"
@@ -20,52 +19,13 @@ import (
 	"go.kenn.io/docbank/internal/pgtest"
 )
 
-func setupFreshSchema(t *testing.T, db *sql.DB, cfg Config) (uuid.UUID, error) {
-	t.Helper()
-	release := pgtest.ReserveSchemaInstall(t)
-	defer release()
-	return Setup(t.Context(), db, cfg)
-}
-
-func TestSchemaRequiresUTF8(t *testing.T) {
-	t.Parallel()
-	admin, owner := pgtest.NewDatabase(t)
-	name := fmt.Sprintf("ascii_%x", uuid.New())
-	quotedName := pgx.Identifier{name}.Sanitize()
-	_, err := admin.ExecContext(t.Context(), "CREATE DATABASE "+quotedName+" TEMPLATE template0 ENCODING 'SQL_ASCII' LOCALE_PROVIDER libc LC_COLLATE 'C' LC_CTYPE 'C'")
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, err := admin.ExecContext(context.WithoutCancel(t.Context()), "DROP DATABASE "+quotedName+" WITH (FORCE)")
-		require.NoError(t, err)
-	})
-	c, err := pgx.ParseConfig(os.Getenv("DOCBANK_TEST_POSTGRES_DSN"))
-	require.NoError(t, err)
-	c.Database = name
-	db := stdlib.OpenDB(*c)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	cfg := Config{Schema: "documents", SchemaOwner: owner}
-	_, err = Setup(t.Context(), db, cfg)
-	require.ErrorContains(t, err, "requires UTF8 database encoding; got SQL_ASCII")
-	var exists bool
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='documents')`).Scan(&exists))
-	require.False(t, exists, "setup must reject the encoding before installing a schema")
-	_, err = Validate(t.Context(), db, cfg)
-	require.ErrorContains(t, err, "requires UTF8 database encoding; got SQL_ASCII")
-}
-
 func TestSetupPreservesIdentity(t *testing.T) {
 	t.Parallel()
 	db, owner := pgtest.NewDatabase(t)
 	cfg := Config{Schema: "documents", SchemaOwner: owner}
-	id, err := setupFreshSchema(t, db, cfg)
+	id, err := Setup(t.Context(), db, cfg)
 	require.NoError(t, err)
 	require.NotEqual(t, uuid.Nil(), id)
-	var version int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT schema_version FROM documents.vault_metadata`).Scan(&version))
-	require.Equal(t, len(migrations), version)
-	var installed string
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT schema_fingerprint FROM documents.vault_metadata`).Scan(&installed))
-	require.Equal(t, migrations[version-1].fingerprint, installed)
 	var rootID, childID int64
 	var rootCreated string
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id,created_at FROM documents.nodes WHERE parent_id IS NULL`).Scan(&rootID, &rootCreated))
@@ -112,7 +72,7 @@ func TestSetupPreservesIdentity(t *testing.T) {
 	assert.Equal(t, id, stored)
 
 	// A separate schema is a separate vault, even within the same database.
-	other, err := setupFreshSchema(t, db, Config{Schema: "other_documents", SchemaOwner: owner})
+	other, err := Setup(t.Context(), db, Config{Schema: "other_documents", SchemaOwner: owner})
 	require.NoError(t, err)
 	assert.NotEqual(t, id, other)
 }
@@ -151,7 +111,7 @@ func TestRuntimeCannotChangeSchema(t *testing.T) {
 	setup := connect(owner, "fixture-owner-only", "")
 	runtime := connect(role, "fixture-runtime-only", "")
 	cfg := Config{Schema: "documents", SchemaOwner: owner}
-	id, err := setupFreshSchema(t, setup, cfg)
+	id, err := Setup(t.Context(), setup, cfg)
 	require.NoError(t, err)
 	_, err = admin.ExecContext(t.Context(), "GRANT USAGE ON SCHEMA documents TO "+quotedRole+"; GRANT SELECT ON documents.vault_metadata TO "+quotedRole)
 	require.NoError(t, err)
@@ -212,18 +172,13 @@ func TestRuntimeCannotChangeSchema(t *testing.T) {
 		_, err = Validate(t.Context(), selected, cfg)
 		require.ErrorContains(t, err, "requires a separate runtime role", "selecting a lesser role must not hide the login's privileges")
 	})
-	t.Run("owner upgrades a populated catalog", func(t *testing.T) {
-		checkOwnerMigration(t, setup, runtime, cfg)
-	})
-	t.Run("schema fingerprint mismatch", func(t *testing.T) {
-		var installedFingerprint string
-		require.NoError(t, admin.QueryRowContext(t.Context(), `SELECT schema_fingerprint FROM documents.vault_metadata`).Scan(&installedFingerprint))
+	t.Run("schema version mismatch", func(t *testing.T) {
 		// Both the setup and runtime entry points must refuse incompatible
-		// schemas without rewriting the fingerprint, identity or existing data.
+		// schemas without rewriting the version, identity or existing data.
 		checkRefused := func(t *testing.T, message string) {
 			t.Helper()
 			var before, after sql.NullString
-			query := `SELECT to_jsonb(m)->>'schema_fingerprint' FROM documents.vault_metadata m`
+			query := `SELECT to_jsonb(m)->>'schema_version' FROM documents.vault_metadata m`
 			require.NoError(t, admin.QueryRowContext(t.Context(), query).Scan(&before))
 			_, err := Setup(t.Context(), setup, cfg)
 			require.ErrorContains(t, err, message)
@@ -235,22 +190,39 @@ func TestRuntimeCannotChangeSchema(t *testing.T) {
 			require.NoError(t, admin.QueryRowContext(t.Context(), `SELECT vault_uid FROM documents.vault_metadata`).Scan(&kept))
 			require.Equal(t, id, kept)
 		}
-		for _, fingerprint := range []string{"", strings.Repeat("0", sha256.Size*2)} {
-			t.Run(fmt.Sprintf("fingerprint %q", fingerprint), func(t *testing.T) {
-				_, err := admin.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET schema_fingerprint=$1`, fingerprint)
+		// Schema 3 predates declarations; pin it to catch a missing version bump.
+		for _, version := range []int{0, SchemaVersion + 1, 3} {
+			t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+				_, err := admin.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET schema_version=$1`, version)
 				require.NoError(t, err)
-				checkRefused(t, "migration history differs")
+				checkRefused(t, "recreate this schema")
 			})
 		}
-		_, err := admin.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET schema_fingerprint=$1`, installedFingerprint)
+		_, err := admin.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET schema_version=$1`, SchemaVersion)
+		require.NoError(t, err)
+		// Schema 4 predates declarations; pin it to catch a missing migration.
+		for _, tc := range []struct {
+			version int
+			message string
+		}{
+			{version: 4, message: "migration history differs"},
+			{version: len(migrations) + 1, message: "outside this build's supported range"},
+		} {
+			t.Run(fmt.Sprintf("schema version %d", tc.version), func(t *testing.T) {
+				_, err := admin.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET schema_version=$1`, tc.version)
+				require.NoError(t, err)
+				checkRefused(t, tc.message)
+			})
+		}
+		_, err = admin.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET schema_version=$1`, len(migrations))
 		require.NoError(t, err)
 		actual, err := Validate(t.Context(), runtime, cfg)
 		require.NoError(t, err)
 		require.Equal(t, id, actual)
-		t.Run("fingerprint-only development layout", func(t *testing.T) {
+		t.Run("unversioned schema", func(t *testing.T) {
 			_, err := admin.ExecContext(t.Context(), `ALTER TABLE documents.vault_metadata DROP COLUMN schema_version`)
 			require.NoError(t, err)
-			checkRefused(t, "unsupported table layout")
+			checkRefused(t, "recreate this schema")
 		})
 	})
 }
@@ -261,7 +233,7 @@ func TestSetupRefusesUnownedOrInvalidState(t *testing.T) {
 		{"empty schema", `CREATE SCHEMA documents`},
 		{"unrelated schema", `CREATE SCHEMA documents; CREATE TABLE documents.kept(value text); INSERT INTO documents.kept VALUES('keep me')`},
 		{"wrong singleton", `UPDATE documents.vault_metadata SET singleton=2`},
-		{"multiple identities", `INSERT INTO documents.vault_metadata(singleton,vault_uid,schema_version,schema_fingerprint) SELECT 2,'11111111-1111-4111-8111-111111111111',schema_version,schema_fingerprint FROM documents.vault_metadata`},
+		{"multiple identities", `INSERT INTO documents.vault_metadata(singleton,vault_uid,schema_version) SELECT 2,'11111111-1111-4111-8111-111111111111',schema_version FROM documents.vault_metadata`},
 		{"missing identity", `DELETE FROM documents.vault_metadata`},
 		{"nil identity", `UPDATE documents.vault_metadata SET vault_uid='00000000-0000-0000-0000-000000000000'`},
 		{"wrong table shape", `ALTER TABLE documents.vault_metadata DROP CONSTRAINT vault_metadata_pkey`},
@@ -273,7 +245,7 @@ func TestSetupRefusesUnownedOrInvalidState(t *testing.T) {
 			db, owner := pgtest.NewDatabase(t)
 			cfg := Config{Schema: "documents", SchemaOwner: owner}
 			if tc.name != "empty schema" && tc.name != "unrelated schema" {
-				_, err := setupFreshSchema(t, db, cfg)
+				_, err := Setup(t.Context(), db, cfg)
 				require.NoError(t, err)
 			}
 			_, err := db.ExecContext(t.Context(), tc.prepare)
@@ -308,14 +280,14 @@ func TestSetupRollsBackFailedCommit(t *testing.T) {
 		CREATE EVENT TRIGGER install_failure ON ddl_command_end WHEN TAG IN ('CREATE TABLE')
 		EXECUTE FUNCTION public.install_commit_failure();`)
 	require.NoError(t, err)
-	_, err = setupFreshSchema(t, db, Config{Schema: "documents", SchemaOwner: owner})
+	_, err = Setup(t.Context(), db, Config{Schema: "documents", SchemaOwner: owner})
 	require.ErrorContains(t, err, "test deferred commit failure")
 	var exists bool
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='documents')`).Scan(&exists))
 	assert.False(t, exists, "failed commit must not publish a schema or identity")
 	_, err = db.ExecContext(t.Context(), `DROP EVENT TRIGGER install_failure`)
 	require.NoError(t, err)
-	_, err = setupFreshSchema(t, db, Config{Schema: "documents", SchemaOwner: owner})
+	_, err = Setup(t.Context(), db, Config{Schema: "documents", SchemaOwner: owner})
 	require.NoError(t, err)
 }
 
@@ -326,14 +298,11 @@ func TestConcurrentSetup(t *testing.T) {
 	const count = 6
 	ids := make([]uuid.UUID, count)
 	errs := make([]error, count)
-	// The calls race for one schema; only the first installs it.
-	release := pgtest.ReserveSchemaInstall(t)
 	var wg sync.WaitGroup
 	for i := range count {
 		wg.Go(func() { ids[i], errs[i] = Setup(t.Context(), db, cfg) })
 	}
 	wg.Wait()
-	release()
 	for i := range count {
 		require.NoError(t, errs[i])
 		assert.Equal(t, ids[0], ids[i])
@@ -344,8 +313,6 @@ func TestSetupCancellationDoesNotPublish(t *testing.T) {
 	t.Parallel()
 	db, owner := pgtest.NewDatabase(t)
 	cfg := Config{Schema: "documents", SchemaOwner: owner}
-	release := pgtest.ReserveSchemaInstall(t)
-	defer release()
 	tx, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })

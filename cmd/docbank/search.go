@@ -42,9 +42,11 @@ var (
 	searchSimilarTo      string
 	searchVersion        string
 	searchRerank         bool
+	searchAsOf           string
 )
 
 type documentSearchCLIOptions struct {
+	AsOf              string
 	Mode              string
 	Profile           string
 	BindingID         string
@@ -85,7 +87,7 @@ var searchCmd = &cobra.Command{
 			if len(args) != 0 {
 				return usageError(errors.New("--similar-to does not accept query text"))
 			}
-			for _, flag := range []string{"mode", "explain", "rerank", "tag", "mime-type", "under", "modified-since", "modified-before", "source-present", "pdf-filter"} {
+			for _, flag := range []string{"mode", "explain", "rerank", "as-of", "tag", "mime-type", "under", "modified-since", "modified-before", "source-present", "pdf-filter"} {
 				if cmd.Flags().Changed(flag) {
 					return usageError(fmt.Errorf("--similar-to cannot be combined with --%s", flag))
 				}
@@ -124,6 +126,7 @@ var searchCmd = &cobra.Command{
 				return usageError(errors.New("--mode search cannot be combined with tag, MIME, directory, or time filters"))
 			}
 			options := documentSearchCLIOptions{
+				AsOf: searchAsOf,
 				Mode: searchMode, Profile: searchProfile, BindingID: searchBinding,
 				ContentVersionIDs: searchSourceVersions, Limit: searchLimit,
 				Explain: searchExplain, Rerank: searchRerank, JSON: searchJSON, Agent: searchAgent,
@@ -195,10 +198,19 @@ var searchCmd = &cobra.Command{
 		query := strings.Join(args, " ")
 		var automatic automaticSearchOutcome
 		if !cmd.Flags().Changed("mode") {
-			automatic, err = tryAutomaticSearch(cmd.Context(), c, query, searchLimit, opts)
+			automatic, err = tryAutomaticSearch(cmd.Context(), c, query, searchLimit, opts, searchAsOf)
 			if err != nil {
 				return err
 			}
+		}
+		if searchAsOf != "" && automatic.report == nil {
+			if automatic.err != nil {
+				return automatic.err
+			}
+			if automatic.reason != "" {
+				return fmt.Errorf("automatic search failed: %s", automatic.reason)
+			}
+			return usageError(errors.New("--as-of requires automatic hybrid search or explicit processing search"))
 		}
 		// Lexical search runs after query embedding, so folder hits added to a
 		// hybrid report are as current as its revalidated results.
@@ -316,9 +328,12 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 }
 
 func documentSearchFlagsChanged(cmd *cobra.Command) bool {
+	if cmd.Flags().Changed("as-of") && !cmd.Flags().Changed("mode") && searchProfile == "" && searchBinding == "" && len(searchSourceVersions) == 0 && !cmd.Flags().Changed("explain") && !cmd.Flags().Changed("rerank") {
+		return false
+	}
 	return (cmd.Flags().Changed("mode") && searchMode != "lexical") || cmd.Flags().Changed("profile") ||
 		cmd.Flags().Changed("binding") || cmd.Flags().Changed("source-version") ||
-		cmd.Flags().Changed("explain") || searchRerank
+		cmd.Flags().Changed("explain") || cmd.Flags().Changed("as-of") || searchRerank
 }
 
 func runSimilarSearch(cmd *cobra.Command, c *daemonconn.Connection, selector nodeSelector, version string, options documentSearchCLIOptions) (retErr error) {
@@ -437,6 +452,7 @@ func runDocumentSearch(cmd *cobra.Command, c *daemonconn.Connection, query strin
 		return err
 	}
 	report, err := c.SearchDocuments(cmd.Context(), api.DocumentSearchRequest{
+		AsOf:  options.AsOf,
 		Query: query, Mode: options.Mode, Limit: options.Limit, Profile: options.Profile,
 		BindingID: bindingID, Explain: options.Explain, Rerank: options.Rerank,
 		Fence: api.DocumentSourceFence{VaultUID: info.VaultID, ContentVersionIDs: options.ContentVersionIDs},
@@ -554,7 +570,7 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 	if len(report.Results) == 0 && len(folders) == 0 {
 		message := "no matches in the search scope"
 		if fenced {
-			message = "no matches among the selected document versions"
+			message = "no matches inside the source fence"
 		}
 		if _, err := fmt.Fprintln(out, message); err != nil {
 			return fmt.Errorf("writing empty document search result: %w", err)
@@ -565,7 +581,7 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 		_, _ = fmt.Fprintln(w, "RANK\tSCORE\tSELECTOR\tVERSION\tPATH\tEXCERPT")
 		for _, result := range report.Results {
 			_, _ = fmt.Fprintf(w, "%d\t%.6g\t%s\t%s\t%s\t%s\n", result.Rank, result.Score,
-				formatNodeSelector(result.NodeID), result.ContentVersionID, result.Path, result.Excerpt)
+				formatNodeSelector(result.NodeID), result.ContentVersionID, result.Path+documentValidityReason(result), result.Excerpt)
 		}
 		if err := w.Flush(); err != nil {
 			return fmt.Errorf("writing document search results: %w", err)
@@ -583,6 +599,13 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 		_, _ = fmt.Fprintln(out, "results truncated at the requested limit")
 	}
 	return nil
+}
+
+func documentValidityReason(result api.DocumentSearchResult) string {
+	if reason := result.Validity.Reason(); reason != "" {
+		return " (" + searchAgentText(reason) + ")"
+	}
+	return ""
 }
 
 func writeDocumentSearchHeader(cmd *cobra.Command, report api.DocumentSearchReport) {
@@ -626,6 +649,7 @@ func writeFolderSearchHits(cmd *cobra.Command, folders []api.SearchHit, separate
 func init() {
 	searchCmd.Flags().StringVar(&searchPDFFilter, "pdf-filter", "", "e.g. pdf_has_javascript:true")
 	searchCmd.Flags().BoolVar(&searchSourcePresent, "source-present", false, "exclude documents whose watched source is known missing")
+	searchCmd.Flags().StringVar(&searchAsOf, "as-of", "", "evaluate validity on YYYY-MM-DD")
 	searchCmd.Flags().StringVar(&searchSimilarTo, "similar-to", "", "find similar files using the stored embedding of id:N or /path")
 	searchCmd.Flags().StringVar(&searchVersion, "version", "", "exact current source version for --similar-to")
 	searchCmd.Flags().IntVar(&searchLimit, "limit", defaultSearchLimit,

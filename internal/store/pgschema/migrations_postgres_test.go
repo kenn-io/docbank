@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/pgtest"
 )
 
+//nolint:unused // retained for the migration contract matrix when upgrade coverage is enabled.
 func checkOwnerMigration(t *testing.T, owner, runtime *sql.DB, cfg Config) {
 	t.Helper()
 	ctx := t.Context()
@@ -98,6 +99,7 @@ func checkOwnerMigration(t *testing.T, owner, runtime *sql.DB, cfg Config) {
 	require.NoError(t, err)
 }
 
+//nolint:unused // retained for migration rollback coverage.
 func appendTestMigrations(t *testing.T, statements ...string) []migration {
 	t.Helper()
 	files := fstest.MapFS{}
@@ -121,6 +123,11 @@ func TestNumberedMigrationsMatchCanonicalSchema(t *testing.T) {
 	_, err := Setup(ctx, db, fresh)
 	require.NoError(t, err)
 	require.NotEmpty(t, migrations)
+	// Schema version 5 predates document validity declarations. Keep that
+	// boundary explicit so the declaration migration cannot be folded backward.
+	require.GreaterOrEqual(t, len(migrations), 6)
+	require.Equal(t, "000006_document_validity_declarations.up.sql", migrations[5].name)
+	require.NotContains(t, migrations[4].ddl, "node_supersessions")
 	schema := pgx.Identifier{numbered.Schema}.Sanitize()
 	versionOne := strings.NewReplacer("{{schema}}", schema, "{{fingerprint}}", migrations[0].fingerprint)
 	_, err = db.ExecContext(ctx, "CREATE SCHEMA "+schema+";\n"+versionOne.Replace(migrations[0].ddl+"\n"+versionOneSeeds))

@@ -325,11 +325,13 @@ before answering. If inspection refuses the source,
 `rendition_ineligible_reason` names the reason, such as
 `unbounded_media_family`, `semantic_units_exceeded`, or
 `unsupported_media_type`, and starting the plan fails with
-`rendition_source_ineligible`. Locked PDFs are the exception: the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created.
+`rendition_source_ineligible`. Locked PDFs are the exception: when no
+configured password opens a PDF or no password file is configured, starting the
+plan creates a job that ends `failed` with `failure_code=pdf_password_required`.
 If the daemon refuses the configured password file, planning or starting
 returns 409 `rendition_operator_required` with the fixed detail
 `PDF passwords file can't be read; check media.pdf_passwords_file`, omitting
-the file's path. A working typed password is tried before the file. If inspection refuses the unlocked PDF, the 422 response includes `rendition_ineligible_reason` with the reason. Other operator-required errors use
+the file's path. Other operator-required errors use
 `document rendition requires operator intervention`.
 
 Each flow names the provider, capability, trust boundary, input classes, any
@@ -921,6 +923,52 @@ returns that same error. An index without an active generation returns
 selections still return `404 not_found`. Daemon protocol revision 123 requires
 these distinct errors for MCP profile selection.
 
+### Document validity declarations
+
+Owners can record that one live file replaces another, independently of content
+versions and provenance facts. These routes do not change search order.
+
+| Route | Behavior | Revision guarded by `If-Match` |
+| --- | --- | --- |
+| `PUT /nodes/{id}/supersedes/{predecessor_id}` | Declare that `{id}` replaces `{predecessor_id}`; body `{"note": "optional explanation"}` | Predecessor |
+| `DELETE /nodes/{id}/supersedes/{predecessor_id}` | Remove the link; no request body | Predecessor |
+| `PUT /nodes/{id}/effective-window` | Set `effective_from`, `effective_to`, or both | Node |
+| `DELETE /nodes/{id}/effective-window` | Clear the window; no request body | Node |
+| `GET /nodes/{id}/validity?as_of=YYYY-MM-DD` | Inspect the node, direct live links, window and evaluated standing | None |
+
+On `PUT /nodes/{id}/supersedes/{predecessor_id}`, omitting `note` or setting it
+to `null` preserves an existing declaration's note and defaults to empty for a
+new declaration. Set `note` to an empty string to clear it.
+
+Mutation responses contain `node` and `changed`, with an ETag matching the
+returned node revision. The receipt describes the guarded node: the predecessor
+for a link, or the node whose effective window changed.
+A changed declaration advances the guarded revision
+once. Repeating the same declaration, removing an absent link, or clearing an
+absent window leaves it unchanged, but still requires the current revision.
+Missing `If-Match` returns `428`; a malformed value returns `400`; a stale
+revision returns `412`.
+
+Dates are inclusive calendar dates in `YYYY-MM-DD` form. Omit a boundary to
+leave that end open; use DELETE to clear both. The inspection date defaults to
+the daemon host's local date and is echoed in `as_of`. The response `state` is
+`not_yet_effective` when the node's start is later than that date, then
+`superseded` when a live successor has started, then `expired` when the node's
+end has passed, otherwise `current`. An undated successor applies after the predecessor's own end date, or at every inspection date if that end is open, and sets `undated` to true. A successor whose effective window
+has ended still marks its predecessor superseded once its start applies, unless
+the predecessor is itself not yet effective.
+
+Declaring links requires distinct live file endpoints. Setting windows also requires a live file. Removing links and clearing windows accept trashed files. Notes may contain at most 1024
+UTF-8 bytes. Each node may have at most 16 direct predecessors and successors;
+cycles are rejected. Graph validation visits
+at most 4096 nodes and fails explicitly on overflow. Invalid
+declarations return `422` with code `invalid_supersession`. Links remain stored
+when an endpoint is trashed, but trashed successors do not change standing.
+Purging an endpoint removes its links. Audited vaults reject declaration
+mutations with `409` and code `audit_mutation_unsupported`.
+
+Optional `as_of` is a calendar date in `YYYY-MM-DD` form and defaults to today. The report returns the resolved `as_of`. Invalid dates return 422. Processing search ranks documents in force first after reranking and before applying the result limit. Out-of-force matches fill any remaining slots and include reasons. Reranking receives the candidate pool, bounded by the profile’s `MaxCandidates`, so its receipt may count candidates omitted from the returned page. Results with declarations include `validity` with `state`, optional `effective_from` and `effective_to`, and `superseded_by` objects containing `node_id`, `path`, and optional `effective_from`. Only direct, live successors within the fence or filtered scope count. Search does not traverse replacement chains. See [Search by effective date](../usage/search.md) for candidate bounds. This contract uses daemon protocol revision 132.
+
 For exact recording attribution, add `media_sources` with up to 4,096 distinct
 objects. Omitting it keeps ordinary search, while empty arrays and `null` are
 rejected. Each object names `source_id`, `source_version_id`, and
@@ -1005,8 +1053,7 @@ envelope. Common processing codes include:
 | 422 | `invalid_processing_consent_expiry`, `search_query_required`, `validation` | Invalid expiry, blank query, or request schema violation |
 | 422 | `semantic_unavailable` | The profile has no query-capable binding for semantic search, or no embeddings for hybrid search |
 | 422 | `rendition_failed` | Required rendition work failed |
-| 422 | `pdf_password_incorrect` | The supplied password does not open the PDF; no job or consent is created |
-| 422 | `rendition_source_ineligible` | Local inspection refuses to send this source to the rendition provider; the plan's `rendition_ineligible_reason` says why |
+| 422 | `rendition_source_ineligible` | Local inspection refuses to send this source to the rendition provider; the plan's `rendition_ineligible_reason` says why. A locked PDF that no configured password opens instead creates a job that ends `failed` with `failure_code=pdf_password_required` |
 | 404 | `not_found` | Requested node, version, binding, job, or active rendition is absent |
 | 503 | `processing_unavailable` | The processing service is not configured |
 | 500 | `processing_failed` | An otherwise unclassified processing failure |
@@ -1912,12 +1959,10 @@ Boxes use normalized coordinates in the EXIF-oriented preview before authored
 rotation. API-key clients can call every face route. Browser sessions can list
 faces, create boxed faces, mark an existing person or create a person by name
 in a whole photo, and name, clear, reject, or remove a face through
-revision-fenced `name`, `retract`, `reject`, or `dismiss` decisions. They can
+revision-fenced `name`, `retract`, `reject`, or `dismiss` decisions; they can
 also clear an existing whole-photo mark with `retract`, its `assertion_id`, and
-its assertion `revision`, and review and enable face suggestions through
-`POST /api/v1/processing/faces/plans` and
-`POST /api/v1/processing/faces/setup`. `withdraw_rejection` and `key` require
-the API key, and Hidden photos also require the existing unlock cookie. Replies carry
+its assertion `revision`. `withdraw_rejection` and `key` require the API key,
+and Hidden photos also require the existing unlock cookie. Replies carry
 `Cache-Control: no-store`, and audited vault writes fail with
 `audit_mutation_unsupported`.
 [Automatic face detection](https://github.com/kenn-io/docbank/blob/main/docs/configuration.md#automatic-face-detection)
@@ -2029,15 +2074,7 @@ active unlock at both steps.
 Paginated `GET /trash?limit=&offset=` groups independently trashed photo
 members into one item with optional `photo_asset_id` and `photo_file_count`
 (the count of trashed files recovered together), while unpaged listing stays
-per node. A paginated response with more items after it returns
-`next_trashed_at` and `next_id`. To read the next page without skipping items
-when others leave Trash, pass both as `after_trashed_at` and `after_id` with a
-positive `limit` up to 1,000 and no `offset`. The timestamp uses canonical UTC
-with nine fractional digits, and the ID must be positive. Both next fields are
-omitted on the last page. The `total` counts all current
-restorable roots, including those before the cursor.
-
-Restoring any member recovers its entire group atomically, including
+per node. Restoring any member recovers its entire group atomically, including
 companions inside trashed folders, under the selected member's revision.
 Ordinary Documents deletion can trash one member, but permanent deletion waits
 until every connected member is trashed, old enough, and free of retention
@@ -2490,7 +2527,7 @@ the returned bytes; a verification or streaming failure fails the response.
 HEAD returns 405 without spending the ticket, one GET spends it, and reuse or
 expiry returns 404 `download_not_found`. Expiry and shutdown revoke tickets
 without removing retained content. For the MCP relay, proxy setup, and transfer
-limits, see [Download originals](../usage/mcp.md#download-originals).
+limits, see [Native export jobs](../usage/mcp.md#native-export-jobs).
 
 Browser cleanup uses authenticated `DELETE /api/daemon/web-download?ticket=…`.
 It returns 204 when the session cancels its ticket or the ticket is already
@@ -2915,7 +2952,6 @@ bytes returns `412 stale_revision`. An upload matching the current source bytes
 returns `200 skipped`. If the source was purged after the listing, the upload
 returns `412 stale_revision`. Omit `previous_cursor` to accept
 the last upload to arrive.
-An upload targeting a trashed source returns `409 push_source_trashed`.
 
 Optional `modified_at` carries the original source modification time in
 canonical UTC RFC3339Nano. `parent_path` and `name` place only a new node, and
@@ -3182,7 +3218,6 @@ include a `position` span:
 |--------|------|--------|
 | `not_found` | 404 | `store.ErrNotFound` |
 | `exists` | 409 | `store.ErrExists` (name collision) |
-| `push_source_trashed` | 409 | the push source maps to a trashed document |
 | `cycle` | 409 | `store.ErrCycle` (move under own descendant) |
 | `backup_repository_owner_conflict` | 409 | the owner marker names another vault |
 | `backup_repository_claim_required` | 409 | unmarked history, or another installation of this vault, requires an explicit claim before capture |
@@ -3230,8 +3265,6 @@ include a `position` span:
 | `loopback_only` | 403 | server-path ingest, preflight, backup restore, or explicit backup `repo` called by a non-loopback peer |
 | `digest_mismatch` / `size_mismatch` | 422 | uploaded file bytes disagree with the required declaration; no node/blob authority committed |
 | `too_large` | 413 | upload exceeded its declared size plus bounded multipart overhead |
-| `upload_timeout` | 408 | upload stopped sending data for five minutes |
-| `unavailable` | 503 | the upload host cannot set an inactivity deadline or accept writes |
 | `maintenance_busy` | 503 | exclusive vault maintenance is running or waiting for in-flight mutations; retry the mutation after it finishes |
 | `storage_report_timeout` | 504 | the request deadline ended during `GET /info`, `GET /storage`, or `GET /storage/stores`; `detail` names the report step that observed it (reading the vault summary, measuring physical storage, or reading blob-store status), which is not necessarily the step that used the time |
 | `storage_report_canceled` | 408 | the request was canceled during one of the same storage reports; a client that disconnected never sees this response |

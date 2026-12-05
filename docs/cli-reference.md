@@ -1396,7 +1396,6 @@ the version 1 request format, date choices, counts, and retention limits.
 ```
 docbank processing vision-fingerprints [--task <descriptor-id>] --model <model> --trust-boundary <boundary> --endpoint <origin> --deployment-fingerprint <sha256>
 docbank processing local [--server auto|local]
-docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
 docbank processing faces
 docbank processing profiles [--json]
 docbank processing probe --profile <name> --seeds <dir> [--overwrite]
@@ -1430,9 +1429,6 @@ previews a rebuild when another model requires a new built-in index. It saves
 the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
-
-To switch consented processing profiles to an embedding server instead, pass
-its URL, model, and vector width without `--server`:
 
 ```text
 docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
@@ -1696,30 +1692,6 @@ protocol version and does not pass it to the server. After upgrading Docbank,
 rerun `docbank mcp config` and replace the saved configuration so its protocol
 selection matches the installed server. See the
 [MCP setup guide](usage/mcp.md#start-the-server).
-
-## docbank provider
-
-```
-docbank provider configure [--json]
-docbank provider list [--json]
-docbank provider vaults <name> [--json]
-docbank provider access <name> <vault> [--actions read|upload|read,upload] [--wait <duration>] [--json]
-```
-
-Connect Docbank to a service that hosts vaults for you and check which vaults
-this computer can open. Connections are saved in `providers.toml` inside your
-user configuration directory, or in `$DOCBANK_CONFIG_HOME` when set.
-
-`configure` reads one JSON connection document from stdin, checks that the
-helper answers for the connection, and saves it without disturbing other
-providers or this installation's ID. `list` shows saved connections, and
-`vaults` asks the named provider's helper which vaults you can open.
-
-`access` asks the provider's helper to open one vault by ID or exact name,
-renews the credential once, and ends the open without printing the credential.
-`--actions` defaults to `read`. When approval is needed, `--wait` waits up to
-5 minutes by default, or pass `--wait 0` to exit immediately. See
-[Hosted vault providers](usage/providers.md).
 
 ## docbank trash
 
@@ -2018,9 +1990,7 @@ client access.
 Start, restart, and automatic startup also replace an incompatible daemon. If
 its version or API protocol differs from the invoking binary, the CLI stops it,
 starts the matching one, and prints
-`replaced daemon <old> (pid N) with <new>: ...`. If both are releases and the
-running daemon is newer, start and automatic startup leave it running and exit
-with an error naming both versions; update the binary. See
+`replaced daemon <old> (pid N) with <new>: ...`. See
 [Daemon](architecture/daemon.md).
 
 ## docbank jobs
@@ -2248,8 +2218,6 @@ and release builds inject both with `-ldflags`.
 ## Environment variables
 
 `DOCBANK_HOME` selects the vault; see [Configuration](configuration.md).
-`DOCBANK_CONFIG_HOME` sets an absolute folder for `providers.toml`, the saved
-[hosted vault provider](usage/providers.md) connections.
 `DOCBANK_LOG_LEVEL` sets the daemon or MCP process log level to `debug`,
 `info`, `warn`, or `error`, defaulting to `info`, for `docbank daemon run`,
 background-spawned daemons, and `docbank mcp` diagnostics.

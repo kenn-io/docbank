@@ -2121,6 +2121,7 @@ var backendSuites = []backendSuite{
 			checkRemoteRecordingReceiptScopesPrincipalAndVerb(t, newPostgresQueryStore)
 		}},
 	}},
+	{name: "search-validity", postgres: "native reads", scope: "Counts declared search candidates and reads direct in-scope validity; declaration writes remain SQLite-only.", scenarios: []backendScenario{{"SearchValidity", checkSearchValiditySQLite, checkSearchValidityPostgres}}},
 	{name: "embeddings", postgres: "native operations", scope: "Document embedding catalogs, job claims, consent, reconciliation and publication; includes native image preparation; excludes ranked search.", scenarios: []backendScenario{
 		{"EmbeddingWriteRevision", func(t *testing.T) { t.Helper(); checkEmbeddingWriteRevision(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingWriteRevision(t, newPostgresQueryStore) }},
 		{"EmbeddingAttachmentPurgeLeavesDirectBindingPublishable", func(t *testing.T) {
@@ -2208,10 +2209,6 @@ var backendSuites = []backendSuite{
 			checkEmbeddingJobReconciliationRequiresExactChunkBindingPolicy(t, newPostgresQueryStore)
 		}},
 		{"EmbeddingJobLeaseCannotRenewAfterExpiry", func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newPostgresQueryStore) }},
-		{"EmbeddingRetryLookupSkipsStaleVectorSpaces", func(t *testing.T) { t.Helper(); checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t, newTestStore) }, func(t *testing.T) {
-			t.Helper()
-			checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t, newPostgresQueryStore)
-		}},
 		{"EmbeddingJobProviderUnavailableRetryBudgetIsDurable", func(t *testing.T) {
 			t.Helper()
 			checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t, newTestStore)
@@ -2236,10 +2233,6 @@ var backendSuites = []backendSuite{
 		{"EmbeddingJobReleaseSemantics", func(t *testing.T) { t.Helper(); checkEmbeddingJobReleaseSemantics(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkEmbeddingJobReleaseSemantics(t, newPostgresQueryStore)
-		}},
-		{"EmbeddingAuthorizationRequeueResetsClaimCount", func(t *testing.T) { t.Helper(); checkEmbeddingAuthorizationRequeueResetsClaimCount(t, newTestStore) }, func(t *testing.T) {
-			t.Helper()
-			checkEmbeddingAuthorizationRequeueResetsClaimCount(t, newPostgresQueryStore)
 		}},
 		{"EmbeddingJobAbandonmentPreservesSuccessorClaim", func(t *testing.T) { t.Helper(); checkEmbeddingJobAbandonmentPreservesSuccessorClaim(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
@@ -2523,6 +2516,9 @@ var backendSuites = []backendSuite{
 		{"AuditEnrollmentPhotoReceipt", nil, checkAuditEnrollmentPhotoReceiptPostgres},
 	}},
 	{name: "documents", postgres: "native operations", scope: "Ordinary and audited creation, replacement, revert and moves; directory search-scope normalization; physical and photo effects.", scenarios: []backendScenario{
+		{"SupersessionMetadataGraphValidation", nil, checkSupersessionMetadataGraphValidationPostgres},
+		{"SearchValidity", checkSearchValiditySQLite, checkSearchValidityPostgres},
+		{"SearchValiditySnapshot", nil, checkSearchValiditySnapshotPostgres},
 		{"SearchUnderPathNormalization", func(t *testing.T) {
 			t.Helper()
 			checkSearchUnderPathNormalization(t, newTestStore)

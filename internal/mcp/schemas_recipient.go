@@ -11,7 +11,7 @@ func recipientPackageSchemas() (schema, schema) {
 		"header_row": booleanSchema(), "columns": arraySchema(stringSchema(128), 64), "encoding": stringSchema(64), "date_format": stringSchema(128), "declared_timezone": stringSchema(128),
 	}, "id", "field", "qualifier", "newline_in_field", "header_row", "columns", "encoding", "date_format", "declared_timezone")
 	document := objectSchema(schema{
-		"ordinal": integerSchema(1, 16), "document_id": stringSchema(256), "allocation_id": uuidSchema(), "namespace_id": uuidSchema(),
+		"ordinal": integerSchema(1, 16), "document_id": stringSchema(256), allocationIDField: uuidSchema(), "namespace_id": uuidSchema(),
 		"artifact_manifest_sha256": sha256Schema(), "recipe_sha256": sha256Schema(), "review_sha256": sha256Schema(),
 		"page_count": integerSchema(1, 16), "labels": arraySchema(stringSchema(256), 16), "pdf": file, "text": file,
 	}, "ordinal", "document_id", "allocation_id", "namespace_id", "artifact_manifest_sha256", "recipe_sha256", "review_sha256", "page_count", "labels", "pdf", "text")

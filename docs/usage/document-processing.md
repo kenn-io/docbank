@@ -45,8 +45,9 @@ on their configured providers. Local setup moves one profile; other configured
 profiles still need their providers. Restarting the daemon restores the saved
 profile, including existing watches.
 
-To use a Kit embedding server instead, pass its URL, model, and vector width
-without `--server`.
+To use a Kit embedding server instead, such as the address `kenn status`
+prints, pass its URL as printed, the model, and the vector width, without
+`--server`.
 
 ```bash
 docbank processing local --embedding-server https://embedding.example.com/api/v1/servers/example --embedding-model gemini-embedding-2 --embedding-dimensions 3072
@@ -259,9 +260,9 @@ too.
 
 ## Turn on face suggestions
 
-In **Photos → People**, review the download and processing scope, then choose
-**Turn on**. You can also run `docbank processing faces` in a terminal to review
-the plan and download size before installing anything. The face model runs locally on photo previews and on
+To enable local face suggestions, run `docbank processing faces`. The command
+reviews the local processing plan and prints the missing download size before
+installing anything. The face model runs locally on photo previews and on
 detected or manually drawn face boxes. Turning it on grants ongoing consent for
 this vault, including new photos, and the daemon can start using that consent
 right away.
@@ -881,22 +882,21 @@ no password file is configured.
 
 ## Password-protected PDFs
 
-The built-in PDF text extractor, Docling, and Mistral can open encrypted PDFs using
+Docling and Mistral processing can open encrypted PDFs using
 `[media].pdf_passwords_file` from [configuration](../configuration.md). Put one
 password per line in that owner-only file. Both LF and CRLF line endings work;
 Docbank ignores blank lines, and spaces belong to the password. The file must be
 UTF-8 without a byte-order mark and can hold up to 16 KiB and 128 passwords.
 
 Docbank decrypts a copy in memory before sending it to the provider, while the
-archived original stays encrypted and unchanged. When the browser dialog says a
-PDF is locked, enter its password and choose Extract text. The password lasts only
-for that run. If the daemon restarts or another worker claims the job, enter it
-again. CLI and API builds without a password create a job that ends `failed` with
+archived original stays encrypted and unchanged. If no password opens the PDF or
+no password file is configured, the browser dialog says the PDF is locked and
+disables its run button. CLI and API builds create a job that ends `failed` with
 `pdf_password_required`, and the CLI reports "no configured PDF password opens
 this PDF" and points to `media.pdf_passwords_file`. Inspect the job with
 `docbank processing status <job-id>`.
 
-To unlock a failed PDF, add a working password to the file and build again. Automatic PDF text extraction also retries skipped PDFs when the file changes. The
+To unlock a failed PDF, add a working password to the file and build again. The
 daemon reads the file for each locked-PDF inspection, so editing passwords needs
 no restart; restart once when you first configure the file path. If the daemon
 can't read the file, planning or building a locked PDF returns
@@ -913,7 +913,9 @@ RC4 and AES-128 ciphers use PDFDocEncoding, so Docbank also tries each password
 converted from UTF-8 to that encoding. A rejected password candidate does not
 stop Docbank from trying the remaining entries. When a password file is
 configured, Docbank tries an empty password first, even if the file is empty or
-contains only blank lines, so owner-only PDFs open. The built-in extractor also tries an empty password without a configured file. Other encrypted PDFs without a working configured or typed password report `pdf_password_required`.
+contains only blank lines, so owner-only PDFs open. Without a configured file,
+Docbank tries no passwords, and every encrypted PDF reports
+`pdf_password_required`.
 
 ## Find similar documents
 

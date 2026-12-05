@@ -1,3 +1,7 @@
+<script module lang="ts">
+  export type { SnapshotActionChoice } from "./snapshotWorkspace.svelte.js";
+</script>
+
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import CheckIcon from "@lucide/svelte/icons/check";
@@ -35,6 +39,7 @@
     preparing?: boolean;
     onstart?: (choice: SnapshotActionChoice) => void;
     onchanged?: (receipt: BatchTagReceipt) => void;
+    onunknown?: () => void;
     oncreated?: () => void;
     onimport?: (bytes: Uint8Array) => void;
     onclose: (recovered: boolean) => void;
@@ -52,6 +57,7 @@
     preparing = false,
     onstart,
     onchanged,
+    onunknown,
     oncreated,
     onimport,
     onclose,
@@ -83,6 +89,7 @@
     },
     onunknown: () => {
       recovering = true;
+      onunknown?.();
     },
     unknownMessage:
       "Docbank couldn't confirm the tag change. Check the documents' tags before trying again.",
