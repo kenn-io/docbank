@@ -1027,7 +1027,6 @@ func searchResolvedDocuments(ctx context.Context, c documentClient, req api.Docu
 		reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped"}
 	}
 	return api.DocumentSearchReport{
-		AsOf:      req.AsOf,
 		Reranking: reranking, RequestedMode: effectiveSearchMode(req.Mode), ActualMode: effectiveEmptySearchMode(req.Mode),
 		Coverage:     api.DocumentSearchCoverage{State: "complete"},
 		Degradations: []string{}, Results: []api.DocumentSearchResult{}, Trace: []api.DocumentSearchTrace{},
