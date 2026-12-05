@@ -1,7 +1,6 @@
 package retrieval
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -445,9 +444,9 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 		return nil, coverage, false, err
 	}
 	stored := authority.Lease.Generation
-	generation, err := vectorindex.OpenGeneration(bytes.NewReader(stored.Bytes), int64(len(stored.Bytes)))
-	if err != nil {
-		return nil, coverage, false, err
+	generation := authority.Opened
+	if generation == nil {
+		return nil, coverage, false, errors.New("semantic authority lacks opened generation")
 	}
 	metadata := generation.Metadata()
 	descriptor := authority.VectorSpace.Descriptor

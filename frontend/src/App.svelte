@@ -1,7 +1,6 @@
 <script lang="ts">
   import { webURL, webPath } from "./web-path.js";
   import VaultDrawer from "./VaultDrawer.svelte";
-  import TelemetryNotice from "./TelemetryNotice.svelte";
   import ToolPage from "./ToolPage.svelte";
   import ExportMenu from "./ExportMenu.svelte";
   import { reportAction, reportFailure, reportSearch } from "./action-events.js";
@@ -64,7 +63,8 @@
   import type { ExportInput } from "./exportState.js";
   import CollectionsDrawer from "./CollectionsDrawer.svelte";
   import FacetSidebar from "./FacetSidebar.svelte";
-  import FileTypeIcon, { fileTypeLabel } from "./FileTypeIcon.svelte";
+  import FileTypeIcon from "./FileTypeIcon.svelte";
+  import { fileTypeLabel } from "./fileType.js";
   import ManageTagsModal from "./ManageTagsModal.svelte";
   import type { BatchTagReceipt } from "./batch-tags.js";
   import ProcessingDialog from "./ProcessingDialog.svelte";
@@ -82,7 +82,7 @@
   import PhotoActionError from "./PhotoActionError.svelte";
   import { HiddenAccess } from "./hiddenAccess.svelte.js";
   import PeopleView from "./People.svelte";
-  import { People } from "./people.svelte.js";
+  import { People } from "./peopleState.svelte.js";
   import UserIcon from "@lucide/svelte/icons/user";
   import PhotoAlbumsIndex from "./PhotoAlbumsIndex.svelte";
   import { PhotoAlbums, photoDragType } from "./photoAlbums.svelte.js";
@@ -3848,11 +3848,6 @@
   </main>
 {:else}
   <div class="app-shell">
-    <TelemetryNotice
-      {vaultID}
-      reporting={telemetryReporting}
-      onmanage={() => openPanel({ kind: "telemetry" })}
-    />
     <Toasts />
     <nav class="app-nav" class:open={navOpen} aria-label="Docbank navigation">
       <div class="brand">

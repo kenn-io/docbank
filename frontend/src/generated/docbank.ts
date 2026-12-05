@@ -9,33 +9,6 @@ import { sessionEmpty } from '../api-transport';
 import { sessionResponse } from '../api-transport';
 import { sessionPhotoPreview } from '../api-transport';
 import { mediaFormData } from '../media-form-data';
-
-// https://stackoverflow.com/questions/49579094/typescript-conditional-types-filter-out-readonly-properties-pick-only-requir/49579497#49579497
-type IfEquals<X, Y, A = X, B = never> = (<T>() => T extends X ? 1 : 2) extends <
-T,
->() => T extends Y ? 1 : 2
-? A
-: B;
-
-type WritableKeys<T> = {
-[P in keyof T]-?: IfEquals<
-  { [Q in P]: T[P] },
-  { -readonly [Q in P]: T[P] },
-  P
->;
-}[keyof T];
-
-type UnionToIntersection<U> =
-  (U extends any ? (k: U)=>void : never) extends ((k: infer I)=>void) ? I : never;
-type DistributeReadOnlyOverUnions<T> = T extends any ? NonReadonly<T> : never;
-
-type Writable<T> = Pick<T, WritableKeys<T>>;
-type NonReadonly<T> = [T] extends [UnionToIntersection<T>] ? {
-  [P in keyof Writable<T>]: T[P] extends object
-    ? NonReadonly<NonNullable<T[P]>>
-    : T[P];
-} : DistributeReadOnlyOverUnions<T>;
-
 export interface AssignTagPathRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -638,6 +611,7 @@ export interface Error {
   code?: string;
   cursor?: string;
   detail?: string;
+  download_bytes?: number;
   errors?: string[];
   /** @maxItems 20 */
   face_ids?: string[];
@@ -652,6 +626,7 @@ export interface Error {
   observed_scope_count?: number;
   position?: ErrorPosition;
   redaction?: PDFRedactionProblem;
+  rendition_ineligible_reason?: string;
   status: number;
   title: string;
 }
@@ -696,6 +671,11 @@ export interface BackupCreateEvent {
 export interface BackupCreateRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /**
+     * Reject capture if the configured backup folder has changed.
+     * @nullable
+     */
+  expected_backup_folder?: string | null;
   force_unlock?: boolean;
   /** @minimum 0 */
   jobs?: number;
@@ -1146,6 +1126,17 @@ export interface BatesExportRequest {
   recipe: Recipe;
 }
 
+export interface BatesNamespaceDetail {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  namespace: BatesNamespace;
+  /**
+     * @minimum 1
+     * @maximum 10000000000
+     */
+  next_sequence: number;
+}
+
 export interface BatesNamespacePage {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -1238,6 +1229,13 @@ export interface BlobStorePreview {
   preview_token: string;
   store: BlobStore;
   takeover: boolean;
+}
+
+export interface BrowserPhotoImport {
+  folder: string;
+  folder_selection: boolean;
+  groups: number;
+  source_id: string;
 }
 
 export interface CancelExportJobRequest {
@@ -1741,10 +1739,25 @@ export interface CoverageClass {
   unavailable: number;
 }
 
+export type CoverageReportPageCoverage = typeof CoverageReportPageCoverage[keyof typeof CoverageReportPageCoverage];
+
+
+export const CoverageReportPageCoverage = {
+  partial: 'partial',
+} as const;
+
+export interface PageTextGap {
+  content_version_id: string;
+  pages: number[];
+}
+
 export interface CoverageReport {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   embeddings: CoverageClass[];
+  page_coverage?: CoverageReportPageCoverage;
+  page_coverage_unavailable?: boolean;
+  pages_without_text?: PageTextGap[];
   /** @pattern ^[0-9a-f]{64}$ */
   profile_fingerprint: string;
   renditions: CoverageClass;
@@ -2064,6 +2077,13 @@ export interface DerivativePurgePlanRequest {
   content_version_ids?: string[];
 }
 
+export interface DocumentDateFilter {
+  from: string;
+  kinds?: string[];
+  precisions?: string[];
+  to: string;
+}
+
 export interface DocumentEventCoverage {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -2232,36 +2252,6 @@ export interface DocumentPage {
   source_present?: boolean;
 }
 
-export type DocumentResultValidityState = typeof DocumentResultValidityState[keyof typeof DocumentResultValidityState];
-
-
-export const DocumentResultValidityState = {
-  current: 'current',
-  superseded: 'superseded',
-  expired: 'expired',
-  not_yet_effective: 'not_yet_effective',
-} as const;
-
-export interface DocumentValiditySuccessor {
-  effective_from?: string;
-  /** @minimum 1 */
-  node_id: number;
-  /**
-     * @minLength 2
-     * @maxLength 16384
-     * @pattern ^/
-     */
-  path: string;
-}
-
-export interface DocumentResultValidity {
-  effective_from?: string;
-  effective_to?: string;
-  state: DocumentResultValidityState;
-  /** @maxItems 16 */
-  superseded_by: DocumentValiditySuccessor[];
-}
-
 export interface DocumentSearchCoverage {
   binding_required: boolean;
   /** @minimum 0 */
@@ -2297,11 +2287,8 @@ export interface DocumentSearchResult {
   path: string;
   /** @minimum 1 */
   rank: number;
-  /** @nullable */
-  rerank_relevance?: number | null;
   score: number;
   semantic_rank?: number;
-  validity?: DocumentResultValidity;
   vault_uid: string;
 }
 
@@ -2315,7 +2302,6 @@ export interface DocumentSearchReport {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   actual_mode: string;
-  as_of: string;
   coverage: DocumentSearchCoverage;
   degradations: string[];
   /** @maxItems 4096 */
@@ -2356,6 +2342,11 @@ export interface DocumentSourceFenceFilters {
   tag_id?: string;
   /** @minimum 1 */
   under_node_id?: number;
+  /**
+     * @maxLength 16384
+     * @pattern ^/
+     */
+  under_path?: string;
 }
 
 export type DocumentSearchScopeKind = typeof DocumentSearchScopeKind[keyof typeof DocumentSearchScopeKind];
@@ -2373,8 +2364,6 @@ export interface DocumentSearchScope {
 export interface DocumentSearchRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
-  /** @maxLength 10 */
-  as_of?: string;
   /** @maxLength 128 */
   binding_id?: string;
   content_first?: boolean;
@@ -2654,13 +2643,6 @@ export interface DuplicatePage {
   total_references: number;
 }
 
-export interface EffectiveWindowRequest {
-  /** A URL to the JSON Schema for this object. */
-  readonly $schema?: string;
-  effective_from?: string;
-  effective_to?: string;
-}
-
 export interface EmailAddressV1 {
   address: string;
   name: string;
@@ -2835,6 +2817,7 @@ export interface EmbeddingBindingV1 {
   max_input_bytes: number;
   max_input_tokens: number;
   max_response_bytes: number;
+  media_fallback_binding?: string;
   metric: string;
   model: string;
   model_input: ModelInputContract;
@@ -3031,6 +3014,7 @@ export interface EmailResourceV1 {
   candidates: string[];
   /** @nullable */
   cid: string | null;
+  referenced?: boolean;
   state: string;
 }
 
@@ -3345,11 +3329,104 @@ export interface ExportJob {
   state: string;
 }
 
+export interface PersonFacePreview {
+  asset_id: string;
+  box?: FaceBox;
+  content_version_id: string;
+  generation_id: string;
+  rotation: number;
+}
+
+export interface FaceSuggestionFace {
+  assertion_id?: string;
+  box: FaceBox;
+  content_version_id: string;
+  created_at: string;
+  detector_fingerprint?: string;
+  dismissed: boolean;
+  /** @nullable */
+  eyes_open?: boolean | null;
+  face_id: string;
+  /** @nullable */
+  facing?: number | null;
+  hidden: boolean;
+  person_id?: string;
+  person_name?: string;
+  photo_recorded_at: string;
+  preview: PersonFacePreview;
+  /** @maxItems 1000 */
+  rejected_person_ids?: string[];
+  revision: number;
+  /** @nullable */
+  roll?: number | null;
+  /** @nullable */
+  smile?: boolean | null;
+}
+
+export interface FaceCandidate {
+  candidate_id: string;
+  display_name: string;
+  faces: FaceSuggestionFace[];
+  revision: number;
+  suggested_person_id?: string;
+}
+
+export type FaceCandidateDecisionRequestAction = typeof FaceCandidateDecisionRequestAction[keyof typeof FaceCandidateDecisionRequestAction];
+
+
+export const FaceCandidateDecisionRequestAction = {
+  link: 'link',
+  reject: 'reject',
+  new_person: 'new_person',
+} as const;
+
+export interface FaceCandidateDecisionRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  action: FaceCandidateDecisionRequestAction;
+  /** @maxLength 200 */
+  display_name?: string;
+  /** @maxItems 48 */
+  face_ids?: string[];
+  person_id?: string;
+}
+
+export interface FaceCandidateDecisionResult {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  candidate_id: string;
+  revision: number;
+  state: string;
+}
+
+export interface FaceCandidatePage {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  items: FaceCandidate[];
+  total: number;
+}
+
+export interface FaceSetupApplyRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  consent: boolean;
+  /** @minimum 0 */
+  download_bytes?: number;
+  /** @pattern ^[0-9a-f]{64}$ */
+  plan_fingerprint: string;
+  restart_server?: boolean;
+}
+
 export interface GPSBounds {
   east: string;
   north: string;
   south: string;
   west: string;
+}
+
+export interface PersonFilter {
+  person_id: string;
+  roles: string[];
 }
 
 export interface Filters {
@@ -3383,6 +3460,7 @@ export interface Filters {
   color_red_max?: string | null;
   /** @nullable */
   color_red_min?: string | null;
+  document_date?: DocumentDateFilter;
   exclude_collection_ids?: string[];
   exclude_paths?: string[];
   exclude_tag_ids?: string[];
@@ -3412,6 +3490,7 @@ export interface Filters {
   modified_before?: string;
   no_tags?: boolean;
   paths?: string[];
+  people?: PersonFilter[];
   person_ids?: string[];
   /** @nullable */
   rating_max?: number | null;
@@ -3522,6 +3601,12 @@ export interface GcRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   run: boolean;
+}
+
+export interface GetBrowserPhotoImportResponse {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  import?: BrowserPhotoImport;
 }
 
 export interface GroupPhotoStacksRequest {
@@ -3750,6 +3835,7 @@ export const WatchProcessingStatusConsentState = {
 export interface WatchProcessingStatus {
   consent_state?: WatchProcessingStatusConsentState;
   error?: string;
+  media_family?: string;
   profile: string;
 }
 
@@ -3772,7 +3858,10 @@ export interface Job {
   operation_id?: string;
   paused: boolean;
   processed_bytes?: number;
+  /** Status for the watch's single profile, when configured. */
   processing?: WatchProcessingStatus;
+  /** Status for each configured media-family route. A watch uses either processing or processing_routes. */
+  processing_routes?: WatchProcessingStatus[];
   started_at: string;
   status: JobStatus;
   /** Why configured watch tags are unavailable. */
@@ -3821,6 +3910,9 @@ export interface LocalTextApplyRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   consent: boolean;
+  embedding_dimensions?: number;
+  embedding_model?: string;
+  embedding_server?: string;
   /** @pattern ^[0-9a-f]{64}$ */
   plan_fingerprint: string;
   server: LocalTextApplyRequestServer;
@@ -3869,18 +3961,35 @@ export interface ProcessingFlowHop {
   trust_boundary: string;
 }
 
+export interface LocalTextProfilePlan {
+  fingerprint: string;
+  name: string;
+}
+
+export interface LocalTextTarget {
+  embedding_dimensions: number;
+  embedding_model: string;
+  embedding_server: string;
+  server: string;
+}
+
 export interface LocalTextPlan {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  download_bytes?: number;
+  enabled?: boolean;
   fingerprint: string;
   flow: ProcessingFlowHop[];
   managed: boolean;
   models: string[];
   profile: string;
   profile_fingerprint: string;
+  profiles?: LocalTextProfilePlan[];
+  retained?: string[];
   retained_classes: string[];
   scope: string;
   server: string;
+  target?: LocalTextTarget;
   vault_uid: string;
   vector_effect: string;
 }
@@ -3896,7 +4005,29 @@ export const LocalTextPlanRequestServer = {
 export interface LocalTextPlanRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  embedding_dimensions?: number;
+  embedding_model?: string;
+  embedding_server?: string;
   server: LocalTextPlanRequestServer;
+}
+
+export type LocalTextStatusProvider = typeof LocalTextStatusProvider[keyof typeof LocalTextStatusProvider];
+
+
+export const LocalTextStatusProvider = {
+  '': '',
+  local: 'local',
+  ollama: 'ollama',
+  configured: 'configured',
+} as const;
+
+export interface LocalTextStatus {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  active: boolean;
+  download_bytes: number;
+  provider: LocalTextStatusProvider;
+  restart_required: boolean;
 }
 
 export interface LookupPhotoFlagsRequest {
@@ -4413,36 +4544,6 @@ export interface NodePage {
   total: number;
 }
 
-export type NodeValidityState = typeof NodeValidityState[keyof typeof NodeValidityState];
-
-
-export const NodeValidityState = {
-  current: 'current',
-  superseded: 'superseded',
-  expired: 'expired',
-  not_yet_effective: 'not_yet_effective',
-} as const;
-
-export interface SupersessionLink {
-  note: string;
-  predecessor_id: number;
-  recorded_at: string;
-  successor_id: number;
-}
-
-export interface NodeValidity {
-  /** A URL to the JSON Schema for this object. */
-  readonly $schema?: string;
-  as_of: string;
-  effective_from?: string;
-  effective_to?: string;
-  node: Node;
-  predecessors: SupersessionLink[];
-  state: NodeValidityState;
-  successors: SupersessionLink[];
-  undated: boolean;
-}
-
 export interface NumberedFooter {
   font_sha256: string;
   font_size_milli_points: number;
@@ -4621,6 +4722,26 @@ export interface NumberedReservationRequest {
   review_sha256: string;
   /** @minimum 1 */
   start_at: number;
+}
+
+export interface OriginalDownloadSelection {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @pattern ^[0-9a-f]{64}$ */
+  blob_hash: string;
+  /** @minimum 1 */
+  node_id: number;
+  /** @minimum 0 */
+  size: number;
+  vault_id: string;
+}
+
+export interface OriginalDownloadTicket {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  expires_in_seconds: number;
+  name: string;
+  url: string;
 }
 
 export interface OutputCounts {
@@ -5299,14 +5420,6 @@ export interface PersonExternalUID {
   uid: string;
 }
 
-export interface PersonFacePreview {
-  asset_id: string;
-  box?: FaceBox;
-  content_version_id: string;
-  generation_id: string;
-  rotation: number;
-}
-
 export interface PersonFacePreviewPage {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -5420,6 +5533,22 @@ export interface WorkspaceQueryCoverage {
   profile_fingerprint?: string;
 }
 
+export type SavedQueryDateSchemaPrecisionsItem = typeof SavedQueryDateSchemaPrecisionsItem[keyof typeof SavedQueryDateSchemaPrecisionsItem];
+
+
+export const SavedQueryDateSchemaPrecisionsItem = {
+  exact: 'exact',
+  day: 'day',
+  coarse: 'coarse',
+} as const;
+
+export interface SavedQueryDateSchema {
+  from: string;
+  kinds?: string[];
+  precisions?: SavedQueryDateSchemaPrecisionsItem[];
+  to: string;
+}
+
 export type SavedQueryFiltersSchemaFlagsItem = typeof SavedQueryFiltersSchemaFlagsItem[keyof typeof SavedQueryFiltersSchemaFlagsItem];
 
 
@@ -5467,6 +5596,15 @@ export const SavedQueryFiltersSchemaMediaFamiliesItem = {
   cad: 'cad',
   unknown: 'unknown',
 } as const;
+
+export interface SavedQueryPersonFilterSchema {
+  person_id: string;
+  /**
+     * @minItems 1
+     * @maxItems 64
+     */
+  roles: string[];
+}
 
 export type SavedQueryFiltersSchemaTextCoverageItem = typeof SavedQueryFiltersSchemaTextCoverageItem[keyof typeof SavedQueryFiltersSchemaTextCoverageItem];
 
@@ -5567,6 +5705,7 @@ export interface SavedQueryFiltersSchema {
      * @nullable
      */
   color_red_min?: string | null;
+  document_date?: SavedQueryDateSchema;
   /** @maxItems 64 */
   exclude_collection_ids?: string[];
   /** @maxItems 64 */
@@ -5637,6 +5776,8 @@ export interface SavedQueryFiltersSchema {
   /** @maxItems 64 */
   paths?: string[];
   /** @maxItems 64 */
+  people?: SavedQueryPersonFilterSchema[];
+  /** @maxItems 64 */
   person_ids?: string[];
   /**
      * @minimum 0
@@ -5702,6 +5843,7 @@ export const SavedQuerySortSchemaField = {
   capture_time: 'capture_time',
   import_time: 'import_time',
   added_time: 'added_time',
+  document_date: 'document_date',
 } as const;
 
 export interface SavedQuerySortSchema {
@@ -5733,6 +5875,7 @@ export interface SavedQueryV1Schema {
   syntax?: SavedQueryV1SchemaSyntax;
   /** @maxLength 8192 */
   text?: string;
+  timezone?: string;
   v?: SavedQueryV1SchemaV;
 }
 
@@ -6243,7 +6386,11 @@ export interface WorkspaceFacetValue {
   count: number;
   key: string;
   label: string;
+  /** @maxItems 11 */
+  roles?: string[];
   selected: boolean;
+  /** @maxItems 64 */
+  selected_person_ids?: string[];
 }
 
 export type PhotoBrowsePageFacetsItem = {
@@ -6762,6 +6909,8 @@ export interface Query {
   sort: Sort;
   syntax: string;
   text: string;
+  /** @nullable */
+  timezone?: string | null;
   v: number;
 }
 
@@ -7244,6 +7393,7 @@ export interface PreparePhotoPreviewRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   content_version_id: string;
+  face_id?: string;
   hidden?: boolean;
   person_id?: string;
   size: PreparePhotoPreviewRequestSize;
@@ -7516,14 +7666,29 @@ export interface ProcessingPlanRequest {
   selector: ProcessingSelector;
 }
 
+export type ProcessingProfileSummaryMediaFallbackBindings = {[key: string]: string};
+
 export interface ProcessingProfileSummary {
   embedding_bindings: string[];
   /** @pattern ^[0-9a-f]{64}$ */
   fingerprint: string;
+  media_fallback_bindings?: ProcessingProfileSummaryMediaFallbackBindings;
   name: string;
   query_embedding_bindings: string[];
   rendition: boolean;
   reranking_available?: boolean;
+}
+
+export interface Profile {
+  columns: string[];
+  date_format: string;
+  declared_timezone: string;
+  encoding: string;
+  field: number;
+  header_row: boolean;
+  id: string;
+  newline_in_field: number;
+  qualifier: number;
 }
 
 export type PromotePhotoNodeRequestKind = typeof PromotePhotoNodeRequestKind[keyof typeof PromotePhotoNodeRequestKind];
@@ -7625,6 +7790,7 @@ export interface PushSourceCursor {
   /** @minimum 0 */
   size: number;
   source_ref: string;
+  token: string;
   trashed: boolean;
 }
 
@@ -7683,6 +7849,53 @@ export interface QueryPreview {
   dependencies: QueryDependency[];
   query: SavedQueryV1Schema;
   query_fingerprint: string;
+}
+
+export interface RecipientPackageFile {
+  path: string;
+  sha256: string;
+  size: number;
+}
+
+export interface RecipientPackageDocument {
+  allocation_id: string;
+  artifact_manifest_sha256: string;
+  document_id: string;
+  labels: string[];
+  namespace_id: string;
+  ordinal: number;
+  page_count: number;
+  pdf: RecipientPackageFile;
+  recipe_sha256: string;
+  review_sha256: string;
+  text: RecipientPackageFile;
+}
+
+export interface RecipientPackageReceipt {
+  contract: string;
+  dat_profile: Profile;
+  document_count: number;
+  documents: RecipientPackageDocument[];
+  load_file: RecipientPackageFile;
+  mapping: RecipientPackageFile;
+  opt_profile: Profile;
+  page_count: number;
+  page_map: RecipientPackageFile;
+}
+
+export interface RecipientPackageDownload {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  allocation_id: string;
+  contract: string;
+  expires_at: string;
+  id: string;
+  name: string;
+  receipt: RecipientPackageReceipt;
+  sha256: string;
+  size: number;
+  url: string;
+  verification: string;
 }
 
 export interface RedactionFileDigest {
@@ -7882,6 +8095,13 @@ export interface RenditionTextProfile {
   name: string;
 }
 
+export type RenditionTextReceiptPageCoverage = typeof RenditionTextReceiptPageCoverage[keyof typeof RenditionTextReceiptPageCoverage];
+
+
+export const RenditionTextReceiptPageCoverage = {
+  unavailable: 'unavailable',
+} as const;
+
 export type RenditionTextReceiptState = typeof RenditionTextReceiptState[keyof typeof RenditionTextReceiptState];
 
 
@@ -7911,6 +8131,8 @@ export interface RenditionTextReceipt {
   attachment_id: string;
   build_id: string;
   generation_id: string;
+  page_coverage?: RenditionTextReceiptPageCoverage;
+  pages_without_text?: number[];
   profile: RenditionTextProfile;
   source: RenditionTextSource;
   state: RenditionTextReceiptState;
@@ -7921,6 +8143,8 @@ export interface RenditionTextRequest {
   readonly $schema?: string;
   /** @pattern ^[0-9a-f]{64}$ */
   blob_hash: string;
+  /** Resolve the exact observed active rendition independently of the current default profile */
+  exact_rendition?: boolean;
   /** @minimum 1 */
   node_id: number;
   observed?: RenditionTextObserved;
@@ -8020,6 +8244,8 @@ export interface RepositoryClaim {
 }
 
 export interface SelectedDocuments {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
   documents?: Identity[];
 }
 
@@ -8195,6 +8421,7 @@ export const SavedQueryRunRequestFacetsItem = {
   size: 'size',
   text_coverage: 'text_coverage',
   duplicates: 'duplicates',
+  person_role: 'person_role',
 } as const;
 
 export type SavedQueryRunRequestPageSize = typeof SavedQueryRunRequestPageSize[keyof typeof SavedQueryRunRequestPageSize];
@@ -8209,7 +8436,7 @@ export const SavedQueryRunRequestPageSize = {
 export interface SavedQueryRunRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
-  /** @maxItems 8 */
+  /** @maxItems 9 */
   facets?: SavedQueryRunRequestFacetsItem[];
   page_size?: SavedQueryRunRequestPageSize;
   photos?: boolean;
@@ -8265,6 +8492,8 @@ export interface WorkspaceQueryRow {
   excerpt?: string;
   /** Display-file flag in a photo snapshot; absent in a document snapshot. */
   flag?: WorkspaceQueryRowFlag;
+  /** @maxItems 16 */
+  matched_roles?: string[];
   media_family: string;
   mime_type: string;
   modified_at: string;
@@ -8300,7 +8529,7 @@ export interface WorkspaceQueryResponse {
   created_at: string;
   dependencies: WorkspaceQueryDependency[];
   expires_at: string;
-  /** @maxItems 8 */
+  /** @maxItems 9 */
   facets: WorkspaceQueryResponseFacetsItem[];
   fallback_reason?: string;
   generation: WorkspaceQueryGeneration;
@@ -8323,6 +8552,8 @@ export interface WorkspaceQueryResponse {
   snapshot_fingerprint: string;
   /** @pattern ^[0-9a-f]{32}$ */
   snapshot_id: string;
+  timezone?: string;
+  timezone_defaulted?: boolean;
   /** @minimum 0 */
   total: number;
   /** @minimum 0 */
@@ -8335,6 +8566,26 @@ export interface SavedQueryRunResult {
   readonly $schema?: string;
   run: SavedQueryRun;
   snapshot: WorkspaceQueryResponse;
+}
+
+export interface WatchSettings {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  default_excludes: boolean;
+  destination: string;
+  exclude: string[];
+  exclude_patterns: string[];
+  name: string;
+  source: string;
+  tags: string[];
+}
+
+export interface SavedWatches {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  items: WatchSettings[];
+  restart_required: boolean;
+  revision: string;
 }
 
 export interface SealExportSourceRequest {
@@ -8373,6 +8624,7 @@ export interface SearchReport {
   tag_id?: string;
   truncated: boolean;
   under_node_id?: number;
+  under_path?: string;
 }
 
 export type SearchTextCoverageFamiliesItem = typeof SearchTextCoverageFamiliesItem[keyof typeof SearchTextCoverageFamiliesItem];
@@ -8390,6 +8642,13 @@ export interface SearchTextCoverage {
   families: SearchTextCoverageFamiliesItem[];
   /** @minimum 0 */
   no_text: number;
+  /** @minimum 0 */
+  pages_without_text: number;
+  pdf_page_coverage_partial: boolean;
+  /** @minimum 0 */
+  pdf_page_coverage_unavailable: number;
+  /** @minimum 0 */
+  pdfs_without_text: number;
   /** @minimum 0 */
   pending: number;
 }
@@ -8484,6 +8743,15 @@ export interface SetPhotoSettingsRequest {
   reset_preference?: boolean;
 }
 
+export interface SetSettingsRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @nullable */
+  backup_folder?: string | null;
+  /** @nullable */
+  date_search_timezone?: string | null;
+}
+
 export interface SourceRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -8520,6 +8788,8 @@ export interface StartProcessingRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   consent: boolean;
+  /** @maxLength 1024 */
+  pdf_password?: string;
   /** @pattern ^[0-9a-f]{64}$ */
   plan_fingerprint: string;
   selector: ProcessingSelector;
@@ -8674,13 +8944,6 @@ export interface Summary {
   unresolved_dates: number;
 }
 
-export interface SupersessionRequest {
-  /** A URL to the JSON Schema for this object. */
-  readonly $schema?: string;
-  /** @nullable */
-  note?: string | null;
-}
-
 export interface Tag {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -8733,9 +8996,6 @@ export interface TaggedNodePage {
   total: number;
 }
 
-/**
- * How long a session_ended session lasted.
- */
 export type TelemetryEventPropertiesDurationBucket = typeof TelemetryEventPropertiesDurationBucket[keyof typeof TelemetryEventPropertiesDurationBucket];
 
 
@@ -8746,9 +9006,6 @@ export const TelemetryEventPropertiesDurationBucket = {
   over_30m: 'over_30m',
 } as const;
 
-/**
- * The screen shown. Other values return 400 for screen_viewed.
- */
 export type TelemetryEventPropertiesScreen = typeof TelemetryEventPropertiesScreen[keyof typeof TelemetryEventPropertiesScreen];
 
 
@@ -8782,11 +9039,9 @@ export const TelemetryEventPropertiesScreen = {
   document: 'document',
   packages: 'packages',
   operations: 'operations',
+  settings: 'settings',
 } as const;
 
-/**
- * The executed search mode. A search that ends on an empty filter has no executed mode, so it carries the requested mode, with auto sent as text. Required for search_run and search_empty.
- */
 export type TelemetryEventPropertiesSearchType = typeof TelemetryEventPropertiesSearchType[keyof typeof TelemetryEventPropertiesSearchType];
 
 
@@ -8796,9 +9051,6 @@ export const TelemetryEventPropertiesSearchType = {
   hybrid: 'hybrid',
 } as const;
 
-/**
- * The interface that sent the event.
- */
 export type TelemetryEventPropertiesSurface = typeof TelemetryEventPropertiesSurface[keyof typeof TelemetryEventPropertiesSurface];
 
 
@@ -8809,15 +9061,10 @@ export const TelemetryEventPropertiesSurface = {
 } as const;
 
 export interface TelemetryEventProperties {
-  /** How long a session_ended session lasted. */
   duration_bucket?: TelemetryEventPropertiesDurationBucket;
-  /** Required for error_shown. add, search, and open are sent as given; any other string is sent as other. */
   kind?: string;
-  /** The screen shown. Other values return 400 for screen_viewed. */
   screen?: TelemetryEventPropertiesScreen;
-  /** The executed search mode. A search that ends on an empty filter has no executed mode, so it carries the requested mode, with auto sent as text. Required for search_run and search_empty. */
   search_type?: TelemetryEventPropertiesSearchType;
-  /** The interface that sent the event. */
   surface?: TelemetryEventPropertiesSurface;
 }
 
@@ -8831,6 +9078,16 @@ export interface TermReportHistoryPage {
   readonly $schema?: string;
   items: TermReportHistory[];
   total: number;
+}
+
+export interface TermReportSelectionItem {
+  current?: Identity;
+  modified?: string;
+  name?: string;
+  path?: string;
+  selected: Identity;
+  selected_recorded?: string;
+  status: string;
 }
 
 export interface TextOutlineEntry {
@@ -9016,6 +9273,10 @@ export interface TrashPage {
   readonly $schema?: string;
   items: Node[];
   limit: number;
+  /** ID to use as after_id for the next page */
+  next_id?: number;
+  /** Timestamp to use as after_trashed_at for the next page */
+  next_trashed_at?: string;
   offset: number;
   total: number;
 }
@@ -9073,13 +9334,6 @@ export interface UploadReceipt {
   ingest_id?: string;
   node: Node;
   status: UploadReceiptStatus;
-}
-
-export interface ValidityReceipt {
-  /** A URL to the JSON Schema for this object. */
-  readonly $schema?: string;
-  changed: boolean;
-  node: Node;
 }
 
 export interface VaultIdentity {
@@ -9169,7 +9423,10 @@ export interface WatchedInbox {
   job?: Job;
   minimum_age: string;
   name: string;
+  /** Status for the watch's single profile, when configured. */
   processing?: WatchProcessingStatus;
+  /** Status for each configured media-family route. A watch uses either processing or processing_routes. */
+  processing_routes?: WatchProcessingStatus[];
   scan_interval: string;
   settle_time: string;
   source: string;
@@ -9196,6 +9453,21 @@ export interface WebTabSession {
   upload_secret: string;
 }
 
+export interface WindowSettings {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  backup_folder: string;
+  date_search_timezone: string;
+}
+
+export type WorkspaceQueryCreateRequestDisclosure = typeof WorkspaceQueryCreateRequestDisclosure[keyof typeof WorkspaceQueryCreateRequestDisclosure];
+
+
+export const WorkspaceQueryCreateRequestDisclosure = {
+  safe: 'safe',
+  full: 'full',
+} as const;
+
 export type WorkspaceQueryCreateRequestFacetsItem = typeof WorkspaceQueryCreateRequestFacetsItem[keyof typeof WorkspaceQueryCreateRequestFacetsItem];
 
 
@@ -9208,6 +9480,7 @@ export const WorkspaceQueryCreateRequestFacetsItem = {
   size: 'size',
   text_coverage: 'text_coverage',
   duplicates: 'duplicates',
+  person_role: 'person_role',
 } as const;
 
 export type WorkspaceQueryCreateRequestPageSize = typeof WorkspaceQueryCreateRequestPageSize[keyof typeof WorkspaceQueryCreateRequestPageSize];
@@ -9222,7 +9495,8 @@ export const WorkspaceQueryCreateRequestPageSize = {
 export interface WorkspaceQueryCreateRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
-  /** @maxItems 8 */
+  disclosure?: WorkspaceQueryCreateRequestDisclosure;
+  /** @maxItems 9 */
   facets?: WorkspaceQueryCreateRequestFacetsItem[];
   page_size?: WorkspaceQueryCreateRequestPageSize;
   photos?: boolean;
@@ -9278,18 +9552,11 @@ export type ShutdownDaemonHeaders = {
 };
 
 export type ReportTelemetryEventBody = {
-  /**
-     * An event the daemon's telemetry allowlist names. Other events return 400.
-     * @minLength 1
-     */
+  /** @minLength 1 */
   event: string;
-  /** Event properties. screen_viewed requires screen and surface; session_ended optionally takes surface and duration_bucket; core actions require surface, search_run and search_empty require search_type; error_shown requires kind. */
   properties?: TelemetryEventProperties;
 };
 
-/**
- * queued when the event is queued or its screen was already sent today; disabled when telemetry is off and nothing is sent.
- */
 export type ReportTelemetryEvent202Status = typeof ReportTelemetryEvent202Status[keyof typeof ReportTelemetryEvent202Status];
 
 
@@ -9299,7 +9566,6 @@ export const ReportTelemetryEvent202Status = {
 } as const;
 
 export type ReportTelemetryEvent202 = {
-  /** queued when the event is queued or its screen was already sent today; disabled when telemetry is off and nothing is sent. */
   status: ReportTelemetryEvent202Status;
 };
 
@@ -9327,17 +9593,21 @@ ticket: string;
 
 export type PrepareWebDownloadBody = {
   blob_hash: string;
+  config_revision?: string;
   email_pdf_attachment?: string;
   email_pdf_profile?: string;
   node_id: number;
+  provider?: string;
   purpose?: string;
   revision: number;
   size: number;
+  vault_id?: string;
   version_id: string;
 };
 
 export type PrepareWebDownload200 = {
   blob_hash?: string;
+  code?: string;
   detail?: string;
   name?: string;
   phase: string;
@@ -9348,9 +9618,6 @@ export type PrepareWebDownload200 = {
 };
 
 export type RevokeWebSessionParams = {
-/**
- * Final visible session duration to report after revocation. Missing or invalid values emit no event.
- */
 duration_bucket?: RevokeWebSessionDurationBucket;
 };
 
@@ -9619,6 +9886,7 @@ export type GetExportJobEventsDefault = {
   code?: string;
   cursor?: string;
   detail?: string;
+  download_bytes?: number;
   errors?: string[];
   /** @maxItems 20 */
   face_ids?: string[];
@@ -9633,6 +9901,7 @@ export type GetExportJobEventsDefault = {
   observed_scope_count?: number;
   position?: ErrorPosition;
   redaction?: PDFRedactionProblem;
+  rendition_ineligible_reason?: string;
   status: number;
   title: string;
 };
@@ -9732,12 +10001,12 @@ limit?: number;
 };
 
 export type SubmitMediaSourceBodyTwo = {
-  file: Blob | File;
+  file: Blob | File | string;
   metadata: MediaSuppliedMetadata;
 };
 
 export type ImportMediaArtifactBody = {
-  file: Blob | File;
+  file: Blob | File | string;
   metadata: MediaArtifactMetadata;
 };
 
@@ -9782,14 +10051,6 @@ export type ReplaceNodeContentHeaders = {
 'X-Docbank-Blob-Size': string;
 };
 
-export type DeleteEffectiveWindowHeaders = {
-'If-Match': string;
-};
-
-export type PutEffectiveWindowHeaders = {
-'If-Match': string;
-};
-
 export type ListNodeProvenanceParams = {
 /**
  * @minimum 1
@@ -9811,14 +10072,6 @@ export type RestoreNodeHeaders = {
 };
 
 export type RevertNodeContentHeaders = {
-'If-Match': string;
-};
-
-export type DeleteSupersessionHeaders = {
-'If-Match': string;
-};
-
-export type PutSupersessionHeaders = {
 'If-Match': string;
 };
 
@@ -9844,13 +10097,6 @@ export type AssignTagHeaders = {
 
 export type TrashNodeHeaders = {
 'If-Match': string;
-};
-
-export type GetNodeValidityParams = {
-/**
- * Evaluation date (YYYY-MM-DD); defaults to the daemon's local calendar date.
- */
-as_of?: string;
 };
 
 export type VerifyNodeContentHeaders = {
@@ -10042,6 +10288,10 @@ cursor?: string;
  */
 photo_summary?: boolean;
 /**
+ * Rank people by similarity to this face
+ */
+face_id?: string;
+/**
  * Rank name groups by their newest visible depicted evidence, then by name. Namesakes stay together.
  */
 recent_first?: boolean;
@@ -10070,6 +10320,23 @@ export type RetirePersonHeaders = {
 
 export type SplitPersonHeaders = {
 'If-Match': string;
+};
+
+export type ListFaceCandidatesParams = {
+/**
+ * @minimum 1
+ * @maximum 250
+ */
+limit?: number;
+/**
+ * @minimum 0
+ * @maximum 10000
+ */
+offset?: number;
+};
+
+export type DecideFaceCandidateHeaders = {
+'If-Match'?: string;
 };
 
 export type DeletePhotoAlbumHeaders = {
@@ -10122,6 +10389,7 @@ export type HidePhotoAssetHeaders = {
 
 export type ReadPhotoPreviewParams = {
 person_id?: string;
+face_id?: string;
 };
 
 export type ReadPhotoPreviewHeaders = {
@@ -10134,6 +10402,10 @@ export type TrashPhotoAssetHeaders = {
 
 export type UnhidePhotoAssetHeaders = {
 'If-Match': string;
+};
+
+export type GetBrowserPhotoImportParams = {
+source_id?: string;
 };
 
 export type GetPhotoCheckoutParams = {
@@ -10159,6 +10431,13 @@ hidden?: boolean;
 
 export type SetPhotoSettingsHeaders = {
 'If-Match': string;
+};
+
+export type ListDocumentProcessingProfilesParams = {
+/**
+ * Include configured profiles without an executable runtime
+ */
+include_configured?: boolean;
 };
 
 export type ListPushSourcesParams = {
@@ -10204,6 +10483,11 @@ source_ref: string;
  */
 modified_at?: string;
 /**
+ * Last observed source cursor token, or none if the source was absent
+ * @maxLength 64
+ */
+previous_cursor?: string;
+/**
  * UUIDv4 naming the client's scan; every file one run accepts joins one ingest run
  */
 run_id: string;
@@ -10223,7 +10507,7 @@ export type UploadPushFileHeaders = {
 };
 
 export type UploadPushFileBody = {
-  file: Blob | File;
+  file: Blob | File | string;
 };
 
 export type ReadRenditionTextParams = {
@@ -10341,6 +10625,11 @@ mime_type?: string;
  */
 under_node_id?: number;
 /**
+ * @maxLength 16384
+ * @pattern ^/
+ */
+under_path?: string;
+/**
  * @maxLength 64
  */
 modified_since?: string;
@@ -10382,6 +10671,11 @@ mime_type?: string;
  */
 under_node_id?: number;
 /**
+ * @maxLength 16384
+ * @pattern ^/
+ */
+under_path?: string;
+/**
  * @maxLength 64
  */
 modified_since?: string;
@@ -10389,6 +10683,18 @@ modified_since?: string;
  * @maxLength 64
  */
 modified_before?: string;
+};
+
+export type RemoveSettingsWatchHeaders = {
+'If-Match'?: string;
+};
+
+export type AddSettingsWatchHeaders = {
+'If-Match'?: string;
+};
+
+export type UpdateSettingsWatchHeaders = {
+'If-Match'?: string;
 };
 
 export type StorageStatusParams = {
@@ -10438,14 +10744,25 @@ live_only?: boolean;
 
 export type ListTrashParams = {
 /**
+ * Maximum items to return; 0 returns all roots without grouping
  * @minimum 0
  * @maximum 1000
  */
 limit?: number;
 /**
+ * Number of items to skip; cannot be combined with after_trashed_at and after_id
  * @minimum 0
  */
 offset?: number;
+/**
+ * Timestamp from next_trashed_at; supply with after_id and a positive limit
+ */
+after_trashed_at?: string;
+/**
+ * ID from next_id; supply with after_trashed_at and a positive limit
+ * @minimum 0
+ */
+after_id?: number;
 };
 
 export type UploadFileParams = {
@@ -10482,7 +10799,7 @@ export type UploadFileHeaders = {
 };
 
 export type UploadFileBody = {
-  file: Blob | File;
+  file: Blob | File | string;
 };
 
 export type GetContentVersionBytesHeaders = {
@@ -10682,9 +10999,6 @@ export const getReportTelemetryEventUrl = () => {
   return `/api/daemon/telemetry/events`
 }
 
-/**
- * @summary Report an anonymous interface usage event
- */
 export const reportTelemetryEvent = async (reportTelemetryEventBody: ReportTelemetryEventBody, options?: Parameters<typeof sessionJSON>[1]): Promise<ReportTelemetryEvent202> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -10958,7 +11272,7 @@ export const getEnableAuditUrl = () => {
  * Consumes a one-use preview token. The acknowledgment explicitly accepts permanent protected history plus names, topology, tags, assignments, ingests, provenance, photo decisions, captions, creators, and copyrights across the vault, including outside the selected scope; preview again after any stale-token response.
  * @summary Permanently enable the exact reviewed audit scope
  */
-export const enableAudit = async (enableAuditRequest: NonReadonly<EnableAuditRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<AuditStatus> => {
+export const enableAudit = async (enableAuditRequest: EnableAuditRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<AuditStatus> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11028,7 +11342,7 @@ export const getPreviewAuditEnrollmentUrl = () => {
 /**
  * @summary Preview one permanent audit scope without changing the vault
  */
-export const previewAuditEnrollment = async (previewAuditEnrollmentRequest: NonReadonly<PreviewAuditEnrollmentRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<AuditEnrollmentPreview> => {
+export const previewAuditEnrollment = async (previewAuditEnrollmentRequest: PreviewAuditEnrollmentRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<AuditEnrollmentPreview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11132,7 +11446,7 @@ export const getVerifyAuditUrl = () => {
  * Returns stable vault, allocation-lineage, and scope-chain evidence after independently replaying canonical history against current metadata and re-hashing every unique blob retained by protected history. Optional expected evidence is proved as an exact prefix of current authority.
  * @summary Replay audit authority and verify every protected blob
  */
-export const verifyAudit = async (auditVerifyRequest?: NonReadonly<AuditVerifyRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<AuditVerifyReport> => {
+export const verifyAudit = async (auditVerifyRequest?: AuditVerifyRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<AuditVerifyReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11170,7 +11484,7 @@ export const getClaimBackupRepositoryUrl = () => {
 /**
  * @summary Preview a backup repository claim, or confirm one with the preview's fingerprint
  */
-export const claimBackupRepository = async (claimBackupRepositoryRequest: NonReadonly<ClaimBackupRepositoryRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<RepositoryClaim> => {
+export const claimBackupRepository = async (claimBackupRepositoryRequest: ClaimBackupRepositoryRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RepositoryClaim> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11208,7 +11522,7 @@ export const getForgetBackupSnapshotsUrl = () => {
 /**
  * @summary Remove selected backup recovery points
  */
-export const forgetBackupSnapshots = async (forgetBackupSnapshotsRequest: NonReadonly<ForgetBackupSnapshotsRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupForgetReport> => {
+export const forgetBackupSnapshots = async (forgetBackupSnapshotsRequest: ForgetBackupSnapshotsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupForgetReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11246,7 +11560,7 @@ export const getInitBackupRepositoryUrl = () => {
 /**
  * @summary Initialize an immutable backup repository
  */
-export const initBackupRepository = async (initBackupRepositoryRequest: NonReadonly<InitBackupRepositoryRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupRepository> => {
+export const initBackupRepository = async (initBackupRepositoryRequest: InitBackupRepositoryRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupRepository> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11284,7 +11598,7 @@ export const getPruneBackupRepositoryUrl = () => {
 /**
  * @summary Reclaim unused backup storage
  */
-export const pruneBackupRepository = async (pruneBackupRepositoryRequest: NonReadonly<PruneBackupRepositoryRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupPruneReport> => {
+export const pruneBackupRepository = async (pruneBackupRepositoryRequest: PruneBackupRepositoryRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupPruneReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11322,7 +11636,7 @@ export const getRestoreBackupSnapshotUrl = () => {
 /**
  * @summary Restore and prove a snapshot in a separate vault directory
  */
-export const restoreBackupSnapshot = async (backupRestoreRequest: NonReadonly<BackupRestoreRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupRestoreReport> => {
+export const restoreBackupSnapshot = async (backupRestoreRequest: BackupRestoreRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupRestoreReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11361,7 +11675,7 @@ export const getStreamBackupSnapshotRestoreUrl = () => {
  * Returns newline-delimited JSON. Progress events precede exactly one terminal result or error event; an HTTP 200 only means the stream started.
  * @summary Restore and prove a snapshot while streaming structured progress
  */
-export const streamBackupSnapshotRestore = (backupRestoreRequest: NonReadonly<BackupRestoreRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const streamBackupSnapshotRestore = (backupRestoreRequest: BackupRestoreRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11423,7 +11737,7 @@ export const getSetBackupScheduleUrl = () => {
 /**
  * @summary Override the backup interval or retention without a restart
  */
-export const setBackupSchedule = async (setBackupScheduleRequest: NonReadonly<SetBackupScheduleRequest>,
+export const setBackupSchedule = async (setBackupScheduleRequest: SetBackupScheduleRequest,
     headers: SetBackupScheduleHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupSchedule> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -11493,7 +11807,7 @@ export const getCreateBackupSnapshotUrl = () => {
 /**
  * @summary Capture a verified logical snapshot of the live vault
  */
-export const createBackupSnapshot = async (backupCreateRequest: NonReadonly<BackupCreateRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupSnapshot> => {
+export const createBackupSnapshot = async (backupCreateRequest: BackupCreateRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupSnapshot> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11532,7 +11846,7 @@ export const getStreamBackupSnapshotCreationUrl = () => {
  * Returns newline-delimited JSON. Progress events precede exactly one terminal result or error event; an HTTP 200 only means the stream started.
  * @summary Capture a snapshot and stream structured progress
  */
-export const streamBackupSnapshotCreation = (backupCreateRequest: NonReadonly<BackupCreateRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const streamBackupSnapshotCreation = (backupCreateRequest: BackupCreateRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11570,7 +11884,7 @@ export const getVerifyBackupRepositoryUrl = () => {
 /**
  * @summary Verify backup repository integrity
  */
-export const verifyBackupRepository = async (backupVerifyRequest: NonReadonly<BackupVerifyRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupVerifyReport> => {
+export const verifyBackupRepository = async (backupVerifyRequest: BackupVerifyRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BackupVerifyReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11609,7 +11923,7 @@ export const getStreamBackupRepositoryVerificationUrl = () => {
  * Returns newline-delimited JSON. Progress events precede exactly one terminal result or error event; an HTTP 200 only means the stream started.
  * @summary Verify a backup repository and stream structured progress
  */
-export const streamBackupRepositoryVerification = (backupVerifyRequest: NonReadonly<BackupVerifyRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const streamBackupRepositoryVerification = (backupVerifyRequest: BackupVerifyRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11648,7 +11962,7 @@ export const getBatchMoveUrl = () => {
  * Every source is resolved against one initial tree. Each destination is an exact final coordinate, and its parent is resolved in the planned final tree. The daemon validates the complete final tree before changing anything, so plans may perform swaps and nested reorganizations without exposing intermediate names. A source uses either source_path or node_id plus revision, never both.
  * @summary Apply an all-or-nothing document reorganization
  */
-export const batchMove = async (batchMoveRequest: NonReadonly<BatchMoveRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BatchMoveReport> => {
+export const batchMove = async (batchMoveRequest: BatchMoveRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BatchMoveReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11686,7 +12000,7 @@ export const getChangeBatchTagsUrl = () => {
 /**
  * @summary Assign or remove one tag across an atomic selected set
  */
-export const changeBatchTags = async (batchTagRequest: NonReadonly<BatchTagRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BatchTagReceipt> => {
+export const changeBatchTags = async (batchTagRequest: BatchTagRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BatchTagReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11724,7 +12038,7 @@ export const getPreviewBatchTagsUrl = () => {
 /**
  * @summary Observe exact tag membership for a revision-fenced selected set
  */
-export const previewBatchTags = async (previewBatchTagsRequest: NonReadonly<PreviewBatchTagsRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BatchTagPreview> => {
+export const previewBatchTags = async (previewBatchTagsRequest: PreviewBatchTagsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BatchTagPreview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11762,7 +12076,7 @@ export const getReserveBatesRangeUrl = () => {
 /**
  * @summary Reserve one idempotent Bates range
  */
-export const reserveBatesRange = async (batesReserveRequest: NonReadonly<BatesReserveRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesAllocation> => {
+export const reserveBatesRange = async (batesReserveRequest: BatesReserveRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesAllocation> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11855,7 +12169,7 @@ export const getPublishBatesExportUrl = () => {
 /**
  * @summary Publish a verified Bates export
  */
-export const publishBatesExport = async (batesExportRequest: NonReadonly<BatesExportRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesExport> => {
+export const publishBatesExport = async (batesExportRequest: BatesExportRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesExport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11973,7 +12287,7 @@ export const getDownloadBatesExportUrl = (id: string,) => {
  * @summary Issue a one-use ticket for a hash-checked Bates export
  */
 export const downloadBatesExport = async (id: string,
-    downloadBatesExportRequest: NonReadonly<DownloadBatesExportRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesDownloadTicket> => {
+    downloadBatesExportRequest: DownloadBatesExportRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesDownloadTicket> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -12042,7 +12356,7 @@ export const getCreateBatesNamespaceUrl = () => {
 /**
  * @summary Create or find a Bates namespace
  */
-export const createBatesNamespace = async (batesNamespaceRequest: NonReadonly<BatesNamespaceRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesNamespace> => {
+export const createBatesNamespace = async (batesNamespaceRequest: BatesNamespaceRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesNamespace> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -12069,6 +12383,30 @@ return sessionJSON<BatesNamespace>(getCreateBatesNamespaceUrl(),
 
 
 
+export const getReadBatesNamespaceUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/bates/namespaces/${encodeURIComponent(String(id))}`
+}
+
+/**
+ * @summary Read a Bates namespace and its next sequence
+ */
+export const readBatesNamespace = async (id: string, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesNamespaceDetail> => {
+
+  return sessionJSON<BatesNamespaceDetail>(getReadBatesNamespaceUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
 export const getPlanBatesStampUrl = () => {
 
 
@@ -12080,7 +12418,7 @@ export const getPlanBatesStampUrl = () => {
 /**
  * @summary Preview tentative Bates labels without stamping or reserving
  */
-export const planBatesStamp = async (batesPlanRequest: NonReadonly<BatesPlanRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesPlan> => {
+export const planBatesStamp = async (batesPlanRequest: BatesPlanRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesPlan> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -12245,7 +12583,7 @@ export const getSetCollectionLabelUrl = (id: string,) => {
  * @summary Set or clear a collection label under its label revision
  */
 export const setCollectionLabel = (id: string,
-    setCollectionLabelRequest: NonReadonly<SetCollectionLabelRequest>,
+    setCollectionLabelRequest: SetCollectionLabelRequest,
     headers: SetCollectionLabelHeaders, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -12422,7 +12760,7 @@ export const getRunDerivativePurgeUrl = () => {
  * Returns exactly one terminal receipt as newline-delimited JSON after the catalog purge commits. Partial or deferred cleanup includes an error alongside the receipt.
  * @summary Run one exact reviewed live derivative purge
  */
-export const runDerivativePurge = (derivativePurgeJobRequest: NonReadonly<DerivativePurgeJobRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const runDerivativePurge = (derivativePurgeJobRequest: DerivativePurgeJobRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -12460,7 +12798,7 @@ export const getPlanDerivativePurgeUrl = () => {
 /**
  * @summary Preview one exact live derivative purge
  */
-export const planDerivativePurge = async (derivativePurgePlanRequest: NonReadonly<DerivativePurgePlanRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<DerivativePurgePlan> => {
+export const planDerivativePurge = async (derivativePurgePlanRequest: DerivativePurgePlanRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<DerivativePurgePlan> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -12529,7 +12867,7 @@ export const getResolveDocumentSummariesUrl = () => {
 /**
  * @summary Resolve bounded exact current live document summaries
  */
-export const resolveDocumentSummaries = async (documentSummaryResolveRequest: NonReadonly<DocumentSummaryResolveRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<DocumentSummaryResolveResponse> => {
+export const resolveDocumentSummaries = async (documentSummaryResolveRequest: DocumentSummaryResolveRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<DocumentSummaryResolveResponse> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -12630,7 +12968,7 @@ export const getRequestEmailDocumentProcessingUrl = () => {
 /**
  * @summary Request ordinary consent-aware attachment processing
  */
-export const requestEmailDocumentProcessing = async (emailDocumentProcessingRequest: NonReadonly<EmailDocumentProcessingRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<EmailDocumentProcessingReceipt> => {
+export const requestEmailDocumentProcessing = async (emailDocumentProcessingRequest: EmailDocumentProcessingRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<EmailDocumentProcessingReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -12668,7 +13006,7 @@ export const getPublishEmailDocumentsUrl = () => {
 /**
  * @summary Publish exact email attachments as ordinary documents
  */
-export const publishEmailDocuments = async (emailDocumentPublicationRequest: NonReadonly<EmailDocumentPublicationRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<EmailDocumentPublicationReceipt> => {
+export const publishEmailDocuments = async (emailDocumentPublicationRequest: EmailDocumentPublicationRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<EmailDocumentPublicationReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -12707,7 +13045,7 @@ export const getRemoveEmailDocumentPublicationUrl = (operationId: string,) => {
  * @summary Release one receipt without deleting children
  */
 export const removeEmailDocumentPublication = async (operationId: string,
-    removeRequest: NonReadonly<RemoveRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<void> => {
+    removeRequest: RemoveRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<void> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -12824,7 +13162,7 @@ export const getRenderEmailPDFUrl = () => {
 /**
  * @summary Render one exact email version as a retained verified PDF
  */
-export const renderEmailPDF = async (emailPDFRequest: NonReadonly<EmailPDFRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<EmailPDFJob> => {
+export const renderEmailPDF = async (emailPDFRequest: EmailPDFRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<EmailPDFJob> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -12938,7 +13276,7 @@ export const getReadEvidenceWindowUrl = () => {
 /**
  * @summary Read one exact current/live evidence window
  */
-export const readEvidenceWindow = async (evidenceWindowRequest: NonReadonly<EvidenceWindowRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<EvidenceWindow> => {
+export const readEvidenceWindow = async (evidenceWindowRequest: EvidenceWindowRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<EvidenceWindow> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -12976,7 +13314,7 @@ export const getCreateExportJobUrl = () => {
 /**
  * @summary Admit a durable verified export job
  */
-export const createExportJob = (jobRequest: NonReadonly<JobRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const createExportJob = (jobRequest: JobRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13063,7 +13401,7 @@ export const getCancelExportJobUrl = (id: string,) => {
  * @summary Cancel and fence a running export
  */
 export const cancelExportJob = async (id: string,
-    cancelExportJobRequest: NonReadonly<CancelExportJobRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<void> => {
+    cancelExportJobRequest: CancelExportJobRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<void> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13102,7 +13440,7 @@ export const getDownloadExportArchiveUrl = (id: string,) => {
  * @summary Issue a one-use ticket for a reverified archive
  */
 export const downloadExportArchive = (id: string,
-    downloadRequest: NonReadonly<DownloadRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+    downloadRequest: DownloadRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13187,7 +13525,7 @@ export const getCreateExportPlanUrl = () => {
 /**
  * @summary Freeze role availability and exact archive paths
  */
-export const createExportPlan = (planRequest: NonReadonly<PlanRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const createExportPlan = (planRequest: PlanRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13306,7 +13644,7 @@ export const getCreateExportSourceUrl = () => {
 /**
  * @summary Freeze exact export membership or begin a chunk upload
  */
-export const createExportSource = (sourceRequest: NonReadonly<SourceRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const createExportSource = (sourceRequest: SourceRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13380,7 +13718,7 @@ export const getPutExportChunkUrl = (id: string,
  */
 export const putExportChunk = async (id: string,
     index: number,
-    putExportChunkRequest: NonReadonly<PutExportChunkRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<void> => {
+    putExportChunkRequest: PutExportChunkRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<void> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13443,7 +13781,7 @@ export const getSealExportSourceUrl = (id: string,) => {
  * @summary Verify and seal the complete uploaded membership
  */
 export const sealExportSource = (id: string,
-    sealExportSourceRequest: NonReadonly<SealExportSourceRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+    sealExportSourceRequest: SealExportSourceRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13512,7 +13850,7 @@ export const getGcUrl = () => {
 /**
  * @summary Report (run=false) or reclaim (run=true) unreachable blobs
  */
-export const gc = async (gcRequest: NonReadonly<GcRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<GCReport> => {
+export const gc = async (gcRequest: GcRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<GCReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13574,7 +13912,7 @@ export const getIngestUrl = () => {
 /**
  * @summary Import server-side files or directory trees (loopback callers only)
  */
-export const ingest = async (ingestRequest: NonReadonly<IngestRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<IngestReport> => {
+export const ingest = async (ingestRequest: IngestRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<IngestReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13612,7 +13950,7 @@ export const getPreflightIngestUrl = () => {
 /**
  * @summary Inventory server-side files without opening content or mutating the vault
  */
-export const preflightIngest = async (ingestPreflightRequest: NonReadonly<IngestPreflightRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<IngestPreflightReport> => {
+export const preflightIngest = async (ingestPreflightRequest: IngestPreflightRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<IngestPreflightReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13651,7 +13989,7 @@ export const getStreamIngestUrl = () => {
  * Returns newline-delimited JSON. Scan and ingest progress precede exactly one terminal result or error event; an HTTP 200 only means the stream started.
  * @summary Import server-side paths while streaming structured progress
  */
-export const streamIngest = (ingestRequest: NonReadonly<IngestRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const streamIngest = (ingestRequest: IngestRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13738,7 +14076,7 @@ export const getSetLaneControlUrl = (lane: string,) => {
  * @summary Pause, resume, or set photo preview concurrency
  */
 export const setLaneControl = async (lane: string,
-    setLaneControlRequest: NonReadonly<SetLaneControlRequest>,
+    setLaneControlRequest: SetLaneControlRequest,
     headers: SetLaneControlHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<LaneControl> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -13825,7 +14163,7 @@ export const getCiteKataEvidenceUrl = () => {
 /**
  * @summary Quote a verified document passage into a new or existing Kata issue
  */
-export const citeKataEvidence = async (citeRequest: NonReadonly<CiteRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<Issue> => {
+export const citeKataEvidence = async (citeRequest: CiteRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<Issue> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13863,7 +14201,7 @@ export const getGetKataContextUrl = () => {
 /**
  * @summary Read Docbank evidence and its current state from a Kata issue
  */
-export const getKataContext = async (contextRequest: NonReadonly<ContextRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<Context> => {
+export const getKataContext = async (contextRequest: ContextRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<Context> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13901,7 +14239,7 @@ export const getRegisterMailboxArchiveUrl = () => {
 /**
  * @summary Register an application-independent EML archive
  */
-export const registerMailboxArchive = async (mailboxArchiveInput: NonReadonly<MailboxArchiveInput>, options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxArchive> => {
+export const registerMailboxArchive = async (mailboxArchiveInput: MailboxArchiveInput, options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxArchive> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -13939,7 +14277,7 @@ export const getBeginMailboxContainerUrl = () => {
 /**
  * @summary Declare an immutable mailbox container
  */
-export const beginMailboxContainer = async (mailboxContainerInput: NonReadonly<MailboxContainerInput>, options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxContainer> => {
+export const beginMailboxContainer = async (mailboxContainerInput: MailboxContainerInput, options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxContainer> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14068,7 +14406,7 @@ export const getPreviewMailboxContainerUrl = (id: string,) => {
  * @summary Preview a bounded sample with an explicit dialect
  */
 export const previewMailboxContainer = async (id: string,
-    previewRequest: NonReadonly<PreviewRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<Preview> => {
+    previewRequest: PreviewRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<Preview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14161,7 +14499,7 @@ export const getBeginMailboxJobUrl = () => {
 /**
  * @summary Start an immutable resumable mailbox import
  */
-export const beginMailboxJob = async (mailboxJobInput: NonReadonly<MailboxJobInput>, options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxJob> => {
+export const beginMailboxJob = async (mailboxJobInput: MailboxJobInput, options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxJob> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14319,7 +14657,7 @@ export const getResumeMailboxJobUrl = (id: string,) => {
  * @summary Resume or explicitly continue the exact source and settings
  */
 export const resumeMailboxJob = async (id: string,
-    mailboxResumeInput: NonReadonly<MailboxResumeInput>, options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxJob> => {
+    mailboxResumeInput: MailboxResumeInput, options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxJob> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14396,7 +14734,7 @@ export const getPlanMediaAcquisitionUrl = () => {
 /**
  * @summary Recognize a private reference without network access
  */
-export const planMediaAcquisition = async (mediaReferenceBody: NonReadonly<MediaReferenceBody>, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaAcquisitionPlan> => {
+export const planMediaAcquisition = async (mediaReferenceBody: MediaReferenceBody, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaAcquisitionPlan> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14434,7 +14772,7 @@ export const getGrantMediaAcquisitionConsentUrl = () => {
 /**
  * @summary Grant one exact current media acquisition plan
  */
-export const grantMediaAcquisitionConsent = async (mediaAcquisitionGrantBody: NonReadonly<MediaAcquisitionGrantBody>, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaConsentReceipt> => {
+export const grantMediaAcquisitionConsent = async (mediaAcquisitionGrantBody: MediaAcquisitionGrantBody, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaConsentReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14472,7 +14810,7 @@ export const getRevokeMediaAcquisitionConsentUrl = () => {
 /**
  * @summary Revoke acquisition consent for one registered origin
  */
-export const revokeMediaAcquisitionConsent = async (mediaAcquisitionRevokeBody: NonReadonly<MediaAcquisitionRevokeBody>, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaConsentReceipt> => {
+export const revokeMediaAcquisitionConsent = async (mediaAcquisitionRevokeBody: MediaAcquisitionRevokeBody, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaConsentReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14541,7 +14879,7 @@ export const getDeclareMediaOccurrenceUrl = () => {
 /**
  * @summary Declare one immutable caller occurrence revision
  */
-export const declareMediaOccurrence = async (mediaOccurrenceMutationBody: NonReadonly<MediaOccurrenceMutationBody>, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaReceipt> => {
+export const declareMediaOccurrence = async (mediaOccurrenceMutationBody: MediaOccurrenceMutationBody, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14580,7 +14918,7 @@ export const getRevokeMediaOccurrenceUrl = (occurrenceId: string,) => {
  * @summary Revoke one caller-owned occurrence
  */
 export const revokeMediaOccurrence = async (occurrenceId: string,
-    mediaOccurrenceRevokeBody: NonReadonly<MediaOccurrenceRevokeBody>, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaReceipt> => {
+    mediaOccurrenceRevokeBody: MediaOccurrenceRevokeBody, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14697,7 +15035,7 @@ export const getSubmitMediaSourceWithJsonUrl = () => {
 /**
  * @summary Retain one bounded supplied recording or private reference
  */
-export const submitMediaSourceWithJson = async (mediaReferenceBody: NonReadonly<MediaReferenceBody>, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaReceipt> => {
+export const submitMediaSourceWithJson = async (mediaReferenceBody: MediaReferenceBody, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14809,7 +15147,7 @@ export const getRetryMediaSourceUrl = (sourceId: string,) => {
  * @summary Retry explicit processing for one source
  */
 export const retryMediaSource = async (sourceId: string,
-    mediaRetryBody: NonReadonly<MediaRetryBody>, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaReceipt> => {
+    mediaRetryBody: MediaRetryBody, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14883,7 +15221,7 @@ export const getCreateNodeUrl = () => {
  * kind must be "dir"; file creation is POST /api/v1/ingest for server-side paths or digest-checked POST /api/v1/uploads for remote bytes.
  * @summary Create a directory
  */
-export const createNode = async (createNodeRequest: NonReadonly<CreateNodeRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<Node> => {
+export const createNode = async (createNodeRequest: CreateNodeRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<Node> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -14946,7 +15284,7 @@ export const getMoveNodeUrl = (id: number,) => {
  * @summary Move and/or rename a node (metadata only; bytes never move)
  */
 export const moveNode = async (id: number,
-    moveNodeRequest: NonReadonly<MoveNodeRequest>,
+    moveNodeRequest: MoveNodeRequest,
     headers: MoveNodeHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<Node> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -15073,87 +15411,6 @@ return sessionJSON<ContentReplacementReceipt>(getReplaceNodeContentUrl(id),
 
 
 
-export const getDeleteEffectiveWindowUrl = (id: number,) => {
-
-
-
-
-  return `/api/v1/nodes/${encodeURIComponent(String(id))}/effective-window`
-}
-
-/**
- * If-Match guards the node revision.
- * @summary Clear a document effective window
- */
-export const deleteEffectiveWindow = async (id: number,
-    headers: DeleteEffectiveWindowHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ValidityReceipt> => {
-
-    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
-return sessionJSON<ValidityReceipt>(getDeleteEffectiveWindowUrl(id),
-  {
-    ...options,
-    method: 'DELETE',
-    headers: { ...headers, ...getHeaders(options?.headers) }
-
-  }
-);}
-
-
-
-export const getPutEffectiveWindowUrl = (id: number,) => {
-
-
-
-
-  return `/api/v1/nodes/${encodeURIComponent(String(id))}/effective-window`
-}
-
-/**
- * Dates are inclusive calendar dates; If-Match guards the node revision.
- * @summary Set a document effective window
- */
-export const putEffectiveWindow = async (id: number,
-    effectiveWindowRequest: NonReadonly<EffectiveWindowRequest>,
-    headers: PutEffectiveWindowHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ValidityReceipt> => {
-
-    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
-return sessionJSON<ValidityReceipt>(getPutEffectiveWindowUrl(id),
-  {
-    ...options,
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
-    body: JSON.stringify(effectiveWindowRequest)
-  }
-);}
-
-
-
 export const getListNodeProvenanceUrl = (id: number,
     params?: ListNodeProvenanceParams,) => {
   const normalizedParams = new URLSearchParams();
@@ -15201,7 +15458,7 @@ export const getAppendNodeProvenanceUrl = (id: number,) => {
  * @summary Append an immutable origin fact to a file node
  */
 export const appendNodeProvenance = async (id: number,
-    provenanceAppendRequest: NonReadonly<ProvenanceAppendRequest>,
+    provenanceAppendRequest: ProvenanceAppendRequest,
     headers: AppendNodeProvenanceHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ProvenanceAppendReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -15281,7 +15538,7 @@ export const getRevertNodeContentUrl = (id: number,) => {
  * @summary Create a new head from one of the file's prior immutable versions
  */
 export const revertNodeContent = async (id: number,
-    revertNodeContentRequest: NonReadonly<RevertNodeContentRequest>,
+    revertNodeContentRequest: RevertNodeContentRequest,
     headers: RevertNodeContentHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ContentReversionReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -15304,91 +15561,6 @@ return sessionJSON<ContentReversionReceipt>(getRevertNodeContentUrl(id),
     method: 'POST',
     headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
     body: JSON.stringify(revertNodeContentRequest)
-  }
-);}
-
-
-
-export const getDeleteSupersessionUrl = (id: number,
-    predecessorId: number,) => {
-
-
-
-
-  return `/api/v1/nodes/${encodeURIComponent(String(id))}/supersedes/${encodeURIComponent(String(predecessorId))}`
-}
-
-/**
- * If-Match guards the predecessor's revision.
- * @summary Remove a document replacement
- */
-export const deleteSupersession = async (id: number,
-    predecessorId: number,
-    headers: DeleteSupersessionHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ValidityReceipt> => {
-
-    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
-return sessionJSON<ValidityReceipt>(getDeleteSupersessionUrl(id,predecessorId),
-  {
-    ...options,
-    method: 'DELETE',
-    headers: { ...headers, ...getHeaders(options?.headers) }
-
-  }
-);}
-
-
-
-export const getPutSupersessionUrl = (id: number,
-    predecessorId: number,) => {
-
-
-
-
-  return `/api/v1/nodes/${encodeURIComponent(String(id))}/supersedes/${encodeURIComponent(String(predecessorId))}`
-}
-
-/**
- * If-Match guards the predecessor's revision. If note is omitted or null, an existing declaration's note is preserved and a new declaration defaults to empty; an explicit empty note clears it.
- * @summary Declare a document replacement
- */
-export const putSupersession = async (id: number,
-    predecessorId: number,
-    supersessionRequest: NonReadonly<SupersessionRequest>,
-    headers: PutSupersessionHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ValidityReceipt> => {
-
-    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
-return sessionJSON<ValidityReceipt>(getPutSupersessionUrl(id,predecessorId),
-  {
-    ...options,
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
-    body: JSON.stringify(supersessionRequest)
   }
 );}
 
@@ -15549,39 +15721,6 @@ return sessionJSON<Node>(getTrashNodeUrl(id),
 
 
 
-export const getGetNodeValidityUrl = (id: number,
-    params?: GetNodeValidityParams,) => {
-  const normalizedParams = new URLSearchParams();
-
-  Object.entries(params || {}).forEach(([key, value]) => {
-
-    if (value !== undefined) {
-      normalizedParams.append(key, value === null ? 'null' : String(value))
-    }
-  });
-
-  const stringifiedParams = normalizedParams.toString();
-
-  return stringifiedParams.length > 0 ? `/api/v1/nodes/${encodeURIComponent(String(id))}/validity?${stringifiedParams}` : `/api/v1/nodes/${encodeURIComponent(String(id))}/validity`
-}
-
-/**
- * @summary Inspect declared document validity
- */
-export const getNodeValidity = async (id: number,
-    params?: GetNodeValidityParams, options?: Parameters<typeof sessionJSON>[1]): Promise<NodeValidity> => {
-
-  return sessionJSON<NodeValidity>(getGetNodeValidityUrl(id,params),
-  {
-    ...options,
-    method: 'GET'
-
-
-  }
-);}
-
-
-
 export const getVerifyNodeContentUrl = (id: number,) => {
 
 
@@ -15668,7 +15807,7 @@ export const getPruneNodeContentVersionsUrl = (id: number,) => {
  * @summary Preview or prune selected non-current content versions
  */
 export const pruneNodeContentVersions = async (id: number,
-    versionPruneRequest: NonReadonly<VersionPruneRequest>,
+    versionPruneRequest: VersionPruneRequest,
     headers: PruneNodeContentVersionsHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<VersionPruneReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -15763,7 +15902,7 @@ export const getAssignPackageCustodianUrl = (packageId: string,) => {
  * @summary Create or replace an operator-owned package custodian
  */
 export const assignPackageCustodian = async (packageId: string,
-    packageCustodianRequest: NonReadonly<PackageCustodianRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<CustodianAssignment> => {
+    packageCustodianRequest: PackageCustodianRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<CustodianAssignment> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -15926,7 +16065,7 @@ export const getBeginPackageContainerUrl = () => {
 /**
  * @summary Declare an immutable ZIP package
  */
-export const beginPackageContainer = async (packageContainerInput: NonReadonly<PackageContainerInput>, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageContainer> => {
+export const beginPackageContainer = async (packageContainerInput: PackageContainerInput, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageContainer> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16055,7 +16194,7 @@ export const getPreflightPackageContainerUrl = (id: string,) => {
  * @summary Preview a sealed ZIP package
  */
 export const preflightPackageContainer = async (id: string,
-    packagePreflightRequest: NonReadonly<PackagePreflightRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PackagePreflight> => {
+    packagePreflightRequest: PackagePreflightRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PackagePreflight> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16118,7 +16257,7 @@ export const getResolvePackageCustodianUrl = (assignmentId: string,) => {
  * @summary Resolve one exact custodian claim to a person
  */
 export const resolvePackageCustodian = async (assignmentId: string,
-    custodianResolveRequest: NonReadonly<CustodianResolveRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<CustodianAssignment> => {
+    custodianResolveRequest: CustodianResolveRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<CustodianAssignment> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16156,7 +16295,7 @@ export const getCreatePackageExportUrl = () => {
 /**
  * @summary Build and verify a load-file export package
  */
-export const createPackageExport = async (packageExportRequest: NonReadonly<PackageExportRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageExportTicket> => {
+export const createPackageExport = async (packageExportRequest: PackageExportRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageExportTicket> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16218,7 +16357,7 @@ export const getCreatePackageImportUrl = () => {
 /**
  * @summary Import a previewed load-file package
  */
-export const createPackageImport = async (packageImportRequest: NonReadonly<PackageImportRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageImportJob> => {
+export const createPackageImport = async (packageImportRequest: PackageImportRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageImportJob> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16335,7 +16474,7 @@ export const getCreatePackagePreflightUrl = () => {
 /**
  * @summary Preview a load-file package
  */
-export const createPackagePreflight = async (packagePreflightRequest: NonReadonly<PackagePreflightRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PackagePreflight> => {
+export const createPackagePreflight = async (packagePreflightRequest: PackagePreflightRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PackagePreflight> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16475,7 +16614,7 @@ export const getPageInventoryUrl = () => {
 /**
  * @summary Read physical frames and retained exact-version page images
  */
-export const pageInventory = async (pageSelectionRequest: NonReadonly<PageSelectionRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PageInventoryResponse> => {
+export const pageInventory = async (pageSelectionRequest: PageSelectionRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PageInventoryResponse> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16513,7 +16652,7 @@ export const getCreatePageRenderJobUrl = () => {
 /**
  * @summary Request a bounded explicit set of verified page images
  */
-export const createPageRenderJob = async (pageRenderRequest: NonReadonly<PageRenderRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PageRenderJob> => {
+export const createPageRenderJob = async (pageRenderRequest: PageRenderRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PageRenderJob> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16552,7 +16691,7 @@ export const getGetPageRenderJobUrl = (id: string,) => {
  * @summary Read a render job bound to the exact selected source
  */
 export const getPageRenderJob = async (id: string,
-    pageSelectionRequest: NonReadonly<PageSelectionRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PageRenderJob> => {
+    pageSelectionRequest: PageSelectionRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PageRenderJob> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16591,7 +16730,7 @@ export const getCancelPageRenderJobUrl = (id: string,) => {
  * @summary Cancel a render job and fence late output
  */
 export const cancelPageRenderJob = async (id: string,
-    pageSelectionRequest: NonReadonly<PageSelectionRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PageRenderJob> => {
+    pageSelectionRequest: PageSelectionRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PageRenderJob> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16662,7 +16801,7 @@ export const getMkdirPathUrl = () => {
  * The parent path is resolved and the directory is created in one transaction, so a concurrent ancestor move cannot redirect the new directory. The parent must exist.
  * @summary Create one directory at an exact virtual path
  */
-export const mkdirPath = async (mkdirPathRequest: NonReadonly<MkdirPathRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<Node> => {
+export const mkdirPath = async (mkdirPathRequest: MkdirPathRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<Node> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16701,7 +16840,7 @@ export const getMovePathUrl = () => {
  * CLI-oriented path mutation: source and destination paths are resolved inside the daemon/store transaction so ancestor moves cannot redirect the operation between separate client requests.
  * @summary Move a node by virtual path in one transaction
  */
-export const movePath = async (movePathRequest: NonReadonly<MovePathRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<Node> => {
+export const movePath = async (movePathRequest: MovePathRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<Node> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16740,7 +16879,7 @@ export const getUnassignTagPathUrl = (tagId: string,) => {
  * @summary Remove a tag from a transactionally resolved path
  */
 export const unassignTagPath = async (tagId: string,
-    unassignTagPathRequest: NonReadonly<UnassignTagPathRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<TagAssignmentReceipt> => {
+    unassignTagPathRequest: UnassignTagPathRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<TagAssignmentReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16779,7 +16918,7 @@ export const getAssignTagPathUrl = (tagId: string,) => {
  * @summary Assign a tag to a transactionally resolved path
  */
 export const assignTagPath = async (tagId: string,
-    assignTagPathRequest: NonReadonly<AssignTagPathRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<TagAssignmentReceipt> => {
+    assignTagPathRequest: AssignTagPathRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<TagAssignmentReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16818,7 +16957,7 @@ export const getTrashPathUrl = () => {
  * CLI-oriented path mutation: the path is resolved inside the daemon/store transaction so ancestor moves cannot redirect a separately resolved node id. The response's `path` is the node's pre-trash location (where a restore would return it), not a resolvable live path.
  * @summary Move a virtual path and its subtree to the trash in one transaction
  */
-export const trashPath = async (trashPathRequest: NonReadonly<TrashPathRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<Node> => {
+export const trashPath = async (trashPathRequest: TrashPathRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<Node> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16887,7 +17026,7 @@ export const getCreatePersonUrl = () => {
 /**
  * @summary Create one canonical person
  */
-export const createPerson = async (createPersonRequest: NonReadonly<CreatePersonRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<Person> => {
+export const createPerson = async (createPersonRequest: CreatePersonRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<Person> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -16959,7 +17098,7 @@ export const getRenamePersonUrl = (personId: string,) => {
  * @summary Rename one canonical person
  */
 export const renamePerson = (personId: string,
-    renamePersonRequest: NonReadonly<RenamePersonRequest>,
+    renamePersonRequest: RenamePersonRequest,
     headers: RenamePersonHeaders, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -16999,7 +17138,7 @@ export const getMergePersonUrl = (personId: string,) => {
  * @summary Merge one person into another
  */
 export const mergePerson = (personId: string,
-    mergePersonRequest: NonReadonly<MergePersonRequest>,
+    mergePersonRequest: MergePersonRequest,
     headers: MergePersonHeaders, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -17078,7 +17217,7 @@ export const getSplitPersonUrl = (personId: string,) => {
  * @summary Split selected members into a new person
  */
 export const splitPerson = async (personId: string,
-    splitPersonRequest: NonReadonly<SplitPersonRequest>,
+    splitPersonRequest: SplitPersonRequest,
     headers: SplitPersonHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<PersonSplitReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -17130,6 +17269,77 @@ export const getPeopleCoverage = async ( options?: Parameters<typeof sessionJSON
 
 
 
+export const getListFaceCandidatesUrl = (params?: ListFaceCandidatesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/people/face-candidates?${stringifiedParams}` : `/api/v1/people/face-candidates`
+}
+
+/**
+ * @summary Review suggested face groups
+ */
+export const listFaceCandidates = async (params?: ListFaceCandidatesParams, options?: Parameters<typeof sessionJSON>[1]): Promise<FaceCandidatePage> => {
+
+  return sessionJSON<FaceCandidatePage>(getListFaceCandidatesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getDecideFaceCandidateUrl = (candidateId: string,) => {
+
+
+
+
+  return `/api/v1/people/face-candidates/${encodeURIComponent(String(candidateId))}/decision`
+}
+
+/**
+ * @summary Confirm or dismiss a suggested face group
+ */
+export const decideFaceCandidate = async (candidateId: string,
+    faceCandidateDecisionRequest: FaceCandidateDecisionRequest,
+    headers?: DecideFaceCandidateHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<FaceCandidateDecisionResult> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<FaceCandidateDecisionResult>(getDecideFaceCandidateUrl(candidateId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
+    body: JSON.stringify(faceCandidateDecisionRequest)
+  }
+);}
+
+
+
 export const getRebuildDocumentPeopleUrl = () => {
 
 
@@ -17141,7 +17351,7 @@ export const getRebuildDocumentPeopleUrl = () => {
 /**
  * @summary Start or replay person attribution rebuild
  */
-export const rebuildDocumentPeople = async (peopleRebuildRequest: NonReadonly<PeopleRebuildRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PeopleBuild> => {
+export const rebuildDocumentPeople = async (peopleRebuildRequest: PeopleRebuildRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PeopleBuild> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -17227,7 +17437,7 @@ export const getCreatePhotoAlbumUrl = () => {
 /**
  * @summary Create an album, optionally from frozen photo results
  */
-export const createPhotoAlbum = (createPhotoAlbumRequest: NonReadonly<CreatePhotoAlbumRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const createPhotoAlbum = (createPhotoAlbumRequest: CreatePhotoAlbumRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -17329,7 +17539,7 @@ export const getUpdatePhotoAlbumUrl = (setId: string,) => {
  * @summary Rename or star an album
  */
 export const updatePhotoAlbum = (setId: string,
-    updatePhotoAlbumRequest: NonReadonly<UpdatePhotoAlbumRequest>,
+    updatePhotoAlbumRequest: UpdatePhotoAlbumRequest,
     headers: UpdatePhotoAlbumHeaders, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -17369,7 +17579,7 @@ export const getSetPhotoAlbumCoverUrl = (setId: string,) => {
  * @summary Choose or reset an album cover
  */
 export const setPhotoAlbumCover = (setId: string,
-    photoAlbumCoverRequest: NonReadonly<PhotoAlbumCoverRequest>,
+    photoAlbumCoverRequest: PhotoAlbumCoverRequest,
     headers: SetPhotoAlbumCoverHeaders, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -17409,7 +17619,7 @@ export const getDuplicatePhotoAlbumUrl = (setId: string,) => {
  * @summary Duplicate an album and its member order
  */
 export const duplicatePhotoAlbum = (setId: string,
-    photoAlbumNameRequest: NonReadonly<PhotoAlbumNameRequest>,
+    photoAlbumNameRequest: PhotoAlbumNameRequest,
     headers: DuplicatePhotoAlbumHeaders, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -17449,7 +17659,7 @@ export const getAddPhotoAlbumMembersUrl = (setId: string,) => {
  * @summary Add explicit photos or complete search results
  */
 export const addPhotoAlbumMembers = (setId: string,
-    photoAlbumMembersRequest: NonReadonly<PhotoAlbumMembersRequest>,
+    photoAlbumMembersRequest: PhotoAlbumMembersRequest,
     headers: AddPhotoAlbumMembersHeaders, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -17489,7 +17699,7 @@ export const getRemovePhotoAlbumMembersUrl = (setId: string,) => {
  * @summary Remove explicit photos or complete search results
  */
 export const removePhotoAlbumMembers = (setId: string,
-    photoAlbumMembersRequest: NonReadonly<PhotoAlbumMembersRequest>,
+    photoAlbumMembersRequest: PhotoAlbumMembersRequest,
     headers: RemovePhotoAlbumMembersHeaders, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -17528,7 +17738,7 @@ export const getCreatePhotoAssetUrl = () => {
 /**
  * @summary Create a photo asset for one file
  */
-export const createPhotoAsset = async (createPhotoAssetRequest: NonReadonly<CreatePhotoAssetRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAsset> => {
+export const createPhotoAsset = async (createPhotoAssetRequest: CreatePhotoAssetRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAsset> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -17566,7 +17776,7 @@ export const getLookupPhotoFlagsUrl = () => {
 /**
  * @summary Read current flags for visible photo assets
  */
-export const lookupPhotoFlags = async (lookupPhotoFlagsRequest: NonReadonly<LookupPhotoFlagsRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoFlagsResponse> => {
+export const lookupPhotoFlags = async (lookupPhotoFlagsRequest: LookupPhotoFlagsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoFlagsResponse> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -17604,7 +17814,7 @@ export const getListPhotoAssetsUrl = () => {
 /**
  * @summary Browse matching photo assets
  */
-export const listPhotoAssets = async (photoBrowseRequest: NonReadonly<PhotoBrowseRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoBrowsePage> => {
+export const listPhotoAssets = async (photoBrowseRequest: PhotoBrowseRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoBrowsePage> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -17642,7 +17852,7 @@ export const getGetPhotoTimelineUrl = () => {
 /**
  * @summary Count matching photo assets by recorded capture day
  */
-export const getPhotoTimeline = (photoTimelineRequest: NonReadonly<PhotoTimelineRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const getPhotoTimeline = (photoTimelineRequest: PhotoTimelineRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -17705,7 +17915,7 @@ export const getSetPhotoDisplayUrl = (assetId: string,) => {
  * @summary Set or reset a photo display override
  */
 export const setPhotoDisplay = async (assetId: string,
-    setPhotoDisplayRequest: NonReadonly<SetPhotoDisplayRequest>,
+    setPhotoDisplayRequest: SetPhotoDisplayRequest,
     headers: SetPhotoDisplayHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAsset> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -17745,7 +17955,7 @@ export const getExcludePhotoAssetUrl = (assetId: string,) => {
  * @summary Exclude or include a photo asset
  */
 export const excludePhotoAsset = async (assetId: string,
-    setPhotoExcludedRequest: NonReadonly<SetPhotoExcludedRequest>,
+    setPhotoExcludedRequest: SetPhotoExcludedRequest,
     headers: ExcludePhotoAssetHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAsset> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -17785,7 +17995,7 @@ export const getAttachPhotoFileUrl = (assetId: string,) => {
  * @summary Attach one node to a photo asset
  */
 export const attachPhotoFile = async (assetId: string,
-    attachPhotoFileRequest: NonReadonly<AttachPhotoFileRequest>,
+    attachPhotoFileRequest: AttachPhotoFileRequest,
     headers: AttachPhotoFileHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAsset> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -17914,7 +18124,7 @@ export const getPreparePhotoPreviewUrl = (assetId: string,) => {
  * @summary Prepare a display preview or an assigned source grid preview
  */
 export const preparePhotoPreview = async (assetId: string,
-    preparePhotoPreviewRequest: NonReadonly<PreparePhotoPreviewRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoPreviewSlot> => {
+    preparePhotoPreviewRequest: PreparePhotoPreviewRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoPreviewSlot> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18082,7 +18292,7 @@ export const getEditPhotoAuthoredUrl = () => {
  * A no-op returns an empty receipt_id and empty before and after arrays. It creates no receipt and leaves the last real edit undoable.
  * @summary Edit photo fields and keywords atomically
  */
-export const editPhotoAuthored = async (photoAuthoredEditRequest: NonReadonly<PhotoAuthoredEditRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAuthoredReceipt> => {
+export const editPhotoAuthored = async (photoAuthoredEditRequest: PhotoAuthoredEditRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAuthoredReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18120,7 +18330,7 @@ export const getPreparePhotoAuthoredUrl = () => {
 /**
  * @summary Resolve a revision-bound metadata editing session
  */
-export const preparePhotoAuthored = async (photoAuthoredPrepareRequest: NonReadonly<PhotoAuthoredPrepareRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAuthoredPreparation> => {
+export const preparePhotoAuthored = async (photoAuthoredPrepareRequest: PhotoAuthoredPrepareRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAuthoredPreparation> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18158,7 +18368,7 @@ export const getDecidePhotoStackUrl = () => {
 /**
  * @summary Decide one observed stack atomically
  */
-export const decidePhotoStack = async (photoStackDecisionRequest: NonReadonly<PhotoStackDecisionRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAuthoredReceipt> => {
+export const decidePhotoStack = async (photoStackDecisionRequest: PhotoStackDecisionRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAuthoredReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18197,7 +18407,7 @@ export const getResolvePhotoXMPUrl = (fileId: string,) => {
  * @summary Choose the catalog or sidecar copy of conflicting photo metadata
  */
 export const resolvePhotoXMP = async (fileId: string,
-    photoXMPResolveRequest: NonReadonly<PhotoXMPResolveRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAuthoredReceipt | void> => {
+    photoXMPResolveRequest: PhotoXMPResolveRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAuthoredReceipt | void> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18248,6 +18458,37 @@ export const undoPhotoAuthored = async (receiptId: string, options?: Parameters<
 
 
 
+export const getGetBrowserPhotoImportUrl = (params?: GetBrowserPhotoImportParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/photos/browser-imports?${stringifiedParams}` : `/api/v1/photos/browser-imports`
+}
+
+/**
+ * @summary Find a recorded browser photo import
+ */
+export const getBrowserPhotoImport = async (params?: GetBrowserPhotoImportParams, options?: Parameters<typeof sessionJSON>[1]): Promise<GetBrowserPhotoImportResponse> => {
+
+  return sessionJSON<GetBrowserPhotoImportResponse>(getGetBrowserPhotoImportUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
 export const getListPhotoCheckoutsUrl = () => {
 
 
@@ -18283,7 +18524,7 @@ export const getCreatePhotoCheckoutUrl = () => {
 /**
  * @summary Create verified writable photo copies in an empty daemon-host folder
  */
-export const createPhotoCheckout = async (photoCheckoutCreateRequest: NonReadonly<PhotoCheckoutCreateRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoCheckoutCreateResult> => {
+export const createPhotoCheckout = async (photoCheckoutCreateRequest: PhotoCheckoutCreateRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoCheckoutCreateResult> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18321,7 +18562,7 @@ export const getEstimatePhotoCheckoutUrl = () => {
 /**
  * @summary Estimate writable photo copies
  */
-export const estimatePhotoCheckout = async (photoCheckoutSelection: NonReadonly<PhotoCheckoutSelection>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoCheckoutEstimate> => {
+export const estimatePhotoCheckout = async (photoCheckoutSelection: PhotoCheckoutSelection, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoCheckoutEstimate> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18417,7 +18658,7 @@ export const getRebindPhotoCheckoutUrl = (id: string,) => {
  * @summary Verify a checkout folder
  */
 export const rebindPhotoCheckout = async (id: string,
-    photoCheckoutRebindRequest: NonReadonly<PhotoCheckoutRebindRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoCheckoutCreateResult> => {
+    photoCheckoutRebindRequest: PhotoCheckoutRebindRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoCheckoutCreateResult> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18560,7 +18801,7 @@ export const getChangePhotoHiddenUrl = () => {
 /**
  * @summary change hidden photos access
  */
-export const changePhotoHidden = async (photoHiddenPasscodeRequest: NonReadonly<PhotoHiddenPasscodeRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
+export const changePhotoHidden = async (photoHiddenPasscodeRequest: PhotoHiddenPasscodeRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18598,7 +18839,7 @@ export const getDisablePhotoHiddenUrl = () => {
 /**
  * @summary disable hidden photos access
  */
-export const disablePhotoHidden = async (photoHiddenPasscodeRequest: NonReadonly<PhotoHiddenPasscodeRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
+export const disablePhotoHidden = async (photoHiddenPasscodeRequest: PhotoHiddenPasscodeRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18636,7 +18877,7 @@ export const getLockPhotoHiddenUrl = () => {
 /**
  * @summary lock hidden photos access
  */
-export const lockPhotoHidden = async (photoHiddenPasscodeRequest: NonReadonly<PhotoHiddenPasscodeRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
+export const lockPhotoHidden = async (photoHiddenPasscodeRequest: PhotoHiddenPasscodeRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18674,7 +18915,7 @@ export const getResetPhotoHiddenUrl = () => {
 /**
  * @summary reset hidden photos access
  */
-export const resetPhotoHidden = async (photoHiddenPasscodeRequest: NonReadonly<PhotoHiddenPasscodeRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
+export const resetPhotoHidden = async (photoHiddenPasscodeRequest: PhotoHiddenPasscodeRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18712,7 +18953,7 @@ export const getSetupPhotoHiddenUrl = () => {
 /**
  * @summary setup hidden photos access
  */
-export const setupPhotoHidden = async (photoHiddenPasscodeRequest: NonReadonly<PhotoHiddenPasscodeRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
+export const setupPhotoHidden = async (photoHiddenPasscodeRequest: PhotoHiddenPasscodeRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18750,7 +18991,7 @@ export const getUnlockPhotoHiddenUrl = () => {
 /**
  * @summary unlock hidden photos access
  */
-export const unlockPhotoHidden = async (photoHiddenPasscodeRequest: NonReadonly<PhotoHiddenPasscodeRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
+export const unlockPhotoHidden = async (photoHiddenPasscodeRequest: PhotoHiddenPasscodeRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoHiddenState> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18788,7 +19029,7 @@ export const getStartPhotoImportUrl = () => {
 /**
  * @summary Import grouped camera files from a daemon-host folder
  */
-export const startPhotoImport = async (photoImportStartRequest: NonReadonly<PhotoImportStartRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageOperation> => {
+export const startPhotoImport = async (photoImportStartRequest: PhotoImportStartRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageOperation> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18851,7 +19092,7 @@ export const getPromotePhotoNodeUrl = (nodeId: number,) => {
  * @summary Promote one node into a photo asset
  */
 export const promotePhotoNode = async (nodeId: number,
-    promotePhotoNodeRequest: NonReadonly<PromotePhotoNodeRequest>,
+    promotePhotoNodeRequest: PromotePhotoNodeRequest,
     headers?: PromotePhotoNodeHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoAsset> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -18923,7 +19164,7 @@ export const getPreflightPhotoRejectsUrl = () => {
 /**
  * @summary Preview rejected photos in the current scope
  */
-export const preflightPhotoRejects = async (photoRejectsRequest: NonReadonly<PhotoRejectsRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoRejectsPreflight> => {
+export const preflightPhotoRejects = async (photoRejectsRequest: PhotoRejectsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoRejectsPreflight> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -18961,7 +19202,7 @@ export const getMovePhotoRejectsUrl = () => {
 /**
  * @summary Move previewed rejected photos to trash
  */
-export const movePhotoRejects = async (movePhotoRejectsRequest: NonReadonly<MovePhotoRejectsRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoRejectsMoved> => {
+export const movePhotoRejects = async (movePhotoRejectsRequest: MovePhotoRejectsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoRejectsMoved> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19023,7 +19264,7 @@ export const getSetPhotoSettingsUrl = () => {
 /**
  * @summary Set photo settings
  */
-export const setPhotoSettings = async (setPhotoSettingsRequest: NonReadonly<SetPhotoSettingsRequest>,
+export const setPhotoSettings = async (setPhotoSettingsRequest: SetPhotoSettingsRequest,
     headers: SetPhotoSettingsHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoSettings> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -19062,7 +19303,7 @@ export const getGroupPhotoStacksUrl = () => {
 /**
  * @summary Group explicit photos into bursts
  */
-export const groupPhotoStacks = async (groupPhotoStacksRequest: NonReadonly<GroupPhotoStacksRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<GroupPhotoStacksResponse> => {
+export const groupPhotoStacks = async (groupPhotoStacksRequest: GroupPhotoStacksRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<GroupPhotoStacksResponse> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19101,7 +19342,7 @@ export const getRespondPhotoSuggestionUrl = (suggestionId: string,) => {
  * @summary Accept selected fields or dismiss a photo proposal
  */
 export const respondPhotoSuggestion = async (suggestionId: string,
-    photoSuggestionResponse: NonReadonly<PhotoSuggestionResponse>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoSuggestion> => {
+    photoSuggestionResponse: PhotoSuggestionResponse, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoSuggestion> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19140,7 +19381,7 @@ export const getDecidePhotoFaceUrl = (contentVersionId: string,) => {
  * @summary Name, retract, reject, dismiss, or choose a key face
  */
 export const decidePhotoFace = async (contentVersionId: string,
-    photoFaceDecisionRequest: NonReadonly<PhotoFaceDecisionRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoFaceDecisionResult> => {
+    photoFaceDecisionRequest: PhotoFaceDecisionRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoFaceDecisionResult> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19203,7 +19444,7 @@ export const getCreatePhotoFaceUrl = (contentVersionId: string,) => {
  * @summary Record a face box or a person in a whole photo
  */
 export const createPhotoFace = async (contentVersionId: string,
-    createPhotoFaceRequest: NonReadonly<CreatePhotoFaceRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoFaceResult> => {
+    createPhotoFaceRequest: CreatePhotoFaceRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<PhotoFaceResult> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19241,7 +19482,7 @@ export const getGrantDocumentProcessingConsentUrl = () => {
 /**
  * @summary Grant consent for one exact reviewed processing plan
  */
-export const grantDocumentProcessingConsent = async (processingConsentGrantRequest: NonReadonly<ProcessingConsentGrantRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<ProcessingConsentGrant> => {
+export const grantDocumentProcessingConsent = async (processingConsentGrantRequest: ProcessingConsentGrantRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<ProcessingConsentGrant> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19303,7 +19544,7 @@ export const getGrantProcessingConsentUrl = () => {
 /**
  * @summary Explicitly grant existing processing consent
  */
-export const grantProcessingConsent = async (processingConsentRequest: NonReadonly<ProcessingConsentRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<ProcessingConsentReceipt> => {
+export const grantProcessingConsent = async (processingConsentRequest: ProcessingConsentRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<ProcessingConsentReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19341,7 +19582,7 @@ export const getRevokeProcessingConsentUrl = () => {
 /**
  * @summary Revoke a principal and scope before further provider access
  */
-export const revokeProcessingConsent = async (processingConsentRevocationRequest: NonReadonly<ProcessingConsentRevocationRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<ProcessingConsentRevocationReceipt> => {
+export const revokeProcessingConsent = async (processingConsentRevocationRequest: ProcessingConsentRevocationRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<ProcessingConsentRevocationReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19368,6 +19609,68 @@ return sessionJSON<ProcessingConsentRevocationReceipt>(getRevokeProcessingConsen
 
 
 
+export const getPlanFacesUrl = () => {
+
+
+
+
+  return `/api/v1/processing/faces/plans`
+}
+
+/**
+ * @summary Preview local face suggestions
+ */
+export const planFaces = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextPlan> => {
+
+  return sessionJSON<LocalTextPlan>(getPlanFacesUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export const getApplyFacesUrl = () => {
+
+
+
+
+  return `/api/v1/processing/faces/setup`
+}
+
+/**
+ * @summary Enable local face suggestions
+ */
+export const applyFaces = async (faceSetupApplyRequest: FaceSetupApplyRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextPlan> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<LocalTextPlan>(getApplyFacesUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(faceSetupApplyRequest)
+  }
+);}
+
+
+
 export const getStartDocumentProcessingUrl = () => {
 
 
@@ -19380,7 +19683,7 @@ export const getStartDocumentProcessingUrl = () => {
  * Returns exactly one job event followed by one terminal status or status-read error event as newline-delimited JSON.
  * @summary Start the exact reviewed document-processing plan
  */
-export const startDocumentProcessing = (startProcessingRequest: NonReadonly<StartProcessingRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const startDocumentProcessing = (startProcessingRequest: StartProcessingRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19442,7 +19745,7 @@ export const getPlanLocalTextUrl = () => {
 /**
  * @summary Preview vault-wide text indexing
  */
-export const planLocalText = async (localTextPlanRequest: NonReadonly<LocalTextPlanRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextPlan> => {
+export const planLocalText = async (localTextPlanRequest: LocalTextPlanRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextPlan> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19480,7 +19783,7 @@ export const getApplyLocalTextUrl = () => {
 /**
  * @summary Approve vault-wide and ongoing text indexing
  */
-export const applyLocalText = async (localTextApplyRequest: NonReadonly<LocalTextApplyRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextPlan> => {
+export const applyLocalText = async (localTextApplyRequest: LocalTextApplyRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextPlan> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19507,6 +19810,30 @@ return sessionJSON<LocalTextPlan>(getApplyLocalTextUrl(),
 
 
 
+export const getGetLocalTextStatusUrl = () => {
+
+
+
+
+  return `/api/v1/processing/local/status`
+}
+
+/**
+ * @summary Read search by meaning setup status
+ */
+export const getLocalTextStatus = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextStatus> => {
+
+  return sessionJSON<LocalTextStatus>(getGetLocalTextStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
 export const getPlanDocumentProcessingUrl = () => {
 
 
@@ -19518,7 +19845,7 @@ export const getPlanDocumentProcessingUrl = () => {
 /**
  * @summary Preview provider disclosure for one document version
  */
-export const planDocumentProcessing = async (processingPlanRequest: NonReadonly<ProcessingPlanRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<ProcessingPlan> => {
+export const planDocumentProcessing = async (processingPlanRequest: ProcessingPlanRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<ProcessingPlan> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19545,20 +19872,27 @@ return sessionJSON<ProcessingPlan>(getPlanDocumentProcessingUrl(),
 
 
 
-export const getListDocumentProcessingProfilesUrl = () => {
+export const getListDocumentProcessingProfilesUrl = (params?: ListDocumentProcessingProfilesParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/v1/processing/profiles`
+  return stringifiedParams.length > 0 ? `/api/v1/processing/profiles?${stringifiedParams}` : `/api/v1/processing/profiles`
 }
 
 /**
- * @summary List locally executable document-processing profiles
+ * @summary List document-processing profiles
  */
-export const listDocumentProcessingProfiles = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<ProcessingProfileSummary[]> => {
+export const listDocumentProcessingProfiles = async (params?: ListDocumentProcessingProfilesParams, options?: Parameters<typeof sessionJSON>[1]): Promise<ProcessingProfileSummary[]> => {
 
-  return sessionJSON<ProcessingProfileSummary[]>(getListDocumentProcessingProfilesUrl(),
+  return sessionJSON<ProcessingProfileSummary[]>(getListDocumentProcessingProfilesUrl(params),
   {
     ...options,
     method: 'GET'
@@ -19580,7 +19914,7 @@ export const getResolveDocumentSourceFenceUrl = () => {
 /**
  * @summary Resolve exact current live document search authority
  */
-export const resolveDocumentSourceFence = async (documentSourceFenceResolveRequest: NonReadonly<DocumentSourceFenceResolveRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<DocumentSourceFenceResolution> => {
+export const resolveDocumentSourceFence = async (documentSourceFenceResolveRequest: DocumentSourceFenceResolveRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<DocumentSourceFenceResolution> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19662,7 +19996,7 @@ export const uploadPushFile = async (uploadPushFileBody: UploadPushFileBody,
     params: UploadPushFileParams,
     headers: UploadPushFileHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<PushUploadReceipt> => {
     const formData = new FormData();
-formData.append(`file`, uploadPushFileBody.file);
+formData.append(`file`, uploadPushFileBody.file instanceof Blob ? uploadPushFileBody.file : new Blob([uploadPushFileBody.file], { type: '*/*' }));
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19701,7 +20035,7 @@ export const getPreviewQueryHighlightsUrl = () => {
  * Returns only bounded positive text operands from the resolved compiler AST; structured, name-only, and negated operands are excluded.
  * @summary Preview positive document-text highlight terms
  */
-export const previewQueryHighlights = async (savedQueryV1Schema: NonReadonly<SavedQueryV1Schema>, options?: Parameters<typeof sessionJSON>[1]): Promise<QueryHighlightPreview> => {
+export const previewQueryHighlights = async (savedQueryV1Schema: SavedQueryV1Schema, options?: Parameters<typeof sessionJSON>[1]): Promise<QueryHighlightPreview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19740,7 +20074,7 @@ export const getParseQueryUrl = () => {
  * Returns canonical query intent and observed dependency revisions, without executing a search.
  * @summary Validate a search expression and resolve its saved references
  */
-export const parseQuery = async (savedQueryV1Schema: NonReadonly<SavedQueryV1Schema>, options?: Parameters<typeof sessionJSON>[1]): Promise<QueryPreview> => {
+export const parseQuery = async (savedQueryV1Schema: SavedQueryV1Schema, options?: Parameters<typeof sessionJSON>[1]): Promise<QueryPreview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19778,7 +20112,7 @@ export const getPrepareNativePDFUrl = () => {
 /**
  * @summary Inspect an exact retained native PDF for redaction preparation
  */
-export const prepareNativePDF = async (redactionPreparationRequest: NonReadonly<RedactionPreparationRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<RedactionPreparation> => {
+export const prepareNativePDF = async (redactionPreparationRequest: RedactionPreparationRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RedactionPreparation> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19840,7 +20174,7 @@ export const getCreateRedactionPreviewUrl = () => {
 /**
  * @summary Render one temporary verified PDF preview
  */
-export const createRedactionPreview = async (previewInput: NonReadonly<PreviewInput>, options?: Parameters<typeof sessionJSON>[1]): Promise<RedactionPreview> => {
+export const createRedactionPreview = async (previewInput: PreviewInput, options?: Parameters<typeof sessionJSON>[1]): Promise<RedactionPreview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -19951,7 +20285,7 @@ export const getDownloadRedactionPreviewUrl = (id: string,) => {
  * @summary Confirm and request a one-use ZIP download
  */
 export const downloadRedactionPreview = async (id: string,
-    redactionPreviewConfirmation: NonReadonly<RedactionPreviewConfirmation>, options?: Parameters<typeof sessionJSON>[1]): Promise<RedactionPreviewTicket> => {
+    redactionPreviewConfirmation: RedactionPreviewConfirmation, options?: Parameters<typeof sessionJSON>[1]): Promise<RedactionPreviewTicket> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20028,6 +20362,106 @@ export const readRedactionPreviewText = (id: string, options?: Parameters<typeof
 
 
 
+export const getPublishNumberedPDFUrl = () => {
+
+
+
+
+  return `/api/v1/redaction/publications`
+}
+
+/**
+ * @summary Publish one reviewed numbered PDF into retained storage
+ */
+export const publishNumberedPDF = async (redactionRenderRequest: RedactionRenderRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BatesExport> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<BatesExport>(getPublishNumberedPDFUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(redactionRenderRequest)
+  }
+);}
+
+
+
+export const getDiscardRecipientPackagesUrl = () => {
+
+
+
+
+  return `/api/v1/redaction/recipient-packages`
+}
+
+/**
+ * @summary Cancel this owner's recipient package and transfer
+ */
+export const discardRecipientPackages = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<void> => {
+
+  return sessionJSON<void>(getDiscardRecipientPackagesUrl(),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+export const getBuildRecipientPackageUrl = () => {
+
+
+
+
+  return `/api/v1/redaction/recipient-packages`
+}
+
+/**
+ * @summary Prepare a recipient ZIP from one completed numbered review
+ */
+export const buildRecipientPackage = async (redactionRenderRequest: RedactionRenderRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RecipientPackageDownload> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<RecipientPackageDownload>(getBuildRecipientPackageUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(redactionRenderRequest)
+  }
+);}
+
+
+
 export const getRenderNativePDFUrl = () => {
 
 
@@ -20039,7 +20473,7 @@ export const getRenderNativePDFUrl = () => {
 /**
  * @summary Render and verify a reviewed native PDF into one ZIP
  */
-export const renderNativePDF = async (redactionRenderRequest: NonReadonly<RedactionRenderRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<Blob> => {
+export const renderNativePDF = async (redactionRenderRequest: RedactionRenderRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<Blob> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20077,7 +20511,7 @@ export const getReserveNumberedPDFUrl = () => {
 /**
  * @summary Retain one reviewed original indefinitely and reserve its Bates numbers
  */
-export const reserveNumberedPDF = async (numberedReservationRequest: NonReadonly<NumberedReservationRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<NumberedReservation> => {
+export const reserveNumberedPDF = async (numberedReservationRequest: NumberedReservationRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<NumberedReservation> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20115,7 +20549,7 @@ export const getResolveNativePDFUrl = () => {
 /**
  * @summary Review explicit masks against a freshly inspected retained PDF
  */
-export const resolveNativePDF = async (redactionResolveRequest: NonReadonly<RedactionResolveRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<RedactionReview> => {
+export const resolveNativePDF = async (redactionResolveRequest: RedactionResolveRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RedactionReview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20153,7 +20587,7 @@ export const getReadDocumentRenditionBySelectorUrl = () => {
 /**
  * @summary Stream the active rendition for one exact source selector
  */
-export const readDocumentRenditionBySelector = (renditionSelectorRequest: NonReadonly<RenditionSelectorRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const readDocumentRenditionBySelector = (renditionSelectorRequest: RenditionSelectorRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20191,7 +20625,7 @@ export const getResolveRenditionTextUrl = () => {
 /**
  * @summary Resolve exact verified text for one selected document version
  */
-export const resolveRenditionText = async (renditionTextRequest: NonReadonly<RenditionTextRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<RenditionTextReceipt> => {
+export const resolveRenditionText = async (renditionTextRequest: RenditionTextRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RenditionTextReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20260,7 +20694,7 @@ export const getReadDocumentRenditionWindowUrl = () => {
 /**
  * @summary Read one bounded Unicode rendition window
  */
-export const readDocumentRenditionWindow = async (renditionWindowRequest: NonReadonly<RenditionWindowRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<RenditionTextWindow> => {
+export const readDocumentRenditionWindow = async (renditionWindowRequest: RenditionWindowRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RenditionTextWindow> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20378,7 +20812,7 @@ export const getCreateSavedQueryUrl = () => {
  * Stores intent only. This endpoint does not execute searches or highlight documents.
  * @summary Save one complete query or literal highlight set
  */
-export const createSavedQuery = (savedQueryCreateRequest: NonReadonly<SavedQueryCreateRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const createSavedQuery = (savedQueryCreateRequest: SavedQueryCreateRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20480,7 +20914,7 @@ export const getUpdateSavedQueryUrl = (savedQueryId: string,) => {
  * @summary Edit a saved definition under its current revision
  */
 export const updateSavedQuery = (savedQueryId: string,
-    updateSavedQueryRequest: NonReadonly<UpdateSavedQueryRequest>,
+    updateSavedQueryRequest: UpdateSavedQueryRequest,
     headers: UpdateSavedQueryHeaders, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -20520,7 +20954,7 @@ export const getRunSavedQueryUrl = (savedQueryId: string,) => {
  * @summary Run one revision-fenced saved query and retain its receipt
  */
 export const runSavedQuery = async (savedQueryId: string,
-    savedQueryRunRequest: NonReadonly<SavedQueryRunRequest>,
+    savedQueryRunRequest: SavedQueryRunRequest,
     headers: RunSavedQueryHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedQueryRunResult> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -20564,7 +20998,7 @@ export const getSearchUrl = (params?: SearchParams,) => {
 }
 
 /**
- * Name matches retain their established BM25 order and appear first; content-only matches follow in their own BM25 order. Every hit names its match source. The query may be empty when a tag or modification-time bound makes the page bounded; such filter-only results are ordered by modification time descending. An optional stable tag ID requires that assignment for every result. An optional parameter-free MIME type matches the current file version with or without parameters. An optional live directory node ID restricts results to its descendants. Optional absolute modification timestamps form an inclusive-since, exclusive-before interval. source_present=true excludes documents whose watched source is observed gone; push-owned documents remain included. fuzzy=true appends bounded ASCII one-edit filename/path discovery after ordinary hits and includes a coverage receipt; it requires a nonblank query, and text outside the supplemental syntax reports not_run.
+ * Name matches retain their established BM25 order and appear first; content-only matches follow in their own BM25 order. Every hit names its match source. The query may be empty when a tag or modification-time bound makes the page bounded; such filter-only results are ordered by modification time descending. An optional stable tag ID requires that assignment for every result. An optional parameter-free MIME type matches the current file version with or without parameters. An optional live directory node ID or absolute path restricts results to its descendants; supply only one. Optional absolute modification timestamps form an inclusive-since, exclusive-before interval. source_present=true excludes documents whose watched source is observed gone; push-owned documents remain included. fuzzy=true appends bounded ASCII one-edit filename/path discovery after ordinary hits and includes a coverage receipt; it requires a nonblank query, and text outside the supplemental syntax reports not_run.
  * @summary Search live document names and extracted text
  */
 export const search = async (params?: SearchParams, options?: Parameters<typeof sessionJSON>[1]): Promise<SearchReport> => {
@@ -20591,7 +21025,7 @@ export const getSearchDocumentsUrl = () => {
 /**
  * @summary Search document versions by fence or live scope
  */
-export const searchDocuments = async (documentSearchRequest: NonReadonly<DocumentSearchRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<DocumentSearchReport> => {
+export const searchDocuments = async (documentSearchRequest: DocumentSearchRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<DocumentSearchReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20660,7 +21094,7 @@ export const getCreateTermReportUrl = () => {
 /**
  * @summary Prepare a frozen search export
  */
-export const createTermReport = async (request: NonReadonly<Request>, options?: Parameters<typeof sessionJSON>[1]): Promise<Summary> => {
+export const createTermReport = async (request: Request, options?: Parameters<typeof sessionJSON>[1]): Promise<Summary> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20682,6 +21116,44 @@ return sessionJSON<Summary>(getCreateTermReportUrl(),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(request)
+  }
+);}
+
+
+
+export const getRefreshTermReportSelectionUrl = () => {
+
+
+
+
+  return `/api/v1/search-exports/selection`
+}
+
+/**
+ * @summary Compare selected document versions
+ */
+export const refreshTermReportSelection = async (selectedDocuments: SelectedDocuments, options?: Parameters<typeof sessionJSON>[1]): Promise<TermReportSelectionItem[]> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<TermReportSelectionItem[]>(getRefreshTermReportSelectionUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(selectedDocuments)
   }
 );}
 
@@ -20795,7 +21267,7 @@ export const getGetTermReportDatesUrl = (id: string,) => {
  * @summary Inspect frozen export date evidence
  */
 export const getTermReportDates = async (id: string,
-    datePageRequest: NonReadonly<DatePageRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<DatePage> => {
+    datePageRequest: DatePageRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<DatePage> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20834,7 +21306,7 @@ export const getIssueTermReportDownloadUrl = (id: string,) => {
  * @summary Issue a one-use browser export download
  */
 export const issueTermReportDownload = async (id: string,
-    issueTermReportDownloadRequest: NonReadonly<IssueTermReportDownloadRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<IssueTermReportDownloadResponse> => {
+    issueTermReportDownloadRequest: IssueTermReportDownloadRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<IssueTermReportDownloadResponse> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20873,7 +21345,7 @@ export const getReviseTermReportUrl = (id: string,) => {
  * @summary Create an export with reviewed dates
  */
 export const reviseTermReport = async (id: string,
-    reviseTermReportRequest: NonReadonly<ReviseTermReportRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<Summary> => {
+    reviseTermReportRequest: ReviseTermReportRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<Summary> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20911,7 +21383,7 @@ export const getFindSimilarDocumentsUrl = () => {
 /**
  * @summary Find similar documents using stored embeddings
  */
-export const findSimilarDocuments = async (documentSimilarRequest: NonReadonly<DocumentSimilarRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<DocumentSimilarReport> => {
+export const findSimilarDocuments = async (documentSimilarRequest: DocumentSimilarRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<DocumentSimilarReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20981,7 +21453,7 @@ export const getValidateDocumentSearchUrl = () => {
 /**
  * @summary Validate document-search semantics without executing a search
  */
-export const validateDocumentSearch = async (documentSearchValidationRequest: NonReadonly<DocumentSearchValidationRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<DocumentSearchValidation> => {
+export const validateDocumentSearch = async (documentSearchValidationRequest: DocumentSearchValidationRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<DocumentSearchValidation> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21003,6 +21475,233 @@ return sessionJSON<DocumentSearchValidation>(getValidateDocumentSearchUrl(),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(documentSearchValidationRequest)
+  }
+);}
+
+
+
+export const getGetSettingsUrl = () => {
+
+
+
+
+  return `/api/v1/settings`
+}
+
+/**
+ * @summary Read machine-local settings
+ */
+export const getSettings = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<WindowSettings> => {
+
+  return sessionJSON<WindowSettings>(getGetSettingsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getSetSettingsUrl = () => {
+
+
+
+
+  return `/api/v1/settings`
+}
+
+/**
+ * @summary Save machine-local settings
+ */
+export const setSettings = async (setSettingsRequest: SetSettingsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<WindowSettings> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<WindowSettings>(getSetSettingsUrl(),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(setSettingsRequest)
+  }
+);}
+
+
+
+export const getRestartForSettingsUrl = () => {
+
+
+
+
+  return `/api/v1/settings/restart`
+}
+
+/**
+ * @summary Restart Docbank after changing search by meaning or watched folders
+ */
+export const restartForSettings = async ( options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
+
+  return sessionEmpty<void>(getRestartForSettingsUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export const getRemoveSettingsWatchUrl = () => {
+
+
+
+
+  return `/api/v1/settings/watches`
+}
+
+/**
+ * @summary remove a watched folder
+ */
+export const removeSettingsWatch = async (watchSettings: WatchSettings,
+    headers?: RemoveSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<SavedWatches>(getRemoveSettingsWatchUrl(),
+  {
+    ...options,
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
+    body: JSON.stringify(watchSettings)
+  }
+);}
+
+
+
+export const getGetSettingsWatchesUrl = () => {
+
+
+
+
+  return `/api/v1/settings/watches`
+}
+
+/**
+ * @summary Read saved watched folders
+ */
+export const getSettingsWatches = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
+
+  return sessionJSON<SavedWatches>(getGetSettingsWatchesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getAddSettingsWatchUrl = () => {
+
+
+
+
+  return `/api/v1/settings/watches`
+}
+
+/**
+ * @summary add a watched folder
+ */
+export const addSettingsWatch = async (watchSettings: WatchSettings,
+    headers?: AddSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<SavedWatches>(getAddSettingsWatchUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
+    body: JSON.stringify(watchSettings)
+  }
+);}
+
+
+
+export const getUpdateSettingsWatchUrl = () => {
+
+
+
+
+  return `/api/v1/settings/watches`
+}
+
+/**
+ * @summary update a watched folder
+ */
+export const updateSettingsWatch = async (watchSettings: WatchSettings,
+    headers?: UpdateSettingsWatchHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<SavedWatches> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<SavedWatches>(getUpdateSettingsWatchUrl(),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
+    body: JSON.stringify(watchSettings)
   }
 );}
 
@@ -21050,7 +21749,7 @@ export const getStartStorageEvacuationUrl = () => {
 /**
  * @summary Start the exact store evacuation reviewed by a preview
  */
-export const startStorageEvacuation = async (startStorageEvacuationRequest: NonReadonly<StartStorageEvacuationRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageOperation> => {
+export const startStorageEvacuation = async (startStorageEvacuationRequest: StartStorageEvacuationRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageOperation> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21088,7 +21787,7 @@ export const getPreviewStorageEvacuationUrl = () => {
 /**
  * @summary Preview complete evacuation of one secondary store to primary
  */
-export const previewStorageEvacuation = async (previewStorageEvacuationRequest: NonReadonly<PreviewStorageEvacuationRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<StoragePlacementPreview> => {
+export const previewStorageEvacuation = async (previewStorageEvacuationRequest: PreviewStorageEvacuationRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<StoragePlacementPreview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21126,7 +21825,7 @@ export const getStoragePackUrl = () => {
 /**
  * @summary Pack authorized loose blobs into immutable pack files
  */
-export const storagePack = async (storagePackRequest: NonReadonly<StoragePackRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<StoragePackReport> => {
+export const storagePack = async (storagePackRequest: StoragePackRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<StoragePackReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21164,7 +21863,7 @@ export const getStartStoragePlacementUrl = () => {
 /**
  * @summary Start the exact verified placement reviewed by a preview
  */
-export const startStoragePlacement = async (startStoragePlacementRequest: NonReadonly<StartStoragePlacementRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageOperation> => {
+export const startStoragePlacement = async (startStoragePlacementRequest: StartStoragePlacementRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageOperation> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21202,7 +21901,7 @@ export const getPreviewStoragePlacementUrl = () => {
 /**
  * @summary Preview verified placement for retained content beneath one node
  */
-export const previewStoragePlacement = async (previewStoragePlacementRequest: NonReadonly<PreviewStoragePlacementRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<StoragePlacementPreview> => {
+export const previewStoragePlacement = async (previewStoragePlacementRequest: PreviewStoragePlacementRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<StoragePlacementPreview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21240,7 +21939,7 @@ export const getStorageRepackUrl = () => {
 /**
  * @summary Rewrite eligible sparse packs and retire dead pack files
  */
-export const storageRepack = async (storageRepackRequest: NonReadonly<StorageRepackRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageRepackReport> => {
+export const storageRepack = async (storageRepackRequest: StorageRepackRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageRepackReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21278,7 +21977,7 @@ export const getStartStorageRepairUrl = () => {
 /**
  * @summary Start the exact storage repair reviewed by a preview
  */
-export const startStorageRepair = async (startStorageRepairRequest: NonReadonly<StartStorageRepairRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageOperation> => {
+export const startStorageRepair = async (startStorageRepairRequest: StartStorageRepairRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageOperation> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21316,7 +22015,7 @@ export const getPreviewStorageRepairUrl = () => {
 /**
  * @summary Preview one explicit verified storage repair
  */
-export const previewStorageRepair = async (previewStorageRepairRequest: NonReadonly<PreviewStorageRepairRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageRecoveryPreview> => {
+export const previewStorageRepair = async (previewStorageRepairRequest: PreviewStorageRepairRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageRecoveryPreview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21354,7 +22053,7 @@ export const getStartStorageSalvageUrl = () => {
 /**
  * @summary Start the exact storage salvage reviewed by a preview
  */
-export const startStorageSalvage = async (startStorageSalvageRequest: NonReadonly<StartStorageSalvageRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageOperation> => {
+export const startStorageSalvage = async (startStorageSalvageRequest: StartStorageSalvageRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageOperation> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21392,7 +22091,7 @@ export const getPreviewStorageSalvageUrl = () => {
 /**
  * @summary Preview one explicit verified storage salvage
  */
-export const previewStorageSalvage = async (previewStorageSalvageRequest: NonReadonly<PreviewStorageSalvageRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageRecoveryPreview> => {
+export const previewStorageSalvage = async (previewStorageSalvageRequest: PreviewStorageSalvageRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<StorageRecoveryPreview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21461,7 +22160,7 @@ export const getRegisterBlobStoreUrl = () => {
 /**
  * @summary Attach the exact secondary store reviewed by a preview
  */
-export const registerBlobStore = async (registerBlobStoreRequest: NonReadonly<RegisterBlobStoreRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BlobStore> => {
+export const registerBlobStore = async (registerBlobStoreRequest: RegisterBlobStoreRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BlobStore> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21499,7 +22198,7 @@ export const getPreviewBlobStoreRegistrationUrl = () => {
 /**
  * @summary Preview attaching one configured secondary blob store
  */
-export const previewBlobStoreRegistration = async (previewBlobStoreRegistrationRequest: NonReadonly<PreviewBlobStoreRegistrationRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<BlobStorePreview> => {
+export const previewBlobStoreRegistration = async (previewBlobStoreRegistrationRequest: PreviewBlobStoreRegistrationRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<BlobStorePreview> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21616,7 +22315,7 @@ export const getCreateTagUrl = () => {
 /**
  * @summary Define a tag with a new stable ID
  */
-export const createTag = async (createTagRequest: NonReadonly<CreateTagRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<Tag> => {
+export const createTag = async (createTagRequest: CreateTagRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<Tag> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21749,7 +22448,7 @@ export const getRenameTagUrl = (tagId: string,) => {
  * @summary Rename a tag without changing its stable ID
  */
 export const renameTag = async (tagId: string,
-    renameTagRequest: NonReadonly<RenameTagRequest>,
+    renameTagRequest: RenameTagRequest,
     headers: RenameTagHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<Tag> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -21821,7 +22520,7 @@ export const getGetTextOutlineUrl = () => {
 /**
  * @summary Read the outline of an exact retained rendition
  */
-export const getTextOutline = async (textOutlineRequest: NonReadonly<TextOutlineRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<TextOutlinePage> => {
+export const getTextOutline = async (textOutlineRequest: TextOutlineRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<TextOutlinePage> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21859,7 +22558,7 @@ export const getResolveTextCitationUrl = () => {
 /**
  * @summary Resolve an exact quotation from retained rendition text
  */
-export const resolveTextCitation = async (textCitation: NonReadonly<TextCitation>, options?: Parameters<typeof sessionJSON>[1]): Promise<ResolvedTextCitation> => {
+export const resolveTextCitation = async (textCitation: TextCitation, options?: Parameters<typeof sessionJSON>[1]): Promise<ResolvedTextCitation> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21897,7 +22596,7 @@ export const getReadTextSectionUrl = () => {
 /**
  * @summary Read a page of an exact retained text section
  */
-export const readTextSection = async (textSectionRequest: NonReadonly<TextSectionRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<TextSectionPage> => {
+export const readTextSection = async (textSectionRequest: TextSectionRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<TextSectionPage> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21959,7 +22658,7 @@ export const getCreateTimelineRebuildUrl = () => {
 /**
  * @summary Start or replay a timeline rebuild
  */
-export const createTimelineRebuild = async (timelineRebuildRequest: NonReadonly<TimelineRebuildRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<TimelineBuild> => {
+export const createTimelineRebuild = async (timelineRebuildRequest: TimelineRebuildRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<TimelineBuild> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -22052,7 +22751,7 @@ export const getEmptyTrashUrl = () => {
 /**
  * @summary Report (run=false) or hard-delete (run=true) trash roots
  */
-export const emptyTrash = async (emptyTrashRequest: NonReadonly<EmptyTrashRequest>, options?: Parameters<typeof sessionJSON>[1]): Promise<TrashEmptyReport> => {
+export const emptyTrash = async (emptyTrashRequest: EmptyTrashRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<TrashEmptyReport> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -22102,7 +22801,7 @@ export const uploadFile = async (uploadFileBody: UploadFileBody,
     params: UploadFileParams,
     headers: UploadFileHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<UploadReceipt> => {
     const formData = new FormData();
-formData.append(`file`, uploadFileBody.file, params.name);
+formData.append(`file`, uploadFileBody.file instanceof Blob ? uploadFileBody.file : new Blob([uploadFileBody.file], { type: '*/*' }), params.name);
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -22236,6 +22935,45 @@ return sessionResponse<Blob>(getGetContentVersionBytesUrl(versionId),
     method: 'GET',
     headers: { ...headers, ...getHeaders(options?.headers) }
 
+  }
+);}
+
+
+
+export const getPrepareOriginalDownloadUrl = (versionId: string,) => {
+
+
+
+
+  return `/api/v1/versions/${encodeURIComponent(String(versionId))}/download-ticket`
+}
+
+/**
+ * @summary Issue a single-use original download URL valid for two minutes
+ */
+export const prepareOriginalDownload = async (versionId: string,
+    originalDownloadSelection: OriginalDownloadSelection, options?: Parameters<typeof sessionJSON>[1]): Promise<OriginalDownloadTicket> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<OriginalDownloadTicket>(getPrepareOriginalDownloadUrl(versionId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(originalDownloadSelection)
   }
 );}
 
@@ -22395,7 +23133,7 @@ export const getCreateWorkspaceQueryUrl = () => {
 /**
  * @summary Create an exact bounded query snapshot
  */
-export const createWorkspaceQuery = (workspaceQueryCreateRequest: NonReadonly<WorkspaceQueryCreateRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+export const createWorkspaceQuery = (workspaceQueryCreateRequest: WorkspaceQueryCreateRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -22434,7 +23172,7 @@ export const getReadWorkspaceQueryPageUrl = (id: string,) => {
  * @summary Read one exact snapshot page
  */
 export const readWorkspaceQueryPage = (id: string,
-    workspaceQueryPageRequest: NonReadonly<WorkspaceQueryPageRequest>, options?: Parameters<typeof sessionResponse>[1]) => {
+    workspaceQueryPageRequest: WorkspaceQueryPageRequest, options?: Parameters<typeof sessionResponse>[1]) => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
