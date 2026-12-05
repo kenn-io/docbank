@@ -35,6 +35,7 @@ func TestRunPackScheduleRunsImmediatelyAndStopsWithContext(t *testing.T) {
 }
 
 func TestRunPackScheduleEmptyPassDoesNotResetWorkIdle(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		require.NoError(t, s.StartWorker("storage:pack", func(ctx context.Context) error {
@@ -50,6 +51,7 @@ func TestRunPackScheduleEmptyPassDoesNotResetWorkIdle(t *testing.T) {
 }
 
 func TestRunPackScheduleDeferredPassDoesNotResetWorkIdle(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		require.NoError(t, s.StartWorker("storage:pack", func(ctx context.Context) error {

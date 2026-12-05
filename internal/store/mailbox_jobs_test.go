@@ -9,6 +9,7 @@ import (
 )
 
 func TestPendingMailboxJobs(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []struct {
 		name string
 		open func(*testing.T) *Store
