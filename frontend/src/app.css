@@ -306,6 +306,10 @@ body .app-shell .search-controls .kit-button--outline.kit-button--neutral {
   min-height: 0;
 }
 
+.workspace.workspace-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .browser {
   display: flex;
   flex-direction: column;

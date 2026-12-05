@@ -133,7 +133,8 @@
   import { clearToasts, showToast } from "./toast.svelte.js";
   import { moveToTrash, parentPath, undoTrash } from "./trashActions.js";
   import PhotoImportDrawer from "./PhotoImportDrawer.svelte";
-  import DocumentAddMenu from "./DocumentAddMenu.svelte";
+  import DocumentAddMenu, { type AddChoice } from "./DocumentAddMenu.svelte";
+  import EmptyVaultState from "./EmptyVaultState.svelte";
   import type { PickerKind } from "./localFiles.js";
   import UploadDrawer from "./UploadDrawer.svelte";
   import VerifiedPreview from "./VerifiedPreview.svelte";
@@ -1706,6 +1707,19 @@
   );
   const showingResults = $derived(activeQuery !== "" || tagBrowse);
   const emptyRoot = $derived(!showingResults && directory?.path === "/");
+  const emptyVault = $derived(!snapshotActive && !loading && emptyRoot && rows.length === 0);
+  const addDisabledReason = $derived(
+    !directory || loading
+      ? "Waiting for the folder to load"
+      : uploadChannelError || (!uploadChannel ? "Connecting upload channel" : ""),
+  );
+  function openAddChoice(choice: AddChoice) {
+    if (!directory || loading || !uploadChannel || uploadChannelError) return;
+    activePanel =
+      choice === "files" || choice === "folder"
+        ? { kind: "upload", target: directory, picker: choice }
+        : { kind: choice, target: directory };
+  }
   const columns = $derived(
     snapshotActive
       ? resultColumns(snapshotResultsWidth, { match: false, actions: false })
@@ -4280,24 +4294,8 @@
   />
 {/snippet}
 
-{#snippet emptyAddMenu()}
-  {@render addMenu("start")}
-{/snippet}
-
 {#snippet addMenu(align: MenuAlign)}
-  <DocumentAddMenu
-    {align}
-    disabledReason={!directory || loading
-      ? "Waiting for the folder to load"
-      : uploadChannelError || (!uploadChannel ? "Connecting upload channel" : "")}
-    onselect={(choice) => {
-      if (!directory || loading || !uploadChannel || uploadChannelError) return;
-      activePanel =
-        choice === "files" || choice === "folder"
-          ? { kind: "upload", target: directory, picker: choice }
-          : { kind: choice, target: directory };
-    }}
-  />
+  <DocumentAddMenu {align} disabledReason={addDisabledReason} onselect={openAddChoice} />
 {/snippet}
 
 <svelte:window
@@ -5019,6 +5017,7 @@
 
           <main
             class="workspace"
+            class:workspace-single={emptyVault}
             style:--inspector-width={inspectorWidth === undefined
               ? "clamp(420px, 32vw, 480px)"
               : `min(${inspectorWidth}px, 50vw)`}
@@ -5395,31 +5394,34 @@
                 {#if loading}
                   <div class="loading"><Spinner size={16} /> Loading vault…</div>
                 {:else if rows.length === 0}
-                  <EmptyState
-                    title={activeQuery
-                      ? "No matching documents"
-                      : tagBrowse
-                        ? "No documents with this tag"
-                        : emptyRoot
-                          ? "No documents yet"
+                  {#if emptyRoot}
+                    <EmptyVaultState
+                      uploadDisabledReason={addDisabledReason}
+                      onselect={openAddChoice}
+                      onwatchfolder={() => openSettings("watched-folders")}
+                    />
+                  {:else}
+                    <EmptyState
+                      title={activeQuery
+                        ? "No matching documents"
+                        : tagBrowse
+                          ? "No documents with this tag"
                           : "Empty folder"}
-                    description={tagBrowse && taggedTrashed > 0
-                      ? `${taggedTrashed} trashed assignment${taggedTrashed === 1 ? " is" : "s are"} omitted.`
-                      : emptyRoot
-                        ? "Add files or a folder to start your vault."
+                      description={tagBrowse && taggedTrashed > 0
+                        ? `${taggedTrashed} trashed assignment${taggedTrashed === 1 ? " is" : "s are"} omitted.`
                         : undefined}
-                    children={emptyRoot ? emptyAddMenu : undefined}
-                  >
-                    {#snippet icon()}
-                      {#if activeQuery}
-                        <SearchIcon size="22" />
-                      {:else if tagBrowse}
-                        <TagIcon size="22" />
-                      {:else}
-                        <FolderIcon size="22" />
-                      {/if}
-                    {/snippet}
-                  </EmptyState>
+                    >
+                      {#snippet icon()}
+                        {#if activeQuery}
+                          <SearchIcon size="22" />
+                        {:else if tagBrowse}
+                          <TagIcon size="22" />
+                        {:else}
+                          <FolderIcon size="22" />
+                        {/if}
+                      {/snippet}
+                    </EmptyState>
+                  {/if}
                 {:else}
                   <Table ariaLabel="Documents" zebra={false} unsorted>
                     {#snippet header()}
@@ -5585,203 +5587,207 @@
               {/if}
             </section>
 
-            <PanelResizer
-              name="documents"
-              label="Resize document inspector"
-              bind:width={inspectorWidth}
-              min={320}
-              max={720}
-            />
-            <aside
-              class="detail"
-              aria-label="Document inspector"
-              {@attach overlayScrollbars({ axis: "y" })}
-            >
-              {#if selectedSnapshot}
-                <DocumentInspector
-                  onpublished={() => productionsDiscoveryRevision++}
-                  onproductions={() => openDocsPage("productions")}
-                  session={webSession}
-                  source={selectedSource ?? undefined}
-                  authorizationRevision={currentInspectorNode?.revision}
-                  onauthfailure={handleFailure}
-                  node={currentInspectorNode ?? undefined}
-                  path={selectedSnapshot.path}
-                  snapshot={selectedSnapshot}
-                  collectionName={collectionNames[selectedSnapshot.display_collection_id ?? ""]}
-                  snapshotID={snapshot.state.page?.snapshot_id}
-                  onopen={selectedSource && hasDocumentReader(selectedSource)
-                    ? () => openReader(selectedSource, currentInspectorNode?.revision)
-                    : undefined}
-                  previewAvailable={!!selectedSource &&
-                    currentInspectorNode?.id === selectedSource.nodeID}
-                  overlay={selectedSnapshotOverlay ?? undefined}
-                  protected={membership?.protected}
-                  tags={selectedTags}
-                  tagsLoading={selectedTagsLoading}
-                  tagsError={selectedTagsError}
-                  profiles={naturalProfiles}
-                  onprocess={() => selectedSource && void processInspectedSource(selectedSource)}
-                  onversions={() => (activePanel = { kind: "versions" })}
-                  onprovenance={() => (activePanel = { kind: "provenance" })}
-                  onhistory={() => (activePanel = { kind: "history" })}
-                  onremovetag={currentInspectorNode && !currentInspectorNode.trashed_at
-                    ? removeInspectedTag
-                    : undefined}
-                  tagsDisabled={removingTag || selectedTagsLoading || selectedTagsError !== ""}
-                  tagsDisabledReason={selectedTagsError !== ""
-                    ? "Tags couldn't be loaded"
-                    : "Loading tags…"}
-                  ontags={currentInspectorNode && !currentInspectorNode.trashed_at
-                    ? () => {
-                        if (currentInspectorNode)
-                          manageTagsTarget = {
-                            node: currentInspectorNode,
-                            path: currentInspectorPath,
-                          };
-                      }
-                    : undefined}
-                  {trashing}
-                  ontrash={currentInspectorNode && !currentInspectorNode.trashed_at
-                    ? () => void trashSnapshotDocument()
-                    : undefined}
-                >
-                  {#snippet preview(ondisplay)}
-                    <VerifiedPreview
-                      {ondisplay}
-                      {processingRevision}
-                      onprocess={(source) => void processInspectedSource(source)}
-                      bind:activeTab={inspectorContentTab}
-                      session={webSession}
-                      source={selectedSource!}
-                      authorizationRevision={currentInspectorNode!.revision}
-                      profileName={snapshot.state.options?.profile ?? ""}
-                      observed={selectedRenditionObservation}
-                      queryTerms={snapshotQueryTerms}
-                      queryHighlightError={snapshotQueryHighlightError}
-                      highlightSets={inspectorHighlightSets}
-                      snapshotPosition={selectedSnapshotPosition}
-                      snapshotTotal={snapshotPage?.total}
-                      canPrevious={snapshot.state.status === "ready" &&
-                        (selectedSnapshotPosition ?? 0) > 0}
-                      canNext={snapshot.state.status === "ready" &&
-                        selectedSnapshotPosition !== undefined &&
-                        selectedSnapshotPosition + 1 < (snapshotPage?.total ?? 0)}
-                      snapshotExpired={snapshot.state.status === "expired"}
-                      onnavigate={(direction) => snapshot.navigateDocument(direction)}
-                      onreturnfocus={() =>
-                        document
-                          .querySelector<HTMLElement>(
-                            `tr[data-snapshot-node="${snapshot.selectedID}"]`,
-                          )
-                          ?.focus()}
-                      onauthfailure={handleFailure}
-                    />
-                  {/snippet}
-                </DocumentInspector>
-              {:else if !snapshotActive && selected}
-                <DocumentInspector
-                  onpublished={() => productionsDiscoveryRevision++}
-                  onproductions={() => openDocsPage("productions")}
-                  session={webSession}
-                  source={selectedSource ?? undefined}
-                  authorizationRevision={currentInspectorNode?.revision}
-                  onauthfailure={handleFailure}
-                  node={selected.node}
-                  path={selected.path}
-                  protected={membership?.protected}
-                  tags={selectedTags}
-                  tagsLoading={selectedTagsLoading}
-                  tagsError={selectedTagsError}
-                  onremovetag={removeInspectedTag}
-                  tagsDisabled={removingTag ||
-                    loading ||
-                    selectedTagsLoading ||
-                    selectedTagsError !== "" ||
-                    pendingTagHotkey !== "" ||
-                    liveSelectionNeedsRefresh}
-                  tagsDisabledReason={liveSelectionNeedsRefresh
-                    ? "Refresh this view first"
-                    : selectedTagsError !== ""
-                      ? "Tags couldn't be loaded"
-                      : pendingTagHotkey !== ""
-                        ? "Applying a tag shortcut"
-                        : "Loading tags…"}
-                  previewAvailable={selected.node.kind === "file" &&
-                    !!selectedSource &&
-                    currentInspectorNode?.id === selectedSource.nodeID &&
-                    !liveSelectionNeedsRefresh}
-                  actionsDisabled={liveSelectionNeedsRefresh}
-                  profiles={naturalProfiles}
-                  ontags={() => {
-                    if (!loading && selected) manageTagsTarget = selected;
-                  }}
-                  onopen={selected.node.kind === "dir"
-                    ? () => {
-                        if (selected) void activate(selected);
-                      }
-                    : selectedSource && hasDocumentReader(selectedSource)
+            {#if !emptyVault}
+              <PanelResizer
+                name="documents"
+                label="Resize document inspector"
+                bind:width={inspectorWidth}
+                min={320}
+                max={720}
+              />
+              <aside
+                class="detail"
+                aria-label="Document inspector"
+                {@attach overlayScrollbars({ axis: "y" })}
+              >
+                {#if selectedSnapshot}
+                  <DocumentInspector
+                    onpublished={() => productionsDiscoveryRevision++}
+                    onproductions={() => openDocsPage("productions")}
+                    session={webSession}
+                    source={selectedSource ?? undefined}
+                    authorizationRevision={currentInspectorNode?.revision}
+                    onauthfailure={handleFailure}
+                    node={currentInspectorNode ?? undefined}
+                    path={selectedSnapshot.path}
+                    snapshot={selectedSnapshot}
+                    collectionName={collectionNames[selectedSnapshot.display_collection_id ?? ""]}
+                    snapshotID={snapshot.state.page?.snapshot_id}
+                    onopen={selectedSource && hasDocumentReader(selectedSource)
                       ? () => openReader(selectedSource, currentInspectorNode?.revision)
                       : undefined}
-                  onversions={selected.node.kind === "file"
-                    ? () => (activePanel = { kind: "versions" })
-                    : undefined}
-                  onprovenance={() => (activePanel = { kind: "provenance" })}
-                  onhistory={() => (activePanel = { kind: "history" })}
-                  onprocess={selected.node.kind === "file"
-                    ? () => {
-                        if (selected)
-                          activePanel = {
-                            kind: "processing",
-                            target: selected,
-                            intent: null,
-                            scope: [
-                              ...new Set(
-                                rows
-                                  .filter((item) => item.node.kind === "file")
-                                  .flatMap((item) =>
-                                    item.node.current_version_id
-                                      ? [item.node.current_version_id]
-                                      : [],
-                                  ),
-                              ),
-                            ],
-                          };
-                      }
-                    : undefined}
-                  {trashing}
-                  ontrash={() => {
-                    if (selected) void trashRow(selected);
-                  }}
-                >
-                  {#snippet preview(ondisplay)}
-                    <VerifiedPreview
-                      {ondisplay}
-                      {processingRevision}
-                      onprocess={(source) => void processInspectedSource(source)}
-                      bind:activeTab={inspectorContentTab}
-                      highlightSets={inspectorHighlightSets}
-                      session={webSession}
-                      source={selectedSource!}
-                      authorizationRevision={currentInspectorNode!.revision}
-                      snapshotPosition={selectedResultIndex >= 0 ? selectedResultIndex : undefined}
-                      snapshotTotal={selectedResultIndex >= 0 ? resultFiles.length : undefined}
-                      canPrevious={selectedResultIndex > 0}
-                      canNext={selectedResultIndex >= 0 &&
-                        selectedResultIndex + 1 < resultFiles.length}
-                      onnavigate={navigateResults}
-                      onreturnfocus={() =>
-                        document
-                          .querySelector<HTMLElement>(`tr[data-live-node="${selectedID}"]`)
-                          ?.focus()}
-                      onauthfailure={handleFailure}
-                    />
-                  {/snippet}
-                </DocumentInspector>
-              {:else}
-                <div class="inspector-empty"><EmptyState title="Select a document" /></div>
-              {/if}
-            </aside>
+                    previewAvailable={!!selectedSource &&
+                      currentInspectorNode?.id === selectedSource.nodeID}
+                    overlay={selectedSnapshotOverlay ?? undefined}
+                    protected={membership?.protected}
+                    tags={selectedTags}
+                    tagsLoading={selectedTagsLoading}
+                    tagsError={selectedTagsError}
+                    profiles={naturalProfiles}
+                    onprocess={() => selectedSource && void processInspectedSource(selectedSource)}
+                    onversions={() => (activePanel = { kind: "versions" })}
+                    onprovenance={() => (activePanel = { kind: "provenance" })}
+                    onhistory={() => (activePanel = { kind: "history" })}
+                    onremovetag={currentInspectorNode && !currentInspectorNode.trashed_at
+                      ? removeInspectedTag
+                      : undefined}
+                    tagsDisabled={removingTag || selectedTagsLoading || selectedTagsError !== ""}
+                    tagsDisabledReason={selectedTagsError !== ""
+                      ? "Tags couldn't be loaded"
+                      : "Loading tags…"}
+                    ontags={currentInspectorNode && !currentInspectorNode.trashed_at
+                      ? () => {
+                          if (currentInspectorNode)
+                            manageTagsTarget = {
+                              node: currentInspectorNode,
+                              path: currentInspectorPath,
+                            };
+                        }
+                      : undefined}
+                    {trashing}
+                    ontrash={currentInspectorNode && !currentInspectorNode.trashed_at
+                      ? () => void trashSnapshotDocument()
+                      : undefined}
+                  >
+                    {#snippet preview(ondisplay)}
+                      <VerifiedPreview
+                        {ondisplay}
+                        {processingRevision}
+                        onprocess={(source) => void processInspectedSource(source)}
+                        bind:activeTab={inspectorContentTab}
+                        session={webSession}
+                        source={selectedSource!}
+                        authorizationRevision={currentInspectorNode!.revision}
+                        profileName={snapshot.state.options?.profile ?? ""}
+                        observed={selectedRenditionObservation}
+                        queryTerms={snapshotQueryTerms}
+                        queryHighlightError={snapshotQueryHighlightError}
+                        highlightSets={inspectorHighlightSets}
+                        snapshotPosition={selectedSnapshotPosition}
+                        snapshotTotal={snapshotPage?.total}
+                        canPrevious={snapshot.state.status === "ready" &&
+                          (selectedSnapshotPosition ?? 0) > 0}
+                        canNext={snapshot.state.status === "ready" &&
+                          selectedSnapshotPosition !== undefined &&
+                          selectedSnapshotPosition + 1 < (snapshotPage?.total ?? 0)}
+                        snapshotExpired={snapshot.state.status === "expired"}
+                        onnavigate={(direction) => snapshot.navigateDocument(direction)}
+                        onreturnfocus={() =>
+                          document
+                            .querySelector<HTMLElement>(
+                              `tr[data-snapshot-node="${snapshot.selectedID}"]`,
+                            )
+                            ?.focus()}
+                        onauthfailure={handleFailure}
+                      />
+                    {/snippet}
+                  </DocumentInspector>
+                {:else if !snapshotActive && selected}
+                  <DocumentInspector
+                    onpublished={() => productionsDiscoveryRevision++}
+                    onproductions={() => openDocsPage("productions")}
+                    session={webSession}
+                    source={selectedSource ?? undefined}
+                    authorizationRevision={currentInspectorNode?.revision}
+                    onauthfailure={handleFailure}
+                    node={selected.node}
+                    path={selected.path}
+                    protected={membership?.protected}
+                    tags={selectedTags}
+                    tagsLoading={selectedTagsLoading}
+                    tagsError={selectedTagsError}
+                    onremovetag={removeInspectedTag}
+                    tagsDisabled={removingTag ||
+                      loading ||
+                      selectedTagsLoading ||
+                      selectedTagsError !== "" ||
+                      pendingTagHotkey !== "" ||
+                      liveSelectionNeedsRefresh}
+                    tagsDisabledReason={liveSelectionNeedsRefresh
+                      ? "Refresh this view first"
+                      : selectedTagsError !== ""
+                        ? "Tags couldn't be loaded"
+                        : pendingTagHotkey !== ""
+                          ? "Applying a tag shortcut"
+                          : "Loading tags…"}
+                    previewAvailable={selected.node.kind === "file" &&
+                      !!selectedSource &&
+                      currentInspectorNode?.id === selectedSource.nodeID &&
+                      !liveSelectionNeedsRefresh}
+                    actionsDisabled={liveSelectionNeedsRefresh}
+                    profiles={naturalProfiles}
+                    ontags={() => {
+                      if (!loading && selected) manageTagsTarget = selected;
+                    }}
+                    onopen={selected.node.kind === "dir"
+                      ? () => {
+                          if (selected) void activate(selected);
+                        }
+                      : selectedSource && hasDocumentReader(selectedSource)
+                        ? () => openReader(selectedSource, currentInspectorNode?.revision)
+                        : undefined}
+                    onversions={selected.node.kind === "file"
+                      ? () => (activePanel = { kind: "versions" })
+                      : undefined}
+                    onprovenance={() => (activePanel = { kind: "provenance" })}
+                    onhistory={() => (activePanel = { kind: "history" })}
+                    onprocess={selected.node.kind === "file"
+                      ? () => {
+                          if (selected)
+                            activePanel = {
+                              kind: "processing",
+                              target: selected,
+                              intent: null,
+                              scope: [
+                                ...new Set(
+                                  rows
+                                    .filter((item) => item.node.kind === "file")
+                                    .flatMap((item) =>
+                                      item.node.current_version_id
+                                        ? [item.node.current_version_id]
+                                        : [],
+                                    ),
+                                ),
+                              ],
+                            };
+                        }
+                      : undefined}
+                    {trashing}
+                    ontrash={() => {
+                      if (selected) void trashRow(selected);
+                    }}
+                  >
+                    {#snippet preview(ondisplay)}
+                      <VerifiedPreview
+                        {ondisplay}
+                        {processingRevision}
+                        onprocess={(source) => void processInspectedSource(source)}
+                        bind:activeTab={inspectorContentTab}
+                        highlightSets={inspectorHighlightSets}
+                        session={webSession}
+                        source={selectedSource!}
+                        authorizationRevision={currentInspectorNode!.revision}
+                        snapshotPosition={selectedResultIndex >= 0
+                          ? selectedResultIndex
+                          : undefined}
+                        snapshotTotal={selectedResultIndex >= 0 ? resultFiles.length : undefined}
+                        canPrevious={selectedResultIndex > 0}
+                        canNext={selectedResultIndex >= 0 &&
+                          selectedResultIndex + 1 < resultFiles.length}
+                        onnavigate={navigateResults}
+                        onreturnfocus={() =>
+                          document
+                            .querySelector<HTMLElement>(`tr[data-live-node="${selectedID}"]`)
+                            ?.focus()}
+                        onauthfailure={handleFailure}
+                      />
+                    {/snippet}
+                  </DocumentInspector>
+                {:else}
+                  <div class="inspector-empty"><EmptyState title="Select a document" /></div>
+                {/if}
+              </aside>
+            {/if}
           </main>
           {#if snapshotActive && snapshot.state.firstPage}
             <SelectionDock
