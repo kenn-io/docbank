@@ -66,7 +66,7 @@ func checkSupersessionRequeuesPhotoExportSQLite(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			s, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
 			importXMP(t, s, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
-			successor, err := s.CreateFile(t.Context(), s.RootID(), "replacement.txt", fakeHash("succ"), 1, "text/plain")
+			successor, err := s.CreateFile(t.Context(), s.RootID(), "replacement.txt", fakeHash("50cc"), 1, "text/plain")
 			require.NoError(t, err)
 			require.Empty(t, xmpTargets(t, s))
 			verifySupersessionPhotoExportRequeue(t, s, asset.ID, raw.NodeID, successor.ID, operation)
@@ -81,7 +81,7 @@ func checkSupersessionRequeuesPhotoExportPostgres(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			source, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
 			importXMP(t, source, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
-			successor, err := source.CreateFile(t.Context(), source.RootID(), "replacement.txt", fakeHash("succ"), 1, "text/plain")
+			successor, err := source.CreateFile(t.Context(), source.RootID(), "replacement.txt", fakeHash("50cc"), 1, "text/plain")
 			require.NoError(t, err)
 			require.Empty(t, xmpTargets(t, source))
 			setup, owner, login := newTemplateDatabase(t)
