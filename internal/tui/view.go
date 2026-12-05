@@ -717,6 +717,10 @@ func (m Model) naturalWhyLines(item row, width int) []string {
 	if m.mode != modeSearch || item.naturalMode == "" || item.naturalMode == naturalNames {
 		return nil
 	}
+	var lines []string
+	if item.validity != "" {
+		lines = appendWrapped(lines, "  Status: "+item.validity, width, m.styles.muted)
+	}
 	excerpt := item.excerpt
 	if excerpt == "" {
 		excerpt = "Direct-file result; no text excerpt."
@@ -725,14 +729,7 @@ func (m Model) naturalWhyLines(item row, width int) []string {
 	if len(item.evidence) > 0 {
 		why += " · " + strings.Join(item.evidence, ", ")
 	}
-	return appendWrapped(nil, why+validitySuffix(item.validity), width, m.styles.muted)
-}
-
-func validitySuffix(reason string) string {
-	if reason == "" {
-		return ""
-	}
-	return " · " + reason
+	return appendWrapped(lines, why, width, m.styles.muted)
 }
 
 func (m Model) naturalRerankStatus() string {

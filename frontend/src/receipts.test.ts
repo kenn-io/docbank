@@ -259,12 +259,45 @@ describe("search result authority", () => {
         Object.assign(report.results[0]!, { validity: { state: "bogus", superseded_by: [] } });
       },
     ],
+    [
+      "year 0000 calendar date in validity",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report.results[0]!, {
+          validity: { state: "current", effective_from: "0000-01-01", superseded_by: [] },
+        });
+      },
+    ],
+    [
+      "non-existent leap date in validity",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report.results[0]!, {
+          validity: { state: "current", effective_from: "2025-02-29", superseded_by: [] },
+        });
+      },
+    ],
   ] as const)("rejects %s", (_name, mutate) => {
     const report = valid();
     mutate(report);
     expect(() => validateDocumentSearchReport(report, request)).toThrow(
       "The daemon returned an invalid search response.",
     );
+  });
+
+  it("accepts years 0001 through 0099 in validity calendar dates", () => {
+    const report = valid();
+    Object.assign(report, { as_of: "0050-06-15" });
+    Object.assign(report.results[0]!, {
+      validity: {
+        state: "superseded",
+        effective_from: "0001-01-01",
+        effective_to: "0099-12-31",
+        superseded_by: [{ node_id: 9, path: "/later.pdf", effective_from: "0050-01-01" }],
+      },
+    });
+    expect(validateDocumentSearchReport(report, request)).toMatchObject({
+      as_of: "0050-06-15",
+      results: [{ validity: { effective_from: "0001-01-01", effective_to: "0099-12-31" } }],
+    });
   });
 
   it("accepts long absolute paths", () => {

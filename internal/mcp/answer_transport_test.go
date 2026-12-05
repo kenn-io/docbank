@@ -547,6 +547,12 @@ func TestSearchRerankRelevanceFollowsDemotedResults(t *testing.T) {
 		return found
 	}
 	before := search()
+	expectedScores := []float64{0.9, 0.8}
+	for i, want := range expectedScores {
+		rel, ok := schemaMap(t, before[i])["rerank_relevance"].(float64)
+		require.True(t, ok, "precondition: scored hit %d must carry numeric rerank_relevance", i)
+		require.InDelta(t, want, rel, 1e-9)
+	}
 	unscored := schemaMap(t, before[2])
 	require.NotContains(t, unscored, "rerank_relevance", "precondition: the reranker scores only two candidates")
 	successor := node(unscored)
@@ -559,6 +565,10 @@ func TestSearchRerankRelevanceFollowsDemotedResults(t *testing.T) {
 	require.Equal(t, unscored["node_id"], schemaMap(t, after[0])["node_id"], "the in-force match moves ahead of reranked ones")
 	require.NotContains(t, schemaMap(t, after[0]), "rerank_relevance")
 	for i, hit := range after[1:] {
-		require.Equal(t, schemaMap(t, before[i])["rerank_relevance"], schemaMap(t, hit)["rerank_relevance"])
+		got := schemaMap(t, hit)
+		require.Equal(t, schemaMap(t, before[i])["node_id"], got["node_id"])
+		rel, ok := got["rerank_relevance"].(float64)
+		require.True(t, ok, "demoted hit %d must preserve numeric rerank_relevance", i)
+		require.InDelta(t, expectedScores[i], rel, 1e-9)
 	}
 }

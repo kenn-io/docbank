@@ -1340,6 +1340,8 @@ OK search count=1 query="renewal terms" mode=lexical degraded=false truncated=fa
 
 ### Processing search
 
+Not in the latest release yet: `--as-of`.
+
 ```
 docbank search <query> --mode <lexical|semantic|hybrid|auto> --profile <name> --source-version <uuid> [--source-version <uuid>...] [--binding <name>] [--limit <n>] [--rerank] [--as-of YYYY-MM-DD] [--explain] [--agent | --json]
 ```

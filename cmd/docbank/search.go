@@ -651,36 +651,36 @@ func writeFolderSearchHits(cmd *cobra.Command, folders []api.SearchHit, separate
 
 func init() {
 	searchCmd.Flags().StringVar(&searchPDFFilter, "pdf-filter", "", "e.g. pdf_has_javascript:true")
-	searchCmd.Flags().BoolVar(&searchSourcePresent, "source-present", false, "exclude documents whose watched source is known missing")
+	searchCmd.Flags().BoolVar(&searchSourcePresent, "source-present", false, "exclude files whose watched source is missing")
 	searchCmd.Flags().StringVar(&searchAsOf, "as-of", "", "evaluate validity on YYYY-MM-DD")
-	searchCmd.Flags().StringVar(&searchSimilarTo, "similar-to", "", "find similar files using the stored embedding of id:N or /path")
+	searchCmd.Flags().StringVar(&searchSimilarTo, "similar-to", "", "find files similar to stored embedding of id:N or /path")
 	searchCmd.Flags().StringVar(&searchVersion, "version", "", "exact current source version for --similar-to")
 	searchCmd.Flags().IntVar(&searchLimit, "limit", defaultSearchLimit,
 		"maximum results (1-1000)")
 	searchCmd.Flags().StringVar(&searchTag, "tag", "",
 		"filter by tag name or stable ID")
 	searchCmd.Flags().StringVar(&searchMIME, "mime-type", "",
-		"filter by current parameter-free media type")
+		"filter by current media type")
 	searchCmd.Flags().StringVar(&searchUnder, "under", "",
 		"descendants of a live directory path or id:N")
 	searchCmd.Flags().StringVar(&searchSince, "modified-since", "",
-		"modified at or after an RFC3339 timestamp")
+		"modified at or after RFC3339 timestamp")
 	searchCmd.Flags().StringVar(&searchBefore, "modified-before", "",
-		"modified before an RFC3339 timestamp")
+		"modified before RFC3339 timestamp")
 	searchCmd.Flags().StringVar(&searchMode, "mode", "",
-		"mode: lexical (ordinary alone), semantic, hybrid, or auto")
+		"lexical, semantic, hybrid, or auto")
 	searchCmd.Flags().StringVar(&searchProfile, "profile", "",
-		"named executable processing profile for --mode search")
+		"executable processing profile for --mode search")
 	searchCmd.Flags().StringVar(&searchBinding, "binding", "",
 		"embedding binding for semantic or hybrid search")
 	searchCmd.Flags().StringSliceVar(&searchSourceVersions, "source-version", nil,
 		"search only these document version UUIDs (repeatable)")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false,
-		"show bounded retrieval stages without raw similarities or vectors")
+		"show bounded retrieval stages (no raw vectors)")
 	searchCmd.Flags().BoolVar(&searchRerank, "rerank", false,
-		"rerank the source-fenced processing search results")
+		"rerank source-fenced processing search results")
 	searchCmd.Flags().BoolVar(&searchAgent, "agent", false, "print concise agent-readable text")
-	searchCmd.Flags().BoolVar(&searchFuzzy, "fuzzy", false, "append bounded ASCII filename/path matches with at most one typo")
+	searchCmd.Flags().BoolVar(&searchFuzzy, "fuzzy", false, "append bounded ASCII name/path typo matches (max 1 typo)")
 	searchCmd.Flags().BoolVar(&searchJSON, "json", false, "print JSON to stdout")
 	rootCmd.AddCommand(searchCmd)
 }
