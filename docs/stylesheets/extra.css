@@ -105,6 +105,20 @@
 ::selection { color: var(--db-ink); background: var(--db-teal-strong); }
 :focus-visible { outline: 2px solid var(--db-teal); outline-offset: 3px; }
 
+/* Material hides the header logo below 76.25em; keep the app mark beside the
+   drawer button on narrow screens. */
+@media screen and (max-width: 76.234375em) {
+  .md-header__button.md-logo {
+    display: inline-block;
+    margin-left: 0;
+    padding-left: 0;
+  }
+
+  .md-header__button[for="__drawer"] {
+    order: -1;
+  }
+}
+
 @media (max-width: 50rem) {
   .md-typeset .signal-grid,
   .md-typeset .feature-grid { grid-template-columns: 1fr; }
