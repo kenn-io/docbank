@@ -6,6 +6,9 @@ import (
 	internalprocessing "go.kenn.io/docbank/internal/processing"
 )
 
+// MediaTranscriptReadContractV1 identifies the transcript read response contract.
+const MediaTranscriptReadContractV1 = internalprocessing.MediaTranscriptReadContractV1
+
 // SubmitSuppliedMedia retains one bounded supplied recording and returns its
 // immutable source, version, occurrence, and optional durable job identities.
 func (v *Vault) SubmitSuppliedMedia(
@@ -202,7 +205,8 @@ func fromInternalMediaReceipt(value internalprocessing.MediaReceipt) MediaReceip
 }
 
 func fromInternalMediaTranscript(value internalprocessing.MediaTranscript) MediaTranscript {
-	result := MediaTranscript{VaultUID: value.VaultUID, SourceID: value.SourceID,
+	result := MediaTranscript{ContractVersion: value.ContractVersion, NodeID: value.NodeID,
+		SourceSHA256: value.SourceSHA256, VaultUID: value.VaultUID, SourceID: value.SourceID,
 		SourceVersionID: value.SourceVersionID, ContentVersionID: value.ContentVersionID,
 		EvidenceState: value.EvidenceState, CoverageState: value.CoverageState,
 		OperationState: value.OperationState}
@@ -210,6 +214,9 @@ func fromInternalMediaTranscript(value internalprocessing.MediaTranscript) Media
 		return result
 	}
 	result.Transcript = &MediaTranscriptEvidence{BuildID: value.Transcript.BuildID,
+		ProfileFingerprint: value.Transcript.ProfileFingerprint, EvidenceChecksum: value.Transcript.EvidenceChecksum,
+		ArtifactSHA256: value.Transcript.ArtifactSHA256, SpeechState: value.Transcript.SpeechState,
+		Language:        value.Transcript.Language,
 		SuppliedInputID: value.Transcript.SuppliedInputID, Origin: value.Transcript.Origin,
 		Completeness: value.Transcript.Completeness, Truncated: value.Transcript.Truncated,
 		HasOmissions: value.Transcript.HasOmissions,
