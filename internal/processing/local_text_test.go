@@ -890,6 +890,17 @@ func TestLocalTextReportMovingFallbackNote(t *testing.T) {
 				require.NotEqual(t, -1, index)
 				require.True(t, report.Lanes[index].Moves)
 				require.Equal(t, "fallback coverage", report.Lanes[index].Reason)
+				for _, check := range []struct {
+					index    int
+					existing bool
+				}{{index, true}, {kitIndex, false}} {
+					encoded, err := json.Marshal(report.Lanes[check.index])
+					require.NoError(t, err)
+					var row map[string]any
+					require.NoError(t, json.Unmarshal(encoded, &row))
+					require.Contains(t, row, "existing")
+					require.Equal(t, check.existing, row["existing"])
+				}
 			}
 		})
 	}
