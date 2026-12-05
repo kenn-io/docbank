@@ -658,6 +658,33 @@ See [Push a folder to another daemon](usage/pushing.md) for connection setup,
 source identity, version retention, import collections, traversal limits, and
 switching from a daemon-owned watch without re-uploading unchanged files.
 
+## docbank document validity
+
+Not in the latest release yet.
+
+```text
+docbank document supersede <path-or-id> --replaces <path-or-id> [--note <text>] [--remove]
+docbank document effective <path-or-id> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--clear]
+docbank document validity <path-or-id> [--as-of YYYY-MM-DD] [--json]
+```
+
+Declare or remove a replacement, set or clear an inclusive effective window,
+and inspect a document's standing on a date. Select nodes by absolute virtual
+path or `id:<positive-decimal>`. The CLI resolves paths to stable node IDs before
+sending an edit. Use IDs to remove a link or clear a window on a trashed file.
+Declaring a link requires both files to be live. `supersede` checks the
+predecessor's revision and names the predecessor in its receipt.
+
+Omit `--note` to keep an existing note, or pass `--note ""` to clear it.
+`--remove` cannot be combined with `--note`. When setting a window, supply at
+least one date. The CLI keeps the current value of any omitted end. To reopen
+one end, use `--clear` and then set the date for the other end. `--clear` cannot
+be combined with either date flag.
+
+Plain `validity` output includes each link's nonempty note after its node ID.
+`validity --json` prints the full validity response.
+See [Document validity](usage/organizing.md#document-validity).
+
 ## docbank document provenance
 
 ```
