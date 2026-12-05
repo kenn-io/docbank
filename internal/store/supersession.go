@@ -217,6 +217,7 @@ func (s *Store) changeWindow(ctx context.Context, id, revision int64, w document
 
 // validateSupersessionComponent walks both directions, including trashed nodes.
 func validateSupersessionComponent(ctx context.Context, q metadataQuerier, start int64, visited map[int64]bool) error {
+	const batchSize = 256
 	seen := map[int64]bool{start: true}
 	queue := []int64{start}
 	edges := map[[2]int64]bool{}
@@ -224,45 +225,38 @@ func validateSupersessionComponent(ctx context.Context, q metadataQuerier, start
 	indegree := map[int64]int{}
 	outdegree := map[int64]int{}
 	for len(queue) > 0 {
-		id := queue[0]
-		queue = queue[1:]
-		err := func() error {
-			rows, err := q.QueryContext(ctx, `SELECT predecessor_node_id,successor_node_id FROM node_supersessions WHERE predecessor_node_id=$1 OR successor_node_id=$2 ORDER BY predecessor_node_id,successor_node_id`, id, id)
-			if err != nil {
+		n := min(len(queue), batchSize)
+		batch := queue[:n]
+		queue = queue[n:]
+		placeholders := numberedPlaceholders(len(batch), 0)
+		query := `SELECT predecessor_node_id,successor_node_id FROM node_supersessions WHERE predecessor_node_id IN (` + placeholders + `) OR successor_node_id IN (` + placeholders + `) ORDER BY predecessor_node_id,successor_node_id`
+		err := queryRows(ctx, q, query, anyArgs(batch), func(rows *sql.Rows) error {
+			var a, b int64
+			if err := rows.Scan(&a, &b); err != nil {
 				return err
 			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var a, b int64
-				if err = rows.Scan(&a, &b); err != nil {
-					return err
-				}
-				edge := [2]int64{a, b}
-				if edges[edge] {
-					continue
-				}
-				edges[edge] = true
-				outdegree[a]++
-				indegree[b]++
-				if outdegree[a] > 16 || indegree[b] > 16 {
-					return fmt.Errorf("too many direct links: %w", ErrInvalidSupersession)
-				}
-				next[a] = append(next[a], b)
-				for _, n := range []int64{a, b} {
-					if !seen[n] {
-						seen[n] = true
-						queue = append(queue, n)
-						if len(seen) > 4096 {
-							return fmt.Errorf("too many linked files: %w", ErrInvalidSupersession)
-						}
+			edge := [2]int64{a, b}
+			if edges[edge] {
+				return nil
+			}
+			edges[edge] = true
+			outdegree[a]++
+			indegree[b]++
+			if outdegree[a] > 16 || indegree[b] > 16 {
+				return fmt.Errorf("too many direct links: %w", ErrInvalidSupersession)
+			}
+			next[a] = append(next[a], b)
+			for _, id := range []int64{a, b} {
+				if !seen[id] {
+					seen[id] = true
+					queue = append(queue, id)
+					if len(seen) > 4096 {
+						return fmt.Errorf("too many linked files: %w", ErrInvalidSupersession)
 					}
 				}
 			}
-			if err = rows.Err(); err != nil {
-				return err
-			}
 			return nil
-		}()
+		})
 		if err != nil {
 			return err
 		}
@@ -305,48 +299,46 @@ func (s *Store) NodeValidity(ctx context.Context, id int64, asOf string) (NodeVa
 	if err := document.ValidateDate(asOf); err != nil {
 		return v, fmt.Errorf("%w: %w", ErrInvalidSupersession, err)
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return v, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	v.AsOf = asOf
-	v.Node, err = liveFileTx(ctx, tx, id)
-	if err != nil {
-		return NodeValidityView{}, err
-	}
-	v.Path, err = pathOf(ctx, tx, id)
-	if err != nil {
-		return NodeValidityView{}, err
-	}
-	var from, to sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT effective_from,effective_to FROM node_effective_windows WHERE node_id=$1`, id).Scan(&from, &to)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return NodeValidityView{}, err
-	}
-	v.Window = document.EffectiveWindow{From: from.String, To: to.String}
-	rows, err := tx.QueryContext(ctx, `SELECT l.successor_node_id,l.predecessor_node_id,l.note,l.recorded_at,COALESCE(w.effective_from,'') FROM node_supersessions l JOIN nodes n ON n.id=CASE WHEN l.predecessor_node_id=$1 THEN l.successor_node_id ELSE l.predecessor_node_id END LEFT JOIN node_effective_windows w ON w.node_id=l.successor_node_id WHERE (l.predecessor_node_id=$1 OR l.successor_node_id=$1) AND n.kind='file' AND n.trashed_at IS NULL ORDER BY l.successor_node_id,l.predecessor_node_id`, id)
-	if err != nil {
-		return NodeValidityView{}, err
-	}
-	defer func() { _ = rows.Close() }()
-	var starts []document.SuccessorStart
-	for rows.Next() {
-		var link Supersession
-		var start string
-		if err = rows.Scan(&link.SuccessorID, &link.PredecessorID, &link.Note, &link.RecordedAt, &start); err != nil {
-			return NodeValidityView{}, err
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		v.AsOf = asOf
+		var err error
+		v.Node, err = liveFileTx(ctx, tx, id)
+		if err != nil {
+			return err
 		}
-		if link.PredecessorID == id {
-			v.Successors = append(v.Successors, link)
-			starts = append(starts, document.SuccessorStart{From: start})
-		} else {
-			v.Predecessors = append(v.Predecessors, link)
+		v.Path, err = pathOf(ctx, tx, id)
+		if err != nil {
+			return err
 		}
-	}
-	if err = rows.Err(); err != nil {
+		var from, to sql.NullString
+		err = tx.QueryRowContext(ctx, `SELECT effective_from,effective_to FROM node_effective_windows WHERE node_id=$1`, id).Scan(&from, &to)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		v.Window = document.EffectiveWindow{From: from.String, To: to.String}
+		var starts []document.SuccessorStart
+		err = queryRows(ctx, tx, `SELECT l.successor_node_id,l.predecessor_node_id,l.note,l.recorded_at,COALESCE(w.effective_from,'') FROM node_supersessions l JOIN nodes n ON n.id=CASE WHEN l.predecessor_node_id=$1 THEN l.successor_node_id ELSE l.predecessor_node_id END LEFT JOIN node_effective_windows w ON w.node_id=l.successor_node_id WHERE (l.predecessor_node_id=$1 OR l.successor_node_id=$1) AND n.kind='file' AND n.trashed_at IS NULL ORDER BY l.successor_node_id,l.predecessor_node_id`, []any{id}, func(rows *sql.Rows) error {
+			var link Supersession
+			var start string
+			if err := rows.Scan(&link.SuccessorID, &link.PredecessorID, &link.Note, &link.RecordedAt, &start); err != nil {
+				return err
+			}
+			if link.PredecessorID == id {
+				v.Successors = append(v.Successors, link)
+				starts = append(starts, document.SuccessorStart{From: start})
+			} else {
+				v.Predecessors = append(v.Predecessors, link)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		v.State, v.Undated = document.EvaluateValidity(asOf, v.Window, starts)
+		return nil
+	})
+	if err != nil {
 		return NodeValidityView{}, err
 	}
-	v.State, v.Undated = document.EvaluateValidity(asOf, v.Window, starts)
 	return v, nil
 }

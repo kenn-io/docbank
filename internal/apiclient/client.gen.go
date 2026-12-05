@@ -34169,15 +34169,16 @@ type WebTabSession struct {
 	UploadSecret string `json:"upload_secret"`
 }
 
+type WhenPlacedBy = api.WhenPlacedBy
+
+type WhenV1 = api.WhenV1
+
 type WindowSettings struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema             *string `json:"$schema,omitempty"`
 	BackupFolder       string  `json:"backup_folder"`
 	DateSearchTimezone string  `json:"date_search_timezone"`
 }
-type WhenPlacedBy = api.WhenPlacedBy
-
-type WhenV1 = api.WhenV1
 
 type WorkspaceFacetValue = api.WorkspaceFacetValue
 

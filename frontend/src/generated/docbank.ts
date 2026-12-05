@@ -15677,7 +15677,7 @@ export const getPutEffectiveWindowUrl = (id: number,) => {
  * @summary Set a document effective window
  */
 export const putEffectiveWindow = async (id: number,
-    effectiveWindowRequest: NonReadonly<EffectiveWindowRequest>,
+    effectiveWindowRequest: EffectiveWindowRequest,
     headers: PutEffectiveWindowHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ValidityReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -15917,7 +15917,7 @@ export const getPutSupersessionUrl = (id: number,
  */
 export const putSupersession = async (id: number,
     successorId: number,
-    supersessionRequest: NonReadonly<SupersessionRequest>,
+    supersessionRequest: SupersessionRequest,
     headers: PutSupersessionHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ValidityReceipt> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
