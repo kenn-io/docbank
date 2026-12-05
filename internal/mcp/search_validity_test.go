@@ -20,6 +20,10 @@ type validityDocumentClient struct {
 	searchRequest api.DocumentSearchRequest
 }
 
+func (c *validityDocumentClient) ListDocumentProcessingProfiles(context.Context) ([]api.ProcessingProfileSummary, error) {
+	return []api.ProcessingProfileSummary{{Name: "local", Fingerprint: testProfileID}}, nil
+}
+
 func (c *validityDocumentClient) ResolveDocumentSourceFence(context.Context, api.DocumentSourceFenceResolveRequest) (api.DocumentSourceFenceResolution, error) {
 	return c.resolution, nil
 }
