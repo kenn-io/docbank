@@ -155,6 +155,55 @@ a:hover {
   color: var(--text);
 }
 
+/* Narrow screens fold the text links into this menu; see the media query. */
+.nav-menu {
+  position: relative;
+  display: none;
+}
+
+.nav-menu summary {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  margin-right: -0.5rem;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.nav-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.nav-menu summary:hover,
+.nav-menu[open] summary {
+  color: var(--text);
+}
+
+.nav-menu-panel {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 10rem;
+  padding: 0.35rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--panel);
+}
+
+.site-header .nav-menu-panel a {
+  padding: 0.55rem 0.75rem;
+  border-radius: 2px;
+}
+
+.site-header .nav-menu-panel a:hover {
+  background: var(--panel-raised);
+}
+
 .sr-only {
   position: absolute;
   overflow: hidden;
@@ -224,6 +273,10 @@ kbd {
 }
 
 .wordmark {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.6rem;
   color: var(--text);
   font-family: var(--mono);
   font-size: 1.05rem;
@@ -232,12 +285,16 @@ kbd {
   text-decoration: none;
 }
 
-.wordmark::before {
+.wordmark img {
+  display: block;
+}
+
+.wordmark span::before {
   color: var(--teal);
   content: "[";
 }
 
-.wordmark::after {
+.wordmark span::after {
   color: var(--teal);
   content: "]";
 }
@@ -688,16 +745,19 @@ dialog img {
     width: min(100% - 1.5rem, 76rem);
   }
 
+  /* Wraps only when large browser text overflows even the folded row. */
   .site-header {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 0.7rem;
-    padding: 1rem 0;
+    flex-wrap: wrap;
+    min-height: 3.75rem;
+    gap: 0.5rem 1rem;
+    padding: 0.5rem 0;
   }
 
+  /* A wrapped nav stays right-aligned so the menu panel opens on screen. */
   .site-header nav {
-    width: 100%;
-    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 1rem;
+    margin-inline-start: auto;
   }
 
   .repo-meta {
@@ -715,6 +775,19 @@ dialog img {
 
   .site-footer {
     flex-direction: column;
+  }
+}
+
+/* The one-row header needs 319px beside the page gutters, so the text links
+   fit inline from a 343px viewport. The em unit scales the breakpoint with
+   the browser's default font size, like the rem-sized header. */
+@media (max-width: 21.5em) {
+  .site-header nav > .nav-text {
+    display: none;
+  }
+
+  .nav-menu {
+    display: block;
   }
 }
 

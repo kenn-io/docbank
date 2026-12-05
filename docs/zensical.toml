@@ -91,6 +91,9 @@ homepage = "/"
 variant = "modern"
 custom_dir = "overrides"
 font = false
+# The site build publishes website/favicon.svg at the site root.
+logo = "/favicon.svg"
+favicon = "/favicon.svg"
 features = [
   "navigation.instant",
   "navigation.instant.progress",
