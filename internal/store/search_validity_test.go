@@ -3,7 +3,6 @@ package store
 import (
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/pgtest"
@@ -41,17 +40,7 @@ func checkSearchValiditySnapshotPostgres(t *testing.T) {
 	_, err = setup.ExecContext(ctx, `INSERT INTO documents.node_supersessions(successor_node_id,predecessor_node_id,note,recorded_at) VALUES($1,$2,'','2025-01-01T00:00:00Z')`, next.ID, old.ID)
 	require.NoError(t, err)
 
-	conn, err := s.db.Conn(ctx)
-	require.NoError(t, err)
-	var config *pgx.ConnConfig
-	err = conn.Raw(func(driverConn any) error {
-		pgConn, ok := driverConn.(*stdlib.Conn)
-		require.True(t, ok)
-		config = pgConn.Conn().Config().Copy()
-		return nil
-	})
-	require.NoError(t, conn.Close())
-	require.NoError(t, err)
+	config := s.postgresConfig.Copy()
 	var moveErr error
 	var movedPath string
 	// Commit the move after eligibility is read, before successor paths are read.
