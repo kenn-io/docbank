@@ -29,7 +29,13 @@
   <FileTypeIcon kind="file" {mime} />
   <span class="text">
     <span class="title">{name}</span>
-    {#if roles.length}<span class="title-line"><span class="roles">{#each roles as role (role)}<Chip size="xs" tone="neutral" uppercase={false}>{roleChipLabel(role)}</Chip>{/each}</span></span>{/if}
+    {#if roles.length}<span class="title-line"
+        ><span class="roles"
+          >{#each roles as role (role)}<Chip size="xs" tone="neutral" uppercase={false}
+              >{roleChipLabel(role)}</Chip
+            >{/each}</span
+        ></span
+      >{/if}
     {#if folder}<span class="folder"><bdi>{folder}</bdi></span>{/if}
     {#if excerpt}<span class="excerpt">{excerpt}</span>{/if}
     {#if validityReason}<span
@@ -59,8 +65,16 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .title-line { display: flex; flex-wrap: wrap; gap: var(--space-1); }
-  .roles { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+  .title-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+  .roles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
   .title {
     color: var(--text-primary);
     font-weight: var(--font-weight-medium);

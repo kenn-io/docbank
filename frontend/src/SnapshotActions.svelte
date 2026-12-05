@@ -1,6 +1,7 @@
 <script module lang="ts">
   export type { SnapshotActionChoice } from "./snapshotWorkspace.svelte.js";
 </script>
+
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import CheckIcon from "@lucide/svelte/icons/check";
