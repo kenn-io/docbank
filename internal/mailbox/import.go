@@ -238,7 +238,7 @@ func (s *Service) RunWorker(ctx context.Context) error {
 			return err
 		}
 		var j store.MailboxJob
-		jobs.ReportBusy(ctx, true)
+		jobs.ReportClaiming(ctx)
 		err := s.mutate(ctx, func() error { var err error; j, err = s.Store.ClaimMailboxJob(ctx); return err })
 		if err == nil {
 			if err = s.runCancelableJob(ctx, j); err != nil && ctx.Err() == nil {

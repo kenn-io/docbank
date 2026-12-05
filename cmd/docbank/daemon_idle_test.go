@@ -188,6 +188,26 @@ func TestIdleWatchIgnoresEmptyMailboxPolls(t *testing.T) {
 	})
 }
 
+func TestMailboxClaimDoesNotShowBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, catalog.Close()) }()
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		defer func() { assert.NoError(t, s.Shutdown(context.WithoutCancel(t.Context()))) }()
+		started := make(chan struct{})
+		service := &mailbox.Service{Store: catalog, Mutate: func(ctx context.Context, fn func() error) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		}}
+		require.NoError(t, s.StartWorker("import:mailbox:1", service.RunWorker))
+		<-started
+		require.False(t, s.Snapshot()[0].Busy)
+		require.Zero(t, s.WorkIdleFor())
+	})
+}
+
 func TestIdleWatchSeesWorkStartingDuringPendingCheck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var working atomic.Bool
