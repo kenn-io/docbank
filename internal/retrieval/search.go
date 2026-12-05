@@ -211,6 +211,15 @@ func (searcher *Searcher) Search(ctx context.Context, query Query) (Report, erro
 	}
 	for i := range report.Results {
 		report.Results[i].Rank = i + 1
+		report.Results[i].Excerpt = document.StripUnsafeControlCharacters(report.Results[i].Excerpt)
+		count := 0
+		for offset := range report.Results[i].Excerpt {
+			if count == 512 {
+				report.Results[i].Excerpt = report.Results[i].Excerpt[:offset]
+				break
+			}
+			count++
+		}
 	}
 	return report, nil
 }

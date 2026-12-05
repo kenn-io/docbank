@@ -53,9 +53,9 @@ func (service *Service) resolveValidity(ctx context.Context, results []retrieval
 		}
 		return 0
 	}
-	slices.SortStableFunc(results, func(a, b retrieval.Result) int { return cmp.Compare(outdated(a), outdated(b)) })
-	for i := range results {
-		results[i].Rank = i + 1
+	slices.SortStableFunc(kept, func(a, b retrieval.Result) int { return cmp.Compare(outdated(a), outdated(b)) })
+	for i := range kept {
+		kept[i].Rank = i + 1
 	}
 	return kept, nil
 }
