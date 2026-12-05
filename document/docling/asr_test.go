@@ -420,10 +420,10 @@ func (fixture asrFixture) upload() document.AuthorizedUpload {
 
 func newASRFixture(t *testing.T, mediaType, filename string, source []byte, overrides ...document.RenditionDescriptor) asrFixture {
 	t.Helper()
-	return newASRFixtureWithM4A(t, mediaType, filename, source, mediaType == "audio/mp4")
+	return newASRFixtureWithM4A(t, mediaType, filename, source, mediaType == "audio/mp4", overrides...)
 }
 
-func newASRFixtureWithM4A(t *testing.T, mediaType, filename string, source []byte, allowM4A bool) asrFixture {
+func newASRFixtureWithM4A(t *testing.T, mediaType, filename string, source []byte, allowM4A bool, overrides ...document.RenditionDescriptor) asrFixture {
 	t.Helper()
 	policyFingerprint, err := ASRPolicyFingerprint(100_000)
 	if allowM4A {
