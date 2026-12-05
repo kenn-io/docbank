@@ -242,6 +242,9 @@ func runAutomaticSearchCLI(t *testing.T, tc automaticSearchCase, serverURL strin
 	if tc.asOf != "" {
 		args = append(args, "--as-of", tc.asOf)
 	}
+	if tc.asOf != "" {
+		args = append(args, "--as-of", tc.asOf)
+	}
 	switch {
 	case tc.jsonCLI:
 		args = append(args, "--json")
