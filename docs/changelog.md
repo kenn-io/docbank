@@ -14,6 +14,7 @@ later are within the
 
 ### Bug fixes
 
+- Keep automatically started daemons running while mailbox imports and other background jobs are working.
 - Retry a rejected embedding provider key hourly and show the error in jobs.
 - Keep retrying search-by-meaning embeddings after a provider outage, every
   10 minutes at most, so documents index once the provider answers. `docbank

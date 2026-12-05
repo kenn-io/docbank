@@ -108,6 +108,37 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
 
+func TestWorkingCountsOnlyReportedBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		steps := make(chan bool)
+		release := make(chan struct{})
+		require.NoError(t, s.Start("worker", func(ctx context.Context) error {
+			for busy := range steps {
+				ReportBusy(ctx, busy)
+			}
+			ReportBusy(ctx, true)
+			<-release
+			return nil
+		}))
+		synctest.Wait()
+		require.False(t, s.Working())
+		steps <- true
+		synctest.Wait()
+		require.True(t, s.Working())
+		steps <- false
+		synctest.Wait()
+		require.False(t, s.Working())
+		close(steps)
+		synctest.Wait()
+		require.True(t, s.Working())
+		close(release)
+		synctest.Wait()
+		require.False(t, s.Working())
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
 func TestSupervisorReportsErrorSummary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t.Context(), discardLogger())

@@ -533,7 +533,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 					return false, nil
 				}
 				return v.pendingIdle(ctx)
-			}, stop)
+			}, jobSupervisor.Working, stop)
 			return nil
 		}); err != nil {
 			return fmt.Errorf("starting idle-timeout job: %w", err)
@@ -1157,19 +1157,37 @@ func listenWebOriginWithIdentity(
 // idleWatch exits an auto-started daemon after a fully quiet window so
 // spawned daemons don't accumulate. Foreground `daemon run` never idles out.
 func idleWatch(ctx context.Context, t *api.ActivityTracker, timeout time.Duration,
-	logger *slog.Logger, pending func(context.Context) (bool, error), stop func()) {
+	logger *slog.Logger, pending func(context.Context) (bool, error), working func() bool, stop func()) {
 	jobs.ReportBusy(ctx, false)
 	// Clamp the poll interval: NewTicker panics on a non-positive duration,
 	// and a pathologically small configured timeout must not spin.
 	interval := max(timeout/10, 50*time.Millisecond)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	held := false
+	defer func() {
+		if held {
+			t.End()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if held {
+				if !working() {
+					t.End()
+					held = false
+				}
+				continue
+			}
 			if t.IdleFor() >= timeout && localTextIdle(ctx, t, timeout, pending, logger) {
+				if working() {
+					t.Begin()
+					held = true
+					continue
+				}
 				logger.Info("idle timeout reached, shutting down", "idle", timeout.String())
 				stop()
 				return

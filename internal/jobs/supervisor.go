@@ -45,6 +45,7 @@ type state struct {
 	Snapshot
 
 	transient bool
+	working   bool
 	// worker marks a polling worker that parks in Idle between polls.
 	worker bool
 	// wake is non-nil while the worker is parked in Idle. Settle closes it.
@@ -236,6 +237,7 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		job.Busy = busy
+		job.working = busy
 	})
 	if job.worker {
 		ctx = context.WithValue(ctx, idleKey{}, func(found bool) (<-chan struct{}, func()) {
@@ -253,6 +255,18 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 		})
 	}
 	runErr = run(ctx)
+}
+
+// Working reports whether a running job has explicitly reported work in progress.
+func (s *Supervisor) Working() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, job := range s.jobs {
+		if job.Status == StatusRunning && job.working {
+			return true
+		}
+	}
+	return false
 }
 
 // park records that a worker waits in Idle. The returned function records the
