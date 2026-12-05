@@ -28,7 +28,8 @@ func noPendingLocalText(context.Context) (bool, error) { return false, nil }
 
 func idleMailboxFixture(t *testing.T) (*store.Store, *mailbox.Service, store.MailboxContainerRequest, store.MailboxJobRequest) {
 	t.Helper()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	catalog, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, catalog.Close()) })
