@@ -692,7 +692,10 @@ func TestSharedEmbeddingServer(t *testing.T) {
 
 		record(t, server, "text-model", "other-app", sharedChoiceApp)
 		restart()
-		require.True(t, status(t, connection).Active)
+		got := status(t, connection)
+		require.True(t, got.Active)
+		require.Equal(t, "configured", got.Provider)
+		require.Equal(t, strings.TrimPrefix(server.URL, "http://")+"/api/v1/servers/alpha", got.Server)
 		require.NoFileExists(t, filepath.Join(root, "local-text.json"))
 		require.True(t, found(), "the existing document is embedded after restart")
 
