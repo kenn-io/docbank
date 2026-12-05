@@ -459,7 +459,7 @@ func embeddingExecutableSpaces(ctx context.Context, tx *sql.Tx, fingerprints []s
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	defer func(rows *sql.Rows) { _ = rows.Close() }(rows)
 	var bindings []document.EmbeddingBindingV1
 	for rows.Next() {
 		var raw []byte
