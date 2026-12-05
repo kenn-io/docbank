@@ -20,6 +20,30 @@ import (
 	"go.kenn.io/docbank/sqlite/modernc"
 )
 
+func TestEmbeddingExecutableSpacesSecondQueryCancellation(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ready := make(chan struct{})
+	close(ready)
+	called := false
+	reader := &Store{db: sql.OpenDB(photoSearchBeginConnector{db: s.db, start: func() {}, release: ready, query: func(query string) {
+		if strings.Contains(query, "FROM embedding_vector_spaces") {
+			called = true
+			cancel()
+		}
+	}}), postgresSchema: s.postgresSchema}
+	t.Cleanup(func() { require.NoError(t, reader.db.Close()) })
+	tx, err := reader.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, tx.Rollback()) })
+
+	_, err = embeddingExecutableSpaces(ctx, tx, nil)
+	require.True(t, called)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func checkEmbeddingCatalogDeduplicatesExactSetsButFencesAttachmentContext(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
