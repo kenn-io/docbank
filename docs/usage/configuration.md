@@ -101,10 +101,11 @@ redirects and unexpected provider behavior according to the adapter contract.
 
 You can use the same deployment-local boundary in a rendition profile for
 supplied audio transcription. Set `adapter_contract` to
-`docbank-docling-asr/v1`, bind `credential:<name>`, and add a `runtime` block
-with the Docling origin, request and polling bounds, allowed CIDRs, proxy
-mode, and transport timeouts. The qualified adapter accepts original WAV and
-MP3 input and publishes generated `media-transcript/v1` evidence. Its plan
+`docbank-docling-asr/v1` for WAV and MP3, or `docbank-docling-asr/v2` to
+include M4A. Bind `credential:<name>` and add a `runtime` block with the
+Docling origin, request and polling bounds, allowed CIDRs, proxy mode, and
+transport timeouts. The adapter publishes generated `media-transcript/v1`
+evidence. Its plan
 discloses the destination before consent, and provider responses do not become
 portable policy. Set the rendition's `max_transcript_chars` independently of
 each processing profile's `max_document_chars`. If no processing profile selects

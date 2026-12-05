@@ -299,8 +299,13 @@ The audio capability path also accepts M4A originals with `.m4a` and
 verifies sound-only AAC/ALAC track metadata, local sample ranges, and finite
 duration, and the local transcript and caption providers can use that
 capability without decoding audio. For container requirements and byte
-ceilings, see [media recordings](cli-reference.md#docbank-media). Docling ASR
-and Gemini audio qualification remain limited to WAV and MP3.
+ceilings, see [media recordings](cli-reference.md#docbank-media). The opt-in
+Docling ASR v2 adapter submits those original bytes for speech recognition
+through the existing consent-bound rendition worker. Its separate descriptor
+preserves the v1 WAV/MP3 consent boundary. See
+[audio transcription configuration](configuration.md#supplied-audio-transcription)
+for service and decoder requirements. Gemini audio qualification remains
+limited to WAV and MP3.
 
 When the source supplies segment timing, use `document/mediatranscript`. Its
 `media-transcript/v1` artifact retains ordered text, start and end

@@ -289,6 +289,8 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	rec.Metadata[metaProtocolVersion] = "132" // Before document facts routes and people facts freshness.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 132 daemons without document facts routes must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 132 daemons")
+	rec.Metadata[metaProtocolVersion] = "133" // Before the transcript response contract.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without the transcript response contract must be replaced")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
 	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"
