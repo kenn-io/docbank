@@ -1019,8 +1019,9 @@ func waitForCheckoutValidation(ctx context.Context, check func(context.Context) 
 	jobs.ReportBusy(ctx, false)
 	return ingest.WaitForCheckoutSeparation(ctx, func(ctx context.Context) error {
 		jobs.ReportBusy(ctx, true)
-		defer jobs.ReportBusy(ctx, false)
-		return check(ctx)
+		err := check(ctx)
+		jobs.ReportIdle(ctx, err == nil)
+		return err
 	}, func(err error) {
 		logger.Warn("checkout path validation is waiting", "error", err)
 	})

@@ -698,6 +698,9 @@ func TestCheckoutValidationReportsBusyOnlyWhileChecking(t *testing.T) {
 			return waitForCheckoutValidation(ctx, func(context.Context) error {
 				assert.True(t, supervisor.Snapshot()[0].Busy)
 				attempts++
+				if attempts == 3 {
+					return nil
+				}
 				return os.ErrNotExist
 			}, slog.New(slog.DiscardHandler))
 		}))
@@ -708,6 +711,11 @@ func TestCheckoutValidationReportsBusyOnlyWhileChecking(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, 2, attempts)
 		assert.False(t, supervisor.Snapshot()[0].Busy)
+		assert.GreaterOrEqual(t, supervisor.WorkIdleFor(), time.Second)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 3, attempts)
+		assert.Less(t, supervisor.WorkIdleFor(), time.Second, "a successful check restarts the idle window")
 		require.NoError(t, supervisor.Shutdown(context.Background()))
 	})
 }

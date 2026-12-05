@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -90,6 +91,29 @@ func TestRetentionMaintenanceEmptyPassDoesNotResetWorkIdle(t *testing.T) {
 		time.Sleep(2*time.Hour + 12*time.Minute)
 		synctest.Wait()
 		require.GreaterOrEqual(t, s.WorkIdleFor(), time.Hour)
+	})
+}
+
+func TestIdleWatchStopsWhileCheckoutStoreUnavailable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing")
+	synctest.Test(t, func(t *testing.T) {
+		logger := slog.New(slog.DiscardHandler)
+		supervisor := jobs.New(t.Context(), logger)
+		defer func() { assert.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
+		var attempts atomic.Int64
+		require.NoError(t, supervisor.Start("checkout:startup:archive", func(ctx context.Context) error {
+			return waitForCheckoutValidation(ctx, func(context.Context) error {
+				attempts.Add(1)
+				_, err := os.Stat(path)
+				return err
+			}, logger)
+		}))
+		var stops atomic.Int64
+		go idleWatch(t.Context(), api.NewActivityTracker(), 30*time.Minute, logger, noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
+		time.Sleep(33 * time.Minute)
+		synctest.Wait()
+		require.Greater(t, attempts.Load(), int64(1))
+		require.Equal(t, int64(1), stops.Load())
 	})
 }
 
