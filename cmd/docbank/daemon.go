@@ -1164,30 +1164,20 @@ func idleWatch(ctx context.Context, t *api.ActivityTracker, timeout time.Duratio
 	interval := max(timeout/10, 50*time.Millisecond)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	held := false
-	defer func() {
-		if held {
-			t.End()
-		}
-	}()
+	wasActive := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if held {
-				if !working() {
-					t.End()
-					held = false
-				}
+			active := working()
+			if active || wasActive {
+				t.Begin()
+				t.End()
+				wasActive = active
 				continue
 			}
 			if t.IdleFor() >= timeout && localTextIdle(ctx, t, timeout, pending, logger) {
-				if working() {
-					t.Begin()
-					held = true
-					continue
-				}
 				logger.Info("idle timeout reached, shutting down", "idle", timeout.String())
 				stop()
 				return

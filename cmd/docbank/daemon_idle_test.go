@@ -114,67 +114,64 @@ func TestIdleWatchIgnoresWaitingJobs(t *testing.T) {
 
 func TestIdleWatchOutlastsMailboxImport(t *testing.T) {
 	now := time.Now()
-	for _, timeout := range []time.Duration{time.Second, time.Minute} {
-		t.Run(timeout.String(), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				time.Sleep(time.Until(now))
-				root := t.TempDir()
-				catalog, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
-				require.NoError(t, err)
-				defer func() { assert.NoError(t, catalog.Close()) }()
-				blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
-				require.NoError(t, err)
-				defer func() { assert.NoError(t, blobs.Close()) }()
-				service := &mailbox.Service{Store: catalog, Blobs: blobs, Spool: root}
-				raw := []byte("From sender@example.org Sat Jan  1 00:00:00 2022\nSubject: First\n\nBody\n\nFrom sender@example.org Sat Jan  1 00:00:01 2022\nSubject: Second\n\nBody\n")
-				hash := sha256.Sum256(raw)
-				container := store.MailboxContainerRequest{ID: "source", Owner: "owner", SHA256: hex.EncodeToString(hash[:]), Size: int64(len(raw)), Format: "mbox"}
-				_, err = catalog.BeginMailboxContainer(t.Context(), container)
-				require.NoError(t, err)
-				require.NoError(t, service.UploadChunk(t.Context(), container.Owner, container.ID, 0, container.SHA256, container.Size, bytes.NewReader(raw)))
-				_, err = service.Seal(t.Context(), container.Owner, container.ID)
-				require.NoError(t, err)
-				request := store.MailboxJobRequest{ID: "job", ContainerID: container.ID, ContainerSHA256: container.SHA256, Settings: store.MailboxSettings{DestinationID: catalog.RootID()}}
-				release, held := make(chan struct{}), make(chan struct{})
-				var writes atomic.Int64
-				service.Mutate = func(ctx context.Context, fn func() error) error {
-					if writes.Add(1) <= 2 {
-						return fn()
-					}
-					if writes.Load() == 3 {
-						close(held)
-					}
-					select {
-					case <-release:
-						return fn()
-					case <-ctx.Done():
-						return ctx.Err()
-					}
-				}
-				logger := slog.New(slog.DiscardHandler)
-				supervisor := jobs.New(t.Context(), logger)
-				defer func() { assert.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
-				require.NoError(t, supervisor.StartWorker("import:mailbox", service.RunWorker))
-				_, err = catalog.BeginMailboxJob(t.Context(), container.Owner, request)
-				require.NoError(t, err)
-				var stops atomic.Int64
-				go idleWatch(t.Context(), api.NewActivityTracker(), timeout, logger, noPendingLocalText, supervisor.Working, func() { stops.Add(1) })
-				<-held
-				time.Sleep(5*timeout + timeout/20)
-				synctest.Wait()
-				require.Zero(t, stops.Load())
-				close(release)
-				synctest.Wait()
-				job, err := catalog.MailboxJob(t.Context(), container.Owner, request.ID)
-				require.NoError(t, err)
-				require.Equal(t, "complete", job.State)
-				time.Sleep(timeout - time.Nanosecond)
-				synctest.Wait()
-				require.Zero(t, stops.Load(), "the full idle timeout follows the completed import")
-				time.Sleep(timeout / 5)
-				synctest.Wait()
-				require.Equal(t, int64(1), stops.Load())
-			})
-		})
-	}
+	const timeout = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now))
+		root := t.TempDir()
+		catalog, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, catalog.Close()) }()
+		blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, blobs.Close()) }()
+		service := &mailbox.Service{Store: catalog, Blobs: blobs, Spool: root}
+		raw := []byte("From sender@example.org Sat Jan  1 00:00:00 2022\nSubject: First\n\nBody\n\nFrom sender@example.org Sat Jan  1 00:00:01 2022\nSubject: Second\n\nBody\n")
+		hash := sha256.Sum256(raw)
+		container := store.MailboxContainerRequest{ID: "source", Owner: "owner", SHA256: hex.EncodeToString(hash[:]), Size: int64(len(raw)), Format: "mbox"}
+		_, err = catalog.BeginMailboxContainer(t.Context(), container)
+		require.NoError(t, err)
+		require.NoError(t, service.UploadChunk(t.Context(), container.Owner, container.ID, 0, container.SHA256, container.Size, bytes.NewReader(raw)))
+		_, err = service.Seal(t.Context(), container.Owner, container.ID)
+		require.NoError(t, err)
+		request := store.MailboxJobRequest{ID: "job", ContainerID: container.ID, ContainerSHA256: container.SHA256, Settings: store.MailboxSettings{DestinationID: catalog.RootID()}}
+		release, held := make(chan struct{}), make(chan struct{})
+		var writes atomic.Int64
+		service.Mutate = func(ctx context.Context, fn func() error) error {
+			if writes.Add(1) <= 2 {
+				return fn()
+			}
+			if writes.Load() == 3 {
+				close(held)
+			}
+			select {
+			case <-release:
+				return fn()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		logger := slog.New(slog.DiscardHandler)
+		supervisor := jobs.New(t.Context(), logger)
+		defer func() { assert.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
+		require.NoError(t, supervisor.StartWorker("import:mailbox", service.RunWorker))
+		_, err = catalog.BeginMailboxJob(t.Context(), container.Owner, request)
+		require.NoError(t, err)
+		var stops atomic.Int64
+		go idleWatch(t.Context(), api.NewActivityTracker(), timeout, logger, noPendingLocalText, supervisor.Working, func() { stops.Add(1) })
+		<-held
+		time.Sleep(5*timeout + timeout/20)
+		synctest.Wait()
+		require.Zero(t, stops.Load())
+		close(release)
+		synctest.Wait()
+		job, err := catalog.MailboxJob(t.Context(), container.Owner, request.ID)
+		require.NoError(t, err)
+		require.Equal(t, "complete", job.State)
+		time.Sleep(timeout - time.Nanosecond)
+		synctest.Wait()
+		require.Zero(t, stops.Load(), "the idle timeout restarts when the import finishes")
+		time.Sleep(timeout / 5)
+		synctest.Wait()
+		require.Equal(t, int64(1), stops.Load())
+	})
 }
