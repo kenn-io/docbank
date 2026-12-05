@@ -1827,7 +1827,7 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 		vectorLimit = max(vectorLimit, prepared.limit+extra)
 	}
 	order := func(ctx context.Context, results []retrieval.Result) ([]retrieval.Result, error) {
-		return service.applyValidity(ctx, results, searchScope, asOf)
+		return service.resolveValidity(ctx, results, searchScope, asOf)
 	}
 	report, err := prepared.searcher.Search(ctx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
 		LexicalLimit: lexicalLimit, VectorLimit: vectorLimit,

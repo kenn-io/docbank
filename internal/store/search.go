@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"go.kenn.io/docbank/document"
@@ -52,6 +54,8 @@ type ExplainedLexicalCandidate struct {
 	BlobHash     string
 	Excerpt      string
 	Locator      document.EvidenceLocatorV1
+
+	excerptPrefix string
 }
 
 // SearchMediaEvidence retains the exact immutable artifacts needed to map one
@@ -89,6 +93,12 @@ const currentRenditionChunkAuthoritySQL = `EXISTS (
 func (s *Store) SearchExplainedLexicalCandidates(ctx context.Context, query string, limit int,
 	opts SearchOptions, contentFirst bool,
 ) ([]ExplainedLexicalCandidate, bool, error) {
+	return s.searchExplainedLexicalCandidates(ctx, query, limit, opts, contentFirst, false)
+}
+
+func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query string, limit int,
+	opts SearchOptions, contentFirst, includeDirectories bool,
+) ([]ExplainedLexicalCandidate, bool, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -119,7 +129,7 @@ func (s *Store) SearchExplainedLexicalCandidates(ctx context.Context, query stri
 		}
 		return hits, page.Total > int64(limit), nil
 	}
-	fq := ftsQuery(query)
+	fq, _, _ := prepareSearch(query)
 	if fq == "" {
 		return nil, false, nil
 	}
@@ -141,14 +151,19 @@ func (s *Store) SearchExplainedLexicalCandidates(ctx context.Context, query stri
 	var nameHits []SearchHit
 	if len(opts.SelectedBuilds) == 0 {
 		names, err := nameSearchCandidates(fq)
+		if s.postgresSchema != "" {
+			names, err = postgresNameSearch(query, opts, limit, !includeDirectories)
+		}
 		if err != nil {
 			return nil, false, err
 		}
-		nameArgs := names.Args
-		nameArgs = append(nameArgs, filterArgs...)
-		nameArgs = append(nameArgs, limit+1)
-		rows, err := s.db.QueryContext(ctx, nameSearchPageSQL(names.SQL,
-			"AND n.kind='file' AND cv.version_id IS NOT NULL "+nameFilterSQL), nameArgs...)
+		nameQuery := sqlquery.Query{SQL: nameSearchPageSQL(names.SQL,
+			"AND n.kind='file' AND cv.version_id IS NOT NULL "+nameFilterSQL),
+			Args: append(append(names.Args, filterArgs...), limit+1)}
+		if s.postgresSchema != "" {
+			nameQuery = names
+		}
+		rows, err := s.db.QueryContext(ctx, nameQuery.SQL, nameQuery.Args...)
 		if err != nil {
 			return nil, false, err
 		}
@@ -177,12 +192,13 @@ func (s *Store) SearchExplainedLexicalCandidates(ctx context.Context, query stri
 	}
 	var content []ExplainedLexicalCandidate
 	queryContent := func(queryer metadataQuerier, generationID string) (retErr error) {
+		var indexRowIDs []int64
 		if len(opts.SelectedBuilds) != 0 && generationID == "" {
 			return errors.New("selected media builds have no lexical generation")
 		}
 		args := []any{fq}
 		contentQuery := `SELECT ` + nodeCols + `,'' AS build_id,'' AS segment_id,
-			 snippet(content_fts,2,char(1),char(2),' … ',24) AS excerpt,'' AS locator_json
+			 snippet(content_fts,2,char(1),char(2),' … ',24) AS excerpt,'' AS locator_json,'' AS headings_json,'' AS provider_id
 			FROM content_fts CROSS JOIN content_versions matched_cv ON matched_cv.blob_hash=content_fts.blob_hash
 			CROSS JOIN nodes n ON n.id=matched_cv.node_id AND n.current_version_id=matched_cv.version_id
 			CROSS JOIN content_versions cv ON cv.version_id=matched_cv.version_id
@@ -192,13 +208,14 @@ func (s *Store) SearchExplainedLexicalCandidates(ctx context.Context, query stri
 		if generationID != "" {
 			contentQuery = selectedCTE + `SELECT ` + nodeCols + `,rendition_lexical_fts.build_id,
 				 rendition_lexical_fts.segment_id,snippet(rendition_lexical_fts,2,char(1),char(2),' … ',24),
-				 ru.locator_json
+				 ru.locator_json,ru.heading_path_json,coalesce(json_extract(rb.provider_receipt_json,'$.provider_id'),'')
 				FROM rendition_lexical_fts ` + selectedJoin + `
 				CROSS JOIN rendition_lexical_generation_builds gb
 				 ON gb.build_id=rendition_lexical_fts.build_id
 				CROSS JOIN rendition_lexical_segments ls ON ls.build_id=rendition_lexical_fts.build_id
 				 AND ls.segment_id=rendition_lexical_fts.segment_id
 				CROSS JOIN rendition_units ru ON ru.build_id=ls.build_id AND ru.unit_id=ls.unit_id
+				JOIN rendition_builds rb ON rb.build_id=ls.build_id
 				JOIN rendition_attachments a
 				 ON a.build_id=rendition_lexical_fts.build_id ` + attachmentSelection + `
 				JOIN rendition_heads rh ON rh.content_version_id=a.content_version_id
@@ -212,6 +229,13 @@ func (s *Store) SearchExplainedLexicalCandidates(ctx context.Context, query stri
 			args = slices.Concat(selectedArgs, []any{fq, generationID})
 		}
 		args = append(args, filterArgs...)
+		if s.postgresSchema != "" {
+			native, err := postgresContentSearch(query, generationID, opts)
+			if err != nil {
+				return err
+			}
+			contentQuery, args = native.SQL, native.Args
+		}
 		rows, err := queryer.QueryContext(ctx, contentQuery, args...)
 		if err != nil {
 			return err
@@ -224,7 +248,12 @@ func (s *Store) SearchExplainedLexicalCandidates(ctx context.Context, query stri
 		seenContent := make(map[candidateKey]struct{}, remaining+1)
 		for rows.Next() {
 			var candidate ExplainedLexicalCandidate
-			node, err := scanExplainedLexicalRow(rows, &candidate)
+			var indexRowID int64
+			var extra []any
+			if s.postgresSchema != "" {
+				extra = []any{&indexRowID}
+			}
+			node, err := scanExplainedLexicalRow(rows, &candidate, extra...)
 			if err != nil {
 				return err
 			}
@@ -247,12 +276,25 @@ func (s *Store) SearchExplainedLexicalCandidates(ctx context.Context, query stri
 				candidate.EvidenceKind = "rendition_segment"
 			}
 			content = append(content, candidate)
+			if s.postgresSchema != "" {
+				indexRowIDs = append(indexRowIDs, indexRowID)
+			}
 			if len(content) == remaining+1 {
 				break
 			}
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
+		}
+		if s.postgresSchema != "" {
+			// The extra candidate detects truncation; it is never returned.
+			excerpts, err := postgresContentExcerpts(ctx, queryer, query, generationID, indexRowIDs[:min(len(indexRowIDs), remaining)])
+			if err != nil {
+				return err
+			}
+			for i, excerpt := range excerpts {
+				content[i].setExcerpt(excerpt)
+			}
 		}
 		if len(content) == 1 {
 			content[0].Path, err = pathOf(ctx, queryer, content[0].Node.ID)
@@ -311,18 +353,18 @@ func explainedNameCandidates(hits []SearchHit) []ExplainedLexicalCandidate {
 	result := make([]ExplainedLexicalCandidate, len(hits))
 	for index, hit := range hits {
 		result[index] = ExplainedLexicalCandidate{Node: hit.Node, Path: hit.Path,
-			Match: SearchMatchName, EvidenceKind: "node_name", Excerpt: boundedExplainedSearchExcerpt(hit.Node.Name)}
+			Match: SearchMatchName, EvidenceKind: "node_name", Excerpt: boundedExplainedSearchExcerpt(hit.Node.Name, maxExplainedSearchExcerptRunes)}
 	}
 	return result
 }
 
-func scanExplainedLexicalRow(row interface{ Scan(dest ...any) error }, candidate *ExplainedLexicalCandidate) (Node, error) {
+func scanExplainedLexicalRow(row interface{ Scan(dest ...any) error }, candidate *ExplainedLexicalCandidate, extra ...any) (Node, error) {
 	var node Node
-	var locatorJSON string
-	if err := row.Scan(&node.ID, &node.ParentID, &node.Name, &node.Kind,
+	var locatorJSON, headingsJSON, providerID string
+	if err := row.Scan(append([]any{&node.ID, &node.ParentID, &node.Name, &node.Kind,
 		&node.CurrentVersionID, &node.BlobHash, &node.MD5, &node.Size, &node.MimeType,
 		&node.Revision, &node.CreatedAt, &node.ModifiedAt, &node.TrashedAt,
-		&candidate.BuildID, &candidate.SegmentID, &candidate.Excerpt, &locatorJSON); err != nil {
+		&candidate.BuildID, &candidate.SegmentID, &candidate.Excerpt, &locatorJSON, &headingsJSON, &providerID}, extra...)...); err != nil {
 		return Node{}, err
 	}
 	if locatorJSON != "" {
@@ -330,17 +372,29 @@ func scanExplainedLexicalRow(row interface{ Scan(dest ...any) error }, candidate
 			return Node{}, fmt.Errorf("decoding lexical evidence locator: %w", err)
 		}
 	}
-	candidate.Excerpt = boundedExplainedSearchExcerpt(candidate.Excerpt)
+	if providerID == document.ImageUnderstandingProviderID {
+		var headings []string
+		if err := json.Unmarshal([]byte(headingsJSON), &headings); err != nil {
+			return Node{}, fmt.Errorf("decoding lexical evidence headings: %w", err)
+		}
+		candidate.excerptPrefix = document.FormatRenditionHeadingContext(headings, "")
+	}
+	candidate.setExcerpt(candidate.Excerpt)
 	return node, nil
 }
 
-func boundedExplainedSearchExcerpt(value string) string {
+// setExcerpt bounds an excerpt, keeping room for the candidate's heading prefix.
+func (c *ExplainedLexicalCandidate) setExcerpt(excerpt string) {
+	limit := max(0, maxExplainedSearchExcerptRunes-utf8.RuneCountInString(c.excerptPrefix))
+	c.Excerpt = c.excerptPrefix + boundedExplainedSearchExcerpt(excerpt, limit)
+}
+
+func boundedExplainedSearchExcerpt(value string, limit int) string {
 	runes := []rune(value)
-	if len(runes) > maxExplainedSearchExcerptRunes {
+	if len(runes) > limit {
 		match := max(slices.Index(runes, rune(1)), 0)
-		start := max(0, min(match-maxExplainedSearchExcerptRunes/2,
-			len(runes)-maxExplainedSearchExcerptRunes))
-		runes = runes[start : start+maxExplainedSearchExcerptRunes]
+		start := max(0, min(match-limit/2, len(runes)-limit))
+		runes = runes[start : start+limit]
 	}
 	runes = slices.DeleteFunc(runes, func(value rune) bool { return value == 1 || value == 2 })
 	return string(runes)
@@ -349,7 +403,7 @@ func boundedExplainedSearchExcerpt(value string) string {
 // SearchOptions selects a filter-only page or narrows ranked search without
 // changing ordinary node search ordering. TagID identifies one required
 // assignment; MIMEType selects the current file version's parameter-free base
-// media type; UnderNodeID selects
+// media type; UnderNodeID or UnderPath selects
 // descendants of one live directory. ModifiedSince is inclusive and
 // ModifiedBefore is exclusive; both accept absolute RFC3339 timestamps.
 type SearchOptions struct {
@@ -367,6 +421,7 @@ type SearchOptions struct {
 	TagID             string
 	MIMEType          string
 	UnderNodeID       int64
+	UnderPath         string
 	ModifiedSince     string
 	ModifiedBefore    string
 	ContentVersionIDs []string
@@ -464,6 +519,14 @@ func (s *Store) RevalidateSearchCandidates(ctx context.Context, candidates []Sea
 			return SearchCandidateRevalidation{}, errors.New("search candidate evidence is invalid")
 		}
 		payload[i] = searchCandidateRevalidationJSON(candidate)
+		if s.postgresSchema != "" {
+			payload[i].Evidence = slices.Clone(candidate.Evidence)
+			for j := range payload[i].Evidence {
+				evidence := &payload[i].Evidence[j]
+				evidence.InputID = hex.EncodeToString([]byte(evidence.InputID))
+				evidence.SegmentID = hex.EncodeToString([]byte(evidence.SegmentID))
+			}
+		}
 		for _, evidence := range candidate.Evidence {
 			if evidence.NodeID <= 0 || evidence.ContentVersionID == "" {
 				return SearchCandidateRevalidation{}, errors.New("search evidence document identity is incomplete")
@@ -492,7 +555,7 @@ func (s *Store) RevalidateSearchCandidates(ctx context.Context, candidates []Sea
 	var result SearchCandidateRevalidation
 	var allowedPositions []int
 	err = s.withSearchOptionsTx(ctx, normalized, func(tx *sql.Tx, normalized SearchOptions) error {
-		filterSQL, filterArgs := searchFilterSQL(normalized)
+		filterSQL, filterArgs := searchFilterSQL(normalized, s.postgresSchema != "", 1)
 		if semanticProfileFingerprint != "" || semanticBindingID != "" {
 			if semanticProfileFingerprint == "" || semanticBindingID == "" {
 				return errors.New("semantic search coverage authority is incomplete")
@@ -510,7 +573,7 @@ func (s *Store) RevalidateSearchCandidates(ctx context.Context, candidates []Sea
 				return errors.New("semantic search evidence does not match coverage authority")
 			}
 			semanticSpace = expectedSpace
-			scoped, complete, coverageErr := semanticSearchCoverageTx(ctx, tx,
+			scoped, complete, coverageErr := s.semanticSearchCoverageTx(ctx, tx,
 				semanticProfileFingerprint, semanticBindingID, binding.InputKind, semanticSpace, normalized)
 			if coverageErr != nil {
 				return coverageErr
@@ -519,15 +582,21 @@ func (s *Store) RevalidateSearchCandidates(ctx context.Context, candidates []Sea
 		} else if semanticSpace != "" {
 			return errors.New("semantic search evidence lacks coverage authority")
 		}
-		renditionEvidenceSQL := `WHEN 'rendition_segment' THEN 1`
+		renditionEvidenceSQL := `WHEN 'rendition_segment' THEN TRUE`
 		if hasRenditionEvidence {
-			var lexicalProjection bool
-			if schemaErr := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			lexicalProjection := s.postgresSchema != ""
+			if !lexicalProjection {
+				if schemaErr := tx.QueryRowContext(ctx, `SELECT EXISTS(
 				SELECT 1 FROM sqlite_schema WHERE type='table' AND name='rendition_lexical_heads'
 			)`).Scan(&lexicalProjection); schemaErr != nil {
-				return schemaErr
+					return schemaErr
+				}
 			}
 			if lexicalProjection {
+				segment := searchEvidenceTextSQL(s.postgresSchema != "", "segment_id")
+				if s.postgresSchema != "" {
+					segment = "decode(" + segment + ",'hex')"
+				}
 				renditionEvidenceSQL = `WHEN 'rendition_segment' THEN NOT EXISTS (
 					SELECT 1 FROM rendition_lexical_heads lh
 					JOIN rendition_lexical_generation_builds gb ON gb.generation_id=lh.generation_id
@@ -536,8 +605,8 @@ func (s *Store) RevalidateSearchCandidates(ctx context.Context, candidates []Sea
 					JOIN rendition_heads rh ON rh.content_version_id=ra.content_version_id
 					 AND rh.profile_fingerprint=ra.profile_fingerprint AND rh.attachment_id=ra.attachment_id
 					WHERE lh.singleton=1 AND ra.content_version_id=source.version_id
-					 AND ls.build_id=json_extract(evidence.value,'$.build_id')
-					 AND ls.segment_id=json_extract(evidence.value,'$.segment_id'))`
+					 AND ls.build_id=` + searchEvidenceTextSQL(s.postgresSchema != "", "build_id") + `
+                     AND ls.segment_id=` + segment + `)`
 			}
 		}
 		if semanticSource != "" {
@@ -553,7 +622,7 @@ func (s *Store) RevalidateSearchCandidates(ctx context.Context, candidates []Sea
 			}
 		}
 		args := slices.Concat([]any{string(encoded)}, filterArgs, normalized.photoLexical.args, []any{semanticProfileFingerprint, semanticBindingID})
-		rows, queryErr := tx.QueryContext(ctx, searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL, normalized), args...)
+		rows, queryErr := tx.QueryContext(ctx, searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL, normalized, s.postgresSchema != "", 1+len(filterArgs)+len(normalized.photoLexical.args)), args...)
 		if queryErr != nil {
 			return queryErr
 		}
@@ -598,23 +667,49 @@ func (s *Store) RevalidateSearchCandidates(ctx context.Context, candidates []Sea
 	return result, nil
 }
 
-func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts SearchOptions) string {
+// Use json so unrelated NUL-bearing evidence is not decoded as PostgreSQL text.
+func searchEvidenceTextSQL(postgres bool, key string) string {
+	if postgres {
+		return "(evidence.value::json ->> '" + key + "')"
+	}
+	return "json_extract(evidence.value,'$." + key + "')"
+}
+
+func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts SearchOptions, postgres bool, offset int) string {
+	text := func(key string) string { return searchEvidenceTextSQL(postgres, key) }
+	requested := `SELECT CAST(key AS INTEGER) AS position,
+                   CAST(json_extract(value,'$.node_id') AS INTEGER) AS node_id,
+                   json_extract(value,'$.version_id') AS version_id,
+                   json_extract(value,'$.evidence') AS evidence
+                FROM json_each($1)`
+	array := func(expression string) string { return "json_each(" + expression + ")" }
+	staleName := "source.current_name IS NOT " + text("node_name")
+	input := text("input_id")
+	profile, binding := "?", "?"
+	if postgres {
+		requested = `SELECT ordinality-1 AS position,
+                       CAST(value->>'node_id' AS BIGINT) AS node_id,
+                       value->>'version_id' AS version_id, value->'evidence' AS evidence
+                    FROM json_array_elements($1::json) WITH ORDINALITY AS items(value,ordinality)`
+		array = func(expression string) string { return "json_array_elements(" + expression + "::json)" }
+		staleName = "source.current_name IS DISTINCT FROM " + text("node_name")
+		input = "decode(" + input + ",'hex')"
+		profile, binding = "$"+strconv.Itoa(offset+1), "$"+strconv.Itoa(offset+2)
+	}
+	if opts.photoLexical.sql != "" {
+		staleName += " OR source.node_id NOT IN (" + opts.photoLexical.sql + ")"
+	}
 	differentSourceSQL := "source.node_id<>scoped.node_id"
 	if opts.CollapsesPhotoDuplicates() {
 		differentSourceSQL += " AND source.blob_hash<>scoped.blob_hash"
 	}
-	return `WITH requested AS (
-			SELECT CAST(key AS INTEGER) AS position,
-			       CAST(json_extract(value,'$.node_id') AS INTEGER) AS node_id,
-			       json_extract(value,'$.version_id') AS version_id,
-			       json_extract(value,'$.evidence') AS evidence
-			FROM json_each(?)
-		), identities AS (
+	return `WITH requested AS (` + requested + `
+        ), identities AS (
 			SELECT node_id,version_id FROM requested
 			UNION
-			SELECT CAST(json_extract(evidence.value,'$.node_id') AS INTEGER),
-			       json_extract(evidence.value,'$.version_id')
-			FROM requested,json_each(requested.evidence) evidence
+			SELECT CAST(` + text("node_id") + ` AS BIGINT),
+			       ` + text("version_id") + `
+			FROM requested,` + array("requested.evidence") + ` evidence
 		), live AS (
 			SELECT n.id AS node_id,cv.version_id,cv.blob_hash,n.name AS current_name
 			FROM identities JOIN nodes n ON n.id=identities.node_id
@@ -627,14 +722,14 @@ func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts
 		)
 		SELECT scoped.position FROM scoped
 		WHERE NOT EXISTS (
-			SELECT 1 FROM json_each(scoped.evidence) evidence
-			LEFT JOIN live source ON source.node_id=CAST(json_extract(evidence.value,'$.node_id') AS INTEGER)
-			 AND source.version_id=json_extract(evidence.value,'$.version_id')
-			WHERE source.node_id IS NULL OR (` + differentSourceSQL + `) OR CASE json_extract(evidence.value,'$.kind')
-			` + nameEvidenceSQL(opts.photoLexical) + `
+			SELECT 1 FROM ` + array("scoped.evidence") + ` evidence
+			LEFT JOIN live source ON source.node_id=CAST(` + text("node_id") + ` AS BIGINT)
+			 AND source.version_id=` + text("version_id") + `
+			WHERE source.node_id IS NULL OR (` + differentSourceSQL + `) OR CASE ` + text("kind") + `
+			WHEN 'node_name' THEN ` + staleName + `
 			WHEN 'content_blob' THEN NOT (
-				COALESCE(json_extract(evidence.value,'$.blob_hash'),'')<>'' AND
-				json_extract(evidence.value,'$.blob_hash')=source.blob_hash)
+				COALESCE(` + text("blob_hash") + `,'')<>'' AND
+				` + text("blob_hash") + `=source.blob_hash)
 			` + renditionEvidenceSQL + `
 			WHEN 'embedding' THEN NOT EXISTS (
 				SELECT 1 FROM embedding_heads eh
@@ -647,14 +742,14 @@ func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts
 				 AND egi.input_id=evr.input_id AND egi.rendered_checksum=evr.checksum
 				JOIN embedding_input_generations eig ON eig.generation_id=es.input_generation_id
 				WHERE eh.content_version_id=source.version_id
-				 AND eh.vector_space_id=json_extract(evidence.value,'$.vector_space_id')
-				 AND eh.embedding_set_id=json_extract(evidence.value,'$.embedding_set_id')
-				 AND eh.input_kind=json_extract(evidence.value,'$.input_kind')
-				 AND es.profile_fingerprint=? AND es.binding_id=?
-				 AND es.input_generation_id=json_extract(evidence.value,'$.input_generation_id')
-				 AND evr.input_id=json_extract(evidence.value,'$.input_id')
+				 AND eh.vector_space_id=` + text("vector_space_id") + `
+				 AND eh.embedding_set_id=` + text("embedding_set_id") + `
+				 AND eh.input_kind=` + text("input_kind") + `
+				 AND es.profile_fingerprint=` + profile + ` AND es.binding_id=` + binding + `
+				 AND es.input_generation_id=` + text("input_generation_id") + `
+				 AND evr.input_id=` + input + `
 				 AND (es.input_kind='original_file' OR (es.input_kind='image' AND ` + currentImageEmbeddingSQL("es.content_version_id", "eig.evidence_fingerprint") + `) OR (es.input_kind='rendition_chunk' AND ` + currentRenditionChunkAuthoritySQL + `)))
-			ELSE 1 END
+			ELSE TRUE END
 		) ORDER BY scoped.position`
 }
 
@@ -685,15 +780,17 @@ type SemanticSearchResolution struct {
 	SourceManifestChecksum string
 	Candidates             []SemanticSearchCandidate
 	Truncated              bool
-	// NextNeighbor is the next index in the supplied neighbors, or their length when exhausted.
+	// NextNeighbor resumes an unfinished row, including index zero, or equals the neighbor count when exhausted.
 	NextNeighbor int
 }
 
 // SemanticSearchAuthority pins the exact persisted vector-space descriptor and
 // one active local index generation for a query. WholeSpace permits scoring the
 // entire generation; otherwise ANNRows limits scoring to the source-fenced scope.
+// Lease.Generation.Bytes is empty; Opened contains the validated index.
 type SemanticSearchAuthority struct {
 	VectorSpace     EmbeddingVectorSpaceRecord
+	Opened          *vectorindex.Generation
 	Lease           VectorIndexReaderLease
 	InputKind       document.EmbeddingInputKind
 	BindingRequired bool
@@ -717,6 +814,10 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 		return SemanticSearchAuthority{}, err
 	}
 	binding, fingerprints, err := embeddingProfileBindingAuthority(ctx, s.db, profileFingerprint, bindingID)
+	if errors.Is(err, ErrNotFound) && fingerprints.Profile == "" {
+		// A configured profile can be searched before processing persists it.
+		return SemanticSearchAuthority{}, ErrVectorIndexUnavailable
+	}
 	if err != nil {
 		return SemanticSearchAuthority{}, err
 	}
@@ -726,13 +827,16 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 	}
 	if similar != nil {
 		err := s.withReadTx(ctx, func(tx *sql.Tx) error {
-			return similar.load(ctx, tx, profileFingerprint, bindingID, binding.InputKind, vectorSpaceID, normalized)
+			return similar.load(ctx, s, tx, profileFingerprint, bindingID, binding.InputKind, vectorSpaceID, normalized)
 		})
 		if err != nil {
 			return SemanticSearchAuthority{}, err
 		}
 	}
 	space, err := loadVectorSpaceTx(ctx, s.db, vectorSpaceID)
+	if errors.Is(err, ErrNotFound) {
+		return SemanticSearchAuthority{}, ErrVectorIndexUnavailable
+	}
 	if err != nil {
 		return SemanticSearchAuthority{}, err
 	}
@@ -743,7 +847,15 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 		space.QueryFormatter != binding.QueryFormatter || space.ModelInputFingerprint != binding.ModelInput.Fingerprint {
 		return SemanticSearchAuthority{}, errors.New("semantic search vector space does not match profile binding authority")
 	}
-	lease, err := s.AcquireVectorIndexGeneration(ctx, vectorSpaceID, owner, at, duration)
+	var opened photoStackOpenedGeneration
+	lease, err := s.acquireVectorIndexGeneration(ctx, vectorSpaceID, owner, at, duration, func(ctx context.Context, q metadataQuerier, id string) (VectorIndexGenerationRecord, error) {
+		var err error
+		opened, err = s.openVectorGeneration(ctx, q, vectorSpaceID, id)
+		return opened.record, err
+	})
+	if errors.Is(err, ErrNotFound) {
+		return SemanticSearchAuthority{}, ErrVectorIndexUnavailable
+	}
 	if err != nil {
 		return SemanticSearchAuthority{}, err
 	}
@@ -767,7 +879,7 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 		}
 		space.Descriptor = descriptor
 	}
-	return SemanticSearchAuthority{VectorSpace: space, Lease: lease, InputKind: binding.InputKind,
+	return SemanticSearchAuthority{VectorSpace: space, Opened: opened.index, Lease: lease, InputKind: binding.InputKind,
 		BindingRequired: binding.Activation == document.EmbeddingRequired,
 		ANNRows:         annRows, WholeSpace: wholeSpace}, nil
 }
@@ -778,7 +890,7 @@ func (s *Store) semanticSearchAuthorityFence(ctx context.Context, profileFingerp
 	err := s.withSearchOptionsTx(ctx, opts, func(tx *sql.Tx, opts SearchOptions) error {
 		var err error
 		if similar != nil {
-			if err := similar.load(ctx, tx, profileFingerprint, bindingID, inputKind, vectorSpaceID, opts); err != nil {
+			if err := similar.load(ctx, s, tx, profileFingerprint, bindingID, inputKind, vectorSpaceID, opts); err != nil {
 				return err
 			}
 		}
@@ -786,34 +898,34 @@ func (s *Store) semanticSearchAuthorityFence(ctx context.Context, profileFingerp
 		if err != nil {
 			return err
 		}
-		annRows, wholeSpace, err = semanticANNRowsForSourceTx(ctx, tx, profileFingerprint, bindingID, inputKind, vectorSpaceID, opts)
+		annRows, wholeSpace, err = s.semanticANNRowsForSourceTx(ctx, tx, profileFingerprint, bindingID, inputKind, vectorSpaceID, opts)
 		return err
 	})
 	return source, annRows, wholeSpace, err
 }
 
-func semanticANNRowsForSourceTx(ctx context.Context, tx metadataQuerier, profile, binding string,
+func (s *Store) semanticANNRowsForSourceTx(ctx context.Context, tx metadataQuerier, profile, binding string,
 	kind document.EmbeddingInputKind, space string, opts SearchOptions,
 ) ([]vectorindex.RowIdentity, bool, error) {
-	filterSQL, filterArgs := searchFilterSQL(opts)
+	filterSQL, _ := searchFilterSQL(opts, s.postgresSchema != "", 0)
 	if filterSQL == "" && !opts.CollapsesPhotoDuplicates() {
 		return nil, true, nil
 	}
-	rows, err := semanticANNRowsTx(ctx, tx, profile, binding, kind, space, opts, filterSQL, filterArgs)
+	rows, err := s.semanticANNRowsTx(ctx, tx, profile, binding, kind, space, opts)
 	return rows, false, err
 }
 
 // semanticANNRowsTx reads eligible rows in the requested scope for SearchRows.
 // This allowlist excludes other bindings, trashed, non-current,
 // out-of-scope, and non-representative rows before scoring.
-func semanticANNRowsTx(ctx context.Context, tx metadataQuerier, profileFingerprint, bindingID string,
-	inputKind document.EmbeddingInputKind, vectorSpaceID string, opts SearchOptions, filterSQL string, filterArgs []any,
+func (s *Store) semanticANNRowsTx(ctx context.Context, tx metadataQuerier, profileFingerprint, bindingID string,
+	inputKind document.EmbeddingInputKind, vectorSpaceID string, opts SearchOptions,
 ) ([]vectorindex.RowIdentity, error) {
 	annRows := make([]vectorindex.RowIdentity, 0)
 	var lastHash string
 	var representative int64
-	err := scanSemanticRows(ctx, tx, profileFingerprint, bindingID, inputKind, vectorSpaceID,
-		filterSQL, filterArgs, nil, len(opts.ContentVersionIDs) != 0, opts.CollapsesPhotoDuplicates(), func(key semanticEligibilityKey, nodeID int64, hash string) {
+	err := s.scanSemanticRows(ctx, tx, profileFingerprint, bindingID, inputKind, vectorSpaceID,
+		opts, nil, len(opts.ContentVersionIDs) != 0, opts.CollapsesPhotoDuplicates(), func(key semanticEligibilityKey, nodeID int64, hash string) {
 			if opts.CollapsesPhotoDuplicates() {
 				if hash != lastHash {
 					lastHash, representative = hash, nodeID
@@ -836,14 +948,14 @@ func semanticANNRowsTx(ctx context.Context, tx metadataQuerier, profileFingerpri
 
 // LiveSearchScopeExists reports whether normalized search filters match a live file.
 func (s *Store) LiveSearchScopeExists(ctx context.Context, opts SearchOptions) (bool, error) {
-	scopeSQL, args := liveSearchScopeSQL(searchFilterSQL(opts))
+	scopeSQL, args := liveSearchScopeSQL(searchFilterSQL(opts, s.postgresSchema != "", 0))
 	var exists bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 `+scopeSQL+` LIMIT 1)`, args...).Scan(&exists)
 	return exists, err
 }
 
-func liveSearchScopeCount(ctx context.Context, q metadataQuerier, opts SearchOptions) (int, error) {
-	scopeSQL, args := liveSearchScopeSQL(searchFilterSQL(opts))
+func (s *Store) liveSearchScopeCount(ctx context.Context, q metadataQuerier, opts SearchOptions) (int, error) {
+	scopeSQL, args := liveSearchScopeSQL(searchFilterSQL(opts, s.postgresSchema != "", 0))
 	var count int
 	err := q.QueryRowContext(ctx, `SELECT COUNT(*) `+scopeSQL, args...).Scan(&count)
 	return count, err
@@ -855,9 +967,7 @@ func liveSearchScopeSQL(filterSQL string, filterArgs []any) (string, []any) {
 }
 
 func liveSearchScopeSQLForBackend(opts SearchOptions, postgres bool, offset int) (string, []any) {
-	filterSQL, filterArgs := searchFilterSQLForBackend(opts, postgres, offset)
-	return `FROM ` + nodeFrom + `
-		WHERE n.kind='file' AND n.trashed_at IS NULL AND cv.version_id IS NOT NULL ` + filterSQL, filterArgs
+	return liveSearchScopeSQL(searchFilterSQL(opts, postgres, offset))
 }
 
 // currentEmbeddingHeadsSQL keeps coverage and semantic retrieval on the same
@@ -874,18 +984,18 @@ func currentEmbeddingHeadsSQL() string {
 		  AND (es.input_kind='original_file' OR (es.input_kind='image' AND ` + currentImageEmbeddingSQL("es.content_version_id", "eig.evidence_fingerprint") + `) OR (es.input_kind='rendition_chunk' AND ` + currentRenditionChunkAuthoritySQL + `))`
 }
 
-func semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier, profileFingerprint, bindingID string,
+func (s *Store) semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier, profileFingerprint, bindingID string,
 	inputKind document.EmbeddingInputKind, vectorSpaceID string, opts SearchOptions,
 ) (required, complete int, retErr error) {
-	required, err := liveSearchScopeCount(ctx, tx, opts)
+	required, err := s.liveSearchScopeCount(ctx, tx, opts)
 	if err != nil {
 		return 0, 0, err
 	}
-	filterSQL, filterArgs := searchFilterSQL(opts)
+	filterSQL, filterArgs := searchFilterSQL(opts, s.postgresSchema != "", 4)
 	args := []any{profileFingerprint, bindingID, inputKind, vectorSpaceID}
 	args = append(args, filterArgs...)
 	err = tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT n.id) `+currentEmbeddingHeadsSQL()+`
-		AND eh.profile_fingerprint=? AND eh.binding_id=? AND eh.input_kind=? AND eh.vector_space_id=? `+filterSQL,
+		AND eh.profile_fingerprint=$1 AND eh.binding_id=$2 AND eh.input_kind=$3 AND eh.vector_space_id=$4 `+filterSQL,
 		args...).Scan(&complete)
 	return required, complete, err
 }
@@ -935,13 +1045,12 @@ func (s *Store) semanticCandidatesTx(ctx context.Context, tx metadataQuerier, pr
 	normalized SearchOptions, excludedNodes map[int64]struct{}, result *SemanticSearchResolution,
 ) error {
 	var err error
-	filterSQL, filterArgs := searchFilterSQL(normalized)
-	eligible := make(map[semanticEligibilityKey]SemanticSearchCandidate)
+	eligible := make(map[semanticEligibilityKey][]SemanticSearchCandidate)
 	representatives := make(map[string]int64)
 	prefix, walked := min(limit+1, len(neighbors)), 0
 	for {
-		members, err := loadSemanticMemberships(ctx, tx, profileFingerprint, bindingID, inputKind, vectorSpaceID,
-			filterSQL, filterArgs, semanticNeighborKeys(neighbors[walked:prefix]))
+		members, err := s.loadSemanticMemberships(ctx, tx, profileFingerprint, bindingID, inputKind, vectorSpaceID,
+			normalized, semanticNeighborKeys(neighbors[walked:prefix]))
 		if err != nil {
 			return err
 		}
@@ -955,8 +1064,8 @@ func (s *Store) semanticCandidatesTx(ctx context.Context, tx metadataQuerier, pr
 					}
 				}
 			}
-			err := scanSemanticRows(ctx, tx, profileFingerprint, bindingID, inputKind, vectorSpaceID,
-				filterSQL, filterArgs, hashes, false, true, func(_ semanticEligibilityKey, nodeID int64, hash string) {
+			err := s.scanSemanticRows(ctx, tx, profileFingerprint, bindingID, inputKind, vectorSpaceID,
+				normalized, hashes, false, true, func(_ semanticEligibilityKey, nodeID int64, hash string) {
 					if representatives[hash] == 0 {
 						representatives[hash] = nodeID
 					}
@@ -966,11 +1075,12 @@ func (s *Store) semanticCandidatesTx(ctx context.Context, tx metadataQuerier, pr
 			}
 		}
 		for key, entries := range members {
-			for _, entry := range entries {
-				if !normalized.CollapsesPhotoDuplicates() || entry.NodeID == representatives[entry.BlobHash] {
-					eligible[key] = entry
-				}
+			if normalized.CollapsesPhotoDuplicates() {
+				entries = slices.DeleteFunc(entries, func(entry SemanticSearchCandidate) bool {
+					return entry.NodeID != representatives[entry.BlobHash]
+				})
 			}
+			eligible[key] = entries
 		}
 		result.Candidates, result.Truncated, result.NextNeighbor = reduceSemanticCandidates(s.vaultID, vectorSpaceID,
 			neighbors[:prefix], limit, eligible, excludedNodes)
@@ -986,7 +1096,7 @@ func (s *Store) semanticCandidatesTx(ctx context.Context, tx metadataQuerier, pr
 			return err
 		}
 		if candidate.InputKind == document.EmbeddingInputOriginalFile {
-			candidate.Excerpt, err = searchExcerptByVersionTx(ctx, tx, candidate.ContentVersionID)
+			candidate.Excerpt, err = s.searchExcerptByVersionTx(ctx, tx, candidate.ContentVersionID)
 			if err != nil {
 				return err
 			}
@@ -995,12 +1105,20 @@ func (s *Store) semanticCandidatesTx(ctx context.Context, tx metadataQuerier, pr
 	return nil
 }
 
-func searchExcerptByVersionTx(ctx context.Context, queryer interface {
+func (s *Store) searchExcerptSQL() string {
+	if s.postgresSchema != "" {
+		prefix := "substring(text,1,CAST($1 AS INTEGER)*4)"
+		return "substring(" + prefix + ",1,CASE WHEN position('\\x00'::bytea in " + prefix + ")>0 THEN position('\\x00'::bytea in " + prefix + ")-1 ELSE length(" + prefix + ") END)"
+	}
+	return "substr(text,1,$1)"
+}
+
+func (s *Store) searchExcerptByVersionTx(ctx context.Context, queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }, versionID string) (string, error) {
 	var excerpt string
-	err := queryer.QueryRowContext(ctx, `SELECT substr(text, 1, ?) FROM extracted_text
-		WHERE status='ok' AND blob_hash=(SELECT blob_hash FROM content_versions WHERE version_id=? LIMIT 1)
+	err := queryer.QueryRowContext(ctx, `SELECT `+s.searchExcerptSQL()+` FROM extracted_text
+		WHERE status='ok' AND blob_hash=(SELECT blob_hash FROM content_versions WHERE version_id=$2 LIMIT 1)
 		ORDER BY extractor LIMIT 1`, maxExplainedSearchExcerptRunes, versionID).Scan(&excerpt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -1008,7 +1126,18 @@ func searchExcerptByVersionTx(ctx context.Context, queryer interface {
 	if err != nil {
 		return "", err
 	}
-	return boundedExplainedSearchExcerpt(excerpt), nil
+	if s.postgresSchema != "" {
+		// SQLite's substr limits runes before match-marker handling.
+		count := 0
+		for offset := range excerpt {
+			if count == maxExplainedSearchExcerptRunes {
+				excerpt = excerpt[:offset]
+				break
+			}
+			count++
+		}
+	}
+	return boundedExplainedSearchExcerpt(excerpt, maxExplainedSearchExcerptRunes), nil
 }
 
 type semanticEligibilityKey struct {
@@ -1028,7 +1157,8 @@ func semanticNeighborKeys(neighbors []vectorindex.Neighbor) []semanticEligibilit
 
 // semanticMembershipSQL shares current-source and input authority across keyed
 // candidate loads and streaming row scans. The caller chooses the driving index.
-func semanticMembershipSQL(driver string) string {
+func semanticMembershipSQL(driver string, offset int) string {
+	parameters := strings.Split(numberedPlaceholders(4, offset), ",")
 	return driver + `
  JOIN content_versions cv ON cv.version_id=es.content_version_id
  JOIN nodes n ON n.id=cv.node_id
@@ -1043,8 +1173,8 @@ func semanticMembershipSQL(driver string) string {
  LEFT JOIN rendition_attachments ra ON ra.attachment_id=eig.attachment_id
   AND ra.content_version_id=es.content_version_id AND ra.profile_fingerprint=es.profile_fingerprint
  LEFT JOIN blobs evidence_blob ON evidence_blob.hash=eig.evidence_fingerprint
- WHERE es.vector_space_id=?
-  AND es.profile_fingerprint=? AND es.binding_id=? AND es.input_kind=?
+ WHERE es.vector_space_id=` + parameters[0] + `
+  AND es.profile_fingerprint=` + parameters[1] + ` AND es.binding_id=` + parameters[2] + ` AND es.input_kind=` + parameters[3] + `
   AND n.current_version_id=es.content_version_id AND n.trashed_at IS NULL
   AND (es.input_kind='original_file' OR (es.input_kind='image' AND ` + currentImageEmbeddingSQL("es.content_version_id", "eig.evidence_fingerprint") + `) OR (es.input_kind='rendition_chunk' AND ` + currentRenditionChunkAuthoritySQL + `))
  `
@@ -1052,11 +1182,13 @@ func semanticMembershipSQL(driver string) string {
 
 // scanSemanticRows reads the whole space when blobHashes is nil, else only
 // rows whose current content has one of those hashes.
-func scanSemanticRows(ctx context.Context, tx metadataQuerier, profile, binding string,
-	kind document.EmbeddingInputKind, space, filterSQL string, filterArgs []any,
+func (s *Store) scanSemanticRows(ctx context.Context, tx metadataQuerier, profile, binding string,
+	kind document.EmbeddingInputKind, space string, opts SearchOptions,
 	blobHashes []string, versionFence, representativeOrder bool, visit func(semanticEligibilityKey, int64, string),
 ) (retErr error) {
+	postgres := s.postgresSchema != ""
 	driver := `FROM embedding_sets es`
+	filterSQL, filterArgs := searchFilterSQL(opts, postgres, 4)
 	prefix := ""
 	var args []any
 	if blobHashes != nil {
@@ -1065,19 +1197,32 @@ func scanSemanticRows(ctx context.Context, tx metadataQuerier, profile, binding 
 			return err
 		}
 		args = append(args, string(encoded))
-		driver = `FROM json_each(?) k CROSS JOIN content_versions cv_key INDEXED BY content_versions_blob ON cv_key.blob_hash=k.value
+		driver = `FROM json_each($1) k CROSS JOIN content_versions cv_key INDEXED BY content_versions_blob ON cv_key.blob_hash=k.value
    CROSS JOIN embedding_sets es ON es.content_version_id=cv_key.version_id`
+		if postgres {
+			driver = `FROM jsonb_array_elements_text($1::jsonb) AS k(value)
+            JOIN content_versions cv_key ON cv_key.blob_hash=k.value
+            JOIN embedding_sets es ON es.content_version_id=cv_key.version_id`
+		}
+		filterSQL, filterArgs = searchFilterSQL(opts, postgres, 5)
 	} else if versionFence {
+		filterSQL, filterArgs = searchFilterSQL(opts, postgres, 0)
+		join := "CROSS JOIN"
+		index := " INDEXED BY embedding_sets_content_version"
+		if postgres {
+			join, index = "JOIN", ""
+		}
 		// Explicit version fences are bounded to 4096 IDs. Other filters keep
 		// the embedding scan so unembedded files do not drive their cost.
 		prefix = `WITH scoped_versions AS MATERIALIZED (
    SELECT cv.version_id FROM content_versions cv
-   CROSS JOIN nodes n ON n.id=cv.node_id WHERE 1=1 ` + filterSQL + `) `
-		driver = `FROM scoped_versions scope CROSS JOIN embedding_sets es INDEXED BY embedding_sets_content_version
+   ` + join + ` nodes n ON n.id=cv.node_id WHERE 1=1 ` + filterSQL + `) `
+		driver = `FROM scoped_versions scope ` + join + ` embedding_sets es` + index + `
    ON es.content_version_id=scope.version_id`
 		args = append(args, filterArgs...)
 		filterSQL, filterArgs = "", nil
 	}
+	offset := len(args)
 	args = append(args, space, profile, binding, kind)
 	args = append(args, filterArgs...)
 	order := ""
@@ -1085,7 +1230,7 @@ func scanSemanticRows(ctx context.Context, tx metadataQuerier, profile, binding 
 		order = " ORDER BY cv.blob_hash," + DuplicateRepresentativeOrder
 	}
 	rows, err := tx.QueryContext(ctx, prefix+`SELECT evr.vector_set_id,evr.input_id,evr.checksum,n.id AS node_id,cv.blob_hash `+
-		semanticMembershipSQL(driver)+filterSQL+order, args...)
+		semanticMembershipSQL(driver, offset)+filterSQL+order, args...)
 	if err != nil {
 		return err
 	}
@@ -1102,12 +1247,27 @@ func scanSemanticRows(ctx context.Context, tx metadataQuerier, profile, binding 
 	return rows.Err()
 }
 
-func loadSemanticMemberships(ctx context.Context, tx metadataQuerier, profileFingerprint, bindingID string,
-	inputKind document.EmbeddingInputKind, vectorSpaceID, filterSQL string, filterArgs []any, keys []semanticEligibilityKey,
+func (s *Store) loadSemanticMemberships(ctx context.Context, tx metadataQuerier, profileFingerprint, bindingID string,
+	inputKind document.EmbeddingInputKind, vectorSpaceID string, opts SearchOptions, keys []semanticEligibilityKey,
 ) (_ map[semanticEligibilityKey][]SemanticSearchCandidate, retErr error) {
+	postgres := s.postgresSchema != ""
+	if postgres {
+		keys = slices.Clone(keys)
+		for i := range keys {
+			keys[i].InputID = hex.EncodeToString([]byte(keys[i].InputID))
+		}
+	}
 	encoded, err := json.Marshal(keys)
 	if err != nil {
 		return nil, err
+	}
+	filterSQL, filterArgs := searchFilterSQL(opts, postgres, 5)
+	dialect := metadataJSONDialect{postgres}
+	driver := `FROM json_each($1) k CROSS JOIN embedding_sets es INDEXED BY embedding_sets_vector_set ON es.vector_set_id=json_extract(k.value,'$.VectorSetID')`
+	inputSQL := dialect.text("k.value", "InputID")
+	if postgres {
+		driver = `FROM json_array_elements($1::json) AS k(value) JOIN embedding_sets es ON es.vector_set_id=k.value->>'VectorSetID'`
+		inputSQL = `decode(k.value->>'InputID','hex')`
 	}
 	args := append([]any{string(encoded), vectorSpaceID, profileFingerprint, bindingID, inputKind}, filterArgs...)
 	rows, err := tx.QueryContext(ctx, `SELECT n.id,n.revision,n.current_version_id,
@@ -1116,8 +1276,8 @@ func loadSemanticMemberships(ctx context.Context, tx metadataQuerier, profileFin
 			COALESCE(ra.build_id,''),COALESCE(eig.generation_blob_hash,''),
 			eig.generation_encoded_size,eig.generation_checksum,eig.evidence_fingerprint,
 			COALESCE(evidence_blob.size,0),eig.input_count,cv.blob_hash,n.modified_at
-  `+semanticMembershipSQL(`FROM json_each(?) k CROSS JOIN embedding_sets es INDEXED BY embedding_sets_vector_set ON es.vector_set_id=json_extract(k.value,'$.VectorSetID')`)+
-		` AND evr.input_id=json_extract(k.value,'$.InputID') AND evr.checksum=json_extract(k.value,'$.InputChecksum')`+
+  `+semanticMembershipSQL(driver, 1)+
+		` AND evr.input_id=`+inputSQL+` AND evr.checksum=`+dialect.text("k.value", "InputChecksum")+
 		filterSQL+` ORDER BY es.vector_set_id,es.embedding_set_id`, args...)
 	if err != nil {
 		return nil, err
@@ -1143,31 +1303,30 @@ func loadSemanticMemberships(ctx context.Context, tx metadataQuerier, profileFin
 }
 
 func reduceSemanticCandidates(vaultID, vectorSpaceID string, neighbors []vectorindex.Neighbor,
-	limit int, eligible map[semanticEligibilityKey]SemanticSearchCandidate, excludedNodes map[int64]struct{},
+	limit int, eligible map[semanticEligibilityKey][]SemanticSearchCandidate, excludedNodes map[int64]struct{},
 ) ([]SemanticSearchCandidate, bool, int) {
 	seen := make(map[int64]struct{}, limit+1)
 	candidates := make([]SemanticSearchCandidate, 0, min(limit+1, len(eligible)))
 	for index, neighbor := range neighbors {
-		entry, ok := eligible[semanticEligibilityKey{VectorSetID: neighbor.SetID,
+		entries := eligible[semanticEligibilityKey{VectorSetID: neighbor.SetID,
 			InputID: neighbor.InputKey, InputChecksum: neighbor.InputChecksum}]
-		if !ok {
-			continue
-		}
-		if _, excluded := excludedNodes[entry.NodeID]; excluded {
-			continue
-		}
-		if _, duplicate := seen[entry.NodeID]; duplicate {
-			continue
-		}
-		seen[entry.NodeID] = struct{}{}
-		candidate := entry
-		candidate.VaultID = vaultID
-		candidate.VectorSpaceID = vectorSpaceID
-		candidate.InputID = neighbor.InputKey
-		candidate.Score = neighbor.Score
-		candidates = append(candidates, candidate)
-		if len(candidates) == limit+1 {
-			return candidates[:limit], true, index
+		for _, entry := range entries {
+			if _, excluded := excludedNodes[entry.NodeID]; excluded {
+				continue
+			}
+			if _, duplicate := seen[entry.NodeID]; duplicate {
+				continue
+			}
+			seen[entry.NodeID] = struct{}{}
+			candidate := entry
+			candidate.VaultID = vaultID
+			candidate.VectorSpaceID = vectorSpaceID
+			candidate.InputID = neighbor.InputKey
+			candidate.Score = neighbor.Score
+			candidates = append(candidates, candidate)
+			if len(candidates) == limit+1 {
+				return candidates[:limit], true, index
+			}
 		}
 	}
 	return candidates, false, len(neighbors)
@@ -1258,7 +1417,7 @@ func (s *Store) StageLexicalGeneration(
 	var generation LexicalGeneration
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		generation, err = stageLexicalGenerationTx(ctx, tx, generationID)
+		generation, err = stageLexicalGenerationTx(ctx, tx, generationID, s.postgresSchema != "")
 		return err
 	})
 	if err != nil {
@@ -1285,11 +1444,11 @@ func (s *Store) StageLexicalGenerationWithRoot(
 	var generation LexicalGeneration
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		generation, err = stageLexicalGenerationTx(ctx, tx, generationID)
+		generation, err = stageLexicalGenerationTx(ctx, tx, generationID, s.postgresSchema != "")
 		if err != nil {
 			return err
 		}
-		return putCurrentRenditionRootTx(ctx, tx, root)
+		return putCurrentRenditionRootTx(ctx, tx, root, s.postgresSchema != "")
 	})
 	if err != nil {
 		return LexicalGeneration{}, err
@@ -1299,6 +1458,7 @@ func (s *Store) StageLexicalGenerationWithRoot(
 
 func stageLexicalGenerationTx(
 	ctx context.Context, tx *sql.Tx, generationID string,
+	postgres bool,
 ) (LexicalGeneration, error) {
 	segments, err := readCatalogLexicalManifestRowsTx(ctx, tx, "")
 	if err != nil {
@@ -1308,11 +1468,12 @@ func stageLexicalGenerationTx(
 	if err != nil {
 		return LexicalGeneration{}, err
 	}
-	return stageLexicalGenerationRowsTx(ctx, tx, generationID, buildIDs, segments)
+	return stageLexicalGenerationRowsTx(ctx, tx, generationID, buildIDs, segments, postgres)
 }
 
 func stageLexicalGenerationExcludingTx(
 	ctx context.Context, tx *sql.Tx, excludedBuildIDs map[string]struct{},
+	postgres bool,
 ) (LexicalGeneration, error) {
 	segments, err := readCatalogLexicalManifestRowsTx(ctx, tx, "")
 	if err != nil {
@@ -1334,13 +1495,14 @@ func stageLexicalGenerationExcludingTx(
 		return LexicalGeneration{}, nil
 	}
 	generationID := lexicalReplacementGenerationID(segments, buildIDs)
-	return stageLexicalGenerationRowsTx(ctx, tx, generationID, buildIDs, segments)
+	return stageLexicalGenerationRowsTx(ctx, tx, generationID, buildIDs, segments, postgres)
 }
 
 func stageLexicalGenerationRowsTx(
 	ctx context.Context, tx *sql.Tx, generationID string,
 	buildIDs []string,
 	segments []lexicalManifestRow,
+	postgres bool,
 ) (LexicalGeneration, error) {
 	stored, err := loadAndValidateLexicalGenerationTx(ctx, tx, generationID)
 	if err == nil {
@@ -1349,7 +1511,7 @@ func stageLexicalGenerationRowsTx(
 	if !errors.Is(err, ErrNotFound) {
 		return LexicalGeneration{}, err
 	}
-	if _, err := extendLexicalStreamTx(ctx, tx, uuid.New().String(), LexicalGeneration{}, buildIDs, segments, generationID, nowRFC3339()); err != nil {
+	if _, err := extendLexicalStreamTx(ctx, tx, uuid.New().String(), LexicalGeneration{}, buildIDs, segments, generationID, nowRFC3339(), postgres); err != nil {
 		return LexicalGeneration{}, err
 	}
 	return loadAndValidateLexicalGenerationTx(ctx, tx, generationID)
@@ -1390,7 +1552,7 @@ func insertLexicalGenerationTx(ctx context.Context, tx *sql.Tx, generation Lexic
 
 // extendLexicalStreamTx shares indexing and ordered membership for staging and append.
 // A supplied generation ID preserves full-stage and metadata restore identities.
-func extendLexicalStreamTx(ctx context.Context, tx *sql.Tx, streamID string, from LexicalGeneration, buildIDs []string, rows []lexicalManifestRow, generationID, builtAt string) (LexicalGeneration, error) {
+func extendLexicalStreamTx(ctx context.Context, tx *sql.Tx, streamID string, from LexicalGeneration, buildIDs []string, rows []lexicalManifestRow, generationID, builtAt string, postgres bool) (LexicalGeneration, error) {
 	byBuild := make(map[string][]lexicalManifestRow)
 	for _, row := range rows {
 		byBuild[row.buildID] = append(byBuild[row.buildID], row)
@@ -1398,7 +1560,7 @@ func extendLexicalStreamTx(ctx context.Context, tx *sql.Tx, streamID string, fro
 	generation := from
 	for _, buildID := range buildIDs {
 		segments := byBuild[buildID]
-		if err := indexLexicalSegmentsTx(ctx, tx, segments); err != nil {
+		if err := indexLexicalSegmentsTx(ctx, tx, segments, postgres); err != nil {
 			return LexicalGeneration{}, err
 		}
 		generation.BuildCount++
@@ -1421,7 +1583,7 @@ func extendLexicalStreamTx(ctx context.Context, tx *sql.Tx, streamID string, fro
 	return generation, nil
 }
 
-func appendLexicalGenerationTx(ctx context.Context, tx *sql.Tx, buildIDs []string) (LexicalGeneration, error) {
+func appendLexicalGenerationTx(ctx context.Context, tx *sql.Tx, buildIDs []string, postgres bool) (LexicalGeneration, error) {
 	head, err := readActiveLexicalGeneration(ctx, tx)
 	if err != nil {
 		return LexicalGeneration{}, err
@@ -1461,11 +1623,18 @@ func appendLexicalGenerationTx(ctx context.Context, tx *sql.Tx, buildIDs []strin
 		}
 		segments = append(segments, rows...)
 	}
-	return extendLexicalStreamTx(ctx, tx, streamID, head, added, segments, "", nowRFC3339())
+	return extendLexicalStreamTx(ctx, tx, streamID, head, added, segments, "", nowRFC3339(), postgres)
 }
 
 // dropLexicalGenerationTx trims only the tail no retained generation can read.
+// A completed job's record of the generation it published is history, not a
+// reader, so it is cleared rather than left dangling.
 func dropLexicalGenerationTx(ctx context.Context, tx *sql.Tx, generationID string) (int, error) {
+	if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lexical_generation_id=NULL
+		WHERE phase='published' AND lexical_generation_id=$1`, generationID); err != nil {
+		return 0, fmt.Errorf("releasing collected lexical generation %s from completed jobs: %w",
+			generationID, err)
+	}
 	var streamID string
 	if err := tx.QueryRowContext(ctx, `SELECT stream_id FROM rendition_lexical_generations
 		WHERE generation_id=$1`, generationID).Scan(&streamID); err != nil {
@@ -1572,6 +1741,7 @@ func readCatalogLexicalManifestRowsTx(
 // indexed yet. Builds are immutable, so rows already present are exact.
 func indexLexicalSegmentsTx(
 	ctx context.Context, tx *sql.Tx, segments []lexicalManifestRow,
+	postgres bool,
 ) error {
 	indexed := make(map[string]bool)
 	for _, segment := range segments {
@@ -1589,11 +1759,15 @@ func indexLexicalSegmentsTx(
 		}
 		// The store writer lock serializes allocation. These rebuildable row IDs
 		// follow SQLite's INTEGER PRIMARY KEY behavior on both backends.
+		column, value := "", ""
+		args := []any{segment.buildID, storedString(postgres, segment.segmentID), storedString(postgres, segment.text)}
+		if postgres {
+			column, value = ",search_text", ",$4"
+			args = append(args, lexicalSearchText(segment.text))
+		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO rendition_lexical_index(row_id,build_id,segment_id,text)
-			SELECT COALESCE(MAX(row_id),0)+1,$1,$2,$3 FROM rendition_lexical_index`,
-			segment.buildID, segment.segmentID, segment.text,
-		); err != nil {
+            INSERT INTO rendition_lexical_index(row_id,build_id,segment_id,text`+column+`)
+            SELECT COALESCE(MAX(row_id),0)+1,$1,$2,$3`+value+` FROM rendition_lexical_index`, args...); err != nil {
 			return fmt.Errorf("indexing lexical segment %s of build %s: %w",
 				segment.segmentID, segment.buildID, err)
 		}
@@ -1629,10 +1803,16 @@ func (s *Store) publishLexicalHeadTx(ctx context.Context, tx *sql.Tx, generation
 	return err
 }
 
-// collectSupersededLexicalGenerationsTx removes every superseded generation
-// nothing can read any more: not the head, not held by an active root, not
-// pinned by a live reader lease, and not the staged generation of a rendition
-// job. Index rows for builds that no remaining generation names go with them.
+// lexicalCollectionBatch bounds how many superseded generations one head flip
+// collects. A large backlog then drains across later publications instead of
+// holding the writer for one long transaction.
+const lexicalCollectionBatch = 64
+
+// collectSupersededLexicalGenerationsTx removes up to lexicalCollectionBatch
+// superseded generations nothing can read any more: not the head, not held by
+// an active root, not pinned by a live reader lease, and not the staged
+// generation of an unfinished rendition job. Index rows for builds that no
+// remaining generation names go with them.
 func (s *Store) collectSupersededLexicalGenerationsTx(
 	ctx context.Context, tx *sql.Tx,
 ) (int, error) {
@@ -1644,7 +1824,8 @@ func (s *Store) collectSupersededLexicalGenerationsTx(
 		                  WHERE r.target_kind='lexical_generation' AND r.target_id=g.generation_id
 		                    AND r.active=1 AND (r.expires_at IS NULL OR r.expires_at>$1))
 		  AND NOT EXISTS (SELECT 1 FROM rendition_jobs j
-		                  WHERE j.lexical_generation_id=g.generation_id)
+		                  WHERE j.lexical_generation_id=g.generation_id
+		                    AND j.phase<>'published')
 		ORDER BY g.generation_id`, nowRFC3339())
 	if err != nil {
 		return 0, err
@@ -1652,6 +1833,9 @@ func (s *Store) collectSupersededLexicalGenerationsTx(
 	pinned := s.pinnedLexicalGenerationIDs()
 	removed := 0
 	for _, generationID := range candidates {
+		if removed == lexicalCollectionBatch {
+			break
+		}
 		if _, live := pinned[generationID]; live {
 			continue
 		}
@@ -1800,62 +1984,100 @@ func lexicalBuildDigest(buildIDs []string) string {
 func loadAndValidateLexicalGenerationTx(
 	ctx context.Context, tx *sql.Tx, generationID string,
 ) (LexicalGeneration, error) {
+	generation, streamID, err := readLexicalGenerationTx(ctx, tx, generationID)
+	if err != nil {
+		return LexicalGeneration{}, err
+	}
+	if err := validateLexicalStreamTx(ctx, tx, generation, streamID, LexicalGeneration{}); err != nil {
+		return LexicalGeneration{}, err
+	}
+	return generation, nil
+}
+
+// readLexicalGenerationTx reads a generation's recorded counts and digest
+// without checking them against its stream.
+func readLexicalGenerationTx(
+	ctx context.Context, tx *sql.Tx, generationID string,
+) (LexicalGeneration, string, error) {
 	generation := LexicalGeneration{ID: generationID}
+	var streamID string
 	var manifestDigest sql.NullString
 	err := tx.QueryRowContext(ctx, `
-		SELECT g.segment_count,g.build_count,m.manifest_digest
+		SELECT g.stream_id,g.segment_count,g.build_count,m.manifest_digest
 		FROM rendition_lexical_generations g
 		LEFT JOIN rendition_lexical_generation_manifests m
 		  ON m.generation_id=g.generation_id
 		WHERE g.generation_id=$1`, generationID,
-	).Scan(&generation.SegmentCount, &generation.BuildCount, &manifestDigest)
+	).Scan(&streamID, &generation.SegmentCount, &generation.BuildCount, &manifestDigest)
 	if errors.Is(err, sql.ErrNoRows) {
-		return LexicalGeneration{}, ErrNotFound
+		return LexicalGeneration{}, "", ErrNotFound
 	}
 	if err != nil {
-		return LexicalGeneration{}, fmt.Errorf("reading lexical generation %s: %w", generationID, err)
+		return LexicalGeneration{}, "", fmt.Errorf("reading lexical generation %s: %w", generationID, err)
 	}
-	segments, err := readLexicalManifestRowsTx(ctx, tx, generationID, "")
+	if !manifestDigest.Valid {
+		return LexicalGeneration{}, "", fmt.Errorf(
+			"lexical generation %s has a different immutable manifest", generationID)
+	}
+	generation.ManifestDigest = manifestDigest.String
+	return generation, streamID, nil
+}
+
+// validateLexicalStreamTx recomputes a generation's counts and manifest chain
+// from its stream. Validation resumes after base, an already validated
+// generation on the same stream that generation extends; an empty base
+// validates every build.
+func validateLexicalStreamTx(
+	ctx context.Context, tx *sql.Tx, generation LexicalGeneration, streamID string,
+	base LexicalGeneration,
+) (retErr error) {
+	segmentRows, err := tx.QueryContext(ctx, `
+		SELECT i.build_id,i.segment_id,i.text
+		FROM rendition_lexical_stream_builds b
+		JOIN rendition_lexical_index i ON i.build_id=b.build_id
+		WHERE b.stream_id=$1 AND b.ordinal>$2 AND b.ordinal<=$3`,
+		streamID, base.BuildCount, generation.BuildCount)
 	if err != nil {
-		return LexicalGeneration{}, err
+		return fmt.Errorf("reading lexical generation %s manifest: %w", generation.ID, err)
+	}
+	segments, err := scanLexicalManifestRows(segmentRows, "lexical generation "+generation.ID+" manifest")
+	if err != nil {
+		return err
 	}
 	byBuild := make(map[string][]lexicalManifestRow)
 	for _, row := range segments {
 		byBuild[row.buildID] = append(byBuild[row.buildID], row)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT b.ordinal,b.build_id
-		FROM rendition_lexical_generations g JOIN rendition_lexical_stream_builds b
-		ON b.stream_id=g.stream_id AND b.ordinal<=g.build_count
-		WHERE g.generation_id=$1 ORDER BY b.ordinal`, generationID)
+	rows, err := tx.QueryContext(ctx, `SELECT ordinal,build_id
+		FROM rendition_lexical_stream_builds
+		WHERE stream_id=$1 AND ordinal>$2 AND ordinal<=$3 ORDER BY ordinal`,
+		streamID, base.BuildCount, generation.BuildCount)
 	if err != nil {
-		return LexicalGeneration{}, fmt.Errorf("reading lexical stream manifest: %w", err)
+		return fmt.Errorf("reading lexical stream manifest: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	count := 0
-	manifestChain := ""
+	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
+	count := base.BuildCount
+	manifestChain := base.ManifestDigest
 	for rows.Next() {
 		var ordinal int
 		var buildID string
 		if err := rows.Scan(&ordinal, &buildID); err != nil {
-			return LexicalGeneration{}, fmt.Errorf("reading lexical stream manifest row: %w", err)
+			return fmt.Errorf("reading lexical stream manifest row: %w", err)
 		}
 		count++
 		manifestChain = lexicalChain(manifestChain, buildID, byBuild[buildID])
 		if ordinal != count {
-			return LexicalGeneration{}, fmt.Errorf("lexical generation %s has a different immutable manifest", generationID)
+			return fmt.Errorf("lexical generation %s has a different immutable manifest", generation.ID)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return LexicalGeneration{}, fmt.Errorf("reading lexical stream manifest rows: %w", err)
+		return fmt.Errorf("reading lexical stream manifest rows: %w", err)
 	}
-	if !manifestDigest.Valid ||
-		len(segments) != generation.SegmentCount || count != generation.BuildCount ||
-		manifestChain != manifestDigest.String {
-		return LexicalGeneration{}, fmt.Errorf(
-			"lexical generation %s has a different immutable manifest", generationID)
+	if base.SegmentCount+len(segments) != generation.SegmentCount ||
+		count != generation.BuildCount || manifestChain != generation.ManifestDigest {
+		return fmt.Errorf("lexical generation %s has a different immutable manifest", generation.ID)
 	}
-	generation.ManifestDigest = manifestDigest.String
-	return generation, nil
+	return nil
 }
 
 // ActiveLexicalGeneration returns the exact complete projection selected by
@@ -1942,7 +2164,11 @@ func (s *Store) withLexicalGenerationRead(
 		}
 		retErr = errors.Join(retErr, conn.Close())
 	}()
-	if _, err := conn.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
+	begin := "BEGIN DEFERRED"
+	if s.postgresSchema != "" {
+		begin = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+	}
+	if _, err := conn.ExecContext(ctx, begin); err != nil {
 		return fmt.Errorf("starting lexical generation read: %w", err)
 	}
 	active = true
@@ -2058,40 +2284,93 @@ type providerPublicationAuthorization struct {
 	renditionRequestFingerprint string
 }
 
+// PublishRendition inserts one version-scoped attachment and flips its
+// rendition head together with a lexical generation that adds the
+// attachment's build to the current head. The generation is created under
+// the publication writer lock, so a concurrent publication cannot make it
+// stale, and the text of builds the head already serves is not read again.
+func (s *Store) PublishRendition(
+	ctx context.Context, attachment RenditionAttachmentRecord, head RenditionHeadRecord,
+) (LexicalGeneration, error) {
+	normalized, err := s.normalizeRenditionPublication(attachment, head, nil)
+	if err != nil {
+		return LexicalGeneration{}, err
+	}
+	var generation LexicalGeneration
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		generation, err = extendLexicalHeadTx(ctx, tx, []string{normalized.BuildID}, s.postgresSchema != "")
+		if err != nil {
+			return err
+		}
+		return s.publishRenditionAttachmentsAndLexicalHeadsTx(ctx, tx,
+			[]renditionPublicationPair{{attachment: normalized, head: head}}, generation.ID, nil)
+	})
+	if err != nil {
+		return LexicalGeneration{}, err
+	}
+	return generation, nil
+}
+
+// extendLexicalHeadTx returns a generation that serves the current head plus
+// buildIDs. It appends to the head's stream when it can. Without a head, or
+// when another generation already extends the head's stream, it stages a
+// complete generation instead.
+func extendLexicalHeadTx(
+	ctx context.Context, tx *sql.Tx, buildIDs []string, postgres bool,
+) (LexicalGeneration, error) {
+	generation, err := appendLexicalGenerationTx(ctx, tx, buildIDs, postgres)
+	if errors.Is(err, ErrNotFound) {
+		return stageLexicalGenerationExcludingTx(ctx, tx, nil, postgres)
+	}
+	return generation, err
+}
+
 func (s *Store) publishRenditionAndLexicalHeads(
 	ctx context.Context, attachment RenditionAttachmentRecord,
 	head RenditionHeadRecord, generationID string,
 	authorization *providerPublicationAuthorization,
 ) error {
-	normalized, err := normalizeRenditionAttachmentRecord(attachment)
-	if err != nil {
-		return fmt.Errorf("publishing rendition attachment: %w", err)
-	}
-	if err := validateRenditionHeadRecord(head); err != nil {
-		return fmt.Errorf("publishing rendition head: %w", err)
-	}
 	if err := validateCatalogSHA256(generationID, "lexical generation ID"); err != nil {
 		return err
+	}
+	normalized, err := s.normalizeRenditionPublication(attachment, head, authorization)
+	if err != nil {
+		return err
+	}
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		return s.publishRenditionAttachmentsAndLexicalHeadsTx(ctx, tx,
+			[]renditionPublicationPair{{attachment: normalized, head: head}}, generationID, authorization)
+	})
+}
+
+func (s *Store) normalizeRenditionPublication(
+	attachment RenditionAttachmentRecord, head RenditionHeadRecord,
+	authorization *providerPublicationAuthorization,
+) (RenditionAttachmentRecord, error) {
+	normalized, err := normalizeRenditionAttachmentRecord(attachment)
+	if err != nil {
+		return RenditionAttachmentRecord{}, fmt.Errorf("publishing rendition attachment: %w", err)
+	}
+	if err := validateRenditionHeadRecord(head); err != nil {
+		return RenditionAttachmentRecord{}, fmt.Errorf("publishing rendition head: %w", err)
 	}
 	if head.ContentVersionID != normalized.ContentVersionID ||
 		head.ProcessingProfileFingerprint != normalized.Profile.Fingerprint ||
 		head.AttachmentID != normalized.ID {
-		return errors.New("rendition head does not resolve through its exact attachment")
+		return RenditionAttachmentRecord{}, errors.New("rendition head does not resolve through its exact attachment")
 	}
 	if normalized.VaultID != s.vaultID {
-		return fmt.Errorf("publishing rendition attachment: vault %q does not match store vault %q",
+		return RenditionAttachmentRecord{}, fmt.Errorf(
+			"publishing rendition attachment: vault %q does not match store vault %q",
 			normalized.VaultID, s.vaultID)
 	}
 	if authorization != nil &&
 		(authorization.consent.ProfileFingerprint != normalized.Profile.Fingerprint ||
 			authorization.consent.DisclosureFingerprint != normalized.Profile.RenditionDisclosureFingerprint) {
-		return errors.New("provider authorization does not match rendition publication policy")
+		return RenditionAttachmentRecord{}, errors.New("provider authorization does not match rendition publication policy")
 	}
-
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return s.publishRenditionAttachmentsAndLexicalHeadsTx(ctx, tx,
-			[]renditionPublicationPair{{attachment: normalized, head: head}}, generationID, authorization)
-	})
+	return normalized, nil
 }
 
 type renditionPublicationPair struct {
@@ -2126,7 +2405,7 @@ func (s *Store) publishRenditionAttachmentsAndLexicalHeadsTx(
 			pair.head.AttachmentID != normalized.ID {
 			return errors.New("rendition head does not resolve through its exact attachment")
 		}
-		if err := ensureProcessingProfileTx(ctx, tx, normalized.Profile); err != nil {
+		if err := ensureProcessingProfileTx(ctx, tx, normalized.Profile, s.postgresSchema != ""); err != nil {
 			return err
 		}
 		build, err := validateRenditionPublicationTx(ctx, tx, normalized, generationID, authorization)
@@ -2143,22 +2422,80 @@ func (s *Store) publishRenditionAttachmentsAndLexicalHeadsTx(
 				return err
 			}
 		}
-		if err := insertRenditionAttachmentAndHeadTx(ctx, tx, normalized, pair.head); err != nil {
+		if err := insertRenditionAttachmentAndHeadTx(ctx, tx, normalized, pair.head, s.postgresSchema != ""); err != nil {
 			return err
 		}
 	}
 	if allEmailPDF {
 		return nil
 	}
-	if _, err := loadAndValidateLexicalGenerationTx(ctx, tx, generationID); errors.Is(err, ErrNotFound) {
-		return fmt.Errorf("lexical generation %s: %w", generationID, ErrNotFound)
-	} else if err != nil {
-		return err
-	}
-	if err := validateLexicalGenerationCoversCurrentHeadsTx(ctx, tx, generationID); err != nil {
+	if err := validateLexicalPublicationTx(ctx, tx, generationID); err != nil {
 		return err
 	}
 	return s.publishLexicalHeadTx(ctx, tx, generationID)
+}
+
+// validateLexicalPublicationTx proves that generationID may become the
+// lexical head. Full validation reads every segment the generation serves,
+// so doing it on every publication makes each one slower as the vault grows.
+// A generation that extends the current head on the head's stream shares the
+// builds the head was validated with. Only the builds after the head's cutoff
+// are read again, and current rendition heads are checked by membership.
+// validateRenditionPublicationTx has already checked the exact text of the
+// builds this publication makes current. Any other generation is validated
+// in full.
+func validateLexicalPublicationTx(ctx context.Context, tx *sql.Tx, generationID string) error {
+	generation, streamID, err := readLexicalGenerationTx(ctx, tx, generationID)
+	if errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("lexical generation %s: %w", generationID, ErrNotFound)
+	}
+	if err != nil {
+		return err
+	}
+	var headID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT generation_id FROM rendition_lexical_heads WHERE singleton=1`).Scan(&headID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("reading current lexical head: %w", err)
+	}
+	if err == nil {
+		head, headStreamID, err := readLexicalGenerationTx(ctx, tx, headID)
+		if err != nil {
+			return err
+		}
+		if headStreamID == streamID && head.BuildCount <= generation.BuildCount {
+			if err := validateLexicalStreamTx(ctx, tx, generation, streamID, head); err != nil {
+				return err
+			}
+			return validateLexicalStreamCoversCurrentHeadsTx(ctx, tx, generation, streamID)
+		}
+	}
+	if err := validateLexicalStreamTx(ctx, tx, generation, streamID, LexicalGeneration{}); err != nil {
+		return err
+	}
+	return validateLexicalGenerationCoversCurrentHeadsTx(ctx, tx, generationID)
+}
+
+// validateLexicalStreamCoversCurrentHeadsTx proves that every current
+// rendition head's build is a member of generation, without reading text.
+func validateLexicalStreamCoversCurrentHeadsTx(
+	ctx context.Context, tx *sql.Tx, generation LexicalGeneration, streamID string,
+) error {
+	var missing string
+	err := tx.QueryRowContext(ctx, `
+		SELECT a.build_id FROM rendition_heads h
+		JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
+		WHERE NOT EXISTS (SELECT 1 FROM rendition_lexical_stream_builds b
+		                  WHERE b.stream_id=$1 AND b.build_id=a.build_id AND b.ordinal<=$2)
+		ORDER BY a.build_id LIMIT 1`, streamID, generation.BuildCount).Scan(&missing)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("checking lexical generation %s coverage: %w", generation.ID, err)
+	}
+	return fmt.Errorf("lexical generation %s does not cover published rendition build %s (current rendition head build): %w",
+		generation.ID, missing, ErrLexicalGenerationStale)
 }
 
 // validateRenditionPublicationTx proves that one attachment names an exact
@@ -2271,7 +2608,7 @@ func (s *Store) authorizeRenditionPublicationTx(
 // insertRenditionAttachmentAndHeadTx records the immutable attachment, or
 // proves an existing one names the same metadata, then moves the head.
 func insertRenditionAttachmentAndHeadTx(
-	ctx context.Context, tx *sql.Tx, normalized RenditionAttachmentRecord, head RenditionHeadRecord,
+	ctx context.Context, tx *sql.Tx, normalized RenditionAttachmentRecord, head RenditionHeadRecord, postgres bool,
 ) error {
 	result, err := tx.ExecContext(ctx, `
 			INSERT INTO rendition_attachments(
@@ -2282,7 +2619,7 @@ func insertRenditionAttachmentAndHeadTx(
 		normalized.ID, normalized.VaultID, normalized.ContentVersionID, normalized.BuildID,
 		normalized.Profile.Fingerprint, normalized.Profile.RetentionDisclosureFingerprint,
 		normalized.Profile.AttachmentPolicyFingerprint, normalized.Profile.ConsentFingerprint,
-		normalized.Profile.RenditionDisclosureFingerprint, normalized.Profile.TrustBoundary,
+		normalized.Profile.RenditionDisclosureFingerprint, storedString(postgres, normalized.Profile.TrustBoundary),
 		normalized.AttachedAt)
 	if err != nil {
 		return fmt.Errorf("inserting rendition attachment %s: %w", normalized.ID, err)
@@ -2311,11 +2648,10 @@ func insertRenditionAttachmentAndHeadTx(
 		}
 		return nil
 	}
-	if err := publishRenditionHeadTx(ctx, tx, head); err != nil {
+	if err := publishRenditionHeadTx(ctx, tx, head, postgres); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_heads
-		WHERE content_version_id=$1 AND profile_fingerprint=$2 AND EXISTS (
+	if _, err := deleteEmbeddingHeadsTx(ctx, tx, postgres, `content_version_id=$1 AND profile_fingerprint=$2 AND EXISTS (
 			SELECT 1 FROM embedding_sets s
 			JOIN embedding_input_generations g ON g.generation_id=s.input_generation_id
 			WHERE s.embedding_set_id=embedding_heads.embedding_set_id
@@ -2405,6 +2741,78 @@ func ftsQuery(input string) string {
 	return strings.Join(terms, " ")
 }
 
+// SearchRequiredTerms returns the terms required by ordinary lexical search.
+func SearchRequiredTerms(query string) []string {
+	_, terms, _ := prepareSearch(query)
+	return terms
+}
+
+func analyzeSearch(query string) (lexical.Natural, string, error) {
+	quotes := strings.NewReplacer("“", `"`, "”", `"`, "„", `"`).Replace(query)
+	if strings.Count(quotes, `"`)%2 != 0 {
+		return lexical.Natural{}, quotes, errors.New("query requires literal analysis")
+	}
+	analyzer := lexical.Literal()
+	natural, err := analyzer.PrepareNatural(query)
+	if err != nil {
+		return lexical.Natural{}, quotes, fmt.Errorf("analyze search query: %w", err)
+	}
+	wordless := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) }
+	// A phrase of stop words alone does not make unquoted stop words optional.
+	if len(natural.Phrases) > 0 && len(natural.Words) == 0 {
+		onlyStopWords := true
+		for _, phrase := range natural.Phrases {
+			words := strings.FieldsFunc(strings.ToLower(phrase), wordless)
+			for _, word := range words {
+				if !lexical.IsStopWord(word) {
+					onlyStopWords = false
+				}
+			}
+		}
+		if onlyStopWords {
+			var unquoted []string
+			for i, part := range strings.Split(quotes, `"`) {
+				if i%2 == 0 {
+					unquoted = append(unquoted, part)
+				}
+			}
+			prepared, _ := analyzer.PrepareNatural(strings.Join(unquoted, " "))
+			natural.Words = prepared.Words
+		}
+	}
+	return natural, quotes, nil
+}
+
+func prepareSearch(query string) (string, []string, bool) {
+	natural, quotes, err := analyzeSearch(query)
+	if err != nil {
+		return ftsQuery(query), strings.Fields(query), false
+	}
+	analyzer := lexical.Literal()
+	wordless := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) }
+	var groups, terms []string
+	typed := strings.Fields(strings.ReplaceAll(strings.ToLower(quotes), `"`, " "))
+	for _, word := range natural.Words {
+		var forms []string
+		for _, form := range word.Forms {
+			literal, _ := analyzer.PreparePhrase(form)
+			match := literal.Match
+			if slices.ContainsFunc(typed, func(t string) bool { return strings.TrimFunc(t, wordless) == form }) {
+				match += "*"
+			}
+			forms = append(forms, match)
+		}
+		groups = append(groups, "("+strings.Join(forms, " OR ")+")")
+		terms = append(terms, word.Text)
+	}
+	for _, phrase := range natural.Phrases {
+		literal, _ := analyzer.PreparePhrase(phrase)
+		groups = append(groups, literal.Match)
+		terms = append(terms, `"`+phrase+`"`)
+	}
+	return strings.Join(groups, " AND "), terms, len(natural.Phrases) > 0
+}
+
 // nameSearchCandidates leaves filtering and name-based ties to the outer
 // query. A candidate cutoff here would discard eligible equal-score names.
 func nameSearchCandidates(match string) (sqlquery.Query, error) {
@@ -2453,12 +2861,23 @@ func (s *Store) SearchPageWithOptions(
 	if err != nil {
 		return nil, false, err
 	}
-	fq := ftsQuery(query)
+	fq, _, _ := prepareSearch(query)
 	if SearchNeedsQuery(query, opts) {
 		return nil, false, ErrSearchQueryRequired
 	}
 	if fq == "" {
 		return s.searchFilterPage(ctx, limit, opts)
+	}
+	if s.postgresSchema != "" {
+		candidates, truncated, err := s.searchExplainedLexicalCandidates(ctx, query, limit, opts, false, true)
+		if err != nil {
+			return nil, false, err
+		}
+		hits := make([]SearchHit, len(candidates))
+		for i, candidate := range candidates {
+			hits[i] = SearchHit{Node: candidate.Node, Path: candidate.Path, Match: candidate.Match}
+		}
+		return hits, truncated, nil
 	}
 	nameFilterSQL, filterSQL, filterArgs := searchCandidateFiltersSQL(opts)
 	names, err := nameSearchCandidates(fq)
@@ -2593,14 +3012,28 @@ func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoB
 	return compiledQueryFragment{sql: statement, args: args}, err
 }
 
-// nameEvidenceSQL marks a filename match stale once the name changes or, for
-// a photo search, the node no longer matches the authored query.
-func nameEvidenceSQL(photoLexical compiledQueryFragment) string {
-	stale := `WHEN 'node_name' THEN source.current_name IS NOT json_extract(evidence.value,'$.node_name')`
-	if photoLexical.sql != "" {
-		stale += ` OR source.node_id NOT IN (` + photoLexical.sql + `)`
+// MaxSearchUnderPathBytes bounds folder paths before lookup or allocation.
+const MaxSearchUnderPathBytes = 16384
+
+// ErrInvalidSearchScope reports conflicting or malformed directory selectors.
+var ErrInvalidSearchScope = errors.New("invalid search directory scope")
+
+// ValidateSearchDirectoryScope validates selectors without resolving a path.
+// Clients use this same check while the daemon owns directory lookup.
+func ValidateSearchDirectoryScope(nodeID int64, path string) error {
+	if nodeID < 0 {
+		return fmt.Errorf("%w: search directory node ID must be positive", ErrInvalidSearchScope)
 	}
-	return stale
+	if path == "" {
+		return nil
+	}
+	if nodeID != 0 {
+		return fmt.Errorf("%w: under_path and under_node_id are mutually exclusive", ErrInvalidSearchScope)
+	}
+	if len(path) > MaxSearchUnderPathBytes || !strings.HasPrefix(path, "/") {
+		return fmt.Errorf("%w: under_path must start with / and be at most %d bytes", ErrInvalidSearchScope, MaxSearchUnderPathBytes)
+	}
+	return nil
 }
 
 // NormalizeSearchOptions validates scope identities and returns canonical filters.
@@ -2611,16 +3044,19 @@ func (s *Store) NormalizeSearchOptions(ctx context.Context, opts SearchOptions) 
 func (s *Store) normalizeSearchOptionsWithQuerier(
 	ctx context.Context, queryer rowQuerier, opts SearchOptions,
 ) (SearchOptions, error) {
+	if err := ValidateSearchDirectoryScope(opts.UnderNodeID, opts.UnderPath); err != nil {
+		return SearchOptions{}, err
+	}
 	if opts.PDFFilter != "" {
-		predicate, err := compilePDFFilter(ctx, opts.PDFFilter)
+		predicate, err := compilePDFFilter(ctx, opts.PDFFilter, s.postgresSchema != "")
 		if err != nil {
 			return SearchOptions{}, err
 		}
 		opts.pdfPredicate = predicate
 	}
-	if len(opts.ContentVersionIDs) > MaxSearchSourceFenceIDs {
+	if fenceLimit := s.searchSourceFenceLimit(); len(opts.ContentVersionIDs) > fenceLimit {
 		return SearchOptions{}, fmt.Errorf("search source fence exceeds %d content versions",
-			MaxSearchSourceFenceIDs)
+			fenceLimit)
 	}
 	if len(opts.ContentVersionIDs) != 0 {
 		ids := slices.Clone(opts.ContentVersionIDs)
@@ -2642,7 +3078,7 @@ func (s *Store) normalizeSearchOptionsWithQuerier(
 		// Scope validation needs the definition, not its assignment count.
 		var exists bool
 		if err := queryer.QueryRowContext(ctx,
-			`SELECT EXISTS(SELECT 1 FROM tags WHERE id=?)`, opts.TagID).Scan(&exists); err != nil {
+			`SELECT EXISTS(SELECT 1 FROM tags WHERE id=$1)`, opts.TagID).Scan(&exists); err != nil {
 			return SearchOptions{}, fmt.Errorf("search tag %q: %w", opts.TagID, err)
 		}
 		if !exists {
@@ -2654,14 +3090,26 @@ func (s *Store) normalizeSearchOptionsWithQuerier(
 		return SearchOptions{}, err
 	}
 	opts.MIMEType = normalizedMIME
-	if opts.UnderNodeID < 0 {
-		return SearchOptions{}, errors.New("search directory node ID must be positive")
-	}
-	if opts.UnderNodeID != 0 {
-		directory, err := nodeByIDQuery(ctx, queryer, opts.UnderNodeID)
+	var directory Node
+	if opts.UnderPath != "" {
+		directory, err = s.nodeByPath(ctx, queryer, opts.UnderPath)
+		if err != nil {
+			if errors.Is(err, ErrInvalidName) {
+				return SearchOptions{}, fmt.Errorf("%w: %s", ErrInvalidSearchScope, err.Error())
+			}
+			return SearchOptions{}, err
+		}
+		opts.UnderNodeID = directory.ID
+		// Canonical options retain only the resolved identity, so downstream
+		// normalization can validate them again without conflicting selectors.
+		opts.UnderPath = ""
+	} else if opts.UnderNodeID != 0 {
+		directory, err = nodeByIDQuery(ctx, queryer, opts.UnderNodeID)
 		if err != nil {
 			return SearchOptions{}, fmt.Errorf("search directory node %d: %w", opts.UnderNodeID, err)
 		}
+	}
+	if opts.UnderNodeID != 0 {
 		if directory.TrashedAt != nil {
 			return SearchOptions{}, fmt.Errorf("search directory node %d is trashed: %w",
 				opts.UnderNodeID, ErrNotFound)
@@ -2686,8 +3134,12 @@ func (s *Store) normalizeSearchOptionsWithQuerier(
 func (s *Store) searchFilterPage(
 	ctx context.Context, limit int, opts SearchOptions,
 ) ([]SearchHit, bool, error) {
-	filterSQL, args := searchFilterSQL(opts)
+	filterSQL, args := searchFilterSQL(opts, s.postgresSchema != "", 0)
 	args = append(args, limit+1)
+	limitParameter := "?"
+	if s.postgresSchema != "" {
+		limitParameter = "$" + strconv.Itoa(len(args))
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		WITH RECURSIVE page AS (
 			SELECT n.id, n.parent_id, n.name, n.modified_at
@@ -2695,7 +3147,7 @@ func (s *Store) searchFilterPage(
 			WHERE n.trashed_at IS NULL AND n.parent_id IS NOT NULL
 			  `+filterSQL+`
 			ORDER BY n.modified_at DESC, n.name, n.id
-			LIMIT ?
+			LIMIT `+limitParameter+`
 		), ancestry(node_id, id, parent_id, path) AS (
 			SELECT id, id, parent_id, name FROM page
 			UNION ALL
@@ -2738,7 +3190,7 @@ func (s *Store) searchFilterPage(
 func searchCandidateFiltersSQL(opts SearchOptions) (names, content string, args []any) {
 	tagID := opts.TagID
 	opts.TagID = ""
-	filter, args := searchFilterSQL(opts)
+	filter, args := searchFilterSQL(opts, false, 0)
 	if tagID == "" {
 		return filter, filter, args
 	}
@@ -2753,17 +3205,24 @@ func searchCandidateFiltersSQL(opts SearchOptions) (names, content string, args 
 	return names, content, append(args, tagID)
 }
 
-func searchFilterSQL(opts SearchOptions) (string, []any) {
-	return searchFilterSQLForBackend(opts, false, 0)
-}
-
-func searchFilterSQLForBackend(opts SearchOptions, postgres bool, offset int) (string, []any) {
+func searchFilterSQL(opts SearchOptions, postgres bool, offset int) (string, []any) {
 	var (
 		clauses []string
 		args    []any
 	)
+	parameter := func() string {
+		if !postgres {
+			return "?"
+		}
+		return "$" + strconv.Itoa(offset+len(args)+1)
+	}
+	dialect := metadataJSONDialect{postgres}
 	if opts.PDFFilter != "" {
-		clauses = append(clauses, "AND ("+opts.pdfPredicate.sql+")")
+		predicate := opts.pdfPredicate.sql
+		if postgres {
+			predicate = bindCompiledPostgresRead(predicate, offset)
+		}
+		clauses = append(clauses, "AND ("+predicate+")")
 		args = append(args, opts.pdfPredicate.args...)
 	}
 	if opts.SourcePresent {
@@ -2778,25 +3237,19 @@ func searchFilterSQLForBackend(opts SearchOptions, postgres bool, offset int) (s
 		if err != nil {
 			panic(err)
 		}
-		arrayRows := "SELECT value FROM json_each(?)"
-		if postgres {
-			arrayRows = "SELECT value FROM json_array_elements_text(CAST(? AS json))"
-		}
-		clauses = append(clauses, `AND cv.version_id IN (`+arrayRows+`)`)
+		clauses = append(clauses, `AND cv.version_id IN (
+			SELECT value FROM `+dialect.arrayValues(parameter())+`
+		)`)
 		args = append(args, string(encoded))
 	}
 	if opts.TagID != "" {
 		clauses = append(clauses, `AND n.id IN (
-			SELECT node_id FROM node_tags WHERE tag_id=?
+			SELECT node_id FROM node_tags WHERE tag_id=`+parameter()+`
 		)`)
 		args = append(args, opts.TagID)
 	}
 	if opts.MIMEType != "" {
-		position := "instr(cv.mime_type, ';')"
-		if postgres {
-			position = "strpos(cv.mime_type, ';')"
-		}
-		clauses = append(clauses, `AND lower(trim(CASE WHEN `+position+`=0 THEN cv.mime_type ELSE substr(cv.mime_type, 1, `+position+`-1) END))=?`)
+		clauses = append(clauses, `AND `+mimeBaseSQL(postgres, "cv.mime_type")+`=`+parameter())
 		args = append(args, opts.MIMEType)
 	}
 	if opts.UnderNodeID != 0 {
@@ -2806,7 +3259,7 @@ func searchFilterSQLForBackend(opts SearchOptions, postgres bool, offset int) (s
 		// Live directories therefore suffice and use nodes_live_children.
 		clauses = append(clauses, `AND n.parent_id IN (
 			WITH RECURSIVE directories(id) AS (
-				SELECT CAST(? AS BIGINT)
+				SELECT CAST(`+parameter()+` AS BIGINT)
 				UNION ALL
 				SELECT child.id FROM nodes child
 				JOIN directories parent ON child.parent_id=parent.id
@@ -2817,20 +3270,14 @@ func searchFilterSQLForBackend(opts SearchOptions, postgres bool, offset int) (s
 		args = append(args, opts.UnderNodeID)
 	}
 	if opts.ModifiedSince != "" {
-		clauses = append(clauses, `AND n.modified_at>=?`)
+		clauses = append(clauses, `AND n.modified_at>=`+parameter()+``)
 		args = append(args, opts.ModifiedSince)
 	}
 	if opts.ModifiedBefore != "" {
-		clauses = append(clauses, `AND n.modified_at<?`)
+		clauses = append(clauses, `AND n.modified_at<`+parameter()+``)
 		args = append(args, opts.ModifiedBefore)
 	}
-	sql := strings.Join(clauses, "\n")
-	if postgres {
-		for i := range args {
-			sql = strings.Replace(sql, "?", fmt.Sprintf("$%d", offset+i+1), 1)
-		}
-	}
-	return sql, args
+	return strings.Join(clauses, "\n"), args
 }
 
 // CollapsesPhotoDuplicates reports whether photo retrieval groups copies by content.

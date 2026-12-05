@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -17,7 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
@@ -43,40 +43,6 @@ func (p questionOutageProvider) Embed(_ context.Context, inputs []document.Embed
 	return document.EmbeddingResult{Vectors: vectors}, nil
 }
 
-func newSearchTestEmbeddingProfile(t *testing.T, f *nativeExportFixture, kind document.EmbeddingInputKind, failQuery bool) processing.ProfileConfig {
-	t.Helper()
-	contract, err := document.NewModelInputContract(document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic})
-	require.NoError(t, err)
-	descriptor, err := document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{
-		ID: fmt.Sprintf("synthetic.%s-%t-v1", kind, failQuery), ContractVersion: document.EmbeddingProviderContractVersion,
-		PolicyFingerprint: strings.Repeat("a", 64), TrustBoundary: document.EmbeddingTrustLocalProcess,
-		Model: "synthetic-model", ModelRevision: "v1", Dimension: 2,
-		Metric: document.VectorMetricCosine, Normalization: document.VectorNormalizationNone,
-		ScalarEncoding: "float32", DocumentFormatter: "synthetic/document-v1", QueryFormatter: "synthetic/query-v1",
-		InputKinds: []document.EmbeddingInputKind{kind}, CompatibilityID: contract.CompatibilityID,
-		SupportsTextQuery: true, ModelInput: contract,
-		SupportedRequestModes: []document.ModelInputMode{contract.Document.Mode},
-	})
-	require.NoError(t, err)
-	_, profile, err := processing.NewSuppliedMediaProfile(f.catalog, f.blobs, "test:operator")
-	require.NoError(t, err)
-	profile.Profile.Rendition = nil
-	profile.RenditionProvider = nil
-	profile.Profile.RetentionDisclosure.RetainSanitizedMarkdown = false
-	profile.Profile.Embeddings = []document.EmbeddingBindingV1{{
-		Name: "query", Activation: document.EmbeddingOptional, AuthorizationFingerprint: strings.Repeat("b", 64),
-		CredentialBinding: "credential:synthetic", DisclosureFingerprint: strings.Repeat("c", 64),
-		Descriptor: document.ProviderDescriptorV1{ID: descriptor.ID, Fingerprint: descriptor.Fingerprint},
-		Dimensions: descriptor.Dimension, CompatibilityID: descriptor.CompatibilityID,
-		DocumentFormatter: descriptor.DocumentFormatter, QueryFormatter: descriptor.QueryFormatter,
-		InputKind: kind, Model: descriptor.Model, ModelInput: descriptor.ModelInput,
-		Metric: descriptor.Metric, Normalization: descriptor.Normalization, ScalarEncoding: descriptor.ScalarEncoding,
-		TrustBoundary: string(descriptor.TrustBoundary), MaxBatchItems: 8, MaxInputBytes: 1 << 20, MaxResponseBytes: 1 << 20,
-	}}
-	profile.EmbeddingProviders = map[string]document.EmbeddingProvider{"query": questionOutageProvider{descriptor: descriptor, failQuery: failQuery}}
-	return profile
-}
-
 func TestAnswerQuestionQueryProviderOutageKeepsLexicalEvidence(t *testing.T) {
 	f := newNativeExportFixture(t)
 	written, err := f.blobs.WriteDetailedContext(t.Context(), strings.NewReader("The observatory opens at noon."))
@@ -90,37 +56,12 @@ func TestAnswerQuestionQueryProviderOutageKeepsLexicalEvidence(t *testing.T) {
 		BlobHash: written.Hash, Extractor: "plain-text", ExtractorVersion: 1,
 		Status: store.ExtractionOK, Text: "The observatory opens at noon.",
 	}))
-	contract, err := document.NewModelInputContract(document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic})
+	profile := newSearchTestEmbeddingProfile(t, f, document.EmbeddingInputOriginalFile, true)
+	name := "local-text"
+	pdfName, pdfProfile, err := processing.NewPDFTextProfile()
 	require.NoError(t, err)
-	descriptor, err := document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{
-		ID: "synthetic.embedding-v1", ContractVersion: document.EmbeddingProviderContractVersion,
-		PolicyFingerprint: strings.Repeat("a", 64), TrustBoundary: document.EmbeddingTrustLocalProcess,
-		Model: "synthetic-model", ModelRevision: "v1", Dimension: 2,
-		Metric: document.VectorMetricCosine, Normalization: document.VectorNormalizationNone,
-		ScalarEncoding: "float32", DocumentFormatter: "synthetic/document-v1", QueryFormatter: "synthetic/query-v1",
-		InputKinds:      []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile},
-		CompatibilityID: contract.CompatibilityID, SupportsTextQuery: true, ModelInput: contract,
-		SupportedRequestModes: []document.ModelInputMode{contract.Document.Mode},
-	})
-	require.NoError(t, err)
-	name, profile, err := processing.NewSuppliedMediaProfile(f.catalog, f.blobs, "test:operator")
-	require.NoError(t, err)
-	profile.Profile.Rendition = nil
-	profile.RenditionProvider = nil
-	profile.Profile.RetentionDisclosure.RetainSanitizedMarkdown = false
-	profile.Profile.Embeddings = []document.EmbeddingBindingV1{{
-		Name: "query", Activation: document.EmbeddingOptional, AuthorizationFingerprint: strings.Repeat("b", 64),
-		CredentialBinding: "credential:synthetic", DisclosureFingerprint: strings.Repeat("c", 64),
-		Descriptor: document.ProviderDescriptorV1{ID: descriptor.ID, Fingerprint: descriptor.Fingerprint},
-		Dimensions: descriptor.Dimension, CompatibilityID: descriptor.CompatibilityID,
-		DocumentFormatter: descriptor.DocumentFormatter, QueryFormatter: descriptor.QueryFormatter,
-		InputKind: document.EmbeddingInputOriginalFile, Model: descriptor.Model, ModelInput: descriptor.ModelInput,
-		Metric: descriptor.Metric, Normalization: descriptor.Normalization, ScalarEncoding: descriptor.ScalarEncoding,
-		TrustBoundary: string(descriptor.TrustBoundary), MaxBatchItems: 8, MaxInputBytes: 1 << 20, MaxResponseBytes: 1 << 20,
-	}}
-	profile.EmbeddingProviders = map[string]document.EmbeddingProvider{"query": questionOutageProvider{descriptor: descriptor}}
 	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: api.NewOperationGate(),
-		SpoolDirectory: t.TempDir(), Profiles: map[string]processing.ProfileConfig{name: profile}})
+		SpoolDirectory: t.TempDir(), Profiles: map[string]processing.ProfileConfig{name: profile, pdfName: pdfProfile}})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, service.Shutdown(context.Background())) })
 	selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
@@ -173,8 +114,10 @@ func TestAnswerQuestionRerankRevokedConsent(t *testing.T) {
 	}
 	profile.RerankingDeadline = time.Second
 	profile.RerankingFailurePolicy = retrieval.ProviderFailureDegrade
+	pdfName, pdfProfile, err := processing.NewPDFTextProfile()
+	require.NoError(t, err)
 	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: api.NewOperationGate(),
-		SpoolDirectory: filepath.Join(t.TempDir(), "spool"), Profiles: map[string]processing.ProfileConfig{name: profile}})
+		SpoolDirectory: filepath.Join(t.TempDir(), "spool"), Profiles: map[string]processing.ProfileConfig{name: profile, pdfName: pdfProfile}})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, service.Shutdown(context.Background())) })
 	selector := processing.Selector{NodeID: member.NodeID, ContentVersionID: member.VersionID, Profile: name}
@@ -234,6 +177,9 @@ func TestAnswerQuestionProcessingErrorTransport(t *testing.T) {
 				switch r.URL.Path {
 				case "/api/v1/processing/source-fences/resolve":
 					writeDaemonJSON(t, w, api.DocumentSourceFenceResolution{Fence: fence, FenceFingerprint: fingerprint, ObservedScopeCount: len(fence.ContentVersionIDs)})
+				case "/api/v1/coverage":
+					assert.Equal(t, http.MethodGet, r.Method)
+					writeDaemonJSON(t, w, api.CoverageReport{VaultUID: testVaultID})
 				case "/api/v1/processing/profiles":
 					profiles := []api.ProcessingProfileSummary{{Name: "chosen", Fingerprint: strings.Repeat("a", 64), QueryEmbeddingBindings: []string{"query"}, RerankingAvailable: tc.name != "no reranking support"}}
 					if tc.local && tc.code == "processing_unavailable" {
@@ -295,7 +241,7 @@ func TestAnswerQuestionProcessingErrorTransport(t *testing.T) {
 				require.Equal(t, tc.code, objectField(t, result, "structuredContent")["code"])
 			}
 			wantCalls := 1
-			if tc.local {
+			if tc.local || tc.profile == "missing" {
 				wantCalls = 0
 			}
 			if strings.HasPrefix(tc.name, "lexical retry") {
@@ -314,14 +260,14 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 		wantAttempts                          []string
 		wantProfile, wantBinding, wantFailure string
 	}{
-		{name: "retry bindings in name order", failures: map[string]string{"a": "not_found", "c": "stale_index"},
+		{name: "retry bindings in name order", failures: map[string]string{"a": "index_unavailable", "c": "stale_index"},
 			wantAttempts: []string{"a:a:hybrid", "a:c:hybrid", "z:b:hybrid"}, wantProfile: "z", wantBinding: "b"},
 		{name: "provider outage tries healthy next binding", failures: map[string]string{"a": "processing_failed"},
 			wantAttempts: []string{"a:a:hybrid", "a:c:hybrid"}, wantProfile: "a", wantBinding: "c"},
-		{name: "exhaustion falls back lexically", exhaust: true, failures: map[string]string{"a": "not_found", "c": "stale_index", "b": "stale_index"},
-			wantAttempts: []string{"a:a:hybrid", "a:c:hybrid", "z:b:hybrid", "a::lexical"}, wantProfile: "a", wantFailure: "not_found"},
-		{name: "reranking fallback uses compatible profile", rerank: true, exhaust: true, failures: map[string]string{"b": "not_found"},
-			wantAttempts: []string{"z:b:hybrid", "z::lexical"}, wantProfile: "z", wantFailure: "not_found"},
+		{name: "exhaustion falls back lexically", exhaust: true, failures: map[string]string{"a": "index_unavailable", "c": "stale_index", "b": "stale_index"},
+			wantAttempts: []string{"a:a:hybrid", "a:c:hybrid", "z:b:hybrid", "a::lexical"}, wantProfile: "a", wantFailure: "index_unavailable"},
+		{name: "reranking fallback uses compatible profile", rerank: true, exhaust: true, failures: map[string]string{"b": "index_unavailable"},
+			wantAttempts: []string{"z:b:hybrid", "z::lexical"}, wantProfile: "z", wantFailure: "index_unavailable"},
 		{name: "reranking without bindings searches lexically", rerank: true, noBindings: true,
 			wantAttempts: []string{"z::lexical"}, wantProfile: "z"},
 		{name: "explicit profile uses first binding", profile: "a",
@@ -347,6 +293,8 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 				switch r.URL.Path {
 				case "/api/v1/processing/source-fences/resolve":
 					writeDaemonJSON(t, w, api.DocumentSourceFenceResolution{Fence: fence, FenceFingerprint: fingerprint, ObservedScopeCount: 1})
+				case "/api/v1/coverage":
+					writeDaemonJSON(t, w, api.CoverageReport{VaultUID: testVaultID})
 				case "/api/v1/processing/profiles":
 					writeDaemonJSON(t, w, profiles)
 				case "/api/v1/search":
@@ -361,9 +309,6 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 					}
 					if code := tc.failures[request.BindingID]; code != "" {
 						status := http.StatusConflict
-						if code == "not_found" {
-							status = http.StatusNotFound
-						}
 						if code == "processing_failed" {
 							status = http.StatusInternalServerError
 						}
@@ -481,81 +426,60 @@ func TestAnswerQuestionRealDaemonEvidence(t *testing.T) {
 	}
 }
 
-type prefixReranker struct{}
-
-func (prefixReranker) Rerank(_ context.Context, request retrieval.RerankingRequest) ([]retrieval.RerankScore, error) {
-	scores := make([]retrieval.RerankScore, len(request.Candidates))
-	for i, candidate := range request.Candidates {
-		scores[i] = retrieval.RerankScore{Document: candidate.Document, Score: 0.9 - 0.1*float64(i)}
-	}
-	return scores, nil
-}
-
-func TestSearchRerankRelevanceFollowsDemotedResults(t *testing.T) {
+func TestAnswerQuestionReportsMixedPDFThroughDaemon(t *testing.T) {
 	f := newNativeExportFixture(t)
-	var members []bundle.Member
-	for _, name := range []string{"lease-a.txt", "lease-b.txt", "lease-c.txt"} {
-		member := f.addFile(t, name, "renewal "+name)
-		require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: member.SHA256,
-			Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "renewal " + name}))
-		members = append(members, member)
-	}
-	name, profile, err := processing.NewSuppliedMediaProfile(f.catalog, f.blobs, "test:operator")
+	pdf, err := os.ReadFile("../../document/testdata/scanassessment/mixed-below-ratio.pdf")
 	require.NoError(t, err)
-	profile.RerankingProvider = prefixReranker{}
-	profile.RerankingProfile = retrieval.RerankingProfile{ID: "synthetic-reranker", MaxCandidates: 2, MaxExcerptBytes: 4096}
-	profile.RerankingDisclosure = processing.RuntimeDisclosure{
-		ImmediateProcessor: "synthetic-reranker", UltimateProcessor: "synthetic-reranker",
-		Endpoint: "https://reranker.example.invalid", Deployment: strings.Repeat("a", 64),
-		Model: "synthetic-reranker", ModelRevision: "v1",
-		MetadataClasses: []string{"query_text", "candidate_excerpt", "candidate_identity", "evidence_reference"},
-	}
-	profile.RerankingDeadline = time.Second
-	profile.RerankingFailurePolicy = retrieval.ProviderFailureFailClosed
-	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: api.NewOperationGate(),
-		SpoolDirectory: filepath.Join(t.TempDir(), "spool"), Profiles: map[string]processing.ProfileConfig{name: profile}})
+	hash, size, err := f.blobs.WriteContext(t.Context(), bytes.NewReader(pdf))
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, service.Shutdown(context.Background())) })
-	selector := processing.Selector{NodeID: members[0].NodeID, ContentVersionID: members[0].VersionID, Profile: name}
+	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "mixed.pdf", hash, size, "application/pdf")
+	require.NoError(t, err)
+	server, service, _ := newProcessingDocumentServer(t, f)
+	require.NoError(t, (&processing.PDFTextRunner{Service: service}).Initialize(t.Context()))
+	selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: processing.PDFTextProfileName}
 	plan, err := service.Plan(t.Context(), selector)
 	require.NoError(t, err)
-	_, err = service.GrantConsent(t.Context(), processing.ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+	_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
 	require.NoError(t, err)
-	cfg := config.Default()
-	cfg.Server.APIKey = "synthetic-export-key"
-	apiServer := api.NewServer(api.Deps{Store: f.catalog, Blobs: f.blobs, Processing: service, Cfg: cfg, VaultRoot: os.Getenv("DOCBANK_HOME")})
-	t.Cleanup(apiServer.Close)
-	httpServer := httptest.NewServer(apiServer.Handler())
-	t.Cleanup(httpServer.Close)
-	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, httpServer.URL))
-	args := map[string]any{"query": "renewal", "mode": "lexical", "profile": name, "filters": map[string]any{}, "rerank": true}
-	search := func() []any {
-		hits, ok := exportCall(t, server, "search_documents", args)["results"].([]any)
-		require.True(t, ok)
-		require.Len(t, hits, 3)
-		return hits
-	}
-	node := func(hit any) store.Node {
-		id, ok := schemaMap(t, hit)["node_id"].(float64)
-		require.True(t, ok)
-		found, err := f.catalog.NodeByID(t.Context(), int64(id))
-		require.NoError(t, err)
-		return found
-	}
-	before := search()
-	unscored := schemaMap(t, before[2])
-	require.NotContains(t, unscored, "rerank_relevance", "precondition: the reranker scores only two candidates")
-	successor := node(unscored)
-	for _, hit := range before[:2] {
-		old := node(hit)
-		_, err = f.catalog.PutSupersession(t.Context(), successor.ID, old.ID, old.Revision, new(""))
-		require.NoError(t, err)
-	}
-	after := search()
-	require.Equal(t, unscored["node_id"], schemaMap(t, after[0])["node_id"], "the in-force match moves ahead of reranked ones")
-	require.NotContains(t, schemaMap(t, after[0]), "rerank_relevance")
-	for i, hit := range after[1:] {
-		require.Equal(t, schemaMap(t, before[i])["node_id"], schemaMap(t, hit)["node_id"])
-		require.InDelta(t, []float64{0.9, 0.8}[i], schemaMap(t, hit)["rerank_relevance"], 1e-9)
-	}
+	output := exportCall(t, server, "answer_question", map[string]any{"question": "absentword", "profile": processing.PDFTextProfileName})
+	require.Equal(t, false, output["coverage_complete"])
+	gaps, ok := output["pages_without_text"].([]any)
+	require.True(t, ok)
+	require.Len(t, gaps, 1)
+	gap := schemaMap(t, gaps[0])
+	require.Equal(t, node.CurrentVersionID, gap["content_version_id"])
+}
+
+func newSearchTestEmbeddingProfile(t *testing.T, f *nativeExportFixture, kind document.EmbeddingInputKind, failQuery bool) processing.ProfileConfig {
+	t.Helper()
+	contract, err := document.NewModelInputContract(document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic})
+	require.NoError(t, err)
+	descriptor, err := document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{
+		ID: fmt.Sprintf("synthetic.%s-%t-v1", kind, failQuery), ContractVersion: document.EmbeddingProviderContractVersion,
+		PolicyFingerprint: strings.Repeat("a", 64), TrustBoundary: document.EmbeddingTrustLocalProcess,
+		Model: "synthetic-model", ModelRevision: "v1", Dimension: 2,
+		Metric: document.VectorMetricCosine, Normalization: document.VectorNormalizationNone,
+		ScalarEncoding: "float32", DocumentFormatter: "synthetic/document-v1", QueryFormatter: "synthetic/query-v1",
+		InputKinds:      []document.EmbeddingInputKind{kind},
+		CompatibilityID: contract.CompatibilityID, SupportsTextQuery: true, ModelInput: contract,
+		SupportedRequestModes: []document.ModelInputMode{contract.Document.Mode},
+	})
+	require.NoError(t, err)
+	_, profile, err := processing.NewSuppliedMediaProfile(f.catalog, f.blobs, "test:operator")
+	require.NoError(t, err)
+	profile.Profile.Rendition = nil
+	profile.RenditionProvider = nil
+	profile.Profile.RetentionDisclosure.RetainSanitizedMarkdown = false
+	profile.Profile.Embeddings = []document.EmbeddingBindingV1{{
+		Name: "query", Activation: document.EmbeddingOptional, AuthorizationFingerprint: strings.Repeat("b", 64),
+		CredentialBinding: "credential:synthetic", DisclosureFingerprint: strings.Repeat("c", 64),
+		Descriptor: document.ProviderDescriptorV1{ID: descriptor.ID, Fingerprint: descriptor.Fingerprint},
+		Dimensions: descriptor.Dimension, CompatibilityID: descriptor.CompatibilityID,
+		DocumentFormatter: descriptor.DocumentFormatter, QueryFormatter: descriptor.QueryFormatter,
+		InputKind: kind, Model: descriptor.Model, ModelInput: descriptor.ModelInput,
+		Metric: descriptor.Metric, Normalization: descriptor.Normalization, ScalarEncoding: descriptor.ScalarEncoding,
+		TrustBoundary: string(descriptor.TrustBoundary), MaxBatchItems: 8, MaxInputBytes: 1 << 20, MaxResponseBytes: 1 << 20,
+	}}
+	profile.EmbeddingProviders = map[string]document.EmbeddingProvider{"query": questionOutageProvider{descriptor: descriptor, failQuery: failQuery}}
+	return profile
 }

@@ -10,7 +10,7 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-func (service *Service) applyValidity(ctx context.Context, results []retrieval.Result, scope store.SearchOptions, asOf string) ([]retrieval.Result, error) {
+func (service *Service) resolveValidity(ctx context.Context, results []retrieval.Result, scope store.SearchOptions, asOf string) ([]retrieval.Result, error) {
 	ids := make([]int64, len(results))
 	for i, r := range results {
 		ids[i] = r.Document.NodeID
@@ -19,8 +19,14 @@ func (service *Service) applyValidity(ctx context.Context, results []retrieval.R
 	if err != nil {
 		return nil, err
 	}
+	kept := results[:0]
 	for i := range results {
 		r := &results[i]
+		if _, ok := declarations[r.Document.NodeID]; !ok {
+			continue
+		}
+		kept = append(kept, *r)
+		r = &kept[len(kept)-1]
 		r.Validity = nil
 		n := declarations[r.Document.NodeID]
 		if !n.Declared {
@@ -32,9 +38,11 @@ func (service *Service) applyValidity(ctx context.Context, results []retrieval.R
 		}
 		state, _ := document.EvaluateValidity(asOf, n.Window, starts)
 		v := &retrieval.ResultValidity{State: state, EffectiveFrom: n.Window.From, EffectiveTo: n.Window.To, SupersededBy: []retrieval.ValiditySuccessor{}}
-		for _, next := range n.Successors {
-			if next.EffectiveFrom == "" || next.EffectiveFrom <= asOf {
-				v.SupersededBy = append(v.SupersededBy, retrieval.ValiditySuccessor{NodeID: next.NodeID, Path: next.Path, EffectiveFrom: next.EffectiveFrom})
+		if state != document.ValidityCurrent {
+			for _, next := range n.Successors {
+				if next.EffectiveFrom == "" || next.EffectiveFrom <= asOf {
+					v.SupersededBy = append(v.SupersededBy, retrieval.ValiditySuccessor{NodeID: next.NodeID, Path: next.Path, EffectiveFrom: next.EffectiveFrom})
+				}
 			}
 		}
 		r.Validity = v
@@ -49,5 +57,17 @@ func (service *Service) applyValidity(ctx context.Context, results []retrieval.R
 	for i := range results {
 		results[i].Rank = i + 1
 	}
-	return results, nil
+	return kept, nil
+}
+
+func (service *Service) applyValidity(ctx context.Context, report *retrieval.Report, scope store.SearchOptions, asOf string) error {
+	results, err := service.resolveValidity(ctx, report.Results, scope, asOf)
+	if err != nil {
+		return err
+	}
+	if len(results) != len(report.Results) {
+		report.Truncated = true
+	}
+	report.Results = results
+	return nil
 }
