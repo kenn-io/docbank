@@ -1170,6 +1170,7 @@ func idleWatch(ctx context.Context, t *api.ActivityTracker, timeout time.Duratio
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			quiet := !wasActive && t.IdleFor() >= timeout && localTextIdle(ctx, t, timeout, pending, logger)
 			active := working()
 			if active || wasActive {
 				t.Begin()
@@ -1177,7 +1178,7 @@ func idleWatch(ctx context.Context, t *api.ActivityTracker, timeout time.Duratio
 				wasActive = active
 				continue
 			}
-			if t.IdleFor() >= timeout && localTextIdle(ctx, t, timeout, pending, logger) {
+			if quiet {
 				logger.Info("idle timeout reached, shutting down", "idle", timeout.String())
 				stop()
 				return

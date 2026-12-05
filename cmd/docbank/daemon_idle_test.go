@@ -24,6 +24,21 @@ import (
 
 func noPendingLocalText(context.Context) (bool, error) { return false, nil }
 
+func TestIdleWatchSeesWorkStartingDuringPendingCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var working atomic.Bool
+		var stops atomic.Int64
+		go idleWatch(t.Context(), api.NewActivityTracker(), time.Minute, slog.New(slog.DiscardHandler), func(context.Context) (bool, error) {
+			working.Store(true)
+			return false, nil
+		}, working.Load, func() { stops.Add(1) })
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.True(t, working.Load())
+		require.Zero(t, stops.Load())
+	})
+}
+
 func TestIdleWatchStopsDaemonAfterQuietTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tracker := api.NewActivityTracker()
