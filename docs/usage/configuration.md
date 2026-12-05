@@ -122,6 +122,12 @@ disclosure fingerprints. See the
 [Mistral](../configuration.md#document-ocr-with-mistral) configuration
 references for details.
 
+To convert on a separate operator machine with durable recovery, select the
+`docbank-worker-document/v1` or `docbank-worker-asr/v1` contract instead. Both
+require the authenticated conversion worker, its bounded inputs, and
+`trust_boundary = "operator_network"`. See
+[Route a Docbank profile to the worker](conversion-worker.md#route-a-docbank-profile-to-the-worker).
+
 The embedded Go API follows the same boundary. You pass provider values and
 their secret handling directly through `ProcessingOptions`, while
 `document.ProcessingProfileV1` remains immutable non-secret policy. Any caller

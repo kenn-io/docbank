@@ -816,8 +816,9 @@ can reconcile after fresh consent with one new provider call per photo.
 ### Document conversion with Docling
 
 For a separately run gateway with durable input and repeatable result storage,
-see [Run a bounded conversion worker](usage/conversion-worker.md). Its stable-key
-protocol is separate from a native Docling endpoint.
+see [Run a bounded conversion worker](usage/conversion-worker.md). Its
+`docbank-worker-document/v1` and `docbank-worker-asr/v1` profiles use a
+stable-key protocol that is separate from a native Docling endpoint.
 
 The daemon can send an original PDF, PPTX, XLSX, plain text, Markdown, PNG, or
 JPEG to your Docling Serve deployment and retain searchable Markdown. Add a

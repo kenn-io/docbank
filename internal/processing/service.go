@@ -2773,6 +2773,11 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 		}
 	}
 inspected:
+	// Keep the inspection policy and its sealed bytes unchanged for admitted work.
+	if capability.Eligible && profile.portable.Rendition.AdapterContract == document.WorkerASRAdapter &&
+		capability.MediaFamily == "audio" && capability.Measurements.DurationMS > time.Hour.Milliseconds() {
+		capability.Eligible, capability.Reason = false, "worker_audio_duration_exceeded"
+	}
 	if capability.Eligible && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
 	}) {
