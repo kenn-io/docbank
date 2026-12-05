@@ -2597,6 +2597,7 @@ var backendSuites = []backendSuite{
 			checkSupersessionLifecycle(t, newPostgresQueryStore(t))
 		}},
 		{"SupersessionMetadataGraphValidation", nil, checkSupersessionMetadataGraphValidationPostgres},
+		{"SupersessionRequeuesPhotoExport", checkSupersessionRequeuesPhotoExportSQLite, checkSupersessionRequeuesPhotoExportPostgres},
 		{"DocumentNegativeSize", nil, checkDocumentNegativeSizePostgres},
 		{"DocumentPhotoMaintenance", nil, checkDocumentPhotoMaintenancePostgres},
 		{"DocumentSidecarWork", nil, checkDocumentSidecarWorkPostgres},
