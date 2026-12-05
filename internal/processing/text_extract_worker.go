@@ -78,26 +78,34 @@ func NewTextExtractWorker(
 // and then watches for newly admitted versions until the daemon stops.
 func (w *TextExtractWorker) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
-	if batched, ok := w.catalog.(batchedTextExtractCatalog); ok {
-		if err := batched.SeedTextExtractionQueueBatched(
-			ctx, TextExtractorName, TextExtractorVersion, w.seedBatchSize, w.mutate,
-		); err != nil {
-			return err
-		}
-	} else if err := w.mutate(ctx, func() error {
-		return w.catalog.SeedTextExtractionQueue(
-			ctx, TextExtractorName, TextExtractorVersion,
-		)
-	}); err != nil {
-		return err
-	}
 	// found records whether any scan since the last wait processed work.
 	found := false
+	seeded := false
+	delay := w.interval
 	for {
-		processed, err := w.ScanOnce(ctx)
-		if err != nil {
-			return err
+		var processed int
+		var err error
+		if !seeded {
+			if batched, ok := w.catalog.(batchedTextExtractCatalog); ok {
+				err = batched.SeedTextExtractionQueueBatched(ctx, TextExtractorName, TextExtractorVersion, w.seedBatchSize, w.mutate)
+			} else {
+				err = w.mutate(ctx, func() error {
+					return w.catalog.SeedTextExtractionQueue(ctx, TextExtractorName, TextExtractorVersion)
+				})
+			}
+			seeded = err == nil
 		}
+		if err == nil {
+			processed, err = w.ScanOnce(ctx)
+		}
+		if err != nil {
+			if err := waitRetry(ctx, err, &delay); err != nil {
+				return err
+			}
+			continue
+		}
+		jobs.ReportError(ctx, nil)
+		delay = w.interval
 		found = found || processed > 0
 		if processed == textExtractBatchSize {
 			continue
