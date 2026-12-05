@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
@@ -80,6 +82,61 @@ func TestVectorIndexRebuildWaitsForMaintenanceAdmission(t *testing.T) {
 func TestVectorIndexWorkerRetiresTrashedSource(t *testing.T) {
 	t.Parallel()
 	checkVectorIndexWorkerRetiresTrashedSource(t, newPublicationFixture)
+}
+
+func TestVectorIndexWorkerEmptySpaceAllowsIdleAndRecovers(t *testing.T) {
+	t.Parallel()
+	fixture, _, embedding, _ := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
+	_, err := embedding.ScanOnce(t.Context())
+	require.NoError(t, err)
+	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
+	require.NoError(t, err)
+	require.Len(t, spaces, 1)
+	worker, err := NewIndexWorker(IndexWorkerConfig{
+		Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "index-worker", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Second,
+		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
+		},
+	})
+	require.NoError(t, err)
+	_, err = worker.Rebuild(t.Context(), spaces[0])
+	require.NoError(t, err)
+	node, _, err := fixture.catalog.TrashPath(t.Context(), "/synthetic.png")
+	require.NoError(t, err)
+	synctest.Test(t, func(t *testing.T) {
+		entered, release := make(chan struct{}), make(chan struct{})
+		var enteredOnce sync.Once
+		mutate := worker.mutate
+		worker.mutate = func(ctx context.Context, fn func() error) error {
+			enteredOnce.Do(func() { close(entered) })
+			select {
+			case <-release:
+				return mutate(ctx, fn)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		supervisor := jobs.New(t.Context(), nil)
+		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
+		require.NoError(t, supervisor.StartWorker("vector-index", worker.Run))
+		<-entered
+		require.Zero(t, supervisor.WorkIdleFor(), "retirement is in progress")
+		close(release)
+		synctest.Wait()
+		_, err := fixture.catalog.ActiveVectorIndexHead(t.Context(), spaces[0])
+		require.ErrorIs(t, err, store.ErrNotFound)
+		require.Zero(t, supervisor.WorkIdleFor(), "retirement restarts the idle window")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Positive(t, supervisor.WorkIdleFor(), "empty scans leave the window running")
+		_, _, err = fixture.catalog.Restore(t.Context(), node.ID, store.UnconditionalRev)
+		require.NoError(t, err)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		_, err = fixture.catalog.ActiveVectorIndexHead(t.Context(), spaces[0])
+		require.NoError(t, err)
+		require.Zero(t, supervisor.WorkIdleFor(), "rebuilding restarts the idle window")
+	})
 }
 
 func checkVectorIndexWorkerRetiresTrashedSource(t *testing.T, makeFixture publicationFixtureFactory) {

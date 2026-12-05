@@ -533,7 +533,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 					return false, nil
 				}
 				return v.pendingIdle(ctx)
-			}, stop)
+			}, jobSupervisor.WorkIdleFor, stop)
 			return nil
 		}); err != nil {
 			return fmt.Errorf("starting idle-timeout job: %w", err)
@@ -899,14 +899,16 @@ func startRetentionMaintenance(
 		defer ticker.Stop()
 		for {
 			jobs.ReportBusy(ctx, true)
+			var removed int64
 			if err := gate.MutateContext(ctx, func() error {
-				_, preflightErr := s.ExpirePackagePreflights(ctx, "")
-				_, storageErr := s.PruneExpiredStorageOperations(ctx, time.Now())
+				preflights, preflightErr := s.ExpirePackagePreflights(ctx, "")
+				storage, storageErr := s.PruneExpiredStorageOperations(ctx, time.Now())
+				removed = preflights + storage
 				return errors.Join(preflightErr, storageErr)
 			}); err != nil && !errors.Is(err, context.Canceled) {
 				logger.Warn("retention maintenance failed", "error", err)
 			}
-			jobs.ReportBusy(ctx, false)
+			jobs.ReportIdle(ctx, removed > 0)
 			// The pass reported busy, so it parks without a found flag.
 			settle, resume := jobs.Park(ctx, false)
 			select {
@@ -1017,8 +1019,9 @@ func waitForCheckoutValidation(ctx context.Context, check func(context.Context) 
 	jobs.ReportBusy(ctx, false)
 	return ingest.WaitForCheckoutSeparation(ctx, func(ctx context.Context) error {
 		jobs.ReportBusy(ctx, true)
-		defer jobs.ReportBusy(ctx, false)
-		return check(ctx)
+		err := check(ctx)
+		jobs.ReportIdle(ctx, err == nil)
+		return err
 	}, func(err error) {
 		logger.Warn("checkout path validation is waiting", "error", err)
 	})
@@ -1157,7 +1160,7 @@ func listenWebOriginWithIdentity(
 // idleWatch exits an auto-started daemon after a fully quiet window so
 // spawned daemons don't accumulate. Foreground `daemon run` never idles out.
 func idleWatch(ctx context.Context, t *api.ActivityTracker, timeout time.Duration,
-	logger *slog.Logger, pending func(context.Context) (bool, error), stop func()) {
+	logger *slog.Logger, pending func(context.Context) (bool, error), workIdleFor func() time.Duration, stop func()) {
 	jobs.ReportBusy(ctx, false)
 	// Clamp the poll interval: NewTicker panics on a non-positive duration,
 	// and a pathologically small configured timeout must not spin.
@@ -1169,7 +1172,7 @@ func idleWatch(ctx context.Context, t *api.ActivityTracker, timeout time.Duratio
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if t.IdleFor() >= timeout && localTextIdle(ctx, t, timeout, pending, logger) {
+			if t.IdleFor() >= timeout && localTextIdle(ctx, t, timeout, pending, logger) && workIdleFor() >= timeout {
 				logger.Info("idle timeout reached, shutting down", "idle", timeout.String())
 				stop()
 				return

@@ -2,10 +2,51 @@ package store
 
 import (
 	"encoding/json/v2"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestPendingMailboxJobs(t *testing.T) {
+	t.Parallel()
+	for _, backend := range []struct {
+		name string
+		open func(*testing.T) *Store
+	}{{"sqlite", newTestStore}, {"postgres", newPostgresQueryStore}} {
+		t.Run(backend.name, func(t *testing.T) {
+			s := backend.open(t)
+			ctx := t.Context()
+			check := func(want bool) {
+				t.Helper()
+				pending, err := s.PendingMailboxJobs(ctx)
+				require.NoError(t, err)
+				require.Equal(t, want, pending)
+			}
+			check(false)
+			for i := range 3 {
+				owner := fmt.Sprintf("owner-%d", i)
+				req := MailboxContainerRequest{ID: fmt.Sprintf("source-%d", i), Owner: owner, SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
+				_, err := s.BeginMailboxContainer(ctx, req)
+				require.NoError(t, err)
+				require.NoError(t, s.RecordRenditionBlob(ctx, req.SHA256, 3, BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
+				require.NoError(t, s.PutMailboxChunk(ctx, owner, req.ID, MailboxChunk{Index: 0, SHA256: req.SHA256, Size: 3}))
+				_, err = s.SealMailboxContainer(ctx, owner, req.ID, req.SHA256, 3)
+				require.NoError(t, err)
+				_, err = s.BeginMailboxJob(ctx, owner, MailboxJobRequest{ID: fmt.Sprintf("job-%d", i), ContainerID: req.ID, ContainerSHA256: req.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
+				require.NoError(t, err)
+				check(i < 2)
+				if i < 2 {
+					_, err = s.ClaimMailboxJob(ctx)
+					require.NoError(t, err)
+					check(false)
+				}
+			}
+			require.NoError(t, s.ResetMailboxClaims(ctx))
+			check(true)
+		})
+	}
+}
 
 func TestMailboxJobClaimCheckpointCancellationAndContinuation(t *testing.T) {
 	t.Parallel()

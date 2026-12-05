@@ -409,6 +409,29 @@ func TestIndexWorkerScanRecoversWhenMissingPayloadReturns(t *testing.T) {
 	require.Empty(t, catalog.recordedUnavailable, "recovered coverage must clear the unavailable report")
 }
 
+func TestIndexWorkerUnavailablePayloadAllowsIdle(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		catalog, _ := newIndexCatalogFixture(t)
+		catalog.unavailable[catalog.source.Members[0].PayloadBlobHash] = true
+		worker := newIndexWorkerForTest(t, catalog)
+		worker.idleDelay = time.Minute
+		supervisor := jobs.New(t.Context(), nil)
+		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
+		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
+		time.Sleep(30 * time.Minute)
+		synctest.Wait()
+		require.Greater(t, catalog.readCalls, 1)
+		require.Len(t, catalog.recordedUnavailable, 1)
+		require.GreaterOrEqual(t, supervisor.WorkIdleFor(), 30*time.Minute, "unavailable payload polls must allow the idle timeout")
+		delete(catalog.unavailable, catalog.source.Members[0].PayloadBlobHash)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.NotEmpty(t, catalog.active.ID)
+		require.Zero(t, supervisor.WorkIdleFor(), "a successful rebuild resets the idle window")
+	})
+}
+
 func (c *fakeIndexCatalog) ActiveVectorIndexHead(_ context.Context, space string) (store.VectorIndexHead, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
