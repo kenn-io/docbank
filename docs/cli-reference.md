@@ -1485,10 +1485,11 @@ server. See [Local text search](usage/document-processing.md#set-up-local-text-s
 Pass `--dry-run --json` together to preview setup without running it. The
 output is `{"available":true,"lanes":[...]}`, with one entry per current or
 newly selected lane: `profile`, `binding`, `input_kind`,
-`provider`, `model`, `endpoint` (without credentials), `dimensions`, `existing`, `moves`,
-and `reason`. A managed local endpoint uses the running server address, or `managed://kit-embed/<mode>` when no server can be discovered.
-`existing` is `true` for a saved binding and `false` for a proposed binding. `moves` is `true` when setup changes the binding or moves part of
-its content to a new binding. An unchanged binding has `moves: false` and a
+`provider`, `model`, `endpoint` (without credentials), `dimensions`,
+`existing`, `moves`, and `reason`. A managed local endpoint uses the running server address, or `managed://kit-embed/<mode>` when no server can be discovered.
+`existing` is `true` for a saved binding and `false` for a proposed binding.
+`moves` is `true` when setup changes the binding or moves part of its content to
+a new binding. An unchanged binding has `moves: false` and a
 reason; setup may still rebuild its vectors. A partly moving lane has
 `moves: true` and names what its provider keeps, such as the GIFs Voyage keeps.
 The report also lists the new binding. When setup would refuse, the report

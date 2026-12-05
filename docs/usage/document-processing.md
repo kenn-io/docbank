@@ -68,8 +68,10 @@ command. It lists each current or newly selected embedding lane, with its
 provider, model, endpoint without credentials, and dimensions. A managed local
 endpoint uses the running server address, or `managed://kit-embed/<mode>` when
 no server can be discovered. A lane is
-one binding of a profile, such as text chunks or original media. `existing` is `true` for a saved binding and `false` for a proposed binding. `moves` is `true` when setup changes the binding or moves part of its
-content to a new binding. A lane that keeps its binding has `moves: false` and
+one binding of a profile, such as text chunks or original media. `existing` is
+`true` for a saved binding and `false` for a proposed binding. `moves` is `true`
+when setup changes the binding or moves part of its content to a new binding.
+A lane that keeps its binding has `moves: false` and
 a reason, such as missing consent or an input kind the server doesn't serve.
 Setup may still rebuild vectors for an unchanged binding. A partly moving Voyage
 media lane has `moves: true` and names the files Voyage keeps. The report also
