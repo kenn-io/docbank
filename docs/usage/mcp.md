@@ -508,6 +508,8 @@ The [PDF evidence reference](../architecture/source-metadata.md#pdf-evidence)
 defines its seven fields and omission rules. Missing observations mean unknown;
 PDF evidence that hasn't been extracted omits `pdf_facts` entirely.
 
+<a id="download-originals"></a>
+
 ## Resources and rendition windows
 
 `resources/list` is intentionally empty. `list_documents`,
@@ -671,6 +673,10 @@ lease. The full [HTTP contract](../architecture/http-api.md#retained-text-sectio
 owns fields, limits and errors. Neither page hashes nor a saved citation prove
 that provider text quotes the original file verbatim.
 
+<a id="prepare-a-retained-pdf-for-review"></a>
+<a id="resolve-explicit-pdf-masks"></a>
+<a id="deliver-a-reviewed-pdf-without-bates-numbers"></a>
+
 ## Optional processing start
 
 Start a process with the additional tool only when the agent is allowed to
@@ -711,6 +717,8 @@ initial `processing_outcome_unknown` result contains no job ID, so its outcome
 cannot be reconciled through MCP. Do not retry it blindly, because MCP has no
 job lookup for that case.
 
+<a id="publish-a-reserved-numbered-pdf"></a>
+
 ## Recover numbered PDFs
 
 Use `find_bates_exports` to find a retained delivery by an exact Bates label.
@@ -727,6 +735,8 @@ Full download verification requires the three review files through
 `bates export download`; the MCP export tool does not accept them. See
 [Numbered delivery](document-processing.md#deliver-one-reviewed-pdf-with-bates-numbers)
 for retention consent and verification scope.
+
+<a id="export-a-reviewed-recipient-zip"></a>
 
 ## Optional package writes
 
