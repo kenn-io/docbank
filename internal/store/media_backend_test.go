@@ -196,7 +196,7 @@ func checkMediaSnapshotsPostgres(t *testing.T) {
 			require.NoError(t, err)
 			var cfg *pgx.ConnConfig
 			err = conn.Raw(func(raw any) error {
-				pg, ok := raw.(*stdlib.Conn)
+				pg, ok := raw.(interface{ Conn() *pgx.Conn })
 				if !ok {
 					return fmt.Errorf("unexpected PostgreSQL connection %T", raw)
 				}

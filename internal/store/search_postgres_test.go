@@ -116,7 +116,7 @@ func checkLexicalExcerptsSnapshotPostgres(t *testing.T) {
 	require.NoError(t, err)
 	var cfg *pgx.ConnConfig
 	err = conn.Raw(func(raw any) error {
-		driver, ok := raw.(*stdlib.Conn)
+		driver, ok := raw.(interface{ Conn() *pgx.Conn })
 		require.True(t, ok)
 		cfg = driver.Conn().Config().Copy()
 		return nil

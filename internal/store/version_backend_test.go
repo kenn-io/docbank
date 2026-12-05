@@ -136,7 +136,7 @@ func checkContentVersionSnapshotPostgres(t *testing.T) {
 	require.NoError(t, err)
 	var config *pgx.ConnConfig
 	err = conn.Raw(func(driverConn any) error {
-		pgConn, ok := driverConn.(*stdlib.Conn)
+		pgConn, ok := driverConn.(interface{ Conn() *pgx.Conn })
 		require.True(t, ok)
 		config = pgConn.Conn().Config().Copy()
 		return nil

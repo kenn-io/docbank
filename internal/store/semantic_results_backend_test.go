@@ -136,7 +136,7 @@ func checkSemanticResolutionSnapshotPostgres(t *testing.T) {
 	require.NoError(t, err)
 	var config *pgx.ConnConfig
 	require.NoError(t, connection.Raw(func(raw any) error {
-		pg, ok := raw.(*stdlib.Conn)
+		pg, ok := raw.(interface{ Conn() *pgx.Conn })
 		require.True(t, ok)
 		config = pg.Conn().Config().Copy()
 		return nil
