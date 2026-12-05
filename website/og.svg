@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title desc">
+  <title id="title">Docbank — Agent-native document system of record</title>
+  <desc id="desc">Open-source, local-first document vault for people, applications, and agents at docbank.ai.</desc>
+  <defs>
+    <pattern id="dot-grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1.2" fill="#12312a"/>
+    </pattern>
+    <radialGradient id="ambient-glow" cx="50%" cy="30%" r="54%">
+      <stop offset="0%" stop-color="#41d7bd" stop-opacity="0.11"/>
+      <stop offset="55%" stop-color="#41d7bd" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#41d7bd" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="mark-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#41d7bd" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#41d7bd" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect width="1200" height="630" fill="#071411"/>
+  <rect width="1200" height="630" fill="url(#dot-grid)"/>
+  <rect width="1200" height="630" fill="url(#ambient-glow)"/>
+
+  <!-- Flanking architectural bus traces (outer 1.91:1 wings; single clean axis line crosses x=285 and x=915) -->
+  <g fill="none" stroke="#25473f" stroke-width="1.75">
+    <path d="M244 175h12q12 0 12 12v116q0 12 12 12"/>
+    <path d="M244 455h12q12 0 12-12V327q0-12 12-12"/>
+    <path d="M956 175h-12q-12 0-12 12v116q0 12-12 12"/>
+    <path d="M956 455h-12q-12 0-12-12V327q0-12-12-12"/>
+  </g>
+  <g fill="none" stroke="#2e574c" stroke-width="2">
+    <path d="M244 315h74"/>
+    <path d="M882 315h74"/>
+  </g>
+
+  <!-- Left wing: abstract versioned source records (strictly outside x=285..915) -->
+  <g fill="#0c1e1a" stroke="#1e3d35" stroke-width="1.5">
+    <rect x="64" y="132" width="180" height="86" rx="6"/>
+    <rect x="64" y="272" width="180" height="86" rx="6"/>
+    <rect x="64" y="412" width="180" height="86" rx="6"/>
+  </g>
+  <g>
+    <rect x="82" y="152" width="10" height="10" rx="2" fill="#41d7bd" opacity="0.7"/>
+    <rect x="102" y="154" width="76" height="6" rx="3" fill="#25473f"/>
+    <rect x="82" y="175" width="142" height="5" rx="2.5" fill="#18332c"/>
+    <rect x="82" y="190" width="112" height="5" rx="2.5" fill="#18332c"/>
+
+    <rect x="82" y="292" width="10" height="10" rx="2" fill="#41d7bd" opacity="0.9"/>
+    <rect x="102" y="294" width="92" height="6" rx="3" fill="#2e574c"/>
+    <rect x="82" y="315" width="136" height="5" rx="2.5" fill="#1c3b33"/>
+    <rect x="82" y="330" width="98" height="5" rx="2.5" fill="#18332c"/>
+
+    <rect x="82" y="432" width="10" height="10" rx="2" fill="#41d7bd" opacity="0.7"/>
+    <rect x="102" y="434" width="68" height="6" rx="3" fill="#25473f"/>
+    <rect x="82" y="455" width="144" height="5" rx="2.5" fill="#18332c"/>
+    <rect x="82" y="470" width="124" height="5" rx="2.5" fill="#18332c"/>
+  </g>
+
+  <!-- Right wing: abstract search, export, and agent outputs (strictly outside x=285..915) -->
+  <g fill="#0c1e1a" stroke="#1e3d35" stroke-width="1.5">
+    <rect x="956" y="132" width="180" height="86" rx="6"/>
+    <rect x="956" y="272" width="180" height="86" rx="6"/>
+    <rect x="956" y="412" width="180" height="86" rx="6"/>
+  </g>
+  <g>
+    <rect x="974" y="152" width="10" height="10" rx="2" fill="#41d7bd" opacity="0.7"/>
+    <rect x="994" y="154" width="84" height="6" rx="3" fill="#25473f"/>
+    <rect x="974" y="175" width="138" height="5" rx="2.5" fill="#18332c"/>
+    <rect x="974" y="190" width="104" height="5" rx="2.5" fill="#18332c"/>
+
+    <rect x="974" y="292" width="10" height="10" rx="2" fill="#41d7bd" opacity="0.9"/>
+    <rect x="994" y="294" width="96" height="6" rx="3" fill="#2e574c"/>
+    <rect x="974" y="315" width="144" height="5" rx="2.5" fill="#1c3b33"/>
+    <rect x="974" y="330" width="116" height="5" rx="2.5" fill="#18332c"/>
+
+    <rect x="974" y="432" width="10" height="10" rx="2" fill="#41d7bd" opacity="0.7"/>
+    <rect x="994" y="434" width="72" height="6" rx="3" fill="#25473f"/>
+    <rect x="974" y="455" width="132" height="5" rx="2.5" fill="#18332c"/>
+    <rect x="974" y="470" width="118" height="5" rx="2.5" fill="#18332c"/>
+  </g>
+
+  <!-- Central focal vault panel inside the 630x630 safe square (x=285..915) -->
+  <rect x="318" y="44" width="564" height="542" rx="10" fill="#102822" stroke="#2e574c" stroke-width="1.5"/>
+
+  <!-- Signature corner brackets -->
+  <g fill="none" stroke="#41d7bd" stroke-width="3" stroke-linecap="round">
+    <path d="M318 68v-14q0-10 10-10h14"/>
+    <path d="M858 44h14q10 0 10 10v14"/>
+    <path d="M318 562v14q0 10 10 10h14"/>
+    <path d="M858 586h14q10 0 10-10v-14"/>
+  </g>
+
+  <!-- Axis junction dots -->
+  <g fill="#41d7bd" stroke="#071411" stroke-width="2">
+    <circle cx="318" cy="315" r="4.5"/>
+    <circle cx="882" cy="315" r="4.5"/>
+  </g>
+
+  <!-- Docbank vault mark (from website/favicon.svg) -->
+  <circle cx="600" cy="130" r="64" fill="url(#mark-glow)"/>
+  <g transform="translate(560 90) scale(1.25)">
+    <rect width="64" height="64" rx="5" fill="#071411"/>
+    <path d="M13 13h38v38H13z" fill="#0c1e1a" stroke="#25473f" stroke-width="2"/>
+    <path d="M22 21h12c7 0 11 4 11 11s-4 11-11 11H22z" fill="none" stroke="#41d7bd" stroke-width="4"/>
+    <path d="M29 28v8h6" fill="none" stroke="#edf8f4" stroke-width="3"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="600" y="224" font-family="JetBrains Mono, ui-monospace, monospace" font-size="32" font-weight="700" letter-spacing="-0.8" text-anchor="middle"><tspan fill="#41d7bd">[</tspan><tspan fill="#edf8f4">Docbank</tspan><tspan fill="#41d7bd">]</tspan></text>
+
+  <!-- Accent rule -->
+  <line x1="576" y1="252" x2="624" y2="252" stroke="#41d7bd" stroke-width="2" stroke-linecap="round" opacity="0.75"/>
+
+  <!-- Primary title -->
+  <g fill="#edf8f4" font-family="Inter, system-ui, sans-serif" font-size="42" font-weight="600" letter-spacing="-1.1" text-anchor="middle">
+    <text x="600" y="316">Agent-native document</text>
+    <text x="600" y="368">system of record</text>
+  </g>
+
+  <!-- Subtitle -->
+  <g fill="#a7c1ba" font-family="Inter, system-ui, sans-serif" font-size="21" font-weight="400" text-anchor="middle">
+    <text x="600" y="424">Open-source, local-first document vault</text>
+    <text x="600" y="456">for people, applications, and agents.</text>
+  </g>
+
+  <!-- Domain badge -->
+  <rect x="514" y="496" width="172" height="38" rx="6" fill="#071411" stroke="#25473f" stroke-width="1.5"/>
+  <text x="600" y="521" fill="#78ead6" font-family="JetBrains Mono, ui-monospace, monospace" font-size="18" font-weight="600" letter-spacing="0.4" text-anchor="middle">docbank.ai</text>
+</svg>

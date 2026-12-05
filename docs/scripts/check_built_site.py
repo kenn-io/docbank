@@ -121,15 +121,20 @@ def main() -> None:
             "og:type",
             "og:url",
             "og:site_name",
+            "og:image",
+            "og:image:width",
+            "og:image:height",
+            "og:image:alt",
             "twitter:card",
             "twitter:title",
             "twitter:description",
+            "twitter:image",
         ):
             if not parser.metadata.get(key):
                 errors.append(f"{rel}: missing {key} metadata")
         if parser.metadata.get("og:description") != parser.metadata.get("description"):
             errors.append(f"{rel}: Open Graph description differs from page description")
-        for field in ("title", "description"):
+        for field in ("title", "description", "image"):
             if parser.metadata.get(f"twitter:{field}") != parser.metadata.get(
                 f"og:{field}"
             ):
