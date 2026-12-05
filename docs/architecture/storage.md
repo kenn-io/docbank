@@ -137,6 +137,49 @@ who can read the raw store sits inside your deployment trust boundary.
 Filesystem or provider encryption and access control remain your
 responsibility, and native live-store encryption is deferred product scope.
 
+### Declared document validity
+
+Storage schema 49 adds owner-declared document replacements and effective
+dates. `node_supersessions` points from the successor file to the predecessor
+file. `node_effective_windows` holds inclusive calendar dates in `YYYY-MM-DD`
+form; a null endpoint is open. These declarations belong to nodes, so editing
+a document's content does not remove them. They are separate from provenance
+supersession, which replaces source facts on the same node.
+
+A link write checks and advances the predecessor's revision. A date-window
+write checks and advances its node's revision. Repeating an unchanged write or
+removing an absent declaration preserves the revision. Both link endpoints
+must be live files when declared. Setting windows also requires a live file. Removing links and clearing windows accept trashed files.
+Docbank reads validity on demand. Declaration and effective-window writes stay
+silent in the change feed.
+See [Audit restrictions](#audit-restrictions) for audited vaults.
+
+Go validates notes, dates, endpoint kinds, and graph structure before authority
+is published. Notes are valid UTF-8 and at most 1,024 bytes. A file can have at
+most 16 direct successors and 16 direct predecessors. Cycles are rejected.
+Structural checks include trashed endpoints and deduplicate traversal, with a
+limit of 4,096 nodes per connected component.
+Exceeding the limit fails the operation. Link writes walk the component only
+when adding a new link.
+
+Trashing a successor keeps the declaration but excludes it from validity
+evaluation. Restoring it makes the link apply again; purging either endpoint
+cascades its links. Purging a file also removes its effective window.
+Metadata JSONL format 2 carries declarations as `node_supersession` and
+`node_effective_window` records. Import, restore, validation, and export check
+the persisted authority, including file endpoints and the complete graph.
+An older build rejects the new record types instead of discarding them.
+See [Organizing documents](../usage/organizing.md) for the owner commands.
+
+### Audit restrictions
+
+Document validity declarations and audit authority cannot coexist yet. Audit
+baselines and replay do not record these links or effective windows, so audit
+history cannot detect changes to them. Enrollment refuses a vault while either
+declaration table has rows, and metadata restore rejects streams containing both
+audit authority and declarations. Declaration mutations in an audited vault fail
+with `ErrAuditMutationUnsupported`. Remove declarations before enrolling.
+
 ## Released upgrades
 
 v0.9.0 is the first storage compatibility boundary. Every newer database stores

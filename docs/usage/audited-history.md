@@ -40,6 +40,10 @@ see [Integrity and trust](../architecture/integrity.md).
 
 ## Review before enabling
 
+Remove replacement links and clear effective windows before enabling audit.
+Both operations accept trashed files by ID. See
+[Document validity](organizing.md#document-validity).
+
 Preview the scope first. This command does not change the vault:
 
 ```bash
