@@ -690,7 +690,7 @@ func TestCheckoutValidationBacksOffAndLogsChangedErrors(t *testing.T) {
 	}
 }
 
-func TestCheckoutValidationReportsBusyOnlyWhileChecking(t *testing.T) {
+func TestCheckoutValidationReportsBusyAndWorkIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		attempts := 0

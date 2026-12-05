@@ -11,6 +11,42 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+func TestPlacementKeepsSupervisorBusyDuringCommit(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		metadata, blobs, runner, destination := placementTestVault(t)
+		file, _ := placementTestFile(t, metadata, blobs, []byte("placement content"))
+		plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(), DestinationStoreID: destination.ID})
+		require.NoError(t, err)
+		id := createPlacementOperation(t, metadata, plan)
+		entered, release := make(chan struct{}), make(chan struct{})
+		runner.Commit = func(ctx context.Context, fn func() error) error {
+			select {
+			case <-entered:
+			default:
+				close(entered)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return fn()
+		}
+		supervisor := jobs.New(t.Context(), nil)
+		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
+		require.NoError(t, runner.Start(supervisor, id))
+		<-entered
+		idle := supervisor.WorkIdleFor()
+		close(release)
+		synctest.Wait()
+		operation, err := metadata.StorageOperation(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, store.StorageOperationCompleted, operation.State)
+		require.Zero(t, idle, "placement work must keep the daemon from idling out")
+	})
+}
+
 func TestPlacementPauseAtObjectBoundaryThenCancel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		metadata, blobs, runner, destination := placementTestVault(t)

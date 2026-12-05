@@ -513,19 +513,17 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	if err == nil {
-		head, err := worker.catalog.ActiveVectorIndexHead(ctx, space)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		if err == nil && head.SourceManifestChecksum == source.ManifestChecksum {
-			return nil
-		}
+	head, headErr := worker.catalog.ActiveVectorIndexHead(ctx, space)
+	if headErr != nil && !errors.Is(headErr, store.ErrNotFound) {
+		return headErr
+	}
+	if err == nil && headErr == nil && head.SourceManifestChecksum == source.ManifestChecksum {
+		return nil
 	}
 	jobs.ReportBusy(ctx, true)
 	worker.rebuilt.Store(true)
 	_, err = worker.Rebuild(ctx, space)
-	jobs.ReportIdle(ctx, !errors.Is(err, store.ErrNotFound))
+	jobs.ReportIdle(ctx, err == nil || headErr == nil && errors.Is(err, store.ErrNotFound))
 	return err
 }
 

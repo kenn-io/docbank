@@ -74,7 +74,12 @@ func (r PlacementRunner) Start(
 		if delay <= 0 {
 			delay = time.Second
 		}
-		return jobs.RetryStorageOperation(ctx, delay, func() error { return r.Run(ctx, operationID) })
+		return jobs.RetryStorageOperation(ctx, delay, func() error {
+			// Busy per attempt, so waits between deferred attempts still idle out.
+			jobs.ReportBusy(ctx, true)
+			defer jobs.ReportBusy(ctx, false)
+			return r.Run(ctx, operationID)
+		})
 	})
 }
 
