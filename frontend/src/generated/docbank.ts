@@ -4028,6 +4028,7 @@ export interface LocalTextStatus {
   download_bytes: number;
   provider: LocalTextStatusProvider;
   restart_required: boolean;
+  server?: string;
 }
 
 export interface LookupPhotoFlagsRequest {

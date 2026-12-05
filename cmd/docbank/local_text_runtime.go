@@ -160,6 +160,11 @@ func collectMediaBindings(choice *config.LocalTextConfig, names []string, target
 	return nil
 }
 
+// sharedChoiceApp is the name the shared embedding server lists to allow Docbank.
+const sharedChoiceApp = "docbank"
+
+// inheritedLocalText follows the shared choice when no profile embeds text:
+// a server that lists Docbank first, then the built-in server.
 func inheritedLocalText(profiles map[string]processing.ProfileConfig) (config.LocalTextConfig, error) {
 	choice := config.LocalTextConfig{}
 	for _, profile := range profiles {
@@ -168,6 +173,14 @@ func inheritedLocalText(profiles map[string]processing.ProfileConfig) (config.Lo
 				return choice, nil
 			}
 		}
+	}
+	server, named, err := embedlocal.ServerFor(sharedChoiceApp)
+	if err != nil {
+		return choice, fmt.Errorf("read shared embedding server: %w", err)
+	}
+	if named {
+		target := config.LocalTextServer{Server: server.URL, Model: server.Model, Dimensions: server.Dimensions}
+		return config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{config.LocalTextProfile: {Target: target}}}, nil
 	}
 	recorded, err := embedlocal.ChoiceRecorded()
 	if err != nil {
@@ -460,9 +473,9 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 	return cfg, selectedProfiles
 }
 
-func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited bool, ready *atomic.Bool, logger *slog.Logger) error {
+func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger) error {
 	if inherited {
-		active, err := setup.InitializeInherited(ctx)
+		active, err := setup.InitializeInherited(ctx, managed)
 		if err != nil || !active {
 			return err
 		}
@@ -486,11 +499,14 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 				continue
 			}
 		}
-		binding := profiles[profile.Name].EmbeddingDisclosures[profile.QueryEmbeddingBindings[0]]
+		name := profile.QueryEmbeddingBindings[0]
+		binding := profiles[profile.Name].EmbeddingDisclosures[name]
 		status.Active, status.Provider = true, "configured"
 		if endpoint, err := url.Parse(binding.Endpoint); err == nil {
 			if endpoint.Scheme == "managed" {
 				status.Provider = "local"
+			} else if profiles[profile.Name].EmbeddingServers[name] {
+				status.Server = endpoint.Host + strings.TrimRight(endpoint.EscapedPath(), "/")
 			} else if endpoint.Port() == "11434" {
 				status.Provider = "ollama"
 			}

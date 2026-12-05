@@ -8830,6 +8830,8 @@ components:
           type: string
         restart_required:
           type: boolean
+        server:
+          type: string
       required:
         - active
         - provider

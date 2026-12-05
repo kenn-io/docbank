@@ -567,18 +567,21 @@ func TestLocalTextStatusProvider(t *testing.T) {
 	t.Setenv("USERPROFILE", homeDir)
 	for _, tc := range []struct {
 		name, endpoint, provider string
+		server, shown            string
 		pending                  bool
 		moveFirst                bool
 		inherited                bool
 		startupFailed            bool
 	}{
-		{"off", "", "", false, false, false, false},
-		{"restart_pending", "", "", true, false, false, false},
-		{"ollama", "http://127.0.0.1:11434", "ollama", false, false, false, false},
-		{"configured", "http://127.0.0.1:12345", "configured", false, false, false, false},
-		{"shared_binding_after_move", "http://127.0.0.1:11434", "local", false, true, false, false},
-		{"inherited_revoked", "", "", false, false, true, false},
-		{"inherited_startup_failed", "", "", false, false, true, true},
+		{"off", "", "", "", "", false, false, false, false},
+		{"restart_pending", "", "", "", "", true, false, false, false},
+		{"ollama", "http://127.0.0.1:11434", "ollama", "", "", false, false, false, false},
+		{"configured", "http://127.0.0.1:12345", "configured", "", "", false, false, false, false},
+		{"server_on_ollama_port", "", "configured", "http://127.0.0.1:11434", "127.0.0.1:11434", false, false, false, false},
+		{"server_with_path", "", "configured", "http://embed.example.test:4600/api/v1/servers/alpha", "embed.example.test:4600/api/v1/servers/alpha", false, false, false, false},
+		{"shared_binding_after_move", "http://127.0.0.1:11434", "local", "", "", false, true, false, false},
+		{"inherited_revoked", "", "", "", "", false, false, true, false},
+		{"inherited_startup_failed", "", "", "", "", false, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := home.Layout{Root: t.TempDir()}
@@ -596,6 +599,10 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			}
 			if tc.endpoint != "" {
 				cfg = localTextSourceConfig(t, tc.endpoint, "synthetic-revision", "prefix-free", "DOCBANK_TEST_STATUS_KEY")
+			}
+			if tc.server != "" {
+				cfg, _, err = localTextServerCandidateWithBindings(cfg, processing.LocalTextTarget{EmbeddingServer: tc.server, EmbeddingModel: "text-model", EmbeddingDimensions: 2}, config.LocalTextProfile, nil)
+				require.NoError(t, err)
 			}
 			if tc.moveFirst {
 				cfg.ProcessingProfiles["later"] = cfg.ProcessingProfiles["archive"]
@@ -620,13 +627,13 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			inheritedReady := false
 			if tc.inherited {
 				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error { return nil }}
-				active, err := setup.InitializeInherited(t.Context())
+				active, err := setup.InitializeInherited(t.Context(), true)
 				require.NoError(t, err)
 				require.True(t, active)
 				inheritedReady = active
 				if tc.startupFailed {
 					setup.Startup = func(context.Context, bool, string) error { return errors.New("startup failed") }
-					active, err = setup.InitializeInherited(t.Context())
+					active, err = setup.InitializeInherited(t.Context(), true)
 					require.Error(t, err)
 					require.False(t, active)
 					inheritedReady = active
@@ -641,6 +648,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			status, err := localTextStatus(t.Context(), profiles, service, restartPending.Load(), tc.inherited, inheritedReady)
 			require.NoError(t, err)
 			require.Equal(t, tc.provider, status.Provider)
+			require.Equal(t, tc.shown, status.Server)
 			require.Equal(t, tc.pending, status.RestartRequired)
 			require.Equal(t, tc.provider != "", status.Active)
 			if tc.provider == "" {
@@ -725,6 +733,18 @@ func TestInheritedLocalText(t *testing.T) {
 	choice, err = inheritedLocalText(nil)
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, choice.Profile)
+	server := embedlocal.Server{URL: "http://127.0.0.1:4600", Model: "text-model", Dimensions: 2, Apps: []string{sharedChoiceApp}}
+	require.NoError(t, embedlocal.RecordServer(t.Context(), server))
+	choice, err = inheritedLocalText(profiles)
+	require.NoError(t, err)
+	require.Nil(t, choice.Targets)
+	choice, err = inheritedLocalText(nil)
+	require.NoError(t, err)
+	require.Equal(t, config.LocalTextServer{Server: "http://127.0.0.1:4600", Model: "text-model", Dimensions: 2}, choice.Targets[config.LocalTextProfile].Target)
+	server, _, err = embedlocal.ServerFor(sharedChoiceApp)
+	require.NoError(t, err)
+	server.Apps = nil
+	require.NoError(t, embedlocal.RecordServer(t.Context(), server))
 	dir, err := embedlocal.DefaultDir()
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(filepath.Join(dir, "search-by-meaning")))

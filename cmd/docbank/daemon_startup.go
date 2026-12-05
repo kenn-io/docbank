@@ -308,13 +308,13 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		logger.Warn("read local text selection; indexing remains inactive", "error", err)
 		choice = config.LocalTextConfig{}
 	}
-	inherited := false
+	inherited, inheritedServer := false, false
 	if err == nil && choice.Profile == "" && choice.Targets == nil {
 		choice, err = inheritedLocalText(processingProfiles)
 		if err != nil {
 			logger.Warn("read shared search by meaning choice; indexing remains inactive", "error", err)
 		}
-		inherited = choice.Profile != ""
+		inherited, inheritedServer = choice.Profile != "" || choice.Targets != nil, choice.Targets != nil
 	}
 	baseConfig := cfg
 	candidateProfiles := func(mode, name string) (map[string]processing.ProfileConfig, config.Config, error) {
@@ -344,6 +344,13 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	var selectedProfiles []string
 	if choice.Targets != nil {
 		cfg, selectedProfiles = restoreLocalTextTargets(cfg, processingProfiles, choice, serverCandidateProfiles, logger)
+		if inheritedServer {
+			// The shared server runs in the inherited lane, and saves start from no file.
+			choice = config.LocalTextConfig{}
+			if len(selectedProfiles) != 0 {
+				choice.Profile, selectedProfiles = config.LocalTextProfile, nil
+			}
+		}
 	} else if choice.Profile != "" {
 		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile)
 		if err == nil && selected[choice.Profile].RenditionProvider == nil {
@@ -749,7 +756,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	if choice.Profile != "" {
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
-			return runLocalText(ctx, localText, inherited, &inheritedReady, logger)
+			return runLocalText(ctx, localText, inherited, !inheritedServer, &inheritedReady, logger)
 		}); err != nil {
 			return nil, err
 		}

@@ -148,6 +148,20 @@ it.each<
     "On · Ollama",
     false,
   ],
+  [
+    "on a server",
+    {
+      status: {
+        ...localOff,
+        active: true,
+        provider: "configured",
+        server: "embed.example.test:4600",
+        download_bytes: 0,
+      },
+    },
+    "On · embed.example.test:4600",
+    false,
+  ],
 ])("shows Search by meaning %s", async (_name, setup, text, turnOn, check) => {
   const props = open("search-by-meaning", setup);
   expect(await screen.findByText(text)).toBeTruthy();

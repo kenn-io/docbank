@@ -437,13 +437,13 @@ func (setup *LocalTextSetup) inheritedConsent(ctx context.Context) (bool, bool, 
 	return !revoked && err == nil, required != 0, err
 }
 
-// InitializeInherited installs the shared runtime before granting undecided consent.
-func (setup *LocalTextSetup) InitializeInherited(ctx context.Context) (bool, error) {
+// InitializeInherited installs the shared runtime, when managed, before granting undecided consent.
+func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bool) (bool, error) {
 	eligible, _, err := setup.inheritedConsent(ctx)
 	if err != nil || !eligible {
 		return false, err
 	}
-	if err := setup.inheritedStartup(ctx); err != nil {
+	if err := setup.inheritedStartup(ctx, managed); err != nil {
 		return false, err
 	}
 	active := false
@@ -462,14 +462,14 @@ func (setup *LocalTextSetup) InitializeInherited(ctx context.Context) (bool, err
 	return active, err
 }
 
-func (setup *LocalTextSetup) inheritedStartup(ctx context.Context) error {
+func (setup *LocalTextSetup) inheritedStartup(ctx context.Context, managed bool) error {
 	if setup.ActivityBegin != nil {
 		setup.ActivityBegin()
 	}
 	if setup.ActivityEnd != nil {
 		defer setup.ActivityEnd()
 	}
-	return setup.Startup(ctx, true, "local")
+	return setup.Startup(ctx, managed, "local")
 }
 
 // ProfileConsentActive reports whether every operation in a profile has current consent.
