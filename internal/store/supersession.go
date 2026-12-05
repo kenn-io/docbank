@@ -117,7 +117,7 @@ func (s *Store) changeSupersession(ctx context.Context, successorID, predecessor
 		changed := put && (!present || existing != noteValue) || !put && present
 		if changed {
 			if put {
-				_, err = tx.ExecContext(ctx, `INSERT INTO node_supersessions(successor_node_id,predecessor_node_id,note,recorded_at) VALUES(?,?,?,?) ON CONFLICT(successor_node_id,predecessor_node_id) DO UPDATE SET note=excluded.note,recorded_at=excluded.recorded_at`, successorID, predecessorID, noteValue, nowRFC3339())
+				_, err = tx.ExecContext(ctx, `INSERT INTO node_supersessions(successor_node_id,predecessor_node_id,note,recorded_at) VALUES(?,?,?,?) ON CONFLICT(successor_node_id,predecessor_node_id) DO UPDATE SET note=excluded.note,recorded_at=excluded.recorded_at`, successorID, predecessorID, storedString(s.postgresSchema != "", noteValue), nowRFC3339())
 			} else {
 				_, err = tx.ExecContext(ctx, `DELETE FROM node_supersessions WHERE successor_node_id=? AND predecessor_node_id=?`, successorID, predecessorID)
 			}

@@ -40,7 +40,7 @@ func (service *Service) resolveValidity(ctx context.Context, results []retrieval
 		v := &retrieval.ResultValidity{State: state, EffectiveFrom: n.Window.From, EffectiveTo: n.Window.To, SupersededBy: []retrieval.ValiditySuccessor{}}
 		if state != document.ValidityCurrent {
 			for _, next := range n.Successors {
-				if next.EffectiveFrom == "" || next.EffectiveFrom <= asOf {
+				if document.SuccessorApplies(asOf, n.Window, document.SuccessorStart{From: next.EffectiveFrom}) {
 					v.SupersededBy = append(v.SupersededBy, retrieval.ValiditySuccessor{NodeID: next.NodeID, Path: next.Path, EffectiveFrom: next.EffectiveFrom})
 				}
 			}

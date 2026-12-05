@@ -203,3 +203,22 @@ func TestApplyValidityDropsCandidatesThatLeftScope(t *testing.T) {
 	require.Equal(t, 1, report.Results[0].Rank)
 	require.True(t, report.Truncated)
 }
+
+func TestProcessingSearchValidityOnlyListsApplicableSuccessors(t *testing.T) {
+	t.Parallel()
+	f := newMediaStateFixture(t)
+	ctx := t.Context()
+	old, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), "old", processingHash("old-successor"), 1, "text/plain")
+	require.NoError(t, err)
+	next, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), "next", processingHash("next-successor"), 1, "text/plain")
+	require.NoError(t, err)
+	change, err := f.catalog.PutEffectiveWindow(ctx, old.ID, old.Revision, "", "2025-01-01")
+	require.NoError(t, err)
+	_, err = f.catalog.PutSupersession(ctx, next.ID, old.ID, change.Node.Revision, new(""))
+	require.NoError(t, err)
+	report := retrieval.Report{Results: []retrieval.Result{{Document: retrieval.DocumentIdentity{NodeID: old.ID}}}}
+	require.NoError(t, f.service.applyValidity(ctx, &report, store.SearchOptions{}, "2025-06-01"))
+	require.Len(t, report.Results, 1)
+	require.Equal(t, document.ValiditySuperseded, report.Results[0].Validity.State)
+	require.Len(t, report.Results[0].Validity.SupersededBy, 1)
+}

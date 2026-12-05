@@ -23,7 +23,7 @@ type metadataSupersession struct {
 	Type          string `json:"type"`
 	SuccessorID   int64  `json:"successor_node_id" db:"successor_node_id"`
 	PredecessorID int64  `json:"predecessor_node_id" db:"predecessor_node_id"`
-	Note          string `json:"note" db:"note"`
+	Note          string `json:"note" db:"note,bytes"`
 	RecordedAt    string `json:"recorded_at" db:"recorded_at"`
 }
 type metadataEffectiveWindow struct {
