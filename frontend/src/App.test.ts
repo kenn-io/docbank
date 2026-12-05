@@ -2424,22 +2424,64 @@ it("retries failed folder metadata when reselecting it", async () => {
   expect(screen.queryByText("Folder tags unavailable")).toBeNull();
 });
 
-it("offers the existing Add menu from an empty vault root", async () => {
+it("offers direct upload, watched-folder setup, agent prompt, and docs from an empty vault root", async () => {
   prepareKeyboardApp();
   vi.spyOn(VerifiedUploadChannel.prototype, "connect").mockResolvedValue();
   installKeyboardBackend("success", true);
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === "/api/v1/settings/watches") {
+      return new Response(
+        JSON.stringify({ items: [], revision: "rev-1", restart_required: false }),
+      );
+    }
+    return original(input, init);
+  });
   render(App);
 
-  const title = await screen.findByText("No documents yet");
-  const emptyState = within(title.closest<HTMLElement>(".kit-empty-state")!);
-  expect(emptyState.getByText("Add files or a folder to start your vault.")).toBeTruthy();
-  await fireEvent.click(emptyState.getByRole("button", { name: "Add" }));
-  const menu = within(await screen.findByRole("menu", { name: "Add documents" }));
-  const files = menu.getByRole("menuitem", { name: "Upload files" });
-  await waitFor(() => expect(files.getAttribute("aria-disabled")).not.toBe("true"));
-  await fireEvent.click(files);
-  expect(await screen.findByRole("dialog", { name: "Upload documents" })).toBeTruthy();
+  await screen.findByText("No documents yet");
+  expect(screen.queryByRole("complementary", { name: "Document inspector" })).toBeNull();
+  expect(screen.queryByText("Select a document")).toBeNull();
+  expect(screen.getByText("Prompt for a coding agent")).toBeTruthy();
+  expect(
+    within(screen.getByRole("navigation", { name: "Documentation" })).getByRole("link", {
+      name: "Documentation",
+    }),
+  ).toBeTruthy();
+
+  const upload = screen.getByRole("button", { name: "Upload files" });
+  await waitFor(() => expect(upload.hasAttribute("disabled")).toBe(false));
+  await fireEvent.click(upload);
+  const uploadDialog = await screen.findByRole("dialog", { name: "Upload documents" });
+  expect(uploadDialog).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Upload to /" })).toBeTruthy();
+  await fireEvent.click(
+    within(uploadDialog).getByRole("button", { name: "Close upload documents" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Upload documents" })).toBeNull(),
+  );
+
+  await fireEvent.click(screen.getByRole("button", { name: "Watch a folder" }));
+  const settings = await screen.findByRole("main", { name: "Settings" });
+  expect(within(settings).getByRole("button", { current: true }).textContent?.trim()).toBe(
+    "Watched folders",
+  );
+  expect(await within(settings).findByText("No watched folders")).toBeTruthy();
+});
+
+it("keeps the subfolder empty state and inspector outside the empty vault root", async () => {
+  prepareKeyboardApp();
+  installKeyboardBackend("success", false);
+  render(App);
+
+  const reports = await screen.findByRole("cell", { name: "Reports" });
+  await fireEvent.doubleClick(reports);
+  await screen.findByText("Empty folder");
+  expect(screen.queryByText("Prompt for a coding agent")).toBeNull();
+  expect(screen.getByRole("complementary", { name: "Document inspector" })).toBeTruthy();
 });
 
 it("loads and edits tag bindings in an empty vault", async () => {
