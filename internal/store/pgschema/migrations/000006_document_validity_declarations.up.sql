@@ -1,7 +1,7 @@
 CREATE TABLE {{schema}}.node_supersessions (
     successor_node_id BIGINT NOT NULL REFERENCES {{schema}}.nodes(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
     predecessor_node_id BIGINT NOT NULL REFERENCES {{schema}}.nodes(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-    note BYTEA NOT NULL DEFAULT '',
+    note TEXT COLLATE "C" NOT NULL DEFAULT '',
     recorded_at TEXT COLLATE "C" NOT NULL,
     PRIMARY KEY (successor_node_id, predecessor_node_id)
 );
