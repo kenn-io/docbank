@@ -6,6 +6,9 @@ import (
 	internalprocessing "go.kenn.io/docbank/internal/processing"
 )
 
+// MediaTranscriptReadContractV1 identifies the transcript read response contract.
+const MediaTranscriptReadContractV1 = internalprocessing.MediaTranscriptReadContractV1
+
 // SubmitSuppliedMedia retains one bounded supplied recording and returns its
 // immutable source, version, occurrence, and optional durable job identities.
 func (v *Vault) SubmitSuppliedMedia(

@@ -260,21 +260,22 @@ func TestDoclingASRQualificationPinsSyntheticSpeech(t *testing.T) {
 func TestDoclingASRClientRequestsAudioAndBuildsTranscriptArtifact(t *testing.T) {
 	for _, testCase := range []struct {
 		name, mediaType, filename, taskID string
-		withholdFilename                  bool
+		withholdFilename, allowM4A        bool
 		source                            []byte
 		providerEnd                       float64
 		wantEnd                           int64
 	}{
 		{name: "WAV", mediaType: "audio/wav", filename: "asr-spoken.wav", taskID: "asr-wav", source: asrSpokenWAV, providerEnd: 3.06, wantEnd: 3060},
+		{name: "WAV v2", allowM4A: true, mediaType: "audio/wav", filename: "asr-spoken.wav", taskID: "asr-wav-v2", source: asrSpokenWAV, providerEnd: 3.06, wantEnd: 3060},
 		{name: "WAV end on next timestamp step", mediaType: "audio/wav", filename: "asr-spoken.wav", taskID: "asr-wav", source: asrSpokenWAV, providerEnd: 3.28, wantEnd: 3261},
 		{name: "WAV withheld filename", withholdFilename: true, mediaType: "audio/wav", filename: "asr-spoken.wav", taskID: "asr-wav", source: asrSpokenWAV, providerEnd: 3.06, wantEnd: 3060},
 		{name: "MP3 withheld filename", withholdFilename: true, mediaType: "audio/mpeg", filename: "asr-spoken.mp3", taskID: "asr-mp3", source: asrSpokenMP3, providerEnd: 3.08, wantEnd: 3080},
 		{name: "MP3", mediaType: "audio/mpeg", filename: "asr-spoken.mp3", taskID: "asr-mp3", source: asrSpokenMP3, providerEnd: 3.08, wantEnd: 3080},
-		{name: "M4A AAC", mediaType: "audio/mp4", filename: "synthetic.m4a", taskID: "asr-m4a", source: mediatest.AACM4A(), providerEnd: 0.03, wantEnd: 30},
-		{name: "M4A withheld filename", mediaType: "audio/mp4", filename: "synthetic.m4a", taskID: "asr-m4a", source: mediatest.AACM4A(), providerEnd: 0.03, wantEnd: 30, withholdFilename: true},
+		{name: "M4A AAC", allowM4A: true, mediaType: "audio/mp4", filename: "synthetic.m4a", taskID: "asr-m4a", source: mediatest.AACM4A(), providerEnd: 0.03, wantEnd: 30},
+		{name: "M4A withheld filename", allowM4A: true, mediaType: "audio/mp4", filename: "synthetic.m4a", taskID: "asr-m4a", source: mediatest.AACM4A(), providerEnd: 0.03, wantEnd: 30, withholdFilename: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			fixture := newASRFixture(t, testCase.mediaType, testCase.filename, testCase.source)
+			fixture := newASRFixtureWithM4A(t, testCase.mediaType, testCase.filename, testCase.source, testCase.allowM4A)
 			fixture.authorization.DiscloseFilename = !testCase.withholdFilename
 			submittedMetadata := fixture.metadata
 			if testCase.withholdFilename {
@@ -307,7 +308,7 @@ func TestDoclingASRClientRequestsAudioAndBuildsTranscriptArtifact(t *testing.T) 
 			require.NoError(t, err)
 			assert.Equal(t, "generated", artifact.Origin)
 			assert.Equal(t, "docling.serve-v1", artifact.Provider)
-			if testCase.mediaType == "audio/mp4" {
+			if testCase.allowM4A {
 				assert.Empty(t, artifact.ProviderVersion)
 			} else {
 				assert.Equal(t, "1.32.0", artifact.ProviderVersion)
@@ -419,8 +420,13 @@ func (fixture asrFixture) upload() document.AuthorizedUpload {
 
 func newASRFixture(t *testing.T, mediaType, filename string, source []byte, overrides ...document.RenditionDescriptor) asrFixture {
 	t.Helper()
+	return newASRFixtureWithM4A(t, mediaType, filename, source, mediaType == "audio/mp4")
+}
+
+func newASRFixtureWithM4A(t *testing.T, mediaType, filename string, source []byte, allowM4A bool) asrFixture {
+	t.Helper()
 	policyFingerprint, err := ASRPolicyFingerprint(100_000)
-	if mediaType == "audio/mp4" {
+	if allowM4A {
 		policyFingerprint, err = ASRM4APolicyFingerprint(100_000)
 	}
 	require.NoError(t, err)
@@ -428,7 +434,7 @@ func newASRFixture(t *testing.T, mediaType, filename string, source []byte, over
 		{MediaFamily: "audio", MediaType: "audio/mpeg", InputKind: document.RenditionInputOriginalFile},
 		{MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile},
 	}
-	if mediaType == "audio/mp4" {
+	if allowM4A {
 		formats = append(formats, document.RenditionFormatCapability{MediaFamily: "audio", MediaType: "audio/mp4", InputKind: document.RenditionInputOriginalFile})
 	}
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
@@ -566,4 +572,6 @@ func TestDoclingASRM4APolicyIsSeparate(t *testing.T) {
 	require.NoError(t, err)
 	_, err = NewASR(ASRProfile{Origin: "http://127.0.0.1", Descriptor: descriptor, MaxTranscriptChars: 100_000, AllowM4A: true}, nil, http.DefaultClient)
 	require.Error(t, err, "v1 policy must not authorize M4A")
+	_, err = NewASR(ASRProfile{Origin: "http://127.0.0.1", Descriptor: fixture.descriptor, MaxTranscriptChars: 100_000, AllowM4A: false}, nil, http.DefaultClient)
+	require.Error(t, err, "v1 client must not accept an M4A-capable descriptor")
 }

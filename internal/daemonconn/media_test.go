@@ -122,9 +122,12 @@ func TestMediaTranscriptClientSendsTheCompleteTuple(t *testing.T) {
 
 func TestMediaTranscriptClientRejectsInconsistentBuildIdentity(t *testing.T) {
 	for name, evidence := range map[string]string{
-		"missing build":           `{"origin":"generated","units":[]}`,
-		"supplied without input":  `{"build_id":"build","origin":"supplied","units":[]}`,
-		"generated with an input": `{"build_id":"build","origin":"generated","supplied_input_id":"input","units":[]}`,
+		"missing build":               `{"origin":"generated","profile_fingerprint":"profile","evidence_checksum":"evidence","speech_state":"complete","units":[]}`,
+		"missing profile fingerprint": `{"build_id":"build","origin":"generated","evidence_checksum":"evidence","speech_state":"complete","units":[]}`,
+		"missing evidence checksum":   `{"build_id":"build","origin":"generated","profile_fingerprint":"profile","speech_state":"complete","units":[]}`,
+		"invalid speech state":        `{"build_id":"build","origin":"generated","profile_fingerprint":"profile","evidence_checksum":"evidence","speech_state":"unknown","units":[]}`,
+		"supplied without input":      `{"build_id":"build","origin":"supplied","profile_fingerprint":"profile","evidence_checksum":"evidence","speech_state":"partial","units":[]}`,
+		"generated with an input":     `{"build_id":"build","origin":"generated","supplied_input_id":"input","profile_fingerprint":"profile","evidence_checksum":"evidence","speech_state":"complete","units":[]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

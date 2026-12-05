@@ -1081,9 +1081,9 @@ speech.
 
 The adapter requests `from_formats=audio`, JSON output, and in-body results; it
 accepts only timed tracks in document schema 1.10.0. It does not select or claim
-a particular model. The M4A path inspects audio-only AAC/ALAC containers. M4A
-transcript artifacts omit `provider_version` because the response does not
-identify the deployment's installed version.
+a particular model. The M4A path inspects audio-only AAC/ALAC containers.
+Transcript artifacts from a v2 profile omit `provider_version` because the
+response does not identify the deployment's installed version.
 
 For Go configuration builders, use `docling.ASRM4APolicyFingerprint` for v2 and
 include `audio/mp4` in the descriptor alongside `audio/wav` and `audio/mpeg`,

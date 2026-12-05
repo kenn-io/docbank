@@ -365,7 +365,9 @@ func validateMediaTranscript(
 		return nil
 	}
 	evidence := transcript.Transcript
-	if evidence == nil || evidence.BuildID == "" {
+	if evidence == nil || evidence.BuildID == "" ||
+		evidence.ProfileFingerprint == "" || evidence.EvidenceChecksum == "" ||
+		(evidence.SpeechState != "complete" && evidence.SpeechState != "partial") {
 		return errors.New("daemon returned an invalid ready media transcript")
 	}
 	switch {

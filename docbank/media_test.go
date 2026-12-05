@@ -467,7 +467,7 @@ func TestMediaProcessingFreezesSelectedInputAndRevocation(t *testing.T) {
 		require.NotNil(t, transcript.Transcript)
 		require.Equal(t, firstBuildID, transcript.Transcript.BuildID)
 		require.Equal(t, older.SuppliedInputID, transcript.Transcript.SuppliedInputID)
-		require.Equal(t, "media-transcript-read/v1", transcript.ContractVersion)
+		require.Equal(t, MediaTranscriptReadContractV1, transcript.ContractVersion)
 		require.Equal(t, node.ID, transcript.NodeID)
 		require.Equal(t, identity.SHA256, transcript.SourceSHA256)
 		internalTranscript, err := vault.processing.MediaTranscript(t.Context(), processing.MediaTranscriptRequest{

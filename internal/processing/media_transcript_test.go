@@ -354,6 +354,7 @@ func TestMediaTranscriptArtifactContract(t *testing.T) {
 		{"supplied noncanonical", "generated", "", "", []byte(`{ "contract_version":"supplied-transcript/v1","provider":"synthetic","text":"hello"}`), false},
 		{"missing", "generated", "", "", []byte(`{"provider":"synthetic"}`), false},
 		{"future", "generated", "", "", []byte(`{"contract_version":"supplied-transcript/v2"}`), false},
+		{"non-json", "generated", "", "", []byte(`not json`), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			blob, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(tc.raw))
@@ -373,6 +374,9 @@ func TestMediaTranscriptArtifactContract(t *testing.T) {
 			build.Artifacts[0].Size++
 			err = service.mediaTranscriptArtifactIdentity(t.Context(), build, &result)
 			require.ErrorContains(t, err, "read exactly")
+			build.Artifacts[0].Size = MaxRenditionBytes + 1
+			err = service.mediaTranscriptArtifactIdentity(t.Context(), build, &result)
+			require.ErrorContains(t, err, "authority is invalid")
 		})
 	}
 }

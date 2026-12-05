@@ -53,7 +53,7 @@ func (service *Service) mediaTranscriptArtifactIdentity(ctx context.Context, bui
 		if artifact.Role != string(document.EvidenceArtifactTranscript) {
 			continue
 		}
-		if artifact.BlobHash != artifact.Checksum || artifact.Size < 1 {
+		if artifact.BlobHash != artifact.Checksum || artifact.Size < 1 || artifact.Size > MaxRenditionBytes {
 			return errors.New("retained transcript artifact authority is invalid")
 		}
 		transcript.ArtifactSHA256 = artifact.Checksum
