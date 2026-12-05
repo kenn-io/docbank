@@ -745,9 +745,12 @@ dialog img {
     width: min(100% - 1.5rem, 76rem);
   }
 
+  /* Wraps only when large browser text overflows even the folded row. */
   .site-header {
+    flex-wrap: wrap;
     min-height: 3.75rem;
-    gap: 1rem;
+    gap: 0.5rem 1rem;
+    padding: 0.5rem 0;
   }
 
   .site-header nav {
@@ -774,8 +777,9 @@ dialog img {
 }
 
 /* The one-row header needs 319px beside the page gutters, so the text links
-   fit inline from a 343px viewport. */
-@media (max-width: 344px) {
+   fit inline from a 343px viewport. The em unit scales the breakpoint with
+   the browser's default font size, like the rem-sized header. */
+@media (max-width: 21.5em) {
   .site-header nav > .nav-text {
     display: none;
   }
