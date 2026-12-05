@@ -123,6 +123,18 @@ test("keeps primary navigation usable at a narrow viewport", async ({ page }) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
+
+  // Below 343px the text links no longer fit beside the wordmark, so they fold into a menu.
+  await page.setViewportSize({ width: 320, height: 700 });
+  await expect(navigation.getByRole("link", { name: "Guide" })).toBeHidden();
+  const header = await page.locator(".site-header").boundingBox();
+  expect(header?.height).toBeLessThan(70);
+  await navigation.locator("summary").click();
+  await expect(navigation.getByRole("link", { name: "Guide" })).toBeVisible();
+  await expect(navigation.getByRole("link", { name: "Docs" })).toHaveAttribute("href", "/docs/");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
 });
 
 test("honors reduced motion", async ({ page }) => {
