@@ -8840,6 +8840,8 @@ components:
           type: integer
         endpoint:
           type: string
+        existing:
+          type: boolean
         input_kind:
           type: string
         model:
@@ -8860,6 +8862,7 @@ components:
         - model
         - endpoint
         - dimensions
+        - existing
         - moves
         - reason
       type: object

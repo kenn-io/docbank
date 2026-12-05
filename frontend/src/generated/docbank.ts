@@ -3956,6 +3956,7 @@ export interface LocalTextLane {
   binding: string;
   dimensions: number;
   endpoint: string;
+  existing: boolean;
   input_kind: string;
   model: string;
   moves: boolean;

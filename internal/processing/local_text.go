@@ -50,6 +50,7 @@ type LocalTextLane struct {
 	Model      string                      `json:"model"`
 	Endpoint   string                      `json:"endpoint"`
 	Dimensions int                         `json:"dimensions"`
+	Existing   bool                        `json:"existing"`
 	Moves      bool                        `json:"moves"`
 	Reason     string                      `json:"reason"`
 }
@@ -376,7 +377,7 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 			if added && exists {
 				endpointProfile = candidate.service.profiles[name]
 			}
-			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: laneEndpoint(ctx, endpointProfile, binding.Name), Dimensions: binding.Dimensions, Moves: added}
+			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: laneEndpoint(ctx, endpointProfile, binding.Name), Dimensions: binding.Dimensions, Existing: !added, Moves: added}
 			fallback, noteBindings := false, []string{binding.Name}
 			for _, next := range nextBindings {
 				if next.Name == binding.Name {
