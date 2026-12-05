@@ -285,8 +285,8 @@ rejects unknown fields. Every successful tool result includes both structured
 content and its JSON text representation, with the complete result, including
 resource links, capped at 1 MiB.
 
-Tests cap the default catalog at 150,000 bytes and the catalog with all write
-flags enabled at 242,000 bytes.
+Tests cap the default catalog at 151,024 bytes and the catalog with all write
+flags enabled at 248,668 bytes.
 They measure compact JSON of the complete client-decoded `tools/list` result
 with HTML escaping disabled to match the SDK, including output schemas,
 metadata, and cache fields; a larger catalog requires a reviewed budget edit.
@@ -323,6 +323,8 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `list_package_preflight_diagnostics` | Pages through bounded diagnostics for a retained preflight. |
 | `list_package_custodians` | Pages through active custodian claims for an exact package scope. |
 | `find_people` | Finds bounded active canonical people by word-start folded display-name search, with global display-only identity labels that may contain email addresses, phone numbers, or scoped handles, and folded-name page continuation. |
+| `get_document_dates` | Reads safe date claims and the selected primary for a content version or current document node. Pass `next_offset` as `offset` and `snapshot` unchanged to continue through claims and diagnostics. Restart at offset zero if facts change. If an individual item exceeds the response limit, use the HTTP dates route. Returns `not_found` for a locked Hidden photo. |
+| `get_document_people` | Reads safe people, assertions, and unresolved names for a content version or current document node. Pass `next_offset` as `offset` and `snapshot` unchanged with the same selector to continue through edges, assertions, and unresolved names. Restart at offset zero if facts change. If an individual item exceeds the response limit, use the HTTP people route. Returns `not_found` for a locked Hidden photo. |
 | `get_person` | Reads one person, its identities, and its external UIDs. |
 | `list_packages` | Pages through received and produced load-file packages. |
 | `get_package` | Reads one package and its retained source authority. |

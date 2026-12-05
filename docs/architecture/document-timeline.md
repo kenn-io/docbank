@@ -201,3 +201,15 @@ operation ID.
 
 Backups preserve person and custody records, and restore rebuilds the links
 without copying old rebuild receipts. See [Backup and recovery](backup.md).
+
+## Read date claims
+
+`GET /api/v1/versions/{version_id}/dates` reads claims and the `primary-rule/v1`
+primary. Safe disclosure omits claims that are sensitive or have sensitive
+actors; only API-key clients can request `disclosure=full`. Each `when` describes
+its precision and source zone without inventing an instant for floating or
+date-only values. Only the primary has `when.placed_by`, naming the rule and
+fallback decision. Responses report `published` (fresh claims are ready), `pending` (previously
+attempted or published, now stale or rebuilding), `failed` (the current attempt
+failed or was unavailable), or `none` (never attempted yet) and omit stale
+claims.
