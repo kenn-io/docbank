@@ -26,3 +26,12 @@ func startMailboxJobs(ctx context.Context, supervisor *jobs.Supervisor, s *store
 	}
 	return nil
 }
+
+func pendingMailboxJobs(ctx context.Context, supervisor *jobs.Supervisor, s *store.Store) (bool, error) {
+	for _, job := range supervisor.Snapshot() {
+		if (job.Name == "import:mailbox:1" || job.Name == "import:mailbox:2") && job.Status == jobs.StatusRunning {
+			return s.PendingMailboxJobs(ctx)
+		}
+	}
+	return false, nil
+}

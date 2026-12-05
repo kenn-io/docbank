@@ -119,8 +119,15 @@ func Park(ctx context.Context, found bool) (settle <-chan struct{}, resume func(
 // workers report false before polling and true only while processing items.
 // Calls outside a supervised job have no effect.
 func ReportBusy(ctx context.Context, busy bool) {
-	if report, ok := ctx.Value(reportBusyKey{}).(func(bool)); ok {
-		report(busy)
+	if report, ok := ctx.Value(reportBusyKey{}).(func(bool, bool)); ok {
+		report(busy, true)
+	}
+}
+
+// ReportIdle ends a poll and records whether it did useful work.
+func ReportIdle(ctx context.Context, found bool) {
+	if report, ok := ctx.Value(reportBusyKey{}).(func(bool, bool)); ok {
+		report(false, found)
 	}
 }
 
@@ -148,6 +155,7 @@ type Supervisor struct {
 	mu       sync.Mutex
 	jobs     map[string]*state
 	active   int
+	lastWork time.Time
 	stopping bool
 	done     chan struct{}
 	doneOnce sync.Once
@@ -233,10 +241,13 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 			job.ErrorSummary = summary
 		}
 	})
-	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy bool) {
+	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy, completed bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		job.Busy = busy
+		if job.working && !busy && completed {
+			s.lastWork = time.Now()
+		}
 		job.working = busy
 	})
 	if job.worker {
@@ -257,16 +268,16 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 	runErr = run(ctx)
 }
 
-// Working reports whether a running job has explicitly reported work in progress.
-func (s *Supervisor) Working() bool {
+// WorkIdleFor reports how long no job has reported active work.
+func (s *Supervisor) WorkIdleFor() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, job := range s.jobs {
 		if job.Status == StatusRunning && job.working {
-			return true
+			return 0
 		}
 	}
-	return false
+	return time.Since(s.lastWork)
 }
 
 // park records that a worker waits in Idle. The returned function records the
@@ -385,6 +396,9 @@ func (s *Supervisor) finish(job *state, runErr error) {
 	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if job.working {
+		s.lastWork = time.Now()
+	}
 	job.FinishedAt = &now
 	job.Busy = false
 	switch {

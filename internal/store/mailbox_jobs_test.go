@@ -7,6 +7,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPendingMailboxJobsPostgres(t *testing.T) {
+	s := newPostgresQueryStore(t)
+	ctx := t.Context()
+	pending, err := s.PendingMailboxJobs(ctx)
+	require.NoError(t, err)
+	require.False(t, pending)
+	req := MailboxContainerRequest{ID: "source", Owner: "one", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
+	_, err = s.BeginMailboxContainer(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, s.RecordRenditionBlob(ctx, req.SHA256, 3, BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
+	require.NoError(t, s.PutMailboxChunk(ctx, req.Owner, req.ID, MailboxChunk{Index: 0, SHA256: req.SHA256, Size: 3}))
+	_, err = s.SealMailboxContainer(ctx, req.Owner, req.ID, req.SHA256, 3)
+	require.NoError(t, err)
+	_, err = s.BeginMailboxJob(ctx, req.Owner, MailboxJobRequest{ID: "job", ContainerID: req.ID, ContainerSHA256: req.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
+	require.NoError(t, err)
+	pending, err = s.PendingMailboxJobs(ctx)
+	require.NoError(t, err)
+	require.True(t, pending)
+	_, err = s.ClaimMailboxJob(ctx)
+	require.NoError(t, err)
+	pending, err = s.PendingMailboxJobs(ctx)
+	require.NoError(t, err)
+	require.False(t, pending)
+}
+
 func TestMailboxJobClaimCheckpointCancellationAndContinuation(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

@@ -326,6 +326,14 @@ func (s *Store) BeginMailboxJob(ctx context.Context, owner string, r MailboxJobR
 	})
 	return j, err
 }
+
+// PendingMailboxJobs reports imports awaiting a worker.
+func (s *Store) PendingMailboxJobs(ctx context.Context) (bool, error) {
+	var pending bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mailbox_jobs WHERE state='queued')`).Scan(&pending)
+	return pending, err
+}
+
 func (s *Store) ClaimMailboxJob(ctx context.Context) (MailboxJob, error) {
 	var j MailboxJob
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {

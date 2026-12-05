@@ -34,6 +34,21 @@ func TestRunPackScheduleRunsImmediatelyAndStopsWithContext(t *testing.T) {
 	assert.Equal(t, int32(1), calls.Load())
 }
 
+func TestRunPackScheduleEmptyPassDoesNotResetWorkIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.StartWorker("storage:pack", func(ctx context.Context) error {
+			return RunPackSchedule(ctx, time.Hour, func(context.Context) (PackReport, error) {
+				return PackReport{}, nil
+			}, nil)
+		}))
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		require.Greater(t, s.WorkIdleFor(), 30*time.Minute)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
 func TestRunPackScheduleReportsRunFailure(t *testing.T) {
 	t.Parallel()
 	sentinel := errors.New("pack failed")

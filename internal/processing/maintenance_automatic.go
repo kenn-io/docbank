@@ -57,7 +57,7 @@ func RunPackSchedule(
 		started := time.Now()
 		report, err := run(runCtx)
 		elapsed := time.Since(started)
-		jobs.ReportBusy(ctx, false)
+		jobs.ReportIdle(ctx, report.Stats.BlobsPacked > 0 || report.Stats.PacksSealed > 0 || report.More)
 		deadlineExceeded := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 		cancelRun()
 		if errors.Is(err, ErrPackDeferred) {

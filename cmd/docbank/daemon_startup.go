@@ -573,6 +573,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	vault := &daemonVault{
 		srv: srv,
 		pendingIdle: func(ctx context.Context) (bool, error) {
+			if pending, err := pendingMailboxJobs(ctx, jobSupervisor, s); pending || err != nil {
+				return pending, err
+			}
 			if processingService.PendingEmbeddingRetries() {
 				return true, nil
 			}

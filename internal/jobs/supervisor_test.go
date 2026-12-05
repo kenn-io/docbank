@@ -122,19 +122,21 @@ func TestWorkingCountsOnlyReportedBusy(t *testing.T) {
 			return nil
 		}))
 		synctest.Wait()
-		require.False(t, s.Working())
+		require.Positive(t, s.WorkIdleFor())
 		steps <- true
 		synctest.Wait()
-		require.True(t, s.Working())
+		require.Zero(t, s.WorkIdleFor())
 		steps <- false
 		synctest.Wait()
-		require.False(t, s.Working())
+		time.Sleep(time.Nanosecond)
+		require.Positive(t, s.WorkIdleFor())
 		close(steps)
 		synctest.Wait()
-		require.True(t, s.Working())
+		require.Zero(t, s.WorkIdleFor())
 		close(release)
 		synctest.Wait()
-		require.False(t, s.Working())
+		time.Sleep(time.Nanosecond)
+		require.Positive(t, s.WorkIdleFor())
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }
