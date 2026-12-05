@@ -39,7 +39,8 @@ func documentEventFreshIndexedSQL(attempt, dirty, head, generation, epoch, contr
 
 // DocumentEventCoverageReport counts current file heads and browser-safe
 // diagnostics. It reads effective initial state without creating the singleton.
-func (s *Store) DocumentEventCoverageReport(ctx context.Context) (DocumentEventCoverage, error) {
+func (s *Store) DocumentEventCoverageReport(ctx context.Context) (_ DocumentEventCoverage, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return DocumentEventCoverage{}, fmt.Errorf("starting document event coverage: %w", err)
@@ -156,7 +157,8 @@ func countSafeInvalidDateDiagnostics(
 
 // DocumentEventRebuildCoverage counts terminal state over every retained
 // version, including historical versions that are not current file heads.
-func (s *Store) DocumentEventRebuildCoverage(ctx context.Context) (DocumentEventCoverage, error) {
+func (s *Store) DocumentEventRebuildCoverage(ctx context.Context) (_ DocumentEventCoverage, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return DocumentEventCoverage{}, fmt.Errorf("starting document event rebuild coverage: %w", err)

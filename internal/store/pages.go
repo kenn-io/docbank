@@ -259,7 +259,8 @@ func (s *Store) PublishPageImage(ctx context.Context, claim PageJobClaim, image 
 	})
 }
 
-func (s *Store) PageInventory(ctx context.Context, binding PageBinding) (PageInventory, error) {
+func (s *Store) PageInventory(ctx context.Context, binding PageBinding) (_ PageInventory, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	inventory := PageInventory{Source: binding.Source, Frames: []PageFrameView{}, Recipes: []PageRecipeView{}, Images: []document.PageImageV1{}}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
@@ -327,7 +328,8 @@ func (s *Store) PageInventory(ctx context.Context, binding PageBinding) (PageInv
 	return inventory, tx.Commit()
 }
 
-func (s *Store) PageImage(ctx context.Context, binding PageBinding, recipeHash string, page int) (PageImageView, error) {
+func (s *Store) PageImage(ctx context.Context, binding PageBinding, recipeHash string, page int) (_ PageImageView, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return PageImageView{}, err

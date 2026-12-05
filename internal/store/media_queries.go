@@ -28,7 +28,8 @@ type MediaOccurrenceProjection struct {
 // and whether more follow.
 func (s *Store) MediaSources(
 	ctx context.Context, principal, after string, limit int,
-) ([]MediaSourceProjection, int, bool, error) {
+) (_ []MediaSourceProjection, _ int, _ bool, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if limit < 1 || limit > 250 {
 		return nil, 0, false, errors.New("invalid media source page")
 	}
@@ -125,7 +126,8 @@ type MediaSourceVersionKey struct {
 // MediaSourceVersions reads exact visible revisions and their receipts in one snapshot.
 func (s *Store) MediaSourceVersions(
 	ctx context.Context, principal string, keys []MediaSourceVersionKey,
-) (map[MediaSourceVersionKey]MediaSourceProjection, error) {
+) (_ map[MediaSourceVersionKey]MediaSourceProjection, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if len(keys) == 0 {
 		return map[MediaSourceVersionKey]MediaSourceProjection{}, nil
 	}
@@ -272,7 +274,8 @@ func (s *Store) mediaSourceReceipts(
 
 func (s *Store) mediaSourceProjection(
 	ctx context.Context, principal, sourceID string,
-) (MediaSourceProjection, error) {
+) (_ MediaSourceProjection, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return MediaSourceProjection{}, err
@@ -354,7 +357,8 @@ func (s *Store) MediaSourceBindingForContentVersion(
 // occurrence ID and whether more follow.
 func (s *Store) MediaOccurrences(
 	ctx context.Context, principal, sourceID, after string, limit int,
-) ([]MediaOccurrenceProjection, int, bool, error) {
+) (_ []MediaOccurrenceProjection, _ int, _ bool, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if limit < 1 || limit > 250 {
 		return nil, 0, false, errors.New("invalid media occurrence page")
 	}

@@ -369,7 +369,7 @@ func (*cancelOnQueryTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQ
 // which database/sql returns directly inside a transaction instead of retrying.
 // Close must still treat that canceled query as a clean shutdown rather than a
 // worker failure.
-func TestClosePostgresVaultDuringBackgroundReadTx(t *testing.T) {
+func TestCloseVaultDuringBackgroundReadTxPostgres(t *testing.T) {
 	t.Parallel()
 	ownerDB, owner := pgtest.NewDatabase(t)
 	ctx := t.Context()
@@ -402,6 +402,11 @@ func TestClosePostgresVaultDuringBackgroundReadTx(t *testing.T) {
 	tracedRuntime.Tracer = tracer
 	reopened, err := OpenPostgres(ctx, Config{Root: root}, catalog, tracedRuntime)
 	require.NoError(t, err)
-	<-tracer.reached
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	select {
+	case <-tracer.reached:
+	case <-ctx.Done():
+		t.Fatal("background text extraction did not reach suppression query before test context ended")
+	}
 	require.NoError(t, reopened.Close())
 }

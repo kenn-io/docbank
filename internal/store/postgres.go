@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"go.kenn.io/docbank/internal/store/pgschema"
@@ -82,26 +81,6 @@ func openPostgresDB(config pgx.ConnConfig) *sql.DB {
 	return sql.OpenDB(postgresContextConnector{base: stdlib.GetConnector(config)})
 }
 
-func preserveCanceledDBError(ctx context.Context, err error) error {
-	ctxErr := ctx.Err()
-	if err == nil || ctxErr == nil || errors.Is(err, ctxErr) {
-		return err
-	}
-	if isCanceledDBError(err) {
-		return errors.Join(ctxErr, err)
-	}
-	return err
-}
-
-func isCanceledDBError(err error) bool {
-	if errors.Is(err, sql.ErrTxDone) || errors.Is(err, sql.ErrConnDone) ||
-		errors.Is(err, driver.ErrBadConn) || errors.Is(err, pgconn.ErrConnClosed) {
-		return true
-	}
-	pgErr, ok := errors.AsType[*pgconn.PgError](err)
-	return ok && pgErr.Code == "57014"
-}
-
 type postgresContextConnector struct {
 	base driver.Connector
 }
@@ -109,123 +88,83 @@ type postgresContextConnector struct {
 func (c postgresContextConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	conn, err := c.base.Connect(ctx)
 	if err != nil {
-		return nil, preserveCanceledDBError(ctx, err)
+		return nil, pgschema.PreserveCanceledDBError(ctx, err)
 	}
-	return postgresContextConn{conn: conn}, nil
+	pgConn, ok := conn.(*stdlib.Conn)
+	if !ok {
+		return nil, errors.Join(fmt.Errorf("unexpected postgres stdlib connection %T", conn), conn.Close())
+	}
+	return postgresContextConn{stdlibConn: pgConn}, nil
 }
 
 func (c postgresContextConnector) Driver() driver.Driver {
 	return c.base.Driver()
 }
 
+type stdlibConn = stdlib.Conn
+
 type postgresContextConn struct {
-	conn driver.Conn
+	*stdlibConn
 }
 
 var (
-	_ driver.ConnPrepareContext = postgresContextConn{}
-	_ driver.ConnBeginTx        = postgresContextConn{}
-	_ driver.ExecerContext      = postgresContextConn{}
-	_ driver.QueryerContext     = postgresContextConn{}
-	_ driver.Pinger             = postgresContextConn{}
-	_ driver.NamedValueChecker  = postgresContextConn{}
-	_ driver.SessionResetter    = postgresContextConn{}
+	_ interface{ Conn() *pgx.Conn } = postgresContextConn{}
+	_ driver.ConnPrepareContext     = postgresContextConn{}
+	_ driver.ConnBeginTx            = postgresContextConn{}
+	_ driver.ExecerContext          = postgresContextConn{}
+	_ driver.QueryerContext         = postgresContextConn{}
+	_ driver.Pinger                 = postgresContextConn{}
+	_ driver.NamedValueChecker      = postgresContextConn{}
+	_ driver.SessionResetter        = postgresContextConn{}
 )
 
-func (c postgresContextConn) Conn() *pgx.Conn {
-	if pg, ok := c.conn.(interface{ Conn() *pgx.Conn }); ok {
-		return pg.Conn()
-	}
-	return nil
-}
-
 func (c postgresContextConn) Prepare(query string) (driver.Stmt, error) {
-	stmt, err := c.conn.Prepare(query)
+	stmt, err := c.stdlibConn.Prepare(query)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("preparing postgres statement: %w", err)
 	}
-	return postgresContextStmt{stmt: stmt}, nil
+	return wrapPostgresStmt(stmt)
 }
 
 func (c postgresContextConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	preparer, ok := c.conn.(driver.ConnPrepareContext)
-	if !ok {
-		return c.Prepare(query)
-	}
-	stmt, err := preparer.PrepareContext(ctx, query)
+	stmt, err := c.stdlibConn.PrepareContext(ctx, query)
 	if err != nil {
-		return nil, preserveCanceledDBError(ctx, err)
+		return nil, pgschema.PreserveCanceledDBError(ctx, err)
 	}
-	return postgresContextStmt{stmt: stmt}, nil
-}
-
-func (c postgresContextConn) Close() error {
-	return c.conn.Close()
-}
-
-func (c postgresContextConn) Begin() (driver.Tx, error) {
-	return c.conn.Begin() //nolint:staticcheck // Required to satisfy driver.Conn.
+	return wrapPostgresStmt(stmt)
 }
 
 func (c postgresContextConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	beginner, ok := c.conn.(driver.ConnBeginTx)
-	if !ok {
-		return c.Begin()
-	}
-	tx, err := beginner.BeginTx(ctx, opts)
+	tx, err := c.stdlibConn.BeginTx(ctx, opts)
 	if err != nil {
-		return nil, preserveCanceledDBError(ctx, err)
+		return nil, pgschema.PreserveCanceledDBError(ctx, err)
 	}
 	return postgresContextTx{ctx: ctx, tx: tx}, nil
 }
 
 func (c postgresContextConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	execer, ok := c.conn.(driver.ExecerContext)
-	if !ok {
-		return nil, driver.ErrSkip
-	}
-	result, err := execer.ExecContext(ctx, query, args)
-	return result, preserveCanceledDBError(ctx, err)
+	result, err := c.stdlibConn.ExecContext(ctx, query, args)
+	return result, pgschema.PreserveCanceledDBError(ctx, err)
 }
 
 func (c postgresContextConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	queryer, ok := c.conn.(driver.QueryerContext)
-	if !ok {
-		return nil, driver.ErrSkip
-	}
-	rows, err := queryer.QueryContext(ctx, query, args)
+	rows, err := c.stdlibConn.QueryContext(ctx, query, args)
 	if err != nil {
-		return nil, preserveCanceledDBError(ctx, err)
+		return nil, pgschema.PreserveCanceledDBError(ctx, err)
 	}
-	return postgresContextRows{ctx: ctx, Rows: rows}, nil
+	return wrapPostgresRows(ctx, rows)
 }
 
 func (c postgresContextConn) Ping(ctx context.Context) error {
-	pinger, ok := c.conn.(driver.Pinger)
-	if !ok {
-		return nil
-	}
-	return preserveCanceledDBError(ctx, pinger.Ping(ctx))
-}
-
-func (c postgresContextConn) CheckNamedValue(nv *driver.NamedValue) error {
-	checker, ok := c.conn.(driver.NamedValueChecker)
-	if !ok {
-		return driver.ErrSkip
-	}
-	return checker.CheckNamedValue(nv)
+	return pgschema.PreserveCanceledDBError(ctx, c.stdlibConn.Ping(ctx))
 }
 
 func (c postgresContextConn) ResetSession(ctx context.Context) error {
-	resetter, ok := c.conn.(driver.SessionResetter)
-	if !ok {
-		return nil
-	}
-	return preserveCanceledDBError(ctx, resetter.ResetSession(ctx))
+	return pgschema.PreserveCanceledDBError(ctx, c.stdlibConn.ResetSession(ctx))
 }
 
 type postgresContextStmt struct {
-	stmt driver.Stmt
+	*stdlib.Stmt
 }
 
 var (
@@ -233,36 +172,25 @@ var (
 	_ driver.StmtQueryContext = postgresContextStmt{}
 )
 
-func (s postgresContextStmt) Close() error  { return s.stmt.Close() }
-func (s postgresContextStmt) NumInput() int { return s.stmt.NumInput() }
-
-func (s postgresContextStmt) Exec(args []driver.Value) (driver.Result, error) {
-	return s.stmt.Exec(args) //nolint:staticcheck // Required to satisfy driver.Stmt.
-}
-
-func (s postgresContextStmt) Query(args []driver.Value) (driver.Rows, error) {
-	return s.stmt.Query(args) //nolint:staticcheck // Required to satisfy driver.Stmt.
+func wrapPostgresStmt(stmt driver.Stmt) (driver.Stmt, error) {
+	pgStmt, ok := stmt.(*stdlib.Stmt)
+	if !ok {
+		return nil, errors.Join(fmt.Errorf("unexpected postgres stdlib statement %T", stmt), stmt.Close())
+	}
+	return postgresContextStmt{Stmt: pgStmt}, nil
 }
 
 func (s postgresContextStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
-	execer, ok := s.stmt.(driver.StmtExecContext)
-	if !ok {
-		return nil, driver.ErrSkip
-	}
-	result, err := execer.ExecContext(ctx, args)
-	return result, preserveCanceledDBError(ctx, err)
+	result, err := s.Stmt.ExecContext(ctx, args)
+	return result, pgschema.PreserveCanceledDBError(ctx, err)
 }
 
 func (s postgresContextStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	queryer, ok := s.stmt.(driver.StmtQueryContext)
-	if !ok {
-		return nil, driver.ErrSkip
-	}
-	rows, err := queryer.QueryContext(ctx, args)
+	rows, err := s.Stmt.QueryContext(ctx, args)
 	if err != nil {
-		return nil, preserveCanceledDBError(ctx, err)
+		return nil, pgschema.PreserveCanceledDBError(ctx, err)
 	}
-	return postgresContextRows{ctx: ctx, Rows: rows}, nil
+	return wrapPostgresRows(ctx, rows)
 }
 
 // postgresContextTx retains BeginTx's context because driver.Tx.Commit takes
@@ -273,21 +201,46 @@ type postgresContextTx struct {
 }
 
 func (t postgresContextTx) Commit() error {
-	return preserveCanceledDBError(t.ctx, t.tx.Commit())
+	return pgschema.PreserveCanceledDBError(t.ctx, t.tx.Commit())
 }
 
 func (t postgresContextTx) Rollback() error {
 	return t.tx.Rollback()
 }
 
-// postgresContextRows retains QueryContext's context because driver.Rows.Next
-// takes no context parameter.
+// postgresContextRows embeds *stdlib.Rows to retain Go 1.27 RowsColumnScanner
+// and RowsColumnType* methods while preserving QueryContext's cancellation on
+// Next, NextRow, and Close.
 type postgresContextRows struct {
-	driver.Rows
+	*stdlib.Rows
 
-	ctx context.Context //nolint:containedctx // driver.Rows.Next takes no context.
+	ctx context.Context //nolint:containedctx // driver.Rows methods take no context.
+}
+
+var (
+	_ driver.RowsColumnScanner              = postgresContextRows{}
+	_ driver.RowsColumnTypeDatabaseTypeName = postgresContextRows{}
+	_ driver.RowsColumnTypeLength           = postgresContextRows{}
+	_ driver.RowsColumnTypePrecisionScale   = postgresContextRows{}
+	_ driver.RowsColumnTypeScanType         = postgresContextRows{}
+)
+
+func wrapPostgresRows(ctx context.Context, rows driver.Rows) (driver.Rows, error) {
+	pgRows, ok := rows.(*stdlib.Rows)
+	if !ok {
+		return nil, errors.Join(fmt.Errorf("unexpected postgres stdlib rows %T", rows), rows.Close())
+	}
+	return postgresContextRows{Rows: pgRows, ctx: ctx}, nil
 }
 
 func (r postgresContextRows) Next(dest []driver.Value) error {
-	return preserveCanceledDBError(r.ctx, r.Rows.Next(dest))
+	return pgschema.PreserveCanceledDBError(r.ctx, r.Rows.Next(dest))
+}
+
+func (r postgresContextRows) NextRow() error {
+	return pgschema.PreserveCanceledDBError(r.ctx, r.Rows.NextRow())
+}
+
+func (r postgresContextRows) Close() error {
+	return pgschema.PreserveCanceledDBError(r.ctx, r.Rows.Close())
 }

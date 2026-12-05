@@ -232,7 +232,8 @@ func validatePageJob(j PageRenderJob) error {
 	return nil
 }
 
-func (s *Store) PageJob(ctx context.Context, id string, binding PageBinding) (PageRenderJob, error) {
+func (s *Store) PageJob(ctx context.Context, id string, binding PageBinding) (_ PageRenderJob, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return PageRenderJob{}, err

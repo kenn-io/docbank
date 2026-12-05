@@ -200,7 +200,8 @@ func loadEmailAttachment(ctx context.Context, q metadataQuerier, id string) (Ema
 func emailVersion(ctx context.Context, q metadataQuerier, id string) (ContentVersion, error) {
 	return scanContentVersion(q.QueryRowContext(ctx, `SELECT `+contentVersionCols+` FROM content_versions WHERE version_id=$1`, id))
 }
-func (s *Store) EmailGenerationForSource(ctx context.Context, sourceSHA256 string, sourceSize int64, recipeFingerprint string) (EmailGenerationRecord, error) {
+func (s *Store) EmailGenerationForSource(ctx context.Context, sourceSHA256 string, sourceSize int64, recipeFingerprint string) (_ EmailGenerationRecord, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return EmailGenerationRecord{}, err
@@ -343,7 +344,8 @@ func (s *Store) EmailMetadataGeneration(ctx context.Context, versionID, generati
 	}
 	return s.emailMetadata(ctx, versionID, generationID)
 }
-func (s *Store) emailMetadata(ctx context.Context, versionID, generationID string) (EmailMetadataView, error) {
+func (s *Store) emailMetadata(ctx context.Context, versionID, generationID string) (_ EmailMetadataView, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return EmailMetadataView{}, err
@@ -451,7 +453,8 @@ func (s *Store) EmailPart(ctx context.Context, versionID, generationID, partPath
 // inventories whose transient body publication has not yet completed.
 func (s *Store) MissingEmailTargetsAfter(
 	ctx context.Context, recipeFingerprint, bodyProfileFingerprint, afterVersionID string, limit int,
-) ([]EmailTarget, error) {
+) (_ []EmailTarget, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if limit < 1 || limit > 100 {
 		return nil, errors.New("email target page size must be between 1 and 100")
 	}
