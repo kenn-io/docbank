@@ -279,7 +279,7 @@ func readIdentity(ctx context.Context, tx *sql.Tx, c Config) (schemaIdentity, er
 		return schemaIdentity{}, err
 	}
 	if columns != 4 || keys != 2 {
-		return schemaIdentity{}, errors.New("postgres vault identity has an unsupported table layout; recreate disposable development schemas or restore retained data from backup")
+		return schemaIdentity{}, errors.New("postgres vault identity has an unsupported table layout; recreate this schema or restore retained data from backup")
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT singleton, vault_uid, schema_version, schema_fingerprint FROM `+pgx.Identifier{c.Schema}.Sanitize()+`.vault_metadata`)
 	if err != nil {
