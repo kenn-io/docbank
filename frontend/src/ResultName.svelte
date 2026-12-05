@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { Chip } from "@kenn-io/kit-ui";
   import FileTypeIcon from "./FileTypeIcon.svelte";
+  import { roleChipLabel, type MatchedRole } from "./personRoles.js";
 
   // A result's name with the folder it lives in as one muted line beneath, so a
   // long path never wraps or repeats the name. The folder keeps its end, which
@@ -11,6 +13,7 @@
     excerpt = "",
     validityReason = "",
     validityReasonTitle = validityReason,
+    roles = [],
   }: {
     name: string;
     folder?: string;
@@ -18,6 +21,7 @@
     excerpt?: string;
     validityReason?: string;
     validityReasonTitle?: string;
+    roles?: readonly MatchedRole[];
   } = $props();
 </script>
 
@@ -25,6 +29,7 @@
   <FileTypeIcon kind="file" {mime} />
   <span class="text">
     <span class="title">{name}</span>
+    {#if roles.length}<span class="title-line"><span class="roles">{#each roles as role (role)}<Chip size="xs" tone="neutral" uppercase={false}>{roleChipLabel(role)}</Chip>{/each}</span></span>{/if}
     {#if folder}<span class="folder"><bdi>{folder}</bdi></span>{/if}
     {#if excerpt}<span class="excerpt">{excerpt}</span>{/if}
     {#if validityReason}<span
@@ -54,6 +59,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .title-line { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+  .roles { display: flex; flex-wrap: wrap; gap: var(--space-1); }
   .title {
     color: var(--text-primary);
     font-weight: var(--font-weight-medium);

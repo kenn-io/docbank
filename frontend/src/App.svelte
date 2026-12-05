@@ -111,7 +111,8 @@
   import ResultName from "./ResultName.svelte";
   import { resultColumns } from "./resultColumns.js";
   import ResultsPager from "./ResultsPager.svelte";
-  import SnapshotActions, { type SnapshotActionChoice } from "./SnapshotActions.svelte";
+  import SnapshotActions from "./SnapshotActions.svelte";
+  import type { SnapshotActionChoice } from "./snapshotWorkspace.svelte.js";
   import TagRunNotice from "./TagRunNotice.svelte";
   import { canonicalQuery, parseQuery, type Query } from "./query.js";
   import { readQueryHighlights } from "./queryHighlights.js";
@@ -1352,6 +1353,7 @@
     selectedSnapshotRows.map((row) => ({
       node_id: row.node_id,
       revision: snapshotTargetRevision(row, snapshot.overlays),
+      name: row.name,
     })),
   );
   const allVisibleSnapshotRowsSelected = $derived(
@@ -1638,7 +1640,7 @@
   async function loadNaturalProfiles(session: string): Promise<void> {
     const request = ++profileGeneration;
     try {
-      const profiles = await generated.listDocumentProcessingProfiles({ session });
+      const profiles = await generated.listDocumentProcessingProfiles({}, { session });
       if (request !== profileGeneration || session !== webSession) return;
       naturalProfiles = profiles;
       naturalProfilesError = "";
@@ -4729,6 +4731,7 @@
                   </IconAction>
                   {#if !showingResults}
                     <DocumentAddMenu
+                      align="end"
                       disabledReason={!directory || loading
                         ? "Waiting for the folder to load"
                         : uploadChannelError || (!uploadChannel ? "Connecting upload channel" : "")}
@@ -5455,7 +5458,7 @@
         catalog={tagCatalog}
         disabled={loading}
         onchanged={handleBatchTagsChanged}
-        onunknown={handleUnknownTagging}
+        onunknown={() => handleUnknownTagging()}
         oncreated={() => void loadTagCatalog(false, true)}
         onclose={() => (batchTagsTargets = null)}
         onauthfailure={handleFailure}
@@ -5475,7 +5478,7 @@
         errorMessage={snapshot.actionError}
         onstart={(choice) => void startSnapshotAction(choice)}
         onchanged={handleSnapshotSelectionTagged}
-        onunknown={handleUnknownTagging}
+        onunknown={() => handleUnknownTagging()}
         oncreated={() => void loadTagCatalog(false, true)}
         onimport={(bytes) => void snapshot.importAction(bytes)}
         onclose={() => snapshot.cancelAction()}
