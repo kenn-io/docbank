@@ -1185,7 +1185,19 @@ not document defects.
 When you configure at least one provider, local `docbank web` sessions show a
 vault switcher in the sidebar. Choose a hosted vault to browse, search,
 preview, verify, download, and upload documents while Docbank hides local-only
-features. See
+features. You can also launch directly onto a provider or vault.
+
+Not in the latest release yet:
+
+```bash
+docbank web --provider work
+docbank web --provider work --vault "Studio documents"
+```
+
+Pass a vault ID or exact display name to `--vault`. When only `--provider` is
+passed, Docbank opens the vault directly if the provider has one vault or opens
+the vault switcher on that provider when multiple vaults or sign-in are pending.
+See
 [Hosted vault providers](providers.md#open-a-hosted-vault-in-the-web-application)
 for supported workflows, approval steps, limits, and refusal codes.
 

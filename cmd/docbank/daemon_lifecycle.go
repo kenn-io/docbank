@@ -173,7 +173,7 @@ daemon was running.`,
 				return err
 			}
 			defer func() { _ = c.Close() }()
-			return runWeb(cmd.Context(), cmd.OutOrStdout(), layout.Root, c, false, openWebBrowser)
+			return runWeb(cmd.Context(), cmd.OutOrStdout(), layout.Root, c, webOptions{}, openWebBrowser)
 		}
 		if wasRunning {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "restarted: pid %d at %s (%s)\n",

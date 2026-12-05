@@ -307,6 +307,8 @@
   let hostedDiscoveries = $state<Record<string, ProviderDiscoveryState | undefined>>({});
   let hostedVaultNames = $state<Record<string, string>>({});
   let hostedRootTick = $state(0);
+  let vaultSwitcherOpen = $state(false);
+  let initialHostedProvider: string | null = null;
   let localVaultLoaded = false;
   let hostedProvidersController: AbortController | undefined;
   const hostedDiscoveryControllers = new Map<string, AbortController>();
@@ -388,6 +390,14 @@
       hostedDiscoveries = keptDiscoveries;
       hostedProviders = next;
       hostedProvidersLoaded = true;
+      if (initialHostedProvider && !hostedRoute) {
+        const target = initialHostedProvider;
+        initialHostedProvider = null;
+        if (next.some((entry) => entry.name === target)) {
+          vaultSwitcherOpen = true;
+          void discoverHostedProvider(target, false);
+        }
+      }
     } catch (cause) {
       if (controller.signal.aborted || session !== webSession) return;
       if (cause instanceof APIError && cause.status === 401) {
@@ -1892,6 +1902,22 @@
 
     mounted = true;
     const session = takeFragmentSession();
+    if (!hostedRoute && location.hash) {
+      const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+      const requestedProvider = hashParams.get("hosted_provider");
+      if (requestedProvider !== null) {
+        if (/^[a-z0-9][a-z0-9._-]{0,63}$/.test(requestedProvider)) {
+          initialHostedProvider = requestedProvider;
+        }
+        hashParams.delete("hosted_provider");
+        const remaining = hashParams.toString();
+        history.replaceState(
+          history.state,
+          "",
+          `${location.pathname}${location.search}${remaining ? `#${remaining}` : ""}`,
+        );
+      }
+    }
     if (hostedRoute) {
       // Clear unsupported #node or query fragments on hosted routes after
       // taking the launcher session fragment, preserving /vaults/{provider}/{vault_id}.
@@ -4361,6 +4387,7 @@
         providersError={hostedProvidersError}
         activeHosted={hostedRoute}
         activeVaultName={activeHostedTarget?.name ?? ""}
+        bind:open={vaultSwitcherOpen}
         onselectlocal={selectLocalVault}
         onselecthosted={selectHostedVault}
         ondiscover={(providerName, force) => void discoverHostedProvider(providerName, force)}
