@@ -90,16 +90,18 @@ func TestSearchRerankFlagEntersProcessingSearch(t *testing.T) {
 	assert.True(t, documentSearchFlagsChanged(searchCmd))
 }
 
-func TestSearchAsOfFlagEntersProcessingSearch(t *testing.T) {
+func TestSearchAsOfFlagEntersAutomaticSearch(t *testing.T) {
 	flag := searchCmd.Flags().Lookup("as-of")
 	require.NotNil(t, flag)
+	_ = flag.Value.Set("")
 	flag.Changed = false
 	t.Cleanup(func() {
+		_ = flag.Value.Set("")
 		flag.Changed = false
 	})
 	require.False(t, documentSearchFlagsChanged(searchCmd))
 	require.NoError(t, searchCmd.Flags().Set("as-of", "2025-01-01"))
-	assert.True(t, documentSearchFlagsChanged(searchCmd))
+	assert.False(t, documentSearchFlagsChanged(searchCmd))
 }
 
 func TestSearchModesRequireSourceFence(t *testing.T) {
