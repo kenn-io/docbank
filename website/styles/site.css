@@ -753,9 +753,11 @@ dialog img {
     padding: 0.5rem 0;
   }
 
+  /* A wrapped nav stays right-aligned so the menu panel opens on screen. */
   .site-header nav {
     flex-wrap: nowrap;
     gap: 1rem;
+    margin-inline-start: auto;
   }
 
   .repo-meta {
