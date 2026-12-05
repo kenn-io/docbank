@@ -139,6 +139,9 @@ func (s *Store) changeSupersession(ctx context.Context, successorID, predecessor
 			if err != nil {
 				return err
 			}
+			if err = s.refreshNodePhotoWorkTx(ctx, tx, n, nil); err != nil {
+				return err
+			}
 		}
 		view, err := nodeViewForNode(ctx, tx, n)
 		result = SupersessionChange{Node: view.Node, Path: view.Path, Changed: changed}
@@ -202,6 +205,9 @@ func (s *Store) changeWindow(ctx context.Context, id, revision int64, w document
 			}
 			n, err = nodeByIDTx(ctx, tx, id)
 			if err != nil {
+				return err
+			}
+			if err = s.refreshNodePhotoWorkTx(ctx, tx, n, nil); err != nil {
 				return err
 			}
 		}
