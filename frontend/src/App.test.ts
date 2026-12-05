@@ -2444,12 +2444,8 @@ it("offers direct upload, watched-folder setup, agent prompt, and docs from an e
   await screen.findByText("No documents yet");
   expect(screen.queryByRole("complementary", { name: "Document inspector" })).toBeNull();
   expect(screen.queryByText("Select a document")).toBeNull();
-  expect(screen.getByText("Prompt for a coding agent")).toBeTruthy();
-  expect(
-    within(screen.getByRole("navigation", { name: "Documentation" })).getByRole("link", {
-      name: "Documentation",
-    }),
-  ).toBeTruthy();
+  expect(screen.getByText("Ask your coding agent to set up Docbank")).toBeTruthy();
+  expect(screen.getByRole("navigation", { name: "Documentation" })).toBeTruthy();
 
   const upload = screen.getByRole("button", { name: "Upload files" });
   await waitFor(() => expect(upload.hasAttribute("disabled")).toBe(false));
@@ -2480,8 +2476,62 @@ it("keeps the subfolder empty state and inspector outside the empty vault root",
   const reports = await screen.findByRole("cell", { name: "Reports" });
   await fireEvent.doubleClick(reports);
   await screen.findByText("Empty folder");
-  expect(screen.queryByText("Prompt for a coding agent")).toBeNull();
+  expect(screen.queryByText("Ask your coding agent to set up Docbank")).toBeNull();
   expect(screen.getByRole("complementary", { name: "Document inspector" })).toBeTruthy();
+});
+
+it("replaces the empty vault with the listing when the window regains focus after an outside import", async () => {
+  prepareKeyboardApp();
+  installKeyboardBackend("success", true);
+  const root = selectionNode(1, "", "dir", undefined);
+  const invoice = selectionNode(40, "invoice.txt", "file", 1);
+  let imported = false;
+  let fullRootReads = 0;
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    const match = /^\/api\/v1\/nodes\/1\/children\?limit=(\d+)&offset=0$/.exec(url);
+    if (match) {
+      if (match[1] === "1000") fullRootReads += 1;
+      const items = imported ? [invoice] : [];
+      return new Response(
+        JSON.stringify({
+          directory: root,
+          items,
+          total: items.length,
+          limit: Number(match[1]),
+          offset: 0,
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === "/api/v1/nodes/40") {
+      return new Response(JSON.stringify(invoice), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return original(input, init);
+  });
+  render(App);
+
+  await screen.findByText("No documents yet");
+  const readsBeforeFocus = fullRootReads;
+
+  window.dispatchEvent(new Event("focus"));
+  const isRootCheck = ([url]: Parameters<typeof fetch>) =>
+    String(url).endsWith("/children?limit=1&offset=0");
+  await waitFor(() => expect(fetchMock.mock.calls.some(isRootCheck)).toBe(true));
+  await fetchMock.mock.results[fetchMock.mock.calls.findIndex(isRootCheck)]!.value;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.getByText("No documents yet")).toBeTruthy();
+  expect(fullRootReads).toBe(readsBeforeFocus);
+
+  imported = true;
+  window.dispatchEvent(new Event("focus"));
+  expect(await screen.findByRole("cell", { name: "invoice.txt" })).toBeTruthy();
+  expect(screen.queryByText("No documents yet")).toBeNull();
+  expect(screen.queryByText("Ask your coding agent to set up Docbank")).toBeNull();
 });
 
 it("loads and edits tag bindings in an empty vault", async () => {

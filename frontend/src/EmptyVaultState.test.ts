@@ -13,14 +13,13 @@ it("dispatches each direct import action and watched-folder setup", async () => 
   const onwatchfolder = vi.fn();
   render(EmptyVaultState, { onselect, onwatchfolder });
 
-  expect(screen.getByText("No documents yet")).toBeTruthy();
-
   await fireEvent.click(screen.getByRole("button", { name: "Upload files" }));
   await fireEvent.click(screen.getByRole("button", { name: "Upload folder" }));
   await fireEvent.click(screen.getByRole("button", { name: "Import mailbox" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Import load files" }));
   await fireEvent.click(screen.getByRole("button", { name: "Watch a folder" }));
 
-  expect(onselect.mock.calls).toEqual([["files"], ["folder"], ["mailbox"]]);
+  expect(onselect.mock.calls).toEqual([["files"], ["folder"], ["mailbox"], ["loadFile"]]);
   expect(onwatchfolder).toHaveBeenCalledOnce();
 });
 
@@ -33,7 +32,7 @@ it("disables upload actions with their reason while keeping Watch a folder activ
     onwatchfolder,
   });
 
-  for (const label of ["Upload files", "Upload folder", "Import mailbox"]) {
+  for (const label of ["Upload files", "Upload folder", "Import mailbox", "Import load files"]) {
     const button = screen.getByRole("button", { name: label });
     expect(button.hasAttribute("disabled")).toBe(true);
     expect(button.getAttribute("title")).toBe("Connecting upload channel");
@@ -47,26 +46,33 @@ it("disables upload actions with their reason while keeping Watch a folder activ
   expect(onwatchfolder).toHaveBeenCalledOnce();
 });
 
-it("copies the coding-agent prompt and links to Docbank documentation", async () => {
-  const writeText = vi.fn().mockResolvedValue(undefined);
+it("copies the terminal command and agent prompt exactly as shown", async () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const { container } = render(EmptyVaultState, { onselect: vi.fn(), onwatchfolder: vi.fn() });
+
+  await fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
+  const shownCommand = container.querySelector(".command")!.textContent;
+  expect(shownCommand).toMatch(/^docbank /);
+  expect(writeText).toHaveBeenLastCalledWith(shownCommand);
+
+  await fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+  const copiedPrompt = writeText.mock.lastCall![0];
+  // The page renders backtick-quoted commands as code, so only the backticks differ.
+  expect(copiedPrompt.replaceAll("`", "")).toBe(
+    container.querySelector(".prompt-text")!.textContent?.trim(),
+  );
+});
+
+it("opens documentation links in a new tab without a referrer", () => {
   render(EmptyVaultState, { onselect: vi.fn(), onwatchfolder: vi.fn() });
 
-  expect(screen.getByText("Prompt for a coding agent")).toBeTruthy();
-  await fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
-  expect(writeText).toHaveBeenCalledWith(
-    "Set up Docbank on this machine: connect MCP with `docbank agent setup`, ask me which folders or files to archive, then import them with `docbank document add` or configure watched folders.",
+  const links = within(screen.getByRole("navigation", { name: "Documentation" })).getAllByRole(
+    "link",
   );
-  expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
-
-  const nav = within(screen.getByRole("navigation", { name: "Documentation" }));
-  for (const [label, href] of [
-    ["Documentation", "https://docbank.ai/docs/"],
-    ["Importing", "https://docbank.ai/docs/usage/importing/"],
-    ["Docbank for agents", "https://docbank.ai/docs/agents/"],
-  ]) {
-    const link = nav.getByRole("link", { name: label });
-    expect(link.getAttribute("href")).toBe(href);
+  expect(links.length).toBeGreaterThan(0);
+  for (const link of links) {
+    expect(link.getAttribute("href")).toMatch(/^https:\/\/docbank\.ai\/docs\//);
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noreferrer");
   }

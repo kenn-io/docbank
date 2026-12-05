@@ -1,5 +1,6 @@
 <script lang="ts">
   import ArrowUpRightIcon from "@lucide/svelte/icons/arrow-up-right";
+  import FileStackIcon from "@lucide/svelte/icons/file-stack";
   import FileUpIcon from "@lucide/svelte/icons/file-up";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import FolderSyncIcon from "@lucide/svelte/icons/folder-sync";
@@ -8,14 +9,24 @@
   import { Button, Card, CopyButton, EmptyState, overlayScrollbars } from "@kenn-io/kit-ui";
   import type { AddChoice } from "./DocumentAddMenu.svelte";
 
+  const CLI_COMMAND = "docbank document add ~/Documents --dest /archive";
+
   const AGENT_PROMPT =
-    "Set up Docbank on this machine: connect MCP with `docbank agent setup`, ask me which folders or files to archive, then import them with `docbank document add` or configure watched folders.";
+    "Help me get started with Docbank. Read https://docbank.ai/llms.txt, run `docbank agent setup` to connect MCP, inspect OCR and indexing profiles with `docbank processing profiles`, and help me import my first folder of documents.";
 
   const DOC_LINKS = [
-    { label: "Documentation", href: "https://docbank.ai/docs/" },
+    { label: "Quickstart", href: "https://docbank.ai/docs/quickstart/" },
     { label: "Importing", href: "https://docbank.ai/docs/usage/importing/" },
-    { label: "Docbank for agents", href: "https://docbank.ai/docs/agents/" },
+    { label: "Processing & OCR", href: "https://docbank.ai/docs/usage/document-processing/" },
+    { label: "Agents & MCP", href: "https://docbank.ai/docs/agents/" },
   ] as const;
+
+  const IMPORTS = [
+    { choice: "files", label: "Upload files", icon: FileUpIcon },
+    { choice: "folder", label: "Upload folder", icon: FolderUpIcon },
+    { choice: "mailbox", label: "Import mailbox", icon: MailIcon },
+    { choice: "loadFile", label: "Import load files", icon: FileStackIcon },
+  ] as const satisfies ReadonlyArray<{ choice: AddChoice; label: string; icon: unknown }>;
 
   let {
     uploadDisabledReason = "",
@@ -37,46 +48,46 @@
 
 <div class="empty-vault" {@attach overlayScrollbars({ axis: "y" })}>
   <div class="empty-vault-inner">
-    <EmptyState title="No documents yet" class="empty-vault-hero">
+    <EmptyState
+      title="No documents yet"
+      description="Docbank keeps PDFs, images, email, and folders in a searchable archive you control. OCR and agent access are optional."
+      class="empty-vault-hero"
+    >
       {#snippet icon()}
         <FolderIcon size="24" />
       {/snippet}
-      <Button
-        size="sm"
-        tone="info"
-        surface="solid"
-        disabled={!!uploadDisabledReason}
-        title={uploadDisabledReason || undefined}
-        onclick={() => choose("files")}
-      >
-        <FileUpIcon size="14" aria-hidden="true" />
-        Upload files
-      </Button>
-      <Button
-        size="sm"
-        disabled={!!uploadDisabledReason}
-        title={uploadDisabledReason || undefined}
-        onclick={() => choose("folder")}
-      >
-        <FolderUpIcon size="14" aria-hidden="true" />
-        Upload folder
-      </Button>
+      {#each IMPORTS as item, index (item.choice)}
+        <Button
+          size="sm"
+          tone={index === 0 ? "info" : undefined}
+          surface={index === 0 ? "solid" : undefined}
+          disabled={!!uploadDisabledReason}
+          title={uploadDisabledReason || undefined}
+          onclick={() => choose(item.choice)}
+        >
+          <item.icon size="14" aria-hidden="true" />
+          {item.label}
+        </Button>
+      {/each}
       <Button size="sm" onclick={onwatchfolder}>
         <FolderSyncIcon size="14" aria-hidden="true" />
         Watch a folder
       </Button>
-      <Button
-        size="sm"
-        disabled={!!uploadDisabledReason}
-        title={uploadDisabledReason || undefined}
-        onclick={() => choose("mailbox")}
-      >
-        <MailIcon size="14" aria-hidden="true" />
-        Import mailbox
-      </Button>
     </EmptyState>
 
-    <Card level="inset" padding="md" title="Prompt for a coding agent">
+    <Card level="inset" padding="md" title="From a terminal">
+      {#snippet actions()}
+        <CopyButton text={CLI_COMMAND} ariaLabel="Copy command" title="Copy command" />
+      {/snippet}
+      <code class="command">{CLI_COMMAND}</code>
+    </Card>
+
+    <Card
+      level="inset"
+      padding="md"
+      title="Ask your coding agent to set up Docbank"
+      class="agent-prompt-card"
+    >
       {#snippet actions()}
         <CopyButton text={AGENT_PROMPT} ariaLabel="Copy prompt" title="Copy prompt" />
       {/snippet}
@@ -112,7 +123,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-6);
-    width: min(100%, 580px);
+    width: min(100%, 720px);
     margin: auto 0;
   }
 
@@ -121,9 +132,31 @@
     padding: 0;
   }
 
+  .empty-vault-inner :global(.empty-vault-hero .kit-empty-state__description) {
+    max-width: 52ch;
+  }
+
   .empty-vault-inner :global(.empty-vault-hero .kit-empty-state__actions) {
-    gap: var(--space-3);
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-2);
     margin-top: var(--space-5);
+  }
+
+  /* The title is long enough to wrap on a phone; keep the copy button beside it. */
+  .empty-vault-inner :global(.agent-prompt-card .kit-card__header) {
+    flex-wrap: nowrap;
+  }
+
+  .empty-vault-inner :global(.agent-prompt-card .kit-card__title) {
+    white-space: normal;
+  }
+
+  .command {
+    display: block;
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+    overflow-wrap: anywhere;
   }
 
   .prompt-text {
@@ -131,6 +164,7 @@
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
     line-height: 1.6;
+    overflow-wrap: anywhere;
   }
 
   .prompt-text code {

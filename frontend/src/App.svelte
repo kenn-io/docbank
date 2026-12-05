@@ -1719,6 +1719,40 @@
   const showingResults = $derived(activeQuery !== "" || tagBrowse);
   const emptyRoot = $derived(!showingResults && directory?.path === "/");
   const emptyVault = $derived(!snapshotActive && !loading && emptyRoot && rows.length === 0);
+  // A first import from a terminal or a coding agent does not notify this page, so the empty
+  // vault checks the root again when the person comes back. Only a root that gained entries
+  // reloads, so an unchanged empty vault never flashes the loading state.
+  $effect(() => {
+    if (!emptyVault || !directory) return;
+    const rootID = directory.id;
+    const session = webSession;
+    let checking = false;
+    const check = async () => {
+      if (checking || document.visibilityState !== "visible") return;
+      checking = true;
+      try {
+        const page = await generated.listChildren(rootID, { limit: 1, offset: 0 }, { session });
+        if (
+          page.items.length > 0 &&
+          emptyVault &&
+          directory?.id === rootID &&
+          session === webSession
+        ) {
+          await loadDirectory(rootID, false);
+        }
+      } catch {
+        // A failed check leaves the empty vault in place; the next return checks again.
+      } finally {
+        checking = false;
+      }
+    };
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  });
   const addDisabledReason = $derived(
     !directory || loading
       ? "Waiting for the folder to load"
