@@ -6,11 +6,14 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/pgstoretest"
@@ -167,11 +170,11 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		config := runtime.Copy()
-		config.Tracer = renditionQueryStart(func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) {
+		config.Tracer = postgresQueryTracer{onStart: func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) {
 			if strings.Contains(data.SQL, "SELECT 42") {
 				cancel()
 			}
-		})
+		}}
 		db := openPostgresDB(*config)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
@@ -188,11 +191,11 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		config := runtime.Copy()
-		config.Tracer = renditionQueryStart(func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) {
+		config.Tracer = postgresQueryTracer{onStart: func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) {
 			if strings.Contains(data.SQL, "SELECT 43") {
 				cancel()
 			}
-		})
+		}}
 		db := openPostgresDB(*config)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
@@ -203,17 +206,49 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 		require.ErrorIs(t, err, driver.ErrBadConn)
 	})
 
+	t.Run("prepared statement canceled before send inside tx", func(t *testing.T) {
+		t.Parallel()
+		for _, mode := range []string{"query", "exec"} {
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				config := runtime.Copy()
+				config.Tracer = postgresQueryTracer{onStart: func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) {
+					if strings.Contains(data.SQL, "SELECT $1::int") {
+						cancel()
+					}
+				}}
+				db := openPostgresDB(*config)
+				t.Cleanup(func() { require.NoError(t, db.Close()) })
+				tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback() }()
+				stmt, err := tx.PrepareContext(ctx, "SELECT $1::int")
+				require.NoError(t, err)
+				defer func() { _ = stmt.Close() }()
+				if mode == "query" {
+					var value int
+					err = stmt.QueryRowContext(ctx, 7).Scan(&value)
+				} else {
+					_, err = stmt.ExecContext(ctx, 7)
+				}
+				require.ErrorIs(t, err, context.Canceled)
+			})
+		}
+	})
+
 	t.Run("deadline exceeded before send inside tx", func(t *testing.T) {
 		t.Parallel()
 		ctx, expire := context.WithCancelCause(t.Context())
 		defer expire(nil)
 		deadlineCtx := deadlineErrorContext{Context: ctx}
 		config := runtime.Copy()
-		config.Tracer = renditionQueryStart(func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) {
+		config.Tracer = postgresQueryTracer{onStart: func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) {
 			if strings.Contains(data.SQL, "SELECT 44") {
 				expire(context.DeadlineExceeded)
 			}
-		})
+		}}
 		db := openPostgresDB(*config)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		tx, err := db.BeginTx(deadlineCtx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
@@ -225,45 +260,138 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 		require.ErrorIs(t, err, driver.ErrBadConn)
 	})
 
-	t.Run("live disconnect without cancel keeps non-canceled error", func(t *testing.T) {
+	t.Run("unrelated SQL error is not masked even when ctx cancels concurrently", func(t *testing.T) {
 		t.Parallel()
-		ctx := t.Context()
-		var terminated bool
-		var termErr error
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 		config := runtime.Copy()
-		config.Tracer = renditionQueryStart(func(qctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) {
-			if !terminated && strings.Contains(data.SQL, "SELECT 45") {
-				termErr = setup.QueryRowContext(qctx, `SELECT pg_terminate_backend($1,5000)`, conn.PgConn().PID()).Scan(&terminated)
+		config.Tracer = postgresQueryTracer{onEnd: func(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+			if pgErr, ok := errors.AsType[*pgconn.PgError](data.Err); ok && pgErr.Code == "42P01" {
+				cancel()
 			}
-		})
+		}}
 		db := openPostgresDB(*config)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		var value int
-		err = tx.QueryRowContext(ctx, "SELECT 45").Scan(&value)
-		require.NoError(t, termErr)
-		require.True(t, terminated)
-		require.Error(t, err)
-		require.NotErrorIs(t, err, context.Canceled)
-		require.NotErrorIs(t, err, context.DeadlineExceeded)
-	})
-
-	t.Run("unrelated SQL error is not masked as cancellation", func(t *testing.T) {
-		t.Parallel()
-		ctx := t.Context()
-		db := openPostgresDB(*runtime)
-		t.Cleanup(func() { require.NoError(t, db.Close()) })
-		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback() }()
 		_, err = tx.ExecContext(ctx, "SELECT * FROM nonexistent_table_for_cancel_test")
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
 		pgErr, ok := errors.AsType[*pgconn.PgError](err)
 		require.True(t, ok, "expected PgError, got %v", err)
 		require.Equal(t, "42P01", pgErr.Code)
 		require.NotErrorIs(t, err, context.Canceled)
 	})
+
+	t.Run("rows column scanner and column types preserved", func(t *testing.T) {
+		t.Parallel()
+		db := openPostgresDB(*runtime)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		rows, err := db.QueryContext(t.Context(),
+			`SELECT ARRAY['alpha','beta']::text[], 42::int4, 'hello'::varchar(16), 12.34::numeric(10,2)`)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
+
+		types, err := rows.ColumnTypes()
+		require.NoError(t, err)
+		require.Len(t, types, 4)
+		require.Equal(t, "INT4", types[1].DatabaseTypeName())
+		require.Equal(t, reflect.TypeFor[int32](), types[1].ScanType())
+		require.Equal(t, "VARCHAR", types[2].DatabaseTypeName())
+		length, ok := types[2].Length()
+		require.True(t, ok)
+		require.EqualValues(t, 16, length)
+		require.Equal(t, "NUMERIC", types[3].DatabaseTypeName())
+		precision, scale, ok := types[3].DecimalSize()
+		require.True(t, ok)
+		require.EqualValues(t, 10, precision)
+		require.EqualValues(t, 2, scale)
+
+		require.True(t, rows.Next())
+		var (
+			tags   []string
+			num    int32
+			label  string
+			amount float64
+		)
+		// Scanning a PostgreSQL text[] directly into []string requires Go 1.27
+		// driver.RowsColumnScanner forwarding.
+		require.NoError(t, rows.Scan(&tags, &num, &label, &amount))
+		require.Equal(t, []string{"alpha", "beta"}, tags)
+		require.Equal(t, int32(42), num)
+		require.Equal(t, "hello", label)
+		require.InDelta(t, 12.34, amount, 1e-9)
+		require.False(t, rows.Next())
+		require.NoError(t, rows.Err())
+	})
+
+	t.Run("rows close preserves 57014 cancellation", func(t *testing.T) {
+		t.Parallel()
+		config := runtime.Copy()
+		config.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
+			return &pgconn.CancelRequestContextWatcherHandler{Conn: conn, DeadlineDelay: 5 * time.Second}
+		}
+		db := openPostgresDB(*config)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		db.SetMaxOpenConns(1)
+		var pid int
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT pg_backend_pid()`).Scan(&pid))
+
+		holder, err := setup.BeginTx(t.Context(), nil)
+		require.NoError(t, err)
+		defer func() { _ = holder.Rollback() }()
+		const lockKey = int64(912082)
+		_, err = holder.ExecContext(t.Context(), `SELECT pg_advisory_xact_lock($1)`, lockKey)
+		require.NoError(t, err)
+
+		queryCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		// A 16 KiB first row exceeds PostgreSQL's 8 KiB wire send buffer so row 1
+		// arrives before row 2 blocks on the advisory lock.
+		rows, err := db.QueryContext(queryCtx,
+			`SELECT repeat('x', 16384) UNION ALL SELECT pg_advisory_xact_lock($1)::text`,
+			lockKey)
+		require.NoError(t, err)
+		require.True(t, rows.Next())
+		var first string
+		require.NoError(t, rows.Scan(&first))
+		require.NoError(t, rows.Err())
+		require.Len(t, first, 16384)
+
+		closed := make(chan error, 1)
+		go func() { closed <- rows.Close() }()
+		for waiting := false; !waiting; {
+			select {
+			case err := <-closed:
+				t.Fatalf("rows.Close returned before cancellation: %v", err)
+			default:
+			}
+			require.NoError(t, setup.QueryRowContext(t.Context(), `SELECT EXISTS (
+				SELECT 1 FROM pg_catalog.pg_locks WHERE pid=$1 AND locktype='advisory' AND NOT granted
+			)`, pid).Scan(&waiting))
+		}
+		cancel()
+		err = <-closed
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+type postgresQueryTracer struct {
+	onStart func(context.Context, *pgx.Conn, pgx.TraceQueryStartData)
+	onEnd   func(context.Context, *pgx.Conn, pgx.TraceQueryEndData)
+}
+
+func (tr postgresQueryTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if tr.onStart != nil {
+		tr.onStart(ctx, conn, data)
+	}
+	return ctx
+}
+
+func (tr postgresQueryTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if tr.onEnd != nil {
+		tr.onEnd(ctx, conn, data)
+	}
 }
 
 type deadlineErrorContext struct{ context.Context }

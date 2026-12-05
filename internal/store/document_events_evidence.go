@@ -94,7 +94,8 @@ type documentEventManifestTarget struct {
 func (s *Store) LoadDocumentEventEvidence(
 	ctx context.Context,
 	target DocumentEventTarget,
-) (DocumentEventEvidenceSnapshot, error) {
+) (_ DocumentEventEvidenceSnapshot, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return DocumentEventEvidenceSnapshot{}, fmt.Errorf("starting document event evidence snapshot: %w", err)

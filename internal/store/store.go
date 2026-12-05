@@ -455,6 +455,10 @@ var (
 // and its writer observe the same revision. A reopened Store starts unsettled.
 func (s *Store) WriteRevision() uint64 { return s.writeRevision.Load() }
 
+func preserveCanceledDBError(ctx context.Context, err error) error {
+	return pgschema.PreserveCanceledDBError(ctx, err)
+}
+
 // withReadTx runs a consistent snapshot without reserving the writer.
 func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) (retErr error) {
 	defer func() {
@@ -495,7 +499,7 @@ func (s *Store) storageTx(ctx context.Context, counts bool, fn func(tx *sql.Tx) 
 		// Cancellation may roll back or drop a driver connection before the
 		// callback or Commit observes it. Preserve cancellation alongside
 		// transaction and connection errors without masking unrelated failures.
-		retErr = preserveCanceledDBError(ctx, retErr)
+		retErr = pgschema.PreserveCanceledDBError(ctx, retErr)
 	}()
 	conn, err := s.writeDB.Conn(ctx)
 	if err != nil {

@@ -4,6 +4,7 @@ package pgschema
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 //go:embed schema.sql
@@ -53,7 +55,8 @@ func Install(ctx context.Context, db *sql.DB, c Config) (uuid.UUID, error) {
 	return setup(ctx, db, c, migrations, false)
 }
 
-func setup(ctx context.Context, db *sql.DB, c Config, chain []migration, upgrade bool) (uuid.UUID, error) {
+func setup(ctx context.Context, db *sql.DB, c Config, chain []migration, upgrade bool) (_ uuid.UUID, retErr error) {
+	defer func() { retErr = PreserveCanceledDBError(ctx, retErr) }()
 	if migrationLoadErr != nil {
 		return uuid.Nil(), migrationLoadErr
 	}
@@ -159,7 +162,8 @@ func Validate(ctx context.Context, db *sql.DB, c Config) (uuid.UUID, error) {
 	return validate(ctx, db, c, migrations)
 }
 
-func validate(ctx context.Context, db *sql.DB, c Config, chain []migration) (uuid.UUID, error) {
+func validate(ctx context.Context, db *sql.DB, c Config, chain []migration) (_ uuid.UUID, retErr error) {
+	defer func() { retErr = PreserveCanceledDBError(ctx, retErr) }()
 	if err := c.Validate(); err != nil {
 		return uuid.Nil(), err
 	}
@@ -227,6 +231,29 @@ func lockSchemaSetup(ctx context.Context, tx *sql.Tx, schema string) error {
 		return fmt.Errorf("lock postgres metadata setup: %w", err)
 	}
 	return nil
+}
+
+// PreserveCanceledDBError joins ctx.Err() onto transaction and connection abort
+// errors returned when cancellation races with database/sql or pgx/v5/stdlib,
+// without masking unrelated SQL or domain errors.
+func PreserveCanceledDBError(ctx context.Context, err error) error {
+	ctxErr := ctx.Err()
+	if err == nil || ctxErr == nil || errors.Is(err, ctxErr) {
+		return err
+	}
+	if isCanceledDBError(err) {
+		return errors.Join(ctxErr, err)
+	}
+	return err
+}
+
+func isCanceledDBError(err error) bool {
+	if errors.Is(err, sql.ErrTxDone) || errors.Is(err, sql.ErrConnDone) ||
+		errors.Is(err, driver.ErrBadConn) || errors.Is(err, pgconn.ErrConnClosed) {
+		return true
+	}
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == "57014"
 }
 
 func validateEncoding(ctx context.Context, tx *sql.Tx) error {

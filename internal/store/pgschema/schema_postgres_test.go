@@ -379,3 +379,42 @@ func TestSetupCancellationDoesNotPublish(t *testing.T) {
 	_, err = Setup(t.Context(), db, cfg)
 	require.NoError(t, err)
 }
+
+type cancelOnMatchTracer struct {
+	match  string
+	cancel context.CancelFunc
+}
+
+func (tr cancelOnMatchTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, tr.match) {
+		tr.cancel()
+	}
+	return ctx
+}
+
+func (cancelOnMatchTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestSetupPreservesCancellationOnStdlibBadConn(t *testing.T) {
+	t.Parallel()
+	db, owner := pgtest.NewDatabase(t)
+	cfg := Config{Schema: "documents", SchemaOwner: owner}
+	conn, err := db.Conn(t.Context())
+	require.NoError(t, err)
+	var config *pgx.ConnConfig
+	require.NoError(t, conn.Raw(func(raw any) error {
+		pg, ok := raw.(*stdlib.Conn)
+		if !ok {
+			return fmt.Errorf("unexpected PostgreSQL connection %T", raw)
+		}
+		config = pg.Conn().Config().Copy()
+		return nil
+	}))
+	require.NoError(t, conn.Close())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	config.Tracer = cancelOnMatchTracer{match: "SHOW server_encoding", cancel: cancel}
+	plain := stdlib.OpenDB(*config)
+	t.Cleanup(func() { require.NoError(t, plain.Close()) })
+	_, err = Setup(ctx, plain, cfg)
+	require.ErrorIs(t, err, context.Canceled)
+}

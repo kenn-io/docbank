@@ -247,7 +247,8 @@ func loadPackageTx(ctx context.Context, tx metadataQuerier, id string) (Package,
 	return result, nil
 }
 
-func (s *Store) Package(ctx context.Context, id string) (Package, error) {
+func (s *Store) Package(ctx context.Context, id string) (_ Package, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if validateUUIDv4(id) != nil {
 		return Package{}, ErrNotFound
 	}
@@ -264,7 +265,8 @@ func (s *Store) Package(ctx context.Context, id string) (Package, error) {
 }
 
 // Packages returns a stable, bounded page of package identities.
-func (s *Store) Packages(ctx context.Context, direction, after string, limit int) ([]Package, error) {
+func (s *Store) Packages(ctx context.Context, direction, after string, limit int) (_ []Package, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if direction != "" && direction != packageDirectionReceived && direction != "produced" ||
 		after != "" && validateUUIDv4(after) != nil || limit < 1 || limit > 250 {
 		return nil, ErrPackageConflict

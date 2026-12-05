@@ -14,7 +14,8 @@ type EmailPDFReceipt = document.EmailPDFReceiptV1
 
 // EmailPDFReceipts discovers retained PDFs even when their renderer is absent
 // or has changed. Every entry is revalidated against its exact source.
-func (s *Store) EmailPDFReceipts(ctx context.Context, versionID string) ([]EmailPDFReceipt, error) {
+func (s *Store) EmailPDFReceipts(ctx context.Context, versionID string) (_ []EmailPDFReceipt, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if err := validateUUIDv4(versionID); err != nil {
 		return nil, fmt.Errorf("content version %q: %w", versionID, ErrNotFound)
 	}
@@ -134,7 +135,8 @@ func validateEmailPDFPublication(ctx context.Context, q metadataQuerier, a Rendi
 
 // EmailPDFReceipt resolves only an exact retained attachment. A PDF has no
 // rendition serving head: it cannot replace body/FTS authority.
-func (s *Store) EmailPDFReceipt(ctx context.Context, versionID, profileFingerprint string) (EmailPDFReceipt, error) {
+func (s *Store) EmailPDFReceipt(ctx context.Context, versionID, profileFingerprint string) (_ EmailPDFReceipt, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return EmailPDFReceipt{}, err

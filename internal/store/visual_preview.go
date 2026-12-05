@@ -154,7 +154,8 @@ func (s *Store) publishVisualPreview(
 // version, including deterministic unsupported and failed outcomes.
 func (s *Store) ContentVersionVisualPreview(
 	ctx context.Context, versionID string,
-) (VisualPreviewView, error) {
+) (_ VisualPreviewView, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if err := validateUUIDv4(versionID); err != nil {
 		return VisualPreviewView{}, fmt.Errorf("content version %q: %w", versionID, ErrNotFound)
 	}
@@ -332,7 +333,8 @@ func previewFailureDetail(value document.VisualPreviewV1, postgres bool) any {
 // ContentVersionVisualPreviewByRecipe reads the exact generation and source in one snapshot.
 func (s *Store) ContentVersionVisualPreviewByRecipe(
 	ctx context.Context, versionID, recipeFingerprint string,
-) (VisualPreviewView, error) {
+) (_ VisualPreviewView, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if err := validateUUIDv4(versionID); err != nil {
 		return VisualPreviewView{}, ErrNotFound
 	}
@@ -467,7 +469,8 @@ func (s *Store) personPhotoPreviewSourceTx(ctx context.Context, tx *sql.Tx, asse
 }
 
 // PhotoVisualPreviewByGeneration binds a generation to a live display or an authorized source grid.
-func (s *Store) PhotoVisualPreviewByGeneration(ctx context.Context, assetID, generationID, personID, faceID string) (VisualPreviewView, error) {
+func (s *Store) PhotoVisualPreviewByGeneration(ctx context.Context, assetID, generationID, personID, faceID string) (_ VisualPreviewView, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if validateUUIDv4(assetID) != nil || validateCatalogSHA256(generationID, "preview generation") != nil || personID != "" && faceID != "" {
 		return VisualPreviewView{}, ErrNotFound
 	}

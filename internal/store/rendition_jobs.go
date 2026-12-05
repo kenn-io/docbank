@@ -72,7 +72,7 @@ var (
 // failure that can be retried. Workers may retry these errors while their fenced lease
 // remains live; all other catalog errors require normal state classification.
 func (s *Store) RenditionJobErrorRetryable(err error) bool {
-	if s == nil || err == nil {
+	if s == nil || err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	if s.postgresSchema == "" {

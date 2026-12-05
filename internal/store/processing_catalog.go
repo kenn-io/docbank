@@ -238,7 +238,8 @@ func ValidateRenditionBuildRecord(record RenditionBuildRecord) error {
 // RenditionBuild returns one completed immutable build, including a dormant
 // build that has no attachment or serving head. Reading a build grants no
 // publication authority.
-func (s *Store) RenditionBuild(ctx context.Context, buildID string) (RenditionBuildRecord, error) {
+func (s *Store) RenditionBuild(ctx context.Context, buildID string) (_ RenditionBuildRecord, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if err := validateCatalogSHA256(buildID, "rendition build ID"); err != nil {
 		return RenditionBuildRecord{}, fmt.Errorf("rendition build %q: %w", buildID, ErrNotFound)
 	}
@@ -445,7 +446,8 @@ func (s *Store) ActiveRenditionMetadata(
 
 func (s *Store) activeRenditionSnapshot(
 	ctx context.Context, contentVersionID, processingProfileFingerprint string, metadataOnly bool,
-) (RenditionView, error) {
+) (_ RenditionView, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if err := validateUUIDv4(contentVersionID); err != nil {
 		return RenditionView{}, fmt.Errorf("active rendition content version %q: %w", contentVersionID, ErrNotFound)
 	}
@@ -532,7 +534,8 @@ func (s *Store) ActiveRenditionByAttachment(ctx context.Context, attachmentID st
 
 // CurrentRenditionByAttachment resolves current/live file and active rendition
 // authority in one read snapshot. An optional content hash fences exact reads.
-func (s *Store) CurrentRenditionByAttachment(ctx context.Context, nodeID int64, versionID, contentHash, attachmentID string) (Node, RenditionView, error) {
+func (s *Store) CurrentRenditionByAttachment(ctx context.Context, nodeID int64, versionID, contentHash, attachmentID string) (_ Node, _ RenditionView, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return Node{}, RenditionView{}, fmt.Errorf("starting rendition window snapshot: %w", err)
