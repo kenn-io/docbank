@@ -638,7 +638,7 @@ func TestSharedEmbeddingServer(t *testing.T) {
 	t.Cleanup(server.Close)
 	record := func(model string, apps ...string) {
 		t.Helper()
-		require.NoError(t, embedlocal.RecordServer(embedlocal.Server{URL: server.URL + "/api/v1/servers/alpha", Model: model, Dimensions: 2, Apps: apps}))
+		require.NoError(t, embedlocal.RecordServer(t.Context(), embedlocal.Server{URL: server.URL + "/api/v1/servers/alpha", Model: model, Dimensions: 2, Apps: apps}))
 	}
 	var connection *daemonconn.Connection
 	var stop func()
