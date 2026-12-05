@@ -13,12 +13,14 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/kit/embedlocal"
 )
 
 func newProcessingLocalCommand() *cobra.Command {
 	var server, embeddingServer, embeddingModel string
 	var embeddingDimensions int
+	var dryRun, jsonOutput bool
 	cmd := &cobra.Command{Use: "local", Short: "Set up vault-wide text indexing or an embedding server", Args: cobra.NoArgs,
 		Example: "  docbank processing local --server local",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -32,6 +34,12 @@ func newProcessingLocalCommand() *cobra.Command {
 				if cmd.Flags().Changed("server") {
 					return usageError(errors.New("--server cannot be combined with --embedding-server"))
 				}
+			}
+			if dryRun != jsonOutput {
+				return usageError(errors.New("--dry-run and --json must be provided together"))
+			}
+			if dryRun {
+				return reportLocalTextLanes(cmd, api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions})
 			}
 			c, err := daemonconn.Ensure(cmd.Context())
 			if err != nil {
@@ -76,11 +84,36 @@ func newProcessingLocalCommand() *cobra.Command {
 			}
 			return nil
 		}}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "with --json, report which embedding lanes would move without changing the vault")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "print JSON lane report with --dry-run")
 	cmd.Flags().StringVar(&server, "server", "auto", "embedding server: auto or local")
 	cmd.Flags().StringVar(&embeddingServer, "embedding-server", "", "embedding server URL")
 	cmd.Flags().StringVar(&embeddingModel, "embedding-model", "", "embedding model")
 	cmd.Flags().IntVar(&embeddingDimensions, "embedding-dimensions", 0, "embedding dimensions")
 	return cmd
+}
+
+func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) (retErr error) {
+	c, ok, err := daemonconn.Running(cmd.Context())
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return writeCLIJSON(cmd.OutOrStdout(), struct {
+			Available bool   `json:"available"`
+			Reason    string `json:"reason"`
+		}{false, "daemon_unavailable"})
+	}
+	defer func() { retErr = errors.Join(retErr, c.Close()) }()
+	result, err := c.API().ReportLocalTextLanes(cmd.Context(), &apiclient.ReportLocalTextLanesRequestOptions{Body: &request})
+	if err != nil {
+		return err
+	}
+	return writeCLIJSON(cmd.OutOrStdout(), struct {
+		Available bool                       `json:"available"`
+		Lanes     []processing.LocalTextLane `json:"lanes"`
+		Reason    *string                    `json:"reason,omitempty"`
+	}{true, result.Lanes, result.Reason})
 }
 
 // applyLocalText acquires a fresh proven connection after any download.

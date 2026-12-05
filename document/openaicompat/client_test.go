@@ -12,6 +12,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +26,9 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/providerhttp"
+	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/embedlocal"
 )
 
 //go:embed testdata/success-indexed.json
@@ -983,6 +988,60 @@ func TestSharedAdmissionRejectsBeforeTransport(t *testing.T) {
 		require.NotErrorIs(t, err, ErrMalformedResponse)
 	}
 	assert.Zero(t, calls.Load())
+}
+
+func TestEmbeddingEndpoint(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, origin, want string
+		api                embedconfig.API
+	}{
+		{"openai", "http://127.0.0.1:11434", "http://127.0.0.1:11434/v1", ""},
+		{"kit", "http://127.0.0.1:11434/api/v1/servers/example", "http://127.0.0.1:11434/api/v1/servers/example", embedconfig.APIKit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
+			profile.API, profile.Origin = tc.api, tc.origin
+			profile.Descriptor = descriptorFor(t, profile)
+			client := newTestClient(t, profile, nil, staticSuccessTransport())
+			require.Equal(t, tc.want, client.EmbeddingEndpoint(t.Context()))
+		})
+	}
+}
+
+func TestManagedEmbeddingEndpointUnavailable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	client := &Client{profile: Profile{ManagedService: "kit-embed", SelectionMode: "local"}}
+	require.Empty(t, client.EmbeddingEndpoint(t.Context()))
+	_, err := os.Stat(filepath.Join(home, ".kenn"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestManagedEmbeddingEndpointDiscovery(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".kenn", "embeddings")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	client := &Client{profile: Profile{ManagedService: embedlocal.Service, SelectionMode: "local"}}
+	require.Empty(t, client.EmbeddingEndpoint(t.Context()))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	mux := http.NewServeMux()
+	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: embedlocal.Service, Version: embedlocal.Version}))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	endpoint, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+	require.NoError(t, err)
+	_, err = (daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(daemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
+	require.NoError(t, err)
+	require.Equal(t, server.URL+"/v1", client.EmbeddingEndpoint(t.Context()))
+	server.Close()
+	require.Empty(t, client.EmbeddingEndpoint(t.Context()))
 }
 
 func TestManagedServiceMovesPortsWithoutChangingVectors(t *testing.T) {

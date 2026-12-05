@@ -37,6 +37,29 @@ type LocalTextTarget struct {
 	EmbeddingDimensions int    `json:"embedding_dimensions"`
 }
 
+type LocalTextRetained struct {
+	Binding string
+	Reason  string
+}
+
+type LocalTextLane struct {
+	Profile    string                      `json:"profile"`
+	Binding    string                      `json:"binding"`
+	InputKind  document.EmbeddingInputKind `json:"input_kind"`
+	Provider   string                      `json:"provider"`
+	Model      string                      `json:"model"`
+	Endpoint   string                      `json:"endpoint"`
+	Dimensions int                         `json:"dimensions"`
+	Existing   bool                        `json:"existing"`
+	Moves      bool                        `json:"moves"`
+	Reason     string                      `json:"reason"`
+}
+
+type LocalTextLaneReport struct {
+	Lanes  []LocalTextLane `json:"lanes"`
+	Reason string          `json:"reason,omitempty"`
+}
+
 type LocalTextProfilePlan struct {
 	Name        string `json:"name"`
 	Fingerprint string `json:"fingerprint"`
@@ -80,7 +103,7 @@ type LocalTextSetup struct {
 	strict           bool
 	retryUnavailable bool
 
-	CandidateTarget func(LocalTextTarget, string) (*Service, []string, error)
+	CandidateTarget func(LocalTextTarget, string) (*Service, []LocalTextRetained, error)
 	SaveTarget      func([]string, LocalTextTarget) error
 	RestartPending  func() bool
 }
@@ -178,35 +201,87 @@ func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool
 	return false, nil
 }
 
+type targetCandidate struct {
+	name     string
+	service  *Service
+	retained []LocalTextRetained
+	reason   string
+	inactive bool
+}
+
+// targetCandidates makes the same candidates for setup and its lane report.
+// The caller stops every returned service, including on error.
+func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalTextTarget) ([]targetCandidate, error) {
+	var candidates []targetCandidate
+	if setup.RestartPending != nil && setup.RestartPending() {
+		return candidates, ErrRestartPending
+	}
+	if target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.CandidateTarget == nil {
+		return candidates, ErrProfileNotConfigured
+	}
+	for _, name := range slices.Sorted(maps.Keys(setup.Service.profiles)) {
+		active, err := setup.Service.ProfileConsentActive(ctx, name)
+		if err != nil {
+			return candidates, err
+		}
+		if !active {
+			candidates = append(candidates, targetCandidate{name: name, inactive: true})
+			continue
+		}
+		service, retained, err := setup.CandidateTarget(target, name)
+		candidate := targetCandidate{name: name, service: service, retained: retained}
+		if errors.Is(err, ErrProfileNotConfigured) {
+			candidate.reason = err.Error()
+		} else if err != nil {
+			return append(candidates, candidate), err
+		}
+		candidates = append(candidates, candidate)
+	}
+	return candidates, nil
+}
+
+func candidateRefusal(candidates []targetCandidate) error {
+	var reasons []string
+	for _, candidate := range candidates {
+		if candidate.service != nil {
+			return nil
+		}
+		for _, note := range candidate.retained {
+			reasons = append(reasons, candidate.name+": "+note.Reason)
+		}
+	}
+	if len(reasons) > 0 {
+		return &LocalTextRetainedError{Reasons: reasons}
+	}
+	return ErrProfileNotConfigured
+}
+
 // reviewTarget prepares each affected recipe before approving or saving the choice.
 // Callers stop the returned services on every path.
 func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextTarget) (LocalTextPlan, map[string]*Service, error) {
 	services := make(map[string]*Service)
-	if setup.RestartPending != nil && setup.RestartPending() {
-		return LocalTextPlan{}, services, ErrRestartPending
-	}
 	plan := LocalTextPlan{VaultUID: setup.Service.catalog.VaultID(), Server: target.Server, Target: &target,
 		Scope: "this vault and new imports", VectorEffect: "rebuild affected indexes"}
-	if target.EmbeddingServer == "" || target.EmbeddingModel == "" || target.EmbeddingDimensions <= 0 || setup.CandidateTarget == nil {
-		return plan, services, ErrProfileNotConfigured
+	candidates, err := setup.targetCandidates(ctx, target)
+	for _, candidate := range candidates {
+		for _, note := range candidate.retained {
+			plan.Retained = append(plan.Retained, candidate.name+": "+note.Reason)
+		}
+		if candidate.service != nil {
+			services[candidate.name] = candidate.service
+		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(setup.Service.profiles)) {
-		eligible, err := setup.Service.ProfileConsentActive(ctx, name)
-		if err != nil {
-			return plan, services, err
-		}
-		if !eligible {
+	if err != nil {
+		return plan, services, err
+	}
+	if err := candidateRefusal(candidates); err != nil {
+		return plan, services, err
+	}
+	for _, candidate := range candidates {
+		name, service := candidate.name, candidate.service
+		if service == nil {
 			continue
 		}
-		service, retained, err := setup.CandidateTarget(target, name)
-		plan.Retained = append(plan.Retained, retained...)
-		if errors.Is(err, ErrProfileNotConfigured) {
-			continue
-		}
-		if err != nil {
-			return plan, services, err
-		}
-		services[name] = service
 		profile, ok := service.profiles[name]
 		if !ok {
 			return plan, services, ErrProfileNotConfigured
@@ -233,12 +308,6 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 		plan.RetainedClasses = append(plan.RetainedClasses, operation.RetainedClasses...)
 		plan.Profiles = append(plan.Profiles, reviewed)
 	}
-	if len(services) == 0 {
-		if len(plan.Retained) > 0 {
-			return plan, services, &LocalTextRetainedError{Reasons: plan.Retained}
-		}
-		return plan, services, ErrProfileNotConfigured
-	}
 	plan.VectorEffect += " before setup finishes"
 	plan.RetainedClasses = slices.Compact(slices.Sorted(slices.Values(plan.RetainedClasses)))
 	encoded, err := json.Marshal(plan, json.Deterministic(true))
@@ -247,6 +316,109 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 	}
 	plan.Fingerprint = fmt.Sprintf("%x", sha256.Sum256(encoded))
 	return plan, services, nil
+}
+
+// ReportLanes reports the current bindings and the decisions a setup would make.
+func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTarget) (LocalTextLaneReport, error) {
+	candidates, refusal := make(map[string]targetCandidate), ""
+	if target != (LocalTextTarget{Server: target.Server}) {
+		list, err := setup.targetCandidates(ctx, target)
+		for _, candidate := range list {
+			candidates[candidate.name] = candidate
+			if candidate.service != nil {
+				defer candidate.service.Stop()
+			}
+		}
+		if errors.Is(err, ErrRestartPending) {
+			refusal = err.Error()
+		} else if err != nil {
+			return LocalTextLaneReport{}, err
+		} else if err := candidateRefusal(list); err != nil {
+			refusal = err.Error()
+		}
+	} else {
+		plan, service, err := setup.review(ctx, target.Server)
+		if errors.Is(err, ErrRemoteEmbeddingSelected) {
+			refusal = err.Error()
+		} else if err != nil {
+			return LocalTextLaneReport{}, err
+		} else {
+			defer service.Stop()
+			candidates[plan.Profile] = targetCandidate{name: plan.Profile, service: service}
+		}
+	}
+	return LocalTextLaneReport{Lanes: setup.reportLaneRows(ctx, candidates, refusal), Reason: refusal}, nil
+}
+
+// reportLaneRows lists current lanes and bindings setup would add.
+func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[string]targetCandidate, refusal string) []LocalTextLane {
+	rows := make([]LocalTextLane, 0)
+	names := slices.AppendSeq(slices.Collect(maps.Keys(setup.Service.profiles)), maps.Keys(candidates))
+	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
+		candidate := candidates[name]
+		var nextBindings []document.EmbeddingBindingV1
+		if candidate.service != nil {
+			nextBindings = candidate.service.profiles[name].portable.Embeddings
+		}
+		profile, exists := setup.Service.profiles[name]
+		if !exists {
+			profile = candidate.service.profiles[name]
+		}
+		bindings := slices.Clone(profile.portable.Embeddings)
+		for _, next := range nextBindings {
+			if !slices.ContainsFunc(bindings, func(current document.EmbeddingBindingV1) bool { return current.Name == next.Name }) {
+				bindings = append(bindings, next)
+			}
+		}
+		slices.SortFunc(bindings, func(a, b document.EmbeddingBindingV1) int { return strings.Compare(a.Name, b.Name) })
+		for _, binding := range bindings {
+			added := !exists || !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool { return current.Name == binding.Name })
+			endpointProfile := profile
+			if added && exists {
+				endpointProfile = candidate.service.profiles[name]
+			}
+			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: laneEndpoint(ctx, endpointProfile, binding.Name), Dimensions: binding.Dimensions, Existing: !added, Moves: added}
+			fallback, noteBindings := false, []string{binding.Name}
+			for _, next := range nextBindings {
+				if next.Name == binding.Name {
+					row.Moves = row.Moves || next.Descriptor.Fingerprint != binding.Descriptor.Fingerprint || next.AuthorizationFingerprint != binding.AuthorizationFingerprint
+					if next.MediaFallbackBinding != "" {
+						fallback, noteBindings = true, append(noteBindings, next.MediaFallbackBinding)
+					}
+				}
+				if next.MediaFallbackBinding == binding.Name && !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool { return current.Name == next.Name }) {
+					fallback, row.Moves = true, true
+				}
+			}
+			var notes []string
+			for _, note := range candidate.retained {
+				if slices.Contains(noteBindings, note.Binding) {
+					notes = append(notes, note.Reason)
+				}
+			}
+			switch {
+			case candidate.inactive:
+				row.Reason = "profile consent is not active"
+			case len(notes) > 0 && (!row.Moves || fallback):
+				row.Reason = strings.Join(notes, "; ")
+			case !row.Moves:
+				row.Reason = cmp.Or(candidate.reason, refusal, "This lane keeps its current provider binding.")
+			}
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+func laneEndpoint(ctx context.Context, profile configuredProfile, binding string) string {
+	if provider, ok := profile.embedders[binding].(interface {
+		EmbeddingEndpoint(ctx context.Context) string
+	}); ok {
+		if endpoint := provider.EmbeddingEndpoint(ctx); endpoint != "" {
+			return endpoint
+		}
+	}
+	return profile.embedDisclosures[binding].Endpoint
 }
 
 // PlanTarget previews an embedding server switch, or local text without one.
