@@ -74,12 +74,7 @@ func (r PlacementRunner) Start(
 		if delay <= 0 {
 			delay = time.Second
 		}
-		return jobs.RetryStorageOperation(ctx, delay, func() error {
-			// Busy per attempt, so waits between deferred attempts still idle out.
-			jobs.ReportBusy(ctx, true)
-			defer jobs.ReportBusy(ctx, false)
-			return r.Run(ctx, operationID)
-		})
+		return jobs.RetryStorageOperation(ctx, delay, func() error { return r.Run(ctx, operationID) })
 	})
 }
 
@@ -113,6 +108,8 @@ func (r PlacementRunner) Run(ctx context.Context, operationID string) (resultErr
 	if _, err := jobs.AdmitStorageOperation(ctx, r.Metadata, operationID); err != nil {
 		return jobs.DeferStorageAdmission(ctx, r.Metadata, operationID, err)
 	}
+	jobs.ReportBusy(ctx, true)
+	defer func() { jobs.ReportIdle(ctx, !errors.Is(resultErr, errStorageOperationDeferred)) }()
 	operation, err := r.Metadata.ClaimStorageOperation(ctx, operationID)
 	if err != nil {
 		return err
@@ -162,10 +159,12 @@ func (r PlacementRunner) Run(ctx context.Context, operationID string) (resultErr
 		return r.fail(ctx, operationID, err)
 	}
 	for index := operation.CompletedObjects; index < int64(len(plan.Hashes)); index++ {
+		jobs.ReportIdle(ctx, false)
 		cancelled, err := jobs.AdmitStorageOperation(ctx, r.Metadata, operationID)
 		if err != nil {
 			return jobs.DeferStorageAdmission(ctx, r.Metadata, operationID, err)
 		}
+		jobs.ReportBusy(ctx, true)
 		if cancelled {
 			return r.cancel(ctx, operationID, receipt)
 		}
@@ -199,6 +198,8 @@ func (r PlacementRunner) Run(ctx context.Context, operationID string) (resultErr
 		); err != nil {
 			return retryStorageOperation(ctx, err)
 		}
+		jobs.ReportIdle(ctx, true)
+		jobs.ReportBusy(ctx, true)
 		cleanupErr := r.retirePending(ctx, operationID)
 		progressErr := r.persistPlacementProgress(
 			ctx, operationID, item.Hash, &receipt,
@@ -778,6 +779,8 @@ func (r PlacementRunner) retirePending(ctx context.Context, operationID string) 
 		if err := r.retirePendingObject(ctx, operationID, cleanup); err != nil {
 			return err
 		}
+		jobs.ReportIdle(ctx, true)
+		jobs.ReportBusy(ctx, true)
 	}
 	return nil
 }
