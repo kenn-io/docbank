@@ -24,12 +24,9 @@ func TestSearchValidityHTTP(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "2025-06-01", report.AsOf)
 	require.Len(t, report.Results, 2)
-	for _, result := range report.Results {
-		if result.NodeID == old.ID {
-			require.NotNil(t, result.Validity)
-			require.Equal(t, []api.DocumentValiditySuccessor{{NodeID: next.ID, Path: "/new.txt", EffectiveFrom: "2025-01-01"}}, result.Validity.SupersededBy)
-			return
-		}
-	}
-	t.Fatal("search results missing old document")
+	require.Equal(t, next.ID, report.Results[0].NodeID)
+	require.Equal(t, old.ID, report.Results[1].NodeID)
+	require.NotNil(t, report.Results[1].Validity)
+	require.Equal(t, string("superseded"), report.Results[1].Validity.State)
+	require.Equal(t, []api.DocumentValiditySuccessor{{NodeID: next.ID, Path: "/new.txt", EffectiveFrom: "2025-01-01"}}, report.Results[1].Validity.SupersededBy)
 }

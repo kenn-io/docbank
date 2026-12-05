@@ -585,6 +585,14 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 			return errors.New("degradation identity is invalid")
 		}
 	}
+	if request.AsOf != "" && report.AsOf != request.AsOf {
+		return errors.New("validity evaluation date does not match the request")
+	}
+	if report.AsOf != "" {
+		if err := document.ValidateDate(report.AsOf); err != nil {
+			return fmt.Errorf("validity evaluation date is invalid: %w", err)
+		}
+	}
 	if !request.Explain && len(report.Trace) != 0 {
 		return errors.New("unrequested retrieval trace was returned")
 	}
@@ -615,6 +623,16 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 		if !validDocumentSearchPath(result.Path) || !validDocumentSearchExcerpt(result.Excerpt) {
 			return fmt.Errorf("result %d has invalid path or excerpt", index)
 		}
+		if result.RerankRelevance != nil {
+			if report.Reranking == nil || report.Reranking.Outcome != "applied" || math.IsNaN(*result.RerankRelevance) || math.IsInf(*result.RerankRelevance, 0) {
+				return fmt.Errorf("result %d has invalid rerank relevance", index)
+			}
+		}
+		if result.Validity != nil {
+			if err := validateDocumentSearchResultValidity(result.Validity); err != nil {
+				return fmt.Errorf("result %d validity: %w", index, err)
+			}
+		}
 		identity := resultIdentity{contentVersionID: result.ContentVersionID}
 		if request.MediaSources != nil && len(result.Evidence) != 0 {
 			// Media source selection returns one result per selected content/build pair.
@@ -642,6 +660,31 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 			seenEvidence[string(encoded)] = struct{}{}
 			if err := validateDocumentEvidenceIdentity(evidence); err != nil {
 				return fmt.Errorf("result %d evidence %d: %w", index, evidenceIndex, err)
+			}
+		}
+	}
+	return nil
+}
+
+func validateDocumentSearchResultValidity(v *api.DocumentResultValidity) error {
+	switch document.ValidityState(v.State) {
+	case document.ValidityCurrent, document.ValiditySuperseded, document.ValidityExpired, document.ValidityNotYetEffective:
+	default:
+		return fmt.Errorf("unexpected state %q", v.State)
+	}
+	if err := document.ValidateEffectiveWindow(document.EffectiveWindow{From: v.EffectiveFrom, To: v.EffectiveTo}); err != nil {
+		return err
+	}
+	if len(v.SupersededBy) > 16 {
+		return errors.New("superseded_by exceeds maximum successor count")
+	}
+	for _, s := range v.SupersededBy {
+		if s.NodeID < 1 || !validDocumentSearchPath(s.Path) {
+			return errors.New("invalid superseded_by entry")
+		}
+		if s.EffectiveFrom != "" {
+			if err := document.ValidateDate(s.EffectiveFrom); err != nil {
+				return err
 			}
 		}
 	}

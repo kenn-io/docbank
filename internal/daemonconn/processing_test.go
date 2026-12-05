@@ -450,6 +450,18 @@ func TestProcessingClientValidatesSearchResponseAgainstExactFence(t *testing.T) 
 		{name: "foreign vault", mutate: func(report *api.DocumentSearchReport) {
 			report.Results[0].VaultUID = "33333333-3333-4333-8333-333333333333"
 		}},
+		{name: "invalid as_of date", mutate: func(report *api.DocumentSearchReport) {
+			report.AsOf = "2025-02-30"
+		}},
+		{name: "unexpected rerank relevance without applied reranking", mutate: func(report *api.DocumentSearchReport) {
+			report.Results[0].RerankRelevance = new(0.8)
+		}},
+		{name: "invalid validity state", mutate: func(report *api.DocumentSearchReport) {
+			report.Results[0].Validity = &api.DocumentResultValidity{State: "unknown", SupersededBy: []api.DocumentValiditySuccessor{}}
+		}},
+		{name: "invalid validity successor path", mutate: func(report *api.DocumentSearchReport) {
+			report.Results[0].Validity = &api.DocumentResultValidity{State: "superseded", SupersededBy: []api.DocumentValiditySuccessor{{NodeID: 2, Path: "relative.pdf"}}}
+		}},
 		{name: "outside version", mutate: func(report *api.DocumentSearchReport) {
 			report.Results[0].ContentVersionID = "44444444-4444-4444-8444-444444444444"
 		}},

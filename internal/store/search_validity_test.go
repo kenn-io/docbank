@@ -45,7 +45,7 @@ func checkSearchValiditySnapshotPostgres(t *testing.T) {
 	require.NoError(t, err)
 	var config *pgx.ConnConfig
 	err = conn.Raw(func(driverConn any) error {
-		pgConn, ok := driverConn.(*stdlib.Conn)
+		pgConn, ok := driverConn.(interface{ Conn() *pgx.Conn })
 		require.True(t, ok)
 		config = pgConn.Conn().Config().Copy()
 		return nil
@@ -91,6 +91,7 @@ func checkSearchValidity(t *testing.T, s *Store, seed func(int64, int64)) {
 	require.NoError(t, err)
 	require.True(t, got[old.ID].Declared)
 	require.Equal(t, []SearchValiditySuccessor{{NodeID: next.ID, Path: "/new.txt", EffectiveFrom: "2025-01-01"}}, got[old.ID].Successors)
+	require.True(t, got[next.ID].Declared)
 	require.Equal(t, "2025-01-01", got[next.ID].Window.From)
 	for _, filter := range []SearchOptions{{ContentVersionIDs: []string{old.CurrentVersionID}}, {UnderNodeID: scope.ID}} {
 		got, err = s.SearchResultValidity(ctx, filter, ids)

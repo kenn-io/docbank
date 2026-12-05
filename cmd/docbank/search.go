@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -70,6 +71,11 @@ var searchCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
 		if searchAgent && searchJSON {
 			return usageError(errors.New("--agent and --json are mutually exclusive"))
+		}
+		if searchAsOf != "" {
+			if err := document.ValidateDate(searchAsOf); err != nil {
+				return usageError(fmt.Errorf("invalid --as-of date: %w", err))
+			}
 		}
 		if searchFuzzy {
 			for _, flag := range []string{

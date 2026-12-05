@@ -235,6 +235,30 @@ describe("search result authority", () => {
         report.results[0]!.excerpt = "e".repeat(513);
       },
     ],
+    [
+      "invalid as_of date",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report, { as_of: "2025-02-30" });
+      },
+    ],
+    [
+      "rerank relevance without applied reranking",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report.results[0]!, { rerank_relevance: 0.9 });
+      },
+    ],
+    [
+      "validity without superseded_by array",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report.results[0]!, { validity: { state: "superseded" } });
+      },
+    ],
+    [
+      "invalid validity state",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report.results[0]!, { validity: { state: "bogus", superseded_by: [] } });
+      },
+    ],
   ] as const)("rejects %s", (_name, mutate) => {
     const report = valid();
     mutate(report);

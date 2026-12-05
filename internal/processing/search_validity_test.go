@@ -203,3 +203,29 @@ func TestApplyValidityDropsCandidatesThatLeftScope(t *testing.T) {
 	require.Equal(t, 1, report.Results[0].Rank)
 	require.True(t, report.Truncated)
 }
+
+func TestApplyValidityNotYetEffectiveOmitsSupersededBy(t *testing.T) {
+	t.Parallel()
+	f := newMediaStateFixture(t)
+	ctx := t.Context()
+	future, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), "future.txt", processingHash("future"), 1, "text/plain")
+	require.NoError(t, err)
+	next, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), "next.txt", processingHash("next"), 1, "text/plain")
+	require.NoError(t, err)
+	_, err = f.catalog.PutEffectiveWindow(ctx, future.ID, future.Revision, "2026-01-01", "")
+	require.NoError(t, err)
+	future, err = f.catalog.NodeByID(ctx, future.ID)
+	require.NoError(t, err)
+	_, err = f.catalog.PutEffectiveWindow(ctx, next.ID, next.Revision, "2025-01-01", "")
+	require.NoError(t, err)
+	_, err = f.catalog.PutSupersession(ctx, next.ID, future.ID, future.Revision, new(""))
+	require.NoError(t, err)
+	report := retrieval.Report{Results: []retrieval.Result{
+		{Document: retrieval.DocumentIdentity{NodeID: future.ID}, Rank: 1},
+	}}
+	require.NoError(t, f.service.applyValidity(ctx, &report, store.SearchOptions{}, "2025-06-01"))
+	require.Len(t, report.Results, 1)
+	require.NotNil(t, report.Results[0].Validity)
+	require.Equal(t, document.ValidityNotYetEffective, report.Results[0].Validity.State)
+	require.Empty(t, report.Results[0].Validity.SupersededBy)
+}
