@@ -867,6 +867,15 @@ completes, the retained Markdown is available through the rendition read API and
 lexical search, while the original bytes stay unchanged. PDF output can retain
 exact page locations; other supported formats report degraded provenance.
 
+To convert on a separate machine with durable recovery, select a
+[conversion worker profile](conversion-worker.md#route-a-docbank-profile-to-the-worker)
+instead. It uses the same plan, consent, and build steps for PDF, PPTX, XLSX,
+PNG, and JPEG. If the worker accepts a file and then reports a retryable
+failure, such as Docling refusing its backend key, the job ends `failed` with
+`provider_task_failed`, and the CLI says the worker kept the file. Correct the
+worker's backend key or restore Docling, then build again; see
+[Recover a failed conversion](conversion-worker.md#recover-a-failed-conversion).
+
 ## Convert PDFs with Mistral OCR
 
 To retain searchable Markdown from PDFs with Mistral, configure a

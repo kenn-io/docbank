@@ -1,28 +1,30 @@
 package main
 
+import "go.kenn.io/docbank/document"
+
 const (
 	// Contract identifies authenticated, idempotent uploaded-file processing.
-	Contract = "docbank-conversion-worker/v1"
+	Contract = document.WorkerContract
 	// ProviderID distinguishes replay-safe worker jobs from native Docling tasks.
-	ProviderID = "docbank.conversion-worker-v1"
+	ProviderID = document.WorkerProviderID
 	// DocumentAdapter identifies the worker's document evidence policy.
-	DocumentAdapter = "docbank-worker-document/v1"
+	DocumentAdapter = document.WorkerDocumentAdapter
 	// ASRAdapter identifies the worker's qualified audio transcription policy.
-	ASRAdapter = "docbank-worker-asr/v1"
+	ASRAdapter = document.WorkerASRAdapter
 	// ProtocolHeader must be present on every authenticated worker response.
-	ProtocolHeader = "X-Docbank-Worker-Protocol"
+	ProtocolHeader = document.WorkerProtocolHeader
 	// BackendHopHeader prevents recursive forwarding through worker gateways.
-	BackendHopHeader = "X-Docbank-Worker-Backend-Hop"
+	BackendHopHeader = document.WorkerBackendHopHeader
 	// SourceSHA256Header binds accepted bytes to the client-verified digest.
-	SourceSHA256Header = "X-Docbank-Source-Sha256"
+	SourceSHA256Header = document.WorkerSourceSHA256Header
 	// SubmitPath accepts exactly one fixed-format multipart source.
-	SubmitPath = "/v1/convert/file/async"
+	SubmitPath = document.WorkerSubmitPath
 	// PollPath prefixes the issued task identifier.
-	PollPath = "/v1/status/poll/"
+	PollPath = document.WorkerPollPath
 	// ResultPath prefixes the issued task identifier for repeatable retrieval.
-	ResultPath = "/v1/result/"
+	ResultPath = document.WorkerResultPath
 	// LookupPath recovers an accepted task before new-work readiness checks.
-	LookupPath = "/v1/jobs/by-key/"
+	LookupPath = document.WorkerLookupPath
 	// ReadyPath reports readiness for previously unseen request keys.
-	ReadyPath = "/ready"
+	ReadyPath = document.WorkerReadyPath
 )

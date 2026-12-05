@@ -395,6 +395,7 @@ func (c *Connection) Close() error {
 var codeToTypedErr = map[string]error{
 	"rendition_failed":                store.ErrRenditionJobTerminal,
 	"pdf_password_required":           fmt.Errorf("%w; no configured PDF password opens this PDF; add its password to media.pdf_passwords_file and build again", store.ErrRenditionJobTerminal),
+	"provider_task_failed":            fmt.Errorf("%w; the conversion worker kept the file; correct the worker's backend key or restore Docling. If you change the key, restart the worker with the same job storage directory. Then build again", store.ErrRenditionJobTerminal),
 	"rendition_operator_required":     store.ErrRenditionJobOperatorRequired,
 	"search_query_required":           store.ErrSearchQueryRequired,
 	"not_found":                       store.ErrNotFound,
