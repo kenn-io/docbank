@@ -194,7 +194,8 @@ func TestSupersessionNodeBudget(t *testing.T) {
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO node_supersessions(successor_node_id,predecessor_node_id,note,recorded_at) VALUES(?,?,?,?)`)
 	require.NoError(t, err)
 	defer func() { _ = stmt.Close() }()
-	for i := 1; i < 4095; i++ {
+	edgeCount := len(nodes) - 2
+	for i := 1; i < edgeCount; i++ {
 		_, err = stmt.ExecContext(ctx, nodes[i].ID, nodes[(i-1)/2].ID, "", nowRFC3339())
 		require.NoError(t, err)
 		require.NoError(t, bumpRevisionTx(ctx, tx, nodes[(i-1)/2].ID, nowRFC3339()))
