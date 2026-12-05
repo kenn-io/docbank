@@ -111,32 +111,45 @@ func discardLogger() *slog.Logger {
 func TestWorkingCountsOnlyReportedBusy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t.Context(), discardLogger())
-		steps := make(chan bool)
+		steps := make(chan int)
 		release := make(chan struct{})
+		require.NoError(t, s.Start("paused", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }))
 		require.NoError(t, s.Start("worker", func(ctx context.Context) error {
-			for busy := range steps {
-				ReportBusy(ctx, busy)
+			for step := range steps {
+				switch step {
+				case 1:
+					ReportBusy(ctx, true)
+				case 2:
+					ReportBusy(ctx, false)
+				case 3:
+					ReportIdle(ctx, false)
+				}
 			}
 			ReportBusy(ctx, true)
 			<-release
-			return nil
+			panic("synthetic worker panic")
 		}))
 		synctest.Wait()
 		require.Positive(t, s.WorkIdleFor())
-		steps <- true
+		steps <- 1
 		synctest.Wait()
 		require.Zero(t, s.WorkIdleFor())
-		steps <- false
+		steps <- 2
 		synctest.Wait()
 		time.Sleep(time.Nanosecond)
-		require.Positive(t, s.WorkIdleFor())
+		require.Equal(t, time.Nanosecond, s.WorkIdleFor())
+		steps <- 1
+		steps <- 3
+		synctest.Wait()
+		require.Equal(t, time.Nanosecond, s.WorkIdleFor())
 		close(steps)
 		synctest.Wait()
 		require.Zero(t, s.WorkIdleFor())
 		close(release)
 		synctest.Wait()
 		time.Sleep(time.Nanosecond)
-		require.Positive(t, s.WorkIdleFor())
+		require.Equal(t, 2*time.Nanosecond, s.WorkIdleFor())
+		require.Equal(t, StatusFailed, s.Snapshot()[1].Status)
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }

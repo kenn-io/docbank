@@ -24,7 +24,6 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	internalconfig "go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/ingest"
-	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -522,28 +521,23 @@ func TestScheduledPackDefersDuringBackupCaptureAndPacksAfter(t *testing.T) {
 		}
 		runPass := ScheduledPackRunner(g, metadata, blobs, 1<<20, slog.New(slog.DiscardHandler))
 		passes := make(chan passResult, 4)
-		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
-		defer func() { assert.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
+		schedulerCtx, cancelScheduler := context.WithCancel(t.Context())
+		defer cancelScheduler()
 		schedulerDone := make(chan error, 1)
-		time.Sleep(10 * time.Minute)
 		started := time.Now()
-		require.NoError(t, supervisor.StartWorker("storage:pack", func(ctx context.Context) error {
-			err := processing.RunPackSchedule(ctx, time.Hour,
+		go func() {
+			schedulerDone <- processing.RunPackSchedule(schedulerCtx, time.Hour,
 				func(runCtx context.Context) (processing.PackReport, error) {
 					report, err := runPass(runCtx)
 					passes <- passResult{report: report, err: err, at: time.Now()}
 					return report, err
 				}, slog.New(slog.DiscardHandler))
-			schedulerDone <- err
-			return err
-		}))
+		}()
 
 		deferred := <-passes
 		require.ErrorIs(t, deferred.err, processing.ErrPackDeferred)
 		assert.True(t, deferred.report.More, "the deferred pass reports the waiting loose blob")
 		assert.Zero(t, deferred.at.Sub(started), "a busy gate must defer the pass without waiting")
-		synctest.Wait()
-		assert.GreaterOrEqual(t, supervisor.WorkIdleFor(), 10*time.Minute, "a deferred pass must not reset the idle clock")
 
 		body := strings.NewReader(fmt.Sprintf(
 			`{"parent_id":%d,"name":"during-capture","kind":"dir"}`,
@@ -571,7 +565,7 @@ func TestScheduledPackDefersDuringBackupCaptureAndPacksAfter(t *testing.T) {
 		assert.Equal(t, time.Minute, packed.at.Sub(started))
 		assert.Equal(t, 1, packed.report.Stats.BlobsPacked)
 
-		require.NoError(t, supervisor.Shutdown(t.Context()))
+		cancelScheduler()
 		require.ErrorIs(t, <-schedulerDone, context.Canceled)
 	})
 }

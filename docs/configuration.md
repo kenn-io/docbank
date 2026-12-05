@@ -207,8 +207,8 @@ exclude_patterns = ["*.swp"]
   record, such as a client connecting over an SSH tunnel from another machine.
 - **`idle_timeout`.** How long an automatically started daemon waits without
   requests or a background job working, such as a mailbox import, before exiting
-  on its own. Setting `"0"` disables idle shutdown. A
-  fresh `daemon start`, `daemon restart`, or foreground `daemon run` ignores
+  on its own. Setting `"0"` disables idle shutdown. A fresh `daemon start`,
+  `daemon restart`, or foreground `daemon run` ignores
   this setting and never idles out. Because `daemon start` reuses a compatible
   automatic daemon with its existing idle policy, run `daemon restart` to keep
   it running. A daemon hosting MCP HTTP also never idles out.

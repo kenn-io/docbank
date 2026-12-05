@@ -121,23 +121,15 @@ func Park(ctx context.Context, found bool) (settle <-chan struct{}, resume func(
 // window. Use ReportIdle with found=false for a poll that did no work.
 // Calls outside a supervised job have no effect.
 func ReportBusy(ctx context.Context, busy bool) {
-	if report, ok := ctx.Value(reportBusyKey{}).(func(bool, bool, bool)); ok {
-		report(busy, true, true)
-	}
-}
-
-// ReportClaiming holds off idle shutdown during a claim without showing the
-// worker as busy until it has claimed work.
-func ReportClaiming(ctx context.Context) {
-	if report, ok := ctx.Value(reportBusyKey{}).(func(bool, bool, bool)); ok {
-		report(true, false, false)
+	if report, ok := ctx.Value(reportBusyKey{}).(func(bool, bool)); ok {
+		report(busy, true)
 	}
 }
 
 // ReportIdle ends a poll and records whether it did useful work.
 func ReportIdle(ctx context.Context, found bool) {
-	if report, ok := ctx.Value(reportBusyKey{}).(func(bool, bool, bool)); ok {
-		report(false, found, true)
+	if report, ok := ctx.Value(reportBusyKey{}).(func(bool, bool)); ok {
+		report(false, found)
 	}
 }
 
@@ -251,12 +243,10 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 			job.ErrorSummary = summary
 		}
 	})
-	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy, completed, visible bool) {
+	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy, completed bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if visible {
-			job.Busy = busy
-		}
+		job.Busy = busy
 		if job.working && !busy && completed {
 			s.lastWork = time.Now()
 		}
@@ -408,9 +398,6 @@ func (s *Supervisor) finish(job *state, runErr error) {
 	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if job.working {
-		s.lastWork = time.Now()
-	}
 	job.FinishedAt = &now
 	job.Busy = false
 	switch {

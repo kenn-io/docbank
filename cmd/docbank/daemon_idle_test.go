@@ -47,21 +47,6 @@ func TestIdleWatchKeepsQueuedMailboxUntilClaimed(t *testing.T) {
 		_, err = catalog.BeginMailboxJob(t.Context(), container.Owner, request)
 		require.NoError(t, err)
 		logger := slog.New(slog.DiscardHandler)
-		_, err = catalog.ClaimMailboxJob(t.Context())
-		require.NoError(t, err)
-		orphaned := jobs.New(t.Context(), logger)
-		require.NoError(t, orphaned.StartWorker("import:mailbox:1", func(context.Context) error { return errors.New("worker failed") }))
-		require.NoError(t, orphaned.StartWorker("import:mailbox:2", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }))
-		synctest.Wait()
-		var orphanStops atomic.Int64
-		go idleWatch(t.Context(), api.NewActivityTracker(), 50*time.Millisecond, logger, func(ctx context.Context) (bool, error) {
-			return pendingMailboxJobs(ctx, orphaned, catalog)
-		}, orphaned.WorkIdleFor, func() { orphanStops.Add(1) })
-		time.Sleep(50 * time.Millisecond)
-		synctest.Wait()
-		require.Equal(t, int64(1), orphanStops.Load(), "an abandoned claim cannot keep the daemon running")
-		require.NoError(t, orphaned.Shutdown(t.Context()))
-		require.NoError(t, catalog.ResetMailboxClaims(t.Context()))
 		failed := jobs.New(t.Context(), logger)
 		for _, name := range []string{"import:mailbox:1", "import:mailbox:2"} {
 			require.NoError(t, failed.StartWorker(name, func(context.Context) error { return errors.New("worker failed") }))
@@ -70,31 +55,10 @@ func TestIdleWatchKeepsQueuedMailboxUntilClaimed(t *testing.T) {
 		pending, err := pendingMailboxJobs(t.Context(), failed, catalog)
 		require.NoError(t, err)
 		require.False(t, pending, "queued jobs cannot run after both workers fail")
-		var failedStops atomic.Int64
-		go idleWatch(t.Context(), api.NewActivityTracker(), 50*time.Millisecond, logger, func(ctx context.Context) (bool, error) {
-			return pendingMailboxJobs(ctx, failed, catalog)
-		}, failed.WorkIdleFor, func() { failedStops.Add(1) })
-		time.Sleep(50 * time.Millisecond)
-		synctest.Wait()
-		require.Equal(t, int64(1), failedStops.Load())
 		require.NoError(t, failed.Shutdown(t.Context()))
 		s := jobs.New(t.Context(), logger)
 		defer func() { assert.NoError(t, s.Shutdown(context.WithoutCancel(t.Context()))) }()
 		release := make(chan struct{})
-		claimed, finishClaim := make(chan struct{}), make(chan struct{})
-		var mutations atomic.Int64
-		service.Mutate = func(ctx context.Context, fn func() error) error {
-			err := fn()
-			if mutations.Add(1) == 1 {
-				close(claimed)
-				select {
-				case <-finishClaim:
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-			}
-			return err
-		}
 		require.NoError(t, s.StartWorker("import:mailbox:1", func(ctx context.Context) error {
 			select {
 			case <-release:
@@ -111,11 +75,6 @@ func TestIdleWatchKeepsQueuedMailboxUntilClaimed(t *testing.T) {
 		synctest.Wait()
 		require.Zero(t, stops.Load())
 		close(release)
-		<-claimed
-		time.Sleep(100 * time.Millisecond)
-		synctest.Wait()
-		require.Zero(t, stops.Load(), "the claim stays active before import work starts")
-		close(finishClaim)
 		time.Sleep(300 * time.Millisecond)
 		synctest.Wait()
 		job, err := catalog.MailboxJob(t.Context(), container.Owner, request.ID)
@@ -162,49 +121,9 @@ func TestIdleWatchIgnoresEmptyRetention(t *testing.T) {
 		s := jobs.New(t.Context(), logger)
 		defer func() { assert.NoError(t, s.Shutdown(context.WithoutCancel(t.Context()))) }()
 		require.NoError(t, startRetentionMaintenance(s, catalog, api.NewOperationGate(), logger))
-		var stops atomic.Int64
-		go idleWatch(t.Context(), api.NewActivityTracker(), 2*time.Hour, logger, noPendingLocalText, s.WorkIdleFor, func() { stops.Add(1) })
 		time.Sleep(2*time.Hour + 12*time.Minute)
 		synctest.Wait()
-		require.Equal(t, int64(1), stops.Load())
-	})
-}
-
-func TestIdleWatchIgnoresEmptyMailboxPolls(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
-		require.NoError(t, err)
-		defer func() { assert.NoError(t, catalog.Close()) }()
-		logger := slog.New(slog.DiscardHandler)
-		s := jobs.New(t.Context(), logger)
-		defer func() { assert.NoError(t, s.Shutdown(context.WithoutCancel(t.Context()))) }()
-		service := &mailbox.Service{Store: catalog}
-		require.NoError(t, s.StartWorker("import:mailbox:1", service.RunWorker))
-		var stops atomic.Int64
-		go idleWatch(t.Context(), api.NewActivityTracker(), time.Second, logger, noPendingLocalText, s.WorkIdleFor, func() { stops.Add(1) })
-		time.Sleep(1100 * time.Millisecond)
-		synctest.Wait()
-		require.Equal(t, int64(1), stops.Load())
-	})
-}
-
-func TestMailboxClaimDoesNotShowBusy(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
-		require.NoError(t, err)
-		defer func() { assert.NoError(t, catalog.Close()) }()
-		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
-		defer func() { assert.NoError(t, s.Shutdown(context.WithoutCancel(t.Context()))) }()
-		started := make(chan struct{})
-		service := &mailbox.Service{Store: catalog, Mutate: func(ctx context.Context, fn func() error) error {
-			close(started)
-			<-ctx.Done()
-			return ctx.Err()
-		}}
-		require.NoError(t, s.StartWorker("import:mailbox:1", service.RunWorker))
-		<-started
-		require.False(t, s.Snapshot()[0].Busy)
-		require.Zero(t, s.WorkIdleFor())
+		require.GreaterOrEqual(t, s.WorkIdleFor(), time.Hour)
 	})
 }
 
@@ -286,32 +205,6 @@ func TestIdleWatchWaitsForEmbeddingRetry(t *testing.T) {
 		pending.Store(false)
 		time.Sleep(30 * time.Minute)
 		<-done
-		require.Equal(t, int64(1), stops.Load())
-	})
-}
-
-func TestIdleWatchIgnoresWaitingJobs(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		logger := slog.New(slog.DiscardHandler)
-		s := jobs.New(t.Context(), logger)
-		defer func() { assert.NoError(t, s.Shutdown(context.WithoutCancel(t.Context()))) }()
-		require.NoError(t, s.Start("paused", func(ctx context.Context) error {
-			<-ctx.Done()
-			return ctx.Err()
-		}))
-		require.NoError(t, s.Start("polling", func(ctx context.Context) error {
-			for {
-				jobs.ReportBusy(ctx, true)
-				jobs.ReportIdle(ctx, false)
-				if err := jobs.Idle(ctx, 30*time.Second, false); err != nil {
-					return err
-				}
-			}
-		}))
-		var stops atomic.Int64
-		go idleWatch(t.Context(), api.NewActivityTracker(), time.Minute, logger, noPendingLocalText, s.WorkIdleFor, func() { stops.Add(1) })
-		time.Sleep(time.Minute)
-		synctest.Wait()
 		require.Equal(t, int64(1), stops.Load())
 	})
 }
