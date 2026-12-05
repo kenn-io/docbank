@@ -187,6 +187,8 @@ when partial completion is not acceptable.
 
 Declare a replacement and the dates a document is in force:
 
+Not in the latest release yet.
+
 ```bash
 docbank document supersede /leases/lease-2025.pdf --replaces /leases/lease-2024.pdf
 docbank document effective /leases/lease-2025.pdf --from 2025-03-01 --to 2026-02-28

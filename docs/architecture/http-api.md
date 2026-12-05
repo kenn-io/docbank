@@ -2527,7 +2527,7 @@ the returned bytes; a verification or streaming failure fails the response.
 HEAD returns 405 without spending the ticket, one GET spends it, and reuse or
 expiry returns 404 `download_not_found`. Expiry and shutdown revoke tickets
 without removing retained content. For the MCP relay, proxy setup, and transfer
-limits, see [Download originals](../usage/mcp.md#download-originals).
+limits, see [Native export jobs](../usage/mcp.md#native-export-jobs).
 
 Browser cleanup uses authenticated `DELETE /api/daemon/web-download?ticket=…`.
 It returns 204 when the session cancels its ticket or the ticket is already
