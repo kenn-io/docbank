@@ -741,6 +741,8 @@ func TestInheritedLocalText(t *testing.T) {
 	choice, err = inheritedLocalText(nil)
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextServer{Server: "http://127.0.0.1:4600", Model: "text-model", Dimensions: 2}, choice.Targets[config.LocalTextProfile].Target)
+	server, _, err = embedlocal.ServerFor(sharedChoiceApp)
+	require.NoError(t, err)
 	server.Apps = nil
 	require.NoError(t, embedlocal.RecordServer(t.Context(), server))
 	dir, err := embedlocal.DefaultDir()
