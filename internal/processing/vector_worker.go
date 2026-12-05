@@ -523,9 +523,9 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 		}
 	}
 	jobs.ReportBusy(ctx, true)
-	defer jobs.ReportBusy(ctx, false)
 	worker.rebuilt.Store(true)
 	_, err = worker.Rebuild(ctx, space)
+	jobs.ReportIdle(ctx, !errors.Is(err, store.ErrNotFound))
 	return err
 }
 

@@ -21,8 +21,38 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/mailbox"
+	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
+
+type emptyVectorSpaceCatalog struct{ *store.Store }
+
+func (c emptyVectorSpaceCatalog) ListVectorIndexSpaces(context.Context) ([]string, error) {
+	return []string{"0000000000000000000000000000000000000000000000000000000000000000"}, nil
+}
+
+func TestIdleWatchStopsWithEmptyVectorSpace(t *testing.T) {
+	catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, catalog.Close()) })
+	synctest.Test(t, func(t *testing.T) {
+		worker, err := processing.NewIndexWorker(processing.IndexWorkerConfig{
+			Catalog: emptyVectorSpaceCatalog{catalog}, Owner: "test-index-worker", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Second,
+			Mutate:        func(_ context.Context, fn func() error) error { return fn() },
+			ReadVectorSet: func(context.Context, store.VectorIndexMember) ([]byte, error) { return nil, store.ErrNotFound },
+		})
+		require.NoError(t, err)
+		logger := slog.New(slog.DiscardHandler)
+		supervisor := jobs.New(t.Context(), logger)
+		defer func() { assert.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
+		require.NoError(t, supervisor.StartWorker("vector-index", worker.Run))
+		var stops atomic.Int64
+		go idleWatch(t.Context(), api.NewActivityTracker(), 3*time.Second, logger, noPendingLocalText, supervisor.WorkIdleFor, func() { stops.Add(1) })
+		time.Sleep(4 * time.Second)
+		synctest.Wait()
+		require.Equal(t, int64(1), stops.Load())
+	})
+}
 
 func noPendingLocalText(context.Context) (bool, error) { return false, nil }
 
