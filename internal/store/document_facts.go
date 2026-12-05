@@ -25,27 +25,26 @@ type DocumentDateFacts struct {
 }
 
 func (s *Store) DocumentDateFacts(ctx context.Context, versionID string) (DocumentDateFacts, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return DocumentDateFacts{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	version, _, err := s.factsVersionTx(ctx, tx, versionID)
-	if err != nil {
-		return DocumentDateFacts{}, err
-	}
-	state, err := s.freshEventStateInTx(ctx, tx, versionID)
-	if err != nil {
-		return DocumentDateFacts{}, err
-	}
-	facts := DocumentDateFacts{Version: version, State: state}
-	if state == "published" {
-		facts.View, err = s.documentEventsForVersionTx(ctx, tx, version)
+	var facts DocumentDateFacts
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		version, _, err := s.factsVersionTx(ctx, tx, versionID)
 		if err != nil {
-			return DocumentDateFacts{}, err
+			return err
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		state, err := s.freshEventStateInTx(ctx, tx, versionID)
+		if err != nil {
+			return err
+		}
+		facts = DocumentDateFacts{Version: version, State: state}
+		if state == "published" {
+			facts.View, err = s.documentEventsForVersionTx(ctx, tx, version)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return DocumentDateFacts{}, err
 	}
 	return facts, nil
@@ -75,7 +74,7 @@ func (s *Store) freshEventStateInTx(ctx context.Context, tx *sql.Tx, versionID s
 	if failed {
 		return factsStateFailed, nil
 	}
-	if !attempt && !head && state.InputEpoch <= 1 {
+	if !attempt && !head {
 		return factsStateNone, nil
 	}
 	return factsStatePending, nil
@@ -111,98 +110,97 @@ type FactPerson struct {
 }
 
 func (s *Store) DocumentPeopleFacts(ctx context.Context, versionID string, safe bool) (DocumentPeopleFacts, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return DocumentPeopleFacts{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	version, hideLocked, err := s.factsVersionTx(ctx, tx, versionID)
-	if err != nil {
-		return DocumentPeopleFacts{}, err
-	}
-	facts := DocumentPeopleFacts{Version: version, Edges: []document.DocumentPersonEdgeV1{}, Assertions: []PersonDocumentAssertion{}, Unresolved: []UnresolvedPersonOccurrence{}, Persons: map[string]FactPerson{}}
-	eventState, err := s.freshEventStateInTx(ctx, tx, versionID)
-	if err != nil {
-		return DocumentPeopleFacts{}, err
-	}
-	facts.State = eventState
-	var generationID string
-	resolved := make(map[peopleFactOccurrence]bool)
-	assigned := make(map[string]bool)
-	if eventState == "published" {
-		edges, head, headErr := documentPeopleForVersionTx(ctx, tx, versionID, document.PersonResolverFingerprint())
-		switch {
-		case headErr != nil && !errors.Is(headErr, ErrNotFound):
-			return DocumentPeopleFacts{}, headErr
-		case headErr == nil && (head.State == documentPeopleStateFailed || head.State == documentPeopleStateUnavailable):
-			facts.State = factsStateFailed
-		case headErr == nil && head.State == documentPeopleStatePublished && head.GenerationID != "":
-			generationID = head.EventGenerationID
-			for _, edge := range edges {
-				resolved[peopleFactOccurrence{edge.ActorKey, PersonCandidateOccurrence{ContentVersionID: versionID, Role: edge.Role, EvidenceKind: edge.EvidenceKind, EvidenceID: edge.EvidenceID}}] = true
-				if edge.EvidenceKind == "operator_assertion" {
-					assigned[edge.EvidenceID] = true
+	var facts DocumentPeopleFacts
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		version, hideLocked, err := s.factsVersionTx(ctx, tx, versionID)
+		if err != nil {
+			return err
+		}
+		facts = DocumentPeopleFacts{Version: version, Edges: []document.DocumentPersonEdgeV1{}, Assertions: []PersonDocumentAssertion{}, Unresolved: []UnresolvedPersonOccurrence{}, Persons: map[string]FactPerson{}}
+		eventState, err := s.freshEventStateInTx(ctx, tx, versionID)
+		if err != nil {
+			return err
+		}
+		facts.State = eventState
+		var generationID string
+		resolved := make(map[peopleFactOccurrence]bool)
+		assigned := make(map[string]bool)
+		if eventState == "published" {
+			edges, head, headErr := documentPeopleForVersionTx(ctx, tx, versionID, document.PersonResolverFingerprint())
+			switch {
+			case headErr != nil && !errors.Is(headErr, ErrNotFound):
+				return headErr
+			case headErr == nil && (head.State == documentPeopleStateFailed || head.State == documentPeopleStateUnavailable):
+				facts.State = factsStateFailed
+			case headErr == nil && head.State == documentPeopleStatePublished && head.GenerationID != "":
+				generationID = head.EventGenerationID
+				for _, edge := range edges {
+					resolved[peopleFactOccurrence{edge.ActorKey, PersonCandidateOccurrence{ContentVersionID: versionID, Role: edge.Role, EvidenceKind: edge.EvidenceKind, EvidenceID: edge.EvidenceID}}] = true
+					if edge.EvidenceKind == "operator_assertion" {
+						assigned[edge.EvidenceID] = true
+					}
+				}
+				facts.Edges = edges
+				if safe {
+					facts.Edges = slices.DeleteFunc(facts.Edges, func(e document.DocumentPersonEdgeV1) bool { return e.Sensitive || e.Role == "blind_copy" })
+				}
+			default:
+				facts.State = factsStatePending
+			}
+		}
+		// Assertions are independent operator evidence.
+		facts.Assertions, err = documentPersonAssertionsTx(ctx, tx, versionID)
+		if err != nil {
+			return err
+		}
+		if safe {
+			facts.Assertions = slices.DeleteFunc(facts.Assertions, func(a PersonDocumentAssertion) bool { return a.Role == "blind_copy" })
+		}
+		if generationID != "" {
+			facts.Unresolved, err = s.unresolvedPeopleFactsTx(ctx, tx, versionID, generationID, safe, resolved, assigned, facts.Assertions)
+			if err != nil {
+				return err
+			}
+		}
+		ids := map[string]bool{}
+		for _, e := range facts.Edges {
+			ids[e.PersonID] = true
+		}
+		for _, a := range facts.Assertions {
+			ids[a.PersonID] = true
+		}
+		for id := range ids {
+			person, _, err := personByIDTx(ctx, tx, id)
+			if errors.Is(err, ErrNotFound) {
+				// Retired persons remain the owners of historical assertions.
+				err = tx.QueryRowContext(ctx, `SELECT person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at FROM persons WHERE person_id=$1 AND state='retired'`, id).Scan(&person.PersonID, &person.DisplayName, &person.DisplayNameFolded, &person.Origin, &person.State, &person.Revision, &person.CreatedAt, &person.UpdatedAt)
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrDocumentPeopleCorrupt
 				}
 			}
-			facts.Edges = edges
-			if safe {
-				facts.Edges = slices.DeleteFunc(facts.Edges, func(e document.DocumentPersonEdgeV1) bool { return e.Sensitive || e.Role == "blind_copy" })
+			if err != nil {
+				return err
 			}
-		default:
-			facts.State = factsStatePending
+			fp := FactPerson{Person: person, Visible: true, External: []PersonExternalIdentity{}}
+			if safe && person.State == "provisional" {
+				if err := tx.QueryRowContext(ctx, visiblePersonByIDSQL, person.PersonID, boolInt(hideLocked)).Scan(&fp.Visible); err != nil {
+					return err
+				}
+			}
+			identities, err := personExternalIdentitiesTx(ctx, tx, person.PersonID)
+			if err != nil {
+				return err
+			}
+			for _, identity := range identities {
+				if identity.UIDState == "current" {
+					fp.External = append(fp.External, identity)
+				}
+			}
+			facts.Persons[id] = fp
 		}
-	}
-	// Assertions are independent operator evidence.
-	facts.Assertions, err = documentPersonAssertionsTx(ctx, tx, versionID)
+		return nil
+	})
 	if err != nil {
-		return DocumentPeopleFacts{}, err
-	}
-	if safe {
-		facts.Assertions = slices.DeleteFunc(facts.Assertions, func(a PersonDocumentAssertion) bool { return a.Role == "blind_copy" })
-	}
-	if generationID != "" {
-		facts.Unresolved, err = s.unresolvedPeopleFactsTx(ctx, tx, versionID, generationID, safe, resolved, assigned, facts.Assertions)
-		if err != nil {
-			return DocumentPeopleFacts{}, err
-		}
-	}
-	ids := map[string]bool{}
-	for _, e := range facts.Edges {
-		ids[e.PersonID] = true
-	}
-	for _, a := range facts.Assertions {
-		ids[a.PersonID] = true
-	}
-	for id := range ids {
-		person, _, err := personByIDTx(ctx, tx, id)
-		if errors.Is(err, ErrNotFound) {
-			// Retired persons remain the owners of historical assertions.
-			err = tx.QueryRowContext(ctx, `SELECT person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at FROM persons WHERE person_id=$1 AND state='retired'`, id).Scan(&person.PersonID, &person.DisplayName, &person.DisplayNameFolded, &person.Origin, &person.State, &person.Revision, &person.CreatedAt, &person.UpdatedAt)
-			if errors.Is(err, sql.ErrNoRows) {
-				return DocumentPeopleFacts{}, ErrDocumentPeopleCorrupt
-			}
-		}
-		if err != nil {
-			return DocumentPeopleFacts{}, err
-		}
-		fp := FactPerson{Person: person, Visible: true, External: []PersonExternalIdentity{}}
-		if safe && person.State == "provisional" {
-			if err := tx.QueryRowContext(ctx, visiblePersonByIDSQL, person.PersonID, boolInt(hideLocked)).Scan(&fp.Visible); err != nil {
-				return DocumentPeopleFacts{}, err
-			}
-		}
-		identities, err := personExternalIdentitiesTx(ctx, tx, person.PersonID)
-		if err != nil {
-			return DocumentPeopleFacts{}, err
-		}
-		for _, identity := range identities {
-			if identity.UIDState == "current" {
-				fp.External = append(fp.External, identity)
-			}
-		}
-		facts.Persons[id] = fp
-	}
-	if err := tx.Commit(); err != nil {
 		return DocumentPeopleFacts{}, err
 	}
 	return facts, nil

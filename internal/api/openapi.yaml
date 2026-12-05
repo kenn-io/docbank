@@ -23212,24 +23212,6 @@ components:
         - token
         - upload_secret
       type: object
-    WindowSettings:
-      additionalProperties: false
-      properties:
-        $schema:
-          description: A URL to the JSON Schema for this object.
-          examples:
-            - https://example.com/schemas/WindowSettings.json
-          format: uri
-          readOnly: true
-          type: string
-        backup_folder:
-          type: string
-        date_search_timezone:
-          type: string
-      required:
-        - backup_folder
-        - date_search_timezone
-      type: object
     WhenPlacedBy:
       additionalProperties: false
       properties:
@@ -23286,6 +23268,24 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    WindowSettings:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/WindowSettings.json
+          format: uri
+          readOnly: true
+          type: string
+        backup_folder:
+          type: string
+        date_search_timezone:
+          type: string
+      required:
+        - backup_folder
+        - date_search_timezone
+      type: object
     WorkspaceFacetValue:
       additionalProperties: false
       properties:

@@ -357,6 +357,11 @@ func checkDocumentDateFactsNeverReturnsStaleClaims(t *testing.T, newStore func(*
 	facts, err = s.DocumentDateFacts(t.Context(), version.ID)
 	require.NoError(t, err)
 	require.Equal(t, "pending", facts.State)
+	unattempted, _ := ingestDocumentEventTarget(t, s, "unattempted.txt", "d8")
+	facts, err = s.DocumentDateFacts(t.Context(), unattempted.ID)
+	require.NoError(t, err)
+	require.Equal(t, "none", facts.State)
+	require.Empty(t, facts.View.Events.Events)
 }
 
 func checkDocumentPeopleFactsSensitiveUnresolvedActor(t *testing.T, newStore func(*testing.T) *Store) {
