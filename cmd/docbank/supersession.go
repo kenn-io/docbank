@@ -129,7 +129,7 @@ var effectiveCmd = &cobra.Command{
 			if !cmd.Flags().Changed("to") {
 				window.To = view.EffectiveTo
 			}
-			receipt, err = c.PutEffectiveWindow(cmd.Context(), node.ID, node.Revision, api.EffectiveWindowRequest{EffectiveFrom: window.From, EffectiveTo: window.To})
+			receipt, err = c.PutEffectiveWindow(cmd.Context(), node.ID, view.Node.Revision, api.EffectiveWindowRequest{EffectiveFrom: window.From, EffectiveTo: window.To})
 		}
 		if err != nil {
 			return err

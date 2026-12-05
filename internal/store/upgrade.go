@@ -135,9 +135,9 @@ var releasedStorageSchemas = []releasedStorageSchema{
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 48, release: "v0.17.0", backupSuffix: ".schema-v48.bak",
+		version: 48, release: "schema v48 (v0.17.0–v0.19.0)", backupSuffix: ".schema-v48.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
-			return validateReleasedLayout(ctx, db, "v0.17.0", schemaV48Layout)
+			return validateReleasedLayout(ctx, db, "schema v48 (v0.17.0–v0.19.0)", schemaV48Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
 			return exportReleasedMetadataSnapshot(ctx, source, dst, 48)
