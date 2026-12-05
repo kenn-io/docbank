@@ -23,7 +23,7 @@ Pending or failed reads withhold derived
 people and unresolved names but retain operator assertions. While Hidden is
 locked, a Hidden photo's facts return HTTP 404, even with an API key. Unlock
 Hidden in the browser or send a Hidden unlock cookie over HTTP to read them;
-`docbank document people` and MCP do not unlock Hidden.
+the CLI and MCP do not unlock Hidden.
 
 Each unresolved source occurrence includes its evidence kind and ID and any
 available candidate IDs. The table groups repeated labels with the same role.
