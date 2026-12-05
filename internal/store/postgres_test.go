@@ -346,17 +346,18 @@ func TestOpenPostgresDBPreservesCancellationPostgres(t *testing.T) {
 
 		queryCtx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		// A 16 KiB first row exceeds PostgreSQL's 8 KiB wire send buffer so row 1
-		// arrives before row 2 blocks on the advisory lock.
+		// Send a small first row followed by 128 KiB of filler rows so row 1 is
+		// completely flushed out of PostgreSQL's wire send buffer (8 KiB on PG 16)
+		// before the final row blocks on the advisory lock.
 		rows, err := db.QueryContext(queryCtx,
-			`SELECT repeat('x', 16384) UNION ALL SELECT pg_advisory_xact_lock($1)::text`,
+			`SELECT 'first' UNION ALL SELECT repeat('x', 4096) FROM generate_series(1, 32) UNION ALL SELECT pg_advisory_xact_lock($1)::text`,
 			lockKey)
 		require.NoError(t, err)
 		require.True(t, rows.Next())
 		var first string
 		require.NoError(t, rows.Scan(&first))
 		require.NoError(t, rows.Err())
-		require.Len(t, first, 16384)
+		require.Equal(t, "first", first)
 
 		closed := make(chan error, 1)
 		go func() { closed <- rows.Close() }()
