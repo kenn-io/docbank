@@ -84,6 +84,7 @@ func TestVectorIndexWorkerRetiresTrashedSource(t *testing.T) {
 }
 
 func TestVectorIndexWorkerEmptySpaceAllowsIdleAndRecovers(t *testing.T) {
+	t.Parallel()
 	fixture, _, embedding, _ := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
 	_, err := embedding.ScanOnce(t.Context())
 	require.NoError(t, err)
