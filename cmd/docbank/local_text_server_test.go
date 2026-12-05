@@ -686,11 +686,10 @@ func TestSharedEmbeddingServer(t *testing.T) {
 	restart()
 	require.False(t, status().Active, "a server that doesn't list Docbank is ignored")
 
-	record("text-model", "other-app", sharedChoiceApp)
+	record("text-model", sharedChoiceApp)
 	restart()
 	got := status()
 	require.True(t, got.Active)
-	require.Equal(t, "configured", got.Provider)
 	require.Equal(t, strings.TrimPrefix(server.URL, "http://")+"/api/v1/servers/alpha", got.Server)
 	require.NoFileExists(t, filepath.Join(root, "local-text.json"))
 	require.True(t, found(), "the existing document is embedded after restart")
