@@ -1,7 +1,7 @@
 <script lang="ts">
   import { reportAction, reportFailure } from "./action-events.js";
   import "./inspector.css";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { Button, overlayScrollbars } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
   import AttachmentsTab from "./AttachmentsTab.svelte";
@@ -33,8 +33,11 @@
     profileName = "",
     observed,
     activeTab = $bindable("preview"),
+    searchContext = false,
+    queryKey = "",
     queryTerms = [],
     queryHighlightError = "",
+    queryHighlightsPending = false,
     highlightSets = [],
     snapshotPosition,
     snapshotTotal,
@@ -56,8 +59,11 @@
     profileName?: string;
     activeTab?: "preview" | "text" | "duplicates" | "attachments" | "email";
     observed?: RenditionObservation;
+    searchContext?: boolean;
+    queryKey?: string;
     queryTerms?: string[];
     queryHighlightError?: string;
+    queryHighlightsPending?: boolean;
     highlightSets?: HighlightChoice[];
     snapshotPosition?: number;
     snapshotTotal?: number;
@@ -76,16 +82,19 @@
   let relatedSources = $state<RelatedSelectedSource[]>([]);
   let navigationPending = $state(false);
   let navigationError = $state("");
+  let previewSection = $state<HTMLElement>();
   let tabContentFrame = $state<HTMLDivElement>();
   let navigationEpoch = 0;
   let navigationController: AbortController | undefined;
   let frozenKey = "";
+  let originalQueryKey = "";
+  let originalPreviewKey = $state("");
   const relatedSource = $derived(relatedSources.at(-1));
   const displayedSource = $derived(relatedSource ?? duplicateSource ?? source);
   const displayedObservation = $derived(duplicateSource || relatedSource ? undefined : observed);
   const isEmail = $derived(parseMediaType(displayedSource.mimeType) === "message/rfc822");
-  // An email has its own tab; its Preview would only say it cannot render.
-  const showPreview = $derived(!isEmail);
+  // Search selections can read extracted email text in Preview.
+  const showPreview = $derived(!isEmail || (searchContext && !duplicateSource && !relatedSource));
   const fallbackTab = $derived(showPreview ? "preview" : "email");
   const displayedTab = $derived(
     activeTab === "email" && !isEmail
@@ -107,23 +116,44 @@
   const contentKey = $derived(
     `${hosted ? hostedVaultKey(hosted) : "local"}:${session}:${displayedSource.key}:${displayedRevision}`,
   );
+  const showSearchContext = $derived(searchContext && !duplicateSource && !relatedSource);
+  // The reader's original-preview choice survives metadata edits to the selection.
+  const originalChoiceKey = $derived(`${session}:${displayedSource.key}`);
+  const showSearchText = $derived(showSearchContext && originalPreviewKey !== originalChoiceKey);
   const visitedTabs = $derived(visited.key === contentKey ? visited.tabs : []);
+  // Search text serves both Preview and Text, so the selected version is read once.
+  const panelTab = $derived(showSearchText && displayedTab === "text" ? "preview" : displayedTab);
 
   $effect(() => {
     const key = `${session}:${source.key}`;
     if (key !== frozenKey) {
       frozenKey = key;
-      duplicateSource = undefined;
-      relatedSources = [];
-      navigationError = "";
+      untrack(showResult);
     }
     return cancelNavigation;
+  });
+
+  $effect(() => {
+    // A changed accepted query shows its context again, even for the same result.
+    if (queryKey === originalQueryKey) return;
+    originalQueryKey = queryKey;
+    untrack(showResult);
   });
 
   $effect(() => {
     ondisplay?.(displayedSource, displayedRevision);
   });
 
+  // A newly selected result or accepted query opens at its match, not the last
+  // tab used or a document opened from the previous one.
+  function showResult(): void {
+    cancelNavigation();
+    duplicateSource = undefined;
+    relatedSources = [];
+    navigationError = "";
+    originalPreviewKey = "";
+    if (searchContext) activeTab = "preview";
+  }
   function cancelNavigation(): void {
     ++navigationEpoch;
     navigationController?.abort();
@@ -133,8 +163,28 @@
   function chooseTab(tab: typeof activeTab): void {
     cancelNavigation();
     navigationError = "";
-    visited = { key: contentKey, tabs: [...new Set([...visitedTabs, displayedTab])] };
+    visited = { key: contentKey, tabs: [...new Set([...visitedTabs, displayedTab, panelTab])] };
     activeTab = tab;
+  }
+  async function focusToggleFallback(): Promise<void> {
+    await tick();
+    const toggle = tabContentFrame?.querySelector<HTMLButtonElement>(
+      ".tab-content > div:not([hidden]) button.search-context-toggle",
+    );
+    if (toggle) {
+      toggle.focus();
+      return;
+    }
+    previewSection?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+  }
+  function showOriginalView(): void {
+    if (isEmail) chooseTab("email");
+    else originalPreviewKey = originalChoiceKey;
+    void focusToggleFallback();
+  }
+  function showSearchContextView(): void {
+    originalPreviewKey = "";
+    void focusToggleFallback();
   }
   async function openRelated(target: AttachmentIdentity): Promise<void> {
     cancelNavigation();
@@ -194,6 +244,7 @@
 </script>
 
 <section
+  bind:this={previewSection}
   class="verified-preview"
   aria-label={`Verified content of ${displayedSource.name}`}
   data-source-version={displayedSource.versionID}
@@ -296,23 +347,54 @@
       >
         {#key contentKey}
           {#each tabList as tab (tab.value)}
-            {#if tab.value === displayedTab || visitedTabs.includes(tab.value)}
-              <div hidden={tab.value !== displayedTab}>
+            {#if tab.value === panelTab || visitedTabs.includes(tab.value)}
+              <div hidden={tab.value !== panelTab}>
                 {#if tab.value === "preview"}
-                  {#if parseMediaType(displayedSource.mimeType) === "application/pdf" || displayedSource.mimeType === "image/png"}
-                    <PageViewer
+                  {#if showSearchText}
+                    <VerifiedText
                       {session}
+                      active={panelTab === "preview"}
+                      {processingRevision}
                       source={displayedSource}
                       authorizationRevision={displayedRevision}
+                      {profileName}
+                      observed={displayedObservation}
+                      {queryKey}
+                      {queryTerms}
+                      {queryHighlightError}
+                      {queryHighlightsPending}
+                      highlightSets={displayedTab === "text" ? highlightSets : []}
+                      searchContext={displayedTab !== "text"}
+                      onprocess={onprocess ? () => onprocess?.(displayedSource) : undefined}
                       {onauthfailure}
-                    />
+                    >
+                      {#snippet alternative()}{@render showOriginal()}{/snippet}
+                      {#snippet fallback()}
+                        {#if isEmail}
+                          <EmailViewer
+                            {session}
+                            source={displayedSource}
+                            authorizationRevision={displayedRevision}
+                            onattachments={() => chooseTab("attachments")}
+                            {onauthfailure}
+                          />
+                        {:else}
+                          {@render originalPreview()}
+                        {/if}
+                      {/snippet}
+                    </VerifiedText>
                   {:else}
-                    <OriginalPreview
-                      {session}
-                      source={displayedSource}
-                      authorizationRevision={displayedRevision}
-                      {onauthfailure}
-                    />
+                    {#if showSearchContext}
+                      <div class="original-preview-bar">
+                        <Button
+                          size="sm"
+                          surface="soft"
+                          class="search-context-toggle"
+                          onclick={showSearchContextView}>Back to matches</Button
+                        >
+                      </div>
+                    {/if}
+                    {@render originalPreview()}
                   {/if}
                 {:else}
                   {#if tab.value === "email"}
@@ -325,7 +407,7 @@
                         {onauthfailure}
                       />
                     {/key}
-                  {:else if tab.value === "text"}
+                  {:else if tab.value === "text" && !showSearchText}
                     <VerifiedText
                       {session}
                       active={displayedTab === "text"}
@@ -334,12 +416,15 @@
                       authorizationRevision={displayedRevision}
                       {profileName}
                       observed={displayedObservation}
+                      {queryKey}
                       {queryTerms}
                       {queryHighlightError}
                       {highlightSets}
                       onprocess={onprocess ? () => onprocess?.(displayedSource) : undefined}
                       {onauthfailure}
                     />
+                  {:else if tab.value === "text"}
+                    <!-- Preview's reader shows this tab. -->
                   {:else if tab.value === "attachments"}
                     <AttachmentsTab
                       {session}
@@ -364,6 +449,30 @@
     </div>
   {/if}
 </section>
+
+{#snippet showOriginal()}
+  <Button size="sm" surface="soft" class="search-context-toggle" onclick={showOriginalView}
+    >{isEmail ? "Email" : "Original"}</Button
+  >
+{/snippet}
+
+{#snippet originalPreview()}
+  {#if parseMediaType(displayedSource.mimeType) === "application/pdf" || displayedSource.mimeType === "image/png"}
+    <PageViewer
+      {session}
+      source={displayedSource}
+      authorizationRevision={displayedRevision}
+      {onauthfailure}
+    />
+  {:else}
+    <OriginalPreview
+      {session}
+      source={displayedSource}
+      authorizationRevision={displayedRevision}
+      {onauthfailure}
+    />
+  {/if}
+{/snippet}
 
 <style>
   .verified-preview {
@@ -394,6 +503,16 @@
     border: 0;
     padding: 0;
     border-radius: 0;
+  }
+  .tab-content :global(.verified-text.search-context pre) {
+    padding: 0 var(--space-3) 0 0;
+  }
+  .original-preview-bar {
+    display: flex;
+    align-items: center;
+    padding-bottom: var(--space-3);
+    margin-bottom: var(--space-3);
+    border-bottom: 1px solid var(--border-muted);
   }
   .tab-content :global(.original-preview pre) {
     padding-right: calc(14px + var(--space-3));
