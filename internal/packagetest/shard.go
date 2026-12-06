@@ -33,9 +33,9 @@ const shardMarkerEnv = "DOCBANK_TEST_SHARD_MARKER"
 // shardDeadlineEnv carries the package's -test.timeout deadline to children.
 const shardDeadlineEnv = "DOCBANK_TEST_SHARD_DEADLINE"
 
-// slotPollInterval is how often a worker retries its slot while it waits;
-// Lock cannot be canceled when the package deadline passes.
-const slotPollInterval = 10 * time.Millisecond
+// slotPollInterval is how often a worker retries while waiting for a shard
+// slot or turn; Lock cannot be canceled when the package deadline passes.
+const slotPollInterval = 2 * time.Millisecond
 
 // testLogHeader starts every test log; cmd/go reads it to key the test cache.
 const testLogHeader = "# test log\n"
@@ -245,12 +245,10 @@ func runShards(ctx context.Context, names []string, splits []Split, deadline tim
 	close(queue)
 	var wg sync.WaitGroup
 	for w := range workers {
-		// Each goroutine holds its own handle to every slot: a process's
-		// handles to one file exclude each other, and a handle is not shared.
-		handles := make([]*flock.Flock, slots)
-		for i := range handles {
-			handles[i] = flock.New(filepath.Join(slotDir, strconv.Itoa(i)))
-		}
+		// Each goroutine holds its own handles to the shared slot directory: a
+		// process's handles to one file exclude each other, and a handle is not
+		// shared.
+		handles := newShardSlots(slotDir, slots)
 		wg.Go(func() { pool.work(ctx, handles, (os.Getpid()+w)%slots, queue) })
 	}
 	wg.Wait()
@@ -282,11 +280,36 @@ type shardPool struct {
 	started int
 }
 
+// shardSlots holds one worker's private lock handles for the shared slot
+// directory.
+type shardSlots struct {
+	slots []*flock.Flock
+	// turn serializes slot acquisition so a worker that just freed a slot
+	// cannot re-acquire it ahead of a waiting worker.
+	turn *flock.Flock
+	// wait holds a shared lock for every worker waiting on turn. A new arrival
+	// probes it exclusively and yields when waiters are present so an earlier
+	// poller claims turn next.
+	wait *flock.Flock
+}
+
+func newShardSlots(dir string, count int) shardSlots {
+	slots := make([]*flock.Flock, count)
+	for i := range slots {
+		slots[i] = flock.New(filepath.Join(dir, strconv.Itoa(i)))
+	}
+	return shardSlots{
+		slots: slots,
+		turn:  flock.New(filepath.Join(dir, "turn")),
+		wait:  flock.New(filepath.Join(dir, "wait")),
+	}
+}
+
 // work runs tests from queue, each while it holds one of the shared slots.
 // It starts a child only when it first gets a test and a slot, so a package
 // starts no more children than the slots it gets, and each child keeps its
 // process-wide setup, such as compiled code, for the tests it runs later.
-func (p *shardPool) work(ctx context.Context, slots []*flock.Flock, own int, queue <-chan string) {
+func (p *shardPool) work(ctx context.Context, slots shardSlots, own int, queue <-chan string) {
 	var child *shardChild
 	defer func() {
 		if child != nil {
@@ -297,7 +320,7 @@ func (p *shardPool) work(ctx context.Context, slots []*flock.Flock, own int, que
 		if p.stopping() {
 			return
 		}
-		slot, err := acquireSlot(ctx, slots, own, p.deadline)
+		slot, err := slots.acquire(ctx, own, p.deadline)
 		if err != nil {
 			p.finish(nil, fmt.Errorf("locking shard slot: %w", err))
 			return
@@ -325,32 +348,131 @@ func (p *shardPool) work(ctx context.Context, slots []*flock.Flock, own int, que
 	}
 }
 
-// acquireSlot locks the first free slot, starting at own, or waits for own
-// when every slot is busy, until deadline when it is set.
-func acquireSlot(ctx context.Context, slots []*flock.Flock, own int, deadline time.Time) (*flock.Flock, error) {
-	for i := range slots {
-		slot := slots[(own+i)%len(slots)]
-		locked, err := slot.TryLock()
-		if err != nil {
-			return nil, fmt.Errorf("trying shard slot %s: %w", slot.Path(), err)
+// acquire locks a free slot, starting at own, or waits for the next free slot
+// until deadline when it is set. Holding turn while polling all slots keeps a
+// busy package from starving waiting workers and lets a waiter claim whichever
+// slot frees first.
+func (s shardSlots) acquire(ctx context.Context, own int, deadline time.Time) (acquired *flock.Flock, retErr error) {
+	noWaiters, err := s.wait.TryLock()
+	if err != nil {
+		return nil, fmt.Errorf("checking shard waiters %s: %w", s.wait.Path(), err)
+	}
+	gotTurn := false
+	if noWaiters {
+		if err := s.wait.Unlock(); err != nil {
+			return nil, fmt.Errorf("unlocking shard waiters %s: %w", s.wait.Path(), err)
 		}
-		if locked {
-			return slot, nil
+		gotTurn, err = s.turn.TryLock()
+		if err != nil {
+			return nil, fmt.Errorf("trying shard turn %s: %w", s.turn.Path(), err)
 		}
 	}
-	slot := slots[own]
+
 	if !deadline.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, deadline)
 		defer cancel()
 	}
-	if _, err := slot.TryLockContext(ctx, slotPollInterval); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("waiting for shard slot %s: the package's -test.timeout passed", slot.Path())
+
+	if !gotTurn {
+		if err := tryFlockContext(ctx, s.wait.TryRLock, s.wait.Path()); err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("waiting for shard slot %s: %w", slot.Path(), err)
+		unlockWait := true
+		defer func() {
+			if unlockWait {
+				if err := s.wait.Unlock(); err != nil && retErr == nil {
+					retErr = fmt.Errorf("unlocking shard waiters %s: %w", s.wait.Path(), err)
+				}
+			}
+		}()
+
+		if !noWaiters {
+			// Earlier waiters are already polling turn; yield two poll
+			// intervals so the current turn holder can claim a freed slot and
+			// an earlier waiter can claim turn next.
+			if err := sleepContext(ctx, 2*slotPollInterval); err != nil {
+				return nil, slotWaitError(s.turn.Path(), err)
+			}
+		}
+
+		if err := tryFlockContext(ctx, s.turn.TryLock, s.turn.Path()); err != nil {
+			return nil, err
+		}
+		unlockWait = false
+		if err := s.wait.Unlock(); err != nil {
+			_ = s.turn.Unlock()
+			return nil, fmt.Errorf("unlocking shard waiters %s: %w", s.wait.Path(), err)
+		}
 	}
-	return slot, nil
+	defer func() {
+		if err := s.turn.Unlock(); err != nil && retErr == nil {
+			if acquired != nil {
+				_ = acquired.Unlock()
+				acquired = nil
+			}
+			retErr = fmt.Errorf("unlocking shard turn %s: %w", s.turn.Path(), err)
+		}
+	}()
+
+	return s.acquireFreeSlot(ctx, own)
+}
+
+func (s shardSlots) acquireFreeSlot(ctx context.Context, own int) (*flock.Flock, error) {
+	for {
+		for i := range s.slots {
+			slot := s.slots[(own+i)%len(s.slots)]
+			locked, err := slot.TryLock()
+			if err != nil {
+				return nil, fmt.Errorf("trying shard slot %s: %w", slot.Path(), err)
+			}
+			if locked {
+				return slot, nil
+			}
+		}
+		if err := sleepContext(ctx, slotPollInterval); err != nil {
+			return nil, slotWaitError(s.slots[own].Path(), err)
+		}
+	}
+}
+
+func tryFlockContext(ctx context.Context, try func() (bool, error), path string) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return slotWaitError(path, err)
+		}
+		locked, err := try()
+		if err != nil {
+			return fmt.Errorf("trying shard lock %s: %w", path, err)
+		}
+		if locked {
+			return nil
+		}
+		if err := sleepContext(ctx, slotPollInterval); err != nil {
+			return slotWaitError(path, err)
+		}
+	}
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func slotWaitError(path string, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("waiting for shard slot %s: the package's -test.timeout passed", path)
+	}
+	return fmt.Errorf("waiting for shard slot %s: %w", path, err)
 }
 
 func (p *shardPool) stopping() bool {
