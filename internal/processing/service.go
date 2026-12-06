@@ -87,8 +87,6 @@ type ProfileConfig struct {
 	EmbeddingServers     map[string]bool
 	EmbeddingClassifiers map[string]func(error) (EmbeddingProviderFailure, time.Duration)
 	Tokenizers           map[string]document.Tokenizer
-	EmbeddingClassifiers      map[string]func(error) (EmbeddingProviderFailure, time.Duration)
-	Tokenizers                map[string]document.Tokenizer
 }
 
 // PDFSourceIneligibleError carries the reason found after unlocking a PDF.
