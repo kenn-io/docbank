@@ -846,9 +846,10 @@ and keep normal certificate verification.
 
 `max_document_bytes` must be positive and at most 1 GiB, and
 `max_response_bytes` must be positive and at most 512 MiB.
-`max_document_bytes` also caps the decoded size of each JPEG image in a PDF.
-For example, a 2480×3508 8-bit RGB image (A4 at 300 DPI) is 24.9 MiB; a page
-image scanned at a higher resolution or with four color channels needs more.
+`max_document_bytes` also caps the decoded size of each JPEG, JBIG2, or JPEG
+2000 image in a PDF. For example, a 2480×3508 8-bit RGB image (A4 at 300 DPI)
+is 24.9 MiB; a page image scanned at a higher resolution or with four color
+channels needs more.
 [OCR](usage/document-processing.md#ocr) lists the other image limits.
 
 Set `max_units` to cap the PDF pages, presentation slides, or workbook sheets

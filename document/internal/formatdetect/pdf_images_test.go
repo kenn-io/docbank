@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"image/color"
@@ -34,6 +35,38 @@ func jpegHeader(width, height uint16, components int) []byte {
 		header = append(header, byte(index+1), 0x11, 0)
 	}
 	return header
+}
+
+func jbig2Object(data []byte, width, height int) string {
+	return imageObject(fmt.Sprintf("/Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode", width, height), data)
+}
+
+// jbig2Page is an embedded JBIG2 stream holding only a page information
+// segment, enough for InspectPDF to bound the page.
+func jbig2Page(width, height uint32) []byte {
+	segment := []byte{0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19}
+	segment = binary.BigEndian.AppendUint32(segment, width)
+	segment = binary.BigEndian.AppendUint32(segment, height)
+	return append(segment, make([]byte, 11)...)
+}
+
+// JPEG 2000 images need no /ColorSpace or /BitsPerComponent in PDF.
+func jpxObject(data []byte, width, height int) string {
+	return imageObject(fmt.Sprintf("/Subtype /Image /Width %d /Height %d /Filter /JPXDecode", width, height), data)
+}
+
+// jpxHeader is SOC and a single-tile SIZ segment whose components share one
+// precision.
+func jpxHeader(width, height uint32, components int, precision byte) []byte {
+	siz := []byte{0xFF, 0x4F, 0xFF, 0x51, 0, byte(38 + 3*components), 0, 0}
+	for _, value := range []uint32{width, height, 0, 0, width, height, 0, 0} {
+		siz = binary.BigEndian.AppendUint32(siz, value)
+	}
+	siz = binary.BigEndian.AppendUint16(siz, uint16(components))
+	for range components {
+		siz = append(siz, precision-1, 1, 1)
+	}
+	return siz
 }
 
 // imagePDF writes objects 3 onward and one page per element of pages. Each
@@ -163,8 +196,9 @@ func TestInspectPDFRefusesUnboundedImageShapes(t *testing.T) {
 		"DCT between Flate filters": imageObject("/Subtype /Image "+rgb+" /Filter [/FlateDecode /DCTDecode /FlateDecode]", flate(t, flate(t, square))),
 		"CCITT before DCT":          imageObject("/Subtype /Image "+rgb+" /Filter [/CCITTFaxDecode /DCTDecode]", square),
 		"two DCT filters":           imageObject("/Subtype /Image "+rgb+" /Filter [/DCTDecode /DCTDecode]", square),
-		"JPEG 2000":                 imageObject("/Subtype /Image "+rgb+" /Filter /JPXDecode", []byte("data")),
-		"JBIG2":                     imageObject("/Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode", []byte("data")),
+		"JPEG 2000 after Flate":     imageObject("/Subtype /Image "+rgb+" /Filter [/JPXDecode /FlateDecode]", flate(t, jpxHeader(64, 64, 3, 8))),
+		"17-bit JPEG 2000":          jpxObject(jpxHeader(64, 64, 1, 17), 64, 64),
+		"striped JBIG2 page":        jbig2Object(jbig2Page(64, 0xFFFFFFFF), 64, 64),
 		"DNL height":                jpegObject(jpegHeader(64, 0, 3), 64, 64, "DeviceRGB"),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -176,6 +210,76 @@ func TestInspectPDFRefusesUnboundedImageShapes(t *testing.T) {
 		orphan := imageObject(rgb+" /Filter /DCTDecode", square)
 		_, err := formatdetect.InspectPDF(t.Context(), imagePDF([][]int{{}}, orphan), pdfLimits(1<<20))
 		require.ErrorIs(t, err, formatdetect.ErrPDFUnbounded)
+	})
+}
+
+func TestInspectPDFBoundsJBIG2AndJPXByDeclaredRaster(t *testing.T) {
+	// A4 at 600 DPI: 620 bytes per one-bit row.
+	jbig2 := jbig2Page(4960, 7016)
+	jpx := jpxHeader(2480, 3508, 3, 8)
+	gray16 := jpxHeader(100, 50, 1, 16)
+	for _, tc := range []struct {
+		name   string
+		object string
+		raw    int
+		raster int64
+	}{
+		{"JBIG2", jbig2Object(jbig2, 4960, 7016), len(jbig2), 4_349_920},
+		{"JPEG 2000 codestream", jpxObject(jpx, 2480, 3508), len(jpx), 26_099_520},
+		{"16-bit gray JPEG 2000", jpxObject(gray16, 100, 50), len(gray16), 10_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limits := pdfLimits(64 << 20)
+			got, err := formatdetect.InspectPDF(t.Context(), imagePDF([][]int{{0}}, tc.object), limits)
+			require.NoError(t, err)
+			require.Equal(t, formatdetect.PDFMeasurements{
+				Pages: 1, CompressedBytes: int64(tc.raw), ExpandedBytes: int64(tc.raw),
+				Entries: 1, MaxEntryBytes: tc.raster, ImageRasterBytes: tc.raster,
+			}, got)
+			limits.MaxEntryBytes = tc.raster - 1
+			_, err = formatdetect.InspectPDF(t.Context(), imagePDF([][]int{{0}}, tc.object), limits)
+			require.ErrorIs(t, err, formatdetect.ErrPDFEntryBytes)
+		})
+	}
+	t.Run("JBIG2 after Flate", func(t *testing.T) {
+		raw := flate(t, jbig2)
+		object := imageObject("/Subtype /Image /Width 4960 /Height 7016 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter [/FlateDecode /JBIG2Decode]", raw)
+		got, err := formatdetect.InspectPDF(t.Context(), imagePDF([][]int{{0}}, object), pdfLimits(64<<20))
+		require.NoError(t, err)
+		require.Equal(t, int64(4_349_920), got.ImageRasterBytes)
+	})
+	t.Run("header bombs", func(t *testing.T) {
+		for name, object := range map[string]string{
+			"JBIG2": jbig2Object(jbig2Page(0xFFFFFFFF, 0xFFFFFFFE), 0xFFFFFFFF, 0xFFFFFFFE),
+			"JPX":   jpxObject(jpxHeader(0xFFFFFFFF, 0xFFFFFFFF, 4, 16), 0xFFFFFFFF, 0xFFFFFFFF),
+		} {
+			t.Run(name, func(t *testing.T) {
+				_, err := formatdetect.InspectPDF(t.Context(), imagePDF([][]int{{0}}, object), pdfLimits(1<<30))
+				require.ErrorIs(t, err, formatdetect.ErrPDFEntryBytes)
+			})
+		}
+	})
+	t.Run("ten JBIG2 pages share the page allowance", func(t *testing.T) {
+		pages := make([][]int, 10)
+		for index := range pages {
+			pages[index] = []int{index}
+		}
+		got, err := formatdetect.InspectPDF(t.Context(), imagePDF(pages, slices.Repeat([]string{jbig2Object(jbig2, 4960, 7016)}, 10)...), pdfLimits(64<<20))
+		require.NoError(t, err)
+		require.Equal(t, int64(43_499_200), got.ImageRasterBytes)
+	})
+	t.Run("dimensions must match the header", func(t *testing.T) {
+		for name, object := range map[string]string{
+			"JBIG2 width":  jbig2Object(jbig2, 4961, 7016),
+			"JPX height":   jpxObject(jpx, 2480, 3507),
+			"JBIG2 header": jbig2Object([]byte("data"), 64, 64),
+			"JPX header":   jpxObject([]byte("data"), 64, 64),
+		} {
+			t.Run(name, func(t *testing.T) {
+				_, err := formatdetect.InspectPDF(t.Context(), imagePDF([][]int{{}}, object), pdfLimits(64<<20))
+				requireMalformed(t, err)
+			})
+		}
 	})
 }
 

@@ -23,6 +23,9 @@ later are within the
   one-shot push now reports the interruption.
 - End uploads after five minutes without data, so a stalled sender cannot block
   vault maintenance and other writes indefinitely.
+- Process scanned PDFs with JBIG2 or JPEG 2000 page images using Docling
+  document and Mistral OCR profiles. `processing plan` used to refuse them with
+  `unbounded_media_family`.
 
 ## [v0.19.0](https://github.com/kenn-io/docbank/releases/tag/v0.19.0) — 2026-12-02
 
