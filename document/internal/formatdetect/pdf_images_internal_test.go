@@ -348,9 +348,58 @@ func jp2Box(kind string, payload []byte) []byte {
 }
 
 // jp2File wraps a codestream in the boxes a JP2 writer emits.
-func jp2File(codestream []byte) []byte {
-	header := jp2Box("jp2h", slices.Concat(jp2Box("ihdr", make([]byte, 14)), jp2Box("colr", []byte{1, 0, 0, 0, 0, 0, 16})))
+func jp2File(codestream []byte, headerBoxes ...[]byte) []byte {
+	header := jp2Box("jp2h", slices.Concat(append([][]byte{jp2Box("ihdr", make([]byte, 14)), jp2Box("colr", []byte{1, 0, 0, 0, 0, 0, 16})}, headerBoxes...)...))
 	return slices.Concat(jp2Signature, jp2Box("ftyp", []byte("jp2 \x00\x00\x00\x00jp2 ")), header, jp2Box("jp2c", codestream))
+}
+
+// jp2PaletteBox is a pclr box with two entries and one channel per depth
+// byte (bit depth minus one, high bit for signed).
+func jp2PaletteBox(depths ...byte) []byte {
+	payload := append([]byte{0, 2, byte(len(depths))}, depths...)
+	return jp2Box("pclr", append(payload, make([]byte, 2*len(depths)*2)...))
+}
+
+func TestJPXRasterCountsPaletteChannels(t *testing.T) {
+	index := jpxCodestreamHeader(100, 100, jpxGray...)
+	for _, tc := range []struct {
+		name  string
+		data  []byte
+		bytes int64
+	}{
+		{"8-bit RGB palette", jp2File(index, jp2PaletteBox(7, 7, 7)), 40_000},
+		{"16-bit gray palette", jp2File(index, jp2PaletteBox(15)), 30_000},
+		{"no palette", jp2File(index), 10_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := jpxRaster(t.Context(), tc.data)
+			require.NoError(t, err)
+			require.Equal(t, tc.bytes, got.bytes)
+		})
+	}
+	for name, data := range map[string][]byte{
+		"five palette channels":  jp2File(index, jp2PaletteBox(7, 7, 7, 7, 7)),
+		"17-bit palette channel": jp2File(index, jp2PaletteBox(7, 16, 7)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := jpxRaster(t.Context(), data)
+			require.ErrorIs(t, err, ErrPDFUnbounded)
+			require.NotErrorIs(t, err, errPDFImageHeader)
+		})
+	}
+	for name, data := range map[string][]byte{
+		"palette without channels":  jp2File(index, jp2Box("pclr", []byte{0, 2, 0})),
+		"palette depths cut short":  jp2File(index, jp2Box("pclr", []byte{0, 2, 3, 7, 7})),
+		"39-bit palette channel":    jp2File(index, jp2PaletteBox(38)),
+		"two palettes":              jp2File(index, jp2PaletteBox(7), jp2PaletteBox(7)),
+		"header child past its end": jp2File(index, []byte{0, 0, 0, 0x40, 'p', 'c', 'l', 'r'}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := jpxRaster(t.Context(), data)
+			require.ErrorIs(t, err, errPDFImageHeader)
+			require.NotErrorIs(t, err, ErrPDFUnbounded)
+		})
+	}
 }
 
 var (

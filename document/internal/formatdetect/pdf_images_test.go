@@ -283,6 +283,65 @@ func TestInspectPDFBoundsJBIG2AndJPXByDeclaredRaster(t *testing.T) {
 	})
 }
 
+func TestInspectPDFChecksJBIG2Globals(t *testing.T) {
+	segment := func(kind byte, length uint32, data []byte) []byte {
+		header := binary.BigEndian.AppendUint32([]byte{0, 0, 0, 1, kind, 0, 0}, length)
+		return append(header, data...)
+	}
+	symbols := segment(0, 3, []byte{1, 2, 3})
+	tallRegion := segment(36, 17, binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 64), 1<<30))
+	tallRegion = append(tallRegion, make([]byte, 9)...)
+	page := jbig2Page(64, 64)
+	image := func(parameters string) string {
+		return imageObject("/Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode /DecodeParms "+parameters, page)
+	}
+	globals := func(data []byte) string {
+		return fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(data), data)
+	}
+	inspect := func(objects ...string) error {
+		_, err := formatdetect.InspectPDF(t.Context(), imagePDF([][]int{{0}}, objects...), pdfLimits(1<<20))
+		return err
+	}
+
+	require.NoError(t, inspect(image("<< /JBIG2Globals 4 0 R >>"), globals(symbols)))
+	require.NoError(t, inspect(image("<< /JBIG2Globals 4 0 R >>"), globals(nil)))
+	for name, data := range map[string][]byte{
+		"region taller than the page": slices.Concat(symbols, tallRegion),
+		"page information":            jbig2Page(64, 64),
+		"segment of unknown length":   segment(0, 0xFFFFFFFF, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, inspect(image("<< /JBIG2Globals 4 0 R >>"), globals(data)), formatdetect.ErrPDFUnbounded)
+		})
+	}
+	t.Run("parameters in a filter array", func(t *testing.T) {
+		raw := flate(t, page)
+		object := imageObject("/Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter [/FlateDecode /JBIG2Decode] /DecodeParms [null << /JBIG2Globals 4 0 R >>]", raw)
+		require.ErrorIs(t, inspect(object, globals(tallRegion)), formatdetect.ErrPDFUnbounded)
+	})
+	t.Run("indirect parameters", func(t *testing.T) {
+		require.ErrorIs(t, inspect(image("5 0 R"), globals(tallRegion), "<< /JBIG2Globals 4 0 R >>"), formatdetect.ErrPDFUnbounded)
+	})
+	t.Run("globals that are not a stream", func(t *testing.T) {
+		requireMalformed(t, inspect(image("<< /JBIG2Globals 4 0 R >>"), "<< /Type /Font >>"))
+	})
+}
+
+func TestInspectPDFChargesJPEG2000PaletteChannels(t *testing.T) {
+	// An 8000×8000 index image mapped to RGB decodes to 192,000,000 bytes.
+	codestream := jpxHeader(8000, 8000, 1, 8)
+	pclr := slices.Concat([]byte{0, 0, 0, 17}, []byte("pclr"), []byte{0, 1, 3, 7, 7, 7}, []byte{0, 0, 0})
+	box := func(kind string, payload []byte) []byte {
+		return slices.Concat(binary.BigEndian.AppendUint32(nil, uint32(8+len(payload))), []byte(kind), payload)
+	}
+	jp2 := slices.Concat([]byte{0, 0, 0, 0x0C, 'j', 'P', ' ', ' ', 0x0D, 0x0A, 0x87, 0x0A}, box("jp2h", pclr), box("jp2c", codestream))
+	_, err := formatdetect.InspectPDF(t.Context(), imagePDF([][]int{{0}}, jpxObject(jp2, 8000, 8000)), pdfLimits(1<<30))
+	require.ErrorIs(t, err, formatdetect.ErrPDFImageRasterBytes)
+	got, err := formatdetect.InspectPDF(t.Context(), imagePDF([][]int{{0}}, jpxObject(codestream, 8000, 8000)), pdfLimits(200<<20))
+	require.NoError(t, err)
+	require.Equal(t, int64(64_000_000), got.ImageRasterBytes)
+}
+
 func TestInspectPDFRequiresJPEGDimensionsToMatchTheFrame(t *testing.T) {
 	square := mediatest.JPEG(64, 64, color.White)
 	image := func(width string) string {

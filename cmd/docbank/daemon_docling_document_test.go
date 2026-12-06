@@ -60,12 +60,13 @@ func doclingTestPDFPages(pageCount int) []byte {
 
 // doclingTestScanPDF is a one-page PDF painted by a single image stream.
 func doclingTestScanPDF(entries string, image []byte) []byte {
+	const content = "q 612 0 0 792 0 0 cm /Im Do Q"
 	return mediatest.PDFObjects("synthetic scan", []string{
 		"<< /Type /Catalog /Pages 2 0 R >>",
 		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
 		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>",
 		fmt.Sprintf("<< /Type /XObject /Subtype /Image %s /Length %d >>\nstream\n%s\nendstream", entries, len(image), image),
-		"<< /Length 28 >>\nstream\nq 612 0 0 792 0 0 cm /Im Do Q\nendstream",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content),
 	})
 }
 

@@ -820,7 +820,8 @@ each image's header without decoding pixels:
   JPEG, that size is width × height × color components. A 2480×3508 RGB image,
   an A4 page at 300 DPI, is 24.9 MiB. A JBIG2 page uses one bit per pixel, so
   an A4 page at 600 DPI is 4.1 MiB. JPEG 2000 uses one byte per sample for
-  each component of up to 8 bits and two bytes for up to 16 bits. A larger
+  each component of up to 8 bits and two bytes for up to 16 bits, and adds the
+  channels of a color palette. A larger
   image fails with `entry_bytes_exceeded`.
 - The distinct images in one PDF may declare up to 160,000,000 bytes per page
   in total, and no more than 16 GiB in all. An image shared by several pages
@@ -834,8 +835,10 @@ Inspection still refuses these images with `unbounded_media_family`:
   declares its height in a later DNL marker.
 - JBIG2 pages whose height is set by later stripes, JBIG2 segments of unknown
   length, and JBIG2 regions wider or taller than their page.
-- JPEG 2000 images with more than four components or more than 16 bits per
-  sample.
+- JBIG2 shared segments (`/JBIG2Globals`) other than dictionaries, tables,
+  profiles, and extensions.
+- JPEG 2000 images with more than four components or palette channels, or more
+  than 16 bits per sample.
 - An image stream that is not an image, or that another filter follows.
 
 These limits bound the image sizes a PDF declares. They do not bound the memory

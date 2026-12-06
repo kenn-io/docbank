@@ -76,6 +76,11 @@ func boundedPDFImage(ctx context.Context, pdf *model.Context, stream *types.Stre
 	if err != nil {
 		return pdfStreamMeasure{}, err
 	}
+	if codec == filter.JBIG2 {
+		if err := checkJBIG2Globals(ctx, pdf, stream, last, limits, expanded); err != nil {
+			return pdfStreamMeasure{}, err
+		}
+	}
 	image, err := raster(ctx, codestream)
 	if err != nil {
 		return pdfStreamMeasure{}, err
@@ -315,6 +320,77 @@ func jbig2Raster(ctx context.Context, data []byte) (pdfImageRaster, error) {
 	return page, nil
 }
 
+// checkJBIG2Globals walks the segment headers of the /JBIG2Globals stream a
+// JBIG2 image names. Decoders read these segments before the image's own, so
+// they may hold only dictionaries, tables, profiles and extensions; a page,
+// region, or end marker there would escape jbig2Raster's checks. It reads
+// /DecodeParms from the stream dictionary because pdfcpu drops the entry for
+// some filter arrays.
+func checkJBIG2Globals(ctx context.Context, pdf *model.Context, stream *types.StreamDict, last int, limits PDFLimits, expanded int64) error {
+	malformed := func(detail string) error {
+		return fmt.Errorf("%w: JBIG2 %s", errPDFImageHeader, detail)
+	}
+	object, ok := stream.Dict["DecodeParms"]
+	if !ok {
+		return nil
+	}
+	resolved, err := pdf.Dereference(object)
+	if err != nil {
+		return fmt.Errorf("%w: JBIG2 /DecodeParms: %w", errPDFImageHeader, err)
+	}
+	if array, ok := resolved.(types.Array); ok {
+		if len(array) != len(stream.FilterPipeline) {
+			return malformed("/DecodeParms does not match /Filter")
+		}
+		if resolved, err = pdf.Dereference(array[last]); err != nil {
+			return fmt.Errorf("%w: JBIG2 /DecodeParms: %w", errPDFImageHeader, err)
+		}
+	}
+	var parameters types.Dict
+	switch value := resolved.(type) {
+	case nil:
+		return nil
+	case types.Dict:
+		parameters = value
+	default:
+		return malformed("/DecodeParms is not a dictionary")
+	}
+	reference, ok := parameters["JBIG2Globals"]
+	if !ok {
+		return nil
+	}
+	resolved, err = pdf.Dereference(reference)
+	if err != nil {
+		return fmt.Errorf("%w: /JBIG2Globals: %w", errPDFImageHeader, err)
+	}
+	globals, ok := pdfStreamDictionary(resolved)
+	if !ok {
+		return malformed("/JBIG2Globals is not a stream")
+	}
+	data, err := decodePDFStreamWithinBudget(globals, limits, expanded)
+	if err != nil {
+		return err
+	}
+	for position, segments := 0, 1; position < len(data); segments++ {
+		if segments%imageHeaderCheckInterval == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		kind, _, next, err := jbig2Segment(data, position)
+		if err != nil {
+			return err
+		}
+		switch kind {
+		case jbig2SymbolDictionary, jbig2PatternDictionary, jbig2Profiles, jbig2Tables, jbig2Extension:
+		default:
+			return fmt.Errorf("JBIG2 global segment type %d: %w", kind, ErrPDFUnbounded)
+		}
+		position = next
+	}
+	return nil
+}
+
 // jbig2Segment parses the segment header at position (T.88 section 7.2) and
 // returns the segment type, its data and the offset of the next segment.
 func jbig2Segment(data []byte, position int) (byte, []byte, int, error) {
@@ -394,56 +470,118 @@ var (
 
 const jpxMaxComponents = 4
 
+// jpxPalette is what a JP2 palette (pclr) box adds to the decoded image: the
+// output channels it maps index components to, their bytes per sample, and
+// their widest precision.
+type jpxPalette struct {
+	channels, widest int
+	bytes            int64
+}
+
 // jpxRaster returns the size of the full-grid decoded sample array that a
 // JPEG 2000 stream declares: width × height × the sum of each component's
 // bytes per sample. The stream is either a bare codestream or a JP2-family
 // file, whose boxes are skipped whole until the first contiguous codestream
 // box. The SIZ marker that must follow SOC supplies the size; subsampled
-// components count at full resolution because PDF readers upsample them.
+// components count at full resolution because PDF readers upsample them. A
+// palette in the JP2 header adds its output channels on top of every
+// codestream component, which over-counts the index component it replaces.
 //
-// Precision above 16 bits and more than four components return
-// ErrPDFUnbounded. Invalid or truncated input returns errPDFImageHeader.
+// Precision above 16 bits and more than four components or palette channels
+// return ErrPDFUnbounded. Invalid or truncated input returns
+// errPDFImageHeader.
 func jpxRaster(ctx context.Context, data []byte) (pdfImageRaster, error) {
 	if bytes.HasPrefix(data, jpxCodestream[:2]) {
-		return jpxSizeRaster(data)
+		return jpxSizeRaster(data, jpxPalette{})
 	}
 	if !bytes.HasPrefix(data, jp2Signature) {
 		return pdfImageRaster{}, fmt.Errorf("%w: JPEG 2000 stream starts with neither a codestream nor a JP2 signature", errPDFImageHeader)
 	}
-	position := uint64(len(jp2Signature))
+	var palette jpxPalette
+	rest := data[len(jp2Signature):]
 	for boxes := 1; ; boxes++ {
 		if boxes%imageHeaderCheckInterval == 0 {
 			if err := ctx.Err(); err != nil {
 				return pdfImageRaster{}, err
 			}
 		}
-		rest := data[position:]
-		if len(rest) < 8 {
+		if len(rest) == 0 {
 			return pdfImageRaster{}, fmt.Errorf("%w: JP2 file ends before a codestream box", errPDFImageHeader)
 		}
-		length, header := uint64(binary.BigEndian.Uint32(rest)), uint64(8)
-		switch length {
-		case 0:
-			length = uint64(len(rest))
-		case 1:
-			if len(rest) < 16 {
-				return pdfImageRaster{}, fmt.Errorf("%w: JP2 box at offset %d is truncated", errPDFImageHeader, position)
+		kind, payload, next, err := jp2NextBox(rest)
+		if err != nil {
+			return pdfImageRaster{}, err
+		}
+		switch kind {
+		case "jp2c":
+			return jpxSizeRaster(payload, palette)
+		case "jp2h":
+			if palette, err = jp2HeaderPalette(payload); err != nil {
+				return pdfImageRaster{}, err
 			}
-			length, header = binary.BigEndian.Uint64(rest[8:]), 16
 		}
-		if length < header || length > uint64(len(rest)) {
-			return pdfImageRaster{}, fmt.Errorf("%w: JP2 box length %d with %d bytes left", errPDFImageHeader, length, len(rest))
-		}
-		if string(rest[4:8]) == "jp2c" {
-			return jpxSizeRaster(rest[header:length])
-		}
-		position += length
+		rest = next
 	}
 }
 
+// jp2NextBox splits the box at the start of data (T.800 section I.4) into its
+// type and payload, and returns the bytes after it.
+func jp2NextBox(data []byte) (string, []byte, []byte, error) {
+	if len(data) < 8 {
+		return "", nil, nil, fmt.Errorf("%w: JP2 box header of %d bytes", errPDFImageHeader, len(data))
+	}
+	length, header := uint64(binary.BigEndian.Uint32(data)), uint64(8)
+	switch length {
+	case 0:
+		length = uint64(len(data))
+	case 1:
+		if len(data) < 16 {
+			return "", nil, nil, fmt.Errorf("%w: JP2 extended box header of %d bytes", errPDFImageHeader, len(data))
+		}
+		length, header = binary.BigEndian.Uint64(data[8:]), 16
+	}
+	if length < header || length > uint64(len(data)) {
+		return "", nil, nil, fmt.Errorf("%w: JP2 box length %d with %d bytes left", errPDFImageHeader, length, len(data))
+	}
+	return string(data[4:8]), data[header:length], data[length:], nil
+}
+
+// jp2HeaderPalette reads the palette box, if any, among the JP2 header
+// box's children (T.800 section I.5.3.4).
+func jp2HeaderPalette(data []byte) (jpxPalette, error) {
+	var palette jpxPalette
+	for len(data) > 0 {
+		kind, payload, next, err := jp2NextBox(data)
+		if err != nil {
+			return jpxPalette{}, err
+		}
+		data = next
+		if kind != "pclr" {
+			continue
+		}
+		if palette.channels != 0 {
+			return jpxPalette{}, fmt.Errorf("%w: JP2 header has a second palette", errPDFImageHeader)
+		}
+		if len(payload) < 3 || payload[2] == 0 || len(payload) < 3+int(payload[2]) {
+			return jpxPalette{}, fmt.Errorf("%w: JP2 palette header of %d bytes", errPDFImageHeader, len(payload))
+		}
+		palette.channels = int(payload[2])
+		for _, depth := range payload[3 : 3+palette.channels] {
+			precision := int(depth&0x7F) + 1
+			if precision > 38 {
+				return jpxPalette{}, fmt.Errorf("%w: JP2 palette precision %d", errPDFImageHeader, precision)
+			}
+			palette.widest = max(palette.widest, precision)
+			palette.bytes += int64(precision+7) / 8
+		}
+	}
+	return palette, nil
+}
+
 // jpxSizeRaster reads SOC and the SIZ marker segment at the start of a
-// codestream. All malformed checks run before the subset checks.
-func jpxSizeRaster(data []byte) (pdfImageRaster, error) {
+// codestream and adds the palette's channels. All malformed checks run before
+// the subset checks.
+func jpxSizeRaster(data []byte, palette jpxPalette) (pdfImageRaster, error) {
 	if !bytes.HasPrefix(data, jpxCodestream) {
 		return pdfImageRaster{}, fmt.Errorf("%w: JPEG 2000 codestream does not start with SOC and SIZ", errPDFImageHeader)
 	}
@@ -477,14 +615,18 @@ func jpxSizeRaster(data []byte) (pdfImageRaster, error) {
 		widest = max(widest, precision)
 		sampleBytes += int64(precision+7) / 8
 	}
+	sampleBytes += palette.bytes
+	widest = max(widest, palette.widest)
 	switch {
 	case components > jpxMaxComponents:
 		return pdfImageRaster{}, fmt.Errorf("JPEG 2000 image with %d components: %w", components, ErrPDFUnbounded)
+	case palette.channels > jpxMaxComponents:
+		return pdfImageRaster{}, fmt.Errorf("JPEG 2000 palette with %d channels: %w", palette.channels, ErrPDFUnbounded)
 	case widest > 16:
 		return pdfImageRaster{}, fmt.Errorf("JPEG 2000 precision %d: %w", widest, ErrPDFUnbounded)
 	}
 	width, height := int64(xSize-xOffset), int64(ySize-yOffset)
-	// Each dimension is below 2^32 and sampleBytes is one to eight, so the
+	// Each dimension is below 2^32 and sampleBytes is one to sixteen, so the
 	// product can exceed int64; saturate instead of overflowing.
 	raster := int64(math.MaxInt64)
 	if width <= math.MaxInt64/sampleBytes/height {
