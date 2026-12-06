@@ -77,7 +77,7 @@ func boundedPDFImage(ctx context.Context, pdf *model.Context, stream *types.Stre
 		return pdfStreamMeasure{}, err
 	}
 	if codec == filter.JBIG2 {
-		if err := checkJBIG2Globals(ctx, pdf, stream, last, limits, expanded); err != nil {
+		if err := checkJBIG2Globals(ctx, pdf, stream, last, limits); err != nil {
 			return pdfStreamMeasure{}, err
 		}
 	}
@@ -325,8 +325,10 @@ func jbig2Raster(ctx context.Context, data []byte) (pdfImageRaster, error) {
 // they may hold only dictionaries, tables, profiles and extensions; a page,
 // region, or end marker there would escape jbig2Raster's checks. It reads
 // /DecodeParms from the stream dictionary because pdfcpu drops the entry for
-// some filter arrays.
-func checkJBIG2Globals(ctx context.Context, pdf *model.Context, stream *types.StreamDict, last int, limits PDFLimits, expanded int64) error {
+// some filter arrays. InspectPDF charges the globals stream to the cumulative
+// budget once as its own entry, so this check decodes it against the limits
+// alone; charging it again here would make admission depend on object order.
+func checkJBIG2Globals(ctx context.Context, pdf *model.Context, stream *types.StreamDict, last int, limits PDFLimits) error {
 	malformed := func(detail string) error {
 		return fmt.Errorf("%w: JBIG2 %s", errPDFImageHeader, detail)
 	}
@@ -367,7 +369,7 @@ func checkJBIG2Globals(ctx context.Context, pdf *model.Context, stream *types.St
 	if !ok {
 		return malformed("/JBIG2Globals is not a stream")
 	}
-	data, err := decodePDFStreamWithinBudget(globals, limits, expanded)
+	data, err := decodePDFStreamWithinBudget(globals, limits, 0)
 	if err != nil {
 		return err
 	}

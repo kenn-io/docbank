@@ -322,6 +322,23 @@ func TestInspectPDFChecksJBIG2Globals(t *testing.T) {
 	t.Run("indirect parameters", func(t *testing.T) {
 		require.ErrorIs(t, inspect(image("5 0 R"), globals(tallRegion), "<< /JBIG2Globals 4 0 R >>"), formatdetect.ErrPDFUnbounded)
 	})
+	t.Run("object order does not change the expanded budget", func(t *testing.T) {
+		// The globals outweigh the image, so charging them twice would
+		// exceed the budget.
+		large := segment(0, 100, make([]byte, 100))
+		limits := pdfLimits(1 << 20)
+		limits.MaxExpandedBytes = int64(len(large) + len(page))
+		for name, data := range map[string][]byte{
+			"globals after the image":  imagePDF([][]int{{0}}, image("<< /JBIG2Globals 4 0 R >>"), globals(large)),
+			"globals before the image": imagePDF([][]int{{1}}, globals(large), image("<< /JBIG2Globals 3 0 R >>")),
+		} {
+			t.Run(name, func(t *testing.T) {
+				got, err := formatdetect.InspectPDF(t.Context(), data, limits)
+				require.NoError(t, err)
+				require.Equal(t, limits.MaxExpandedBytes, got.ExpandedBytes)
+			})
+		}
+	})
 	t.Run("globals that are not a stream", func(t *testing.T) {
 		requireMalformed(t, inspect(image("<< /JBIG2Globals 4 0 R >>"), "<< /Type /Font >>"))
 	})

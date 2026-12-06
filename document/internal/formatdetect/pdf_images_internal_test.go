@@ -538,6 +538,7 @@ func FuzzJPXRaster(f *testing.F) {
 	f.Add(jp2File(jpxCodestreamHeader(10, 10, jpxGray...)))
 	f.Add(jpxCodestreamHeader(10, 10, [3]byte{15, 1, 1}, [3]byte{7, 2, 2}))
 	f.Add(jpxCodestreamHeader(0xFFFFFFFF, 0xFFFFFFFF, jpxRGB...))
+	f.Add(jp2File(jpxCodestreamHeader(100, 100, jpxGray...), jp2PaletteBox(15, 15, 15, 15)))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		got, err := jpxRaster(context.Background(), data)
 		if err != nil {
@@ -549,15 +550,16 @@ func FuzzJPXRaster(f *testing.F) {
 		if got.width <= 0 || got.height <= 0 || got.width >= 1<<32 || got.height >= 1<<32 {
 			t.Fatalf("admitted dimensions %+v", got)
 		}
-		// One to eight bytes per pixel, or saturated when eight would overflow.
+		// One to sixteen bytes per pixel (four 16-bit components and four
+		// 16-bit palette channels), or saturated when that would overflow.
 		pixels := new(big.Int).Mul(big.NewInt(got.width), big.NewInt(got.height))
-		most := new(big.Int).Mul(pixels, big.NewInt(8))
+		most := new(big.Int).Mul(pixels, big.NewInt(16))
 		if got.bytes == math.MaxInt64 {
 			if most.IsInt64() {
 				t.Fatalf("saturated a raster of at most %v bytes", most)
 			}
 		} else if big.NewInt(got.bytes).Cmp(pixels) < 0 || big.NewInt(got.bytes).Cmp(most) > 0 {
-			t.Fatalf("raster %d is not 1 to 8 bytes per pixel of %dx%d", got.bytes, got.width, got.height)
+			t.Fatalf("raster %d is not 1 to 16 bytes per pixel of %dx%d", got.bytes, got.width, got.height)
 		}
 		if !bytes.Contains(data, jpxCodestream) {
 			t.Fatalf("input has no SOC and SIZ for %+v", got)
