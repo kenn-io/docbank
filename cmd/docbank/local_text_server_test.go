@@ -741,7 +741,7 @@ func TestLocalTextReportCLI(t *testing.T) {
 		}
 	})
 	for _, tc := range []struct{ name, response, want string }{
-		{"running", `{"lanes":[]}`, `{"available":true,"lanes":[]}`},
+		{"running", `{"lanes":[{"profile":"pdf","binding":"chunk","input_kind":"text","provider":"example","model":"model","endpoint":"https://example.com/v1","dimensions":2,"existing":true,"moves":true,"reason":""}]}`, `{"available":true,"lanes":[{"profile":"pdf","binding":"chunk","input_kind":"text","provider":"example","model":"model","endpoint":"https://example.com/v1","dimensions":2,"existing":true,"moves":true,"reason":""}]}`},
 		{"reason passthrough", `{"lanes":[],"reason":"processing profile is not configured"}`, `{"available":true,"lanes":[],"reason":"processing profile is not configured"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -750,13 +750,13 @@ func TestLocalTextReportCLI(t *testing.T) {
 				assert.Equal(t, http.MethodPost, r.Method)
 				var body api.LocalTextPlanRequest
 				if assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
-					assert.Equal(t, api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "https://user:pw@192.0.2.1/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}, body)
+					assert.Equal(t, api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "https://192.0.2.1/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}, body)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, err := io.WriteString(w, tc.response)
 				assert.NoError(t, err)
 			})
-			out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "https://user:pw@192.0.2.1/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
+			out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "https://192.0.2.1/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
 			require.NoError(t, err)
 			require.JSONEq(t, tc.want, out)
 		})
