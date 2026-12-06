@@ -61,6 +61,52 @@ func TestStorageTransactionWaitsForCancelledRollback(t *testing.T) {
 	}
 }
 
+func TestReadTransactionWaitsForCancelledRollback(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name        string
+		rollbackErr error
+	}{
+		{name: "rollback succeeds"},
+		{name: "rollback fails", rollbackErr: errors.New("rollback failed")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				connection := &blockedRollbackConnection{started: make(chan struct{}), release: make(chan struct{}), rollbackErr: test.rollbackErr}
+				db := sql.OpenDB(rollbackConnector{connection})
+				defer func() { require.NoError(t, db.Close()) }()
+				catalog := &Store{db: db}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan struct{})
+				var readErr error
+				go func() {
+					readErr = catalog.withReadTx(ctx, func(*sql.Tx) error {
+						cancel()
+						<-connection.started
+						return ctx.Err()
+					})
+					close(done)
+				}()
+				<-connection.started
+				synctest.Wait()
+				select {
+				case <-done:
+					t.Error("read transaction returned while its transaction was still rolling back")
+				default:
+				}
+				close(connection.release)
+				<-done
+				require.ErrorIs(t, readErr, context.Canceled)
+				if test.rollbackErr != nil {
+					require.ErrorIs(t, readErr, test.rollbackErr)
+				}
+				require.Zero(t, db.Stats().InUse, "connection remained in use after withReadTx returned")
+			})
+		})
+	}
+}
+
 func TestStorageTransactionCancelsBegin(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -230,7 +276,10 @@ func (*blockedRollbackConnection) Prepare(string) (driver.Stmt, error) {
 	return nil, errors.New("unexpected prepare")
 }
 func (c *blockedRollbackConnection) Begin() (driver.Tx, error) { return blockedRollback{c}, nil }
-func (*blockedRollbackConnection) Close() error                { return nil }
+func (c *blockedRollbackConnection) BeginTx(_ context.Context, _ driver.TxOptions) (driver.Tx, error) {
+	return blockedRollback{c}, nil
+}
+func (*blockedRollbackConnection) Close() error { return nil }
 
 // The transaction measures writes before invoking the cancellation callback.
 func (*blockedRollbackConnection) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
