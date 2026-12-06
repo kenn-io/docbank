@@ -65,6 +65,24 @@ it("copies the terminal command and agent prompt exactly as shown", async () => 
   expect(copyPrompt.textContent?.trim()).toBe("Copied");
 });
 
+it("reports a failed prompt copy, then restores the Copy prompt label", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("navigator", {
+    clipboard: { writeText: vi.fn().mockRejectedValue(new Error("Clipboard denied")) },
+  });
+  render(EmptyVaultState, { onselect: vi.fn(), onwatchfolder: vi.fn() });
+
+  const copyPrompt = screen.getByRole("button", { name: "Copy prompt" });
+  await fireEvent.click(copyPrompt);
+  await vi.waitFor(() => expect(screen.getByRole("status").textContent).toBe("Couldn't copy"));
+  expect(copyPrompt.textContent?.trim()).toBe("Couldn't copy");
+
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(copyPrompt.textContent?.trim()).toBe("Copy prompt");
+  expect(screen.getByRole("status").textContent).toBe("");
+  vi.useRealTimers();
+});
+
 it("opens documentation links in a new tab without a referrer", () => {
   render(EmptyVaultState, { onselect: vi.fn(), onwatchfolder: vi.fn() });
 

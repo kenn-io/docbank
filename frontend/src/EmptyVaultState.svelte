@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import ArrowUpRightIcon from "@lucide/svelte/icons/arrow-up-right";
   import CheckIcon from "@lucide/svelte/icons/check";
   import CopyIcon from "@lucide/svelte/icons/copy";
@@ -47,14 +48,21 @@
 
   const promptParts = AGENT_PROMPT.split("`");
 
-  let promptCopied = $state(false);
-  let promptCopiedTimer: ReturnType<typeof setTimeout> | undefined;
+  let promptFeedback = $state<"" | "Copied" | "Couldn't copy">("");
+  let promptFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let destroyed = false;
+
+  onDestroy(() => {
+    destroyed = true;
+    clearTimeout(promptFeedbackTimer);
+  });
 
   async function copyPrompt() {
-    if (!(await copyToClipboard(AGENT_PROMPT))) return;
-    promptCopied = true;
-    clearTimeout(promptCopiedTimer);
-    promptCopiedTimer = setTimeout(() => (promptCopied = false), 1500);
+    const copied = await copyToClipboard(AGENT_PROMPT);
+    if (destroyed) return;
+    promptFeedback = copied ? "Copied" : "Couldn't copy";
+    clearTimeout(promptFeedbackTimer);
+    promptFeedbackTimer = setTimeout(() => (promptFeedback = ""), 1500);
   }
 
   function choose(choice: AddChoice) {
@@ -107,14 +115,14 @@
     <Card level="inset" padding="md" title="Set up with your coding agent">
       {#snippet actions()}
         <Button size="sm" onclick={copyPrompt}>
-          {#if promptCopied}
+          {#if promptFeedback === "Copied"}
             <CheckIcon size="14" aria-hidden="true" />
-            Copied
           {:else}
             <CopyIcon size="14" aria-hidden="true" />
-            Copy prompt
           {/if}
+          {promptFeedback || "Copy prompt"}
         </Button>
+        <span class="kit-sr-only" role="status">{promptFeedback}</span>
       {/snippet}
       <p class="prompt-text">
         {#each promptParts as part, index (index)}{#if index % 2 === 1}<code>{part}</code
