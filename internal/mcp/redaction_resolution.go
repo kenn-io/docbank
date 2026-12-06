@@ -209,8 +209,8 @@ func resolveNativePDFSchemas() (schema, schema) {
 	}, schemaVaultIDField, "preparation_path", "masks_path", destinationPathField)
 	output := rootObjectSchema(withPrivateCache(schema{
 		"outcome": enumSchema("review", "expansion_required"), "review_sha256": sha256Schema(), "next_step": stringSchema(256),
-		destinationPathField: path, schemaSizeField: integerSchema(1, processing.MaxRedactionResponseBytes), "sha256": sha256Schema(),
+		destinationPathField: path, schemaSizeField: integerSchema(1, processing.MaxRedactionResponseBytes), schemaSHA256Field: sha256Schema(),
 		schemaStateField: enumSchema("published", "published_durability_unknown"), "cleanup_failed": booleanSchema(),
-	}), cacheRequired("outcome", destinationPathField, schemaSizeField, "sha256", schemaStateField, "cleanup_failed")...)
+	}), cacheRequired("outcome", destinationPathField, schemaSizeField, schemaSHA256Field, schemaStateField, "cleanup_failed")...)
 	return input, output
 }

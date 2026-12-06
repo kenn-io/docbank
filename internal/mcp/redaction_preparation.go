@@ -231,9 +231,9 @@ func prepareNativePDFSchemas() (schema, schema) {
 	return input, rootObjectSchema(withPrivateCache(schema{
 		schemaVaultIDField: uuidSchema(), node: integerSchema(1, 0), versionField: uuidSchema(),
 		"blob_hash": sha256Schema(), "source_size": integerSchema(1, document.MaxPageSourceBytes), schemaRevisionField: integerSchema(1, 0),
-		destinationPathField: path, schemaSizeField: integerSchema(1, preparationFileLimit), "sha256": sha256Schema(),
+		destinationPathField: path, schemaSizeField: integerSchema(1, preparationFileLimit), schemaSHA256Field: sha256Schema(),
 		"evidence_sha256": sha256Schema(), "map_sha256": sha256Schema(), "pages": arraySchema(page, document.MaxRenderPages),
 		schemaStateField: enumSchema("published", "published_durability_unknown"), "cleanup_failed": booleanSchema(),
 	}), cacheRequired(schemaVaultIDField, node, versionField, "blob_hash", "source_size", schemaRevisionField, destinationPathField,
-		schemaSizeField, "sha256", "evidence_sha256", "map_sha256", "pages", schemaStateField, "cleanup_failed")...)
+		schemaSizeField, schemaSHA256Field, "evidence_sha256", "map_sha256", "pages", schemaStateField, "cleanup_failed")...)
 }

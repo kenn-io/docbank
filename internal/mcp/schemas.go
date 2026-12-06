@@ -18,12 +18,12 @@ const (
 	packageIDField            = "package_id"
 	versionField              = "content_version_id"
 	personIDField             = "person_id"
-	sizeField                 = "size"
 	schemaStateField          = "state"
 	destinationPathField      = "destination_path"
 	schemaSizeField           = "size"
 	schemaSHA256Field         = "sha256"
 	schemaRoleField           = "role"
+	schemaSHA256Field         = "sha256"
 	schemaVaultIDField        = "vault_id"
 	schemaRevisionField       = "revision"
 	schemaLimitField          = "limit"
@@ -125,10 +125,10 @@ func packageImportOutputSchema() schema {
 	return rootObjectSchema(withPrivateCache(schema{
 		"operation_id": uuidSchema(), schemaJobIDField: uuidSchema(), packageIDField: uuidSchema(),
 		"preflight_id": uuidSchema(), schemaStateField: enumSchema("queued", "running", "complete", "partial", "failed", "cancelled"),
-		"committed": integerSchema(0, 100_000), "total": integerSchema(1, 100_000),
+		"committed": integerSchema(0, 100_000), schemaTotalField: integerSchema(1, 100_000),
 		"gap_count": integerSchema(0, 100_000), "gaps": arraySchema(stringSchema(4096), 100),
 		schemaCreatedAtField: dateTimeSchema(), "updated_at": dateTimeSchema(),
-	}), cacheRequired("operation_id", schemaJobIDField, packageIDField, "preflight_id", schemaStateField, "committed", "total", "gap_count", schemaCreatedAtField, "updated_at")...)
+	}), cacheRequired("operation_id", schemaJobIDField, packageIDField, "preflight_id", schemaStateField, "committed", schemaTotalField, "gap_count", schemaCreatedAtField, "updated_at")...)
 }
 
 func getPackageImportSchemas() (schema, schema) {
@@ -1102,10 +1102,10 @@ func fenceFingerprintSchema() schema {
 
 func findDocumentsByHashSchemas() (schema, schema) {
 	input := rootObjectSchema(schema{
-		"sha256": sha256Schema(), "size": integerSchema(0, 0),
+		schemaSHA256Field: sha256Schema(), "size": integerSchema(0, 0),
 		schemaLimitField:  schema{"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
 		schemaOffsetField: integerSchema(0, 1_000_000),
-	}, "sha256")
+	}, schemaSHA256Field)
 	item := objectSchema(schema{
 		"node_id": integerSchema(1, 0), "content_version_id": uuidSchema(),
 		"path": stringSchema(0), "size": integerSchema(0, 0),
