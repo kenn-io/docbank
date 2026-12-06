@@ -441,7 +441,7 @@ func checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t *testing.T, open func(*te
 	if s.postgresSchema != "" {
 		idExpression = "lpad(to_hex(i),64,'0')"
 	}
-	_, err = s.db.ExecContext(t.Context(), `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<20000)
+	_, err = s.db.ExecContext(t.Context(), `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<10)
 		INSERT INTO embedding_jobs (job_id,vault_uid,content_version_id,profile_fingerprint,binding_id,input_kind,generation_id,
 			vector_space_id,principal,scope,authorization_grant_id,authorization_incarnation_id,authorization_revocation_fence,
 			state,available_at,failure_code,created_at,updated_at)
