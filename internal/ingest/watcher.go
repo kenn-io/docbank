@@ -819,6 +819,17 @@ func matchesWatchDirectory(info fs.FileInfo, targets []fs.FileInfo) bool {
 }
 
 func watchDirectoryIdentities(ctx context.Context, dir *os.Root) ([]fs.FileInfo, error) {
+	return collectWatchDirectoryIdentities(ctx, dir, "", nil)
+}
+
+// collectWatchDirectoryIdentities snapshots real directory identities under a
+// live vault root. Non-directory entries (such as atomic runtime-record or
+// staging temp files) are skipped without statting, and directories that
+// disappear concurrently are ignored so transient vault activity cannot abort
+// watch startup.
+func collectWatchDirectoryIdentities(
+	ctx context.Context, dir *os.Root, relDir string, beforeEntry func(string),
+) ([]fs.FileInfo, error) {
 	info, err := dir.Stat(".")
 	if err != nil {
 		return nil, err
@@ -837,8 +848,18 @@ func watchDirectoryIdentities(ctx context.Context, dir *os.Root) ([]fs.FileInfo,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		rel := path.Join(relDir, entry.Name())
+		if beforeEntry != nil {
+			beforeEntry(rel)
+		}
+		if !entry.IsDir() {
+			continue
+		}
 		entryInfo, err := dir.Lstat(entry.Name())
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
 			return nil, err
 		}
 		if entryInfo.Mode()&fs.ModeSymlink != 0 || !entryInfo.IsDir() {
@@ -846,12 +867,24 @@ func watchDirectoryIdentities(ctx context.Context, dir *os.Root) ([]fs.FileInfo,
 		}
 		child, err := openWatchDirectory(dir, entry.Name())
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
 			return nil, err
 		}
-		children, childErr := watchDirectoryIdentities(ctx, child)
+		children, childErr := collectWatchDirectoryIdentities(ctx, child, rel, beforeEntry)
 		closeErr := child.Close()
-		if childErr != nil || closeErr != nil {
+		if childErr != nil {
+			if errors.Is(childErr, fs.ErrNotExist) {
+				if closeErr != nil {
+					return nil, closeErr
+				}
+				continue
+			}
 			return nil, errors.Join(childErr, closeErr)
+		}
+		if closeErr != nil {
+			return nil, closeErr
 		}
 		result = append(result, children...)
 	}
