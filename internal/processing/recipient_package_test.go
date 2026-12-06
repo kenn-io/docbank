@@ -5,14 +5,19 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"uuid"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/loadfile"
 )
@@ -220,4 +225,75 @@ func recipientTestDocuments(count, pages int) []RecipientPackageDocument {
 		docs = append(docs, d)
 	}
 	return docs
+}
+
+func TestDecodeRecipientPackageRequest(t *testing.T) {
+	t.Parallel()
+	rawPrep, err := os.ReadFile(filepath.Join("..", "..", "cmd", "docbank", "testdata", "redaction-preparation.json"))
+	require.NoError(t, err)
+	var prep RedactionPreparation
+	require.NoError(t, json.Unmarshal(rawPrep, &prep))
+	mask := RedactionMask{
+		ID: uuid.MustParse("33333333-3333-4333-8333-333333333333"),
+		Selector: redaction.Selector{
+			Kind:      "page",
+			MapSHA256: prep.Map.SHA256,
+			Pages:     []int{1},
+		},
+	}
+	firstAlloc := uuid.MustParse("11111111-1111-4111-8111-111111111111")
+	secondAlloc := uuid.MustParse("22222222-2222-4222-8222-222222222222")
+	doc := func(alloc uuid.UUID, reviewHash string) RedactionRenderRequest {
+		return RedactionRenderRequest{
+			AllocationID: alloc,
+			Preparation:  prep,
+			Masks:        []RedactionMask{mask},
+			ReviewSHA256: reviewHash,
+		}
+	}
+
+	valid, err := json.Marshal(RecipientPackageRequest{
+		Documents: []RedactionRenderRequest{
+			doc(secondAlloc, strings.Repeat("b", 64)),
+			doc(firstAlloc, strings.Repeat("a", 64)),
+		},
+	})
+	require.NoError(t, err)
+	decoded, err := DecodeRecipientPackageRequest(valid)
+	require.NoError(t, err)
+	require.Len(t, decoded.Documents, 2)
+	require.Equal(t, secondAlloc, decoded.Documents[0].AllocationID)
+	require.Equal(t, firstAlloc, decoded.Documents[1].AllocationID)
+
+	// Reject empty, unknown-member, missing allocation_id, duplicate allocation_id, and >16 docs.
+	_, err = DecodeRecipientPackageRequest([]byte(`{"documents":[]}`))
+	require.ErrorIs(t, err, ErrRecipientPackageInvalid)
+	_, err = DecodeRecipientPackageRequest([]byte(`{"documents":[],"extra":true}`))
+	require.ErrorIs(t, err, ErrRecipientPackageInvalid)
+
+	missingAlloc, err := json.Marshal(RecipientPackageRequest{
+		Documents: []RedactionRenderRequest{doc(uuid.Nil(), strings.Repeat("a", 64))},
+	})
+	require.NoError(t, err)
+	_, err = DecodeRecipientPackageRequest(missingAlloc)
+	require.ErrorIs(t, err, ErrRecipientPackageInvalid)
+
+	duplicate, err := json.Marshal(RecipientPackageRequest{
+		Documents: []RedactionRenderRequest{
+			doc(firstAlloc, strings.Repeat("a", 64)),
+			doc(firstAlloc, strings.Repeat("a", 64)),
+		},
+	})
+	require.NoError(t, err)
+	_, err = DecodeRecipientPackageRequest(duplicate)
+	require.ErrorIs(t, err, ErrRecipientPackageInvalid)
+
+	overLimit := make([]RedactionRenderRequest, MaxRecipientPackageDocuments+1)
+	for i := range overLimit {
+		overLimit[i] = doc(uuid.New(), strings.Repeat("a", 64))
+	}
+	overLimitJSON, err := json.Marshal(RecipientPackageRequest{Documents: overLimit})
+	require.NoError(t, err)
+	_, err = DecodeRecipientPackageRequest(overLimitJSON)
+	require.ErrorIs(t, err, ErrRecipientPackageLimit)
 }

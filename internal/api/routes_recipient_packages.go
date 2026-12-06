@@ -77,9 +77,13 @@ func (s *Server) serveRecipientPackage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, problem)
 		return
 	}
-	request, err := processing.DecodeRedactionRenderRequest(data)
+	request, err := processing.DecodeRecipientPackageRequest(data)
 	if err != nil {
-		writeError(w, NewError(400, "invalid_recipient_package", "a numbered allocation and its review are required"))
+		if errors.Is(err, processing.ErrRecipientPackageLimit) {
+			writeError(w, recipientPackageProblem(ctx, err))
+			return
+		}
+		writeError(w, NewError(400, "invalid_recipient_package", "at least one numbered allocation and its review are required"))
 		return
 	}
 	if err := http.NewResponseController(w).SetReadDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
@@ -212,10 +216,10 @@ func registerRecipientPackageOpenAPI(api huma.API) {
 	result := schemas.Schema(reflect.TypeFor[recipientPackageDownload](), true, "")
 	problem := schemas.Schema(reflect.TypeFor[Error](), true, "")
 	build := &huma.Operation{OperationID: "buildRecipientPackage", Method: "POST", Path: recipientPackagesPath,
-		Summary:      "Prepare a recipient ZIP from one completed numbered review",
+		Summary:      "Prepare a recipient ZIP from completed numbered reviews",
 		MaxBodyBytes: processing.MaxRedactionRequestBytes, BodyReadTimeout: requestTimeout,
 		RequestBody: &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{
-			jsonMediaType: {Schema: schemas.Schema(reflect.TypeFor[processing.RedactionRenderRequest](), true, "")}}},
+			jsonMediaType: {Schema: schemas.Schema(reflect.TypeFor[processing.RecipientPackageRequest](), true, "")}}},
 		Responses: map[string]*huma.Response{
 			"201":           {Description: "Verified recipient ZIP and one-use download ticket", Content: map[string]*huma.MediaType{jsonMediaType: {Schema: result}}},
 			defaultResponse: {Description: "Package preparation failed", Content: map[string]*huma.MediaType{redactionProblemMediaType: {Schema: problem}}}}}

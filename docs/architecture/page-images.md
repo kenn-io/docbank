@@ -588,26 +588,31 @@ proves that unmasked pixels match the original.
 
 ### Browser recipient packages
 
-`POST /api/v1/redaction/recipient-packages` takes one completed allocation and
-its preparation, masks, and review digest. It checks the retained recipe and
-allocation against the review, pins the PDF and label-free text descriptors,
-and copies the verified retained blob under capture. `VerifySaved` checks that
-same handle against the reviewed plan and numbered presentation, and the
-recipient writer and finished-archive checker then enforce the ordinary
-recipient-package contract. This path does not inspect or render the source,
-create a snapshot, reserve numbers, or publish a new artifact, and it works
-without the page runtime. Unsupported verifier versions are refused before
-packaging.
+`POST /api/v1/redaction/recipient-packages` takes one to sixteen completed
+allocations (`documents`) in delivery order, each with its preparation, masks,
+and review digest. It validates all inputs, checks every retained recipe and
+allocation against its review, pins every PDF and label-free text descriptor,
+and enforces the package limits (at most 16 documents, 64 pages, and 512 MiB,
+with unique allocations and OPT-safe labels) before taking the native slot or
+reading any PDF blob. It then stages and verifies each retained PDF one at a
+time under capture, runs `VerifySaved` on that exact handle against the reviewed
+plan and numbered presentation, streams it into the recipient ZIP, and removes
+each temporary PDF before staging the next. The recipient writer and
+finished-archive checker enforce the ordinary recipient-package contract. This
+path does not inspect or render the source, create a snapshot, reserve numbers,
+or publish a new artifact, and it works without the page runtime. Unsupported
+verifier versions are refused before packaging.
 
 The POST has a 17 MiB body limit and a finite 60-second upload deadline that
 clears after strict decoding. Building and delivery each have a ten-minute
 deadline. The response is at most 256 KiB and contains the checked receipt and
-an existing one-use web-download ticket. Browser code checks its single
-document against the completed delivery and independently hashes the approved
-UTF-8 text. ZIP bytes stream through the browser's download path rather than a
-JavaScript buffer. The browser transport counts the build POST as a read.
-API-key clients can use the same build, release, and ticket endpoints, and CLI
-users can package multiple completed deliveries with `redaction package`.
+an existing one-use web-download ticket. Browser code checks every returned
+document entry in order against the selected deliveries and independently hashes
+each approved UTF-8 text file. ZIP bytes stream through the browser's download
+path rather than a JavaScript buffer. The browser transport counts the build
+POST as a read. API-key clients can use the same build, release, and ticket
+endpoints, and CLI users can package multiple completed deliveries with
+`redaction package`.
 
 A separate, global one-entry store owns the package directory and verified ZIP
 handle. The native-operation slot is released when building finishes, and the

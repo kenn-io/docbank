@@ -17,10 +17,19 @@ import { pageDigest, type PageBinding } from "./pages.js";
 
 const root = "/api/daemon/web-download/file";
 const metadataLimit = 256 << 10;
+export const maxRecipientPackageDocuments = 16;
+export const maxRecipientPackagePages = 64;
+export const maxRecipientPackageBytes = 512 << 20;
+export const maxRecipientPackageRequestBytes = 17 << 20;
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const sha256Hex = /^[0-9a-f]{64}$/;
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const textEncoder = new TextEncoder();
+
+export interface RecipientPackageEntry {
+  inputs: NumberingInputs;
+  artifact: BatesExport;
+}
 
 interface NumberedRecipeBindings {
   preparation_sha256: string;
@@ -185,38 +194,73 @@ export function recipientText(inputs: NumberingInputs): { size: number; sha256: 
   return { size, sha256: bytesToHex(sha256(encoder.encode(chunks.join("")))) };
 }
 
+export function validateRecipientPackageBatch(entries: readonly RecipientPackageEntry[]): void {
+  if (entries.length < 1) throw new Error("Select at least one completed numbered redaction.");
+  if (entries.length > maxRecipientPackageDocuments)
+    throw new Error(`Recipient ZIPs accept at most ${maxRecipientPackageDocuments} documents.`);
+  const allocations = new Set<string>();
+  const labels = new Set<string>();
+  let totalPages = 0;
+  let totalBytes = 0;
+  for (const { inputs, artifact } of entries) {
+    if (allocations.has(artifact.allocation_id))
+      throw new Error("Each completed numbered redaction can appear only once in a recipient ZIP.");
+    allocations.add(artifact.allocation_id);
+    if (
+      artifact.page_count < 1 ||
+      artifact.page_count > 16 ||
+      artifact.pages.length !== artifact.page_count
+    )
+      throw new Error("Each document in a recipient ZIP must have between 1 and 16 pages.");
+    totalPages += artifact.page_count;
+    if (totalPages > maxRecipientPackagePages)
+      throw new Error(`Recipient ZIPs accept at most ${maxRecipientPackagePages} pages in total.`);
+    if (artifact.size >= maxRecipientPackageBytes - totalBytes)
+      throw new Error("Selected PDFs exceed the 512 MiB recipient ZIP limit.");
+    totalBytes += artifact.size;
+    for (const page of artifact.pages) {
+      if (!page.label || textEncoder.encode(page.label).length > 256 || /[,\r\n]/.test(page.label))
+        throw new Error(`Label "${page.label}" cannot be imported in a recipient ZIP.`);
+      if (labels.has(page.label))
+        throw new Error(`Duplicate Bates label "${page.label}" across selected documents.`);
+      labels.add(page.label);
+    }
+    recipientText(inputs);
+  }
+  const requestSize = textEncoder.encode(
+    JSON.stringify({
+      documents: entries.map(({ inputs, artifact }) => ({
+        allocation_id: artifact.allocation_id,
+        preparation: inputs.preparation,
+        masks: inputs.masks,
+        review_sha256: inputs.review.sha256,
+      })),
+    }),
+  ).length;
+  if (requestSize > maxRecipientPackageRequestBytes)
+    throw new Error("Selected review files exceed the 17 MiB upload limit.");
+}
+
 export function decodeRecipientPackage(
   value: unknown,
-  inputs: NumberingInputs,
-  artifact: BatesExport,
+  entries: readonly RecipientPackageEntry[],
 ): RecipientPackageDownload {
+  check(entries.length >= 1 && entries.length <= maxRecipientPackageDocuments);
   const o = object(
     value,
-    [
-      "contract",
-      "id",
-      "allocation_id",
-      "receipt",
-      "size",
-      "sha256",
-      "expires_at",
-      "url",
-      "name",
-      "verification",
-    ],
+    ["contract", "id", "receipt", "size", "sha256", "expires_at", "url", "name", "verification"],
     ["$schema"],
   );
   check(
     o.contract === "native-pdf-recipient-download/v1" &&
       o.verification === "masks_text_and_numbers" &&
-      o.allocation_id === artifact.allocation_id &&
       o.name === "recipient.zip" &&
       typeof o.id === "string" &&
       /^[0-9a-f]{48}$/.test(o.id) &&
       typeof o.expires_at === "string" &&
       Number.isFinite(Date.parse(o.expires_at)),
   );
-  integer(o.size, 1, 512 << 20);
+  integer(o.size, 1, maxRecipientPackageBytes);
   hash(o.sha256);
   check(typeof o.url === "string" && o.url.startsWith(root + "?"));
   const url = new URL(o.url, "https://download.invalid");
@@ -240,53 +284,59 @@ export function decodeRecipientPackage(
     "mapping",
     "documents",
   ]);
+  const totalPages = entries.reduce((sum, entry) => sum + entry.artifact.page_count, 0);
   check(
     receipt.contract === "native-pdf-recipient-package/v1" &&
-      receipt.document_count === 1 &&
-      receipt.page_count === artifact.page_count &&
+      receipt.document_count === entries.length &&
+      receipt.page_count === totalPages &&
       Array.isArray(receipt.documents) &&
-      receipt.documents.length === 1,
+      receipt.documents.length === entries.length,
   );
-  const d = object(receipt.documents[0], [
-    "ordinal",
-    "document_id",
-    "allocation_id",
-    "namespace_id",
-    "artifact_manifest_sha256",
-    "recipe_sha256",
-    "review_sha256",
-    "page_count",
-    "labels",
-    "pdf",
-    "text",
-  ]);
-  const labels = artifact.pages.map((p) => p.label);
-  check(
-    artifact.namespace &&
-      d.ordinal === 1 &&
-      d.document_id === labels[0] &&
-      d.allocation_id === artifact.allocation_id &&
-      d.namespace_id === artifact.namespace.namespace_id &&
-      d.artifact_manifest_sha256 === artifact.manifest_sha256 &&
-      d.recipe_sha256 === artifact.recipe_sha256 &&
-      d.review_sha256 === inputs.review.sha256 &&
-      d.page_count === artifact.page_count &&
-      pageDigest(d.labels) === pageDigest(labels),
-  );
-  for (const label of labels)
-    check(new TextEncoder().encode(label).length <= 256 && !/[,\r\n]/.test(label));
-  const file = (value: unknown, path: string, max: number) => {
-    const f = object(value, ["path", "size", "sha256"]);
+  const file = (entryValue: unknown, path: string, max: number) => {
+    const f = object(entryValue, ["path", "size", "sha256"]);
     check(f.path === path);
     integer(f.size, 1, max);
     hash(f.sha256);
     return f;
   };
-  const pdf = file(d.pdf, "VOL001/PDF/000001.pdf", 512 << 20);
-  check(pdf.size === artifact.size && pdf.sha256 === artifact.blob_sha256);
-  const text = file(d.text, "VOL001/TEXT/000001.txt", 16 << 20),
-    expected = recipientText(inputs);
-  check(text.size === expected.size && text.sha256 === expected.sha256);
+  for (let index = 0; index < entries.length; index++) {
+    const { inputs, artifact } = entries[index]!;
+    const ordinal = index + 1;
+    const stem = String(ordinal).padStart(6, "0");
+    const d = object(receipt.documents[index], [
+      "ordinal",
+      "document_id",
+      "allocation_id",
+      "namespace_id",
+      "artifact_manifest_sha256",
+      "recipe_sha256",
+      "review_sha256",
+      "page_count",
+      "labels",
+      "pdf",
+      "text",
+    ]);
+    const labels = artifact.pages.map((p) => p.label);
+    check(
+      artifact.namespace &&
+        d.ordinal === ordinal &&
+        d.document_id === labels[0] &&
+        d.allocation_id === artifact.allocation_id &&
+        d.namespace_id === artifact.namespace.namespace_id &&
+        d.artifact_manifest_sha256 === artifact.manifest_sha256 &&
+        d.recipe_sha256 === artifact.recipe_sha256 &&
+        d.review_sha256 === inputs.review.sha256 &&
+        d.page_count === artifact.page_count &&
+        pageDigest(d.labels) === pageDigest(labels),
+    );
+    for (const label of labels)
+      check(textEncoder.encode(label).length <= 256 && !/[,\r\n]/.test(label));
+    const pdf = file(d.pdf, `VOL001/PDF/${stem}.pdf`, maxRecipientPackageBytes);
+    check(pdf.size === artifact.size && pdf.sha256 === artifact.blob_sha256);
+    const text = file(d.text, `VOL001/TEXT/${stem}.txt`, 16 << 20),
+      expected = recipientText(inputs);
+    check(text.size === expected.size && text.sha256 === expected.sha256);
+  }
   file(receipt.load_file, "VOL001/DATA.DAT", metadataLimit);
   file(receipt.page_map, "VOL001/DATA.OPT", metadataLimit);
   file(receipt.mapping, "mapping.json", metadataLimit);
@@ -340,21 +390,22 @@ export function decodeRecipientPackage(
 
 export async function prepareRecipientPackage(
   session: string,
-  inputs: NumberingInputs,
-  artifact: BatesExport,
+  entries: readonly RecipientPackageEntry[],
   signal: AbortSignal,
 ) {
-  recipientText(inputs);
+  validateRecipientPackageBatch(entries);
   const value = await buildRecipientPackage(
     {
-      allocation_id: artifact.allocation_id,
-      preparation: inputs.preparation,
-      masks: inputs.masks,
-      review_sha256: inputs.review.sha256,
+      documents: entries.map(({ inputs, artifact }) => ({
+        allocation_id: artifact.allocation_id,
+        preparation: inputs.preparation,
+        masks: inputs.masks,
+        review_sha256: inputs.review.sha256,
+      })),
     },
     { session, signal, responseLimit: metadataLimit },
   );
-  return decodeRecipientPackage(value, inputs, artifact);
+  return decodeRecipientPackage(value, entries);
 }
 
 export function releaseRecipientPackage(session: string, signal?: AbortSignal, keepalive = false) {

@@ -2,7 +2,12 @@ import { APIError } from "./api-transport.js";
 import { offerPreparedDownload } from "./download.js";
 import type { BatesExport } from "./generated/docbank.js";
 import type { NumberingInputs } from "./redactionNumbering.js";
-import { prepareRecipientPackage, releaseRecipientPackage } from "./redactionRecipientPackage.js";
+import {
+  prepareRecipientPackage,
+  releaseRecipientPackage,
+  validateRecipientPackageBatch,
+  type RecipientPackageEntry,
+} from "./redactionRecipientPackage.js";
 
 // Server details stay in logs; these name what the operator can do next.
 function describe(cause: unknown): string {
@@ -15,7 +20,7 @@ function describe(cause: unknown): string {
       case "redaction_review_changed":
         return "This review no longer matches the kept PDF.";
       case "recipient_package_limit":
-        return "This PDF is too large for a recipient ZIP, or its labels cannot be imported.";
+        return "These PDFs exceed the recipient ZIP limits, or a label cannot be imported.";
       case "redaction_integrity":
         return "The kept PDF failed verification. No ZIP was created.";
     }
@@ -25,7 +30,7 @@ function describe(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-// One controller belongs to the reader, including all its completed reviews.
+// One controller belongs to the reader or Productions drawer across single and batch builds.
 export class RecipientPackageController {
   phase = $state<"idle" | "building" | "releasing" | "cleanup-failed">("idle");
   allocation = $state("");
@@ -42,24 +47,29 @@ export class RecipientPackageController {
     private readyMessage = "Download started. Keep this review open until it finishes.",
   ) {}
 
-  async start(inputs: NumberingInputs, artifact: BatesExport) {
+  start(inputs: NumberingInputs, artifact: BatesExport) {
+    return this.startBatch([{ inputs, artifact }], artifact.allocation_id);
+  }
+
+  async startBatch(entries: readonly RecipientPackageEntry[], ownerKey = "batch") {
     if (this.phase !== "idle") return;
-    const generation = ++this.generation,
-      previous = this.owned;
-    this.allocation = artifact.allocation_id;
+    this.allocation = ownerKey;
     this.error = "";
     this.message = "";
+    try {
+      validateRecipientPackageBatch(entries);
+    } catch (cause) {
+      this.error = describe(cause);
+      return;
+    }
+    const generation = ++this.generation,
+      previous = this.owned;
     this.phase = "building";
     this.owned = true;
     const request = new AbortController();
     this.request = request;
     try {
-      const result = await prepareRecipientPackage(
-        this.session(),
-        inputs,
-        artifact,
-        request.signal,
-      );
+      const result = await prepareRecipientPackage(this.session(), entries, request.signal);
       if (generation !== this.generation) return;
       offerPreparedDownload(result);
       this.message = this.readyMessage;

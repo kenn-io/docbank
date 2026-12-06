@@ -13507,7 +13507,7 @@ func (c *Client) DiscardRecipientPackages(ctx context.Context, reqEditors ...run
 	return responseParser(ctx, resp)
 }
 
-// BuildRecipientPackage Prepare a recipient ZIP from one completed numbered review
+// BuildRecipientPackage Prepare a recipient ZIP from completed numbered reviews
 func (c *Client) BuildRecipientPackage(ctx context.Context, options *BuildRecipientPackageRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BuildRecipientPackageResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
@@ -30169,7 +30169,7 @@ type DownloadRedactionPreviewBody = RedactionPreviewConfirmation
 
 type PublishNumberedPDFBody = RedactionRenderRequest
 
-type BuildRecipientPackageBody = RedactionRenderRequest
+type BuildRecipientPackageBody = RecipientPackageRequest
 
 type RenderNativePDFBody = RedactionRenderRequest
 
@@ -33736,7 +33736,6 @@ type RecipientPackageDocument = processing.RecipientPackageDocument
 type RecipientPackageDownload struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema       *string                 `json:"$schema,omitempty"`
-	AllocationID uuid.UUID               `json:"allocation_id"`
 	Contract     string                  `json:"contract"`
 	ExpiresAt    time.Time               `json:"expires_at"`
 	ID           string                  `json:"id"`
@@ -33751,6 +33750,8 @@ type RecipientPackageDownload struct {
 type RecipientPackageFile = processing.RecipientPackageFile
 
 type RecipientPackageReceipt = processing.RecipientPackageReceipt
+
+type RecipientPackageRequest = processing.RecipientPackageRequest
 
 type RedactionArchive = processing.RedactionArchive
 

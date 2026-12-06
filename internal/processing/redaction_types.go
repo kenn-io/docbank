@@ -47,6 +47,10 @@ type RedactionRenderRequest struct {
 	ReviewSHA256 string               `json:"review_sha256"`
 }
 
+type RecipientPackageRequest struct {
+	Documents []RedactionRenderRequest `json:"documents"`
+}
+
 type RedactionReview struct {
 	Contract             string             `json:"contract"`
 	Selection            NativePDFSelection `json:"selection"`

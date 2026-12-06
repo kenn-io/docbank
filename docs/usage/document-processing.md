@@ -626,8 +626,12 @@ Productions. To build a recipient ZIP after closing the review tab, or for a
 numbered redaction published through the CLI or MCP, open **Productions**,
 locate the delivery by exact Bates number or in the Productions list, choose
 **Recipient ZIP**, choose your saved private preparation, masks, and review
-files, and choose **Download recipient ZIP**. Ordinary stamped Bates exports do
-not offer recipient ZIP packaging.
+files, and choose **Download recipient ZIP**. To bundle up to 16 completed
+numbered redactions (at most 64 pages total) into one ordered recipient ZIP from
+the browser, choose **Combine recipient ZIP** in **Productions**, select and
+order the deliveries, choose each delivery's saved private preparation, masks,
+and review files, and choose **Download recipient ZIP**. Ordinary stamped Bates
+exports do not offer recipient ZIP packaging.
 
 From the CLI, `redaction package` bundles completed numbered redactions into one
 ZIP for recipient import. It preserves each retained PDF and its numbers,

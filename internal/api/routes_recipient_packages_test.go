@@ -132,14 +132,17 @@ func TestRecipientPackageHTTP(t *testing.T) {
 	}
 	alice, bob := issue(), issue()
 	const path = "/api/v1/redaction/recipient-packages"
-	resp, body := call(alice, "POST", path, request)
+	wrap := func(items ...processing.RedactionRenderRequest) processing.RecipientPackageRequest {
+		return processing.RecipientPackageRequest{Documents: items}
+	}
+	resp, body := call(alice, "POST", path, wrap(request))
 	require.Equal(t, 409, resp.StatusCode, string(body))
 	_, err := service.PublishNumberedPDF(ctx, request, runtime)
 	require.NoError(t, err)
 	gate.entered, gate.once = make(chan struct{}), sync.Once{}
 	changed := request
 	changed.ReviewSHA256 = strings.Repeat("0", 64)
-	resp, body = call(alice, "POST", path, changed)
+	resp, body = call(alice, "POST", path, wrap(changed))
 	require.Equal(t, 409, resp.StatusCode, string(body))
 	select {
 	case <-gate.entered:
@@ -159,14 +162,52 @@ func TestRecipientPackageHTTP(t *testing.T) {
 	_, err = service.PublishNumberedPDF(ctx, unimportable, runtime)
 	require.NoError(t, err)
 	gate.entered, gate.once = make(chan struct{}), sync.Once{}
-	resp, body = call(alice, "POST", path, unimportable)
+	resp, body = call(alice, "POST", path, wrap(unimportable))
 	require.Equal(t, 422, resp.StatusCode, string(body))
 	select {
 	case <-gate.entered:
 		t.Fatal("unimportable labels reached retained-blob capture")
 	default:
 	}
-	resp, body = call(alice, "POST", path, request)
+	// Empty, duplicate, and over-limit batch requests fail before staging any blob.
+	resp, body = call(alice, "POST", path, wrap())
+	require.Equal(t, 400, resp.StatusCode, string(body))
+	resp, body = call(alice, "POST", path, wrap(request, request))
+	require.Equal(t, 400, resp.StatusCode, string(body))
+	tooMany := make([]processing.RedactionRenderRequest, processing.MaxRecipientPackageDocuments+1)
+	for i := range tooMany {
+		tooMany[i] = request
+	}
+	resp, body = call(alice, "POST", path, processing.RecipientPackageRequest{Documents: tooMany})
+	require.Equal(t, 422, resp.StatusCode, string(body))
+	// A second completed delivery lets us test multi-document preflight and ordered packaging.
+	handoffNS, err := f.vault.EnsureBatesNamespace(ctx, "HANDOFF", "", 6)
+	require.NoError(t, err)
+	secondMasks := []processing.RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{
+		Kind: "text", MapSHA256: request.Preparation.Map.SHA256, Span: &redaction.Span{Start: 12, End: 18},
+	}}}
+	secondReview, err := service.ResolveNativePDF(ctx, processing.RedactionResolveRequest{Preparation: request.Preparation, Masks: secondMasks}, runtime)
+	require.NoError(t, err)
+	secondReserved, err := service.ReserveNumberedPDF(ctx, processing.NumberedReservationRequest{
+		Preparation: request.Preparation, Masks: secondMasks, ReviewSHA256: secondReview.SHA256,
+		NamespaceID: uuid.MustParse(handoffNS.NamespaceID), StartAt: 5, RetainOriginal: true,
+	}, runtime)
+	require.NoError(t, err)
+	second := processing.RedactionRenderRequest{Preparation: request.Preparation, Masks: secondMasks,
+		ReviewSHA256: secondReview.SHA256, AllocationID: secondReserved.AllocationID}
+	_, err = service.PublishNumberedPDF(ctx, second, runtime)
+	require.NoError(t, err)
+	gate.entered, gate.once = make(chan struct{}), sync.Once{}
+	badSecond := second
+	badSecond.ReviewSHA256 = strings.Repeat("0", 64)
+	resp, body = call(alice, "POST", path, wrap(request, badSecond))
+	require.Equal(t, 409, resp.StatusCode, string(body))
+	select {
+	case <-gate.entered:
+		t.Fatal("mismatched second document reached retained-blob capture for the first document")
+	default:
+	}
+	resp, body = call(alice, "POST", path, wrap(second, request))
 	require.Equal(t, 201, resp.StatusCode, string(body))
 	select {
 	case <-gate.entered:
@@ -181,11 +222,15 @@ func TestRecipientPackageHTTP(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(body, &result))
 	require.Equal(t, "masks_text_and_numbers", result.Verification)
-	resp, body = call(alice, "POST", path, request)
+	require.Equal(t, 2, result.Receipt.DocumentCount)
+	require.Equal(t, 2, result.Receipt.PageCount)
+	require.Equal(t, second.AllocationID.String(), result.Receipt.Documents[0].AllocationID)
+	require.Equal(t, request.AllocationID.String(), result.Receipt.Documents[1].AllocationID)
+	resp, body = call(alice, "POST", path, wrap(request))
 	require.Equal(t, 503, resp.StatusCode, string(body))
 	resp, body = call(bob, "DELETE", path, nil)
 	require.Equal(t, 204, resp.StatusCode, string(body))
-	resp, body = call(alice, "POST", path+"?unknown=1", request)
+	resp, body = call(alice, "POST", path+"?unknown=1", wrap(request))
 	require.Equal(t, 403, resp.StatusCode, string(body))
 	resp, body = call("", "GET", result.URL, nil)
 	require.Equal(t, 200, resp.StatusCode, string(body))
@@ -193,12 +238,18 @@ func TestRecipientPackageHTTP(t *testing.T) {
 	require.NoError(t, processing.VerifyRecipientPackage(ctx, bytes.NewReader(body), int64(len(body)), result.Receipt))
 	z, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
 	require.NoError(t, err)
-	text, err := z.File[1].Open()
-	require.NoError(t, err)
-	approved, err := io.ReadAll(text)
-	require.NoError(t, err)
-	require.NoError(t, text.Close())
-	require.Equal(t, "[REDACTED] KEEP SECRET\f", string(approved))
+	require.Len(t, z.File, 8)
+	readEntry := func(index int) string {
+		t.Helper()
+		entry, err := z.File[index].Open()
+		require.NoError(t, err)
+		text, err := io.ReadAll(entry)
+		require.NoError(t, err)
+		require.NoError(t, entry.Close())
+		return string(text)
+	}
+	require.Equal(t, "SECRET KEEP [REDACTED]\f", readEntry(1))
+	require.Equal(t, "[REDACTED] KEEP SECRET\f", readEntry(3))
 	resp, _ = call("", "GET", result.URL, nil)
 	require.Equal(t, 404, resp.StatusCode)
 	// Drop the actual successful creation response at a proxy, after publication.
@@ -214,7 +265,7 @@ func TestRecipientPackageHTTP(t *testing.T) {
 	proxy.ErrorHandler = func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) }
 	front := httptest.NewServer(proxy)
 	t.Cleanup(front.Close)
-	encoded, err := json.Marshal(request)
+	encoded, err := json.Marshal(wrap(request))
 	require.NoError(t, err)
 	lost, err := http.NewRequestWithContext(ctx, http.MethodPost, front.URL+path, bytes.NewReader(encoded))
 	require.NoError(t, err)
@@ -226,7 +277,7 @@ func TestRecipientPackageHTTP(t *testing.T) {
 	require.Equal(t, 201, <-published, "the reply must be lost after a real package was ready")
 	resp, body = call(alice, "DELETE", path, nil)
 	require.Equal(t, 204, resp.StatusCode, string(body))
-	resp, body = call("", "POST", path, request)
+	resp, body = call("", "POST", path, wrap(request))
 	require.Equal(t, 201, resp.StatusCode, string(body), "API-key clients use the same package build")
 	require.NoError(t, json.Unmarshal(body, &result))
 	// Reuse the zero-buffer socket harness with the real package and ticket.
@@ -273,7 +324,7 @@ func TestRecipientPackageClearsBodyDeadline(t *testing.T) {
 	f := newRecipientHTTPFixture(t, gate)
 	_, err := f.service.PublishNumberedPDF(t.Context(), f.request, f.runtime)
 	require.NoError(t, err)
-	data, err := json.Marshal(f.request)
+	data, err := json.Marshal(processing.RecipientPackageRequest{Documents: []processing.RedactionRenderRequest{f.request}})
 	require.NoError(t, err)
 	synctest.Test(t, func(t *testing.T) {
 		gate.entered, gate.resume = make(chan struct{}), make(chan struct{})
