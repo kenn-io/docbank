@@ -68,10 +68,11 @@ prints its digest with `go test -v`.
 - `CountPDFPages` validates the object graph and counts pages without decoding
   unrelated content streams.
 - `InspectPDF` counts stream entries and encoded and decoded bytes when every
-  stream is locally bounded. It bounds each JPEG (DCT) image from its frame
-  header and records the declared rasters in `ImageRasterBytes`. JBIG2 and
-  JPX image streams stop the measurement with `ErrPDFUnbounded`. Unknown
-  filters return their decode error.
+  stream is locally bounded. It bounds each JPEG (DCT), JBIG2, and JPX image
+  from its codec header and records the declared rasters in
+  `ImageRasterBytes`. Images outside the admitted header subsets stop the
+  measurement with `ErrPDFUnbounded`. Unknown filters return their decode
+  error.
 - `ReadPDFMetadata` attempts to resolve the Info dictionary and catalog XMP
   stream. This assessment retains only its top-level error. An empty
   `MetadataError` does not establish that metadata was absent, every field

@@ -2715,8 +2715,8 @@ func TestInspectPDFTextOnlyAdmission(t *testing.T) {
 			require.NoError(t, err)
 			defaultReason := map[string]media.CapabilityReason{
 				"DCTDecode":             media.CapabilityReasonExternalReference,
-				"JBIG2Decode":           media.CapabilityReasonUnboundedFamily,
-				"JPXDecode":             media.CapabilityReasonUnboundedFamily,
+				"JBIG2Decode":           media.CapabilityReasonMalformed,
+				"JPXDecode":             media.CapabilityReasonMalformed,
 				"indirect JPEG subtype": media.CapabilityReasonEligible,
 			}[filter]
 			require.Equal(t, defaultReason, before.Reason)
@@ -2794,6 +2794,39 @@ func scannedPDF(images []string, pages [][]int) []byte {
 	}
 	objects[1] = fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), len(pages))
 	return mediatest.PDFObjects("synthetic scan", objects)
+}
+
+func TestInspectPDFAdmitsJBIG2AndJPXScans(t *testing.T) {
+	// An embedded JBIG2 stream with one page information segment for an A4
+	// page at 600 DPI (4,349,920 one-bit bytes), and a JPEG 2000 codestream
+	// declaring the same page at 300 DPI in RGB (26,099,520 bytes).
+	jbig2 := []byte{0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19, 0, 0, 0x13, 0x60, 0, 0, 0x1B, 0x68, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	jpx := []byte{0xFF, 0x4F, 0xFF, 0x51, 0, 47, 0, 0}
+	for _, value := range []uint32{2480, 3508, 0, 0, 2480, 3508, 0, 0} {
+		jpx = binary.BigEndian.AppendUint32(jpx, value)
+	}
+	jpx = append(jpx, 0, 3, 7, 1, 1, 7, 1, 1, 7, 1, 1)
+	for _, tc := range []struct {
+		name, object string
+		raster       int64
+	}{
+		{"JBIG2", fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 4960 /Height 7016 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode /Length %d >>\nstream\n%s\nendstream", len(jbig2), jbig2), 4_349_920},
+		{"JPEG 2000", fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 2480 /Height 3508 /Filter /JPXDecode /Length %d >>\nstream\n%s\nendstream", len(jpx), jpx), 26_099_520},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := scannedPDF([]string{tc.object}, [][]int{{0}})
+			policy := inspectionPolicy(data, "scan.pdf", "application/pdf")
+			policy.MaxSourceBytes, policy.MaxExpandedBytes, policy.MaxEntryBytes = 64<<20, 64<<20, 64<<20
+			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
+			require.NoError(t, err)
+			require.True(t, record.Eligible, "%+v", record)
+			require.Equal(t, tc.raster, record.Measurements.MaxEntryBytes)
+			policy.MaxEntryBytes = tc.raster - 1
+			record, err = media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
+			require.NoError(t, err)
+			require.Equal(t, media.CapabilityReasonEntryBytes, record.Reason)
+		})
+	}
 }
 
 func TestInspectPDFBoundsJPEGImageRasters(t *testing.T) {

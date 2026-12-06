@@ -833,27 +833,38 @@ automatically.
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.
 
-Both profiles admit PDFs whose page images are JPEG (`DCTDecode`) streams.
-Local inspection reads each JPEG frame header without decoding pixels:
+Both profiles admit PDFs whose page images are JPEG (`DCTDecode`), JBIG2
+(`JBIG2Decode`), or JPEG 2000 (`JPXDecode`) streams. Local inspection reads
+each image's header without decoding pixels:
 
-- Each image's decoded size (width × height × color components) must fit the
-  profile's `max_document_bytes`. A 2480×3508 RGB image, an A4 page at 300 DPI,
-  is 24.9 MiB. A larger image fails with `entry_bytes_exceeded`.
+- Each image's decoded size must fit the profile's `max_document_bytes`. For
+  JPEG, that size is width × height × color components. A 2480×3508 RGB image,
+  an A4 page at 300 DPI, is 24.9 MiB. A JBIG2 page uses one bit per pixel, so
+  an A4 page at 600 DPI is 4.1 MiB. JPEG 2000 uses one byte per sample for
+  each component of up to 8 bits and two bytes for up to 16 bits, and adds the
+  channels of a color palette. A larger
+  image fails with `entry_bytes_exceeded`.
 - The distinct images in one PDF may declare up to 160,000,000 bytes per page
   in total, and no more than 16 GiB in all. An image shared by several pages
   counts once. A PDF over this allowance fails with `visual_bounds_exceeded`.
-- An image whose `/Width` or `/Height` differs from its JPEG frame, or whose
-  JPEG header is invalid, fails with `malformed_input`.
+- An image whose `/Width` or `/Height` differs from its header, or whose
+  header is invalid, fails with `malformed_input`.
 
 Inspection still refuses these images with `unbounded_media_family`:
 
-- JBIG2 and JPEG 2000 (JPX) images. Many black-and-white scans use JBIG2.
 - Lossless, arithmetic-coded, hierarchical, or 12-bit JPEG, and JPEG that
   declares its height in a later DNL marker.
-- A JPEG stream that is not an image, or that another filter follows.
+- JBIG2 pages whose height is set by later stripes, JBIG2 segments of unknown
+  length, and JBIG2 regions wider or taller than their page.
+- JBIG2 shared segments (`/JBIG2Globals`) other than dictionaries, tables,
+  profiles, and extensions.
+- JPEG 2000 images with more than four components or palette channels, or more
+  than 16 bits per sample.
+- An image stream that is not an image, or that another filter follows.
 
 These limits bound the image sizes a PDF declares. They do not bound the memory
-Docling or Mistral uses to render a page. Because the allowance covers the whole
+Docling or Mistral uses to render a page, including JBIG2 symbol and pattern
+dictionaries, which inspection does not decode. Because the allowance covers the whole
 document, one page of a long PDF can still carry many large images. Admission
 measures a PDF; it does not decide whether the PDF is a scan.
 

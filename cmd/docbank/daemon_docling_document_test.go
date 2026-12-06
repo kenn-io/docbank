@@ -58,6 +58,31 @@ func doclingTestPDFPages(pageCount int) []byte {
 	return mediatest.PDFObjects("synthetic page-bound test", objects)
 }
 
+// doclingTestScanPDF is a one-page PDF painted by a single image stream.
+func doclingTestScanPDF(entries string, image []byte) []byte {
+	const content = "q 612 0 0 792 0 0 cm /Im Do Q"
+	return mediatest.PDFObjects("synthetic scan", []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>",
+		fmt.Sprintf("<< /Type /XObject /Subtype /Image %s /Length %d >>\nstream\n%s\nendstream", entries, len(image), image),
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content),
+	})
+}
+
+// doclingTestJBIG2 is an embedded JBIG2 page of 8×2 pixels with one
+// MMR-coded generic region: a black row over a white row.
+var doclingTestJBIG2 = []byte{
+	0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 1, 39, 0, 1, 0, 0, 0, 23, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x26, 0xA2, 0x99, 0x86, 0xE0,
+}
+
+// doclingTestJPX is a JPEG 2000 codestream header declaring a 64×48 RGB image.
+var doclingTestJPX = []byte{
+	0xFF, 0x4F, 0xFF, 0x51, 0, 47, 0, 0, 0, 0, 0, 64, 0, 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 64, 0, 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 7, 1, 1, 7, 1, 1, 7, 1, 1,
+}
+
 type doclingTestZIPEntry struct{ name, body string }
 
 func doclingTestZIP(t *testing.T, entries []doclingTestZIPEntry) []byte {
@@ -264,6 +289,8 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 		{name: "plain text", filename: "report.txt", source: []byte("Synthetic source text\n")},
 		{name: "PNG image", filename: "report.png", source: mediatest.PNG(2, 2, color.White)},
 		{name: "scanned JPEG PDF", filename: "scan.pdf", source: mediatest.PDFTextPages([]string{""}, false)},
+		{name: "scanned JBIG2 PDF", filename: "scan.pdf", source: doclingTestScanPDF("/Width 8 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode", doclingTestJBIG2)},
+		{name: "scanned JPEG 2000 PDF", filename: "scan.pdf", source: doclingTestScanPDF("/Width 64 /Height 48 /Filter /JPXDecode", doclingTestJPX)},
 		{name: "filename disclosed", disclose: true},
 		{name: "large response limit", maxResponseBytes: docling.MaxResponseBytes},
 		{name: "PDF pages exceed max units", filename: "report.pdf", source: doclingTestPDFPages(2), disclose: true, maxUnits: 1, failure: "max-units"},
