@@ -123,7 +123,7 @@ func inspectM4A(reader *bufio.Reader, policy InspectionPolicy) (CapabilityRecord
 		record.Reason = CapabilityReasonSemanticUnits
 		return record, nil
 	}
-	record.Eligible, record.Reason = true, CapabilityReasonEligible
+	record.Eligible, record.Reason, record.videoAudioTrackProven = true, CapabilityReasonEligible, policy.VideoAudioTrack
 	return record, nil
 }
 
@@ -152,7 +152,13 @@ func qualifyM4AMovie(movie []byte, info *mp4Info, allowVideo bool) CapabilityRea
 	info.sampleRanges = make([]mp4SampleRange, 0, chunks)
 	soundTracks := 0
 	for _, track := range info.tracks {
-		if allowVideo && (track.handlerType == "vide" || track.handlerType != "soun" && isNonVisualHandler(track.handlerType)) {
+		if allowVideo && track.handlerType == "vide" {
+			continue
+		}
+		if allowVideo && track.handlerType != "soun" && isNonVisualHandler(track.handlerType) {
+			if !track.hasAllowedNonAudioSampleEntries() {
+				return CapabilityReasonMalformed
+			}
 			continue
 		}
 		soundTracks++
@@ -177,6 +183,45 @@ func qualifyM4AMovie(movie []byte, info *mp4Info, allowVideo bool) CapabilityRea
 		return CapabilityReasonMalformed
 	}
 	return CapabilityReasonEligible
+}
+
+// hasAllowedNonAudioSampleEntries allowlists non-audio sample-entry fourccs
+// for each admitted non-sound handler in video mode. FFmpeg promotes any
+// non-video track carrying an audio sample entry (such as mp4a or alac) into
+// an audio stream regardless of handler type, so unknown or audio entries
+// under metadata, timecode, subtitle, or hint handlers must be refused.
+func (track *mp4TrackInfo) hasAllowedNonAudioSampleEntries() bool {
+	if len(track.sampleEntryKinds) == 0 {
+		return false
+	}
+	for _, kind := range track.sampleEntryKinds {
+		if !allowedNonAudioSampleEntry(track.handlerType, kind) {
+			return false
+		}
+	}
+	return true
+}
+
+func allowedNonAudioSampleEntry(handler, kind string) bool {
+	switch handler {
+	case "meta":
+		switch kind {
+		case "mebx", "mett", "metx", "urim", "camm", "gpmd", "rtmd":
+			return true
+		}
+	case "tmcd":
+		return kind == "tmcd"
+	case "text", "subt", "sbtl":
+		switch kind {
+		case "tx3g", "text", "wvtt", "stpp":
+			return true
+		}
+	case "clcp":
+		return kind == "c608" || kind == "c708"
+	case "hint":
+		return kind == "rtp " || kind == "srtp" || kind == "fdp "
+	}
+	return false
 }
 
 // maxAACPrimingFrames bounds the encoder delay a sound edit may skip. Common

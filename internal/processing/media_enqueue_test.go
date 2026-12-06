@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -911,23 +912,32 @@ func TestWatchMP4ImportAdmission(t *testing.T) {
 
 func TestMP4InspectionContractSelection(t *testing.T) {
 	t.Parallel()
-	data := mediatest.H264AACMP4()
+	data, err := io.ReadAll(mediatest.SizedMP4Video(64 << 10))
+	require.NoError(t, err)
 	for _, contract := range []string{docling.ASRVideoAdapterContract, docling.ASRM4AAdapterContract, "rendition-adapter/v1"} {
 		t.Run(contract, func(t *testing.T) {
 			f := newMediaStateFixtureWithoutConsent(t, contract)
 			profile := f.service.profiles["speech"]
 			version := store.ContentVersion{Size: int64(len(data)), MimeType: "video/mp4", BlobHash: processingSHA256(data)}
 			policy := inspectionPolicy("phone.mp4", version, profile)
-			require.Equal(t, contract == docling.ASRVideoAdapterContract, policy.VideoAudioTrack)
+			wantVideoAudio := contract == docling.ASRVideoAdapterContract
+			require.Equal(t, wantVideoAudio, policy.VideoAudioTrack)
+			encoded, err := json.Marshal(policy)
+			require.NoError(t, err)
+			if wantVideoAudio {
+				require.Contains(t, string(encoded), `"video_audio_track":true`)
+			} else {
+				require.NotContains(t, string(encoded), "video_audio_track")
+			}
+			// SizedMP4Video carries 10,001 video samples, which exceeds visual
+			// inspection's 10,000-sample proof limit but qualifies under v3's
+			// streaming sound-track inspection.
 			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
 			require.NoError(t, err)
-			if contract != docling.ASRVideoAdapterContract {
-				legacy := policy
-				legacy.VideoAudioTrack = false
-				previous, err := media.InspectCapability(t.Context(), bytes.NewReader(data), legacy)
-				require.NoError(t, err)
-				require.Equal(t, previous, record, "supplied captions and existing contracts retain sealed identities")
-				require.Equal(t, previous.Checksum, record.Checksum)
+			require.Equal(t, wantVideoAudio, record.Eligible, record.Reason)
+			if wantVideoAudio {
+				facts, local := record.UploadCapability().Facts()
+				require.True(t, local && facts.VideoAudioTrack)
 			}
 		})
 	}
@@ -946,15 +956,14 @@ func TestSuppliedCaptionsMP4InspectionIdentity(t *testing.T) {
 	version := store.ContentVersion{Size: int64(len(data)), MimeType: "video/mp4", BlobHash: processingSHA256(data)}
 	policy := inspectionPolicy("phone.mp4", version, service.profiles[name])
 	require.False(t, policy.VideoAudioTrack)
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
-	legacy := policy
-	legacy.VideoAudioTrack = false
-	previous, err := media.InspectCapability(t.Context(), bytes.NewReader(data), legacy)
-	require.NoError(t, err)
-	require.Equal(t, previous, record)
-	require.Equal(t, previous.Checksum, record.Checksum)
 	encoded, err := json.Marshal(policy)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "video_audio_track", "legacy policy bytes must omit the new flag")
+	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
+	require.NoError(t, err)
+	require.True(t, record.Eligible, record.Reason)
+	require.Positive(t, record.Measurements.Frames, "supplied captions must keep visual inspection")
+	facts, local := record.UploadCapability().Facts()
+	require.True(t, local)
+	require.False(t, facts.VideoAudioTrack)
 }

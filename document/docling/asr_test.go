@@ -748,11 +748,37 @@ func TestDoclingASRRejectsDelayedMP4SoundBeforeUpload(t *testing.T) {
 			_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
 			require.Error(t, err)
 			require.Zero(t, calls.Load())
+			providerErr, ok := errors.AsType[*document.RenditionProviderError](err)
+			require.True(t, ok)
+			assert.Equal(t, document.RenditionErrorPolicyRejected, providerErr.Code())
 		})
 	}
 	fixture := newASRFixture(t, "video/mp4", "synthetic.mp4", mediatest.M4AWithSoundEdits("mp4a", mediatest.SoundEdit{Duration: 1000, MediaTime: 2112}))
 	facts, local := fixture.capability.Facts()
 	require.True(t, local && facts.VideoAudioTrack, "ordinary AAC priming stays eligible")
+}
+
+func TestDoclingASRM4AClientRejectsVideoUploadBeforeSubmission(t *testing.T) {
+	v2 := newASRFixture(t, "audio/mp4", "synthetic.m4a", mediatest.AACM4A())
+	video := newASRFixture(t, "video/mp4", "synthetic.mp4", mediatest.H264AACMP4())
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		http.NotFound(response, nil)
+	}))
+	t.Cleanup(server.Close)
+	client := newASRClient(t, server.URL, v2.descriptor)
+	// Bypass RenderRendition's descriptor format check by calling Render directly
+	// with a v2-matching descriptor/policy authorization and video upload.
+	auth := video.authorization
+	auth.DescriptorFingerprint = v2.descriptor.Fingerprint
+	auth.PolicyFingerprint = v2.descriptor.PolicyFingerprint
+	_, err := client.Render(t.Context(), video.upload(), auth)
+	require.Error(t, err)
+	require.Zero(t, calls.Load())
+	providerErr, ok := errors.AsType[*document.RenditionProviderError](err)
+	require.True(t, ok)
+	assert.Equal(t, document.RenditionErrorPolicyRejected, providerErr.Code())
 }
 
 // A video result must name the exact upload: filenames repeat, so only

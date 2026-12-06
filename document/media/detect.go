@@ -518,6 +518,7 @@ type mp4TrackInfo struct {
 	sampleToChunks                                   []mp4SampleToChunk
 	sampleDescriptionCount                           uint32
 	sampleDescriptions                               []mp4CodecConfiguration
+	sampleEntryKinds                                 []string
 	defaultSampleSize                                uint32
 	sampleSizes                                      []uint32
 	handlerType                                      string
@@ -861,6 +862,7 @@ func parseSTSD(payload []byte, track *mp4TrackInfo, audio bool) bool {
 		seen++
 		kind := string(entries[offset+4 : offset+8])
 		entry := entries[offset+headerLen : offset+size]
+		track.sampleEntryKinds = append(track.sampleEntryKinds, kind)
 		if audio {
 			track.audioFormats = append(track.audioFormats, validM4ASampleEntry(kind, entry))
 		}

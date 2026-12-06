@@ -149,7 +149,8 @@ type CapabilityRecord struct {
 	Checksum              string                      `json:"checksum"`
 
 	// Captured only by inspection, never from caller-supplied public fields.
-	inspectionChecksum string
+	inspectionChecksum    string
+	videoAudioTrackProven bool
 }
 
 type capabilityRecordIdentity CapabilityRecord
@@ -1471,7 +1472,7 @@ func inspectAudio(reader io.Reader, policy InspectionPolicy, baseType, ext strin
 		record.Format == "m4a" && ext == ".m4a" && (baseType == "audio/mp4" || baseType == "audio/x-m4a") ||
 		policy.VideoAudioTrack && record.Format == "mp4" && ext == ".mp4" && baseType == "video/mp4"
 	if record.Eligible && !validIdentity {
-		record.Eligible, record.Reason = false, CapabilityReasonMalformed
+		record.Eligible, record.Reason, record.videoAudioTrackProven = false, CapabilityReasonMalformed, false
 	}
 	return sealCapabilityRecord(policy, size, digest, record)
 }

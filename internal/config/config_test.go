@@ -1469,6 +1469,7 @@ func TestWatchProcessingProfileValidation(t *testing.T) {
 	cfg.RenditionProfiles["primary"] = rendition
 	require.ErrorContains(t, cfg.Validate(), "requires an original-document rendition")
 }
+
 func TestWatchProcessingProfileMapValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, shorthand string

@@ -312,12 +312,21 @@ func TestInspectMP4AudioTrack(t *testing.T) {
 }
 
 func TestInspectMP4AudioWithNonVisualTracks(t *testing.T) {
-	for _, handler := range []string{"meta", "tmcd"} {
-		t.Run(handler, func(t *testing.T) {
+	for _, testCase := range []struct {
+		handler string
+		entry   string
+	}{
+		{handler: "meta", entry: "mebx"},
+		{handler: "meta", entry: "mett"},
+		{handler: "tmcd", entry: "tmcd"},
+		{handler: "text", entry: "tx3g"},
+	} {
+		t.Run(testCase.handler+"/"+testCase.entry, func(t *testing.T) {
 			data := mediatest.M4A("mp4a")
 			movie := bytes.Index(data, []byte("moov")) - 4
 			track := bytes.Index(data, []byte("trak")) - 4
-			extra := bytes.Replace(bytes.Clone(data[track:]), []byte("soun"), []byte(handler), 1)
+			extra := bytes.Replace(bytes.Clone(data[track:]), []byte("soun"), []byte(testCase.handler), 1)
+			extra = bytes.Replace(extra, []byte("mp4a"), []byte(testCase.entry), 1)
 			data = append(data, extra...)
 			binary.BigEndian.PutUint32(data[movie:movie+4], uint32(len(data)-movie))
 			policy := inspectionPolicy(data, "phone.mp4", "video/mp4")
@@ -325,6 +334,40 @@ func TestInspectMP4AudioWithNonVisualTracks(t *testing.T) {
 			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
 			require.NoError(t, err)
 			require.True(t, record.Eligible, record.Reason)
+		})
+	}
+}
+
+// FFmpeg promotes non-video tracks carrying audio sample entries into audio
+// streams regardless of handler type, so video mode must refuse disguised
+// audio codecs under metadata, timecode, subtitle, or hint handlers.
+func TestInspectMP4RejectsAudioEntryInNonSoundTrack(t *testing.T) {
+	for _, testCase := range []struct {
+		handler string
+		entry   string
+	}{
+		{handler: "meta", entry: "mp4a"},
+		{handler: "tmcd", entry: "mp4a"},
+		{handler: "text", entry: "mp4a"},
+		{handler: "meta", entry: "alac"},
+		{handler: "meta", entry: "Opus"},
+		{handler: "hint", entry: "mp4a"},
+		{handler: "clcp", entry: "mp4a"},
+	} {
+		t.Run(testCase.handler+"/"+testCase.entry, func(t *testing.T) {
+			data := mediatest.M4A("mp4a")
+			movie := bytes.Index(data, []byte("moov")) - 4
+			track := bytes.Index(data, []byte("trak")) - 4
+			extra := bytes.Replace(bytes.Clone(data[track:]), []byte("soun"), []byte(testCase.handler), 1)
+			extra = bytes.Replace(extra, []byte("mp4a"), []byte(testCase.entry), 1)
+			data = append(data, extra...)
+			binary.BigEndian.PutUint32(data[movie:movie+4], uint32(len(data)-movie))
+			policy := inspectionPolicy(data, "phone.mp4", "video/mp4")
+			policy.VideoAudioTrack, policy.MaxDurationMS = true, 300000
+			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
+			require.NoError(t, err)
+			require.False(t, record.Eligible)
+			require.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 		})
 	}
 }
