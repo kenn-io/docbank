@@ -2480,58 +2480,160 @@ it("keeps the subfolder empty state and inspector outside the empty vault root",
   expect(screen.getByRole("complementary", { name: "Document inspector" })).toBeTruthy();
 });
 
-it("replaces the empty vault with the listing when the window regains focus after an outside import", async () => {
-  prepareKeyboardApp();
+// Serves an empty root until `imported` is set, then a root holding invoice.txt.
+function installOutsideImportBackend() {
   installKeyboardBackend("success", true);
   const root = selectionNode(1, "", "dir", undefined);
   const invoice = selectionNode(40, "invoice.txt", "file", 1);
-  let imported = false;
-  let fullRootReads = 0;
+  const backend = {
+    imported: false,
+    fullRootReads: 0,
+    heldCheck: undefined as Promise<void> | undefined,
+  };
   const fetchMock = vi.mocked(globalThis.fetch);
   const original = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => {
     const url = String(input);
     const match = /^\/api\/v1\/nodes\/1\/children\?limit=(\d+)&offset=0$/.exec(url);
     if (match) {
-      if (match[1] === "1000") fullRootReads += 1;
-      const items = imported ? [invoice] : [];
-      return new Response(
-        JSON.stringify({
-          directory: root,
-          items,
-          total: items.length,
-          limit: Number(match[1]),
-          offset: 0,
-        }),
-        { headers: { "Content-Type": "application/json" } },
-      );
-    }
-    if (url === "/api/v1/nodes/40") {
-      return new Response(JSON.stringify(invoice), {
-        headers: { "Content-Type": "application/json" },
+      if (match[1] === "1000") backend.fullRootReads += 1;
+      if (match[1] === "1") await backend.heldCheck;
+      const items = backend.imported ? [invoice] : [];
+      return Response.json({
+        directory: root,
+        items,
+        total: items.length,
+        limit: Number(match[1]),
+        offset: 0,
       });
+    }
+    if (url === "/api/v1/nodes/40") return Response.json(invoice);
+    if (url === "/api/v1/settings/watches") {
+      return Response.json({ items: [], revision: "rev-1", restart_required: false });
     }
     return original(input, init);
   });
-  render(App);
+  return backend;
+}
 
-  await screen.findByText("No documents yet");
-  const readsBeforeFocus = fullRootReads;
+const isRootCheck = ([url]: Parameters<typeof fetch>) =>
+  String(url).endsWith("/children?limit=1&offset=0");
 
+async function focusAndSettleRootCheck() {
+  const fetchMock = vi.mocked(globalThis.fetch);
   window.dispatchEvent(new Event("focus"));
-  const isRootCheck = ([url]: Parameters<typeof fetch>) =>
-    String(url).endsWith("/children?limit=1&offset=0");
   await waitFor(() => expect(fetchMock.mock.calls.some(isRootCheck)).toBe(true));
   await fetchMock.mock.results[fetchMock.mock.calls.findIndex(isRootCheck)]!.value;
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(screen.getByText("No documents yet")).toBeTruthy();
-  expect(fullRootReads).toBe(readsBeforeFocus);
+}
 
-  imported = true;
+it("replaces the empty vault with the listing when the window regains focus after an outside import", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideImportBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  render(App);
+
+  await screen.findByText("No documents yet");
+  const readsBeforeCheck = backend.fullRootReads;
+  await focusAndSettleRootCheck();
+  expect(screen.getByText("No documents yet")).toBeTruthy();
+  expect(backend.fullRootReads).toBe(readsBeforeCheck);
+
+  backend.imported = true;
   window.dispatchEvent(new Event("focus"));
   expect(await screen.findByRole("cell", { name: "invoice.txt" })).toBeTruthy();
   expect(screen.queryByText("No documents yet")).toBeNull();
   expect(screen.queryByText("Set up with your coding agent")).toBeNull();
+
+  const checksWithDocuments = fetchMock.mock.calls.filter(isRootCheck).length;
+  window.dispatchEvent(new Event("focus"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(fetchMock.mock.calls.filter(isRootCheck).length).toBe(checksWithDocuments);
+});
+
+it("checks the empty vault root only while the page is visible", async () => {
+  prepareKeyboardApp();
+  installKeyboardBackend("success", true);
+  const fetchMock = vi.mocked(globalThis.fetch);
+  let visibility: DocumentVisibilityState = "hidden";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+  render(App);
+  await screen.findByText("No documents yet");
+
+  window.dispatchEvent(new Event("focus"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(fetchMock.mock.calls.some(isRootCheck)).toBe(false);
+
+  visibility = "visible";
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(fetchMock.mock.calls.some(isRootCheck)).toBe(true));
+});
+
+it("leaves Settings alone on focus and shows an outside import on return to Documents", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideImportBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  render(App);
+  await screen.findByText("No documents yet");
+  await focusAndSettleRootCheck();
+
+  await fireEvent.click(screen.getByRole("button", { name: "Watch a folder" }));
+  await screen.findByRole("main", { name: "Settings" });
+  backend.imported = true;
+  const checksBeforeFocus = fetchMock.mock.calls.filter(isRootCheck).length;
+  const readsBeforeFocus = backend.fullRootReads;
+  window.dispatchEvent(new Event("focus"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(fetchMock.mock.calls.filter(isRootCheck).length).toBe(checksBeforeFocus);
+  expect(backend.fullRootReads).toBe(readsBeforeFocus);
+  expect(screen.getByRole("main", { name: "Settings" })).toBeTruthy();
+
+  await fireEvent.click(screen.getByRole("button", { name: "Documents" }));
+  expect(await screen.findByRole("cell", { name: "invoice.txt" })).toBeTruthy();
+  expect(screen.queryByText("No documents yet")).toBeNull();
+});
+
+it("ignores a root check that finishes after Watch a folder opens Settings", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideImportBackend();
+  let releaseCheck!: () => void;
+  backend.heldCheck = new Promise((resolve) => (releaseCheck = resolve));
+  const fetchMock = vi.mocked(globalThis.fetch);
+  render(App);
+  await screen.findByText("No documents yet");
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(fetchMock.mock.calls.some(isRootCheck)).toBe(true));
+
+  await fireEvent.click(screen.getByRole("button", { name: "Watch a folder" }));
+  await screen.findByRole("main", { name: "Settings" });
+  const readsBeforeRelease = backend.fullRootReads;
+  backend.imported = true;
+  releaseCheck();
+  await fetchMock.mock.results[fetchMock.mock.calls.findIndex(isRootCheck)]!.value;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(backend.fullRootReads).toBe(readsBeforeRelease);
+  expect(screen.getByRole("main", { name: "Settings" })).toBeTruthy();
+});
+
+it("signs out when the empty vault root check finds the session expired", async () => {
+  prepareKeyboardApp();
+  installKeyboardBackend("success", true);
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    if (String(input).endsWith("/children?limit=1&offset=0")) {
+      return Response.json({ detail: "Session expired" }, { status: 401 });
+    }
+    return original(input, init);
+  });
+  render(App);
+  await screen.findByText("No documents yet");
+
+  window.dispatchEvent(new Event("focus"));
+  expect(await screen.findByText(/browser session expired or was rejected/)).toBeTruthy();
+  expect(fetchMock.mock.calls.some(isRootCheck)).toBe(true);
+  expect(screen.queryByText("No documents yet")).toBeNull();
 });
 
 it("loads and edits tag bindings in an empty vault", async () => {
