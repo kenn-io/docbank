@@ -1,11 +1,13 @@
 package docling
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,9 +21,13 @@ const (
 	// ASRAdapterContract identifies the daemon's qualified audio rendition policy.
 	ASRAdapterContract = "docbank-docling-asr/v1"
 	// ASRM4AAdapterContract opts into M4A upload authority with a separate policy.
-	ASRM4AAdapterContract       = "docbank-docling-asr/v2"
+	ASRM4AAdapterContract = "docbank-docling-asr/v2"
+	// ASRVideoAdapterContract opts into MP4 sound tracks with separate consent.
+	ASRVideoAdapterContract     = "docbank-docling-asr/v3"
 	qualifiedASRSchemaVersion   = "1.10.0"
 	qualifiedASRProviderVersion = "1.32.0"
+	mediaFamilyAudio            = "audio"
+	mediaFamilyVideo            = "video"
 )
 
 // ASRProfile fixes the qualified audio contract and its transcript evidence bound.
@@ -32,6 +38,8 @@ type ASRProfile struct {
 	MaxTranscriptChars int
 	// AllowM4A requires the v2 policy and an M4A-capable deployment.
 	AllowM4A bool
+	// AllowMP4 selects v3 and also admits all v2 audio formats.
+	AllowMP4 bool
 }
 
 // ASRClient maps qualified Docling audio tracks to retained transcripts.
@@ -39,6 +47,7 @@ type ASRClient struct {
 	client         *Client
 	evidencePolicy document.EvidencePolicy
 	allowM4A       bool
+	allowMP4       bool
 }
 
 var _ document.RenditionProvider = (*ASRClient)(nil)
@@ -52,6 +61,11 @@ func ASRPolicyFingerprint(maxTranscriptChars int) (string, error) {
 // ASRM4APolicyFingerprint binds M4A support independently of WAV/MP3 consent.
 func ASRM4APolicyFingerprint(maxTranscriptChars int) (string, error) {
 	return asrPolicyFingerprint(maxTranscriptChars, ASRM4AAdapterContract)
+}
+
+// ASRVideoPolicyFingerprint binds MP4 authority independently of audio consent.
+func ASRVideoPolicyFingerprint(maxTranscriptChars int) (string, error) {
+	return asrPolicyFingerprint(maxTranscriptChars, ASRVideoAdapterContract)
 }
 
 func asrPolicyFingerprint(maxTranscriptChars int, contract string) (string, error) {
@@ -82,17 +96,27 @@ func ASRM4ADisclosureFingerprint(descriptor document.RenditionDescriptor, endpoi
 	return providerutil.RenditionDisclosureFingerprint(ASRM4AAdapterContract, descriptor, endpoint, deployment)
 }
 
-// NewASR constructs the WAV/MP3 provider or the opt-in M4A-capable v2 provider.
+// ASRVideoDisclosureFingerprint binds a v3 profile to its endpoint and deployment.
+func ASRVideoDisclosureFingerprint(descriptor document.RenditionDescriptor, endpoint, deployment string) string {
+	return providerutil.RenditionDisclosureFingerprint(ASRVideoAdapterContract, descriptor, endpoint, deployment)
+}
+
+// NewASR constructs the WAV/MP3 provider or an opt-in M4A or MP4 provider.
 func NewASR(profile ASRProfile, secrets SecretResolver, httpClient *http.Client) (*ASRClient, error) {
 	contract := ASRAdapterContract
-	if profile.AllowM4A {
+	if profile.AllowMP4 {
+		contract = ASRVideoAdapterContract
+	} else if profile.AllowM4A {
 		contract = ASRM4AAdapterContract
 	}
 	return newASRFor(profile, secrets, httpClient, providerID, contract)
 }
 
 func newASRFor(profile ASRProfile, secrets SecretResolver, httpClient *http.Client, expectedID, contract string) (*ASRClient, error) {
-	if profile.AllowM4A && contract != ASRM4AAdapterContract {
+	if profile.AllowMP4 && contract != ASRVideoAdapterContract {
+		return nil, errors.New("docling: ASR profile does not match the qualified deployment")
+	}
+	if profile.AllowM4A && contract != ASRM4AAdapterContract && contract != ASRVideoAdapterContract {
 		return nil, errors.New("docling: ASR profile does not match the qualified deployment")
 	}
 	client, err := newTransportClientFor(profile.Profile, secrets, httpClient, expectedID)
@@ -100,9 +124,10 @@ func newASRFor(profile ASRProfile, secrets SecretResolver, httpClient *http.Clie
 		return nil, err
 	}
 	descriptor := client.descriptor
+	allowM4A := profile.AllowM4A || profile.AllowMP4
 	if descriptor.ReturnsMarkdown || !descriptor.ReturnsStructured ||
 		len(descriptor.ArtifactRoles) != 1 || descriptor.ArtifactRoles[0] != document.EvidenceArtifactTranscript ||
-		!qualifiedASRFormats(descriptor.SupportedFormats, profile.AllowM4A) {
+		!qualifiedASRFormats(descriptor.SupportedFormats, allowM4A, profile.AllowMP4) {
 		return nil, errors.New("docling: ASR profile does not match the qualified deployment")
 	}
 	fingerprint, err := asrPolicyFingerprint(profile.MaxTranscriptChars, contract)
@@ -113,7 +138,7 @@ func newASRFor(profile ASRProfile, secrets SecretResolver, httpClient *http.Clie
 	if err != nil {
 		return nil, err
 	}
-	return &ASRClient{client: client, evidencePolicy: policy, allowM4A: profile.AllowM4A}, nil
+	return &ASRClient{client: client, evidencePolicy: policy, allowM4A: allowM4A, allowMP4: profile.AllowMP4}, nil
 }
 
 func (client *ASRClient) Descriptor() document.RenditionDescriptor {
@@ -145,10 +170,14 @@ func (client *ASRClient) Render(
 	}
 	defer run.operation.Cancel()
 	if run.metadata.Filename == "" {
-		run.metadata.Filename = map[string]string{"audio/mpeg": "document.mp3", "audio/wav": "document.wav", "audio/mp4": "document.m4a"}[run.metadata.MediaType]
+		run.metadata.Filename = map[string]string{"audio/mpeg": "document.mp3", "audio/wav": "document.wav", "audio/mp4": "document.m4a", "video/mp4": "document.mp4"}[run.metadata.MediaType]
+	}
+	fromFormat := "audio"
+	if run.metadata.MediaType == "video/mp4" {
+		fromFormat = "video"
 	}
 	task, result, err := client.client.convert(run, [][2]string{
-		{"from_formats", "audio"}, {"to_formats", "json"}, {"target_type", "inbody"},
+		{"from_formats", fromFormat}, {"to_formats", "json"}, {"target_type", "inbody"},
 	})
 	if err != nil {
 		return document.RenditionResult{}, err
@@ -165,34 +194,45 @@ func (client *ASRClient) inputDuration(upload document.AuthorizedUpload, authori
 	}
 	facts, local := carrier.CapabilityProof().Facts()
 	metadata := upload.Metadata()
-	supportedType := facts.MediaType == "audio/wav" || facts.MediaType == "audio/mpeg" || (client.allowM4A && facts.MediaType == "audio/mp4")
+	supportedType := facts.MediaFamily == mediaFamilyAudio && (facts.MediaType == "audio/wav" || facts.MediaType == "audio/mpeg" || (client.allowM4A && facts.MediaType == "audio/mp4")) ||
+		client.allowMP4 && facts.VideoAudioTrack && facts.MediaFamily == mediaFamilyVideo && facts.MediaType == "video/mp4"
 	if !local || facts.Checksum != authorization.CapabilityRecordChecksum ||
 		facts.Checksum != metadata.CapabilityRecordChecksum || facts.SourceSHA256 != metadata.SHA256 ||
 		facts.SourceBytes != metadata.ByteLength || facts.DescriptorFingerprint != client.client.descriptor.Fingerprint ||
-		facts.MediaFamily != "audio" || facts.MediaFamily != metadata.MediaFamily || facts.MediaType != metadata.MediaType ||
+		facts.MediaFamily != metadata.MediaFamily || facts.MediaType != metadata.MediaType ||
 		!supportedType ||
 		facts.DurationMS <= 0 || facts.DurationMS > (24*time.Hour).Milliseconds() {
-		return 0, provider.Classified(document.RenditionErrorPolicyRejected, "Docling ASR audio capability does not match the upload", nil)
+		capability := "audio"
+		if metadata.MediaFamily == mediaFamilyVideo {
+			capability = "video sound-track"
+		}
+		return 0, provider.Classified(document.RenditionErrorPolicyRejected, "Docling ASR "+capability+" capability does not match the upload", nil)
 	}
 	return facts.DurationMS, nil
 }
 
 var errASRTimingUnavailable = errors.New("timing_unavailable")
 
-func qualifiedASRFormats(formats []document.RenditionFormatCapability, allowM4A bool) bool {
+func qualifiedASRFormats(formats []document.RenditionFormatCapability, allowM4A, allowMP4 bool) bool {
 	count := 2
 	if allowM4A {
+		count++
+	}
+	if allowMP4 {
 		count++
 	}
 	if len(formats) != count {
 		return false
 	}
 	want := map[document.RenditionFormatCapability]bool{
-		{MediaFamily: "audio", MediaType: "audio/mpeg", InputKind: document.RenditionInputOriginalFile}: true,
-		{MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile}:  true,
+		{MediaFamily: mediaFamilyAudio, MediaType: "audio/mpeg", InputKind: document.RenditionInputOriginalFile}: true,
+		{MediaFamily: mediaFamilyAudio, MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile}:  true,
 	}
 	if allowM4A {
-		want[document.RenditionFormatCapability{MediaFamily: "audio", MediaType: "audio/mp4", InputKind: document.RenditionInputOriginalFile}] = true
+		want[document.RenditionFormatCapability{MediaFamily: mediaFamilyAudio, MediaType: "audio/mp4", InputKind: document.RenditionInputOriginalFile}] = true
+	}
+	if allowMP4 {
+		want[document.RenditionFormatCapability{MediaFamily: mediaFamilyVideo, MediaType: "video/mp4", InputKind: document.RenditionInputOriginalFile}] = true
 	}
 	for _, format := range formats {
 		if !want[format] {
@@ -255,6 +295,35 @@ func mapASRTracks(raw []byte, durationMS int64) ([]mediatranscript.Segment, erro
 	return out, nil
 }
 
+// requireOriginBinaryHash binds a video result to the exact uploaded bytes.
+// Filenames can repeat, so they cannot identify the source. Docling's
+// VideoPipeline records origin.binary_hash as an unsigned JSON integer holding
+// the low 64 bits of the upload's SHA-256, which are its last 16 hex digits.
+func requireOriginBinaryHash(raw []byte, sourceSHA256 string) error {
+	if len(sourceSHA256) != 64 {
+		return errors.New("upload SHA-256 is invalid")
+	}
+	want, err := strconv.ParseUint(sourceSHA256[48:], 16, 64)
+	if err != nil {
+		return errors.New("upload SHA-256 is invalid")
+	}
+	var body struct {
+		Origin *struct {
+			BinaryHash *uint64 `json:"binary_hash"`
+		} `json:"origin"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return errors.New("origin binary hash is not an unsigned 64-bit integer")
+	}
+	if body.Origin == nil || body.Origin.BinaryHash == nil {
+		return errors.New("origin binary hash is missing")
+	}
+	if *body.Origin.BinaryHash != want {
+		return errors.New("origin binary hash names another upload")
+	}
+	return nil
+}
+
 func asrDocumentVersion(raw []byte) (string, error) {
 	var identity struct {
 		SchemaName string `json:"schema_name"`
@@ -267,7 +336,8 @@ func asrDocumentVersion(raw []byte) (string, error) {
 	return identity.Version, nil
 }
 
-// The M4A contract has no qualified provider version.
+// Only the original audio contract has a qualified provider version. The M4A
+// and MP4 contracts omit it because the provider does not identify itself.
 func asrArtifactProviderVersion(allowM4A bool) string {
 	if allowM4A {
 		return ""
@@ -287,6 +357,12 @@ func (client *ASRClient) buildResult(
 	version, err := asrDocumentVersion(result.document)
 	if err != nil || version != qualifiedASRSchemaVersion {
 		return document.RenditionResult{}, provider.Malformed("Docling ASR response schema is not qualified", err)
+	}
+	if run.metadata.MediaFamily == mediaFamilyVideo {
+		if err := requireOriginBinaryHash(result.document, cmp.Or(run.uploadSHA256, run.metadata.SHA256)); err != nil {
+			return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected,
+				"Docling result source identity does not match upload", err)
+		}
 	}
 	segments, err := mapASRTracks(result.document, durationMS)
 	if err != nil {

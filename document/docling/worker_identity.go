@@ -41,8 +41,8 @@ type submissionKeyV1 struct {
 // workerASRDescriptor binds a qualified, bounded transcript policy to original WAV/MP3.
 func workerASRDescriptor(policyFingerprint string) (document.RenditionDescriptor, error) {
 	return document.NewRenditionDescriptor(document.RenditionDescriptor{ID: document.WorkerProviderID, ContractVersion: document.RenditionProviderContractVersion, PolicyFingerprint: policyFingerprint, TrustBoundary: document.RenditionTrustOperatorNetwork, ReturnsStructured: true, ArtifactRoles: []document.EvidenceArtifactRole{document.EvidenceArtifactTranscript}, SupportedFormats: []document.RenditionFormatCapability{
-		{MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile},
-		{MediaFamily: "audio", MediaType: "audio/mpeg", InputKind: document.RenditionInputOriginalFile},
+		{MediaFamily: mediaFamilyAudio, MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile},
+		{MediaFamily: mediaFamilyAudio, MediaType: "audio/mpeg", InputKind: document.RenditionInputOriginalFile},
 	}})
 }
 

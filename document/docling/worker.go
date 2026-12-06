@@ -208,7 +208,7 @@ func (client *Client) renderWorker(ctx context.Context, upload document.Authoriz
 		}
 		start, startErr := time.Parse(providerutil.TimestampForm, authorization.AuthorizedAt)
 		expiry, expiryErr := time.Parse(providerutil.TimestampForm, authorization.ExpiresAt)
-		audio := authorization.MediaFamily == "audio"
+		audio := authorization.MediaFamily == mediaFamilyAudio
 		if saved.authorization != fingerprint || startErr != nil || expiryErr != nil || saved.started.Before(start) || !saved.accepted.Before(expiry) || audio != (saved.durationMS > 0) {
 			return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "worker resume authority changed", nil)
 		}
