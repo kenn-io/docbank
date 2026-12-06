@@ -2252,6 +2252,36 @@ export interface DocumentPage {
   source_present?: boolean;
 }
 
+export type DocumentResultValidityState = typeof DocumentResultValidityState[keyof typeof DocumentResultValidityState];
+
+
+export const DocumentResultValidityState = {
+  current: 'current',
+  superseded: 'superseded',
+  expired: 'expired',
+  not_yet_effective: 'not_yet_effective',
+} as const;
+
+export interface DocumentValiditySuccessor {
+  effective_from?: string;
+  /** @minimum 1 */
+  node_id: number;
+  /**
+     * @minLength 2
+     * @maxLength 16384
+     * @pattern ^/
+     */
+  path: string;
+}
+
+export interface DocumentResultValidity {
+  effective_from?: string;
+  effective_to?: string;
+  state: DocumentResultValidityState;
+  /** @maxItems 16 */
+  superseded_by: DocumentValiditySuccessor[];
+}
+
 export interface DocumentSearchCoverage {
   binding_required: boolean;
   /** @minimum 0 */
@@ -2287,8 +2317,11 @@ export interface DocumentSearchResult {
   path: string;
   /** @minimum 1 */
   rank: number;
+  /** @nullable */
+  rerank_relevance?: number | null;
   score: number;
   semantic_rank?: number;
+  validity?: DocumentResultValidity;
   vault_uid: string;
 }
 
@@ -2302,6 +2335,7 @@ export interface DocumentSearchReport {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   actual_mode: string;
+  as_of: string;
   coverage: DocumentSearchCoverage;
   degradations: string[];
   /** @maxItems 4096 */
@@ -2364,6 +2398,8 @@ export interface DocumentSearchScope {
 export interface DocumentSearchRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** @maxLength 10 */
+  as_of?: string;
   /** @maxLength 128 */
   binding_id?: string;
   content_first?: boolean;

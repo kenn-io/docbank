@@ -455,7 +455,7 @@ export function validateDocumentSearchReport(
     const receipt = reranking as Record<string, unknown>;
     if (
       !nonnegativeInteger(receipt.candidate_count) ||
-      Number(receipt.candidate_count) > resultValues.length ||
+      Number(receipt.candidate_count) > maxRetrievalCandidateLimit ||
       typeof receipt.outcome !== "string" ||
       (receipt.cause !== undefined && typeof receipt.cause !== "string")
     )
@@ -521,6 +521,11 @@ export function validateDocumentSearchReport(
       invalid();
   }
 
+  if (request.as_of !== undefined && report.as_of !== request.as_of) invalid();
+  if (report.as_of !== undefined && !isCalendarDate(report.as_of)) invalid();
+  const rerankingApplied =
+    request.rerank === true && isRecord(reranking) && reranking.outcome === "applied";
+
   const documents = new Set<string>();
   const lexicalRanks = new Set<number>();
   const semanticRanks = new Set<number>();
@@ -566,6 +571,14 @@ export function validateDocumentSearchReport(
       invalid();
     if (lexicalRank > 0) lexicalRanks.add(lexicalRank);
     if (semanticRank > 0) semanticRanks.add(semanticRank);
+    if (
+      item.rerank_relevance !== undefined &&
+      (!rerankingApplied ||
+        typeof item.rerank_relevance !== "number" ||
+        !Number.isFinite(item.rerank_relevance))
+    )
+      invalid();
+    if (item.validity !== undefined && !validDocumentSearchValidity(item.validity)) invalid();
     if (!Array.isArray(item.evidence) || item.evidence.length < 1 || item.evidence.length > 32)
       invalid();
     const evidenceItems = item.evidence as unknown[];
@@ -591,6 +604,43 @@ export function validateDocumentSearchReport(
     }
   }
   return value as unknown as DocumentSearchReport;
+}
+
+function isCalendarDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  if (y < 1 || y > 9999 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, m - 1, d);
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function validDocumentSearchValidity(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (
+    typeof value.state !== "string" ||
+    !["current", "superseded", "expired", "not_yet_effective"].includes(value.state)
+  )
+    return false;
+  if (value.effective_from !== undefined && !isCalendarDate(value.effective_from)) return false;
+  if (value.effective_to !== undefined && !isCalendarDate(value.effective_to)) return false;
+  if (
+    typeof value.effective_from === "string" &&
+    typeof value.effective_to === "string" &&
+    value.effective_from > value.effective_to
+  )
+    return false;
+  if (!Array.isArray(value.superseded_by) || value.superseded_by.length > 16) return false;
+  for (const successor of value.superseded_by) {
+    if (
+      !isRecord(successor) ||
+      !positiveInteger(successor.node_id) ||
+      !validDocumentSearchPath(successor.path) ||
+      (successor.effective_from !== undefined && !isCalendarDate(successor.effective_from))
+    )
+      return false;
+  }
+  return true;
 }
 
 function validateDocumentEvidenceIdentity(evidence: UnknownRecord): boolean {

@@ -9,7 +9,7 @@ describe("processing receipts", () => {
     const request: DocumentSearchRequest = {
       query: "synthetic description",
       mode: "lexical",
-      limit: 20,
+      limit: 1,
       profile: "private",
       fence: { vault_uid: vault, content_version_ids: [versions[0]] },
       rerank: true,
@@ -41,6 +41,19 @@ describe("processing receipts", () => {
       reranking: { outcome: "applied", candidate_count: 1 },
     };
     expect(validateDocumentSearchReport(report, request).reranking?.outcome).toBe("applied");
+    for (const candidate_count of [2, 1000]) {
+      const reranking = { outcome: "applied", candidate_count };
+      const response = { ...report, truncated: true, reranking };
+      expect(validateDocumentSearchReport(response, request).reranking).toEqual(reranking);
+      for (const invalidCount of [-1, 1001]) {
+        expect(() =>
+          validateDocumentSearchReport(
+            { ...response, reranking: { ...reranking, candidate_count: invalidCount } },
+            request,
+          ),
+        ).toThrow();
+      }
+    }
     expect(() =>
       validateDocumentSearchReport({ ...report, reranking: undefined }, request),
     ).toThrow();
@@ -113,6 +126,7 @@ describe("search result authority", () => {
     fence: { vault_uid: vaultID, content_version_ids: [versionID, otherVersionID] },
   };
   const valid = (): DocumentSearchReport => ({
+    as_of: "2025-01-01",
     requested_mode: "semantic",
     actual_mode: "semantic",
     coverage: {
@@ -221,12 +235,69 @@ describe("search result authority", () => {
         report.results[0]!.excerpt = "e".repeat(513);
       },
     ],
+    [
+      "invalid as_of date",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report, { as_of: "2025-02-30" });
+      },
+    ],
+    [
+      "rerank relevance without applied reranking",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report.results[0]!, { rerank_relevance: 0.9 });
+      },
+    ],
+    [
+      "validity without superseded_by array",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report.results[0]!, { validity: { state: "superseded" } });
+      },
+    ],
+    [
+      "invalid validity state",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report.results[0]!, { validity: { state: "bogus", superseded_by: [] } });
+      },
+    ],
+    [
+      "year 0000 calendar date in validity",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report.results[0]!, {
+          validity: { state: "current", effective_from: "0000-01-01", superseded_by: [] },
+        });
+      },
+    ],
+    [
+      "non-existent leap date in validity",
+      (report: ReturnType<typeof valid>) => {
+        Object.assign(report.results[0]!, {
+          validity: { state: "current", effective_from: "2025-02-29", superseded_by: [] },
+        });
+      },
+    ],
   ] as const)("rejects %s", (_name, mutate) => {
     const report = valid();
     mutate(report);
     expect(() => validateDocumentSearchReport(report, request)).toThrow(
       "The daemon returned an invalid search response.",
     );
+  });
+
+  it("accepts years 0001 through 0099 in validity calendar dates", () => {
+    const report = valid();
+    Object.assign(report, { as_of: "0050-06-15" });
+    Object.assign(report.results[0]!, {
+      validity: {
+        state: "superseded",
+        effective_from: "0001-01-01",
+        effective_to: "0099-12-31",
+        superseded_by: [{ node_id: 9, path: "/later.pdf", effective_from: "0050-01-01" }],
+      },
+    });
+    expect(validateDocumentSearchReport(report, request)).toMatchObject({
+      as_of: "0050-06-15",
+      results: [{ validity: { effective_from: "0001-01-01", effective_to: "0099-12-31" } }],
+    });
   });
 
   it("accepts long absolute paths", () => {

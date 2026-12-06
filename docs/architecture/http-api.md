@@ -943,6 +943,19 @@ returns that same error. An index without an active generation returns
 selections still return `404 not_found`. Daemon protocol revision 123 requires
 these distinct errors for MCP profile selection.
 
+Optional `as_of` is a calendar date in `YYYY-MM-DD` form and defaults to today.
+The report returns the resolved `as_of`. Invalid dates return 422. Processing
+search ranks documents in force first after reranking and before applying the
+result limit. Out-of-force matches fill any remaining slots and include reasons.
+Reranking receives the candidate pool, bounded by the profile's `MaxCandidates`,
+so its receipt may count candidates omitted from the returned page. Results with
+declarations include `validity` with `state`, optional `effective_from` and
+`effective_to`, and `superseded_by` objects containing `node_id`, `path`, and
+optional `effective_from`. Only direct, live successors within the fence or
+filtered scope count. Search does not traverse replacement chains. See
+[Search by effective date](../usage/search.md#search-by-effective-date) for
+candidate bounds. This contract uses daemon protocol revision 136.
+
 For exact recording attribution, add `media_sources` with up to 4,096 distinct
 objects. Omitting it keeps ordinary search, while empty arrays and `null` are
 rejected. Each object names `source_id`, `source_version_id`, and
@@ -989,7 +1002,10 @@ The response returns `requested_mode`, `actual_mode`, `coverage`,
 candidate count, and a degradation cause if applicable. Each result carries its
 vault, node, and content-version identity with bounded evidence references. The
 source fence runs before retrieval, and vector scoring uses only eligible rows
-from current, live attachments. After query embedding, semantic and hybrid
+from current, live attachments. When reranking is applied, each reranked result
+includes `rerank_relevance`, equal to its `score` even when zero; other results
+omit it. Validity ordering can move reranked results past the first
+`candidate_count` positions. After query embedding, semantic and hybrid
 search revalidate the complete result set, including lexical matches without
 embeddings: trashed or replaced candidates are removed, current paths are
 refreshed, result ranks are renumbered, and coverage is captured at that final
@@ -1005,8 +1021,8 @@ Reranking degradation causes are `authorization_denied`, `timed_out`,
 `malformed_output`, and `unavailable`. `malformed_output` covers invalid
 provider scores and local inputs that cannot be reranked: a candidate with no
 readable excerpt or a query over the reranking size limit. Those local failures
-happen before any reranking provider call. Under
-`degrade`, the response keeps the original order and adds `reranking_degraded`
+happen before any reranking provider call. Under `degrade`, search still applies
+validity ordering before the final result limit and adds `reranking_degraded`
 to `degradations`. Under `fail_closed`, the request fails with
 `reranking_failed`.
 
