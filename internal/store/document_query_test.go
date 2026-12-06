@@ -687,13 +687,17 @@ func TestDocumentCatalogPlan(t *testing.T) {
 
 func checkDocumentCatalogPlanPostgres(t *testing.T) {
 	t.Helper()
-	s := newPostgresQueryStore(t)
+	setup, owner, login := newTemplateDatabase(t)
+	s := openPostgresStore(t, owner, login)
 	for i := range 1000 {
 		name := fmt.Sprintf("file-%04d", i)
 		_, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash(name), 1, "text/plain")
 		require.NoError(t, err)
 	}
-	_, err := s.db.ExecContext(t.Context(), "ANALYZE nodes")
+	// Run VACUUM ANALYZE as the schema owner. The runtime role silently skips
+	// ANALYZE with a warning, and populating the visibility map lets the
+	// planner cost the index-only scan on nodes_live_children accurately.
+	_, err := setup.ExecContext(t.Context(), "VACUUM ANALYZE documents.nodes")
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		query string
@@ -705,7 +709,7 @@ func checkDocumentCatalogPlanPostgres(t *testing.T) {
 	} {
 		rows, err := s.db.QueryContext(t.Context(), "EXPLAIN "+tc.query, tc.args...)
 		require.NoError(t, err)
-		defer func() { require.NoError(t, rows.Close()) }()
+		defer func() { _ = rows.Close() }()
 		var plan []string
 		for rows.Next() {
 			var line string
@@ -713,6 +717,7 @@ func checkDocumentCatalogPlanPostgres(t *testing.T) {
 			plan = append(plan, line)
 		}
 		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
 		require.Contains(t, strings.Join(plan, "\n"), tc.index)
 	}
 }
