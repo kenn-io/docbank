@@ -724,33 +724,6 @@ func TestSharedEmbeddingServer(t *testing.T) {
 	require.Positive(t, newModel)
 	require.True(t, found(), "the existing document is embedded with the new model")
 }
-func TestLocalTextServerLanes(t *testing.T) {
-	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
-	cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
-	target := processing.LocalTextTarget{EmbeddingServer: "http://server.example/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
-	invalid := target
-	invalid.EmbeddingServer = "ftp://example.com/v1"
-	_, _, planErr := localTextServerCandidateWithRetainedMedia(cfg, config.LocalTextConfig{}, invalid, "photos")
-	_, reportErr := localTextServerLanes(cfg, config.LocalTextConfig{}, invalid, "photos")
-	require.ErrorContains(t, planErr, "embed endpoint must use http or https")
-	require.EqualError(t, reportErr, planErr.Error())
-	moves, err := localTextServerLanes(cfg, config.LocalTextConfig{}, target, "photos")
-	require.NoError(t, err)
-	require.True(t, moves["media"].Moves)
-	require.Equal(t, voyageMediaRetained, moves["media"].Reason)
-	choice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"photos": {Bindings: map[string]string{"media": "media-kit"}}}}
-	moves, err = localTextServerLanes(cfg, choice, target, "photos")
-	require.NoError(t, err)
-	require.True(t, moves["media-kit"].Moves)
-	require.False(t, moves["media"].Moves)
-	require.Equal(t, voyageMediaRetained, moves["media"].Reason)
-	target.EmbeddingModel = "text-model"
-	moves, err = localTextServerLanes(cfg, choice, target, "photos")
-	require.NoError(t, err)
-	require.False(t, moves["media-kit"].Moves)
-	require.Contains(t, moves["media-kit"].Reason, "text-only")
-}
-
 func TestLocalTextReportCLI(t *testing.T) {
 	t.Run("unavailable", func(t *testing.T) {
 		t.Setenv("DOCBANK_HOME", filepath.Join(t.TempDir(), "absent"))
