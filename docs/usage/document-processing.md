@@ -785,10 +785,11 @@ To verify a recipient ZIP offline after downloading, copying, or recovering it
 (from `redaction package`, MCP, or **Productions**), run `redaction package verify`.
 Without `--selection`, it checks the ZIP inventory, stored entry hashes,
 `DATA.DAT`, `DATA.OPT`, `mapping.json`, and `receipt.json`
-(`package_structure_and_hashes`). Passing `--selection` with your private
-`selection.json` also runs embedded PDFium checks for masks, reviewed text, and
-visible Bates labels across every document in order (`masks_text_and_numbers`),
-and refuses mismatches or unsupported verifier versions without falling back.
+(`package_structure_and_hashes`). Passing `--selection` with your private `selection.json` also runs embedded
+PDFium checks for masks and reviewed text against those reviews and for visible
+Bates labels against `receipt.json` across every document in order
+(`masks_text_and_numbers`), and refuses mismatches or unsupported verifier
+versions without falling back.
 
 Not in the latest release yet:
 

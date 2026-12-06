@@ -132,7 +132,12 @@ func TestRedactionPackageVerifyOffline(t *testing.T) {
 
 	fullPlain, err := runVerify(validZIP, "--selection", selectionPath)
 	require.NoError(t, err)
-	require.Contains(t, fullPlain, "PDF masks, reviewed text, visible numbers, and load files match the supplied selection.")
+	require.Contains(t, fullPlain, "PDF masks and reviewed text match the supplied reviews; visible numbers and load files match receipt.json.")
+
+	// Explicit empty --selection must fail closed instead of silently running structural-only checks.
+	_, err = runVerify(validZIP, "--selection=")
+	require.Error(t, err)
+	require.Equal(t, exitUsage, commandExitCode(err, true))
 
 	// Prove offline verification never touched or created DOCBANK_HOME.
 	_, statErr := os.Stat(absentHome)

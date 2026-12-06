@@ -69,9 +69,9 @@ func rewriteRecipientZIP(t *testing.T, archive []byte, mutate func(w *zip.Writer
 
 func copyZipEntry(t *testing.T, zw *zip.Writer, f *zip.File, override []byte, method uint16) {
 	t.Helper()
-	header := f.FileHeader
-	header.Method = method
-	w, err := zw.CreateHeader(&header)
+	header := &zip.FileHeader{Name: f.Name, Method: method, ModifiedDate: 33} //nolint:staticcheck // DOS date avoids extended timestamps.
+	header.SetMode(0o600)
+	w, err := zw.CreateHeader(header)
 	require.NoError(t, err)
 	if override != nil {
 		_, err = w.Write(override)
@@ -98,6 +98,16 @@ func TestVerifyRecipientPackageArchive(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, fmt.Sprintf("%%PDF-1.7 synthetic doc %d\n", i+1), string(got))
 	}
+
+	// Confirm an unchanged rewrite passes so every mutation case below fails only for its target edit.
+	unchanged := rewriteRecipientZIP(t, archive, func(zw *zip.Writer, entries []*zip.File) {
+		for _, f := range entries {
+			copyZipEntry(t, zw, f, nil, zip.Store)
+		}
+	})
+	rewritten, err := VerifyRecipientPackageArchive(t.Context(), bytes.NewReader(unchanged), int64(len(unchanged)))
+	require.NoError(t, err)
+	require.Equal(t, expected, rewritten.Receipt)
 
 	cases := map[string][]byte{
 		"empty":     nil,

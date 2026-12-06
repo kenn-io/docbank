@@ -35,6 +35,9 @@ func newRedactionPackageVerifyCommand() *cobra.Command {
 			"  docbank redaction package verify recipient.zip --selection selection.json --json",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("selection") && selectionPath == "" {
+				return usageError(errors.New("--selection must not be empty"))
+			}
 			result, err := verifyRecipientPackageFile(cmd.Context(), args[0], selectionPath)
 			if err != nil {
 				return fmt.Errorf("checking recipient package %q: %w", args[0], recipientCLIError(err))
@@ -113,7 +116,7 @@ func verifyRecipientPackageFile(ctx context.Context, path, selectionPath string)
 func writeRecipientPackageVerification(output io.Writer, result recipientPackageVerification) error {
 	claim := "Package structure, hashes, load files, and mapping match receipt.json."
 	if result.Verification == "masks_text_and_numbers" {
-		claim = "PDF masks, reviewed text, visible numbers, and load files match the supplied selection."
+		claim = "PDF masks and reviewed text match the supplied reviews; visible numbers and load files match receipt.json."
 	}
 	if _, err := fmt.Fprintf(output, "%s\n"+
 		"Archive: %d bytes, SHA-256 %s\nReceipt SHA-256: %s\nDocuments: %d, Pages: %d\n",
