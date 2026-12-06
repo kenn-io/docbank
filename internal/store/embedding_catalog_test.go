@@ -473,7 +473,7 @@ func checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t *testing.T, open func(*te
 	err = s.withReadTx(t.Context(), func(tx *sql.Tx) error {
 		prefix := "EXPLAIN QUERY PLAN "
 		if s.postgresSchema != "" {
-			if _, err := tx.ExecContext(t.Context(), "SET LOCAL enable_seqscan=off"); err != nil {
+			if _, err := tx.ExecContext(t.Context(), "SET LOCAL enable_seqscan=off; SET LOCAL enable_bitmapscan=off"); err != nil {
 				return err
 			}
 			prefix = "EXPLAIN (COSTS OFF) "

@@ -172,11 +172,12 @@ describe("visible-page CSV", () => {
 
     expect(parsed).toHaveLength(6);
     expect(parsed.every((record) => record.length === headers.length)).toBe(true);
-    expect(parsed[1]?.[0]).toBe("1");
-    expect(parsed[1]?.[11]).toBe("name");
-    expect(parsed[2]?.[0]).toBe("2");
-    expect(parsed[2]?.[11]).toBe("content");
-    expect(parsed[5]?.[0]).toBe("5");
-    expect(parsed[5]?.[11]).toBe("name");
+    expect(parsed.slice(1).map((record) => [record[0], record[11]])).toEqual([
+      ["1", "name"],
+      ["2", "content"],
+      ["3", "name"],
+      ["4", "content"],
+      ["5", "name"],
+    ]);
   });
 });
