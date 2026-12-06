@@ -28,6 +28,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/embedding"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/openaicompat"
@@ -2901,7 +2902,8 @@ func inspectionPolicy(filename string, version store.ContentVersion, profile con
 	if baseType, _, err := mime.ParseMediaType(declaredMediaType); err == nil {
 		declaredMediaType = baseType
 	}
-	return media.InspectionPolicy{Filename: filename, DeclaredMediaType: declaredMediaType,
+	videoAudioTrack := profile.portable.Rendition.AdapterContract == docling.ASRVideoAdapterContract
+	return media.InspectionPolicy{Filename: filename, DeclaredMediaType: declaredMediaType, VideoAudioTrack: videoAudioTrack,
 		PDFTextOnly:   profile.portable.Rendition.AdapterContract == pdftext.AdapterContract,
 		ExpectedBytes: version.Size, ExpectedSHA256: version.BlobHash,
 		DescriptorFingerprint: profile.provider.Descriptor().Fingerprint,

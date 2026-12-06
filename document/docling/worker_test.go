@@ -523,7 +523,7 @@ func TestWorkerASRResumesProvenDurationWithoutSource(t *testing.T) {
 				descriptor, err := WorkerASRDescriptor(100_000)
 				require.NoError(t, err)
 				f := newASRFixture(t, kind.mediaType, kind.filename, kind.source, descriptor)
-				state, origin, httpClient := workerHTTP(t, asrResultResponse(kind.filename, "1.10.0", 3.06))
+				state, origin, httpClient := workerHTTP(t, asrResultResponse(t, kind.filename, f.metadata.SHA256, "1.10.0", 3.06))
 				client, err := NewWorkerASR(ASRProfile{Profile: workerProfile(origin, descriptor), MaxTranscriptChars: 100_000}, testSecrets{"worker": "synthetic-worker-key"}, httpClient)
 				require.NoError(t, err)
 				var handle document.RenditionResumeHandle

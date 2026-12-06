@@ -1469,7 +1469,6 @@ func TestWatchProcessingProfileValidation(t *testing.T) {
 	cfg.RenditionProfiles["primary"] = rendition
 	require.ErrorContains(t, cfg.Validate(), "requires an original-document rendition")
 }
-
 func TestWatchProcessingProfileMapValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, shorthand string
@@ -1506,4 +1505,15 @@ func TestWatchProcessingProfileFor(t *testing.T) {
 	}
 	shorthand := WatchConfig{Profile: "all"}
 	assert.Equal(t, "all", shorthand.ProcessingProfileFor("application/pdf", "report.pdf"))
+}
+
+func TestDoclingASRVideoRuntime(t *testing.T) {
+	cfg := validRenditionRuntimeConfig(t)
+	profile := cfg.RenditionProfiles["primary"]
+	profile.AdapterContract = DoclingASRVideoAdapterContract
+	cfg.RenditionProfiles["primary"] = profile
+	require.NoError(t, cfg.Validate())
+	profile.MaxTranscriptChars = 0
+	cfg.RenditionProfiles["primary"] = profile
+	require.ErrorContains(t, cfg.Validate(), "max_transcript_chars")
 }
