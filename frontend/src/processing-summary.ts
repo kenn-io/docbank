@@ -47,8 +47,15 @@ const providerNames: Record<string, string> = {
   voyage: "Voyage",
 };
 
-/** Names a provider by the family prefix of its descriptor ID. */
+/** Descriptor IDs whose name differs from their family's. */
+const exactProviderNames: Record<string, string> = {
+  "docbank.conversion-worker-v1": "the worker",
+};
+
+/** Names a provider by its exact descriptor ID, else by its family prefix. */
 function providerName(providerID: string): string {
+  const exact = exactProviderNames[providerID];
+  if (exact) return exact;
   const family = providerID.split(".")[0] ?? providerID;
   return providerNames[family] ?? family;
 }
@@ -154,6 +161,8 @@ const ineligibleReasons: Record<string, string> = {
   encrypted_container: "This file is encrypted.",
   malformed_input: "This file looks damaged.",
   semantic_units_exceeded: "This file has more pages than this profile allows.",
+  worker_audio_duration_exceeded:
+    "This recording is longer than one hour, the most this worker accepts.",
   preview_missing: "This photo has no preview yet.",
   preview_unavailable: "This photo has no preview yet.",
 };

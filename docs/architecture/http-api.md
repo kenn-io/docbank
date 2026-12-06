@@ -158,6 +158,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `POST /people/by-id/{person_id}/merge` · `POST /people/by-id/{person_id}/split` | merge or split person authority under revision and operation fences | Implemented |
 | `POST /versions/{version_id}/download-ticket` | issue a two-minute single-use original download capability for an exact vault, live file node, retained version, hash and size | Implemented |
 | `GET /versions/{version_id}` · `GET /versions/{version_id}/content` | inspect or stream one immutable version by stable UUID | Implemented |
+| `GET /versions/{version_id}/dates` · `GET /versions/{version_id}/people` | read version dates or people with safe or full disclosure | Implemented |
 | `GET\|POST /versions/{version_id}/email` | read or synchronously ensure canonical email metadata for one immutable version | Implemented |
 | `GET /versions/{version_id}/email/generations/{generation_id}` | read one immutable email generation attached to that version | Implemented |
 | `GET /versions/{version_id}/email/generations/{generation_id}/parts/{part_path}/{role}` | stream one verified raw-header, decoded-payload, or UTF-8 body artifact | Implemented |
@@ -325,7 +326,7 @@ before answering. If inspection refuses the source,
 `rendition_ineligible_reason` names the reason, such as
 `unbounded_media_family`, `semantic_units_exceeded`, or
 `unsupported_media_type`, and starting the plan fails with
-`rendition_source_ineligible`. Locked PDFs are the exception: the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created.
+`rendition_source_ineligible`. Locked PDFs are the exception: the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
 If the daemon refuses the configured password file, planning or starting
 returns 409 `rendition_operator_required` with the fixed detail
 `PDF passwords file can't be read; check media.pdf_passwords_file`, omitting
@@ -509,14 +510,35 @@ are the normalized evidence of the active rendition for that content version
 and processing profile, the same build `/api/v1/renditions/select` serves. Each
 unit keeps its text, an optional `speaker`, and an optional `time_span` with
 `start_ms` and `end_ms` in the same shape search evidence uses; untimed units
-omit `time_span`. `origin` is `supplied` when the build came from a supplied
-transcript or caption, and `generated` otherwise.
+omit `time_span`. `origin` is `supplied` when the build has a bound supplied
+input, and `generated` otherwise.
 
-`transcript.build_id` identifies that active build. Supplied evidence also
-includes `transcript.supplied_input_id` for the input bound to that build, and
-a failed retry keeps the identities of the earlier covering build. Generated
-evidence omits `supplied_input_id`, and responses without ready evidence omit
+`transcript.build_id` identifies that active build. When a supplied input is
+bound to the build, `transcript.supplied_input_id` identifies it, and a failed
+retry keeps the identities of the earlier covering build. Generated evidence
+omits `supplied_input_id`, and responses without ready evidence omit
 `transcript`.
+
+The `media-transcript-read/v1` envelope includes `contract_version` and, after
+validating the source binding, `node_id` and original `source_sha256`. Ready
+transcripts include `profile_fingerprint` and `evidence_checksum`. The evidence
+checksum identifies the returned normalized text; a provider may transform that
+text while retaining the original transcript artifact. `artifact_sha256`
+identifies the exact bytes of any verified retained transcript artifact,
+including untimed `supplied-transcript/v1` artifacts. Optional `language` comes
+only from a canonical `media-transcript/v1` artifact. An unknown saved
+transcript contract returns `evidence_state: "unavailable"` without text, and
+malformed saved transcript JSON fails the read. Readers reject unsupported
+response versions. Generated timed speech can report
+`speech_state: "complete"` while overall evidence remains partial because it
+omits non-speech sounds. Supplied-origin transcripts always report
+`speech_state: "partial"`, including timed captions; this preserves provenance
+and does not assert missing speech. Provider-reported partial success also
+yields partial speech, even when the retained segments otherwise look complete.
+Evidence without a retained transcript artifact also reports partial speech.
+Empty ASR output fails. See
+[exact transcript attribution](../agents/integration.md#read-an-exact-media-transcript)
+for consumer readiness and lifecycle rules.
 
 If the content version no longer matches the source version or is no longer the
 file's current version, or if this source version cannot see the build's
@@ -906,20 +928,36 @@ Search requires nonblank `query` text of at most 8,192 characters, `profile`,
 and `mode` (`lexical`, `semantic`, `hybrid`, or `auto`). `limit` defaults to 20
 and accepts 1 to 100. `binding_id` selects the embedding binding: when the
 profile has embeddings, an unknown binding returns `404 not_found`, while
-profiles without embeddings ignore it for lexical and auto search. If you omit
-`binding_id`, the daemon uses the profile's first binding; set it explicitly
+profiles without embeddings ignore it for lexical and auto search; selected
+semantic and hybrid searches reject an unknown binding even when the profile
+has none. If you omit
+`binding_id`, the daemon uses the profile's first binding (or first
+`rendition_chunk` binding for selected media search); set it explicitly
 for semantic or hybrid search when several bindings are configured (the
 explicit CLI processing form requires that choice). `auto` uses lexical
 retrieval. Before choosing a mode that embeds query text, see
 [processing consent](#processing-consent).
 
-Semantic search requires a binding whose provider supports text queries;
-otherwise, after validating the source and binding, the route returns
+Ordinary semantic search requires a binding whose provider supports text
+queries; otherwise, after validating the source and binding, the route returns
 `422 semantic_unavailable`. Hybrid search on a profile without embeddings
 returns that same error. An index without an active generation returns
 `409 index_unavailable`, so you can try another binding while invalid
 selections still return `404 not_found`. Daemon protocol revision 123 requires
 these distinct errors for MCP profile selection.
+
+Optional `as_of` is a calendar date in `YYYY-MM-DD` form and defaults to today.
+The report returns the resolved `as_of`. Invalid dates return 422. Processing
+search ranks documents in force first after reranking and before applying the
+result limit. Out-of-force matches fill any remaining slots and include reasons.
+Reranking receives the candidate pool, bounded by the profile's `MaxCandidates`,
+so its receipt may count candidates omitted from the returned page. Results with
+declarations include `validity` with `state`, optional `effective_from` and
+`effective_to`, and `superseded_by` objects containing `node_id`, `path`, and
+optional `effective_from`. Only direct, live successors within the fence or
+filtered scope count. Search does not traverse replacement chains. See
+[Search by effective date](../usage/search.md#search-by-effective-date) for
+candidate bounds. This contract uses daemon protocol revision 137.
 
 For exact recording attribution, add `media_sources` with up to 4,096 distinct
 objects. Omitting it keeps ordinary search, while empty arrays and `null` are
@@ -934,7 +972,8 @@ ranking budget, and these constraints are not echoed in evidence source
 identities. Only selected transcripts contribute to results and coverage;
 fence members without a selector are excluded. `source_id` and
 `source_version_id` must be nonempty UTF-8 strings of at most 256 bytes. Use
-`lexical` or `auto` without reranking. Docbank selects each source's covering
+`lexical`, `auto`, `semantic`, or `hybrid` without reranking. Docbank selects
+each source's covering
 transcript before ranking and limits, including while a retry is pending.
 
 Reports with `media_sources` include `media_source_selection: true` even when
@@ -943,13 +982,33 @@ source tuple with its actual `origin`, `supplied_input_id` when supplied, and
 `completeness`, regardless of query matches. Unready or input-excluded sources
 are omitted, an empty selection summary is `[]`, and ordinary search omits the
 summary. Each selected content/build pair gets its own result whose evidence
-carries `media_sources` and `build_id` alongside the existing segment, excerpt,
-and timing. Coverage counts content versions and stays incomplete while any
-requested selection lacks ready evidence, while pending or unavailable
-transcripts leave ready matches usable. Unknown, hidden, deleted, or changed
-selections also contribute incomplete coverage and have their associations
-removed while healthy matches stay usable. Consumers require the selection
-marker to distinguish older producers.
+carries `media_sources` and `build_id`. Lexical evidence uses
+`rendition_segment`; semantic evidence uses `embedding` with its exact input,
+generation, embedding set, and vector-space identities, and has no
+`segment_id`. Semantic excerpts and optional timing come from the retained
+input, bounded to 512 runes after stripping unsafe control characters. Hybrid
+results can carry both references from the same selected build; when lexical
+evidence contributes the displayed excerpt, use its timing.
+
+Semantic and hybrid modes use only `rendition_chunk` embeddings for the
+selected builds under the requested profile and binding, produced by ordinary
+processing; search never processes media, and native `original_file` media
+embeddings do not serve selected transcript search. Coverage counts content
+versions and stays incomplete while any requested selection lacks ready
+evidence or any selected build lacks its embeddings. Pending or unavailable
+transcripts leave ready matches usable. When selected sources share a content
+version but have different builds, that version remains incomplete. Unknown,
+hidden, deleted, or changed selections also contribute incomplete coverage and
+have their associations removed while healthy matches stay usable. Consumers
+require the selection marker to distinguish older producers.
+
+Selected semantic and hybrid requests fall back to word search when no
+`rendition_chunk` binding or eligible embedding rows are available. They return
+`actual_mode: "lexical"` and the `semantic_unavailable` degradation, keep
+coverage incomplete, and send no query text to an encoder. When eligible
+selected rows exist but the vector index lacks an active generation or goes
+stale during search, the route still returns `409 index_unavailable` or
+`409 stale_index` so clients can retry.
 
 To prefer retained content matches, including transcripts, over filename-only
 matches, set optional `content_first: true`. Selection applies the source fence
@@ -967,7 +1026,10 @@ The response returns `requested_mode`, `actual_mode`, `coverage`,
 candidate count, and a degradation cause if applicable. Each result carries its
 vault, node, and content-version identity with bounded evidence references. The
 source fence runs before retrieval, and vector scoring uses only eligible rows
-from current, live attachments. After query embedding, semantic and hybrid
+from current, live attachments. When reranking is applied, each reranked result
+includes `rerank_relevance`, equal to its `score` even when zero; other results
+omit it. Validity ordering can move reranked results past the first
+`candidate_count` positions. After query embedding, semantic and hybrid
 search revalidate the complete result set, including lexical matches without
 embeddings: trashed or replaced candidates are removed, current paths are
 refreshed, result ranks are renumbered, and coverage is captured at that final
@@ -983,8 +1045,8 @@ Reranking degradation causes are `authorization_denied`, `timed_out`,
 `malformed_output`, and `unavailable`. `malformed_output` covers invalid
 provider scores and local inputs that cannot be reranked: a candidate with no
 readable excerpt or a query over the reranking size limit. Those local failures
-happen before any reranking provider call. Under
-`degrade`, the response keeps the original order and adds `reranking_degraded`
+happen before any reranking provider call. Under `degrade`, search still applies
+validity ordering before the final result limit and adds `reranking_degraded`
 to `degradations`. Under `fail_closed`, the request fails with
 `reranking_failed`.
 
@@ -1005,9 +1067,9 @@ envelope. Common processing codes include:
 | 422 | `processing_profile_unavailable`, `foreign_vault`, `version_node_mismatch` | Profile or source identity does not match |
 | 422 | `invalid_processing_consent_expiry`, `search_query_required`, `validation` | Invalid expiry, blank query, or request schema violation |
 | 422 | `semantic_unavailable` | The profile has no query-capable binding for semantic search, or no embeddings for hybrid search |
-| 422 | `rendition_failed` | Required rendition work failed |
+| 422 | `rendition_failed` | Required rendition work failed. The terminal status keeps a more specific `failure_code`, such as `pdf_password_required` or `provider_task_failed` |
 | 422 | `pdf_password_incorrect` | The supplied password does not open the PDF; no job or consent is created |
-| 422 | `rendition_source_ineligible` | Local inspection refuses to send this source to the rendition provider; the plan's `rendition_ineligible_reason` says why |
+| 422 | `rendition_source_ineligible` | Local inspection refuses to send this source to the rendition provider; the plan's `rendition_ineligible_reason` says why. A locked PDF that no configured password opens instead creates a job that ends `failed` with `failure_code=pdf_password_required` |
 | 404 | `not_found` | Requested node, version, binding, job, or active rendition is absent |
 | 503 | `processing_unavailable` | The processing service is not configured |
 | 500 | `processing_failed` | An otherwise unclassified processing failure |
@@ -2522,6 +2584,50 @@ instead.
 
 The encoded request body can be at most 1 MiB (1,048,576 bytes); a larger body
 returns `413` before the append runs.
+
+### Document validity declarations
+
+Owners can record that one live file replaces another, independently of content
+versions and provenance facts. These routes do not change search order.
+
+| Route | Behavior | Revision guarded by `If-Match` |
+| --- | --- | --- |
+| `PUT /nodes/{id}/superseded-by/{successor_id}` | Declare that `{successor_id}` replaces `{id}`. body `{"note": "optional explanation"}` | Predecessor |
+| `DELETE /nodes/{id}/superseded-by/{successor_id}` | Remove the link; no request body | Predecessor |
+| `PUT /nodes/{id}/effective-window` | Set `effective_from`, `effective_to`, or both | Node |
+| `DELETE /nodes/{id}/effective-window` | Clear the window; no request body | Node |
+| `GET /nodes/{id}/validity?as_of=YYYY-MM-DD` | Inspect the node, direct live links, window and evaluated standing | None |
+
+On `PUT /nodes/{id}/superseded-by/{successor_id}`, omitting `note` or setting it
+to `null` preserves an existing declaration's note and defaults to empty for a
+new declaration. Set `note` to an empty string to clear it.
+
+Mutation responses contain `node` and `changed`, with an ETag matching the
+returned node revision. The receipt describes the guarded node: the predecessor
+for a link, or the node whose effective window changed.
+A changed declaration advances the guarded revision
+once. Repeating the same declaration, removing an absent link, or clearing an
+absent window leaves it unchanged, but still requires the current revision.
+Missing `If-Match` returns `428`; a malformed value returns `400`; a stale
+revision returns `412`.
+
+Dates are inclusive calendar dates in `YYYY-MM-DD` form. Omit a boundary to
+leave that end open; use DELETE to clear both. The inspection date defaults to
+the daemon host's local date and is echoed in `as_of`. The response `state` is
+`not_yet_effective` when the node's start is later than that date, then
+`superseded` when a live successor has started, then `expired` when the node's
+end has passed, otherwise `current`. An undated successor applies after the predecessor's own end date, or at every inspection date if that end is open, and sets `undated` to true. A successor whose effective window
+has ended still marks its predecessor superseded once its start applies, unless
+the predecessor is itself not yet effective.
+
+Declaring links requires distinct live file endpoints. Setting windows also requires a live file. Removing links and clearing windows accept trashed files. Notes may contain at most 1024
+UTF-8 bytes. Each node may have at most 16 direct predecessors and successors;
+cycles are rejected. Graph validation visits
+at most 4096 nodes and fails explicitly on overflow. Invalid
+declarations return `422` with code `invalid_supersession`. Links remain stored
+when an endpoint is trashed, but trashed successors do not change standing.
+Purging an endpoint removes its links. Audited vaults reject declaration
+mutations with `409` and code `audit_mutation_unsupported`.
 
 ### Email metadata and exact parts
 

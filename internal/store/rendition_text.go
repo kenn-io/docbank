@@ -50,7 +50,8 @@ type RenditionTextView struct {
 // different generation for the caller's accepted selection.
 func (s *Store) ResolveRenditionText(
 	ctx context.Context, binding RenditionTextBinding,
-) (RenditionTextView, error) {
+) (_ RenditionTextView, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if binding.NodeID < 1 || binding.NodeRevision < 1 || binding.SourceSize < 0 ||
 		validateUUIDv4(binding.ContentVersionID) != nil ||
 		validateCatalogSHA256(binding.SourceSHA256, "rendition source") != nil ||

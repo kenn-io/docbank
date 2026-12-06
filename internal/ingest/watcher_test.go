@@ -739,6 +739,63 @@ func TestWatchDirectoryIdentitiesIncludeDescendants(t *testing.T) {
 	assert.True(t, matchesWatchDirectory(logsInfo, identities))
 }
 
+func TestWatchDirectoryIdentitiesIgnoresTransientEntries(t *testing.T) {
+	vault := t.TempDir()
+	logs := filepath.Join(vault, "logs")
+	keep := filepath.Join(logs, "keep")
+	vanishingDir := filepath.Join(vault, "tmp-stage")
+	vanishingNested := filepath.Join(logs, "tmp-nested")
+	vanishingFile := filepath.Join(vault, ".daemon.1234.json.tmp-1")
+	require.NoError(t, os.MkdirAll(keep, 0o700))
+	require.NoError(t, os.Mkdir(vanishingDir, 0o700))
+	require.NoError(t, os.Mkdir(vanishingNested, 0o700))
+	require.NoError(t, os.WriteFile(vanishingFile, []byte("runtime"), 0o600))
+
+	externalTarget := t.TempDir()
+	symlinkCreated := os.Symlink(externalTarget, filepath.Join(vault, "external-link")) == nil
+
+	root, err := os.OpenRoot(vault)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+
+	removed := make(map[string]bool)
+	identities, err := collectWatchDirectoryIdentities(t.Context(), root, "", func(rel string) {
+		switch rel {
+		case ".daemon.1234.json.tmp-1":
+			removed[rel] = true
+			require.NoError(t, os.Remove(vanishingFile))
+		case "tmp-stage":
+			removed[rel] = true
+			require.NoError(t, os.RemoveAll(vanishingDir))
+		case "logs/tmp-nested":
+			removed[rel] = true
+			require.NoError(t, os.RemoveAll(vanishingNested))
+		}
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{
+		".daemon.1234.json.tmp-1": true,
+		"tmp-stage":               true,
+		"logs/tmp-nested":         true,
+	}, removed)
+
+	for _, dir := range []string{vault, logs, keep} {
+		info, statErr := os.Stat(dir)
+		require.NoError(t, statErr)
+		assert.True(t, matchesWatchDirectory(info, identities), "expected vault directory %q in identities", dir)
+	}
+	if symlinkCreated {
+		targetInfo, statErr := os.Stat(externalTarget)
+		require.NoError(t, statErr)
+		assert.False(t, matchesWatchDirectory(targetInfo, identities), "symlink target must not be collected")
+	}
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = collectWatchDirectoryIdentities(canceledCtx, root, "", nil)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func TestWatchedFileMustMatchItsSettledFingerprint(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"document.txt": "first"})

@@ -263,6 +263,7 @@ type RenditionWorker struct {
 
 type renditionWorkerFatalError struct{ cause error }
 type renditionWorkerRetryableError struct{ cause error }
+type renditionArtifactCatalogError struct{ error }
 
 var errRenditionLeaseStopped = errors.New("rendition lease heartbeat stopped")
 
@@ -270,6 +271,7 @@ func (err *renditionWorkerFatalError) Error() string     { return err.cause.Erro
 func (err *renditionWorkerFatalError) Unwrap() error     { return err.cause }
 func (err *renditionWorkerRetryableError) Error() string { return err.cause.Error() }
 func (err *renditionWorkerRetryableError) Unwrap() error { return err.cause }
+func (err *renditionArtifactCatalogError) Unwrap() error { return err.error }
 
 func renditionWorkerFatal(err error) error {
 	if err == nil {
@@ -333,6 +335,9 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 	}
 	// found records whether any build since the last idle wait ran.
 	found := false
+	initialDelay := min(worker.idleDelay, 250*time.Millisecond)
+	delay := initialDelay
+	claimFailed := false
 	for {
 		processed, err := worker.RunOne(ctx)
 		if err != nil {
@@ -342,18 +347,21 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 			if errors.Is(err, store.ErrRenditionJobFenced) {
 				continue
 			}
-			if isRenditionWorkerRetryable(err) {
-				if err := jobs.Wait(ctx, min(worker.idleDelay, 250*time.Millisecond)); err != nil {
-					return err
-				}
-				continue
-			}
 			if isRenditionWorkerFatal(err) {
 				return err
 			}
-			return renditionWorkerFatal(err)
+			claimFailed = claimFailed || processed
+			if err := waitRetry(ctx, err, &delay); err != nil {
+				return err
+			}
+			continue
+		}
+		if processed || !claimFailed {
+			jobs.ReportError(ctx, nil)
+			delay = initialDelay
 		}
 		if processed {
+			claimFailed = false
 			found = true
 			continue
 		}
@@ -631,17 +639,26 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		})
 		return true, worker.classifyPublicationError(ctx, claim, err)
 	}
-	staged, err := buildRenditionJobCandidate(
-		work, execution, result, worker.clock().UTC())
-	if err != nil {
-		return true, worker.markFailed(
-			ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
-	}
-	if err := worker.stageArtifactsAndBuild(ctx, claim, staged); err != nil {
+	delay := min(worker.idleDelay, 250*time.Millisecond)
+	for {
+		staged, err := buildRenditionJobCandidate(work, execution, result, worker.clock().UTC())
+		if err != nil {
+			return true, worker.markFailed(ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
+		}
+		err = worker.stageArtifactsAndBuild(ctx, claim, staged)
+		if err == nil {
+			break
+		}
 		if errors.Is(err, store.ErrRenditionJobFenced) {
 			return true, err
 		}
-		if isRenditionWorkerFatal(err) {
+		if _, ok := errors.AsType[*renditionArtifactCatalogError](err); ok {
+			if err := waitRetry(ctx, err, &delay); err != nil {
+				return true, err
+			}
+			continue
+		}
+		if isRenditionWorkerFatal(err) || isRenditionWorkerRetryable(err) {
 			return true, err
 		}
 		if !durableResume.Load() {
@@ -718,7 +735,7 @@ func (worker *RenditionWorker) retryCatalog(ctx context.Context, operation func(
 			return struct{}{}, backoff.Permanent(ctx.Err())
 		}
 		if !worker.catalog.RenditionJobErrorRetryable(err) {
-			return struct{}{}, backoff.Permanent(renditionWorkerFatal(err))
+			return struct{}{}, backoff.Permanent(&renditionWorkerRetryableError{cause: err})
 		}
 		return struct{}{}, err
 	}, backoff.WithBackOff(backoff.NewConstantBackOff(delay)), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
@@ -740,10 +757,7 @@ func (worker *RenditionWorker) catalogOnce(ctx context.Context, operation func()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if worker.catalog.RenditionJobErrorRetryable(err) {
-		return &renditionWorkerRetryableError{cause: err}
-	}
-	return renditionWorkerFatal(err)
+	return &renditionWorkerRetryableError{cause: err}
 }
 
 func (worker *RenditionWorker) stageArtifactsAndBuild(
@@ -775,11 +789,11 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 						physical.MD5 = receipt.MD5
 						staged.Build.Artifacts[index].MD5 = receipt.MD5
 					}
-					if err := worker.retryCatalog(ctx, func() error {
+					if err := worker.catalogOnce(ctx, func() error {
 						return worker.catalog.RecordRenditionBlob(
 							ctx, receipt.Hash, receipt.Size, physical)
 					}); err != nil {
-						return errors.Join(writeErr, err)
+						return &renditionArtifactCatalogError{errors.Join(writeErr, err)}
 					}
 				}
 				if writeErr != nil {
@@ -792,10 +806,14 @@ func (worker *RenditionWorker) stageArtifactsAndBuild(
 			if err := store.ValidateRenditionBuildRecord(staged.Build); err != nil {
 				return err
 			}
-			return worker.retryCatalog(ctx, func() error {
+			err := worker.catalogOnce(ctx, func() error {
 				return worker.catalog.StageRenditionJobBuild(
 					ctx, claim, staged.Build, worker.clock().UTC())
 			})
+			if err != nil {
+				return &renditionArtifactCatalogError{err}
+			}
+			return nil
 		})
 	})
 }
@@ -860,8 +878,16 @@ func (worker *RenditionWorker) classifyProviderError(
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if isRenditionWorkerFatal(err) {
+	if isRenditionWorkerFatal(err) || isRenditionWorkerRetryable(err) {
 		return err
+	}
+	if work.ExecutionIdentity.Authorization.ProviderID == document.WorkerProviderID && errors.Is(err, document.ErrWorkerRetainedTaskFailed) {
+		return worker.markFailed(ctx, claim, store.RenditionFailureProviderTaskFailed, worker.clock().UTC())
+	}
+	// Expiry can precede the first issued-handle checkpoint. Only this exact
+	// durable protocol may reprepare current authority and reconcile its key.
+	if errors.Is(err, document.ErrRenditionAuthorizationExpired) && work.ExecutionIdentity.Authorization.ProviderID == document.WorkerProviderID {
+		return worker.markSafeTransient(ctx, claim)
 	}
 	if document.IsRenditionAuthorizationPolicyMismatch(err) {
 		return worker.endProvider(ctx, claim, work, err, true)

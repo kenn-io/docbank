@@ -347,6 +347,20 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkResolveAndRevalidateSemanticCandidatesRespectScopeAndReportCoverage(t, newPostgresQueryStore)
 		}},
+		{"SelectedMediaEmbeddingBuildFence", func(t *testing.T) {
+			t.Helper()
+			checkSelectedMediaEmbeddingBuildFence(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkSelectedMediaEmbeddingBuildFence(t, newPostgresQueryStore)
+		}},
+		{"SelectedSemanticRowsAvailable", func(t *testing.T) {
+			t.Helper()
+			checkSelectedSemanticRowsAvailable(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkSelectedSemanticRowsAvailable(t, newPostgresQueryStore)
+		}},
 		{"ResolveAndRevalidateSemanticCandidatesIsolateSharedVectorSpaceAndCoverage", func(t *testing.T) {
 			t.Helper()
 			checkResolveAndRevalidateSemanticCandidatesIsolateSharedVectorSpaceAndCoverage(t, newTestStore)
@@ -544,6 +558,13 @@ var backendSuites = []backendSuite{
 		}},
 		{"VectorIndexSearchRowsAndSimilarRowsExactPostgres", nil, checkVectorIndexSearchRowsAndSimilarRowsExactPostgres},
 		{"VectorIndexHalfvecOverflowPostgres", nil, checkVectorIndexHalfvecOverflowPostgres},
+		{"VectorIndexBrowseSnapshotConsistency", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexBrowseSnapshotConsistency(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexBrowseSnapshotConsistency(t, newPostgresQueryStore)
+		}},
 		{"VectorIndexOrphanKitReclaimPostgres", nil, checkVectorIndexOrphanKitReclaimPostgres},
 		{"VectorIndexWithoutPgvector", nil, checkVectorIndexWithoutPgvectorPostgres},
 	}},
@@ -1378,6 +1399,61 @@ var backendSuites = []backendSuite{
 		{"SplitPersonMovesCustodianAndExternalUID", func(t *testing.T) { t.Helper(); checkSplitPersonMovesCustodianAndExternalUID(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkSplitPersonMovesCustodianAndExternalUID(t, newPostgresQueryStore) }},
 		{"PersonSplitMissingAssertion", func(t *testing.T) { t.Helper(); checkPersonSplitMissingAssertion(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPersonSplitMissingAssertion(t, newPostgresQueryStore) }},
 		{"MergePersonsPreservesKeyFace", func(t *testing.T) { t.Helper(); checkMergePersonsPreservesKeyFace(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkMergePersonsPreservesKeyFace(t, newPostgresQueryStore) }},
+
+		{"DocumentPeopleFactsSensitiveUnresolvedActor", func(t *testing.T) { t.Helper(); checkDocumentPeopleFactsSensitiveUnresolvedActor(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsSensitiveUnresolvedActor(t, newPostgresQueryStore)
+		}},
+		{"DocumentPeopleFactsCandidateQueueOverflow", func(t *testing.T) { t.Helper(); checkDocumentPeopleFactsCandidateQueueOverflow(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsCandidateQueueOverflow(t, newPostgresQueryStore)
+		}},
+		{"DocumentPeopleFactsRetiredSender", func(t *testing.T) { t.Helper(); checkDocumentPeopleFactsRetiredSender(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentPeopleFactsRetiredSender(t, newPostgresQueryStore) }},
+		{"DocumentPeopleFactsMergeResolvesCandidate", func(t *testing.T) { t.Helper(); checkDocumentPeopleFactsMergeResolvesCandidate(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsMergeResolvesCandidate(t, newPostgresQueryStore)
+		}},
+		{"DocumentPeopleFactsLinkedCandidateAfterMergeAndSplit", func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsLinkedCandidateAfterMergeAndSplit(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsLinkedCandidateAfterMergeAndSplit(t, newPostgresQueryStore)
+		}},
+		{"DocumentPeopleFactsRejectedCandidateKeepsName", func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsRejectedCandidateKeepsName(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsRejectedCandidateKeepsName(t, newPostgresQueryStore)
+		}},
+		{"DocumentPeopleFactsSafeHiddenVisibilityUsesCallerSession", func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsSafeHiddenVisibilityUsesCallerSession(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsSafeHiddenVisibilityUsesCallerSession(t, newPostgresQueryStore)
+		}},
+		{"DocumentDateFactsNeverReturnsStaleClaims", func(t *testing.T) { t.Helper(); checkDocumentDateFactsNeverReturnsStaleClaims(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkDocumentDateFactsNeverReturnsStaleClaims(t, newPostgresQueryStore)
+		}},
+		{"DocumentPeopleFactsPublicationAndFailure", func(t *testing.T) { t.Helper(); checkDocumentPeopleFactsPublicationAndFailure(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsPublicationAndFailure(t, newPostgresQueryStore)
+		}},
+		{"DocumentPeopleFactsFiltersSensitiveEdge", func(t *testing.T) { t.Helper(); checkDocumentPeopleFactsFiltersSensitiveEdge(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentPeopleFactsFiltersSensitiveEdge(t, newPostgresQueryStore) }},
+		{"DocumentPeopleFactsAssertionsAndRetiredPerson", func(t *testing.T) { t.Helper(); checkDocumentPeopleFactsAssertionsAndRetiredPerson(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkDocumentPeopleFactsAssertionsAndRetiredPerson(t, newPostgresQueryStore)
+		}},
+		{"OpenCandidatesForVersionScopesOccurrences", func(t *testing.T) {
+			t.Helper()
+			checkOpenCandidatesForVersionScopesOccurrences(t, false)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkOpenCandidatesForVersionScopesOccurrences(t, true)
+		}},
 		{"OpenPersonCandidateReplaysDecisionAndSeparatesNewEvidence", func(t *testing.T) {
 			t.Helper()
 			checkOpenPersonCandidateReplaysDecisionAndSeparatesNewEvidence(t, newTestStore)
@@ -2167,6 +2243,10 @@ var backendSuites = []backendSuite{
 			checkRemoteRecordingReceiptScopesPrincipalAndVerb(t, newPostgresQueryStore)
 		}},
 	}},
+	{name: "search-validity", postgres: "native reads", scope: "Reads direct in-scope validity; declaration writes remain SQLite-only.", scenarios: []backendScenario{
+		{"SearchValidity", checkSearchValiditySQLite, checkSearchValidityPostgres},
+		{"SearchValiditySnapshot", nil, checkSearchValiditySnapshotPostgres},
+	}},
 	{name: "embeddings", postgres: "native operations", scope: "Document embedding catalogs, job claims, consent, reconciliation and publication; includes native image preparation; excludes ranked search.", scenarios: []backendScenario{
 		{"EmbeddingWriteRevision", func(t *testing.T) { t.Helper(); checkEmbeddingWriteRevision(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingWriteRevision(t, newPostgresQueryStore) }},
 		{"EmbeddingAttachmentPurgeLeavesDirectBindingPublishable", func(t *testing.T) {
@@ -2346,6 +2426,7 @@ var backendSuites = []backendSuite{
 		{"RenditionSnapshots", nil, checkRenditionSnapshotsPostgres},
 		{"RenditionPublicationRollback", nil, checkRenditionPublicationRollbackPostgres},
 		{"RenditionWorkerResume", func(t *testing.T) { t.Helper(); checkRenditionWorkerResume(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkRenditionWorkerResume(t, newPostgresQueryStore) }},
+		{"WorkerFailedTaskRetry", func(t *testing.T) { t.Helper(); checkWorkerFailedTaskRetry(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkWorkerFailedTaskRetry(t, newPostgresQueryStore) }},
 
 		{"ProcessingConsentAuthorizesOnlyExactCurrentGrant", func(t *testing.T) { t.Helper(); checkProcessingConsentAuthorizesOnlyExactCurrentGrant(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
@@ -2568,7 +2649,7 @@ var backendSuites = []backendSuite{
 		{"AuditEnrollmentChangedPreview", nil, checkAuditEnrollmentChangedPreviewPostgres},
 		{"AuditEnrollmentPhotoReceipt", nil, checkAuditEnrollmentPhotoReceiptPostgres},
 	}},
-	{name: "documents", postgres: "native operations", scope: "Ordinary and audited creation, replacement, revert and moves; directory search-scope normalization; physical and photo effects.", scenarios: []backendScenario{
+	{name: "documents", postgres: "native operations", scope: "Ordinary and audited creation, replacement, revert and moves; directory search-scope normalization; validity declarations; physical and photo effects.", scenarios: []backendScenario{
 		{"SearchUnderPathNormalization", func(t *testing.T) {
 			t.Helper()
 			checkSearchUnderPathNormalization(t, newTestStore)
@@ -2583,6 +2664,12 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkDocumentWrites(t, newPostgresQueryStore)
 		}},
+		{"SupersessionLifecycle", nil, func(t *testing.T) {
+			t.Helper()
+			checkSupersessionLifecycle(t, newPostgresQueryStore(t))
+		}},
+		{"SupersessionMetadataGraphValidation", nil, checkSupersessionMetadataGraphValidationPostgres},
+		{"SupersessionRequeuesPhotoExport", checkSupersessionRequeuesPhotoExportSQLite, checkSupersessionRequeuesPhotoExportPostgres},
 		{"DocumentNegativeSize", nil, checkDocumentNegativeSizePostgres},
 		{"DocumentPhotoMaintenance", nil, checkDocumentPhotoMaintenancePostgres},
 		{"DocumentSidecarWork", nil, checkDocumentSidecarWorkPostgres},

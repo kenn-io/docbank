@@ -28,6 +28,8 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/docling"
+	"go.kenn.io/docbank/document/embedding"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/document/pdftext"
@@ -81,8 +83,10 @@ type ProfileConfig struct {
 	EmbeddingProviders        map[string]document.EmbeddingProvider
 	EmbeddingSimilarityFloors map[string]float64
 	EmbeddingDisclosures      map[string]RuntimeDisclosure
-	EmbeddingClassifiers      map[string]func(error) (EmbeddingProviderFailure, time.Duration)
-	Tokenizers                map[string]document.Tokenizer
+	// EmbeddingServers holds the bindings that embed through a Kit embedding server.
+	EmbeddingServers     map[string]bool
+	EmbeddingClassifiers map[string]func(error) (EmbeddingProviderFailure, time.Duration)
+	Tokenizers           map[string]document.Tokenizer
 }
 
 // PDFSourceIneligibleError carries the reason found after unlocking a PDF.
@@ -412,6 +416,7 @@ type Coverage struct {
 }
 
 type SearchRequest struct {
+	AsOf                            string
 	AllLive                         *store.SearchOptions
 	MediaSources                    []retrieval.MediaSourceSelector
 	Query, Mode, Profile, BindingID string
@@ -1741,6 +1746,11 @@ func (service *Service) ResolveSourceFence(
 }
 
 func (service *Service) Search(ctx context.Context, request SearchRequest) (retrieval.Report, error) {
+	asOf, err := document.ResolveValidityDate(request.AsOf)
+	if err != nil {
+		return retrieval.Report{}, fmt.Errorf("%w: %w", store.ErrInvalidSupersession, err)
+	}
+	request.AsOf = asOf
 	explicit := request.Fence.VaultUID != "" || len(request.Fence.ContentVersionIDs) != 0
 	if explicit == (request.AllLive != nil) {
 		return retrieval.Report{}, fmt.Errorf("%w: send exactly one of fence or scope", store.ErrInvalidProcessingSourceFence)
@@ -1751,7 +1761,6 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 	var profile configuredProfile
 	var ids []string
 	var searchScope store.SearchOptions
-	var err error
 	if request.AllLive != nil {
 		var ok bool
 		profile, ok = service.profiles[request.Profile]
@@ -1781,44 +1790,43 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 			if err != nil {
 				return retrieval.Report{}, err
 			}
-			return prepared.searcher.SearchEmpty(ctx, prepared.mode, binding.Activation == document.EmbeddingRequired)
+			report, err := prepared.searcher.SearchEmpty(ctx, prepared.mode, binding.Activation == document.EmbeddingRequired)
+			report.AsOf = asOf
+			return report, err
 		}
 	}
 	if request.MediaSources != nil {
 		return service.searchMediaSources(ctx, request, ids, prepared)
 	}
-	if prepared.authorization.ProviderID != "" && (prepared.mode == retrieval.ModeSemantic || prepared.mode == retrieval.ModeHybrid) {
-		binding, err := selectDocumentSearchBinding(profile.portable, prepared.bindingID, prepared.mode)
-		if err != nil {
-			return retrieval.Report{}, err
-		}
-		_, fence, err := service.catalog.BeginProviderEgress(ctx, store.ProviderOperationAuthorizationRequest{
-			Principal: service.principal, Scope: service.scope,
-			ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
-			InputClasses: []string{"query_text"}, RetainedArtifactClasses: []string{},
-		})
-		if err != nil {
-			return retrieval.Report{}, err
-		}
-		defer fence.Close()
-		if prepared.rerankingAuthorizer != nil {
-			prepared.rerankingAuthorizer.queryFenceHeld = true
-		}
+	closeEgress, err := service.beginSearchEgress(ctx, profile, prepared)
+	if err != nil {
+		return retrieval.Report{}, err
 	}
+	defer closeEgress()
 	if provider := profile.embedders[prepared.bindingID]; provider != nil {
 		descriptor := provider.Descriptor()
 		searchScope.EmbeddingDescriptor = &descriptor
 		searchScope.VectorSpaceID = profile.vectorSpaces[prepared.bindingID]
 	}
+	candidateLimit := min(profile.portable.Retrieval.LexicalLimit+profile.portable.Retrieval.VectorLimit, document.MaxRetrievalCandidateLimit)
 	report, err := prepared.searcher.Search(ctx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
 		LexicalLimit: profile.portable.Retrieval.LexicalLimit, VectorLimit: profile.portable.Retrieval.VectorLimit,
-		Limit: prepared.limit, Scope: searchScope, ContentFirst: request.ContentFirst,
+		Limit: candidateLimit, Scope: searchScope, ContentFirst: request.ContentFirst,
 		ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: prepared.bindingID,
 		Authorization: prepared.authorization})
 	if err != nil {
 		return retrieval.Report{}, err
 	}
+	err = service.applyValidity(ctx, &report, searchScope, asOf)
+	if err != nil {
+		return retrieval.Report{}, err
+	}
+	if len(report.Results) > prepared.limit {
+		report.Results = report.Results[:prepared.limit]
+		report.Truncated = true
+	}
 	report.RequestedMode = prepared.requestedMode
+	report.AsOf = asOf
 	return report, nil
 }
 
@@ -1834,6 +1842,29 @@ func (service *Service) ValidateSearch(ctx context.Context, request SearchReques
 	}
 	_, err := service.prepareSearch(request, profile)
 	return err
+}
+
+// beginSearchEgress is shared by ordinary and selected-media retrieval. The
+// selected lane calls it only after it has eligible vector candidates.
+func (service *Service) beginSearchEgress(ctx context.Context, profile configuredProfile, prepared preparedSearch) (func(), error) {
+	if prepared.authorization.ProviderID == "" || (prepared.mode != retrieval.ModeSemantic && prepared.mode != retrieval.ModeHybrid) {
+		return func() {}, nil
+	}
+	binding, err := selectDocumentSearchBinding(profile.portable, prepared.bindingID, prepared.mode)
+	if err != nil {
+		return nil, err
+	}
+	_, fence, err := service.catalog.BeginProviderEgress(ctx, store.ProviderOperationAuthorizationRequest{
+		Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
+		InputClasses: []string{"query_text"}, RetainedArtifactClasses: []string{},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if prepared.rerankingAuthorizer != nil {
+		prepared.rerankingAuthorizer.queryFenceHeld = true
+	}
+	return fence.Close, nil
 }
 
 type preparedSearch struct {
@@ -1853,12 +1884,14 @@ func (service *Service) prepareSearch(
 		return preparedSearch{}, store.ErrSearchQueryRequired
 	}
 	mode := retrieval.Mode(request.Mode)
+	if _, err := embedding.NormalizeSearchOptions(embedding.SearchOptions{Mode: embedding.SearchMode(mode)}); err != nil {
+		return preparedSearch{}, err
+	}
 	if mode == "" {
 		mode = retrieval.ModeAuto
 	}
 	requestedMode := mode
-	if request.MediaSources != nil && (request.Rerank ||
-		(mode != retrieval.ModeLexical && mode != retrieval.ModeAuto)) {
+	if request.MediaSources != nil && request.Rerank {
 		return preparedSearch{}, ErrMediaSearchInvalid
 	}
 	limit := request.Limit
@@ -1876,14 +1909,25 @@ func (service *Service) prepareSearch(
 		MediaEvidence: service.mediaEvidence}
 	var authorization document.EmbeddingAuthorization
 	if len(profile.portable.Embeddings) != 0 {
-		binding, bindingErr := selectDocumentSearchBinding(profile.portable, request.BindingID, mode)
-		if errors.Is(bindingErr, store.ErrNotFound) && request.BindingID == "" && mode != retrieval.ModeSemantic {
+		selectedSemantic := request.MediaSources != nil && (mode == retrieval.ModeSemantic || mode == retrieval.ModeHybrid)
+		var (
+			binding    document.EmbeddingBindingV1
+			bindingErr error
+		)
+		if selectedSemantic {
+			binding, bindingErr = selectSelectedMediaSearchBinding(profile.portable, request.BindingID)
+		} else {
+			binding, bindingErr = selectDocumentSearchBinding(profile.portable, request.BindingID, mode)
+		}
+		if selectedSemantic && errors.Is(bindingErr, ErrSemanticUnavailable) {
+			mode = retrieval.ModeLexical
+		} else if errors.Is(bindingErr, store.ErrNotFound) && request.BindingID == "" && mode != retrieval.ModeSemantic {
 			mode = retrieval.ModeLexical
 		} else if bindingErr != nil {
 			return preparedSearch{}, bindingErr
 		}
 		if bindingErr == nil {
-			if request.BindingID == "" && mode != retrieval.ModeLexical {
+			if !selectedSemantic && request.BindingID == "" && mode != retrieval.ModeLexical {
 				for kit, fallback := range profile.mediaFallbackBindings {
 					if binding.Name == fallback {
 						binding, bindingErr = selectDocumentSearchBinding(profile.portable, kit, mode)
@@ -1894,8 +1938,11 @@ func (service *Service) prepareSearch(
 					}
 				}
 			}
-			if mode == retrieval.ModeSemantic && !profile.embedders[binding.Name].Descriptor().SupportsTextQuery {
-				return preparedSearch{}, ErrSemanticUnavailable
+			if (mode == retrieval.ModeSemantic || selectedSemantic) && !profile.embedders[binding.Name].Descriptor().SupportsTextQuery {
+				if !selectedSemantic {
+					return preparedSearch{}, ErrSemanticUnavailable
+				}
+				mode = retrieval.ModeLexical
 			}
 			request.BindingID = binding.Name
 			searcherConfig.Encoders = service.embeddings
@@ -1905,7 +1952,13 @@ func (service *Service) prepareSearch(
 				MaxBatchItems:         1, MaxInputBytes: binding.MaxInputBytes, MaxResponseBytes: binding.MaxResponseBytes}
 		}
 	} else if mode == retrieval.ModeSemantic || mode == retrieval.ModeHybrid {
-		return preparedSearch{}, ErrSemanticUnavailable
+		if request.MediaSources == nil {
+			return preparedSearch{}, ErrSemanticUnavailable
+		}
+		if request.BindingID != "" {
+			return preparedSearch{}, fmt.Errorf("embedding binding %q: %w", request.BindingID, store.ErrNotFound)
+		}
+		mode = retrieval.ModeLexical
 	}
 	var rerankingAuth *rerankingAuthorizer
 	if request.Rerank {
@@ -2161,6 +2214,21 @@ func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []
 	return nil
 }
 
+// readRenditionArtifact reads and verifies the declared bytes of a retained artifact.
+func (service *Service) readRenditionArtifact(ctx context.Context, artifact store.RenditionArtifactRecord, message string) ([]byte, error) {
+	reader, size, err := service.blobs.OpenStreamContext(ctx, artifact.BlobHash)
+	if err != nil {
+		return nil, err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(reader, artifact.Size+1))
+	verifyErr := reader.Verify()
+	closeErr := reader.Close()
+	if readErr != nil || verifyErr != nil || closeErr != nil || size != artifact.Size || int64(len(data)) != artifact.Size {
+		return nil, errors.Join(errors.New(message), readErr, verifyErr, closeErr)
+	}
+	return data, nil
+}
+
 // renditionEvidence reads a build's normalized evidence and proves it is the
 // exact canonical bytes its artifact record names. It returns those bytes too.
 func (service *Service) renditionEvidence(
@@ -2176,16 +2244,9 @@ func (service *Service) renditionEvidence(
 	if artifact.ID == "" || artifact.Size < 2 || artifact.Size > 64<<20 {
 		return document.NormalizedEvidenceV1{}, nil, errors.New("normalized evidence artifact is unavailable or exceeds bounds")
 	}
-	reader, size, err := service.blobs.OpenStreamContext(ctx, artifact.BlobHash)
+	data, err := service.readRenditionArtifact(ctx, artifact, "normalized evidence could not be read exactly")
 	if err != nil {
 		return document.NormalizedEvidenceV1{}, nil, err
-	}
-	data, readErr := io.ReadAll(io.LimitReader(reader, artifact.Size+1))
-	verifyErr := reader.Verify()
-	closeErr := reader.Close()
-	if readErr != nil || verifyErr != nil || closeErr != nil || size != artifact.Size || int64(len(data)) != artifact.Size {
-		return document.NormalizedEvidenceV1{}, nil, errors.Join(
-			errors.New("normalized evidence could not be read exactly"), readErr, verifyErr, closeErr)
 	}
 	var evidence document.NormalizedEvidenceV1
 	if err := json.Unmarshal(data, &evidence, json.RejectUnknownMembers(true)); err != nil {
@@ -2324,6 +2385,30 @@ func selectDocumentSearchBinding(profile document.ProcessingProfileV1,
 		imageOnly = true
 	}
 	if mode == retrieval.ModeSemantic && (name == "" || imageOnly) {
+		return document.EmbeddingBindingV1{}, ErrSemanticUnavailable
+	}
+	return document.EmbeddingBindingV1{}, fmt.Errorf("embedding binding %q: %w", name, store.ErrNotFound)
+}
+
+// selectSelectedMediaSearchBinding returns the rendition_chunk binding for
+// selected recording transcript search. Profiles without a rendition_chunk
+// binding (or an explicit non-chunk binding such as image or original_file)
+// report ErrSemanticUnavailable so selected search falls back to lexical; an
+// unknown binding name remains store.ErrNotFound.
+func selectSelectedMediaSearchBinding(profile document.ProcessingProfileV1,
+	name string,
+) (document.EmbeddingBindingV1, error) {
+	matched := false
+	for _, binding := range profile.Embeddings {
+		if name != "" && binding.Name != name {
+			continue
+		}
+		if binding.InputKind == document.EmbeddingInputRenditionChunk {
+			return binding, nil
+		}
+		matched = true
+	}
+	if name == "" || matched {
 		return document.EmbeddingBindingV1{}, ErrSemanticUnavailable
 	}
 	return document.EmbeddingBindingV1{}, fmt.Errorf("embedding binding %q: %w", name, store.ErrNotFound)
@@ -2772,6 +2857,11 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 		}
 	}
 inspected:
+	// Keep the inspection policy and its sealed bytes unchanged for admitted work.
+	if capability.Eligible && profile.portable.Rendition.AdapterContract == document.WorkerASRAdapter &&
+		capability.MediaFamily == "audio" && capability.Measurements.DurationMS > time.Hour.Milliseconds() {
+		capability.Eligible, capability.Reason = false, "worker_audio_duration_exceeded"
+	}
 	if capability.Eligible && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
 	}) {
@@ -2813,7 +2903,8 @@ func inspectionPolicy(filename string, version store.ContentVersion, profile con
 	if baseType, _, err := mime.ParseMediaType(declaredMediaType); err == nil {
 		declaredMediaType = baseType
 	}
-	return media.InspectionPolicy{Filename: filename, DeclaredMediaType: declaredMediaType,
+	videoAudioTrack := profile.portable.Rendition.AdapterContract == docling.ASRVideoAdapterContract
+	return media.InspectionPolicy{Filename: filename, DeclaredMediaType: declaredMediaType, VideoAudioTrack: videoAudioTrack,
 		PDFTextOnly:   profile.portable.Rendition.AdapterContract == pdftext.AdapterContract,
 		ExpectedBytes: version.Size, ExpectedSHA256: version.BlobHash,
 		DescriptorFingerprint: profile.provider.Descriptor().Fingerprint,

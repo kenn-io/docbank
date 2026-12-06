@@ -20,7 +20,8 @@ type VaultInfo struct {
 }
 
 // Info returns a point-in-time logical inventory without changing the vault.
-func (s *Store) Info(ctx context.Context) (VaultInfo, error) {
+func (s *Store) Info(ctx context.Context) (_ VaultInfo, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return VaultInfo{}, fmt.Errorf("starting vault inventory: %w", err)

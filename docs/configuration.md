@@ -206,8 +206,9 @@ exclude_patterns = ["*.swp"]
   clients in the runtime record. Set a fixed key when a client cannot read that
   record, such as a client connecting over an SSH tunnel from another machine.
 - **`idle_timeout`.** How long an automatically started daemon waits without
-  requests before exiting on its own. Setting `"0"` disables idle shutdown. A
-  fresh `daemon start`, `daemon restart`, or foreground `daemon run` ignores
+  requests or a background job working, such as a mailbox import, before exiting
+  on its own. Setting `"0"` disables idle shutdown. A fresh `daemon start`,
+  `daemon restart`, or foreground `daemon run` ignores
   this setting and never idles out. Because `daemon start` reuses a compatible
   automatic daemon with its existing idle policy, run `daemon restart` to keep
   it running. A daemon hosting MCP HTTP also never idles out.
@@ -518,10 +519,9 @@ DOCX, DOC, ODT, and RTF. Keys use search `media_family` values: `email`,
 a profile with an original-file rendition. Only the matching family's rendition
 is queued, and unmapped families get baseline extraction only. The Docbank
 Docling document adapter accepts PDF, PPTX, XLSX, plain text, Markdown, PNG, and
-JPEG; other files in those families are ineligible. Docbank's Docling ASR
-adapter accepts only MP3 and WAV; M4A, MP4, and MOV files in `audio_video`
-are skipped as ineligible. No current automatic transcription adapter extracts
-MP4 audio. Photo descriptions and image embeddings continue to use vault-wide
+JPEG; other files in those families are ineligible. Docbank's Docling ASR v1
+adapter accepts MP3 and WAV, v2 adds M4A, and v3 adds MP4 sound tracks; MOV
+files in `audio_video` remain ineligible. Photo descriptions and image embeddings continue to use vault-wide
 consent, independently of watches.
 
 The rendition stage requires current consent for that profile configuration.
@@ -815,8 +815,9 @@ can reconcile after fresh consent with one new provider call per photo.
 ### Document conversion with Docling
 
 For a separately run gateway with durable input and repeatable result storage,
-see [Run a bounded conversion worker](usage/conversion-worker.md). Its stable-key
-protocol is separate from a native Docling endpoint.
+see [Run a bounded conversion worker](usage/conversion-worker.md). Its
+`docbank-worker-document/v1` and `docbank-worker-asr/v1` profiles use a
+stable-key protocol that is separate from a native Docling endpoint.
 
 The daemon can send an original PDF, PPTX, XLSX, plain text, Markdown, PNG, or
 JPEG to your Docling Serve deployment and retain searchable Markdown. Add a
@@ -1052,15 +1053,93 @@ Set `MISTRAL_API_KEY` in the daemon's environment, then run
 `docbank processing plan /documents/report.pdf --profile ocr` to review the
 upload before granting consent with `docbank processing build`.
 
-### Supplied audio transcription
+<span id="supplied-audio-transcription"></span>
 
-The daemon can transcribe supplied WAV and MP3 files through a configured
-Docling Serve deployment. The profile's descriptor, artifact policy, filename
-disclosure, and trust boundary are portable, while the endpoint, transport
-policy, and secret binding stay local to the daemon.
+### Audio and video transcription
 
-Set `adapter_contract = "docbank-docling-asr/v1"` and
-`credential_binding = "credential:<name>"` on the rendition profile. Its
+The daemon can transcribe supplied WAV, MP3, and M4A audio through a configured
+Docling Serve deployment with speech recognition installed. The profile's
+descriptor, artifact policy, filename disclosure, and trust boundary are
+portable, while the endpoint, transport policy, and secret binding stay local to
+the daemon.
+
+Use `adapter_contract = "docbank-docling-asr/v2"` for M4A/AAC alongside WAV and
+MP3. The existing `docbank-docling-asr/v1` profile keeps its WAV/MP3-only
+identity. Switching to v2 requires a new descriptor and disclosure fingerprint,
+a reviewed processing plan, and fresh consent. Existing grants never gain
+permission to upload another format implicitly.
+
+The earlier WAV/MP3 qualification used Docling Serve 1.32.0, Docling 2.124.0,
+and Docling Core 2.93.0. That Core version rejects M4A MIME metadata. A v2 M4A
+deployment requires an audio decoder such as FFmpeg and must be qualified with
+synthetic speech before it receives real recordings. A local Docling Serve
+1.32.0 deployment using Docling Core 2.105.0 returned one timed segment each for
+synthetic
+[AAC/M4A](https://github.com/kenn-io/docbank/blob/main/document/docling/testdata/asr-m4a-qualification.json)
+and
+[ALAC/M4A](https://github.com/kenn-io/docbank/blob/main/document/docling/testdata/asr-m4a-alac-qualification.json)
+speech.
+
+The adapter requests `from_formats=audio`, JSON output, and in-body results; it
+accepts only timed tracks in document schema 1.10.0. It does not select or claim
+a particular model. The M4A path inspects audio-only AAC/ALAC containers.
+Transcript artifacts from a v2 profile omit `provider_version` because the
+response does not identify the deployment's installed version.
+
+Use `adapter_contract = "docbank-docling-asr/v3"` to add original MP4 video
+with an AAC or ALAC sound track. This contract also accepts every v2 audio
+format, so one profile can serve audio and video. To route `audio_video` files
+from a watch, use the watch's per-family `profiles` map (see
+[Watched inboxes](#watched-inboxes)). The worker uses the selected profile's
+consent; v1 and v2 grants never authorize an MP4 upload. MP4s without qualified
+sound, fragmented containers, MOV, MKV, and WebM are not admitted. Non-visual
+metadata and timecode tracks are allowed.
+
+The provider extracts the sound track to audio that starts at zero, so
+transcript times are only correct when the sound starts at the start of the
+movie. Inspection refuses an MP4, before any upload, when a sound track's edit
+list has an empty edit, more than one edit, or a media start beyond ordinary
+AAC encoder priming (three AAC frames, which covers the common 1024- and
+2112-sample delays). A sound track without an edit list, or with one edit that
+starts at zero, is admitted.
+
+The v3 deployment requires Docling Serve 1.32.0, `docling-slim` 2.124.0,
+`docling-core` 2.105.0, `docling-jobkit` 3.5.0, and ASR dependencies such as
+`openai-whisper` 20250625. FFmpeg must be on the provider host's `PATH`;
+Docbank hosts need no FFmpeg. The adapter sends `from_formats=video` for MP4
+and maps only timed transcript text. The response must name the exact upload:
+its `origin.binary_hash` must equal the low 64 bits of the upload's SHA-256, as
+Docling's video pipeline records it. A missing or different hash refuses the
+result as a policy rejection, and no transcript is kept. Filenames are not
+enough, because they can repeat. Like v2, the v3 artifact omits
+`provider_version` because the response does not identify the deployment's
+installed version.
+
+The pinned provider embeds one PNG frame per ten seconds of video. No request
+option disables those frames. The response carries each frame base64-encoded,
+about 4/3 of the PNG's size. Size `max_response_bytes` for approximately
+`(duration_seconds / 10 + 1) × frame_PNG_bytes × 4/3 + transcript_bytes`, up to
+**512 MiB**. This cap sets a maximum video duration for a given frame size;
+1080p/4K frame sizes depend on content and need deployment qualification. A
+response beyond the bound fails without retaining a partial transcript.
+Set `max_document_bytes` for the largest MP4 (default 64 MiB, at most 1 GiB);
+the client buffers uploads in memory. Set `total_timeout` and
+`max_poll_attempts × poll_interval` for the full transcription. Recognition
+accuracy depends on the deployment. Qualify it with synthetic speech before
+authorizing real recordings.
+
+For Go configuration builders, use `docling.ASRM4APolicyFingerprint` for v2 and
+include `audio/mp4` in the descriptor alongside `audio/wav` and `audio/mpeg`,
+each with `original_file` input. Use `docling.ASRM4ADisclosureFingerprint` with
+that descriptor and the exact endpoint and deployment identity. Embedded callers
+also set `ASRProfile.AllowM4A=true`. A v1 descriptor cannot authorize that
+upload. For v3, use `docling.ASRVideoPolicyFingerprint`, add
+`{video, video/mp4, original_file}` to the three audio formats, use
+`docling.ASRVideoDisclosureFingerprint`, and set `ASRProfile.AllowMP4=true`.
+This flag implies M4A support. Recompute the descriptor and disclosure
+fingerprints and grant fresh consent when changing contracts.
+
+Set `credential_binding = "credential:<name>"` on the rendition profile. Its
 `runtime` section requires `endpoint`, `request_timeout`, `total_timeout`,
 `poll_interval`, `max_poll_attempts`, `allowed_cidrs`, `proxy_mode`, and the
 transport timeout fields. You can use `spki_sha256` to pin the deployment
@@ -1075,8 +1154,12 @@ must be between 1 and 65535, and redirects are not followed.
 Set a positive `max_transcript_chars` on the rendition profile. This limit caps
 the generated transcript and is part of the descriptor's policy fingerprint,
 while each processing profile keeps its own `max_document_chars` limit for
-subsequent processing. A runtime with no selecting profile remains staged and
-cannot execute.
+subsequent processing. Set `retain_typed_artifacts = true` on the selecting
+processing profile when another application needs the canonical transcript hash
+or language. Without it, normalized evidence remains readable but
+`artifact_sha256` and retained language are unavailable. Strict conversation
+consumers require that artifact identity. A runtime with no selecting profile
+remains staged and cannot execute.
 
 After a restart, queued work whose descriptor is no longer configured fails
 with `stale_authority`. Plan the work and grant consent for the changed profile
@@ -1085,7 +1168,14 @@ before retrying it.
 For this adapter, `disclosure_fingerprint` binds the descriptor, endpoint, and
 deployment fingerprint. Recompute it whenever the endpoint or deployment
 changes; the daemon rejects a mismatched binding before starting provider work.
-For audio, Go applications can call `docling.ASRDisclosureFingerprint` from
+To find the descriptor fingerprint, set `descriptor_id` to `docling.serve-v1`
+and use 64 zeroes as a placeholder `descriptor_fingerprint`. Configure a
+selecting processing profile and start the daemon. Startup reports the expected
+fingerprint; copy it into the rendition profile before calculating the
+disclosure fingerprint below. Go applications can call
+`docling.ASRDisclosureFingerprint` for v1,
+`docling.ASRM4ADisclosureFingerprint` for v2, or
+`docling.ASRVideoDisclosureFingerprint` for v3 from
 `go.kenn.io/docbank/document/docling`. You can also compute the same value from
 your config with Python 3.11 or later. Replace the path and profile name in
 this command, then copy the output into that profile's `disclosure_fingerprint`:
@@ -1137,18 +1227,20 @@ the 4 GiB default.
 
 This setting does not raise document inspection, image or video, transcript,
 caption, or hosted-provider bounds. Audio keeps its 24-hour duration and codec
-qualification bounds, remote MP4 video originals keep their 20 MiB limit, and
-transcript uploads, caption uploads, and the built-in profiles' responses keep
-their 16 MiB limits. If a staging disk or quota failure happens, the daemon
-releases the reservation, removes the failed file, and returns HTTP 503 with
-`media_staging_unavailable`; free disk space and retry. Running out of space
-while publishing the durable copy returns the same error. Embedded callers can
-match `docbank.ErrMediaStagingUnavailable` with `errors.Is`. Because the
-staging reservation limits aggregate bytes, one maximum-size source occupies
-the whole reservation until its stage closes. Processing plans for retained
-WAV, MP3, or M4A audio above 1 GiB may run past the ordinary 60-second request
-deadline while Docbank verifies the full source, though client cancellation and
-caller deadlines still apply.
+qualification bounds, and remote MP4 video originals keep their 20 MiB limit.
+The v3 transcription path streams a retained MP4's audio-track inspection under
+the separate 1 GiB document/upload ceiling and does not use the visual 20 MiB
+limit or visual frame-count proof. Transcript uploads, caption uploads, and the
+built-in profiles' responses keep their 16 MiB limits. If a staging disk or
+quota failure happens, the daemon releases the reservation, removes the failed
+file, and returns HTTP 503 with `media_staging_unavailable`; free disk space and
+retry. Running out of space while publishing the durable copy returns the same
+error. Embedded callers can match `docbank.ErrMediaStagingUnavailable` with
+`errors.Is`. Because the staging reservation limits aggregate bytes, one
+maximum-size source occupies the whole reservation until its stage closes.
+Processing plans for retained WAV, MP3, or M4A audio above 1 GiB may run past
+the ordinary 60-second request deadline while Docbank verifies the full source,
+though client cancellation and caller deadlines still apply.
 
 The built-in `supplied-transcript` and `supplied-captions` profiles accept
 4 GiB sources, which changes their profile fingerprints. After upgrading a
@@ -1186,6 +1278,17 @@ transport policy, or environment binding, restart the daemon.
 | `connect_timeout`, `keep_alive`, `tls_handshake_timeout` | Positive transport limits, each at most five minutes. |
 
 ### Embedding workers and credentials
+
+Set `supplied_media_embedding_profile` at the top level of `config.toml`
+(before any `[table]` header) to an executable processing profile whose
+embedding bindings all use `rendition_chunk` to give `supplied-transcript`
+those bindings; a missing, built-in, or unusable donor fails validation or
+startup. The supplied provider and its source-input, retention, and evidence
+policies stay unchanged. The composed profile needs its own processing consent,
+and changing the donor changes its fingerprint. The default is empty, so
+supplied transcripts and captions stay lexical. To embed an existing supplied
+transcript, grant consent for the composed profile and retry its processing.
+See [recording search integration](agents/integration.md#search-transcripts-for-exact-recordings).
 
 If you move an embedding endpoint or change its timeout, you still need the
 updated descriptor fingerprint and consent for the current profile. After you

@@ -397,16 +397,19 @@ func (v *VectorIndexView) RowVectors(ctx context.Context, rows []vectorindex.Row
 }
 
 // RowVectorsTx reads RowVectors inside the caller's existing transaction or
-// query handle q. Pass a *sql.Tx so identity lookup and vector reads share one
-// snapshot; if q is not a transaction, it opens a read transaction.
+// connection handle q. Pass a *sql.Tx so catalog lookups and vector reads
+// share one snapshot on both SQLite and PostgreSQL; if q is a pool handle, it
+// opens a read transaction.
 func (v *VectorIndexView) RowVectorsTx(ctx context.Context, q metadataQuerier, rows []vectorindex.RowIdentity) (map[vectorindex.RowIdentity][]float32, error) {
 	if len(rows) == 0 {
 		return map[vectorindex.RowIdentity][]float32{}, nil
 	}
-	if _, isTx := q.(*sql.Tx); isTx {
+	switch q.(type) {
+	case *sql.Tx, *sql.Conn:
 		return v.rowVectorsTx(ctx, q, rows)
+	default:
+		return v.RowVectors(ctx, rows)
 	}
-	return v.RowVectors(ctx, rows)
 }
 
 func (v *VectorIndexView) rowVectorsTx(ctx context.Context, q metadataQuerier, rows []vectorindex.RowIdentity) (map[vectorindex.RowIdentity][]float32, error) {

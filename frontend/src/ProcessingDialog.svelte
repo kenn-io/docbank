@@ -485,9 +485,17 @@
         {#if running}
           <!-- The run button shows progress. -->
         {:else if failed}
-          <p class="error">
-            Failed{status?.failure_code ? `: ${status.failure_code.replaceAll("_", " ")}` : "."}
-          </p>
+          {#if status?.failure_code === "provider_task_failed"}
+            <p class="error">Failed: the worker couldn't process this file.</p>
+            <p class="muted">
+              Check the worker's backend key and make sure Docling is running. If you change the
+              key, restart the worker with the same job storage directory. Then try again.
+            </p>
+          {:else}
+            <p class="error">
+              Failed{status?.failure_code ? `: ${status.failure_code.replaceAll("_", " ")}` : "."}
+            </p>
+          {/if}
         {:else if done}
           <p>{labels.done}</p>
         {:else if job}

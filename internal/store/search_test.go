@@ -110,6 +110,28 @@ func checkSimilarSharedRowsExpandMembershipBeforeSourceExclusion(t *testing.T, o
 			remaining = remaining[result.NextNeighbor:]
 		}
 	})
+	t.Run("selected builds keep every selected document sharing a chunk", func(t *testing.T) {
+		selectedBuilds := make([]SearchSelectedBuild, len(versions))
+		for i, version := range versions {
+			selectedBuilds[i] = SearchSelectedBuild{ContentVersionID: version, BuildID: buildID}
+		}
+		selectedOptions := SearchOptions{SelectedBuilds: selectedBuilds}
+		limited, err := s.ResolveSemanticCandidates(t.Context(), profile.Fingerprint, "chunk", records[0].InputKind,
+			records[0].VectorSpace.ID, source.ManifestChecksum, neighbors, 1, selectedOptions, nil)
+		require.NoError(t, err)
+		require.Len(t, limited.Candidates, 1)
+		require.True(t, limited.Truncated, "another selected document shares the scored vector row")
+		all, err := s.ResolveSemanticCandidates(t.Context(), profile.Fingerprint, "chunk", records[0].InputKind,
+			records[0].VectorSpace.ID, source.ManifestChecksum, neighbors, 10, selectedOptions, nil)
+		require.NoError(t, err)
+		require.Len(t, all.Candidates, len(versions))
+		gotVersions := make([]string, len(all.Candidates))
+		for i, candidate := range all.Candidates {
+			gotVersions[i] = candidate.ContentVersionID
+		}
+		require.ElementsMatch(t, versions, gotVersions)
+		require.False(t, all.Truncated)
+	})
 	resolution, err := s.ResolveSimilarCandidates(t.Context(), profile.Fingerprint, "chunk", records[0].InputKind,
 		records[0].VectorSpace.ID, source.ManifestChecksum, neighbors, 1, SearchOptions{ContentVersionIDs: versions}, SimilarSource{NodeID: sourceNode.NodeID, ContentVersionID: sourceVersion})
 	require.NoError(t, err)

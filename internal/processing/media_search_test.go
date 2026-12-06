@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
@@ -30,11 +31,13 @@ func checkMediaSearchSelectsCoveringBuildBeforeLimits(t *testing.T, open publica
 	f.provider.text = "Synthetic worker output. Synthetic worker output."
 	name, supplied, err := NewSuppliedMediaProfile(f.catalog, f.blobs, f.service.principal)
 	require.NoError(t, err)
+	image := newImageEmbeddingService(t, newPhotoDescriptionFixture(t))
 	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Principal: f.service.principal,
 		Profiles: map[string]ProfileConfig{
 			"speech": {Profile: f.service.profiles["speech"].portable, RenditionProvider: f.provider},
 			name:     supplied,
+			"images": {Profile: image.portable, EmbeddingProviders: map[string]document.EmbeddingProvider{image.binding.Name: image.provider}},
 		}})
 	require.NoError(t, err)
 	var ids []string
@@ -158,6 +161,18 @@ func checkMediaSearchSelectsCoveringBuildBeforeLimits(t *testing.T, open publica
 	require.Equal(t, retrieval.CoverageIncomplete, report.Coverage.State)
 	require.Equal(t, 102, report.Coverage.ScopedDocuments)
 	require.Equal(t, 101, report.Coverage.CompleteDocuments)
+	// Image-only bindings cannot encode transcript chunks, so selected media falls back.
+	for _, mode := range []string{"semantic", "hybrid"} {
+		for _, binding := range []string{"", image.binding.Name} {
+			fallback, err := service.Search(t.Context(), SearchRequest{Query: "longer selected transcript", Mode: mode, Profile: "images",
+				BindingID: binding, Fence: SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{ids[100]}}, MediaSources: []retrieval.MediaSourceSelector{sources[100]}})
+			require.NoError(t, err)
+			require.Equal(t, retrieval.ModeLexical, fallback.ActualMode)
+			require.Contains(t, fallback.Degradations, retrieval.DegradationSemanticUnavailable)
+			require.Len(t, fallback.Results, 1)
+			require.Equal(t, selectedBuild, fallback.Results[0].Evidence[0].BuildID)
+		}
+	}
 	runLoomRenditionJob(t, service, pendingJob.JobID)
 	empty, err := service.Search(t.Context(), SearchRequest{Query: "absentphrase", Mode: "lexical", Profile: name,
 		Fence: SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: ids}, MediaSources: sources})
@@ -384,4 +399,67 @@ func checkMediaSearchKeepsHealthyMatchesDuringSourceChanges(t *testing.T, open p
 			})
 		}
 	}
+}
+
+func TestSelectedMediaPrepareSearchPrefersRenditionChunkBinding(t *testing.T) {
+	t.Parallel()
+	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	base := setup.Service.profiles["pdf"]
+	chunkBinding := base.portable.Embeddings[0]
+	kitBinding := chunkBinding
+	kitBinding.Name = "kit-media"
+	kitBinding.InputKind = document.EmbeddingInputOriginalFile
+	kitBinding.Chunk = nil
+
+	profile := base
+	profile.portable.Embeddings = []document.EmbeddingBindingV1{kitBinding, chunkBinding}
+	profile.embedders = map[string]document.EmbeddingProvider{
+		kitBinding.Name:   base.embedders[chunkBinding.Name],
+		chunkBinding.Name: base.embedders[chunkBinding.Name],
+	}
+	profile.mediaFallbackBindings = map[string]string{kitBinding.Name: chunkBinding.Name}
+
+	selected := []retrieval.MediaSourceSelector{{
+		SourceID: "source", SourceVersionID: "version", ContentVersionID: "11111111-1111-4111-8111-111111111111",
+	}}
+
+	ordinary, err := setup.Service.prepareSearch(SearchRequest{Query: "telescope", Mode: "semantic"}, profile)
+	require.NoError(t, err)
+	require.Equal(t, kitBinding.Name, ordinary.bindingID)
+	require.Equal(t, retrieval.ModeSemantic, ordinary.mode)
+
+	for _, mode := range []string{"semantic", "hybrid"} {
+		prepared, err := setup.Service.prepareSearch(SearchRequest{
+			Query: "telescope", Mode: mode, MediaSources: selected,
+		}, profile)
+		require.NoError(t, err)
+		require.Equal(t, chunkBinding.Name, prepared.bindingID)
+		require.Equal(t, retrieval.Mode(mode), prepared.mode)
+	}
+
+	// Explicit original_file binding cannot serve selected transcript chunks, so it falls back to lexical.
+	fallback, err := setup.Service.prepareSearch(SearchRequest{
+		Query: "telescope", Mode: "semantic", BindingID: kitBinding.Name, MediaSources: selected,
+	}, profile)
+	require.NoError(t, err)
+	require.Equal(t, retrieval.ModeLexical, fallback.mode)
+
+	// Unknown explicit binding stays ErrNotFound.
+	_, err = setup.Service.prepareSearch(SearchRequest{
+		Query: "telescope", Mode: "semantic", BindingID: "missing", MediaSources: selected,
+	}, profile)
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	// Also verify when rendition_chunk comes first and mediaFallbackBindings would otherwise swap it to kit.
+	profile.portable.Embeddings = []document.EmbeddingBindingV1{chunkBinding, kitBinding}
+	ordinarySwapped, err := setup.Service.prepareSearch(SearchRequest{Query: "telescope", Mode: "semantic"}, profile)
+	require.NoError(t, err)
+	require.Equal(t, kitBinding.Name, ordinarySwapped.bindingID)
+
+	selectedUnchanged, err := setup.Service.prepareSearch(SearchRequest{
+		Query: "telescope", Mode: "semantic", MediaSources: selected,
+	}, profile)
+	require.NoError(t, err)
+	require.Equal(t, chunkBinding.Name, selectedUnchanged.bindingID)
+	require.Equal(t, retrieval.ModeSemantic, selectedUnchanged.mode)
 }

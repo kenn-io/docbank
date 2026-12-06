@@ -1202,18 +1202,24 @@ func checkVectorIndexOrphanKitReclaimPostgres(t *testing.T) {
 
 // checkVectorIndexHalfvecOverflowPostgres verifies that valid retained L2
 // vectors whose magnitude exceeds pgvector halfvec range (65504) are classified
-// as ErrVectorIndexSpaceUnsupported instead of failing restore fatally.
+// as ErrVectorIndexSpaceUnsupported, that recording the unsupported outcome
+// clears VectorIndexPublicationPending until authoritative membership changes,
+// and that publishing valid membership clears the recorded row.
 func checkVectorIndexHalfvecOverflowPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	ctx := t.Context()
 	now := time.Now().UTC()
-	d := newVectorIndexDocuments(t, newPostgresQueryStore, 1)
+	d := newVectorIndexDocuments(t, newPostgresQueryStore, 2)
 	_, err := d.s.writeDB.ExecContext(ctx, `UPDATE embedding_vector_spaces SET metric=$1, normalization=$2 WHERE vector_space_id=$3`,
 		document.VectorMetricL2, document.VectorNormalizationNone, d.space)
 	require.NoError(t, err)
 	source, err := d.s.CaptureVectorIndexSource(ctx, d.space)
 	require.NoError(t, err)
+	pending, err := d.s.VectorIndexPublicationPending(ctx, d.space)
+	require.NoError(t, err)
+	require.True(t, pending, "unpublished in-dimension space must initially be pending")
+
 	claim, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, source.ManifestChecksum, "overflow", now, time.Hour)
 	require.NoError(t, err)
 	require.True(t, claimed)
@@ -1226,6 +1232,83 @@ func checkVectorIndexHalfvecOverflowPostgres(t *testing.T) {
 		Set:         document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: [][]float32{huge}},
 	}}, now)
 	require.ErrorIs(t, err, ErrVectorIndexSpaceUnsupported)
+
+	// Recording the unsupported outcome for this exact source manifest allows
+	// idle shutdown (VectorIndexPublicationPending becomes false).
+	require.NoError(t, d.s.RecordVectorIndexUnsupportedSpace(ctx, claim, err.Error(), now))
+	require.NoError(t, d.s.AbandonVectorIndexBuild(ctx, claim, now))
+	pending, err = d.s.VectorIndexPublicationPending(ctx, d.space)
+	require.NoError(t, err)
+	assert.False(t, pending, "recorded unsupported halfvec space must not stay pending for unchanged membership")
+
+	// Trashing the offending document changes source membership, which must
+	// immediately re-enable pending work and clear the recorded row once
+	// the remaining valid membership publishes.
+	var firstNodeID int64
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
+		JOIN content_versions cv ON cv.version_id=es.content_version_id
+		WHERE es.vector_set_id=$1`, d.rows[0].SetID).Scan(&firstNodeID))
+	_, _, err = d.s.Trash(ctx, firstNodeID, UnconditionalRev)
+	require.NoError(t, err)
+	pending, err = d.s.VectorIndexPublicationPending(ctx, d.space)
+	require.NoError(t, err)
+	assert.True(t, pending, "authoritative membership change must re-enable publication")
+
+	publishVectorIndexForTest(t, d.s, d.space, now.Add(time.Second), vectorIndexPublish{
+		Vectors: map[string][][]float32{d.rows[1].SetID: {vectorIndexQuery(1, 0)}},
+	})
+	var remaining int
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_index_unsupported_spaces WHERE vector_space_id=$1`, d.space).Scan(&remaining))
+	assert.Zero(t, remaining, "publishing a valid generation must clear vector_index_unsupported_spaces")
+}
+
+// checkVectorIndexBrowseSnapshotConsistency verifies that photo browsing's
+// withLexicalGenerationRead passes its active transaction through RowVectorsTx
+// (including PostgreSQL's ReadChunksTx) so concurrent in-place vector updates
+// do not drop vectors from the browsing snapshot.
+func checkVectorIndexBrowseSnapshotConsistency(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	d := newVectorIndexDocuments(t, newStore, 2)
+	gen := publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{
+		Vectors: map[string][][]float32{
+			d.rows[0].SetID: {vectorIndexQuery(1, 0)},
+			d.rows[1].SetID: {vectorIndexQuery(0, 1)},
+		},
+	})
+	var secondNodeID int64
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
+		JOIN content_versions cv ON cv.version_id=es.content_version_id
+		WHERE es.vector_set_id=$1`, d.rows[1].SetID).Scan(&secondNodeID))
+
+	err := d.s.withLexicalGenerationRead(ctx, func(q metadataQuerier, _ LexicalGeneration) error {
+		tx, ok := q.(*sql.Tx)
+		require.True(t, ok, "withLexicalGenerationRead must supply a *sql.Tx so RowVectorsTx stays in the browsing snapshot")
+		reader, err := d.s.openVectorReader(ctx, tx, map[string]string{d.space: gen.ID})
+		require.NoError(t, err)
+		require.Len(t, reader.indexes, 1)
+
+		// Concurrently trash row 1 and republish the generation in place
+		// (removing row 1 from both vector_index_sets and Kit's chunks) while
+		// the browsing transaction stays open.
+		_, _, trashErr := d.s.Trash(ctx, secondNodeID, UnconditionalRev)
+		require.NoError(t, trashErr)
+		publishVectorIndexForTest(t, d.s, d.space, now.Add(time.Second), vectorIndexPublish{
+			Owner:   "concurrent-browse-publisher",
+			Vectors: map[string][][]float32{d.rows[0].SetID: {vectorIndexQuery(1, 0)}},
+		})
+
+		// The browsing transaction must still see BOTH rows from its snapshot.
+		got, err := reader.indexes[0].RowVectorsTx(ctx, tx, d.rows)
+		require.NoError(t, err)
+		require.Len(t, got, 2, "RowVectorsTx inside withLexicalGenerationRead must read the browsing snapshot even after concurrent row removal")
+		require.Contains(t, got, d.rows[0])
+		require.Contains(t, got, d.rows[1])
+		return nil
+	})
+	require.NoError(t, err)
 }
 
 // TestVectorIndexUnleasedReclaimingRowVectorsAndOrphanKitReclaim verifies that:

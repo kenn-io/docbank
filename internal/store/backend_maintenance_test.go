@@ -96,6 +96,7 @@ var backendMaintenanceEffects = []backendMaintenance{
 	{"received package transitions", "package_import*.go", "received-packages contracts; Store fences leases and fills snapshot/completion once", `
  packages_transition_guard package_records_immutable_update
  package_labels_immutable_update package_import_receipts_immutable_update`},
+	{"document validity declarations", "supersession.go", "documents contracts exercise native writes and retained graph validation", ""},
 	{"batch tag receipts", "batch_tag.go", "organization contracts; committed receipts survive tag deletion", `batch_tag_receipts_immutable_update batch_tag_receipts_immutable_delete`},
 }
 

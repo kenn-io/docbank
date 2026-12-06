@@ -507,6 +507,8 @@ type Config struct {
 	ProcessingProfiles map[string]ProcessingProfileConfig `toml:"processing_profiles"`
 	Watches            []WatchConfig                      `toml:"watch"`
 
+	SuppliedMediaEmbeddingProfile string `toml:"supplied_media_embedding_profile"`
+
 	EffectiveProfiles map[string]ResolvedProcessingProfile `toml:"-"`
 }
 
@@ -846,6 +848,9 @@ func (c Config) Validate() error {
 	if err := validateProcessingProfiles(c); err != nil {
 		return err
 	}
+	if err := c.validateSuppliedMediaEmbeddingProfile(); err != nil {
+		return err
+	}
 	if err := validateMCPConfig(c); err != nil {
 		return err
 	}
@@ -999,6 +1004,8 @@ var environmentVariablePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 const (
 	MistralOCRAdapterContract      = mistral.DocumentAdapterContract
 	DoclingASRAdapterContract      = docling.ASRAdapterContract
+	DoclingASRM4AAdapterContract   = docling.ASRM4AAdapterContract
+	DoclingASRVideoAdapterContract = docling.ASRVideoAdapterContract
 	DoclingDocumentAdapterContract = docling.DocumentAdapterContract
 )
 
@@ -1176,13 +1183,18 @@ func validateRenditionProfileConfig(profile RenditionProfileConfig, prefix strin
 	if profile.MaxResponseBytes <= 0 || profile.MaxResponseBytes > 1<<30 {
 		return fmt.Errorf("%s max response bytes must be between 1 and %d", prefix, int64(1<<30))
 	}
-	if profile.AdapterContract == DoclingASRAdapterContract {
+	if profile.AdapterContract == DoclingASRAdapterContract || profile.AdapterContract == DoclingASRM4AAdapterContract || profile.AdapterContract == DoclingASRVideoAdapterContract || profile.AdapterContract == document.WorkerASRAdapter {
 		if _, err := document.NewEvidencePolicy(profile.MaxTranscriptChars); err != nil {
 			return fmt.Errorf("%s max_transcript_chars is invalid: %w", prefix, err)
 		}
 	}
-	if (profile.AdapterContract == DoclingDocumentAdapterContract || profile.AdapterContract == MistralOCRAdapterContract) && profile.MaxTranscriptChars != 0 {
+	if (profile.AdapterContract == DoclingDocumentAdapterContract || profile.AdapterContract == document.WorkerDocumentAdapter || profile.AdapterContract == MistralOCRAdapterContract) && profile.MaxTranscriptChars != 0 {
 		return fmt.Errorf("%s max_transcript_chars is only supported for ASR", prefix)
+	}
+	if profile.AdapterContract == document.WorkerDocumentAdapter || profile.AdapterContract == document.WorkerASRAdapter {
+		if profile.TrustBoundary != string(document.RenditionTrustOperatorNetwork) || profile.MaxDocumentBytes > 100<<20 || profile.MaxResponseBytes > 128<<20 || (profile.AdapterContract == document.WorkerDocumentAdapter && profile.MaxUnits > 200) {
+			return fmt.Errorf("%s worker requires operator_network, source <=100 MiB, result <=128 MiB and document units <=200", prefix)
+		}
 	}
 	if profile.Model != "" && profile.AdapterContract != vision.AdapterContract && profile.AdapterContract != vision.UnderstandingAdapterContract {
 		return fmt.Errorf("%s model is only supported for %s or %s", prefix, vision.AdapterContract, vision.UnderstandingAdapterContract)
@@ -1215,8 +1227,8 @@ func validateRenditionProfileConfig(profile RenditionProfileConfig, prefix strin
 
 func validateRenditionRuntimeConfig(profile RenditionProfileConfig, prefix string) error {
 	runtime := profile.Runtime
-	if profile.AdapterContract != DoclingASRAdapterContract && profile.AdapterContract != DoclingDocumentAdapterContract && profile.AdapterContract != MistralOCRAdapterContract && profile.AdapterContract != vision.AdapterContract && profile.AdapterContract != vision.UnderstandingAdapterContract {
-		return fmt.Errorf("%s runtime is supported only for %s, %s, %s, %s, or %s", prefix, DoclingASRAdapterContract, DoclingDocumentAdapterContract, MistralOCRAdapterContract, vision.AdapterContract, vision.UnderstandingAdapterContract)
+	if profile.AdapterContract != DoclingASRAdapterContract && profile.AdapterContract != DoclingASRM4AAdapterContract && profile.AdapterContract != DoclingASRVideoAdapterContract && profile.AdapterContract != DoclingDocumentAdapterContract && profile.AdapterContract != MistralOCRAdapterContract && profile.AdapterContract != vision.AdapterContract && profile.AdapterContract != vision.UnderstandingAdapterContract && profile.AdapterContract != document.WorkerDocumentAdapter && profile.AdapterContract != document.WorkerASRAdapter {
+		return fmt.Errorf("%s runtime is supported only for %s, %s, %s, %s, %s, %s, %s, %s, or %s", prefix, DoclingASRAdapterContract, DoclingASRM4AAdapterContract, DoclingASRVideoAdapterContract, DoclingDocumentAdapterContract, MistralOCRAdapterContract, vision.AdapterContract, vision.UnderstandingAdapterContract, document.WorkerDocumentAdapter, document.WorkerASRAdapter)
 	}
 	if profile.AdapterContract == MistralOCRAdapterContract {
 		return validateMistralRuntime(profile, prefix)
@@ -1242,7 +1254,7 @@ func validateRenditionRuntimeConfig(profile RenditionProfileConfig, prefix strin
 		if profile.DiscloseFilename || len(profile.RequestedArtifacts) != 1 || profile.RequestedArtifacts[0] != string(document.EvidenceArtifactStructured) || profile.MaxResponseBytes > vision.MaxResponseBytes {
 			return fmt.Errorf("%s vision requires a withheld filename, structured evidence, and at most 1 MiB response", prefix)
 		}
-	case DoclingASRAdapterContract:
+	case DoclingASRAdapterContract, DoclingASRM4AAdapterContract, DoclingASRVideoAdapterContract, document.WorkerASRAdapter:
 		if len(profile.RequestedArtifacts) != 1 || profile.RequestedArtifacts[0] != string(document.EvidenceArtifactTranscript) {
 			return fmt.Errorf("%s runtime requires exactly the transcript artifact role", prefix)
 		}
@@ -1821,6 +1833,37 @@ func (c BackupConfig) ValidateSchedule() error {
 	}
 	if c.Interval.Std() > 0 && (c.Repo == "" || c.KeepLast < 1) {
 		return errors.New("[backup] repo and positive keep_last are required when interval is enabled")
+	}
+	return nil
+}
+
+func (c Config) validateSuppliedMediaEmbeddingProfile() error {
+	name := c.SuppliedMediaEmbeddingProfile
+	if name == "" {
+		return nil
+	}
+	if strings.TrimSpace(name) != name || strings.TrimSpace(name) == "" {
+		return fmt.Errorf("supplied_media_embedding_profile %q must not have surrounding whitespace", name)
+	}
+	switch name {
+	case "supplied-transcript", "supplied-captions", "pdf-text", LocalFacesProfile:
+		return fmt.Errorf("supplied_media_embedding_profile %q cannot reference a built-in profile", name)
+	case LocalTextProfile:
+		if _, ok := c.ProcessingProfiles[LocalTextProfile]; !ok {
+			return nil
+		}
+	}
+	profile, err := c.ProcessingProfile(name)
+	if err != nil {
+		return fmt.Errorf("supplied_media_embedding_profile: %w", err)
+	}
+	if len(profile.Document.Embeddings) == 0 {
+		return fmt.Errorf("supplied_media_embedding_profile %q has no embedding bindings", name)
+	}
+	for _, binding := range profile.Document.Embeddings {
+		if binding.InputKind != document.EmbeddingInputRenditionChunk {
+			return fmt.Errorf("supplied_media_embedding_profile %q requires rendition_chunk bindings", name)
+		}
 	}
 	return nil
 }

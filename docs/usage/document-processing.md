@@ -112,8 +112,11 @@ To set up local text search in the web app:
 A successful built-in setup in the web app or CLI records the choice for other
 tools on this computer that share the built-in server. If another tool recorded
 that choice, Docbank installs any missing shared files and starts indexing at
-its next launch without saving a vault setup. If setup fails, choose **Turn on**
-to try again. Existing configured providers keep their settings.
+its next launch without saving a vault setup. If another tool recorded an
+embedding server and listed Docbank among the apps that use it, Docbank indexes
+through that server at its next launch instead, and **Search by meaning** shows
+the server's address. If setup fails, choose **Turn on** to try again. Existing
+configured providers keep their settings and win over both shared choices.
 
 For other processing, configure a profile along with its referenced rendition,
 embedding, and retrieval profiles, then pick a name listed by
@@ -863,6 +866,15 @@ Docling. Track the returned job with `processing status <job-id>`. Once it
 completes, the retained Markdown is available through the rendition read API and
 lexical search, while the original bytes stay unchanged. PDF output can retain
 exact page locations; other supported formats report degraded provenance.
+
+To convert on a separate machine with durable recovery, select a
+[conversion worker profile](conversion-worker.md#route-a-docbank-profile-to-the-worker)
+instead. It uses the same plan, consent, and build steps for PDF, PPTX, XLSX,
+PNG, and JPEG. If the worker accepts a file and then reports a retryable
+failure, such as Docling refusing its backend key, the job ends `failed` with
+`provider_task_failed`, and the CLI says the worker kept the file. Correct the
+worker's backend key or restore Docling, then build again; see
+[Recover a failed conversion](conversion-worker.md#recover-a-failed-conversion).
 
 ## Convert PDFs with Mistral OCR
 

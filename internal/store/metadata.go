@@ -333,7 +333,7 @@ var (
 // extracted text keep their backup-scoped exporters.
 var coreMetadataTables = []metadataRecordCodec{
 	nodeMetadata, contentVersionMetadata, ingestMetadata, provenanceMetadata, watchSourceMetadata, pushSourceMetadata,
-	tagMetadata, nodeTagMetadata, visualPreviewHeadMetadata, collectionLabelMetadata,
+	tagMetadata, nodeTagMetadata, supersessionMetadata, effectiveWindowMetadata, visualPreviewHeadMetadata, collectionLabelMetadata,
 	provenanceVersionBindingMetadata, savedQueryMetadata, savedQueryRunImportMetadata,
 	termReportHistoryImportMetadata, batchTagReceiptMetadata,
 	newMetadataTable(metadataTable[metadataBlob]{record: metadataBlob{Type: "blob"}, table: "blobs",
@@ -472,6 +472,10 @@ func (layout metadataSourceLayout) hasPersons() bool {
 
 func (layout metadataSourceLayout) hasPushSources() bool {
 	return layout.schemaVersion >= pushSourcesStorageSchemaVersion
+}
+
+func (layout metadataSourceLayout) hasSupersessions() bool {
+	return layout.schemaVersion >= supersessionStorageSchemaVersion
 }
 
 func exportMetadataSnapshot(ctx context.Context, tx metadataQuerier, w io.Writer) error {
@@ -623,6 +627,11 @@ func exportMetadataSnapshotWithVaultIdentity(
 	}
 	if err := nodeTagMetadata.export(ctx, tx, write); err != nil {
 		return err
+	}
+	if layout.hasSupersessions() {
+		if err := exportMetadataTables(ctx, tx, write, []metadataRecordCodec{supersessionMetadata, effectiveWindowMetadata}); err != nil {
+			return err
+		}
 	}
 	if layout.hasPostV3Metadata() {
 		if err := batchTagReceiptMetadata.export(ctx, tx, write); err != nil {
@@ -1112,7 +1121,8 @@ var metadataPristineStateTables = []string{
 	"document_events", "document_event_actors", "document_event_primaries", "document_event_builds",
 	"document_event_dirty", "document_event_attempts", "text_extraction_queue", "text_searchable_versions",
 	"vector_index_generations", "vector_index_heads", "vector_index_sets", "vector_index_build_jobs",
-	"vector_index_reader_leases", "vector_index_unavailable_coverage", "vector_store_generations",
+	"vector_index_reader_leases", "vector_index_unavailable_coverage", "vector_index_unsupported_spaces",
+	"vector_store_generations",
 	"vector_store_chunks", "vector_store_stamps", "rendition_blob_staging", "derivative_blob_purge_pending",
 	"derivative_pack_purge_pending", "document_people_generations", "document_people_heads",
 	"document_people_builds", "document_people", "package_preflights", "media_sources",
@@ -1675,6 +1685,20 @@ func validateMetadataStateWithVaultIdentity(
 	}
 	if err := validateUUIDv4(vaultID); err != nil {
 		return fmt.Errorf("invalid vault identity: %w", err)
+	}
+	if layout.hasSupersessions() {
+		if err := validateSupersessionMetadata(ctx, tx); err != nil {
+			return err
+		}
+		active, err := auditAuthorityActiveTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if active {
+			if err := requireNoValidityDeclarations(ctx, tx); err != nil {
+				return err
+			}
+		}
 	}
 	if err := validateMetadataRelations(ctx, tx); err != nil {
 		return err

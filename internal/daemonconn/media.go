@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/processing"
 )
 
 type MediaOccurrenceOptions struct {
@@ -335,6 +336,9 @@ func validateMediaReceipt(receipt api.MediaReceipt, operationID string, err erro
 func validateMediaTranscript(
 	transcript api.MediaTranscript, sourceID, sourceVersionID, contentVersionID string,
 ) error {
+	if transcript.ContractVersion != processing.MediaTranscriptReadContractV1 {
+		return errors.New("daemon returned an unsupported media transcript contract")
+	}
 	if transcript.VaultUID == "" || transcript.SourceID != sourceID ||
 		transcript.SourceVersionID != sourceVersionID || transcript.ContentVersionID != contentVersionID {
 		return errors.New("daemon returned an invalid media transcript identity")
@@ -361,7 +365,9 @@ func validateMediaTranscript(
 		return nil
 	}
 	evidence := transcript.Transcript
-	if evidence == nil || evidence.BuildID == "" {
+	if evidence == nil || evidence.BuildID == "" ||
+		evidence.ProfileFingerprint == "" || evidence.EvidenceChecksum == "" ||
+		(evidence.SpeechState != "complete" && evidence.SpeechState != "partial") {
 		return errors.New("daemon returned an invalid ready media transcript")
 	}
 	switch {

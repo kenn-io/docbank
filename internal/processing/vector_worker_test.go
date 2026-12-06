@@ -338,6 +338,7 @@ type fakeIndexCatalog struct {
 	readStarted, allowRead  chan struct{}
 	readCalls, publishCalls int
 	recordedUnavailable     []UnavailableVectorCoverage
+	recordedUnsupported     map[string]string
 }
 
 func newIndexCatalogFixture(t *testing.T) (*fakeIndexCatalog, string) {
@@ -640,7 +641,22 @@ func (c *fakeIndexCatalog) ReclaimVectorIndexGenerations(context.Context, time.T
 }
 
 func (c *fakeIndexCatalog) ReplaceVectorIndexUnavailableCoverage(_ context.Context, coverage []UnavailableVectorCoverage) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.recordedUnavailable = append([]UnavailableVectorCoverage(nil), coverage...)
+	return nil
+}
+
+func (c *fakeIndexCatalog) RecordVectorIndexUnsupportedSpace(_ context.Context, claim store.VectorIndexBuildClaim, _ string, at time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.requireClaim(claim, at); err != nil {
+		return err
+	}
+	if c.recordedUnsupported == nil {
+		c.recordedUnsupported = map[string]string{}
+	}
+	c.recordedUnsupported[claim.VectorSpaceID] = claim.SourceManifestChecksum
 	return nil
 }
 
@@ -753,6 +769,40 @@ func TestIndexWorkerScanRecoversWhenMissingPayloadReturns(t *testing.T) {
 	require.Empty(t, catalog.recordedUnavailable, "recovered coverage must clear the unavailable report")
 }
 
+func TestIndexWorkerUnavailablePayloadAllowsIdle(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		catalog, space := newIndexCatalogFixture(t)
+		payloadHash := catalog.sources[space].Members[0].PayloadBlobHash
+		catalog.unavailable[payloadHash] = true
+		worker := newIndexWorkerForTest(t, catalog)
+		worker.idleDelay = time.Minute
+		supervisor := jobs.New(t.Context(), nil)
+		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
+		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
+		time.Sleep(30 * time.Minute)
+		synctest.Wait()
+		catalog.mu.Lock()
+		reads := catalog.readCalls
+		unavailableCount := len(catalog.recordedUnavailable)
+		catalog.mu.Unlock()
+		require.Greater(t, reads, 1)
+		require.Equal(t, 1, unavailableCount)
+		require.GreaterOrEqual(t, supervisor.WorkIdleFor(), 30*time.Minute, "unavailable payload polls must allow the idle timeout")
+		catalog.mu.Lock()
+		delete(catalog.unavailable, payloadHash)
+		catalog.mu.Unlock()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		catalog.mu.Lock()
+		activeGen, hasActive := catalog.active[space]
+		catalog.mu.Unlock()
+		require.True(t, hasActive)
+		require.NotEmpty(t, activeGen.ID)
+		require.Zero(t, supervisor.WorkIdleFor(), "a successful rebuild resets the idle window")
+	})
+}
+
 type retryAbandonIndexCatalog struct {
 	*fakeIndexCatalog
 
@@ -859,6 +909,9 @@ func TestIndexWorkerScanDoesNotChurnUnsupportedSpace(t *testing.T) {
 
 	require.NoError(t, worker.scan(ctx))
 	assert.Contains(t, catalog.active, okSpace)
+	assert.Equal(t, catalog.sources[wideSpace].ManifestChecksum, catalog.recordedUnsupported[wideSpace],
+		"unsupported space must record its source manifest checksum for pending-work checks")
+	assert.NotContains(t, catalog.recordedUnsupported, okSpace)
 	firstClaims := catalog.claim.FencingToken
 	assert.Equal(t, int64(2), firstClaims, "first scan should claim okSpace and wideSpace once each")
 

@@ -284,6 +284,24 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	rec.Metadata[metaProtocolVersion] = "130" // Before document date queries.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without document date queries must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status and stop must discover the older daemon")
+	rec.Metadata[metaProtocolVersion] = "131" // Older protocol before 132.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 131 daemons must be replaced")
+	rec.Metadata[metaProtocolVersion] = "132" // Before document facts routes and people facts freshness.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 132 daemons without document facts routes must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 132 daemons")
+	rec.Metadata[metaProtocolVersion] = "133" // Before the transcript response contract.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without the transcript response contract must be replaced")
+	rec.Metadata[metaProtocolVersion] = "134" // Before document validity declaration routes.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 134 daemons without validity declaration routes must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 134 daemons")
+	rec.Metadata[metaProtocolVersion] = "135" // Before document validity in search.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 135 daemons without document validity search must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 135 daemons")
+	rec.Metadata[metaProtocolVersion] = "136" // Before selected semantic search.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 136 daemons without selected semantic search must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 136 daemons")
+	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
+	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"
 	assert.False(t, discoverOptions(true).Accept(rec, info), "an incompatible protocol must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see incompatible daemons")
@@ -491,9 +509,9 @@ func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	rec.Address = strings.TrimPrefix(server.URL, "http://")
-	// Protocol 119 ignores original-content ranges, even with the same dev version.
+	// Protocol 135 has no document validity search fields, even with the same dev version.
 	rec.Metadata[MetaExplicitStart] = "true"
-	rec.Metadata[metaProtocolVersion] = "119"
+	rec.Metadata[metaProtocolVersion] = "135"
 	_, err := RuntimeStore(root).Write(rec)
 	require.NoError(t, err)
 	result, err := ensureDaemon(t.Context(), root, false,

@@ -93,8 +93,8 @@ sibling `/agents/integration.md` URL.
 To match a transcript back to a particular recording, such as an audio message,
 send `media_sources` to `POST /api/v1/search`. Each selector names `source_id`,
 `source_version_id`, and `content_version_id`, and you include its content
-version in the request's `fence`. Use `lexical` or `auto` mode without
-reranking. The
+version in the request's `fence`. Use `lexical`, `auto`, `semantic`, or
+`hybrid` mode without reranking. The
 [search API reference](../architecture/http-api.md#coverage-and-source-fenced-search)
 defines the selector limits and optional supplied-input restrictions.
 
@@ -104,6 +104,21 @@ the selected recording. Docbank selects the covering transcripts before ranking
 and applying limits, and removed or changed recordings leave coverage
 incomplete without crowding out valid matches. Read the exact transcript below
 to verify the evidence's build and supplied-input identity.
+
+For semantic or hybrid retrieval, the requested profile must already have
+embedded the selected transcripts through ordinary processing; search never
+processes media or grants consent. Supplied transcripts have no embeddings
+unless [`supplied_media_embedding_profile`](../configuration.md#embedding-workers-and-credentials)
+names a donor profile. Semantic evidence has `kind: "embedding"` with its input,
+generation, set, and vector-space identities, and no `segment_id`. Its excerpt
+and timing come from the embedding input. When a hybrid result also has lexical
+evidence, use the lexical excerpt and timing.
+
+When the selected builds have no embeddings, the search returns word matches
+with `actual_mode: "lexical"` and a `semantic_unavailable` degradation, and
+coverage stays incomplete. If selected embeddings exist while the vector index
+is still catching up or stale, the route still returns `409 index_unavailable`
+or `409 stale_index` so clients can retry.
 
 ## Read an exact media transcript
 
@@ -117,10 +132,11 @@ curl --fail-with-body --get \
   "$DOCBANK_URL/api/v1/media/sources/<source-id>/versions/<source-version-id>/transcript"
 ```
 
-Check `evidence_state` before using `transcript`. Only `ready` includes text,
-while `pending`, `unavailable`, and `stale` contain no transcript. The response
-keeps `coverage_state` and `operation_state` separate. Timed units carry
-`time_span` with `start_ms` and `end_ms`, and untimed units omit it. The
+Accept only `contract_version: "media-transcript-read/v1"`. Check
+`evidence_state` before using `transcript`. Only `ready` includes text, while
+`pending`, `unavailable`, and `stale` contain no transcript. The response keeps
+`coverage_state` and `operation_state` separate. Timed units carry `time_span`
+with `start_ms` and `end_ms`, and untimed units omit it. The
 equivalent CLI command is:
 
 ```bash
@@ -130,9 +146,20 @@ docbank media transcript SOURCE_ID \
 ```
 
 Before attributing a search excerpt, compare `transcript.build_id` with the
-search evidence's `build_id`. For supplied text, also compare
+search evidence's `build_id`. When a supplied input is bound, also compare
 `transcript.supplied_input_id` with your original import receipt's
-`supplied_input_id`.
+`supplied_input_id`. Bind the response's vault and media IDs, `node_id`,
+`source_sha256`, `profile_fingerprint`, and `evidence_checksum` to the
+recording. Require `artifact_sha256` when the application needs the retained
+transcript's exact identity; it is absent when the profile did not retain a
+typed artifact. Use `speech_state` to assess speech readiness. Supplied
+transcript artifacts report `partial`, including timed captions even without a
+bound input.
+
+Replace cached text when the build or a bound hash changes. Invalidate text and
+its derived search data when the recording is replaced or trashed, its source is
+revoked, or the tuple becomes unreadable. Re-read the current transcript before
+publishing cached evidence; a failed retry can leave the earlier build ready.
 
 ## Recover a lost recording-link reply
 
@@ -589,6 +616,10 @@ color labels, stays silent, while keyword changes using existing tags emit
 display choices, and hide or unhide operations stay silent. Events carry node
 identity and revision, and an API key can observe file nodes belonging to hidden
 photos. Browser sessions cannot read this feed.
+
+Replacement declarations and effective-window edits stay silent. The feed
+cannot synchronize a validity cache. Read document validity again when you
+need a current answer. Trash and restore still publish their ordinary events.
 
 Email inventory selection and a new terminal body result each emit an event,
 including when a body changes from pending to unavailable. Republishing the

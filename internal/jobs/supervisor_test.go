@@ -108,6 +108,53 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
 
+func TestWorkingCountsOnlyReportedBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		steps := make(chan int)
+		release := make(chan struct{})
+		require.NoError(t, s.Start("paused", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }))
+		require.NoError(t, s.Start("worker", func(ctx context.Context) error {
+			for step := range steps {
+				switch step {
+				case 1:
+					ReportBusy(ctx, true)
+				case 2:
+					ReportBusy(ctx, false)
+				case 3:
+					ReportIdle(ctx, false)
+				}
+			}
+			ReportBusy(ctx, true)
+			<-release
+			panic("synthetic worker panic")
+		}))
+		synctest.Wait()
+		require.Positive(t, s.WorkIdleFor())
+		steps <- 1
+		synctest.Wait()
+		require.Zero(t, s.WorkIdleFor())
+		steps <- 2
+		synctest.Wait()
+		require.Zero(t, s.WorkIdleFor())
+		time.Sleep(time.Nanosecond)
+		idleAfterWork := s.WorkIdleFor()
+		require.Positive(t, idleAfterWork)
+		steps <- 1
+		steps <- 3
+		synctest.Wait()
+		require.Equal(t, idleAfterWork, s.WorkIdleFor())
+		close(steps)
+		synctest.Wait()
+		require.Zero(t, s.WorkIdleFor())
+		close(release)
+		synctest.Wait()
+		require.Equal(t, idleAfterWork, s.WorkIdleFor())
+		require.Equal(t, StatusFailed, s.Snapshot()[1].Status)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
 func TestSupervisorReportsErrorSummary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t.Context(), discardLogger())

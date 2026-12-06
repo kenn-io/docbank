@@ -18,9 +18,14 @@ const requiredMetadata = [
   "og:description",
   "og:url",
   "og:site_name",
+  "og:image",
+  "og:image:width",
+  "og:image:height",
+  "og:image:alt",
   "twitter:card",
   "twitter:title",
   "twitter:description",
+  "twitter:image",
 ];
 
 
@@ -238,6 +243,18 @@ export async function verifySite({ site, sources }) {
       }
       if (parsed.metadata.get("og:url") !== expectedCanonical) {
         errors.push(`${relative}: og:url does not match its route`);
+      }
+    }
+    for (const key of ["og:image", "twitter:image"]) {
+      const imageUrl = parsed.metadata.get(key);
+      if (!imageUrl) continue;
+      if (!imageUrl.startsWith(`${canonicalOrigin}/`)) {
+        errors.push(`${relative}: ${key} must be an absolute ${canonicalOrigin}/ URL: ${imageUrl}`);
+        continue;
+      }
+      const target = targetForUrl(site, relative, imageUrl);
+      if (!target || target.error || !fileSet.has(target.relative)) {
+        errors.push(`${relative}: broken ${key} URL ${imageUrl}`);
       }
     }
     if (/fonts\.(?:googleapis|gstatic)\.com/i.test(contents)) {

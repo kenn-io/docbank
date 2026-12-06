@@ -444,6 +444,19 @@ split operation IDs make retries replayable; if you omit one, the CLI generates
 it and prints it to stderr before sending the request. A split needs at least
 one identity, assertion, assignment, or external UID.
 
+## docbank document dates and people
+
+Not in the latest release yet.
+
+```sh
+docbank document dates <path-or-id> [--json] [--full]
+docbank document people <path-or-id> [--json] [--full]
+```
+
+Read current date claims or people; dates also show diagnostics.
+Use `--full` to include sensitive claims and `--json` for structured output.
+A locked Hidden photo returns HTTP 404; these commands do not unlock Hidden.
+
 ## docbank document stat
 
 ```
@@ -644,6 +657,33 @@ accepted hashes.
 See [Push a folder to another daemon](usage/pushing.md) for connection setup,
 source identity, version retention, import collections, traversal limits, and
 switching from a daemon-owned watch without re-uploading unchanged files.
+
+## docbank document validity
+
+Not in the latest release yet.
+
+```text
+docbank document supersede <path-or-id> --replaces <path-or-id> [--note <text>] [--remove]
+docbank document effective <path-or-id> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--clear]
+docbank document validity <path-or-id> [--as-of YYYY-MM-DD] [--json]
+```
+
+Declare or remove a replacement, set or clear an inclusive effective window,
+and inspect a document's standing on a date. Select nodes by absolute virtual
+path or `id:<positive-decimal>`. The CLI resolves paths to stable node IDs before
+sending an edit. Use IDs to remove a link or clear a window on a trashed file.
+Declaring a link requires both files to be live. `supersede` checks the
+predecessor's revision and names the predecessor in its receipt.
+
+Omit `--note` to keep an existing note, or pass `--note ""` to clear it.
+`--remove` cannot be combined with `--note`. When setting a window, supply at
+least one date. The CLI keeps the current value of any omitted end. To reopen
+one end, use `--clear` and then set the date for the other end. `--clear` cannot
+be combined with either date flag.
+
+Plain `validity` output includes each link's nonempty note after its node ID.
+`validity --json` prints the full validity response.
+See [Document validity](usage/organizing.md#document-validity).
 
 ## docbank document provenance
 
@@ -1300,9 +1340,13 @@ OK search count=1 query="renewal terms" mode=lexical degraded=false truncated=fa
 
 ### Processing search
 
+Not in the latest release yet: `--as-of`.
+
 ```
-docbank search <query> --mode <lexical|semantic|hybrid|auto> --profile <name> --source-version <uuid> [--source-version <uuid>...] [--binding <name>] [--limit <n>] [--rerank] [--explain] [--agent | --json]
+docbank search <query> --mode <lexical|semantic|hybrid|auto> --profile <name> --source-version <uuid> [--source-version <uuid>...] [--binding <name>] [--limit <n>] [--rerank] [--as-of YYYY-MM-DD] [--explain] [--agent | --json]
 ```
+
+`--as-of YYYY-MM-DD` evaluates document validity on that date; omission uses today. Processing search ranks documents in force first before applying the result limit and shows reasons in the PATH column. Only live replacements within the search scope count. Automatic hybrid search accepts the same flag and returns an error if it cannot honor it. See [Search by effective date](usage/search.md#search-by-effective-date) for candidate bounds and ordinary lexical behavior.
 
 Search retained processing results for the source versions you list. That set
 is the source fence: results come only from those versions. You must pass
@@ -2165,8 +2209,16 @@ version flags are required so a newer recording cannot be accepted by accident.
 The JSON result keeps `evidence_state`, `coverage_state`, and `operation_state`
 separate, and only a `ready` evidence state includes transcript units. Units
 keep an optional `time_span` and speaker, and the origin identifies supplied
-versus generated evidence. Ready transcripts include `build_id`, and supplied
-transcripts also include `supplied_input_id`. See
+versus generated evidence. Ready transcripts include `build_id`,
+`profile_fingerprint`, `evidence_checksum`, and a retained `artifact_sha256`
+when available. The `media-transcript-read/v1` envelope also binds `node_id`
+and original `source_sha256`. Generated timed speech can report
+`speech_state: "complete"` while overall evidence is partial because it omits
+non-speech sounds. Supplied transcripts, including timed captions, always report
+`speech_state: "partial"` as provenance; this does not assert missing speech. A
+provider-reported partial-success build also reports partial speech. Empty or
+failed speech recognition is never empty success. Supplied transcripts also
+include `supplied_input_id`. See
 [how to verify search attribution](agents/integration.md#read-an-exact-media-transcript).
 
 The CLI reads remote references from `--reference-file PATH`, or from stdin

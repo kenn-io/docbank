@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -78,6 +79,68 @@ func (r *workerBlobReaderStub) OpenStreamContext(
 ) (packstore.VerifiedReadCloser, int64, error) {
 	r.calls.Add(1)
 	return nil, 0, errors.New("unexpected blob read")
+}
+
+type failingTextCatalog struct {
+	*store.Store
+
+	seedAttempts atomic.Int32
+	failScan     atomic.Bool
+}
+
+func (c *failingTextCatalog) SeedTextExtractionQueueBatched(ctx context.Context, name string, version int64, batchSize int, mutate func(context.Context, func() error) error) error {
+	if c.seedAttempts.Add(1) == 1 {
+		return errors.New("disk full")
+	}
+	return c.Store.SeedTextExtractionQueueBatched(ctx, name, version, batchSize, mutate)
+}
+
+func (c *failingTextCatalog) PendingTextExtractions(ctx context.Context, limit int) ([]store.ExtractionCandidate, error) {
+	if c.failScan.Swap(false) {
+		return nil, errors.New("disk full")
+	}
+	return c.Store.PendingTextExtractions(ctx, limit)
+}
+
+func TestWorkerRecoversFromCatalogErrors(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := store.Open(t.Context(), filepath.Join(dir, "docbank.db"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, s.Close()) }()
+		blobs, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, blobs.Close()) }()
+		catalog := &failingTextCatalog{Store: s}
+		worker, err := NewTextExtractWorker(catalog, blobs, nil)
+		require.NoError(t, err)
+		worker.interval = time.Second
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("text", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		synctest.Wait()
+		assert.Contains(t, supervisor.Snapshot()[0].Error, "disk full")
+		assert.Equal(t, jobs.StatusRunning, supervisor.Snapshot()[0].Status)
+		time.Sleep(worker.interval)
+		synctest.Wait()
+		catalog.failScan.Store(true)
+		time.Sleep(worker.interval)
+		synctest.Wait()
+		assert.Contains(t, supervisor.Snapshot()[0].Error, "disk full")
+		assert.Equal(t, jobs.StatusRunning, supervisor.Snapshot()[0].Status)
+		hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("recoverable nebula"))
+		require.NoError(t, err)
+		_, err = s.CreateFile(t.Context(), s.RootID(), "notes.txt", hash, size, "text/plain")
+		require.NoError(t, err)
+		time.Sleep(worker.interval)
+		synctest.Wait()
+		hits, _, err := s.SearchPage(t.Context(), "nebula", 10)
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		require.Equal(t, int32(2), catalog.seedAttempts.Load())
+		assert.Empty(t, supervisor.Snapshot()[0].Error)
+	})
 }
 
 func TestWorkerRunsStartupSeedThroughMutationGate(t *testing.T) {

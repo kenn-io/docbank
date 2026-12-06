@@ -71,8 +71,9 @@ type Store struct {
 // by this binary. It is intentionally independent of metadata JSONL's logical
 // format version: physical schema changes can rebuild through the same logical
 // format without changing that portable contract.
-const currentStorageSchemaVersion = 49
+const currentStorageSchemaVersion = 50
 const auditEventSequenceStorageSchemaVersion = 46
+const supersessionStorageSchemaVersion = 49
 const photoSuggestionsStorageSchemaVersion = 43
 const photoFaceDetectionStorageSchemaVersion = 43
 
@@ -457,14 +458,73 @@ var (
 // and its writer observe the same revision. A reopened Store starts unsettled.
 func (s *Store) WriteRevision() uint64 { return s.writeRevision.Load() }
 
+func preserveCanceledDBError(ctx context.Context, err error) error {
+	return pgschema.PreserveCanceledDBError(ctx, err)
+}
+
 // withReadTx runs a consistent snapshot without reserving the writer.
-func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) (retErr error) {
+	defer func() {
+		retErr = preserveCanceledDBError(ctx, retErr)
+	}()
+	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning read transaction: %w", err)
 	}
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil && !errors.Is(closeErr, sql.ErrConnDone) {
+			retErr = errors.Join(retErr, closeErr)
+		}
+	}()
+	opts := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
+	var tx *sql.Tx
+	if s.postgresSchema != "" {
+		// Let cancellation reach BEGIN's network I/O, then detach it so we own
+		// rollback completion before returning the connection to the pool.
+		beginCtx, cancelBegin := context.WithCancel(context.WithoutCancel(ctx))
+		defer cancelBegin()
+		beginCancelled := make(chan struct{})
+		stopBeginCancel := context.AfterFunc(ctx, func() {
+			cancelBegin()
+			close(beginCancelled)
+		})
+		tx, err = conn.BeginTx(beginCtx, opts)
+		if !stopBeginCancel() {
+			<-beginCancelled
+		}
+	} else {
+		// SQLite BEGIN DEFERRED takes no lock and performs no network I/O.
+		// Detaching BeginTx's context keeps database/sql's Tx.awaitDone from
+		// rolling back and closing a SQLite connection after withReadTx returns.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("beginning read transaction: %w", err)
+		}
+		tx, err = conn.BeginTx(context.WithoutCancel(ctx), opts)
+	}
+	if err != nil {
+		return fmt.Errorf("beginning read transaction: %w", err)
+	}
+	rollbackDone := make(chan struct{})
+	var rollbackErr error
+	stopRollback := context.AfterFunc(ctx, func() {
+		rollbackErr = tx.Rollback()
+		close(rollbackDone)
+	})
+	defer func() {
+		if !stopRollback() {
+			<-rollbackDone
+			if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+				retErr = errors.Join(retErr, rollbackErr)
+			}
+		}
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			retErr = errors.Join(retErr, err)
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -491,11 +551,10 @@ func (s *Store) withBookkeepingTx(ctx context.Context, fn func(tx *sql.Tx) error
 
 func (s *Store) storageTx(ctx context.Context, counts bool, fn func(tx *sql.Tx) error) (retErr error) {
 	defer func() {
-		// Cancellation may roll back before the callback or Commit observes it.
-		// Preserve cancellation alongside ErrTxDone.
-		if errors.Is(retErr, sql.ErrTxDone) && ctx.Err() != nil {
-			retErr = errors.Join(ctx.Err(), retErr)
-		}
+		// Cancellation may roll back or drop a driver connection before the
+		// callback or Commit observes it. Preserve cancellation alongside
+		// transaction and connection errors without masking unrelated failures.
+		retErr = pgschema.PreserveCanceledDBError(ctx, retErr)
 	}()
 	conn, err := s.writeDB.Conn(ctx)
 	if err != nil {

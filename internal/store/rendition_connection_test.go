@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,7 +36,7 @@ func checkRenditionConnectionFailurePostgres(t *testing.T) {
 			require.NoError(t, err)
 			var config *pgx.ConnConfig
 			err = conn.Raw(func(raw any) error {
-				pg, ok := raw.(*stdlib.Conn)
+				pg, ok := raw.(interface{ Conn() *pgx.Conn })
 				if !ok {
 					return fmt.Errorf("unexpected PostgreSQL connection %T", raw)
 				}
@@ -69,7 +68,7 @@ func checkRenditionConnectionFailurePostgres(t *testing.T) {
 				}
 				return &renditionLostResponseConn{Conn: conn, drop: &dropResponse}, nil
 			}
-			writer := stdlib.OpenDB(*config)
+			writer := openPostgresDB(*config)
 			t.Cleanup(func() { require.NoError(t, writer.Close()) })
 			s.writeDB = writer
 			if failure == "waiter selection" {

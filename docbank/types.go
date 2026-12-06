@@ -76,6 +76,10 @@ type DocumentPeopleCoverage struct {
 // implementations. Secrets remain inside the provider values; profiles and
 // plans contain only immutable non-secret identity.
 type ProcessingOptions struct {
+	// SuppliedMediaEmbeddingProfile copies only chunk embedding bindings and
+	// runtimes from this configured profile into built-in supplied-transcript.
+	// Empty preserves the lexical-only default. Captions are not affected.
+	SuppliedMediaEmbeddingProfile string
 	// MediaMaxBytes lowers the streaming media source ceiling. Zero defaults to
 	// 4 GiB; values above 4 GiB or below zero are rejected.
 	MediaMaxBytes int64
@@ -191,16 +195,24 @@ type MediaTranscriptUnit struct {
 }
 
 type MediaTranscriptEvidence struct {
-	BuildID         string
-	SuppliedInputID string
-	Origin          string
-	Completeness    string
-	Truncated       bool
-	HasOmissions    bool
-	Units           []MediaTranscriptUnit
+	ProfileFingerprint string
+	EvidenceChecksum   string
+	ArtifactSHA256     string
+	SpeechState        string
+	Language           string
+	BuildID            string
+	SuppliedInputID    string
+	Origin             string
+	Completeness       string
+	Truncated          bool
+	HasOmissions       bool
+	Units              []MediaTranscriptUnit
 }
 
 type MediaTranscript struct {
+	ContractVersion  string
+	NodeID           int64
+	SourceSHA256     string
 	VaultUID         string
 	SourceID         string
 	SourceVersionID  string
@@ -452,6 +464,7 @@ const (
 )
 
 type DocumentSearchRequest struct {
+	AsOf         string                        `json:"as_of,omitzero"`
 	MediaSources []DocumentMediaSourceSelector `json:"media_sources,omitzero"`
 	Query        string                        `json:"query"`
 	Mode         DocumentSearchMode            `json:"mode"`
@@ -502,7 +515,21 @@ type DocumentSearchTrace struct {
 	Count int    `json:"count"`
 }
 
+type DocumentResultValidity struct {
+	EffectiveFrom string                      `json:"effective_from,omitzero"`
+	EffectiveTo   string                      `json:"effective_to,omitzero"`
+	State         string                      `json:"state"`
+	SupersededBy  []DocumentValiditySuccessor `json:"superseded_by"`
+}
+
+type DocumentValiditySuccessor struct {
+	EffectiveFrom string `json:"effective_from,omitzero"`
+	NodeID        int64  `json:"node_id"`
+	Path          string `json:"path"`
+}
+
 type DocumentSearchResult struct {
+	Validity         *DocumentResultValidity     `json:"validity,omitzero"`
 	VaultUID         string                      `json:"vault_uid"`
 	NodeID           int64                       `json:"node_id"`
 	ContentVersionID string                      `json:"content_version_id"`
@@ -532,6 +559,7 @@ type DocumentMediaSelection struct {
 }
 
 type DocumentSearchReport struct {
+	AsOf                 string                   `json:"as_of"`
 	MediaSelections      []DocumentMediaSelection `json:"media_selections,omitzero"`
 	MediaSourceSelection bool                     `json:"media_source_selection,omitzero"`
 	RequestedMode        DocumentSearchMode       `json:"requested_mode"`

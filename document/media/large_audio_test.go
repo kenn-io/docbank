@@ -120,3 +120,45 @@ func TestAudioFourGiBPolicyKeepsDocumentBounds(t *testing.T) {
 	_, err = media.InspectCapability(t.Context(), bytes.NewReader(raw), policy)
 	require.ErrorContains(t, err, "source byte bounds")
 }
+
+func TestInspectMP4AudioTrackStreaming(t *testing.T) {
+	t.Parallel()
+	const size int64 = 64 << 10
+	hash := sha256.New()
+	_, err := io.Copy(hash, mediatest.SizedMP4Video(size))
+	require.NoError(t, err)
+	policy := inspectionPolicy(mediatest.WAV(), "phone.mp4", "video/mp4")
+	policy.ExpectedBytes, policy.MaxSourceBytes = size, size
+	policy.ExpectedSHA256 = hex.EncodeToString(hash.Sum(nil))
+	policy.MaxDurationMS, policy.VideoAudioTrack = 300000, true
+	record, err := media.InspectCapability(t.Context(), mediatest.SizedMP4Video(size), policy)
+	require.NoError(t, err)
+	require.True(t, record.Eligible, record.Reason)
+	require.Equal(t, "video", record.MediaFamily)
+	require.Equal(t, size, record.SourceBytes)
+	policy.VideoAudioTrack = false
+	record, err = media.InspectCapability(t.Context(), mediatest.SizedMP4Video(size), policy)
+	require.NoError(t, err)
+	require.False(t, record.Eligible, "visual inspection retains its own bounds")
+}
+
+func BenchmarkInspectMP4AudioTrack(b *testing.B) {
+	const size int64 = 64 << 20
+	hash := sha256.New()
+	_, err := io.Copy(hash, mediatest.SizedMP4Video(size))
+	require.NoError(b, err)
+	policy := inspectionPolicy(mediatest.WAV(), "phone.mp4", "video/mp4")
+	policy.ExpectedBytes, policy.MaxSourceBytes = size, size
+	policy.ExpectedSHA256 = hex.EncodeToString(hash.Sum(nil))
+	policy.MaxDurationMS, policy.VideoAudioTrack = 300000, true
+	previous := debug.SetMemoryLimit(64 << 20)
+	defer debug.SetMemoryLimit(previous)
+	b.SetBytes(size)
+	b.ReportAllocs()
+	for b.Loop() {
+		record, err := media.InspectCapability(b.Context(), mediatest.SizedMP4Video(size), policy)
+		require.NoError(b, err)
+		require.True(b, record.Eligible, record.Reason)
+		require.Equal(b, size, record.SourceBytes)
+	}
+}

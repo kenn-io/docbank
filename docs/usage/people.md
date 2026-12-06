@@ -11,6 +11,28 @@ list, search, create, rename, retire, merge, and split these records with the
 daemon API or CLI, and MCP can find and read them. Whenever you edit an existing
 person, you pass the revision returned by the preceding read.
 
+## Read a document's people
+
+Not in the latest release yet: `docbank document people <path-or-id>`.
+
+You can also use `GET /api/v1/versions/{version_id}/people`. Only API keys can use
+`disclosure=full`; safe reads omit Bcc and unsupported provisional people.
+
+People reads stay pending until dates and the first people result are ready.
+Pending or failed reads withhold derived
+people and unresolved names but retain operator assertions. While Hidden is
+locked, a Hidden photo's facts return HTTP 404, even with an API key. Unlock
+Hidden in the browser or send a Hidden unlock cookie over HTTP to read them;
+the CLI and MCP do not unlock Hidden.
+
+Each unresolved source occurrence includes its evidence kind and ID and any
+available candidate IDs. The table groups repeated labels with the same role.
+Use `--json` for the individual occurrences and candidate IDs.
+
+After a person split moves an assertion, a name-only occurrence from an older
+link decision can appear as unresolved alongside the assertion's new owner. The
+saved decision identifies the previous owner and role.
+
 ## People in Photos
 
 To browse the people in your visible photos, open **Photos → People**. The grid

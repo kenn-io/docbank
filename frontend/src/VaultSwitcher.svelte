@@ -21,6 +21,7 @@
     providersError = null,
     activeHosted,
     activeVaultName = "",
+    open = $bindable(false),
     onselectlocal,
     onselecthosted,
     ondiscover,
@@ -31,13 +32,12 @@
     providersError?: HostedBlockingProblem | null;
     activeHosted: HostedVaultRoute | null;
     activeVaultName?: string;
+    open?: boolean;
     onselectlocal: () => void;
     onselecthosted: (provider: ProviderSummary, vaultID: string, vaultName: string) => void;
     ondiscover: (providerName: string, force?: boolean) => void;
     onretryproviders?: () => void;
   } = $props();
-
-  let open = $state(false);
 
   const showProvidersError = $derived(
     Boolean(providersError && providersError.code !== "hosted_browser_disabled"),

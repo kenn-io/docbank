@@ -283,7 +283,7 @@ func checkDerivativePlanSnapshotPostgres(t *testing.T) {
 	require.NoError(t, err)
 	var config *pgx.ConnConfig
 	err = conn.Raw(func(c any) error {
-		pgConn, ok := c.(*stdlib.Conn)
+		pgConn, ok := c.(interface{ Conn() *pgx.Conn })
 		require.True(t, ok)
 		config = pgConn.Conn().Config().Copy()
 		return nil

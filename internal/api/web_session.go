@@ -310,6 +310,14 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		return r.Method == http.MethodGet && err == nil &&
 			(len(values) == 0 || len(values) == 1 && len(values["source_id"]) == 1 && invalid == nil)
 	}
+	if id, ok := versionFactsPath(r.URL.Path); ok {
+		values, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || r.Method != http.MethodGet || !validPageJobPathID(id) {
+			return false
+		}
+		disclosure := values.Get("disclosure")
+		return len(values) == 0 || len(values) == 1 && len(values["disclosure"]) == 1 && (disclosure == "safe" || disclosure == "full")
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/redaction/") {
 		return redactionBrowserRequestAllowed(r)
 	}
@@ -614,7 +622,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		return r.URL.RawQuery == ""
 	}
 	switch path {
-	case "/api/v1/path", "/api/v1/search",
+	case "/api/v1/path", "/api/v1/search", "/api/v1/search/highlights",
 		"/api/v1/audit/status", "/api/v1/audit/history", "/api/v1/jobs",
 		"/api/v1/storage", "/api/v1/tags", "/api/v1/processing/profiles",
 		"/api/v1/coverage":

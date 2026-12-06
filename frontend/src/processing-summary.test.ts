@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   consentLabel,
+  ineligibleSentence,
   keptSentence,
   processingPurpose,
   purposeLabels,
@@ -23,8 +24,36 @@ describe("processing summary", () => {
     expect(whereSentences(hosted)).toEqual([
       "Sends this file and its name to Docling (docling.example.com).",
     ]);
+    const worker = plan("worker", {
+      flow: [
+        hop({
+          provider_id: "docbank.conversion-worker-v1",
+          trust_boundary: "operator_network",
+          runtime_disclosure: {
+            ...doclingHop.runtime_disclosure,
+            endpoint: "http://127.0.0.1:5002",
+          },
+        }),
+      ],
+    });
+    expect(whereSentences(worker)).toEqual([
+      "Sends this file to the worker on your network (127.0.0.1:5002).",
+    ]);
+    const otherDocbank = plan("other", {
+      flow: [hop({ ...worker.flow[0], provider_id: "docbank.other-v1" })],
+    });
+    expect(whereSentences(otherDocbank)[0]).not.toContain("the worker");
     expect(consentLabel("docling", hosted)).toBe(
       "Allow “docling” to send documents from this vault to Docling",
+    );
+  });
+
+  it("says why a profile can't process a file", () => {
+    expect(ineligibleSentence("worker_audio_duration_exceeded")).toBe(
+      "This recording is longer than one hour, the most this worker accepts.",
+    );
+    expect(ineligibleSentence("unbounded_media_family")).toBe(
+      "This profile can't process this file (unbounded media family).",
     );
   });
 

@@ -345,3 +345,68 @@ func checkEmbeddedContent(t *testing.T, vault *Vault, path string, nodeID int64,
 	require.Equal(t, nodeID, content.Node.ID)
 	require.Equal(t, want, string(data))
 }
+
+type cancelOnQueryTracer struct {
+	match   string
+	once    sync.Once
+	reached chan struct{}
+}
+
+func (tr *cancelOnQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, tr.match) {
+		tr.once.Do(func() {
+			close(tr.reached)
+			<-ctx.Done()
+		})
+	}
+	return ctx
+}
+
+func (*cancelOnQueryTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Close cancels background workers while they may be inside a read transaction.
+// pgx/v5/stdlib translates a pre-send context cancellation into driver.ErrBadConn,
+// which database/sql returns directly inside a transaction instead of retrying.
+// Close must still treat that canceled query as a clean shutdown rather than a
+// worker failure.
+func TestCloseVaultDuringBackgroundReadTxPostgres(t *testing.T) {
+	t.Parallel()
+	ownerDB, owner := pgtest.NewDatabase(t)
+	ctx := t.Context()
+	catalog := PostgresCatalog{Schema: "documents", SchemaOwner: owner}
+	root := filepath.Join(t.TempDir(), "vault")
+	release := pgtest.ReserveSchemaInstall(t)
+	_, err := InitializePostgres(ctx, ownerDB, catalog, root)
+	release()
+	require.NoError(t, err)
+	runtime := pgstoretest.RuntimeConfig(t, ownerDB, catalog.schemaConfig())
+
+	vault, err := OpenPostgres(ctx, Config{Root: root}, catalog, runtime)
+	require.NoError(t, err)
+	const payload = "A retained document\n"
+	_, err = vault.Create(ctx, "/notes.txt", strings.NewReader(payload), CreateOptions{
+		MediaType: "text/plain", Expected: contentIdentity([]byte(payload)),
+	})
+	require.NoError(t, err)
+	require.NoError(t, vault.Close())
+
+	// Clear derived extraction state so reopening must run the suppression check.
+	schema := pgx.Identifier{catalog.Schema}.Sanitize()
+	_, err = ownerDB.ExecContext(ctx, "DELETE FROM "+schema+".text_searchable_versions")
+	require.NoError(t, err)
+	_, err = ownerDB.ExecContext(ctx, "DELETE FROM "+schema+".extracted_text")
+	require.NoError(t, err)
+
+	tracer := &cancelOnQueryTracer{match: "derivative_purge_suppressions", reached: make(chan struct{})}
+	tracedRuntime := runtime.Copy()
+	tracedRuntime.Tracer = tracer
+	reopened, err := OpenPostgres(ctx, Config{Root: root}, catalog, tracedRuntime)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	select {
+	case <-tracer.reached:
+	case <-ctx.Done():
+		t.Fatal("background text extraction did not reach suppression query before test context ended")
+	}
+	require.NoError(t, reopened.Close())
+}

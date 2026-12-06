@@ -444,6 +444,7 @@ func SearchNeedsQuery(query string, opts SearchOptions) bool {
 // such as tag edits leave its evidence valid; each evidence item states what
 // it depends on.
 type SearchCandidateIdentity struct {
+	BuildID          string
 	NodeID           int64
 	ContentVersionID string
 	Evidence         []SearchEvidenceIdentity
@@ -452,8 +453,10 @@ type SearchCandidateIdentity struct {
 // SearchCoverageSnapshot is the current semantic coverage captured with the
 // final candidate/evidence fence.
 type SearchCoverageSnapshot struct {
-	ScopedDocuments   int
-	CompleteDocuments int
+	// Populated only for exact selected-build searches, in the same snapshot.
+	CompleteContentVersionIDs []string
+	ScopedDocuments           int
+	CompleteDocuments         int
 }
 
 // SearchCandidateRevalidation returns allowed candidates and, when semantic
@@ -491,6 +494,7 @@ type SearchEvidenceIdentity struct {
 }
 
 type searchCandidateRevalidationJSON struct {
+	BuildID          string                   `json:"-"`
 	NodeID           int64                    `json:"node_id"`
 	ContentVersionID string                   `json:"version_id"`
 	Evidence         []SearchEvidenceIdentity `json:"evidence"`
@@ -573,12 +577,25 @@ func (s *Store) RevalidateSearchCandidates(ctx context.Context, candidates []Sea
 				return errors.New("semantic search evidence does not match coverage authority")
 			}
 			semanticSpace = expectedSpace
-			scoped, complete, coverageErr := s.semanticSearchCoverageTx(ctx, tx,
-				semanticProfileFingerprint, semanticBindingID, binding.InputKind, semanticSpace, normalized)
-			if coverageErr != nil {
-				return coverageErr
+			if len(normalized.SelectedBuilds) != 0 {
+				scoped, coverageErr := s.liveSearchScopeCount(ctx, tx, normalized)
+				if coverageErr != nil {
+					return coverageErr
+				}
+				versions, coverageErr := s.selectedSemanticCompleteVersionsTx(ctx, tx,
+					semanticProfileFingerprint, semanticBindingID, binding.InputKind, semanticSpace, normalized)
+				if coverageErr != nil {
+					return coverageErr
+				}
+				result.Coverage = &SearchCoverageSnapshot{ScopedDocuments: scoped, CompleteDocuments: len(versions), CompleteContentVersionIDs: versions}
+			} else {
+				scoped, complete, coverageErr := s.semanticSearchCoverageTx(ctx, tx,
+					semanticProfileFingerprint, semanticBindingID, binding.InputKind, semanticSpace, normalized)
+				if coverageErr != nil {
+					return coverageErr
+				}
+				result.Coverage = &SearchCoverageSnapshot{ScopedDocuments: scoped, CompleteDocuments: complete}
 			}
-			result.Coverage = &SearchCoverageSnapshot{ScopedDocuments: scoped, CompleteDocuments: complete}
 		} else if semanticSpace != "" {
 			return errors.New("semantic search evidence lacks coverage authority")
 		}
@@ -621,8 +638,16 @@ func (s *Store) RevalidateSearchCandidates(ctx context.Context, candidates []Sea
 				return ErrVectorIndexSourceStale
 			}
 		}
-		args := slices.Concat([]any{string(encoded)}, filterArgs, normalized.photoLexical.args, []any{semanticProfileFingerprint, semanticBindingID})
-		rows, queryErr := tx.QueryContext(ctx, searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL, normalized, s.postgresSchema != "", 1+len(filterArgs)+len(normalized.photoLexical.args)), args...)
+		var selectedArgs []any
+		if len(normalized.SelectedBuilds) != 0 {
+			selected, marshalErr := json.Marshal(normalized.SelectedBuilds)
+			if marshalErr != nil {
+				return marshalErr
+			}
+			selectedArgs = []any{string(selected)}
+		}
+		args := slices.Concat([]any{string(encoded)}, filterArgs, selectedArgs, normalized.photoLexical.args, []any{semanticProfileFingerprint, semanticBindingID})
+		rows, queryErr := tx.QueryContext(ctx, searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL, normalized, s.postgresSchema != "", 1+len(filterArgs), len(normalized.photoLexical.args)), args...)
 		if queryErr != nil {
 			return queryErr
 		}
@@ -675,7 +700,7 @@ func searchEvidenceTextSQL(postgres bool, key string) string {
 	return "json_extract(evidence.value,'$." + key + "')"
 }
 
-func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts SearchOptions, postgres bool, offset int) string {
+func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts SearchOptions, postgres bool, filterEnd, photoArgCount int) string {
 	text := func(key string) string { return searchEvidenceTextSQL(postgres, key) }
 	requested := `SELECT CAST(key AS INTEGER) AS position,
                    CAST(json_extract(value,'$.node_id') AS INTEGER) AS node_id,
@@ -685,6 +710,19 @@ func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts
 	array := func(expression string) string { return "json_each(" + expression + ")" }
 	staleName := "source.current_name IS NOT " + text("node_name")
 	input := text("input_id")
+	selectedEvidenceSQL := ""
+	selectedArgCount := 0
+	if len(opts.SelectedBuilds) != 0 {
+		selectedArgCount = 1
+		if postgres {
+			selectedEvidenceSQL = ` OR (source.version_id,COALESCE(` + text("build_id") + `,'')) NOT IN (
+   SELECT value->>'content_version_id',value->>'build_id' FROM json_array_elements($` + strconv.Itoa(filterEnd+1) + `::json)) `
+		} else {
+			selectedEvidenceSQL = ` OR (source.version_id,COALESCE(json_extract(evidence.value,'$.build_id'),'')) NOT IN (
+   SELECT json_extract(value,'$.content_version_id'),json_extract(value,'$.build_id') FROM json_each(?)) `
+		}
+	}
+	offset := filterEnd + selectedArgCount + photoArgCount
 	profile, binding := "?", "?"
 	if postgres {
 		requested = `SELECT ordinality-1 AS position,
@@ -725,7 +763,7 @@ func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts
 			SELECT 1 FROM ` + array("scoped.evidence") + ` evidence
 			LEFT JOIN live source ON source.node_id=CAST(` + text("node_id") + ` AS BIGINT)
 			 AND source.version_id=` + text("version_id") + `
-			WHERE source.node_id IS NULL OR (` + differentSourceSQL + `) OR CASE ` + text("kind") + `
+			WHERE source.node_id IS NULL OR (` + differentSourceSQL + `)` + selectedEvidenceSQL + ` OR CASE ` + text("kind") + `
 			WHEN 'node_name' THEN ` + staleName + `
 			WHEN 'content_blob' THEN NOT (
 				COALESCE(` + text("blob_hash") + `,'')<>'' AND
@@ -747,6 +785,10 @@ func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts
 				 AND eh.input_kind=` + text("input_kind") + `
 				 AND es.profile_fingerprint=` + profile + ` AND es.binding_id=` + binding + `
 				 AND es.input_generation_id=` + text("input_generation_id") + `
+				 AND (COALESCE(` + text("build_id") + `,'')='' OR EXISTS (
+				  SELECT 1 FROM rendition_attachments selected_ra
+				  WHERE selected_ra.attachment_id=eig.attachment_id
+				   AND selected_ra.build_id=` + text("build_id") + `))
 				 AND evr.input_id=` + input + `
 				 AND (es.input_kind='original_file' OR (es.input_kind='image' AND ` + currentImageEmbeddingSQL("es.content_version_id", "eig.evidence_fingerprint") + `) OR (es.input_kind='rendition_chunk' AND ` + currentRenditionChunkAuthoritySQL + `)))
 			ELSE TRUE END
@@ -912,12 +954,47 @@ func (s *Store) semanticSearchAuthorityFence(ctx context.Context, profileFingerp
 func (s *Store) semanticANNRowsForSourceTx(ctx context.Context, tx metadataQuerier, profile, binding string,
 	kind document.EmbeddingInputKind, space string, opts SearchOptions,
 ) ([]vectorindex.RowIdentity, bool, error) {
-	filterSQL, _ := searchFilterSQL(opts, s.postgresSchema != "", 0)
+	filterSQL, _ := semanticSearchFilterSQL(opts, s.postgresSchema != "", 0)
 	if filterSQL == "" && !opts.CollapsesPhotoDuplicates() {
 		return nil, true, nil
 	}
 	rows, err := s.semanticANNRowsTx(ctx, tx, profile, binding, kind, space, opts)
 	return rows, false, err
+}
+
+// SelectedSemanticRowsAvailable checks the same exact profile/build row
+// allowlist used for ANN scoring, before a selected-media query needs egress.
+func (s *Store) SelectedSemanticRowsAvailable(ctx context.Context, profile, binding string, opts SearchOptions) (bool, error) {
+	if len(opts.SelectedBuilds) == 0 {
+		return false, ErrInvalidProcessingSourceFence
+	}
+	if err := validateCatalogSHA256(profile, "embedding processing profile fingerprint"); err != nil {
+		return false, err
+	}
+	if err := validateEmbeddingCatalogText(binding, "embedding binding ID"); err != nil {
+		return false, err
+	}
+	normalized, err := s.NormalizeSearchOptions(ctx, opts)
+	if err != nil {
+		return false, err
+	}
+	available := false
+	err = s.withSearchOptionsTx(ctx, normalized, func(tx *sql.Tx, scope SearchOptions) error {
+		selected, fingerprints, err := embeddingProfileBindingAuthority(ctx, tx, profile, binding)
+		if errors.Is(err, ErrNotFound) && fingerprints.Profile == "" {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		space := scope.VectorSpaceID
+		if space == "" {
+			space = fingerprints.VectorSpace[binding]
+		}
+		return s.scanSemanticRowsLimit(ctx, tx, profile, binding, selected.InputKind, space,
+			scope, nil, len(scope.ContentVersionIDs) != 0, false, true,
+			func(semanticEligibilityKey, int64, string) { available = true })
+	})
+	return available, err
 }
 
 // semanticANNRowsTx reads eligible rows in the requested scope for SearchRows.
@@ -983,6 +1060,102 @@ func currentEmbeddingHeadsSQL() string {
 		JOIN embedding_input_generations eig ON eig.generation_id=es.input_generation_id
 		WHERE n.kind='file' AND n.trashed_at IS NULL
 		  AND (es.input_kind='original_file' OR (es.input_kind='image' AND ` + currentImageEmbeddingSQL("es.content_version_id", "eig.evidence_fingerprint") + `) OR (es.input_kind='rendition_chunk' AND ` + currentRenditionChunkAuthoritySQL + `))`
+}
+
+// semanticSearchFilterSQL fences retained embedding inputs to exact selected
+// builds before ANN scoring and candidate reduction. It deliberately retains
+// the ordinary profile/binding/current-rendition predicates.
+func semanticSearchFilterSQL(opts SearchOptions, postgres bool, offset int) (string, []any) {
+	selected := opts.SelectedBuilds
+	opts.SelectedBuilds = nil
+	filter, args := searchFilterSQL(opts, postgres, offset)
+	if len(selected) == 0 {
+		return filter, args
+	}
+	encoded, err := json.Marshal(selected)
+	if err != nil {
+		panic(err)
+	}
+	param := "?"
+	if postgres {
+		param = "$" + strconv.Itoa(offset+len(args)+1)
+	}
+	if postgres {
+		filter += ` AND es.input_kind='rendition_chunk' AND (es.content_version_id,eig.attachment_id) IN (
+  SELECT selected.value->>'content_version_id',selected_ra.attachment_id
+  FROM json_array_elements(` + param + `::json) AS selected(value) JOIN rendition_attachments selected_ra
+   ON selected_ra.build_id=selected.value->>'build_id'
+   AND selected_ra.content_version_id=selected.value->>'content_version_id')`
+	} else {
+		filter += ` AND es.input_kind='rendition_chunk' AND (es.content_version_id,eig.attachment_id) IN (
+  SELECT json_extract(selected.value,'$.content_version_id'),selected_ra.attachment_id
+  FROM json_each(` + param + `) selected JOIN rendition_attachments selected_ra
+   ON selected_ra.build_id=json_extract(selected.value,'$.build_id')
+   AND selected_ra.content_version_id=json_extract(selected.value,'$.content_version_id'))`
+	}
+	return filter, append(args, string(encoded))
+}
+
+func (s *Store) selectedSemanticCompleteVersionsTx(ctx context.Context, tx metadataQuerier, profileFingerprint, bindingID string,
+	inputKind document.EmbeddingInputKind, vectorSpaceID string, opts SearchOptions,
+) (_ []string, retErr error) {
+	postgres := s.postgresSchema != ""
+	encoded, err := json.Marshal(opts.SelectedBuilds)
+	if err != nil {
+		return nil, err
+	}
+	scope := opts
+	scope.SelectedBuilds = nil
+	filterSQL, filterArgs := searchFilterSQL(scope, postgres, 5)
+	// A content version is complete only when every selected build for that
+	// version matches the same build and has a current chunk embedding head.
+	selectedCTE := `WITH selected_builds AS MATERIALIZED (
+  SELECT json_extract(value,'$.content_version_id') AS version_id,
+   MIN(json_extract(value,'$.build_id')) AS build_id
+  FROM json_each($1)
+  GROUP BY version_id
+  HAVING MIN(json_extract(value,'$.build_id'))=MAX(json_extract(value,'$.build_id'))
+ ) `
+	if postgres {
+		selectedCTE = `WITH selected_builds AS MATERIALIZED (
+  SELECT value->>'content_version_id' AS version_id,
+   MIN(value->>'build_id') AS build_id
+  FROM json_array_elements($1::json)
+  GROUP BY value->>'content_version_id'
+  HAVING MIN(value->>'build_id')=MAX(value->>'build_id')
+ ) `
+	}
+	args := slices.Concat([]any{string(encoded), profileFingerprint, bindingID, inputKind, vectorSpaceID}, filterArgs)
+	rows, err := tx.QueryContext(ctx, selectedCTE+`SELECT DISTINCT cv.version_id
+  FROM selected_builds selected
+  JOIN content_versions cv ON cv.version_id=selected.version_id
+  JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
+  JOIN rendition_attachments selected_ra
+   ON selected_ra.content_version_id=selected.version_id AND selected_ra.build_id=selected.build_id
+  JOIN embedding_heads eh ON eh.content_version_id=cv.version_id
+  JOIN embedding_sets es ON es.embedding_set_id=eh.embedding_set_id
+   AND es.content_version_id=eh.content_version_id AND es.binding_id=eh.binding_id
+   AND es.input_kind=eh.input_kind AND es.vector_space_id=eh.vector_space_id
+   AND es.profile_fingerprint=eh.profile_fingerprint
+  JOIN embedding_input_generations eig ON eig.generation_id=es.input_generation_id
+   AND eig.attachment_id=selected_ra.attachment_id
+  WHERE n.kind='file' AND n.trashed_at IS NULL
+   AND eh.profile_fingerprint=$2 AND eh.binding_id=$3 AND eh.input_kind=$4 AND eh.vector_space_id=$5
+   AND es.input_kind='rendition_chunk' AND `+currentRenditionChunkAuthoritySQL+` `+filterSQL+`
+  ORDER BY cv.version_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
+	result := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		result = append(result, id)
+	}
+	return result, rows.Err()
 }
 
 func (s *Store) semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier, profileFingerprint, bindingID string,
@@ -1186,10 +1359,17 @@ func semanticMembershipSQL(driver string, offset int) string {
 func (s *Store) scanSemanticRows(ctx context.Context, tx metadataQuerier, profile, binding string,
 	kind document.EmbeddingInputKind, space string, opts SearchOptions,
 	blobHashes []string, versionFence, representativeOrder bool, visit func(semanticEligibilityKey, int64, string),
+) error {
+	return s.scanSemanticRowsLimit(ctx, tx, profile, binding, kind, space, opts, blobHashes, versionFence, representativeOrder, false, visit)
+}
+
+func (s *Store) scanSemanticRowsLimit(ctx context.Context, tx metadataQuerier, profile, binding string,
+	kind document.EmbeddingInputKind, space string, opts SearchOptions,
+	blobHashes []string, versionFence, representativeOrder, firstOnly bool, visit func(semanticEligibilityKey, int64, string),
 ) (retErr error) {
 	postgres := s.postgresSchema != ""
 	driver := `FROM embedding_sets es`
-	filterSQL, filterArgs := searchFilterSQL(opts, postgres, 4)
+	filterSQL, filterArgs := semanticSearchFilterSQL(opts, postgres, 4)
 	prefix := ""
 	var args []any
 	if blobHashes != nil {
@@ -1205,9 +1385,27 @@ func (s *Store) scanSemanticRows(ctx context.Context, tx metadataQuerier, profil
             JOIN content_versions cv_key ON cv_key.blob_hash=k.value
             JOIN embedding_sets es ON es.content_version_id=cv_key.version_id`
 		}
-		filterSQL, filterArgs = searchFilterSQL(opts, postgres, 5)
+		filterSQL, filterArgs = semanticSearchFilterSQL(opts, postgres, 5)
+	} else if len(opts.SelectedBuilds) != 0 {
+		encoded, err := json.Marshal(opts.SelectedBuilds)
+		if err != nil {
+			return err
+		}
+		args = append(args, string(encoded))
+		join := "CROSS JOIN"
+		index := " INDEXED BY embedding_sets_content_version"
+		prefix = `WITH scoped_versions AS MATERIALIZED (
+   SELECT DISTINCT json_extract(value,'$.content_version_id') AS version_id FROM json_each($1)) `
+		if postgres {
+			join, index = "JOIN", ""
+			prefix = `WITH scoped_versions AS MATERIALIZED (
+   SELECT DISTINCT value->>'content_version_id' AS version_id FROM json_array_elements($1::json)) `
+		}
+		driver = `FROM scoped_versions scope ` + join + ` embedding_sets es` + index + `
+   ON es.content_version_id=scope.version_id`
+		filterSQL, filterArgs = semanticSearchFilterSQL(opts, postgres, 5)
 	} else if versionFence {
-		filterSQL, filterArgs = searchFilterSQL(opts, postgres, 0)
+		filterSQL, filterArgs = semanticSearchFilterSQL(opts, postgres, 0)
 		join := "CROSS JOIN"
 		index := " INDEXED BY embedding_sets_content_version"
 		if postgres {
@@ -1229,6 +1427,9 @@ func (s *Store) scanSemanticRows(ctx context.Context, tx metadataQuerier, profil
 	order := ""
 	if representativeOrder {
 		order = " ORDER BY cv.blob_hash," + DuplicateRepresentativeOrder
+	}
+	if firstOnly {
+		order += " LIMIT 1"
 	}
 	rows, err := tx.QueryContext(ctx, prefix+`SELECT evr.vector_set_id,evr.input_id,evr.checksum,n.id AS node_id,cv.blob_hash `+
 		semanticMembershipSQL(driver, offset)+filterSQL+order, args...)
@@ -1262,7 +1463,7 @@ func (s *Store) loadSemanticMemberships(ctx context.Context, tx metadataQuerier,
 	if err != nil {
 		return nil, err
 	}
-	filterSQL, filterArgs := searchFilterSQL(opts, postgres, 5)
+	filterSQL, filterArgs := semanticSearchFilterSQL(opts, postgres, 5)
 	dialect := metadataJSONDialect{postgres}
 	driver := `FROM json_each($1) k CROSS JOIN embedding_sets es INDEXED BY embedding_sets_vector_set ON es.vector_set_id=json_extract(k.value,'$.VectorSetID')`
 	inputSQL := dialect.text("k.value", "InputID")
@@ -2148,56 +2349,33 @@ func (s *Store) acquireLexicalGeneration(
 func (s *Store) withLexicalGenerationRead(
 	ctx context.Context, fn func(queryer metadataQuerier, generation LexicalGeneration) error,
 ) (retErr error) {
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("acquiring lexical generation connection: %w", err)
-	}
-	active := false
 	var lease *LexicalGenerationLease
 	defer func() {
-		if active {
-			// Roll back even when ctx is canceled so the pooled connection is clean.
-			_, err := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-			retErr = errors.Join(retErr, err)
-		}
 		if lease != nil {
 			retErr = errors.Join(retErr, lease.Release())
 		}
-		retErr = errors.Join(retErr, conn.Close())
 	}()
-	begin := "BEGIN DEFERRED"
-	if s.postgresSchema != "" {
-		begin = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-	}
-	if _, err := conn.ExecContext(ctx, begin); err != nil {
-		return fmt.Errorf("starting lexical generation read: %w", err)
-	}
-	active = true
-	lease, err = s.acquireLexicalGeneration(ctx, conn)
-	if errors.Is(err, ErrNotFound) {
-		generationID, generationErr := collectionGenerationTx(ctx, conn)
-		if generationErr != nil {
-			return generationErr
+	return s.withReadTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		lease, err = s.acquireLexicalGeneration(ctx, tx)
+		if errors.Is(err, ErrNotFound) {
+			generationID, generationErr := collectionGenerationTx(ctx, tx)
+			if generationErr != nil {
+				return generationErr
+			}
+			if generationID != "" {
+				return errors.New("lexical generation changed inside one read snapshot")
+			}
+			lease = nil
+		} else if err != nil {
+			return err
 		}
-		if generationID != "" {
-			return errors.New("lexical generation changed inside one read snapshot")
+		var generation LexicalGeneration
+		if lease != nil {
+			generation = lease.Generation
 		}
-		lease = nil
-	} else if err != nil {
-		return err
-	}
-	var generation LexicalGeneration
-	if lease != nil {
-		generation = lease.Generation
-	}
-	if err := fn(conn, generation); err != nil {
-		return err
-	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return fmt.Errorf("committing lexical generation read: %w", err)
-	}
-	active = false
-	return nil
+		return fn(tx, generation)
+	})
 }
 
 // Release removes this lease's generation root. Repeated release is safe.
@@ -3232,6 +3410,18 @@ func searchFilterSQL(opts SearchOptions, postgres bool, offset int) (string, []a
 	if opts.photoFilter.sql != "" {
 		clauses = append(clauses, `AND n.id IN (`+opts.photoFilter.sql+`)`)
 		args = append(args, opts.photoFilter.args...)
+	}
+	if len(opts.SelectedBuilds) != 0 {
+		encoded, err := json.Marshal(opts.SelectedBuilds)
+		if err != nil {
+			panic(err)
+		}
+		if postgres {
+			clauses = append(clauses, `AND cv.version_id IN (SELECT value->>'content_version_id' FROM json_array_elements(`+parameter()+`::json))`)
+		} else {
+			clauses = append(clauses, `AND cv.version_id IN (SELECT json_extract(value,'$.content_version_id') FROM json_each(`+parameter()+`))`)
+		}
+		args = append(args, string(encoded))
 	}
 	if len(opts.ContentVersionIDs) != 0 {
 		encoded, err := json.Marshal(opts.ContentVersionIDs)

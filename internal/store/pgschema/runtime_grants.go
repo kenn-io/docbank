@@ -15,7 +15,8 @@ import (
 var runtimeGrantsSQL string
 
 // GrantRuntime applies catalog access for a dedicated runtime login.
-func GrantRuntime(ctx context.Context, db *sql.DB, c Config, role string) error {
+func GrantRuntime(ctx context.Context, db *sql.DB, c Config, role string) (retErr error) {
+	defer func() { retErr = PreserveCanceledDBError(ctx, retErr) }()
 	if err := c.Validate(); err != nil {
 		return err
 	}

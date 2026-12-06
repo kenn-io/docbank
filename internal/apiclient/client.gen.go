@@ -6491,6 +6491,99 @@ func (c *Client) ReplaceNodeContent(ctx context.Context, options *ReplaceNodeCon
 	return responseParser(ctx, resp)
 }
 
+// DeleteEffectiveWindow Clear a document effective window
+func (c *Client) DeleteEffectiveWindow(ctx context.Context, options *DeleteEffectiveWindowRequestOptions, reqEditors ...runtime.RequestEditorFn) (*DeleteEffectiveWindowResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/nodes/{id}/effective-window",
+		Method:     "DELETE",
+		Options:    options,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*DeleteEffectiveWindowResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(DeleteEffectiveWindowResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "DeleteEffectiveWindowResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[DeleteEffectiveWindowErrorResponse](resp, "DeleteEffectiveWindowErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/nodes/{id}/effective-window")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// PutEffectiveWindow Set a document effective window
+func (c *Client) PutEffectiveWindow(ctx context.Context, options *PutEffectiveWindowRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PutEffectiveWindowResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/nodes/{id}/effective-window",
+		Method:      "PUT",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*PutEffectiveWindowResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(PutEffectiveWindowResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "PutEffectiveWindowResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[PutEffectiveWindowErrorResponse](resp, "PutEffectiveWindowErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/nodes/{id}/effective-window")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // ListNodeProvenance List immutable origin facts for one file node
 func (c *Client) ListNodeProvenance(ctx context.Context, options *ListNodeProvenanceRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListNodeProvenanceResponse, error) {
 	var err error
@@ -6683,6 +6776,99 @@ func (c *Client) RevertNodeContent(ctx context.Context, options *RevertNodeConte
 	return responseParser(ctx, resp)
 }
 
+// DeleteSupersession Remove a document replacement
+func (c *Client) DeleteSupersession(ctx context.Context, options *DeleteSupersessionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*DeleteSupersessionResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/nodes/{id}/superseded-by/{successor_id}",
+		Method:     "DELETE",
+		Options:    options,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*DeleteSupersessionResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(DeleteSupersessionResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "DeleteSupersessionResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[DeleteSupersessionErrorResponse](resp, "DeleteSupersessionErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/nodes/{id}/superseded-by/{successor_id}")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// PutSupersession Declare a document replacement
+func (c *Client) PutSupersession(ctx context.Context, options *PutSupersessionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PutSupersessionResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/nodes/{id}/superseded-by/{successor_id}",
+		Method:      "PUT",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*PutSupersessionResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(PutSupersessionResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "PutSupersessionResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[PutSupersessionErrorResponse](resp, "PutSupersessionErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/nodes/{id}/superseded-by/{successor_id}")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // ListNodeTags List tags assigned to a node
 func (c *Client) ListNodeTags(ctx context.Context, options *ListNodeTagsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListNodeTagsResponse, error) {
 	var err error
@@ -6864,6 +7050,57 @@ func (c *Client) TrashNode(ctx context.Context, options *TrashNodeRequestOptions
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/nodes/{id}/trash")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// GetNodeValidity Inspect declared document validity
+func (c *Client) GetNodeValidity(ctx context.Context, options *GetNodeValidityRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetNodeValidityResponse, error) {
+	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"as_of": {Style: "form", Explode: &[]bool{false}[0]},
+	}
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/nodes/{id}/validity",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*GetNodeValidityResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(GetNodeValidityResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "GetNodeValidityResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[GetNodeValidityErrorResponse](resp, "GetNodeValidityErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/nodes/{id}/validity")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -14540,6 +14777,57 @@ func (c *Client) ReviseTermReport(ctx context.Context, options *ReviseTermReport
 	return responseParser(ctx, resp)
 }
 
+// SearchHighlights Preview the text terms of a plain-words search
+func (c *Client) SearchHighlights(ctx context.Context, options *SearchHighlightsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SearchHighlightsResponse, error) {
+	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"q": {Style: "form", Explode: &[]bool{false}[0]},
+	}
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/search/highlights",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*SearchHighlightsResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(SearchHighlightsResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "SearchHighlightsResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[SearchHighlightsErrorResponse](resp, "SearchHighlightsErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/search/highlights")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // FindSimilarDocuments Find similar documents using stored embeddings
 func (c *Client) FindSimilarDocuments(ctx context.Context, options *FindSimilarDocumentsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*FindSimilarDocumentsResponse, error) {
 	var err error
@@ -16742,6 +17030,57 @@ func (c *Client) GetContentVersionBytes(ctx context.Context, options *GetContent
 	return responseParser(ctx, resp)
 }
 
+// GetVersionDates Read a version's date claims
+func (c *Client) GetVersionDates(ctx context.Context, options *GetVersionDatesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetVersionDatesResponse, error) {
+	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"disclosure": {Style: "form", Explode: &[]bool{false}[0]},
+	}
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/versions/{version_id}/dates",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*GetVersionDatesResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(GetVersionDatesResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "GetVersionDatesResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[GetVersionDatesErrorResponse](resp, "GetVersionDatesErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/versions/{version_id}/dates")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // PrepareOriginalDownload Issue a single-use original download URL valid for two minutes
 func (c *Client) PrepareOriginalDownload(ctx context.Context, options *PrepareOriginalDownloadRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PrepareOriginalDownloadResponse, error) {
 	var err error
@@ -16977,6 +17316,57 @@ func (c *Client) GetEmailPart(ctx context.Context, options *GetEmailPartRequestO
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/versions/{version_id}/email/generations/{generation_id}/parts/{part_path}/{role}")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// GetVersionPeople Read a version's people
+func (c *Client) GetVersionPeople(ctx context.Context, options *GetVersionPeopleRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetVersionPeopleResponse, error) {
+	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"disclosure": {Style: "form", Explode: &[]bool{false}[0]},
+	}
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/versions/{version_id}/people",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*GetVersionPeopleResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(GetVersionPeopleResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "GetVersionPeopleResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[GetVersionPeopleErrorResponse](resp, "GetVersionPeopleErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/versions/{version_id}/people")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -21234,6 +21624,86 @@ func (o *ReplaceNodeContentRequestOptions) GetHeader() (map[string]string, error
 	return headers, err
 }
 
+// DeleteEffectiveWindowRequestOptions is the options needed to make a request to DeleteEffectiveWindow.
+type DeleteEffectiveWindowRequestOptions struct {
+	PathParams *DeleteEffectiveWindowPath
+	Header     *DeleteEffectiveWindowHeaders
+}
+
+// GetPathParams returns the path params as a map.
+func (o *DeleteEffectiveWindowRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *DeleteEffectiveWindowRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *DeleteEffectiveWindowRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *DeleteEffectiveWindowRequestOptions) GetHeader() (map[string]string, error) {
+	encoded, err := json.Marshal(o.Header, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var headers map[string]string
+	err = json.Unmarshal(encoded, &headers)
+	return headers, err
+}
+
+// PutEffectiveWindowRequestOptions is the options needed to make a request to PutEffectiveWindow.
+type PutEffectiveWindowRequestOptions struct {
+	PathParams *PutEffectiveWindowPath
+	Body       *PutEffectiveWindowBody
+	Header     *PutEffectiveWindowHeaders
+}
+
+// GetPathParams returns the path params as a map.
+func (o *PutEffectiveWindowRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *PutEffectiveWindowRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *PutEffectiveWindowRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *PutEffectiveWindowRequestOptions) GetHeader() (map[string]string, error) {
+	encoded, err := json.Marshal(o.Header, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var headers map[string]string
+	err = json.Unmarshal(encoded, &headers)
+	return headers, err
+}
+
 // ListNodeProvenanceRequestOptions is the options needed to make a request to ListNodeProvenance.
 type ListNodeProvenanceRequestOptions struct {
 	PathParams *ListNodeProvenancePath
@@ -21394,6 +21864,86 @@ func (o *RevertNodeContentRequestOptions) GetHeader() (map[string]string, error)
 	return headers, err
 }
 
+// DeleteSupersessionRequestOptions is the options needed to make a request to DeleteSupersession.
+type DeleteSupersessionRequestOptions struct {
+	PathParams *DeleteSupersessionPath
+	Header     *DeleteSupersessionHeaders
+}
+
+// GetPathParams returns the path params as a map.
+func (o *DeleteSupersessionRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *DeleteSupersessionRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *DeleteSupersessionRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *DeleteSupersessionRequestOptions) GetHeader() (map[string]string, error) {
+	encoded, err := json.Marshal(o.Header, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var headers map[string]string
+	err = json.Unmarshal(encoded, &headers)
+	return headers, err
+}
+
+// PutSupersessionRequestOptions is the options needed to make a request to PutSupersession.
+type PutSupersessionRequestOptions struct {
+	PathParams *PutSupersessionPath
+	Body       *PutSupersessionBody
+	Header     *PutSupersessionHeaders
+}
+
+// GetPathParams returns the path params as a map.
+func (o *PutSupersessionRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *PutSupersessionRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *PutSupersessionRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *PutSupersessionRequestOptions) GetHeader() (map[string]string, error) {
+	encoded, err := json.Marshal(o.Header, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var headers map[string]string
+	err = json.Unmarshal(encoded, &headers)
+	return headers, err
+}
+
 // ListNodeTagsRequestOptions is the options needed to make a request to ListNodeTags.
 type ListNodeTagsRequestOptions struct {
 	PathParams *ListNodeTagsPath
@@ -21544,6 +22094,44 @@ func (o *TrashNodeRequestOptions) GetHeader() (map[string]string, error) {
 	var headers map[string]string
 	err = json.Unmarshal(encoded, &headers)
 	return headers, err
+}
+
+// GetNodeValidityRequestOptions is the options needed to make a request to GetNodeValidity.
+type GetNodeValidityRequestOptions struct {
+	PathParams *GetNodeValidityPath
+	Query      *GetNodeValidityQuery
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetNodeValidityRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetNodeValidityRequestOptions) GetQuery() (map[string]any, error) {
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetNodeValidityRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetNodeValidityRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
 }
 
 // VerifyNodeContentRequestOptions is the options needed to make a request to VerifyNodeContent.
@@ -26514,6 +27102,37 @@ func (o *ReviseTermReportRequestOptions) GetHeader() (map[string]string, error) 
 	return nil, nil
 }
 
+// SearchHighlightsRequestOptions is the options needed to make a request to SearchHighlights.
+type SearchHighlightsRequestOptions struct {
+	Query *SearchHighlightsQuery
+}
+
+// GetPathParams returns the path params as a map.
+func (o *SearchHighlightsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *SearchHighlightsRequestOptions) GetQuery() (map[string]any, error) {
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *SearchHighlightsRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *SearchHighlightsRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // FindSimilarDocumentsRequestOptions is the options needed to make a request to FindSimilarDocuments.
 type FindSimilarDocumentsRequestOptions struct {
 	Body *FindSimilarDocumentsBody
@@ -27746,6 +28365,44 @@ func (o *GetContentVersionBytesRequestOptions) GetHeader() (map[string]string, e
 	return headers, err
 }
 
+// GetVersionDatesRequestOptions is the options needed to make a request to GetVersionDates.
+type GetVersionDatesRequestOptions struct {
+	PathParams *GetVersionDatesPath
+	Query      *GetVersionDatesQuery
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetVersionDatesRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetVersionDatesRequestOptions) GetQuery() (map[string]any, error) {
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetVersionDatesRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetVersionDatesRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // PrepareOriginalDownloadRequestOptions is the options needed to make a request to PrepareOriginalDownload.
 type PrepareOriginalDownloadRequestOptions struct {
 	PathParams *PrepareOriginalDownloadPath
@@ -27906,6 +28563,44 @@ func (o *GetEmailPartRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *GetEmailPartRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// GetVersionPeopleRequestOptions is the options needed to make a request to GetVersionPeople.
+type GetVersionPeopleRequestOptions struct {
+	PathParams *GetVersionPeoplePath
+	Query      *GetVersionPeopleQuery
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetVersionPeopleRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetVersionPeopleRequestOptions) GetQuery() (map[string]any, error) {
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetVersionPeopleRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetVersionPeopleRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
@@ -28213,12 +28908,26 @@ const (
 	ListSavedQueriesQueryKindQuery ListSavedQueriesQueryKind = "query"
 )
 
+type GetVersionDatesQueryDisclosure string
+
+const (
+	Full GetVersionDatesQueryDisclosure = "full"
+	Safe GetVersionDatesQueryDisclosure = "safe"
+)
+
 type GetEmailPartPathRole string
 
 const (
 	BodyUTF8       GetEmailPartPathRole = "body_utf8"
 	DecodedPayload GetEmailPartPathRole = "decoded_payload"
 	RawHeaders     GetEmailPartPathRole = "raw_headers"
+)
+
+type GetVersionPeopleQueryDisclosure string
+
+const (
+	GetVersionPeopleQueryDisclosureFull GetVersionPeopleQueryDisclosure = "full"
+	GetVersionPeopleQueryDisclosureSafe GetVersionPeopleQueryDisclosure = "safe"
 )
 
 type ShutdownDaemonHeaders struct {
@@ -28262,6 +28971,14 @@ type ReplaceNodeContentHeaders struct {
 	XDocbankBlobSize int64 `json:"X-Docbank-Blob-Size"`
 }
 
+type DeleteEffectiveWindowHeaders struct {
+	IfMatch string `json:"If-Match"`
+}
+
+type PutEffectiveWindowHeaders struct {
+	IfMatch string `json:"If-Match"`
+}
+
 type AppendNodeProvenanceHeaders struct {
 	IfMatch string `json:"If-Match"`
 }
@@ -28271,6 +28988,14 @@ type RestoreNodeHeaders struct {
 }
 
 type RevertNodeContentHeaders struct {
+	IfMatch string `json:"If-Match"`
+}
+
+type DeleteSupersessionHeaders struct {
+	IfMatch string `json:"If-Match"`
+}
+
+type PutSupersessionHeaders struct {
 	IfMatch string `json:"If-Match"`
 }
 
@@ -28668,6 +29393,14 @@ type ReplaceNodeContentPath struct {
 	ID int64 `json:"id"`
 }
 
+type DeleteEffectiveWindowPath struct {
+	ID int64 `json:"id"`
+}
+
+type PutEffectiveWindowPath struct {
+	ID int64 `json:"id"`
+}
+
 type ListNodeProvenancePath struct {
 	ID int64 `json:"id"`
 }
@@ -28682,6 +29415,16 @@ type RestoreNodePath struct {
 
 type RevertNodeContentPath struct {
 	ID int64 `json:"id"`
+}
+
+type DeleteSupersessionPath struct {
+	ID          int64 `json:"id"`
+	SuccessorID int64 `json:"successor_id"`
+}
+
+type PutSupersessionPath struct {
+	ID          int64 `json:"id"`
+	SuccessorID int64 `json:"successor_id"`
 }
 
 type ListNodeTagsPath struct {
@@ -28699,6 +29442,10 @@ type AssignTagPath struct {
 }
 
 type TrashNodePath struct {
+	ID int64 `json:"id"`
+}
+
+type GetNodeValidityPath struct {
 	ID int64 `json:"id"`
 }
 
@@ -29067,6 +29814,10 @@ type GetContentVersionBytesPath struct {
 	VersionID string `json:"version_id"`
 }
 
+type GetVersionDatesPath struct {
+	VersionID uuid.UUID `json:"version_id"`
+}
+
 type PrepareOriginalDownloadPath struct {
 	VersionID uuid.UUID `json:"version_id"`
 }
@@ -29089,6 +29840,10 @@ type GetEmailPartPath struct {
 	GenerationID string               `json:"generation_id"`
 	PartPath     string               `json:"part_path"`
 	Role         GetEmailPartPathRole `json:"role"`
+}
+
+type GetVersionPeoplePath struct {
+	VersionID uuid.UUID `json:"version_id"`
 }
 
 type ReadWorkspaceQueryPagePath struct {
@@ -29252,9 +30007,13 @@ type MoveNodeBody = MoveNodeRequest
 
 type ReplaceNodeContentBody = runtime.File
 
+type PutEffectiveWindowBody = EffectiveWindowRequest
+
 type AppendNodeProvenanceBody = ProvenanceAppendRequest
 
 type RevertNodeContentBody = RevertNodeContentRequest
+
+type PutSupersessionBody = SupersessionRequest
 
 type PruneNodeContentVersionsBody = VersionPruneRequest
 
@@ -29685,6 +30444,11 @@ type ListNodeTagsQuery struct {
 	Offset *int64 `json:"offset,omitempty"`
 }
 
+type GetNodeValidityQuery struct {
+	// AsOf Evaluation date (YYYY-MM-DD); defaults to the daemon's local calendar date.
+	AsOf *string `json:"as_of,omitempty"`
+}
+
 type ListContentVersionsQuery struct {
 	Limit  *int64 `json:"limit,omitempty"`
 	Offset *int64 `json:"offset,omitempty"`
@@ -29877,6 +30641,10 @@ type ListTermReportHistoryQuery struct {
 	Limit  *int64 `json:"limit,omitempty"`
 }
 
+type SearchHighlightsQuery struct {
+	Q *string `json:"q,omitempty"`
+}
+
 type SearchTextCoverageQuery struct {
 	PdfFilter      *string `json:"pdf_filter,omitempty"`
 	SourcePresent  *bool   `json:"source_present,omitempty"`
@@ -29934,6 +30702,14 @@ type UploadFileQuery struct {
 
 	// Name Virtual filename; must equal the multipart filename
 	Name string `json:"name"`
+}
+
+type GetVersionDatesQuery struct {
+	Disclosure *GetVersionDatesQueryDisclosure `json:"disclosure,omitempty"`
+}
+
+type GetVersionPeopleQuery struct {
+	Disclosure *GetVersionPeopleQueryDisclosure `json:"disclosure,omitempty"`
 }
 
 type ChallengeDaemonResponse struct {
@@ -30516,6 +31292,14 @@ type ReplaceNodeContentResponse = api.ContentReplacementReceipt
 
 type ReplaceNodeContentErrorResponse = Error
 
+type DeleteEffectiveWindowResponse = api.ValidityReceipt
+
+type DeleteEffectiveWindowErrorResponse = Error
+
+type PutEffectiveWindowResponse = api.ValidityReceipt
+
+type PutEffectiveWindowErrorResponse = Error
+
 type ListNodeProvenanceResponse = api.ProvenancePage
 
 type ListNodeProvenanceErrorResponse = Error
@@ -30532,6 +31316,14 @@ type RevertNodeContentResponse = api.ContentReversionReceipt
 
 type RevertNodeContentErrorResponse = Error
 
+type DeleteSupersessionResponse = api.ValidityReceipt
+
+type DeleteSupersessionErrorResponse = Error
+
+type PutSupersessionResponse = api.ValidityReceipt
+
+type PutSupersessionErrorResponse = Error
+
 type ListNodeTagsResponse = api.TagPage
 
 type ListNodeTagsErrorResponse = Error
@@ -30547,6 +31339,10 @@ type AssignTagErrorResponse = Error
 type TrashNodeResponse = api.Node
 
 type TrashNodeErrorResponse = Error
+
+type GetNodeValidityResponse = api.NodeValidity
+
+type GetNodeValidityErrorResponse = Error
 
 type VerifyNodeContentResponse = api.ContentVerification
 
@@ -31354,6 +32150,10 @@ type ReviseTermReportResponse = report.Summary
 
 type ReviseTermReportErrorResponse = Error
 
+type SearchHighlightsResponse = api.SearchHighlightPreview
+
+type SearchHighlightsErrorResponse = Error
+
 type FindSimilarDocumentsResponse = api.DocumentSimilarReport
 
 type FindSimilarDocumentsErrorResponse = Error
@@ -31594,6 +32394,10 @@ type GetContentVersionBytesResponse206 = runtime.File
 
 type GetContentVersionBytesErrorResponse = Error
 
+type GetVersionDatesResponse = api.VersionDates
+
+type GetVersionDatesErrorResponse = Error
+
 type PrepareOriginalDownloadResponse = api.OriginalDownloadTicket
 
 type PrepareOriginalDownloadErrorResponse = Error
@@ -31615,6 +32419,10 @@ type GetEmailMetadataGenerationErrorResponse = Error
 type GetEmailPartResponse = runtime.File
 
 type GetEmailPartErrorResponse = Error
+
+type GetVersionPeopleResponse = api.VersionPeople
+
+type GetVersionPeopleErrorResponse = Error
 
 type ListWatchedInboxesResponse = api.WatchedInboxList
 
@@ -31953,6 +32761,8 @@ type DocumentReference = kataevidence.DocumentReference
 
 type DocumentRenditionIdentity = api.DocumentRenditionIdentity
 
+type DocumentResultValidity = api.DocumentResultValidity
+
 type DocumentSearchCoverage = api.DocumentSearchCoverage
 
 type DocumentSearchReport = api.DocumentSearchReport
@@ -31993,6 +32803,8 @@ type DocumentSummaryResolveRequest = api.DocumentSummaryResolveRequest
 
 type DocumentSummaryResolveResponse = api.DocumentSummaryResolveResponse
 
+type DocumentValiditySuccessor = api.DocumentValiditySuccessor
+
 type DownloadBatesExportRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema *string `json:"$schema,omitempty"`
@@ -32011,6 +32823,8 @@ type DuplicateGroup = api.DuplicateGroup
 type DuplicatePage = api.DuplicatePage
 
 type DuplicateReference = api.DuplicateReference
+
+type EffectiveWindowRequest = api.EffectiveWindowRequest
 
 type EmailAddressV1 = document.EmailAddressV1
 
@@ -32153,6 +32967,10 @@ type FaceCandidatePage = api.FaceCandidatePage
 type FaceSetupApplyRequest = api.FaceSetupApplyRequest
 
 type FaceSuggestionFace = store.FaceSuggestionFace
+
+type FactDiagnostic = api.FactDiagnostic
+
+type FactExternal = api.FactExternal
 
 type Filters = query.Filters
 
@@ -32394,6 +33212,8 @@ type NativeTextPage = pdfproduction.NativeTextPage
 type Node = api.Node
 
 type NodePage = api.NodePage
+
+type NodeValidity = api.NodeValidity
 
 type NumberedDelivery = processing.NumberedDelivery
 
@@ -33214,6 +34034,8 @@ type SealExportSourceRequest struct {
 	Schema *string `json:"$schema,omitempty"`
 }
 
+type SearchHighlightPreview = api.SearchHighlightPreview
+
 type SearchHit = api.SearchHit
 
 type SearchReport = api.SearchReport
@@ -33323,6 +34145,10 @@ type StorageStoreStatus = api.StorageStoreStatus
 
 type Summary = report.Summary
 
+type SupersessionLink = api.SupersessionLink
+
+type SupersessionRequest = api.SupersessionRequest
+
 type Tag = api.Tag
 
 type TagAssignmentReceipt = api.TagAssignmentReceipt
@@ -33394,6 +34220,8 @@ type UpdateSavedQueryRequest = api.SavedQueryPatch
 
 type UploadReceipt = api.UploadReceipt
 
+type ValidityReceipt = api.ValidityReceipt
+
 type VaultIdentity = api.VaultIdentity
 
 type VaultInfo = api.VaultInfo
@@ -33402,9 +34230,23 @@ type VerifyProblem = api.VerifyProblem
 
 type VerifyReport = api.VerifyReport
 
+type VersionDateClaim = api.VersionDateClaim
+
+type VersionDatePrimary = api.VersionDatePrimary
+
+type VersionDates = api.VersionDates
+
+type VersionPeople = api.VersionPeople
+
+type VersionPersonAssertion = api.VersionPersonAssertion
+
+type VersionPersonEdge = api.VersionPersonEdge
+
 type VersionPruneReport = api.VersionPruneReport
 
 type VersionPruneRequest = api.VersionPruneRequest
+
+type VersionUnresolvedName = api.VersionUnresolvedName
 
 type VolumeLimits = bundle.VolumeLimits
 
@@ -33422,6 +34264,10 @@ type WebTabSession struct {
 	Token        string `json:"token"`
 	UploadSecret string `json:"upload_secret"`
 }
+
+type WhenPlacedBy = api.WhenPlacedBy
+
+type WhenV1 = api.WhenV1
 
 type WindowSettings struct {
 	// Schema A URL to the JSON Schema for this object.

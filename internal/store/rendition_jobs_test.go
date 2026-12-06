@@ -625,7 +625,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 		checkpoint bool
 		provider   string
 	}{
-		{"missing handle", false, ""}, {"durable handle", true, ""}, {"local PDF", false, document.PDFTextProviderID},
+		{"missing handle", false, ""}, {"durable handle", true, ""}, {"local PDF", false, document.PDFTextProviderID}, {"worker", false, document.WorkerProviderID},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := open(t)
@@ -661,7 +661,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 				assert.Equal(t, int64(2), reclaimed.Epoch)
 				return
 			}
-			if test.provider == document.PDFTextProviderID {
+			if test.provider == document.PDFTextProviderID || test.provider == document.WorkerProviderID {
 				require.NoError(t, err)
 				require.Equal(t, RenditionPhaseQueued, reclaimed.Phase)
 				require.Empty(t, reclaimed.ResumeHandle)

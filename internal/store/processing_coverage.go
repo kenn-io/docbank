@@ -67,7 +67,8 @@ func (s *Store) ProcessingCoverage(ctx context.Context, scope ProcessingCoverage
 }
 
 // ProcessingCoverageGroups reads every group from the same catalog snapshot.
-func (s *Store) ProcessingCoverageGroups(ctx context.Context, scopes []ProcessingCoverageScope) ([]ProcessingCoverageSnapshot, error) {
+func (s *Store) ProcessingCoverageGroups(ctx context.Context, scopes []ProcessingCoverageScope) (_ []ProcessingCoverageSnapshot, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, fmt.Errorf("starting processing coverage snapshot: %w", err)

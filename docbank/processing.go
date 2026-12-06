@@ -184,8 +184,10 @@ func (v *Vault) LookupFormat(ctx context.Context, query string) (document.Format
 }
 
 // SearchDocuments searches the request's source fence. Invalid MediaSources
-// selectors, or a mode or reranking choice they do not support, match
-// ErrMediaSearchInvalid.
+// selectors and requests that combine them with an all-live scope or reranking
+// match ErrMediaSearchInvalid. Semantic and hybrid selectors fall back to
+// lexical search with a semantic_unavailable degradation when embeddings are
+// unavailable.
 func (v *Vault) SearchDocuments(ctx context.Context, request DocumentSearchRequest) (DocumentSearchReport, error) {
 	if err := v.begin(ctx); err != nil {
 		return DocumentSearchReport{}, err
@@ -199,7 +201,7 @@ func (v *Vault) SearchDocuments(ctx context.Context, request DocumentSearchReque
 		}
 	}
 	report, err := v.processing.Search(ctx, internalprocessing.SearchRequest{Query: request.Query,
-		MediaSources: sources,
+		MediaSources: sources, AsOf: request.AsOf,
 		ContentFirst: request.ContentFirst,
 		Mode:         string(request.Mode), Limit: request.Limit, Profile: request.Profile,
 		BindingID: request.BindingID, Explain: request.Explain,
@@ -267,7 +269,7 @@ func fromCoverageClass(item internalprocessing.CoverageClass) CoverageClass {
 }
 
 func fromSearchReport(report internalprocessing.SearchReport, explain bool) DocumentSearchReport {
-	result := DocumentSearchReport{RequestedMode: DocumentSearchMode(report.RequestedMode),
+	result := DocumentSearchReport{AsOf: report.AsOf, RequestedMode: DocumentSearchMode(report.RequestedMode),
 		ActualMode:           DocumentSearchMode(report.ActualMode),
 		MediaSourceSelection: report.MediaSourceSelection,
 		Coverage: DocumentSearchCoverage{BindingRequired: report.Coverage.BindingRequired,
@@ -289,6 +291,12 @@ func fromSearchReport(report internalprocessing.SearchReport, explain bool) Docu
 			ContentVersionID: item.Document.ContentVersionID, Rank: item.Rank, Score: item.Score,
 			Path: item.Path, Excerpt: item.Excerpt, LexicalRank: item.LexicalRank,
 			SemanticRank: item.SemanticRank, Evidence: make([]DocumentEvidenceReference, len(item.Evidence))}
+		if v := item.Validity; v != nil {
+			converted.Validity = &DocumentResultValidity{State: string(v.State), EffectiveFrom: v.EffectiveFrom, EffectiveTo: v.EffectiveTo, SupersededBy: make([]DocumentValiditySuccessor, 0, len(v.SupersededBy))}
+			for _, next := range v.SupersededBy {
+				converted.Validity.SupersededBy = append(converted.Validity.SupersededBy, DocumentValiditySuccessor{NodeID: next.NodeID, Path: next.Path, EffectiveFrom: next.EffectiveFrom})
+			}
+		}
 		for evidenceIndex, evidence := range item.Evidence {
 			convertedEvidence := DocumentEvidenceReference{Kind: evidence.Kind,
 				BuildID: evidence.BuildID, SegmentID: evidence.SegmentID,

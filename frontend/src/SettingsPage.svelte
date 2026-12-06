@@ -193,7 +193,11 @@
             itemNoun="documents"
             labels={meaning?.restart_required
               ? { name: "", on: "Restart required" }
-              : { name: "", keepsIndex: "" }}
+              : {
+                  name: "",
+                  keepsIndex: "",
+                  ...(meaning?.server && { on: `On · ${meaning.server}` }),
+                }}
             readonly={meaningRow.kind === "ollama"}
             onturnon={onturnonsearchbymeaning}
             onusebuiltin={() => {}}

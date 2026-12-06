@@ -1,7 +1,10 @@
 package store
 
 import (
+	"context"
+	"database/sql/driver"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -100,7 +103,7 @@ func checkRenditionSnapshotsPostgres(t *testing.T) {
 			require.NoError(t, err)
 			var cfg *pgx.ConnConfig
 			err = conn.Raw(func(c any) error {
-				pgConn, ok := c.(*stdlib.Conn)
+				pgConn, ok := c.(interface{ Conn() *pgx.Conn })
 				if !ok {
 					return fmt.Errorf("unexpected PostgreSQL connection %T", c)
 				}
@@ -217,6 +220,8 @@ func checkRenditionRetryErrorsPostgres(t *testing.T) {
 			require.Equal(t, tc.retry, s.RenditionJobErrorRetryable(fmt.Errorf("%w: %w", errCommitTx, &pgconn.PgError{Code: tc.code})))
 		})
 	}
+	require.False(t, s.RenditionJobErrorRetryable(errors.Join(context.Canceled, driver.ErrBadConn)))
+	require.False(t, s.RenditionJobErrorRetryable(errors.Join(context.DeadlineExceeded, driver.ErrBadConn)))
 	require.False(t, s.RenditionJobErrorRetryable(ErrRenditionJobFenced))
 	require.False(t, s.RenditionJobErrorRetryable(nil))
 }

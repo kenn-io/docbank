@@ -38,7 +38,8 @@ type renditionProviderInputs struct {
 }
 
 type registeredRenditionProvider struct {
-	provider *configuredRenditionProvider
+	provider document.RenditionProvider
+	allowed  map[string]struct{}
 	inputs   renditionProviderInputs
 }
 
@@ -105,6 +106,25 @@ func (provider *configuredRenditionProvider) Render(
 	return provider.RenditionProvider.Render(ctx, upload, authorization)
 }
 
+// Only providers implementing the qualified resume contract expose it through
+// configuration. The base wrapper deliberately does not advertise resumability.
+type configuredResumableRenditionProvider struct {
+	*configuredRenditionProvider
+
+	resumable document.ResumableRenditionProvider
+}
+
+func (provider *configuredResumableRenditionProvider) RenderResumable(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle, checkpoint document.RenditionResumeCheckpoint) (document.RenditionResult, error) {
+	if _, ok := provider.allowedRenditionRequests[authorization.RenditionRequestFingerprint]; !ok {
+		failure, err := document.NewRenditionProviderError(document.RenditionErrorPolicyRejected, 0, document.ErrRenditionAuthorizationInvalid)
+		if err != nil {
+			return document.RenditionResult{}, err
+		}
+		return document.RenditionResult{}, failure
+	}
+	return provider.resumable.RenderResumable(ctx, upload, authorization, resume, checkpoint)
+}
+
 func (provider *configuredRenditionProvider) Probe(ctx context.Context) error {
 	probe, ok := provider.RenditionProvider.(interface {
 		Probe(ctx context.Context) error
@@ -139,7 +159,7 @@ func configureRenditionProviders(cfg config.Config) (
 			provider, err = epub.New(epub.Profile{MaxDocumentBytes: configured.MaxDocumentBytes, MaxUnits: int64(configured.MaxUnits)})
 		case vision.AdapterContract, vision.UnderstandingAdapterContract:
 			provider, disclosures[name], err = configureVision(cfg, name, registered)
-		case config.DoclingASRAdapterContract, config.DoclingDocumentAdapterContract, config.MistralOCRAdapterContract:
+		case config.DoclingASRAdapterContract, config.DoclingASRM4AAdapterContract, config.DoclingASRVideoAdapterContract, config.DoclingDocumentAdapterContract, config.MistralOCRAdapterContract, document.WorkerDocumentAdapter, document.WorkerASRAdapter:
 			provider, disclosures[name], err = configureExternalRendition(cfg, name, registered)
 		default:
 			continue
@@ -222,7 +242,7 @@ func configureExternalRendition(cfg config.Config, name string,
 			return nil, disclosure, errors.New("conflicts with another profile's provider for the same descriptor")
 		}
 		for fingerprint := range requestFingerprints {
-			existing.provider.allowedRenditionRequests[fingerprint] = struct{}{}
+			existing.allowed[fingerprint] = struct{}{}
 		}
 		return existing.provider, disclosure, nil
 	}
@@ -239,8 +259,12 @@ func configureExternalRendition(cfg config.Config, name string,
 	}
 	bound := &configuredRenditionProvider{RenditionProvider: provider,
 		allowedRenditionRequests: requestFingerprints, pdfPasswordsFile: cfg.Media.PDFPasswordsFile, pdfPasswords: adapter.pdfPasswords}
-	registered[descriptor.Fingerprint] = registeredRenditionProvider{provider: bound, inputs: inputs}
-	return bound, disclosure, nil
+	var exposed document.RenditionProvider = bound
+	if resumable, ok := provider.(document.ResumableRenditionProvider); ok {
+		exposed = &configuredResumableRenditionProvider{configuredRenditionProvider: bound, resumable: resumable}
+	}
+	registered[descriptor.Fingerprint] = registeredRenditionProvider{provider: exposed, allowed: requestFingerprints, inputs: inputs}
+	return exposed, disclosure, nil
 }
 
 type resolvedRenditionAdapter struct {
@@ -255,6 +279,28 @@ type resolvedRenditionAdapter struct {
 func resolveRenditionAdapter(configured config.RenditionProfileConfig) (resolvedRenditionAdapter, error) {
 	runtime := configured.Runtime
 	switch configured.AdapterContract {
+	case document.WorkerDocumentAdapter:
+		descriptor, err := docling.WorkerDocumentDescriptor()
+		if err != nil {
+			return resolvedRenditionAdapter{}, err
+		}
+		profile := configuredDoclingTransportProfile(configured, descriptor)
+		return resolvedRenditionAdapter{descriptor: descriptor, secretBinding: profile.SecretBinding,
+			disclosureFingerprint: docling.WorkerDisclosureFingerprint(configured.AdapterContract, descriptor, runtime.Endpoint, configured.DeploymentFingerprint),
+			newProvider: func(secrets environmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
+				return docling.NewWorker(profile, secrets, client)
+			}}, nil
+	case document.WorkerASRAdapter:
+		descriptor, err := docling.WorkerASRDescriptor(configured.MaxTranscriptChars)
+		if err != nil {
+			return resolvedRenditionAdapter{}, err
+		}
+		profile := docling.ASRProfile{Profile: configuredDoclingTransportProfile(configured, descriptor), MaxTranscriptChars: configured.MaxTranscriptChars}
+		return resolvedRenditionAdapter{descriptor: descriptor, secretBinding: profile.SecretBinding,
+			disclosureFingerprint: docling.WorkerDisclosureFingerprint(configured.AdapterContract, descriptor, runtime.Endpoint, configured.DeploymentFingerprint),
+			newProvider: func(secrets environmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
+				return docling.NewWorkerASR(profile, secrets, client)
+			}}, nil
 	case config.MistralOCRAdapterContract:
 		profile, err := configuredMistralProfile(configured)
 		if err != nil {
@@ -267,13 +313,20 @@ func resolveRenditionAdapter(configured config.RenditionProfileConfig) (resolved
 			newProvider: func(secrets environmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
 				return mistral.NewRenditionProvider(profile, secrets, client)
 			}}, nil
-	case config.DoclingASRAdapterContract:
+	case config.DoclingASRAdapterContract, config.DoclingASRM4AAdapterContract, config.DoclingASRVideoAdapterContract:
 		profile, err := configuredDoclingASRProfile(configured)
 		if err != nil {
 			return resolvedRenditionAdapter{}, err
 		}
+		disclosure := docling.ASRDisclosureFingerprint(profile.Descriptor, runtime.Endpoint, configured.DeploymentFingerprint)
+		switch configured.AdapterContract {
+		case config.DoclingASRM4AAdapterContract:
+			disclosure = docling.ASRM4ADisclosureFingerprint(profile.Descriptor, runtime.Endpoint, configured.DeploymentFingerprint)
+		case config.DoclingASRVideoAdapterContract:
+			disclosure = docling.ASRVideoDisclosureFingerprint(profile.Descriptor, runtime.Endpoint, configured.DeploymentFingerprint)
+		}
 		return resolvedRenditionAdapter{descriptor: profile.Descriptor, secretBinding: profile.SecretBinding,
-			disclosureFingerprint: docling.ASRDisclosureFingerprint(profile.Descriptor, runtime.Endpoint, configured.DeploymentFingerprint),
+			disclosureFingerprint: disclosure,
 			newProvider: func(secrets environmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
 				return docling.NewASR(profile, secrets, client)
 			}}, nil
@@ -311,18 +364,33 @@ func configuredDoclingTransportProfile(configured config.RenditionProfileConfig,
 }
 
 func configuredDoclingASRProfile(configured config.RenditionProfileConfig) (docling.ASRProfile, error) {
-	policyFingerprint, err := docling.ASRPolicyFingerprint(configured.MaxTranscriptChars)
+	allowMP4 := configured.AdapterContract == config.DoclingASRVideoAdapterContract
+	allowM4A := configured.AdapterContract == config.DoclingASRM4AAdapterContract || allowMP4
+	fingerprint := docling.ASRPolicyFingerprint
+	if allowMP4 {
+		fingerprint = docling.ASRVideoPolicyFingerprint
+	} else if allowM4A {
+		fingerprint = docling.ASRM4APolicyFingerprint
+	}
+	policyFingerprint, err := fingerprint(configured.MaxTranscriptChars)
 	if err != nil {
 		return docling.ASRProfile{}, err
+	}
+	formats := []document.RenditionFormatCapability{
+		{MediaFamily: "audio", MediaType: "audio/mpeg", InputKind: document.RenditionInputOriginalFile},
+		{MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile},
+	}
+	if allowM4A {
+		formats = append(formats, document.RenditionFormatCapability{MediaFamily: "audio", MediaType: "audio/mp4", InputKind: document.RenditionInputOriginalFile})
+	}
+	if allowMP4 {
+		formats = append(formats, document.RenditionFormatCapability{MediaFamily: "video", MediaType: "video/mp4", InputKind: document.RenditionInputOriginalFile})
 	}
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
 		ID: "docling.serve-v1", ContractVersion: document.RenditionProviderContractVersion,
 		PolicyFingerprint: policyFingerprint,
 		TrustBoundary:     document.RenditionTrustBoundary(configured.TrustBoundary),
-		SupportedFormats: []document.RenditionFormatCapability{
-			{MediaFamily: "audio", MediaType: "audio/mpeg", InputKind: document.RenditionInputOriginalFile},
-			{MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile},
-		},
+		SupportedFormats:  formats,
 		ReturnsStructured: true,
 		ArtifactRoles:     []document.EvidenceArtifactRole{document.EvidenceArtifactTranscript},
 	})
@@ -330,7 +398,7 @@ func configuredDoclingASRProfile(configured config.RenditionProfileConfig) (docl
 		return docling.ASRProfile{}, err
 	}
 	return docling.ASRProfile{Profile: configuredDoclingTransportProfile(configured, descriptor),
-		MaxTranscriptChars: configured.MaxTranscriptChars}, nil
+		MaxTranscriptChars: configured.MaxTranscriptChars, AllowM4A: allowM4A, AllowMP4: allowMP4}, nil
 }
 
 func configuredRenditionRequestFingerprints(cfg config.Config, renditionName string) (map[string]struct{}, error) {
@@ -418,7 +486,7 @@ func configureVision(cfg config.Config, name string, registered map[string]regis
 			return nil, disclosure, errors.New("conflicts with another profile's provider for the same descriptor")
 		}
 		for fingerprint := range requestFingerprints {
-			existing.provider.allowedRenditionRequests[fingerprint] = struct{}{}
+			existing.allowed[fingerprint] = struct{}{}
 		}
 		return existing.provider, disclosure, nil
 	}
@@ -431,6 +499,6 @@ func configureVision(cfg config.Config, name string, registered map[string]regis
 		return nil, disclosure, err
 	}
 	bound := &configuredRenditionProvider{RenditionProvider: provider, allowedRenditionRequests: requestFingerprints}
-	registered[descriptor.Fingerprint] = registeredRenditionProvider{provider: bound, inputs: inputs}
+	registered[descriptor.Fingerprint] = registeredRenditionProvider{provider: bound, allowed: requestFingerprints, inputs: inputs}
 	return bound, disclosure, nil
 }

@@ -365,8 +365,27 @@ func (s *Store) DocumentEventsForVersion(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var view DocumentEventView
-	err = tx.QueryRowContext(ctx, `SELECT g.generation_id,g.content_version_id,
+	version, err := scanContentVersion(tx.QueryRowContext(ctx,
+		`SELECT `+contentVersionCols+` FROM content_versions WHERE version_id=$1`, versionID))
+	if err != nil {
+		return DocumentEventView{}, fmt.Errorf("reading document event version: %w", err)
+	}
+	view, err := s.documentEventsForVersionTx(ctx, tx, version)
+	if err != nil {
+		return DocumentEventView{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return DocumentEventView{}, fmt.Errorf("closing document event snapshot: %w", err)
+	}
+	view.Generation.CanonicalJSON = append([]byte(nil), view.Generation.CanonicalJSON...)
+	return view, nil
+}
+
+func (s *Store) documentEventsForVersionTx(ctx context.Context, tx *sql.Tx, version ContentVersion) (DocumentEventView, error) {
+	view := DocumentEventView{Version: version}
+	versionID := version.ID
+	err := tx.QueryRowContext(ctx, `SELECT g.generation_id,g.content_version_id,
 		g.contract_version,g.deriver_fingerprint,g.inputs_sha256,g.document_kind,
 		g.canonical_json,g.checksum,g.event_count,g.created_at,
 		h.input_epoch,h.published_at
@@ -384,26 +403,17 @@ func (s *Store) DocumentEventsForVersion(
 	if err != nil {
 		return DocumentEventView{}, fmt.Errorf("reading document event generation: %w", err)
 	}
-	view.Version, err = scanContentVersion(tx.QueryRowContext(ctx,
-		`SELECT `+contentVersionCols+` FROM content_versions WHERE version_id=$1`, versionID))
-	if err != nil {
-		return DocumentEventView{}, fmt.Errorf("reading document event version: %w", err)
-	}
 	view.Events, _, err = document.DecodeDocumentEventsV1(view.Generation.CanonicalJSON)
 	if err != nil {
 		return DocumentEventView{}, documentEventCorruption(view.Generation.GenerationID, err)
 	}
-	if view.Version.ID != versionID || view.Generation.ContentVersionID != versionID ||
+	if view.Generation.ContentVersionID != versionID ||
 		view.Events.ContentVersionID != versionID {
 		return DocumentEventView{}, documentEventCorruption(view.Generation.GenerationID, nil)
 	}
 	if err := checkDocumentEventGeneration(s.VaultID(), view.Generation, view.Events); err != nil {
 		return DocumentEventView{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return DocumentEventView{}, fmt.Errorf("closing document event snapshot: %w", err)
-	}
-	view.Generation.CanonicalJSON = append([]byte(nil), view.Generation.CanonicalJSON...)
 	return view, nil
 }
 

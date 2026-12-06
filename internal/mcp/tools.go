@@ -14,6 +14,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -95,6 +96,8 @@ var readToolDefinitions = []toolDefinition{
 	{name: "list_package_preflight_diagnostics", title: "List package preflight diagnostics", description: "Page through bounded diagnostics for one retained package preflight.", schemas: listPackagePreflightDiagnosticsSchemas},
 	{name: "list_package_custodians", title: "List package custodians", description: "Page through active custodian claims for an exact package scope.", schemas: listPackageCustodiansSchemas},
 	{name: "find_people", title: "Find people", description: "Find bounded active canonical people by prefix of any word in the folded name.", schemas: findPeopleSchemas},
+	{name: "get_document_dates", title: "Get document dates", description: "Safe date claims. Select node_id or content_version_id. Resume with next_offset as offset, same snapshot and selector.", schemas: getDocumentDatesSchemas},
+	{name: "get_document_people", title: "Get document people", description: "Safe people claims. Select node_id or content_version_id. Resume with next_offset as offset, same snapshot and selector.", schemas: getDocumentPeopleSchemas},
 	{name: "get_person", title: "Get person", description: "Read one canonical person and its split selectors.", schemas: getPersonSchemas},
 	{name: "list_packages", title: "List packages", description: "Page through received and produced load-file packages.", schemas: listPackagesSchemas},
 	{name: "get_package", title: "Get package", description: "Read one load-file package and its retained source authority.", schemas: getPackageSchemas},
@@ -331,6 +334,10 @@ func decodeToolArguments(raw jsontext.Value) (map[string]any, error) {
 
 func validToolSemantics(name string, arguments map[string]any) bool {
 	switch name {
+	case "get_document_dates", "get_document_people":
+		_, node := arguments["node_id"]
+		_, version := arguments["content_version_id"]
+		return node != version
 	case "get_photo_asset":
 		assetID, assetPresent := arguments["asset_id"]
 		nodeID, nodePresent := arguments["node_id"]
@@ -355,6 +362,9 @@ func validToolSemantics(name string, arguments map[string]any) bool {
 		}
 		fallthrough
 	case "search_documents", "find_conflicts":
+		if name == "search_documents" && !validOptionalCalendarDate(arguments, "as_of") {
+			return false
+		}
 		if _, binding := arguments["binding_id"]; binding {
 			if _, profile := arguments["profile"]; !profile {
 				return false
@@ -379,6 +389,15 @@ func stringBytesWithin(arguments map[string]any, field string, maximum int) bool
 	}
 	text, ok := value.(string)
 	return ok && len(text) <= maximum
+}
+
+func validOptionalCalendarDate(arguments map[string]any, field string) bool {
+	value, ok := arguments[field]
+	if !ok {
+		return true
+	}
+	text, ok := value.(string)
+	return ok && document.ValidateDate(text) == nil
 }
 
 func validOptionalRFC3339Nano(arguments map[string]any, field string) bool {

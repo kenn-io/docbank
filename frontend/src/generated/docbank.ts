@@ -2252,6 +2252,36 @@ export interface DocumentPage {
   source_present?: boolean;
 }
 
+export type DocumentResultValidityState = typeof DocumentResultValidityState[keyof typeof DocumentResultValidityState];
+
+
+export const DocumentResultValidityState = {
+  current: 'current',
+  superseded: 'superseded',
+  expired: 'expired',
+  not_yet_effective: 'not_yet_effective',
+} as const;
+
+export interface DocumentValiditySuccessor {
+  effective_from?: string;
+  /** @minimum 1 */
+  node_id: number;
+  /**
+     * @minLength 2
+     * @maxLength 16384
+     * @pattern ^/
+     */
+  path: string;
+}
+
+export interface DocumentResultValidity {
+  effective_from?: string;
+  effective_to?: string;
+  state: DocumentResultValidityState;
+  /** @maxItems 16 */
+  superseded_by: DocumentValiditySuccessor[];
+}
+
 export interface DocumentSearchCoverage {
   binding_required: boolean;
   /** @minimum 0 */
@@ -2287,8 +2317,11 @@ export interface DocumentSearchResult {
   path: string;
   /** @minimum 1 */
   rank: number;
+  /** @nullable */
+  rerank_relevance?: number | null;
   score: number;
   semantic_rank?: number;
+  validity?: DocumentResultValidity;
   vault_uid: string;
 }
 
@@ -2302,6 +2335,7 @@ export interface DocumentSearchReport {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   actual_mode: string;
+  as_of: string;
   coverage: DocumentSearchCoverage;
   degradations: string[];
   /** @maxItems 4096 */
@@ -2364,6 +2398,8 @@ export interface DocumentSearchScope {
 export interface DocumentSearchRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** @maxLength 10 */
+  as_of?: string;
   /** @maxLength 128 */
   binding_id?: string;
   content_first?: boolean;
@@ -2641,6 +2677,13 @@ export interface DuplicatePage {
   total: number;
   /** @minimum 0 */
   total_references: number;
+}
+
+export interface EffectiveWindowRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  effective_from?: string;
+  effective_to?: string;
 }
 
 export interface EmailAddressV1 {
@@ -3417,6 +3460,17 @@ export interface FaceSetupApplyRequest {
   restart_server?: boolean;
 }
 
+export interface FactDiagnostic {
+  code: string;
+  detail: string;
+}
+
+export interface FactExternal {
+  archive_id: string;
+  system: string;
+  uid: string;
+}
+
 export interface GPSBounds {
   east: string;
   north: string;
@@ -4028,6 +4082,7 @@ export interface LocalTextStatus {
   download_bytes: number;
   provider: LocalTextStatusProvider;
   restart_required: boolean;
+  server?: string;
 }
 
 export interface LookupPhotoFlagsRequest {
@@ -4402,10 +4457,15 @@ export interface MediaTranscriptUnit {
 }
 
 export interface MediaTranscriptEvidence {
+  artifact_sha256?: string;
   build_id: string;
   completeness: string;
+  evidence_checksum: string;
   has_omissions: boolean;
+  language?: string;
   origin: string;
+  profile_fingerprint: string;
+  speech_state: string;
   supplied_input_id?: string;
   truncated: boolean;
   units: MediaTranscriptUnit[];
@@ -4415,10 +4475,13 @@ export interface MediaTranscript {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   content_version_id: string;
+  contract_version: string;
   coverage_state: string;
   evidence_state: string;
+  node_id?: number;
   operation_state: string;
   source_id: string;
+  source_sha256?: string;
   source_version_id: string;
   transcript?: MediaTranscriptEvidence;
   vault_uid: string;
@@ -4542,6 +4605,36 @@ export interface NodePage {
   limit: number;
   offset: number;
   total: number;
+}
+
+export type NodeValidityState = typeof NodeValidityState[keyof typeof NodeValidityState];
+
+
+export const NodeValidityState = {
+  current: 'current',
+  superseded: 'superseded',
+  expired: 'expired',
+  not_yet_effective: 'not_yet_effective',
+} as const;
+
+export interface SupersessionLink {
+  note: string;
+  predecessor_id: number;
+  recorded_at: string;
+  successor_id: number;
+}
+
+export interface NodeValidity {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  as_of: string;
+  effective_from?: string;
+  effective_to?: string;
+  node: Node;
+  predecessors: SupersessionLink[];
+  state: NodeValidityState;
+  successors: SupersessionLink[];
+  undated: boolean;
 }
 
 export interface NumberedFooter {
@@ -8593,6 +8686,13 @@ export interface SealExportSourceRequest {
   readonly $schema?: string;
 }
 
+export interface SearchHighlightPreview {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @maxItems 64 */
+  terms: string[];
+}
+
 export type SearchHitMatch = typeof SearchHitMatch[keyof typeof SearchHitMatch];
 
 
@@ -8942,6 +9042,13 @@ export interface Summary {
   state: string;
   terms: Term[];
   unresolved_dates: number;
+}
+
+export interface SupersessionRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @nullable */
+  note?: string | null;
 }
 
 export interface Tag {
@@ -9336,6 +9443,13 @@ export interface UploadReceipt {
   status: UploadReceiptStatus;
 }
 
+export interface ValidityReceipt {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  changed: boolean;
+  node: Node;
+}
+
 export interface VaultIdentity {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -9363,6 +9477,109 @@ export interface VerifyReport {
   metadata_problems?: string[];
   ok: number;
   problems?: VerifyProblem[];
+}
+
+export interface WhenPlacedBy {
+  claim_basis: string;
+  event_id: string;
+  fallback: boolean;
+  rule: string;
+  source: string;
+}
+
+export interface WhenV1 {
+  at?: string;
+  date?: string;
+  local?: string;
+  period?: string;
+  placed_by?: WhenPlacedBy;
+  precision: string;
+  source_offset_seconds?: number;
+  source_zone?: string;
+  state: string;
+  zone_state?: string;
+}
+
+export interface VersionDateClaim {
+  axis_key: string;
+  claim_basis: string;
+  date_kind: string;
+  date_value: string;
+  event_id: string;
+  evidence_id: string;
+  evidence_kind: string;
+  offset_seconds?: number;
+  parse_confidence: string;
+  precision: string;
+  primary: boolean;
+  raw_value: string;
+  source_kind_raw?: string;
+  timezone_kind: string;
+  utc_key?: string;
+  when: WhenV1;
+  zone_text: string;
+}
+
+export interface VersionDatePrimary {
+  disclosure: string;
+  event_id: string;
+  reason: string;
+  rule_id: string;
+}
+
+export interface VersionDates {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  claims: VersionDateClaim[];
+  content_version_id: string;
+  diagnostics: FactDiagnostic[];
+  document_kind?: string;
+  node_id: number;
+  primary?: VersionDatePrimary;
+  state: string;
+}
+
+export interface VersionPersonAssertion {
+  action: string;
+  assertion_id: string;
+  display_name: string;
+  note: string;
+  person_id: string;
+  recorded_at: string;
+  revision: number;
+  role: string;
+}
+
+export interface VersionPersonEdge {
+  basis: string;
+  claim_count: number;
+  confidence: string;
+  display_name: string;
+  evidence_id: string;
+  evidence_kind: string;
+  external: FactExternal[];
+  linked_contact: boolean;
+  person_id: string;
+  raw_label: string;
+  role: string;
+}
+
+export interface VersionUnresolvedName {
+  candidate_ids?: string[];
+  evidence_id: string;
+  evidence_kind: string;
+  raw_label: string;
+  role: string;
+}
+
+export interface VersionPeople {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  assertions: VersionPersonAssertion[];
+  content_version_id: string;
+  edges: VersionPersonEdge[];
+  state: string;
+  unresolved: VersionUnresolvedName[];
 }
 
 export interface VersionPruneReport {
@@ -10051,6 +10268,14 @@ export type ReplaceNodeContentHeaders = {
 'X-Docbank-Blob-Size': string;
 };
 
+export type DeleteEffectiveWindowHeaders = {
+'If-Match': string;
+};
+
+export type PutEffectiveWindowHeaders = {
+'If-Match': string;
+};
+
 export type ListNodeProvenanceParams = {
 /**
  * @minimum 1
@@ -10072,6 +10297,14 @@ export type RestoreNodeHeaders = {
 };
 
 export type RevertNodeContentHeaders = {
+'If-Match': string;
+};
+
+export type DeleteSupersessionHeaders = {
+'If-Match': string;
+};
+
+export type PutSupersessionHeaders = {
 'If-Match': string;
 };
 
@@ -10097,6 +10330,13 @@ export type AssignTagHeaders = {
 
 export type TrashNodeHeaders = {
 'If-Match': string;
+};
+
+export type GetNodeValidityParams = {
+/**
+ * Evaluation date (YYYY-MM-DD); defaults to the daemon's local calendar date.
+ */
+as_of?: string;
 };
 
 export type VerifyNodeContentHeaders = {
@@ -10652,6 +10892,13 @@ offset?: number;
 limit?: number;
 };
 
+export type SearchHighlightsParams = {
+/**
+ * @maxLength 131072
+ */
+q?: string;
+};
+
 export type SearchTextCoverageParams = {
 /**
  * @maxLength 16384
@@ -10806,7 +11053,31 @@ export type GetContentVersionBytesHeaders = {
 Range?: string;
 };
 
+export type GetVersionDatesParams = {
+disclosure?: GetVersionDatesDisclosure;
+};
+
+export type GetVersionDatesDisclosure = typeof GetVersionDatesDisclosure[keyof typeof GetVersionDatesDisclosure];
+
+
+export const GetVersionDatesDisclosure = {
+  safe: 'safe',
+  full: 'full',
+} as const;
+
 export type EnsureEmailMetadataBody = { [key: string]: unknown };
+
+export type GetVersionPeopleParams = {
+disclosure?: GetVersionPeopleDisclosure;
+};
+
+export type GetVersionPeopleDisclosure = typeof GetVersionPeopleDisclosure[keyof typeof GetVersionPeopleDisclosure];
+
+
+export const GetVersionPeopleDisclosure = {
+  safe: 'safe',
+  full: 'full',
+} as const;
 
 export type Health200 = {
   status: string;
@@ -15411,6 +15682,87 @@ return sessionJSON<ContentReplacementReceipt>(getReplaceNodeContentUrl(id),
 
 
 
+export const getDeleteEffectiveWindowUrl = (id: number,) => {
+
+
+
+
+  return `/api/v1/nodes/${encodeURIComponent(String(id))}/effective-window`
+}
+
+/**
+ * If-Match guards the node revision.
+ * @summary Clear a document effective window
+ */
+export const deleteEffectiveWindow = async (id: number,
+    headers: DeleteEffectiveWindowHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ValidityReceipt> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<ValidityReceipt>(getDeleteEffectiveWindowUrl(id),
+  {
+    ...options,
+    method: 'DELETE',
+    headers: { ...headers, ...getHeaders(options?.headers) }
+
+  }
+);}
+
+
+
+export const getPutEffectiveWindowUrl = (id: number,) => {
+
+
+
+
+  return `/api/v1/nodes/${encodeURIComponent(String(id))}/effective-window`
+}
+
+/**
+ * Dates are inclusive calendar dates; If-Match guards the node revision.
+ * @summary Set a document effective window
+ */
+export const putEffectiveWindow = async (id: number,
+    effectiveWindowRequest: EffectiveWindowRequest,
+    headers: PutEffectiveWindowHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ValidityReceipt> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<ValidityReceipt>(getPutEffectiveWindowUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
+    body: JSON.stringify(effectiveWindowRequest)
+  }
+);}
+
+
+
 export const getListNodeProvenanceUrl = (id: number,
     params?: ListNodeProvenanceParams,) => {
   const normalizedParams = new URLSearchParams();
@@ -15566,6 +15918,91 @@ return sessionJSON<ContentReversionReceipt>(getRevertNodeContentUrl(id),
 
 
 
+export const getDeleteSupersessionUrl = (id: number,
+    successorId: number,) => {
+
+
+
+
+  return `/api/v1/nodes/${encodeURIComponent(String(id))}/superseded-by/${encodeURIComponent(String(successorId))}`
+}
+
+/**
+ * If-Match guards the predecessor's revision.
+ * @summary Remove a document replacement
+ */
+export const deleteSupersession = async (id: number,
+    successorId: number,
+    headers: DeleteSupersessionHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ValidityReceipt> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<ValidityReceipt>(getDeleteSupersessionUrl(id,successorId),
+  {
+    ...options,
+    method: 'DELETE',
+    headers: { ...headers, ...getHeaders(options?.headers) }
+
+  }
+);}
+
+
+
+export const getPutSupersessionUrl = (id: number,
+    successorId: number,) => {
+
+
+
+
+  return `/api/v1/nodes/${encodeURIComponent(String(id))}/superseded-by/${encodeURIComponent(String(successorId))}`
+}
+
+/**
+ * If-Match guards the predecessor's revision. If note is omitted or null, an existing declaration's note is preserved and a new declaration defaults to empty; an explicit empty note clears it.
+ * @summary Declare a document replacement
+ */
+export const putSupersession = async (id: number,
+    successorId: number,
+    supersessionRequest: SupersessionRequest,
+    headers: PutSupersessionHeaders, options?: Parameters<typeof sessionJSON>[1]): Promise<ValidityReceipt> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<ValidityReceipt>(getPutSupersessionUrl(id,successorId),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
+    body: JSON.stringify(supersessionRequest)
+  }
+);}
+
+
+
 export const getListNodeTagsUrl = (id: number,
     params?: ListNodeTagsParams,) => {
   const normalizedParams = new URLSearchParams();
@@ -15715,6 +16152,39 @@ return sessionJSON<Node>(getTrashNodeUrl(id),
     ...options,
     method: 'POST',
     headers: { ...headers, ...getHeaders(options?.headers) }
+
+  }
+);}
+
+
+
+export const getGetNodeValidityUrl = (id: number,
+    params?: GetNodeValidityParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/nodes/${encodeURIComponent(String(id))}/validity?${stringifiedParams}` : `/api/v1/nodes/${encodeURIComponent(String(id))}/validity`
+}
+
+/**
+ * @summary Inspect declared document validity
+ */
+export const getNodeValidity = async (id: number,
+    params?: GetNodeValidityParams, options?: Parameters<typeof sessionJSON>[1]): Promise<NodeValidity> => {
+
+  return sessionJSON<NodeValidity>(getGetNodeValidityUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
 
   }
 );}
@@ -21372,6 +21842,38 @@ return sessionJSON<Summary>(getReviseTermReportUrl(id),
 
 
 
+export const getSearchHighlightsUrl = (params?: SearchHighlightsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/search/highlights?${stringifiedParams}` : `/api/v1/search/highlights`
+}
+
+/**
+ * Returns the bounded terms the plain-words search for q requires, from the analyzer search uses. A quoted phrase is one term without its quotes.
+ * @summary Preview the text terms of a plain-words search
+ */
+export const searchHighlights = async (params?: SearchHighlightsParams, options?: Parameters<typeof sessionJSON>[1]): Promise<SearchHighlightPreview> => {
+
+  return sessionJSON<SearchHighlightPreview>(getSearchHighlightsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
 export const getFindSimilarDocumentsUrl = () => {
 
 
@@ -22940,6 +23442,39 @@ return sessionResponse<Blob>(getGetContentVersionBytesUrl(versionId),
 
 
 
+export const getGetVersionDatesUrl = (versionId: string,
+    params?: GetVersionDatesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/versions/${encodeURIComponent(String(versionId))}/dates?${stringifiedParams}` : `/api/v1/versions/${encodeURIComponent(String(versionId))}/dates`
+}
+
+/**
+ * @summary Read a version's date claims
+ */
+export const getVersionDates = async (versionId: string,
+    params?: GetVersionDatesParams, options?: Parameters<typeof sessionJSON>[1]): Promise<VersionDates> => {
+
+  return sessionJSON<VersionDates>(getGetVersionDatesUrl(versionId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
 export const getPrepareOriginalDownloadUrl = (versionId: string,) => {
 
 
@@ -23088,6 +23623,39 @@ export const getEmailPart = (versionId: string,
     role: 'raw_headers' | 'decoded_payload' | 'body_utf8', options?: Parameters<typeof sessionResponse>[1]) => {
 
   return sessionResponse<Blob>(getGetEmailPartUrl(versionId,generationId,partPath,role),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getGetVersionPeopleUrl = (versionId: string,
+    params?: GetVersionPeopleParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/versions/${encodeURIComponent(String(versionId))}/people?${stringifiedParams}` : `/api/v1/versions/${encodeURIComponent(String(versionId))}/people`
+}
+
+/**
+ * @summary Read a version's people
+ */
+export const getVersionPeople = async (versionId: string,
+    params?: GetVersionPeopleParams, options?: Parameters<typeof sessionJSON>[1]): Promise<VersionPeople> => {
+
+  return sessionJSON<VersionPeople>(getGetVersionPeopleUrl(versionId,params),
   {
     ...options,
     method: 'GET'

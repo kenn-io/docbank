@@ -394,7 +394,8 @@ func (s *Store) BeginProviderEgress(ctx context.Context, request ProviderOperati
 
 func (s *Store) AuthorizeProviderOperation(
 	ctx context.Context, request ProviderOperationAuthorizationRequest,
-) (ProviderOperationAuthorization, error) {
+) (_ ProviderOperationAuthorization, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if request.PriorAuthorization != nil {
 		return ProviderOperationAuthorization{}, errors.New(
 			"prior processing authorization can only be checked during atomic publication",
@@ -420,7 +421,8 @@ func (s *Store) AuthorizeProviderOperation(
 // move a processing request to another reviewed consent set.
 func (s *Store) AuthorizeProviderOperationFromConsentSet(ctx context.Context,
 	admittedGrantID string, request ProviderOperationAuthorizationRequest,
-) (ProviderOperationAuthorization, error) {
+) (_ ProviderOperationAuthorization, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if request.PriorAuthorization != nil {
 		return ProviderOperationAuthorization{}, errors.New(
 			"prior processing authorization cannot select a consent set",

@@ -260,6 +260,9 @@ func (s *Store) RetireEmptyVectorIndexHead(ctx context.Context, vectorSpaceID st
 		if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_heads WHERE vector_space_id=$1`, vectorSpaceID); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_unsupported_spaces WHERE vector_space_id=$1`, vectorSpaceID); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE vector_index_build_jobs SET lease_expires_at=$1 WHERE vector_space_id=$2`, at.UTC().Format(timestampLayout), vectorSpaceID)
 		return err
 	})
@@ -682,6 +685,9 @@ func (s *Store) PublishVectorIndexGeneration(ctx context.Context, claim VectorIn
 			ON CONFLICT(vector_space_id) DO UPDATE SET generation_id=excluded.generation_id,
 			source_manifest_checksum=excluded.source_manifest_checksum,row_count=excluded.row_count`, claim.VectorSpaceID,
 			generationID, claim.SourceManifestChecksum, record.RowCount); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_unsupported_spaces WHERE vector_space_id=$1`, claim.VectorSpaceID); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE vector_index_build_jobs SET lease_expires_at=$1
@@ -1125,10 +1131,37 @@ func (s *Store) ReplaceVectorIndexUnavailableCoverage(ctx context.Context, cover
 	})
 }
 
+// RecordVectorIndexUnsupportedSpace records that the claimed source membership
+// for claim.VectorSpaceID cannot be indexed by this backend (for example,
+// PostgreSQL half-precision range overflow or unsupported vector dimensions)
+// so pending-work checks allow idle shutdown until authoritative membership
+// changes.
+func (s *Store) RecordVectorIndexUnsupportedSpace(ctx context.Context, claim VectorIndexBuildClaim, reason string, at time.Time) error {
+	if err := validateEmbeddingCatalogText(reason, "unsupported vector space reason"); err != nil {
+		return err
+	}
+	if at.IsZero() {
+		return errors.New("unsupported vector space timestamp is required")
+	}
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := requireVectorIndexBuildClaimTx(ctx, tx, claim, at); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO vector_index_unsupported_spaces(
+			vector_space_id,source_manifest_checksum,reason,recorded_at) VALUES($1,$2,$3,$4)
+			ON CONFLICT(vector_space_id) DO UPDATE SET
+			source_manifest_checksum=excluded.source_manifest_checksum,
+			reason=excluded.reason,
+			recorded_at=excluded.recorded_at`,
+			claim.VectorSpaceID, claim.SourceManifestChecksum, reason, at.UTC().Format(timestampLayout))
+		return err
+	})
+}
+
 // VectorIndexPublicationPending reports work the recurring publisher can finish.
 // Missing payloads already reported for this exact source require external
-// re-embedding, and spaces exceeding backend index limits cannot be indexed,
-// so neither keeps background work active indefinitely.
+// re-embedding, and spaces whose shape or recorded membership cannot be
+// indexed by this backend do not keep background work active indefinitely.
 func (s *Store) VectorIndexPublicationPending(ctx context.Context, space string) (bool, error) {
 	backend, err := s.vectorStore(ctx)
 	if errors.Is(err, ErrVectorIndexBackendUnavailable) {
@@ -1166,7 +1199,10 @@ func (s *Store) VectorIndexPublicationPending(ctx context.Context, space string)
  ) AND NOT EXISTS (
  SELECT 1 FROM vector_index_unavailable_coverage
  WHERE vector_space_id=$3 AND source_manifest_checksum=$4 AND external_reembedding_required=1
- )`, space, source.ManifestChecksum, space, source.ManifestChecksum).Scan(&pending)
+ ) AND NOT EXISTS (
+ SELECT 1 FROM vector_index_unsupported_spaces
+ WHERE vector_space_id=$5 AND source_manifest_checksum=$6
+ )`, space, source.ManifestChecksum, space, source.ManifestChecksum, space, source.ManifestChecksum).Scan(&pending)
 	return pending, err
 }
 

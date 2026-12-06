@@ -225,7 +225,8 @@ type PackageImportProgress struct {
 	Gaps      []string
 }
 
-func (s *Store) PackageImportProgress(ctx context.Context, packageID string) (PackageImportProgress, error) {
+func (s *Store) PackageImportProgress(ctx context.Context, packageID string) (_ PackageImportProgress, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	if validateUUIDv4(packageID) != nil {
 		return PackageImportProgress{}, ErrPackageConflict
 	}

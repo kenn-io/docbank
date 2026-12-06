@@ -140,6 +140,10 @@ func (s *Store) collectOrphanEmbeddingArtifactsTx(
 		  AND NOT EXISTS (SELECT 1 FROM vector_index_generations g WHERE g.vector_space_id=v.vector_space_id)`); err != nil {
 			return result, fmt.Errorf("collecting orphan embedding vector spaces: %w", err)
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_unsupported_spaces
+		WHERE NOT EXISTS (SELECT 1 FROM embedding_vector_spaces v WHERE v.vector_space_id=vector_index_unsupported_spaces.vector_space_id)`); err != nil {
+			return result, fmt.Errorf("collecting orphan unsupported vector spaces: %w", err)
+		}
 	}
 	payloads, err := json.Marshal(result.payloads)
 	if err != nil {

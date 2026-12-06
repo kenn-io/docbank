@@ -51,6 +51,7 @@ type VectorIndexCatalog interface {
 	ReleaseVectorIndexGeneration(ctx context.Context, leaseID string, fencingToken int64, at time.Time) error
 	ReclaimVectorIndexGenerations(ctx context.Context, at time.Time) (int, error)
 	ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []store.VectorIndexUnavailableCoverage) error
+	RecordVectorIndexUnsupportedSpace(ctx context.Context, claim store.VectorIndexBuildClaim, reason string, at time.Time) error
 }
 
 type IndexWorkerConfig struct {
@@ -225,6 +226,16 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string) (_
 		// The published generation could not be brought up to date in place.
 		// Build a replacement; searches keep the old head until it publishes.
 		record, _, err = worker.update(ctx, &claim, source, true)
+	}
+	if errors.Is(err, store.ErrVectorIndexSpaceUnsupported) {
+		// Record the unsupported outcome against this exact source manifest
+		// while the build claim is still held, so pending-work checks allow
+		// idle shutdown until authoritative membership changes.
+		if recordErr := worker.mutate(ctx, func() error {
+			return worker.catalog.RecordVectorIndexUnsupportedSpace(ctx, claim, err.Error(), worker.clock().UTC())
+		}); recordErr != nil && !errors.Is(recordErr, store.ErrVectorIndexBuildFenced) {
+			return store.VectorIndexGenerationRecord{}, recordErr
+		}
 	}
 	return record, err
 }
@@ -462,6 +473,19 @@ func (lease *IndexLease) Release(ctx context.Context) error {
 	return lease.releaseErr
 }
 
+const workerRetryMaxDelay = 2 * time.Minute
+
+// waitRetry shows err on the supervised job, waits *delay, then doubles it up
+// to workerRetryMaxDelay.
+func waitRetry(ctx context.Context, err error, delay *time.Duration) error {
+	jobs.ReportErrorSummary(ctx, err, "Last attempt failed; retrying automatically.")
+	if err := jobs.Wait(ctx, *delay); err != nil {
+		return err
+	}
+	*delay = min(*delay*2, workerRetryMaxDelay)
+	return nil
+}
+
 func (worker *IndexWorker) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
 	failures := 0
@@ -557,12 +581,12 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
+	head, headErr := worker.catalog.ActiveVectorIndexHead(ctx, space)
+	if headErr != nil && !errors.Is(headErr, store.ErrNotFound) {
+		return headErr
+	}
 	if err == nil {
-		head, err := worker.catalog.ActiveVectorIndexHead(ctx, space)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		if err == nil && head.SourceManifestChecksum == source.ManifestChecksum {
+		if headErr == nil && head.SourceManifestChecksum == source.ManifestChecksum {
 			worker.mu.Lock()
 			delete(worker.unsupportedSpaces, space)
 			worker.mu.Unlock()
@@ -578,8 +602,9 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 		}
 	}
 	jobs.ReportBusy(ctx, true)
-	defer jobs.ReportBusy(ctx, false)
 	_, rebuildErr := worker.Rebuild(ctx, space)
+	madeProgress := rebuildErr == nil || (headErr == nil && errors.Is(rebuildErr, store.ErrNotFound))
+	jobs.ReportIdle(ctx, madeProgress)
 	if rebuildErr == nil || errors.Is(rebuildErr, store.ErrNotFound) {
 		worker.mu.Lock()
 		delete(worker.unsupportedSpaces, space)

@@ -79,7 +79,7 @@ func encodePlacementManifest(ctx context.Context, q rowQuerier) ([]byte, error) 
 	if err != nil {
 		return nil, fmt.Errorf("backupapp: listing placement stores: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
+	defer func(rows *sql.Rows) { _ = rows.Close() }(rows)
 	var manifest placementManifest
 	manifest.Format = PlacementFormat
 	for rows.Next() {

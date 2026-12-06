@@ -212,8 +212,12 @@ func TestVectorIndexProjectionStateIsExcludedFromPortableMetadata(t *testing.T) 
 			VectorSetID: hashVectorIndexTest("local-vector-set"), PayloadBlobHash: hashVectorIndexTest("local-blob")}},
 		ExternalReembeddingRequired: true,
 	}}))
+	claim, claimed, err := s.ClaimVectorIndexBuild(t.Context(), source.VectorSpaceID, source.ManifestChecksum, "unsupported-test", now.Add(time.Second), time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.NoError(t, s.RecordVectorIndexUnsupportedSpace(t.Context(), claim, "synthetic unsupported reason", now.Add(time.Second)))
 	tables := []string{"vector_index_generations", "vector_index_heads", "vector_index_sets",
-		"vector_index_build_jobs", "vector_index_unavailable_coverage",
+		"vector_index_build_jobs", "vector_index_unavailable_coverage", "vector_index_unsupported_spaces",
 		"vector_store_generations", "vector_store_chunks", "vector_store_stamps"}
 	for _, table := range tables {
 		var count int

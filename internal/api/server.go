@@ -302,6 +302,7 @@ func NewServer(d Deps) *Server {
 	registerContentRevertRoute(humaAPI, d, g)
 	registerContentPruneRoute(humaAPI, d, g)
 	registerProvenanceRoutes(humaAPI, d, g)
+	registerSupersessionRoutes(humaAPI, d, g)
 	registerTagRoutes(humaAPI, d, g)
 	registerBatchTagRoutes(humaAPI, d, g)
 	registerSavedQueryRoutes(humaAPI, d, g, s.snapshots)
@@ -315,6 +316,7 @@ func NewServer(d Deps) *Server {
 	registerProcessingRoutes(humaAPI, d)
 	registerEmailRoutes(mux, humaAPI, d, g)
 	registerTimelineRoutes(humaAPI, d, g)
+	registerDocumentFactsRoutes(humaAPI, d)
 	registerMediaRoutes(mux, humaAPI, d, g)
 	registerPackageRoutes(mux, humaAPI, d, g, s.webDownloads, s.webSessions)
 	registerBatesRoutes(mux, humaAPI, d, g, s.webDownloads, s.webSessions, cursorService)
@@ -478,6 +480,10 @@ func markRevisionPreconditionsRequired(api huma.API) {
 		{"/api/v1/nodes/{id}/revert", http.MethodPost},
 		{"/api/v1/nodes/{id}/versions/prune", http.MethodPost},
 		{"/api/v1/nodes/{id}/provenance", http.MethodPost},
+		{supersessionPath, http.MethodPut},
+		{supersessionPath, http.MethodDelete},
+		{"/api/v1/nodes/{id}/effective-window", http.MethodPut},
+		{"/api/v1/nodes/{id}/effective-window", http.MethodDelete},
 		{"/api/v1/nodes/{id}/tags/{tag_id}", http.MethodPut},
 		{"/api/v1/nodes/{id}/tags/{tag_id}", http.MethodDelete},
 		{"/api/v1/tags/{tag_id}", http.MethodPatch},

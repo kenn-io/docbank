@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
-	"github.com/jackc/pgx/v5/stdlib"
 
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -89,7 +88,7 @@ func (s *Store) BeginWalk(
 			// Bound an unresponsive server's cancellation cleanup to five seconds.
 			return &pgconn.CancelRequestContextWatcherHandler{Conn: conn, DeadlineDelay: 5 * time.Second}
 		}
-		db = stdlib.OpenDB(*config)
+		db = openPostgresDB(*config)
 	} else {
 		db, err = s.driver.Open(s.path, docsqlite.OpenOptions{
 			Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,

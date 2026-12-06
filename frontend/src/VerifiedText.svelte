@@ -1,9 +1,20 @@
 <script lang="ts">
-  import { tick, untrack } from "svelte";
-  import { Button, FindBar, SelectDropdown, Spinner, overlayScrollbars } from "@kenn-io/kit-ui";
+  import { tick, untrack, type Snippet } from "svelte";
+  import {
+    Button,
+    FindBar,
+    IconButton,
+    SelectDropdown,
+    Spinner,
+    overlayScrollbars,
+  } from "@kenn-io/kit-ui";
+  import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
+  import ChevronUpIcon from "@lucide/svelte/icons/chevron-up";
+  import SearchIcon from "@lucide/svelte/icons/search";
   import AppTooltip from "./AppTooltip.svelte";
   import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
   import { APIError } from "./api-transport.js";
+  import { isMarkdown } from "./documentReader.js";
   import { previewEligibility, readVerifiedPreview } from "./download.js";
   import type { HighlightTerm } from "./query.js";
   import {
@@ -24,8 +35,13 @@
     processingRevision = 0,
     profileName = "",
     observed,
+    searchContext = false,
+    queryKey = "",
+    fallback,
+    alternative,
     queryTerms = [],
     queryHighlightError = "",
+    queryHighlightsPending = false,
     highlightSets = [],
     onprocess,
     onauthfailure,
@@ -37,8 +53,13 @@
     processingRevision?: number;
     profileName?: string;
     observed?: RenditionObservation;
+    searchContext?: boolean;
+    queryKey?: string;
+    fallback?: Snippet;
+    alternative?: Snippet;
     queryTerms?: string[];
     queryHighlightError?: string;
+    queryHighlightsPending?: boolean;
     highlightSets?: HighlightChoice[];
     onprocess?: () => void;
     onauthfailure: (cause: unknown) => void;
@@ -50,10 +71,12 @@
   let error = $state("");
   let originalFallback = $state(false);
   let find = $state("");
+  let findOpen = $state(false);
   let highlightSetID = $state("");
   let activeMatch = $state(0);
   let textBox: HTMLElement | undefined = $state();
   let textFrame = $state<HTMLDivElement>();
+  let searchToolbar = $state<HTMLDivElement>();
   const loadKey = $derived(
     [
       session,
@@ -72,6 +95,8 @@
     highlightSets.find((item) => item.id === highlightSetID)?.terms ?? [],
   );
   const marked = $derived(markText(text, find ? { find } : { highlightTerms, queryTerms }));
+  // Keyed by the mark terms, so the same query terms arriving again keep the reader's place.
+  const markKey = $derived(JSON.stringify([find, highlightSetID, queryTerms]));
 
   const findMatches = $derived(find ? marked.matches : []);
   const refreshKey = $derived(`${loadKey}:${active}:${processingRevision}`);
@@ -168,9 +193,95 @@
     };
   });
 
+  const searchMatches = $derived(searchContext && !find ? marked.matches : []);
+  // Plain-text files already display their verified original text, so an Original
+  // switch would show the same raw text without highlights. Keep it for rendered
+  // formats (PDF, images, Markdown, email, processed documents).
+  const showAlternative = $derived(!originalFallback || isMarkdown(source));
+  // A newly accepted query replaces any Find term left from the previous one.
+  let findQueryKey = "";
+  $effect(() => {
+    if (queryKey === findQueryKey) return;
+    findQueryKey = queryKey;
+    find = "";
+    findOpen = false;
+  });
+  function toggleFind(): void {
+    if (findOpen) {
+      find = "";
+      activeMatch = 0;
+      findOpen = false;
+      return;
+    }
+    findOpen = true;
+  }
+  async function closeSearchFind(): Promise<void> {
+    find = "";
+    activeMatch = 0;
+    findOpen = false;
+    await tick();
+    searchToolbar?.querySelector<HTMLButtonElement>("button.find-toggle")?.focus();
+  }
+  // A new query or Find input starts at the first match, even if text loads later.
+  $effect(() => {
+    void markKey;
+    activeMatch = 0;
+  });
+  // Preview's reader also serves the Text tab; keep Preview's position across that switch,
+  // waiting until Preview is visible again if the reader visited another tab in between.
+  let searchScroll = 0;
+  let restoreSearchScroll = false;
+  $effect.pre(() => {
+    if (!searchContext) {
+      untrack(() => {
+        searchScroll = textBox?.scrollTop ?? 0;
+        restoreSearchScroll = true;
+      });
+    }
+  });
+  $effect(() => {
+    if (searchContext && active && textBox && restoreSearchScroll) {
+      untrack(() => {
+        restoreSearchScroll = false;
+        textBox!.scrollTop = searchScroll;
+      });
+    }
+  });
+  // Search context opens at the active match. Other views scroll only when the
+  // reader moves between Find matches. Returning to a hidden Preview keeps the
+  // reader's position when the match has not changed. A reload replaces the
+  // reader element, so its text opens at the first match again.
+  const centered = new WeakMap<HTMLElement, string>();
+  $effect(() => {
+    if (!searchContext) return;
+    const index = activeMatch;
+    const matches = find ? findMatches : searchMatches;
+    const enabled = active;
+    const box = textBox;
+    const key = `${markKey}:${index}`;
+    let current = true;
+    void tick().then(() => {
+      if (!current || !enabled || !matches.length || !box) return;
+      const match = box.querySelector<HTMLElement>(`mark[data-match-index="${index}"]`);
+      if (!match || centered.get(box) === key) return;
+      centered.set(box, key);
+      // Keep scrolling inside the text; do not move the results or the inspector.
+      const top =
+        box.scrollTop +
+        match.getBoundingClientRect().top -
+        box.getBoundingClientRect().top -
+        (box.clientHeight - match.offsetHeight) / 2;
+      box.scrollTo?.({ top: Math.max(0, top) });
+    });
+    return () => {
+      current = false;
+    };
+  });
   function moveMatch(delta: number): void {
-    if (findMatches.length === 0) return;
-    activeMatch = (activeMatch + delta + findMatches.length) % findMatches.length;
+    const count = find ? findMatches.length : searchMatches.length;
+    if (count === 0) return;
+    activeMatch = (activeMatch + delta + count) % count;
+    if (searchContext) return;
     void tick().then(() => {
       textBox
         ?.querySelector<HTMLElement>(`mark[data-match-index="${activeMatch}"]`)
@@ -189,8 +300,85 @@
   }
 </script>
 
-<div class="verified-text">
-  {#if text || resolution?.state === "verified_empty"}
+<div
+  class="verified-text"
+  class:search-context={searchContext}
+  class:has-toolbar={searchContext && !loading && !!text}
+>
+  {#if searchContext}
+    {#if !loading && text}
+      <div class="search-toolbar" bind:this={searchToolbar}>
+        {#if !find && searchMatches.length === 1}
+          <span class="match-count" aria-live="polite">1 match</span>
+        {:else if !find && searchMatches.length > 1}
+          <nav class="search-matches" aria-label="Search matches">
+            <span class="match-count" aria-live="polite"
+              >Match {activeMatch + 1} of {searchMatches.length}</span
+            >
+            <div class="match-arrows">
+              <IconButton size="sm" ariaLabel="Previous match" onclick={() => moveMatch(-1)}>
+                <ChevronUpIcon size={14} aria-hidden="true" />
+              </IconButton>
+              <IconButton size="sm" ariaLabel="Next match" onclick={() => moveMatch(1)}>
+                <ChevronDownIcon size={14} aria-hidden="true" />
+              </IconButton>
+            </div>
+          </nav>
+        {:else if !find && !queryHighlightError && !queryHighlightsPending}
+          <span class="match-status" role="status">
+            {queryTerms.length ? "No literal matches" : "No literal highlights"}
+          </span>
+        {/if}
+        <div class="toolbar-actions">
+          <IconButton
+            size="sm"
+            class="find-toggle"
+            ariaLabel="Find in document"
+            ariaPressed={findOpen}
+            onclick={toggleFind}
+          >
+            <SearchIcon size={14} aria-hidden="true" />
+          </IconButton>
+          <span class="verified"
+            ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
+              ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
+            ></span
+          >
+          {#if alternative && showAlternative}{@render alternative()}{/if}
+        </div>
+      </div>
+      {#if findOpen}
+        <div class="search-find">
+          <FindBar
+            query={find}
+            matchCount={findMatches.length}
+            currentIndex={Math.min(activeMatch, Math.max(0, findMatches.length - 1))}
+            autofocus={true}
+            placeholder="Find in document"
+            inputAriaLabel="Find in verified text"
+            previousLabel="Previous text match"
+            nextLabel="Next text match"
+            closeLabel="Clear text search"
+            oninput={(value) => {
+              find = value.slice(0, 256);
+              activeMatch = 0;
+            }}
+            onnext={() => moveMatch(1)}
+            onprev={() => moveMatch(-1)}
+            onclose={() => void closeSearchFind()}
+          />
+        </div>
+      {/if}
+    {:else if !loading && resolution?.state === "verified_empty"}
+      <div class="text-controls">
+        <span class="verified"
+          ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
+            ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
+          ></span
+        >
+      </div>
+    {/if}
+  {:else if text || resolution?.state === "verified_empty"}
     <div class="text-controls">
       {#if text}
         <FindBar
@@ -236,7 +424,7 @@
       >
     </div>
   {/if}
-  {#if queryHighlightError}<p class="notice" role="status">
+  {#if queryHighlightError}<p class="notice" class:search-note={searchContext} role="status">
       Query highlights unavailable: {queryHighlightError}
     </p>{/if}
   {#if loading}
@@ -244,8 +432,13 @@
   {:else if error}
     <p class="notice" role="alert">{error}</p>
   {:else if text}
+    {#if searchContext && !find && !searchMatches.length && !queryHighlightError && !queryHighlightsPending && queryTerms.length}
+      <p class="search-note" role="status">
+        No literal matches in this text. Result may match metadata or another word form.
+      </p>
+    {/if}
     {#if originalFallback && resolution && ["failed", "historical_unavailable"].includes(resolution.state)}
-      <p class="notice" role="status">
+      <p class="notice" class:search-note={searchContext} role="status">
         {stateMessage(resolution.state as Exclude<RenditionTextResolution["state"], "ready">)}
       </p>
     {/if}
@@ -257,7 +450,7 @@
           axis: "both",
           host: textFrame,
         })}>{#each marked.segments as segment}{#if segment.match}<mark
-              class:active={!!find && segment.match.index === activeMatch}
+              class:active={(!!find || searchContext) && segment.match.index === activeMatch}
               data-match-index={segment.match.index}
               data-source={segment.match.source}
               style={`--mark-color:${segment.match.color}`}>{segment.text}</mark
@@ -274,21 +467,108 @@
       >
     </p>
   {:else if resolution?.state === "unprocessed" || resolution?.state === "profile_required"}
+    {#if resolution.state === "profile_required"}<p class="setup">
+        {stateMessage(resolution.state)}
+      </p>{/if}
+    {#if resolution.state === "unprocessed" && (!onprocess || searchContext)}<p class="setup">
+        This version hasn't been processed.
+      </p>{/if}
     {#if onprocess}<div>
         <Button size="sm" surface="soft" onclick={onprocess}>Process…</Button>
-      </div>{:else}<p class="setup">This version hasn't been processed.</p>{/if}
+      </div>{/if}
   {:else if resolution && resolution.state !== "ready"}
     <p class="notice" role="status">{stateMessage(resolution.state)}</p>
     {#if resolution.state === "failed" && onprocess}
       <div><Button size="sm" surface="soft" onclick={onprocess}>Process…</Button></div>
     {/if}
   {/if}
+  {#if !loading && !text && fallback && searchContext && (resolution || error)}{@render fallback()}{/if}
 </div>
 
 <style>
   .verified-text {
     display: grid;
     gap: var(--space-5);
+  }
+  /* Search context fills Preview, and its text scrolls within the remaining height. */
+  .verified-text.search-context {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    height: 100%;
+    min-height: 0;
+  }
+  .verified-text.search-context.has-toolbar {
+    gap: 0;
+  }
+  .search-toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 28px;
+    padding-bottom: var(--space-4);
+    border-bottom: 1px solid var(--border-muted);
+    flex-shrink: 0;
+    font-size: var(--font-size-xs);
+    color: var(--text-muted);
+  }
+  .search-matches {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  .match-count {
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .match-arrows {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .match-status {
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+  .search-toolbar .verified {
+    margin-left: 0;
+  }
+  .search-find {
+    padding: var(--space-2) 0 0;
+    flex-shrink: 0;
+  }
+  .search-note {
+    margin: 0;
+    padding: var(--space-2) 0;
+    border: 0;
+    border-bottom: 1px solid var(--border-muted);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    flex-shrink: 0;
+  }
+  .search-context .verified-text-frame {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 100px;
+    margin-top: var(--space-4);
+  }
+  .search-context pre {
+    flex: 1;
+    min-height: 0;
   }
   .text-controls {
     display: flex;
@@ -337,13 +617,14 @@
     white-space: pre-wrap;
   }
   mark {
-    border-radius: 2px;
-    background: color-mix(in srgb, var(--mark-color) 65%, transparent);
+    border-radius: 3px;
+    padding: 0 2px;
+    background: color-mix(in srgb, var(--mark-color) 28%, transparent);
     color: inherit;
   }
   mark.active {
-    outline: 2px solid var(--mark-color);
-    outline-offset: 1px;
+    background: color-mix(in srgb, var(--mark-color) 40%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--mark-color) 75%, var(--text-primary));
   }
   .notice {
     margin: 0;

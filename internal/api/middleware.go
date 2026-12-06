@@ -284,6 +284,9 @@ func writeError(w http.ResponseWriter, e *Error) {
 // requests, and it supplies a placeholder key), so key is always set here.
 func authMiddleware(next http.Handler, key string, sessions *webSessionRegistry, masterOwner string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, facts := versionFactsPath(r.URL.Path); facts {
+			setHiddenReadCacheHeaders(w)
+		}
 		if authExempt(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return

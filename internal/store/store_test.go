@@ -94,6 +94,45 @@ func TestStorageTransactionPreservesCancellationAfterRollback(t *testing.T) {
 	}
 }
 
+func TestReadTransactionPreservesCancellationAfterRollback(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []string{"callback", "commit"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestStore(t)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+					cancel()
+					synctest.Wait()
+					var value int
+					readErr := tx.QueryRowContext(t.Context(), "SELECT 1").Scan(&value)
+					if phase == "callback" {
+						return readErr
+					}
+					return nil
+				})
+				require.ErrorIs(t, err, context.Canceled)
+				require.ErrorIs(t, err, sql.ErrTxDone)
+			})
+		})
+	}
+	t.Run("preserves unrelated domain error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := newTestStore(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			err := s.withReadTx(ctx, func(*sql.Tx) error {
+				cancel()
+				synctest.Wait()
+				return ErrNotDir
+			})
+			require.ErrorIs(t, err, ErrNotDir)
+			require.NotErrorIs(t, err, context.Canceled)
+		})
+	})
+}
+
 func TestOpenRejectsObsoletePreReleaseSchema(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "obsolete.db")

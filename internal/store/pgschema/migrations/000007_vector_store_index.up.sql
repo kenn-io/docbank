@@ -41,3 +41,9 @@ CREATE TABLE {{schema}}.vector_index_sets (
 );
 CREATE INDEX vector_index_sets_generation
     ON {{schema}}.vector_index_sets(generation_id, set_key);
+CREATE TABLE {{schema}}.vector_index_unsupported_spaces (
+    vector_space_id TEXT COLLATE "C" PRIMARY KEY,
+    source_manifest_checksum TEXT COLLATE "C" NOT NULL,
+    reason TEXT COLLATE "C" NOT NULL,
+    recorded_at TEXT COLLATE "C" NOT NULL
+);

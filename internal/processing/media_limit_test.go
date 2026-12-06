@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -222,5 +224,54 @@ func TestConfiguredCeilingChangeKeepsQueuedExecutionIdentity(t *testing.T) {
 		_, err = renditionExecutionSnapshotForWork(work, sealed)
 		require.NoError(t, err, "ceiling %d", maximum)
 		require.NoError(t, execution.Upload.Close())
+	}
+}
+
+// TestWorkerASRPlanRejectsAudioOverOneHour catches plans that advertise audio
+// the worker adapter cannot submit, while keeping the exact boundary eligible.
+func TestWorkerASRPlanRejectsAudioOverOneHour(t *testing.T) {
+	t.Parallel()
+	f := newPublicationFixture(t)
+	name, profile, err := NewSuppliedMediaProfile(f.catalog, f.blobs, "synthetic:operator")
+	require.NoError(t, err)
+	descriptor, err := docling.WorkerASRDescriptor(100_000)
+	require.NoError(t, err)
+	provider := &mediaWorkerProvider{workerProvider: &workerProvider{descriptor: descriptor}}
+	profile.RenditionProvider = provider
+	profile.RenditionDisclosure = RuntimeDisclosure{Endpoint: "http://127.0.0.1:5002"}
+	profile.Profile.Rendition.AdapterContract = document.WorkerASRAdapter
+	profile.Profile.Rendition.Descriptor = document.ProviderDescriptorV1{ID: descriptor.ID, Fingerprint: descriptor.Fingerprint}
+	profile.Profile.Rendition.TrustBoundary = string(descriptor.TrustBoundary)
+	profile.Profile.RetentionDisclosure.TrustBoundary = string(descriptor.TrustBoundary)
+	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: profile}})
+	require.NoError(t, err)
+	for _, test := range []struct {
+		name       string
+		audioBytes int
+		eligible   bool
+	}{
+		{"one hour", 3_600_000, true},
+		{"one millisecond over", 3_600_001, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// 1 kHz, 8-bit mono PCM uses one byte per millisecond.
+			raw := make([]byte, 44+test.audioBytes+test.audioBytes%2)
+			copy(raw, mediatest.WAV()[:44])
+			binary.LittleEndian.PutUint32(raw[4:8], uint32(len(raw)-8))
+			binary.LittleEndian.PutUint32(raw[24:28], 1000)
+			binary.LittleEndian.PutUint32(raw[28:32], 1000)
+			binary.LittleEndian.PutUint32(raw[40:44], uint32(test.audioBytes))
+			written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(raw))
+			require.NoError(t, err)
+			node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), test.name+".wav", written.Hash, written.Size, "audio/wav", processingBlobPhysical(t, written))
+			require.NoError(t, err)
+			plan, err := service.Plan(t.Context(), Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name})
+			require.NoError(t, err)
+			if test.eligible {
+				require.Empty(t, plan.RenditionIneligibleReason)
+			} else {
+				require.Equal(t, "worker_audio_duration_exceeded", plan.RenditionIneligibleReason)
+			}
+		})
 	}
 }

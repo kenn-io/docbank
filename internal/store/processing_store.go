@@ -93,7 +93,8 @@ func (s *Store) ResolveProcessingSourceFence(
 
 func (s *Store) resolveExplicitProcessingSourceFence(
 	ctx context.Context, ids []string,
-) (ProcessingSourceFenceResolution, error) {
+) (_ ProcessingSourceFenceResolution, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return ProcessingSourceFenceResolution{}, fmt.Errorf("starting source-fence snapshot: %w", err)
@@ -145,7 +146,8 @@ func (s *Store) resolveExplicitProcessingSourceFence(
 
 func (s *Store) resolveFilteredProcessingSourceFence(
 	ctx context.Context, filters SearchOptions,
-) (ProcessingSourceFenceResolution, error) {
+) (_ ProcessingSourceFenceResolution, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return ProcessingSourceFenceResolution{}, fmt.Errorf("starting source-fence snapshot: %w", err)

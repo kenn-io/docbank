@@ -326,6 +326,16 @@ func (s *Store) BeginMailboxJob(ctx context.Context, owner string, r MailboxJobR
 	})
 	return j, err
 }
+
+const mailboxClaimLimit = 2
+
+// PendingMailboxJobs reports imports awaiting an available claim slot.
+func (s *Store) PendingMailboxJobs(ctx context.Context) (bool, error) {
+	var pending bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mailbox_jobs WHERE state='queued') AND (SELECT count(*) FROM mailbox_jobs WHERE state='running') < $1`, mailboxClaimLimit).Scan(&pending)
+	return pending, err
+}
+
 func (s *Store) ClaimMailboxJob(ctx context.Context) (MailboxJob, error) {
 	var j MailboxJob
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
@@ -333,7 +343,7 @@ func (s *Store) ClaimMailboxJob(ctx context.Context) (MailboxJob, error) {
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM mailbox_jobs WHERE state='running'`).Scan(&count); err != nil {
 			return err
 		}
-		if count >= 2 {
+		if count >= mailboxClaimLimit {
 			return ErrMailboxLimit
 		}
 		var owner, id string

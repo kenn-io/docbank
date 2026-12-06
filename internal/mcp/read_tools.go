@@ -94,6 +94,10 @@ func executeReadTool(
 		output, err = listPackageCustodians(ctx, lease, raw)
 	case "find_people":
 		output, err = findPeople(ctx, lease, raw)
+	case "get_document_dates":
+		output, err = getDocumentFacts(ctx, lease, raw, "dates")
+	case "get_document_people":
+		output, err = getDocumentFacts(ctx, lease, raw, "people")
 	case "get_person":
 		output, err = getPerson(ctx, lease, raw, personEnvelopeBudget)
 	case "list_packages":
@@ -382,6 +386,7 @@ func listDocuments(
 }
 
 type searchDocumentsInput struct {
+	AsOf              string                          `json:"as_of"`
 	Query             string                          `json:"query"`
 	Mode              string                          `json:"mode"`
 	Limit             int                             `json:"limit"`
@@ -394,14 +399,15 @@ type searchDocumentsInput struct {
 }
 
 type searchResultOutput struct {
-	NodeID           int64    `json:"node_id"`
-	ContentVersionID string   `json:"content_version_id"`
-	Rank             int      `json:"rank"`
-	Score            float64  `json:"score"`
-	RerankRelevance  *float64 `json:"rerank_relevance,omitempty"`
-	Path             string   `json:"path"`
-	Excerpt          string   `json:"excerpt,omitempty"`
-	EvidenceIDs      []string `json:"evidence_ids"`
+	Validity         *api.DocumentResultValidity `json:"validity,omitzero"`
+	NodeID           int64                       `json:"node_id"`
+	ContentVersionID string                      `json:"content_version_id"`
+	Rank             int                         `json:"rank"`
+	Score            float64                     `json:"score"`
+	RerankRelevance  *float64                    `json:"rerank_relevance,omitempty"`
+	Path             string                      `json:"path"`
+	Excerpt          string                      `json:"excerpt,omitempty"`
+	EvidenceIDs      []string                    `json:"evidence_ids"`
 }
 
 type searchCoverageOutput struct {
@@ -419,6 +425,7 @@ type sourceFenceOutput struct {
 type searchDocumentsOutput struct {
 	privateCache
 
+	AsOf               string                              `json:"as_of,omitempty"`
 	VaultID            string                              `json:"vault_id,omitzero"`
 	Fence              *sourceFenceOutput                  `json:"fence,omitzero"`
 	FenceFingerprint   string                              `json:"fence_fingerprint,omitzero"`
@@ -533,7 +540,7 @@ func searchDocuments(
 	if result.problem != nil {
 		return searchDocumentsOutput{}, nil, result.problem
 	}
-	output := searchDocumentsOutput{VaultID: result.vaultID, Profile: result.profile,
+	output := searchDocumentsOutput{AsOf: result.report.AsOf, VaultID: result.vaultID, Profile: result.profile,
 		RequestedMode: result.report.RequestedMode, ActualMode: result.report.ActualMode,
 		Coverage: searchCoverageOutput{BindingRequired: result.report.Coverage.BindingRequired,
 			ScopedDocuments:   result.report.Coverage.ScopedDocuments,
@@ -552,10 +559,10 @@ func searchDocuments(
 		if err != nil {
 			return searchDocumentsOutput{}, nil, err
 		}
-		output.Results[index] = searchResultOutput{NodeID: item.NodeID,
+		output.Results[index] = searchResultOutput{Validity: item.Validity, NodeID: item.NodeID,
 			ContentVersionID: item.ContentVersionID, Rank: item.Rank, Score: item.Score,
 			Path: item.Path, Excerpt: item.Excerpt, EvidenceIDs: evidence,
-			RerankRelevance: searchRerankRelevance(item, index, output.Reranking)}
+			RerankRelevance: item.RerankRelevance}
 	}
 	return output, documentResourceLinks(result.vaultID, result.documents), nil
 }
@@ -571,7 +578,7 @@ type documentSearchResponse struct {
 
 func runDocumentSearch(ctx context.Context, c documentClient, input searchDocumentsInput, contentFirst bool, resolved *api.DocumentSourceFenceResolution) (documentSearchResponse, error) {
 	request := api.DocumentSearchRequest{Query: input.Query, Mode: input.Mode, Limit: input.Limit,
-		Profile: input.Profile, BindingID: input.BindingID, Explain: input.Explain, Rerank: input.Rerank, ContentFirst: contentFirst}
+		Profile: input.Profile, BindingID: input.BindingID, Explain: input.Explain, Rerank: input.Rerank, AsOf: input.AsOf, ContentFirst: contentFirst}
 	var resolution api.DocumentSourceFenceResolution
 	var report api.DocumentSearchReport
 	var callErr error
@@ -601,14 +608,6 @@ func runDocumentSearch(ctx context.Context, c documentClient, input searchDocume
 		return documentSearchResponse{}, callErr
 	}
 	return documentSearchResponse{resolution: resolution, vaultID: report.Results[0].VaultUID, report: report, documents: documents}, nil
-}
-
-// retrieval.(*Searcher).rerank scores and sorts only the candidate prefix.
-func searchRerankRelevance(item api.DocumentSearchResult, index int, reranking *api.DocumentSearchRerankingReceipt) *float64 {
-	if reranking != nil && reranking.Outcome == "applied" && index < reranking.CandidateCount {
-		return &item.Score
-	}
-	return nil
 }
 
 func encodeSearchEvidenceIDs(evidence []api.DocumentEvidenceReference) ([]string, error) {

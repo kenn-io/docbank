@@ -34,6 +34,50 @@ func TestRunPackScheduleRunsImmediatelyAndStopsWithContext(t *testing.T) {
 	assert.Equal(t, int32(1), calls.Load())
 }
 
+func TestRunPackScheduleWorkIdle(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		report PackReport
+		err    error
+		found  bool
+	}{
+		{"empty", PackReport{}, nil, false},
+		{"deferred", PackReport{More: true}, ErrPackDeferred, false},
+		{"blobs packed", PackReport{Stats: packstore.PackStats{BlobsPacked: 1}}, nil, true},
+		{"packs sealed", PackReport{Stats: packstore.PackStats{PacksSealed: 1}}, nil, true},
+		{"more to pack", PackReport{More: true}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+				defer func() { require.NoError(t, s.Shutdown(context.WithoutCancel(t.Context()))) }()
+				calls := 0
+				require.NoError(t, s.StartWorker("storage:pack", func(ctx context.Context) error {
+					return RunPackSchedule(ctx, time.Hour, func(context.Context) (PackReport, error) {
+						calls++
+						if calls == 2 {
+							return tc.report, tc.err
+						}
+						return PackReport{}, nil
+					}, nil)
+				}))
+				synctest.Wait()
+				require.Positive(t, s.WorkIdleFor())
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				require.Equal(t, 2, calls)
+				if tc.found {
+					require.Zero(t, s.WorkIdleFor())
+				} else {
+					require.Positive(t, s.WorkIdleFor())
+				}
+			})
+		})
+	}
+}
+
 func TestRunPackScheduleReportsRunFailure(t *testing.T) {
 	t.Parallel()
 	sentinel := errors.New("pack failed")
