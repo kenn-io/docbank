@@ -2,9 +2,11 @@ package processing
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/pgstoretest"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -181,6 +183,61 @@ func TestVectorIndexWorkersPostgres(t *testing.T) {
 		t.Parallel()
 		checkVectorIndexMaintenanceCanRunDuringPayloadRead(t, postgresPublicationFixture)
 	})
+}
+
+// TestSearchUnavailableBackendPrecedesConsentPostgres verifies that semantic
+// and hybrid searches on a nonempty PostgreSQL vault without pgvector report
+// ErrVectorIndexBackendUnavailable even when query consent is missing, while
+// lexical search still succeeds and an available backend still enforces
+// consent.
+func TestSearchUnavailableBackendPrecedesConsentPostgres(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	setup, cfg, connection := pgstoretest.NewDatabase(t)
+	_, err := setup.ExecContext(ctx, `DROP SCHEMA IF EXISTS documents_vectors CASCADE; DROP TABLE IF EXISTS documents.vector_store_stamps, documents.vector_store_generations`)
+	require.NoError(t, err)
+	pgCatalog, err := store.OpenPostgres(ctx, connection, cfg, t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pgCatalog.Close()) })
+
+	f := newEmbeddingRecoveryFixture(t)
+	f.profile.Embeddings[0].Activation = document.EmbeddingRequired
+	availableProvider := newRecoveryProvider(t, f.request.Descriptor)
+	availableService := f.service(t, availableProvider.Descriptor(), availableProvider)
+	for _, mode := range []string{"semantic", "hybrid"} {
+		_, err := availableService.Search(ctx, SearchRequest{
+			Profile: "current", Query: "synthetic", Mode: mode, AllLive: &store.SearchOptions{},
+		})
+		require.ErrorIs(t, err, store.ErrProcessingConsentRequired,
+			"available backend with missing consent must still require consent in %s mode", mode)
+	}
+
+	f.catalog = pgCatalog
+	receipt, err := f.blobs.WriteDetailedContext(ctx, strings.NewReader("synthetic document text"))
+	require.NoError(t, err)
+	node, err := pgCatalog.CreateFile(ctx, pgCatalog.RootID(), "note.txt", receipt.Hash, receipt.Size, "text/plain", processingBlobPhysical(t, receipt))
+	require.NoError(t, err)
+	unavailableProvider := newRecoveryProvider(t, f.request.Descriptor)
+	unavailableService := f.service(t, unavailableProvider.Descriptor(), unavailableProvider)
+	fence := SourceFence{VaultUID: pgCatalog.VaultID(), ContentVersionIDs: []string{node.CurrentVersionID}}
+	for _, mode := range []string{"semantic", "hybrid"} {
+		_, err := unavailableService.Search(ctx, SearchRequest{
+			Profile: "current", Query: "synthetic", Mode: mode, AllLive: &store.SearchOptions{},
+		})
+		require.ErrorIs(t, err, store.ErrVectorIndexBackendUnavailable,
+			"all-live %s search without pgvector must report unavailable backend before asking for consent", mode)
+		_, err = unavailableService.Search(ctx, SearchRequest{
+			Profile: "current", Query: "synthetic", Mode: mode, Fence: fence,
+		})
+		require.ErrorIs(t, err, store.ErrVectorIndexBackendUnavailable,
+			"fenced %s search without pgvector must report unavailable backend before asking for consent", mode)
+	}
+	report, err := unavailableService.Search(ctx, SearchRequest{
+		Profile: "current", Query: "synthetic", Mode: "lexical", AllLive: &store.SearchOptions{},
+	})
+	require.NoError(t, err, "lexical search must stay independent of pgvector availability")
+	require.Equal(t, "lexical", string(report.ActualMode))
+	require.Zero(t, unavailableProvider.calls.Load())
 }
 
 func TestHybridSearcherPostgres(t *testing.T) {

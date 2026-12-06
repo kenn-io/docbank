@@ -1798,6 +1798,15 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 	if request.MediaSources != nil {
 		return service.searchMediaSources(ctx, request, ids, prepared)
 	}
+	if semantic {
+		available, err := service.catalog.VectorIndexAvailable(ctx)
+		if err != nil {
+			return retrieval.Report{}, err
+		}
+		if !available {
+			return retrieval.Report{}, store.ErrVectorIndexBackendUnavailable
+		}
+	}
 	closeEgress, err := service.beginSearchEgress(ctx, profile, prepared)
 	if err != nil {
 		return retrieval.Report{}, err
@@ -1849,6 +1858,13 @@ func (service *Service) ValidateSearch(ctx context.Context, request SearchReques
 func (service *Service) beginSearchEgress(ctx context.Context, profile configuredProfile, prepared preparedSearch) (func(), error) {
 	if prepared.authorization.ProviderID == "" || (prepared.mode != retrieval.ModeSemantic && prepared.mode != retrieval.ModeHybrid) {
 		return func() {}, nil
+	}
+	available, err := service.catalog.VectorIndexAvailable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !available {
+		return nil, store.ErrVectorIndexBackendUnavailable
 	}
 	binding, err := selectDocumentSearchBinding(profile.portable, prepared.bindingID, prepared.mode)
 	if err != nil {
