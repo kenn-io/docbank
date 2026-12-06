@@ -347,6 +347,20 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkResolveAndRevalidateSemanticCandidatesRespectScopeAndReportCoverage(t, newPostgresQueryStore)
 		}},
+		{"SelectedMediaEmbeddingBuildFence", func(t *testing.T) {
+			t.Helper()
+			checkSelectedMediaEmbeddingBuildFence(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkSelectedMediaEmbeddingBuildFence(t, newPostgresQueryStore)
+		}},
+		{"SelectedSemanticRowsAvailable", func(t *testing.T) {
+			t.Helper()
+			checkSelectedSemanticRowsAvailable(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkSelectedSemanticRowsAvailable(t, newPostgresQueryStore)
+		}},
 		{"ResolveAndRevalidateSemanticCandidatesIsolateSharedVectorSpaceAndCoverage", func(t *testing.T) {
 			t.Helper()
 			checkResolveAndRevalidateSemanticCandidatesIsolateSharedVectorSpaceAndCoverage(t, newTestStore)

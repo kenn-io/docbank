@@ -840,7 +840,7 @@ func fromProcessingError(err error) error {
 		detail string
 	}{
 		{processing.ErrMediaSearchInvalid, http.StatusUnprocessableEntity, "invalid_media_search",
-			"media search selectors or mode are invalid"},
+			"invalid media search request"},
 		{processing.ErrRenditionRuntimeUnavailable, http.StatusServiceUnavailable, "rendition_runtime_unavailable", "the rendition provider is not ready"},
 		{processing.ErrEmbeddingRuntimeUnavailable, http.StatusServiceUnavailable, "embedding_runtime_unavailable", "the embedding server is unavailable"},
 		{processing.ErrEmbeddingAuthorizationHeld, http.StatusServiceUnavailable, "embedding_authorization_held", processing.ErrEmbeddingAuthorizationHeld.Error()},

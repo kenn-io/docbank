@@ -928,15 +928,18 @@ Search requires nonblank `query` text of at most 8,192 characters, `profile`,
 and `mode` (`lexical`, `semantic`, `hybrid`, or `auto`). `limit` defaults to 20
 and accepts 1 to 100. `binding_id` selects the embedding binding: when the
 profile has embeddings, an unknown binding returns `404 not_found`, while
-profiles without embeddings ignore it for lexical and auto search. If you omit
-`binding_id`, the daemon uses the profile's first binding; set it explicitly
+profiles without embeddings ignore it for lexical and auto search; selected
+semantic and hybrid searches reject an unknown binding even when the profile
+has none. If you omit
+`binding_id`, the daemon uses the profile's first binding (or first
+`rendition_chunk` binding for selected media search); set it explicitly
 for semantic or hybrid search when several bindings are configured (the
 explicit CLI processing form requires that choice). `auto` uses lexical
 retrieval. Before choosing a mode that embeds query text, see
 [processing consent](#processing-consent).
 
-Semantic search requires a binding whose provider supports text queries;
-otherwise, after validating the source and binding, the route returns
+Ordinary semantic search requires a binding whose provider supports text
+queries; otherwise, after validating the source and binding, the route returns
 `422 semantic_unavailable`. Hybrid search on a profile without embeddings
 returns that same error. An index without an active generation returns
 `409 index_unavailable`, so you can try another binding while invalid
@@ -954,7 +957,7 @@ declarations include `validity` with `state`, optional `effective_from` and
 optional `effective_from`. Only direct, live successors within the fence or
 filtered scope count. Search does not traverse replacement chains. See
 [Search by effective date](../usage/search.md#search-by-effective-date) for
-candidate bounds. This contract uses daemon protocol revision 136.
+candidate bounds. This contract uses daemon protocol revision 137.
 
 For exact recording attribution, add `media_sources` with up to 4,096 distinct
 objects. Omitting it keeps ordinary search, while empty arrays and `null` are
@@ -969,7 +972,8 @@ ranking budget, and these constraints are not echoed in evidence source
 identities. Only selected transcripts contribute to results and coverage;
 fence members without a selector are excluded. `source_id` and
 `source_version_id` must be nonempty UTF-8 strings of at most 256 bytes. Use
-`lexical` or `auto` without reranking. Docbank selects each source's covering
+`lexical`, `auto`, `semantic`, or `hybrid` without reranking. Docbank selects
+each source's covering
 transcript before ranking and limits, including while a retry is pending.
 
 Reports with `media_sources` include `media_source_selection: true` even when
@@ -978,13 +982,33 @@ source tuple with its actual `origin`, `supplied_input_id` when supplied, and
 `completeness`, regardless of query matches. Unready or input-excluded sources
 are omitted, an empty selection summary is `[]`, and ordinary search omits the
 summary. Each selected content/build pair gets its own result whose evidence
-carries `media_sources` and `build_id` alongside the existing segment, excerpt,
-and timing. Coverage counts content versions and stays incomplete while any
-requested selection lacks ready evidence, while pending or unavailable
-transcripts leave ready matches usable. Unknown, hidden, deleted, or changed
-selections also contribute incomplete coverage and have their associations
-removed while healthy matches stay usable. Consumers require the selection
-marker to distinguish older producers.
+carries `media_sources` and `build_id`. Lexical evidence uses
+`rendition_segment`; semantic evidence uses `embedding` with its exact input,
+generation, embedding set, and vector-space identities, and has no
+`segment_id`. Semantic excerpts and optional timing come from the retained
+input, bounded to 512 runes after stripping unsafe control characters. Hybrid
+results can carry both references from the same selected build; when lexical
+evidence contributes the displayed excerpt, use its timing.
+
+Semantic and hybrid modes use only `rendition_chunk` embeddings for the
+selected builds under the requested profile and binding, produced by ordinary
+processing; search never processes media, and native `original_file` media
+embeddings do not serve selected transcript search. Coverage counts content
+versions and stays incomplete while any requested selection lacks ready
+evidence or any selected build lacks its embeddings. Pending or unavailable
+transcripts leave ready matches usable. When selected sources share a content
+version but have different builds, that version remains incomplete. Unknown,
+hidden, deleted, or changed selections also contribute incomplete coverage and
+have their associations removed while healthy matches stay usable. Consumers
+require the selection marker to distinguish older producers.
+
+Selected semantic and hybrid requests fall back to word search when no
+`rendition_chunk` binding or eligible embedding rows are available. They return
+`actual_mode: "lexical"` and the `semantic_unavailable` degradation, keep
+coverage incomplete, and send no query text to an encoder. When eligible
+selected rows exist but the vector index lacks an active generation or goes
+stale during search, the route still returns `409 index_unavailable` or
+`409 stale_index` so clients can retry.
 
 To prefer retained content matches, including transcripts, over filename-only
 matches, set optional `content_first: true`. Selection applies the source fence

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -51,6 +52,40 @@ func TestSuppliedMediaProfileAdmitsWAVAndMP3(t *testing.T) {
 	require.Contains(t, formats, document.RenditionFormatCapability{
 		MediaFamily: "audio", MediaType: "audio/mpeg", InputKind: document.RenditionInputOriginalFile,
 	})
+}
+
+func TestSuppliedMediaEmbeddingComposition(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	_, profile, err := NewSuppliedMediaProfile(fixture.catalog, fixture.blobs, "daemon:operator")
+	require.NoError(t, err)
+	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	configured := setup.Service.profiles["pdf"]
+	donor := ProfileConfig{
+		Profile:            configured.portable,
+		EmbeddingProviders: configured.embedders,
+		EmbeddingServers:   map[string]bool{configured.portable.Embeddings[0].Name: true},
+		Tokenizers:         configured.tokenizers,
+	}
+	composed, err := WithSuppliedMediaEmbeddings(profile, donor)
+	require.NoError(t, err)
+	require.Equal(t, profile.Profile.Rendition, composed.Profile.Rendition)
+	require.Equal(t, profile.Profile.EvidenceLexical, composed.Profile.EvidenceLexical)
+	require.Equal(t, profile.Profile.RetentionDisclosure, composed.Profile.RetentionDisclosure)
+	require.Equal(t, profile.RenditionProvider.Descriptor(), composed.RenditionProvider.Descriptor())
+	require.NotEmpty(t, composed.Profile.Embeddings)
+	require.Equal(t, donor.EmbeddingServers, composed.EmbeddingServers)
+	empty := donor
+	empty.Profile.Embeddings = nil
+	_, err = WithSuppliedMediaEmbeddings(profile, empty)
+	require.ErrorContains(t, err, "no bindings")
+	original := donor
+	original.Profile.Embeddings = slices.Clone(donor.Profile.Embeddings)
+	original.Profile.Embeddings[0].InputKind = document.EmbeddingInputOriginalFile
+	_, err = WithSuppliedMediaEmbeddings(profile, original)
+	require.ErrorContains(t, err, "requires rendition_chunk")
+	_, err = ComposeSuppliedMediaEmbeddings(profile, map[string]ProfileConfig{"donor": donor}, " donor ")
+	require.ErrorContains(t, err, "whitespace")
 }
 
 // TestMediaEnqueueAuthorizedReturnsBeforeProvider catches request-owned
