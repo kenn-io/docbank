@@ -5,6 +5,7 @@ import type { NumberingInputs } from "./redactionNumbering.js";
 import { pageDigest } from "./pages.js";
 import {
   decodeRecipientPackage,
+  formatRecipientCoverSheet,
   isNumberedRedactionExport,
   parseSavedRecipientReviewFiles,
   recipientText,
@@ -656,4 +657,51 @@ it("validates multi-document batch limits before uploading and verifies ordered 
   const tampered = structuredClone(batchResp);
   tampered.receipt.documents[1]!.pdf.sha256 = "0".repeat(64);
   expect(() => decodeRecipientPackage(tampered, ordered)).toThrow();
+});
+
+it("formats deterministic Markdown cover sheets with escaped labels and manages controller lifecycle", async () => {
+  const pkg = response();
+  pkg.receipt.documents[0]!.document_id = "CASE|0001";
+  pkg.receipt.documents[0]!.labels = ["CASE|0001", "CASE`0002"];
+  const md = formatRecipientCoverSheet(pkg);
+  expect(md).toContain("- **Archive:** `recipient.zip`\n");
+  expect(md).toContain(`- **Archive SHA-256:** \`${pkg.sha256}\`\n`);
+  expect(md).toContain(`- **Receipt SHA-256:** \`${pageDigest(pkg.receipt)}\`\n`);
+  expect(md).toContain(
+    `| 1 | \`CASE\\|0001\` | \`CASE\\|0001\` | \`\`CASE\`0002\`\` | 2 | \`VOL001/PDF/000001.pdf\` |`,
+  );
+  expect(md).toContain("Unmasked image content and producer identity are not proven.");
+
+  const saved: { href: string; download: string }[] = [];
+  let blobText = "";
+  vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+    void (blob as Blob).text().then((t) => {
+      blobText = t;
+    });
+    return "blob:cover-sheet";
+  });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    saved.push({ href: this.getAttribute("href") ?? "", download: this.download });
+  });
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(JSON.stringify(response())));
+
+  const controller = new RecipientPackageController(() => "tab", vi.fn());
+  await controller.start(inputs, artifact);
+  expect(controller.coverSheet?.name).toBe("recipient-cover-sheet.md");
+  controller.saveCoverSheet();
+  expect(saved).toHaveLength(2);
+  expect(saved[1]).toEqual({ href: "blob:cover-sheet", download: "recipient-cover-sheet.md" });
+  await vi.waitFor(() => expect(blobText).toContain("# Delivery Cover Sheet"));
+  expect(blobText).toContain("CASE000001");
+
+  // Changing inputs or noting another download clears the cover sheet.
+  controller.clearCoverSheet(artifact.allocation_id);
+  expect(controller.coverSheet).toBeNull();
+  fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  await controller.stop();
 });

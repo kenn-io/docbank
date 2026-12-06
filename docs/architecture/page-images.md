@@ -773,5 +773,13 @@ digest, text hash, verifier version, and numbered presentation before running
 (`VerifyRecipientPackageReviews`) with no fallback to structural checks. No
 database rows or new API routes are needed, and the existing importer owns
 received label authority.
+
+Optional recipient-safe Markdown delivery cover sheets are rendered
+deterministically from the verified public archive and receipt metadata alone:
+`FormatRecipientCoverSheet` serves CLI `--cover-sheet` and MCP
+`cover_sheet_path`, and a matching client formatter serves the browser **Save
+cover sheet** action. The browser qualification compares the two byte for byte.
+Cover sheets carry no private review inputs, need no daemon route, and never
+replace an existing file.
 [The operator guide](../usage/document-processing.md#package-completed-numbered-pdfs-for-a-recipient)
 owns limits, staging, recovery, and recipient instructions.

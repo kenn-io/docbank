@@ -30,6 +30,9 @@
     size="sm"
     ariaLabel="Cancel recipient ZIP"
     onclick={() => void controller.cancel()}>Cancel</Button
+  >{:else if active && controller.coverSheet && controller.phase === "idle"}<Button
+    size="sm"
+    onclick={() => controller.saveCoverSheet()}>Save cover sheet</Button
   >{/if}
 {#if active}
   {#if building}<p class="status" role="status">Checking the PDF…</p>

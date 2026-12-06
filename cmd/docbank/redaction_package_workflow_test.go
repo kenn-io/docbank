@@ -384,7 +384,7 @@ func recipientAdmissionChecks(t *testing.T, address, key string, selection daemo
 	destination := filepath.Join(t.TempDir(), "failed.zip")
 	cmd := newRedactionPackageCommand()
 	cmd.SetOut(io.Discard)
-	err = publishRecipientPackage(t.Context(), cmd, destination, true, c, checked)
+	err = publishRecipientPackage(t.Context(), cmd, destination, "", true, c, checked)
 	require.Error(t, err)
 	require.EqualValues(t, 2, downloads.Load())
 	require.NoFileExists(t, destination)
@@ -394,7 +394,7 @@ func recipientAdmissionChecks(t *testing.T, address, key string, selection daemo
 	failDownload.Store(0)
 	single := daemonconn.RecipientPackagePlan{Inputs: checked.Inputs[:1], Receipts: checked.Receipts[:1], Documents: checked.Documents[:1]}
 	cmd.SetOut(searchFailingWriter{})
-	err = publishRecipientPackage(t.Context(), cmd, destination, true, c, single)
+	err = publishRecipientPackage(t.Context(), cmd, destination, "", true, c, single)
 	require.ErrorContains(t, err, "already saved at")
 	require.ErrorContains(t, err, "output closed")
 	require.FileExists(t, destination)

@@ -1570,4 +1570,30 @@ it("combines multiple completed numbered redactions in order from Productions wi
       { allocation_id: firstAlloc, review_sha256: first.review.sha256 },
     ],
   });
+
+  // Cover sheet action appears after the ZIP starts and downloads matching Markdown.
+  let savedCoverMarkdown = "";
+  vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+    void (blob as Blob).text().then((text) => {
+      savedCoverMarkdown = text;
+    });
+    return "blob:batch-cover-sheet";
+  });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const coverBtn = await within(batchSection).findByRole("button", { name: "Save cover sheet" });
+  await fireEvent.click(coverBtn);
+  expect(downloads).toHaveLength(2);
+  expect(downloads[1]).toEqual({
+    href: "blob:batch-cover-sheet",
+    download: "recipient-cover-sheet.md",
+  });
+  await waitFor(() => expect(savedCoverMarkdown).toContain("# Delivery Cover Sheet"));
+  expect(savedCoverMarkdown).toContain("| 1 | `ACME000020` |");
+  expect(savedCoverMarkdown).toContain("| 2 | `ACME000010` |");
+
+  // Reordering clears the stale cover sheet button until the new batch is built.
+  await fireEvent.click(
+    within(selectedList).getByRole("button", { name: "Move ACME000010–ACME000010 up" }),
+  );
+  expect(within(batchSection).queryByRole("button", { name: "Save cover sheet" })).toBeNull();
 });

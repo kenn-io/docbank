@@ -411,3 +411,55 @@ export async function prepareRecipientPackage(
 export function releaseRecipientPackage(session: string, signal?: AbortSignal, keepalive = false) {
   return discardRecipientPackages({ session, signal, keepalive });
 }
+
+function coverSheetCode(value: string): string {
+  let fence = "`";
+  while (value.includes(fence)) fence += "`";
+  if (value.startsWith("`") || value.endsWith("`") || value.startsWith(" ") || value.endsWith(" "))
+    return `${fence} ${value} ${fence}`;
+  return `${fence}${value}${fence}`;
+}
+
+function coverSheetTableCode(value: string): string {
+  return coverSheetCode(value.replaceAll("|", "\\|"));
+}
+
+export function formatRecipientCoverSheet(result: RecipientPackageDownload): string {
+  const receipt = result.receipt;
+  const receiptSHA256 = pageDigest(receipt);
+  const lines = [
+    "# Delivery Cover Sheet",
+    "",
+    `- **Archive:** ${coverSheetCode(result.name)}`,
+    `- **Archive size:** ${result.size} bytes`,
+    `- **Archive SHA-256:** \`${result.sha256}\``,
+    `- **Receipt SHA-256:** \`${receiptSHA256}\``,
+    `- **Contract:** \`${receipt.contract}\``,
+    `- **Documents:** ${receipt.document_count}`,
+    `- **Pages:** ${receipt.page_count}`,
+    "- **Verification:** `masks_text_and_numbers`",
+    "",
+    "## Package contents",
+    "",
+    `- **Load file (\`dat-concordance-v1\`, UTF-8):** \`${receipt.load_file.path}\` (${receipt.load_file.size} bytes, SHA-256 \`${receipt.load_file.sha256}\`)`,
+    `- **Page map (\`opt-standard-v1\`, UTF-8):** \`${receipt.page_map.path}\` (${receipt.page_map.size} bytes, SHA-256 \`${receipt.page_map.sha256}\`)`,
+    `- **Field mapping:** \`${receipt.mapping.path}\` (${receipt.mapping.size} bytes, SHA-256 \`${receipt.mapping.sha256}\`)`,
+    `- **Receipt:** \`receipt.json\` (SHA-256 \`${receiptSHA256}\`)`,
+    "",
+    "## Delivered documents",
+    "",
+    "| # | Document ID | Begin Bates | End Bates | Pages | PDF | PDF SHA-256 | Text | Text SHA-256 |",
+    "| ---: | --- | --- | --- | ---: | --- | --- | --- | --- |",
+    ...receipt.documents.map((d) => {
+      const first = d.labels[0] ?? "";
+      const last = d.labels.at(-1) ?? "";
+      return `| ${d.ordinal} | ${coverSheetTableCode(d.document_id)} | ${coverSheetTableCode(first)} | ${coverSheetTableCode(last)} | ${d.page_count} | \`${d.pdf.path}\` | \`${d.pdf.sha256}\` | \`${d.text.path}\` | \`${d.text.sha256}\` |`;
+    }),
+    "",
+    "## Verification boundary",
+    "",
+    "PDF masks, reviewed text, and visible Bates labels were checked against the sender's private reviews when this archive was built. Unmasked image content and producer identity are not proven. Compare the whole-archive SHA-256 above against the delivered ZIP before importing.",
+    "",
+  ];
+  return lines.join("\n");
+}

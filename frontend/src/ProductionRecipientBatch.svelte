@@ -93,6 +93,7 @@
 
   function toggleItem(allocationID: string, checked: boolean): void {
     localError = "";
+    controller.clearCoverSheet(ownerKey);
     if (checked) {
       if (!selectedIDs.includes(allocationID)) selectedIDs = [...selectedIDs, allocationID];
     } else {
@@ -108,6 +109,7 @@
     ordered.splice(next, 0, entry!);
     selectedIDs = ordered;
     localError = "";
+    controller.clearCoverSheet(ownerKey);
   }
 
   function pick(
@@ -120,6 +122,7 @@
     input.value = "";
     if (!file) return;
     localError = "";
+    controller.clearCoverSheet(ownerKey);
     const current = filesByAllocation[allocationID] ?? {
       preparation: null,
       masks: null,
@@ -320,6 +323,8 @@
               ariaLabel="Cancel recipient ZIP"
               onclick={() => void controller.cancel()}>Cancel</Button
             >
+          {:else if active && controller.coverSheet && controller.phase === "idle"}
+            <Button size="sm" onclick={() => controller.saveCoverSheet()}>Save cover sheet</Button>
           {/if}
         </div>
         {#if building}
