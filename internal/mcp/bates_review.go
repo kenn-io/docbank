@@ -32,7 +32,7 @@ type reviewedBatesError struct {
 }
 
 func (e *reviewedBatesError) Error() string {
-	if e.code == "bates_local_io" || e.code == recipientPackageLocalIOCode {
+	if e.code == "bates_local_io" || e.code == recipientPackageLocalIOCode || e.code == recipientCoverSheetNotSavedCode {
 		return fmt.Sprintf("%s: %v", e.code, e.cause)
 	}
 	return e.code

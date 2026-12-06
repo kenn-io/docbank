@@ -21,6 +21,7 @@ import (
 
 const recipientPackageLocalIOCode = "recipient_package_local_io"
 const recipientPackageLimitCode = "recipient_package_limit"
+const recipientCoverSheetNotSavedCode = "recipient_cover_sheet_not_saved"
 
 var cleanupRecipientStage = (*filepublish.Stage).Cleanup
 
@@ -183,7 +184,9 @@ func exportRecipientPackage(ctx context.Context, lease *daemonLease, raw []byte,
 	if coverStage != nil {
 		coverPublished, coverPublishErr := filepublish.Publish(coverStage.Path(), input.CoverSheetPath, false)
 		if !coverPublished {
-			return output, recipientPackageLocalError(ctx, coverPublishErr)
+			// The verified ZIP is already saved, so a generic local I/O code would
+			// suggest a retry that the existing ZIP now refuses.
+			return output, &reviewedBatesError{code: recipientCoverSheetNotSavedCode, cause: coverPublishErr}
 		}
 		if coverPublishErr != nil {
 			state = "published_durability_unknown"

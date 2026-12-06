@@ -404,6 +404,35 @@ func TestRecipientPackageCoverSheet(t *testing.T) {
 		require.Equal(t, "keep me", string(kept))
 	})
 
+	t.Run("cover sheet refused after the zip is saved", func(t *testing.T) {
+		f := reviewedBatesInputs(t, "docbank-fresh-objects/v3")
+		data := f.pdf(t, false)
+		f.bindPDF(t, data)
+		args := recipientPackageArguments(t, f)
+		destination, ok := args["destination_path"].(string)
+		require.True(t, ok)
+		coverPath := filepath.Join(filepath.Dir(destination), "delivery-cover.md")
+		args["cover_sheet_path"] = coverPath
+		inner := reviewedBatesHandler(t, f, data)
+		// Another writer takes the cover sheet path after argument checks pass.
+		daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if file, err := os.OpenFile(coverPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); err == nil {
+				_, _ = file.WriteString("taken")
+				_ = file.Close()
+			}
+			inner.ServeHTTP(w, r)
+		}))
+		defer daemon.Close()
+		server := newBatesToolTestServer(t, daemon.URL, true)
+		result := exportCall(t, server, "export_recipient_package", args)
+		require.Equal(t, "recipient_cover_sheet_not_saved", result["code"])
+		require.Contains(t, result["message"], "ZIP was saved")
+		require.FileExists(t, destination)
+		kept, err := os.ReadFile(coverPath)
+		require.NoError(t, err)
+		require.Equal(t, "taken", string(kept))
+	})
+
 	t.Run("integrity failure leaves neither zip nor cover sheet", func(t *testing.T) {
 		f := reviewedBatesInputs(t, "docbank-fresh-objects/v3")
 		data := f.pdf(t, true)

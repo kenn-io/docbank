@@ -1146,7 +1146,9 @@ failed. A later cleanup error leaves the saved result intact and sets
 
 `recipient_package_limit` means a document, page, text, or archive bound was
 exceeded, and `recipient_package_local_io` means output staging or saving
-failed. Other full-check refusals use the codes described above. Malformed
+failed. `recipient_cover_sheet_not_saved` means the verified ZIP was saved but
+its cover sheet path was taken first; inspect both paths, and package again to
+unused paths if a cover sheet is still needed. Other full-check refusals use the codes described above. Malformed
 private inputs return invalid arguments without their contents or reader
 diagnostics. If the reply is lost, inspect the destination and its hash before
 retrying; existing files are never replaced. The ZIP is not retained in the
