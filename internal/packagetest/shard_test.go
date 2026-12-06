@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -277,16 +278,90 @@ func TestRunShardsTimeout(t *testing.T) {
 
 func TestAcquireSlotDeadline(t *testing.T) {
 	dir := t.TempDir()
-	var slots []*flock.Flock
 	for i := range 2 {
-		path := filepath.Join(dir, strconv.Itoa(i))
-		holder := flock.New(path)
+		holder := flock.New(filepath.Join(dir, strconv.Itoa(i)))
 		require.NoError(t, holder.Lock())
 		t.Cleanup(func() { _ = holder.Unlock() })
-		slots = append(slots, flock.New(path))
 	}
 	// Every slot is busy and the deadline has passed, so the wait must end
 	// at once with an error that names the timeout.
-	_, err := acquireSlot(t.Context(), slots, 0, time.Now())
+	_, err := newShardSlots(dir, 2).acquire(t.Context(), 0, time.Now())
 	require.ErrorContains(t, err, "the package's -test.timeout passed")
+}
+
+func TestAcquireSlotClaimsOtherFreeSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		holder0 := flock.New(filepath.Join(dir, "0"))
+		holder1 := flock.New(filepath.Join(dir, "1"))
+		require.NoError(t, holder0.Lock())
+		t.Cleanup(func() { _ = holder0.Unlock() })
+		require.NoError(t, holder1.Lock())
+		t.Cleanup(func() { _ = holder1.Unlock() })
+
+		type result struct {
+			slot *flock.Flock
+			err  error
+		}
+		done := make(chan result, 1)
+		go func() {
+			slot, err := newShardSlots(dir, 2).acquire(t.Context(), 0, time.Time{})
+			done <- result{slot: slot, err: err}
+		}()
+		synctest.Wait()
+
+		// Release slot 1 while slot 0 (the waiter's own index) stays locked.
+		require.NoError(t, holder1.Unlock())
+
+		got := <-done
+		require.NoError(t, got.err)
+		t.Cleanup(func() { _ = got.slot.Unlock() })
+		require.Equal(t, holder1.Path(), got.slot.Path())
+	})
+}
+
+func TestAcquireSlotDoesNotStarveWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		busy := newShardSlots(dir, 1)
+		first := newShardSlots(dir, 1)
+		second := newShardSlots(dir, 1)
+
+		slot, err := busy.acquire(t.Context(), 0, time.Time{})
+		require.NoError(t, err)
+
+		type acquireResult struct {
+			name string
+			slot *flock.Flock
+			err  error
+		}
+		acquired := make(chan acquireResult, 3)
+		startWaiter := func(name string, s shardSlots) {
+			go func() {
+				got, err := s.acquire(t.Context(), 0, time.Time{})
+				acquired <- acquireResult{name: name, slot: got, err: err}
+			}()
+		}
+
+		// Queue two waiters while busy holds the only slot.
+		startWaiter("first", first)
+		synctest.Wait()
+		startWaiter("second", second)
+		synctest.Wait()
+
+		// Advance partway through the poll interval, then release and
+		// immediately re-request the slot like a busy package cycling tests.
+		time.Sleep(slotPollInterval / 2)
+		require.NoError(t, slot.Unlock())
+		startWaiter("busy", busy)
+
+		var gotOrder []string
+		for range 3 {
+			res := <-acquired
+			require.NoError(t, res.err)
+			gotOrder = append(gotOrder, res.name)
+			require.NoError(t, res.slot.Unlock())
+		}
+		require.Equal(t, []string{"first", "second", "busy"}, gotOrder)
+	})
 }
