@@ -8,6 +8,7 @@ import {
   isNumberedRedactionExport,
   parseSavedRecipientReviewFiles,
   recipientText,
+  validateRecipientPackageBatch,
 } from "./redactionRecipientPackage.js";
 import { RecipientPackageController } from "./recipientPackageController.svelte.js";
 import { mutationsInFlight } from "./api-transport.js";
@@ -48,7 +49,6 @@ function response() {
   return {
     contract: "native-pdf-recipient-download/v1",
     id: "e".repeat(48),
-    allocation_id: allocation,
     expires_at: "2026-01-01T00:02:00Z",
     name: "recipient.zip",
     verification: "masks_text_and_numbers",
@@ -109,7 +109,9 @@ function response() {
 afterEach(() => vi.restoreAllMocks());
 it("pins label-free UTF-8 text, including empty pages, independently of the returned receipt", () => {
   expect(recipientText(inputs)).toEqual(text);
-  expect(decodeRecipientPackage(response(), inputs, artifact).receipt.documents[0]!.text).toEqual({
+  expect(
+    decodeRecipientPackage(response(), [{ inputs, artifact }]).receipt.documents[0]!.text,
+  ).toEqual({
     path: "VOL001/TEXT/000001.txt",
     ...text,
   });
@@ -125,7 +127,6 @@ it("pins label-free UTF-8 text, including empty pages, independently of the retu
     },
     (r: ReturnType<typeof response>) => {
       r.receipt.documents[0]!.allocation_id = namespace;
-      r.allocation_id = namespace;
     },
     (r: ReturnType<typeof response>) => {
       r.receipt.documents[0]!.labels = ["CASE000003", "CASE000004"];
@@ -153,7 +154,7 @@ it("pins label-free UTF-8 text, including empty pages, independently of the retu
   ]) {
     const r = response();
     change(r);
-    expect(() => decodeRecipientPackage(r, inputs, artifact)).toThrow();
+    expect(() => decodeRecipientPackage(r, [{ inputs, artifact }])).toThrow();
   }
 });
 
@@ -167,10 +168,14 @@ it("offers a native ticket download bound to the completed delivery without coun
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, options) => {
     expect(mutationsInFlight()).toBe(0);
     expect(JSON.parse(options!.body as string)).toEqual({
-      allocation_id: allocation,
-      preparation: {},
-      masks: [],
-      review_sha256: "a".repeat(64),
+      documents: [
+        {
+          allocation_id: allocation,
+          preparation: {},
+          masks: [],
+          review_sha256: "a".repeat(64),
+        },
+      ],
     });
     return new Response(JSON.stringify(response()));
   });
@@ -516,4 +521,139 @@ it("keeps failed cleanup recoverable when the owning controls unmount during bui
   await vi.waitFor(() => expect(controller.phase).toBe("cleanup-failed"));
   expect(controller.allocation).toBe("");
   expect(deletes).toBe(1);
+});
+
+it("validates multi-document batch limits before uploading and verifies ordered multi-document receipts", async () => {
+  const secondAlloc = "33333333-3333-4333-8333-333333333333";
+  const secondInputs = {
+    preparation: {},
+    masks: [],
+    review: {
+      sha256: "9".repeat(64),
+      resolved: {
+        page_count: 1,
+        runs: [{ page: 1, text: "KEEP" }],
+      },
+    },
+  } as unknown as NumberingInputs;
+  const secondText = recipientText(secondInputs);
+  const secondArtifact = {
+    allocation_id: secondAlloc,
+    namespace: { namespace_id: namespace },
+    page_count: 1,
+    pages: [{ label: "CASE000010" }],
+    manifest_sha256: "7".repeat(64),
+    recipe_sha256: "8".repeat(64),
+    blob_sha256: "6".repeat(64),
+    size: 200,
+  } as BatesExport;
+
+  expect(() => validateRecipientPackageBatch([])).toThrow("at least one");
+  expect(() =>
+    validateRecipientPackageBatch([
+      { inputs, artifact },
+      { inputs, artifact },
+    ]),
+  ).toThrow("appear only once");
+  expect(() =>
+    validateRecipientPackageBatch([
+      { inputs, artifact },
+      {
+        inputs: secondInputs,
+        artifact: { ...secondArtifact, pages: [{ label: "CASE000001" }] } as BatesExport,
+      },
+    ]),
+  ).toThrow("Duplicate Bates label");
+  expect(() =>
+    validateRecipientPackageBatch([
+      {
+        inputs: secondInputs,
+        artifact: { ...secondArtifact, pages: [{ label: "CASE,000010" }] } as BatesExport,
+      },
+    ]),
+  ).toThrow("cannot be imported");
+  const overLimit = Array.from({ length: 17 }, (_, i) => ({
+    inputs: secondInputs,
+    artifact: {
+      ...secondArtifact,
+      allocation_id: `33333333-3333-4333-8333-${String(i + 1).padStart(12, "0")}`,
+      pages: [{ label: `CASE${String(i + 100).padStart(6, "0")}` }],
+    } as BatesExport,
+  }));
+  expect(() => validateRecipientPackageBatch(overLimit)).toThrow("at most 16 documents");
+  const overPages = Array.from({ length: 5 }, (_, i) => ({
+    inputs: {
+      ...secondInputs,
+      review: {
+        ...secondInputs.review,
+        resolved: { page_count: 13, runs: [{ page: 1, text: "KEEP" }] },
+      },
+    } as unknown as NumberingInputs,
+    artifact: {
+      ...secondArtifact,
+      allocation_id: `44444444-4444-4444-8444-${String(i + 1).padStart(12, "0")}`,
+      page_count: 13,
+      pages: Array.from({ length: 13 }, (_, p) => ({ label: `PAGE-${i}-${p}` })),
+    } as BatesExport,
+  }));
+  expect(() => validateRecipientPackageBatch(overPages)).toThrow("at most 64 pages");
+
+  // Local batch validation failure in controller must not call POST or DELETE.
+  const fetcher = vi.spyOn(globalThis, "fetch");
+  const controller = new RecipientPackageController(() => "tab", vi.fn());
+  await controller.startBatch([
+    { inputs, artifact },
+    { inputs, artifact },
+  ]);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(controller.phase).toBe("idle");
+  expect(controller.error).toContain("appear only once");
+
+  const batchResp = response();
+  batchResp.receipt.document_count = 2;
+  batchResp.receipt.page_count = 3;
+  batchResp.receipt.documents = [
+    {
+      ordinal: 1,
+      document_id: "CASE000010",
+      allocation_id: secondAlloc,
+      namespace_id: namespace,
+      artifact_manifest_sha256: "7".repeat(64),
+      recipe_sha256: "8".repeat(64),
+      review_sha256: "9".repeat(64),
+      page_count: 1,
+      labels: ["CASE000010"],
+      pdf: { path: "VOL001/PDF/000001.pdf", size: 200, sha256: "6".repeat(64) },
+      text: { path: "VOL001/TEXT/000001.txt", ...secondText },
+    },
+    {
+      ordinal: 2,
+      document_id: "CASE000001",
+      allocation_id: allocation,
+      namespace_id: namespace,
+      artifact_manifest_sha256: "b".repeat(64),
+      recipe_sha256: "c".repeat(64),
+      review_sha256: "a".repeat(64),
+      page_count: 2,
+      labels: ["CASE000001", "CASE000002"],
+      pdf: { path: "VOL001/PDF/000002.pdf", size: 100, sha256: "d".repeat(64) },
+      text: { path: "VOL001/TEXT/000002.txt", ...text },
+    },
+  ];
+  const ordered = [
+    { inputs: secondInputs, artifact: secondArtifact },
+    { inputs, artifact },
+  ];
+  expect(decodeRecipientPackage(batchResp, ordered).receipt.document_count).toBe(2);
+  // Swapped order in receipt must be rejected.
+  expect(() =>
+    decodeRecipientPackage(batchResp, [
+      { inputs, artifact },
+      { inputs: secondInputs, artifact: secondArtifact },
+    ]),
+  ).toThrow();
+  // Tampered second document hash must be rejected.
+  const tampered = structuredClone(batchResp);
+  tampered.receipt.documents[1]!.pdf.sha256 = "0".repeat(64);
+  expect(() => decodeRecipientPackage(tampered, ordered)).toThrow();
 });

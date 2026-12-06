@@ -7979,7 +7979,6 @@ export interface RecipientPackageReceipt {
 export interface RecipientPackageDownload {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
-  allocation_id: string;
   contract: string;
   expires_at: string;
   id: string;
@@ -7989,6 +7988,22 @@ export interface RecipientPackageDownload {
   size: number;
   url: string;
   verification: string;
+}
+
+export interface RedactionRenderRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @pattern ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ */
+  allocation_id?: string;
+  masks: RedactionMask[];
+  preparation: RedactionPreparation;
+  review_sha256: string;
+}
+
+export interface RecipientPackageRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  documents: RedactionRenderRequest[];
 }
 
 export interface RedactionFileDigest {
@@ -8059,16 +8074,6 @@ export interface RedactionPreviewTicket {
   sha256: string;
   size: number;
   url: string;
-}
-
-export interface RedactionRenderRequest {
-  /** A URL to the JSON Schema for this object. */
-  readonly $schema?: string;
-  /** @pattern ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ */
-  allocation_id?: string;
-  masks: RedactionMask[];
-  preparation: RedactionPreparation;
-  review_sha256: string;
 }
 
 export interface RedactionResolveRequest {
@@ -20903,9 +20908,9 @@ export const getBuildRecipientPackageUrl = () => {
 }
 
 /**
- * @summary Prepare a recipient ZIP from one completed numbered review
+ * @summary Prepare a recipient ZIP from completed numbered reviews
  */
-export const buildRecipientPackage = async (redactionRenderRequest: RedactionRenderRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RecipientPackageDownload> => {
+export const buildRecipientPackage = async (recipientPackageRequest: RecipientPackageRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RecipientPackageDownload> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20926,7 +20931,7 @@ return sessionJSON<RecipientPackageDownload>(getBuildRecipientPackageUrl(),
     ...options,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
-    body: JSON.stringify(redactionRenderRequest)
+    body: JSON.stringify(recipientPackageRequest)
   }
 );}
 

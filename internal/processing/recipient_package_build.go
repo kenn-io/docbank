@@ -18,13 +18,23 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-// BuildRecipientPackage packages an existing numbered delivery; it never renders
-// or publishes an allocation. publish fences the handoff against owner revocation.
-func (s *Service) BuildRecipientPackage(ctx context.Context, owner string, request RedactionRenderRequest,
+// BuildRecipientPackage packages existing numbered deliveries in order; it never
+// renders or publishes an allocation. publish fences the handoff against owner revocation.
+func (s *Service) BuildRecipientPackage(ctx context.Context, owner string, request RecipientPackageRequest,
 	publish func(func() error) error,
 ) (result PreparedRecipientPackage, resultErr error) {
-	if owner == "" || request.AllocationID == uuid.Nil() || !canonical.IsSHA256Hex(request.ReviewSHA256) {
+	if owner == "" || len(request.Documents) < 1 {
 		return result, ErrRecipientPackageInvalid
+	}
+	if len(request.Documents) > MaxRecipientPackageDocuments {
+		return result, ErrRecipientPackageLimit
+	}
+	seen := make(map[uuid.UUID]bool, len(request.Documents))
+	for _, item := range request.Documents {
+		if item.AllocationID == uuid.Nil() || !canonical.IsSHA256Hex(item.ReviewSHA256) || seen[item.AllocationID] {
+			return result, ErrRecipientPackageInvalid
+		}
+		seen[item.AllocationID] = true
 	}
 	if s == nil {
 		return result, ErrRedactionPreparationUnavailable
@@ -51,7 +61,7 @@ func (s *Service) BuildRecipientPackage(ctx context.Context, owner string, reque
 			resultErr = errors.Join(resultErr, ErrRedactionPreparationUnavailable)
 		}
 	}()
-	inputs, err := s.admitRecipientPackage(ctx, request)
+	inputs, documents, err := s.admitRecipientPackage(ctx, request.Documents)
 	if err != nil {
 		return result, err
 	}
@@ -66,23 +76,6 @@ func (s *Service) BuildRecipientPackage(ctx context.Context, owner string, reque
 		op.directory = "" // The one-entry store owns failed cleanup as well as ready files.
 		resultErr = errors.Join(resultErr, op.Close())
 	}()
-	pdf, err := s.stageNumberedArtifact(op.ctx, op.directory, inputs.reservation, inputs.artifact)
-	if err != nil {
-		return result, err
-	}
-	defer func() {
-		if pdf.file != nil {
-			resultErr = errors.Join(resultErr, pdf.Close())
-		}
-	}()
-	presentation, err := inputs.reservation.Recipe.Presentation()
-	if err != nil {
-		return result, err
-	}
-	if err := pdfproduction.VerifySaved(op.ctx, pdf.file, pdf.digest.Size,
-		inputs.review.Resolved, inputs.review.Recipe, presentation); err != nil {
-		return result, err
-	}
 	archive, err := os.CreateTemp(op.directory, "recipient-*.zip")
 	if err != nil {
 		return result, err
@@ -91,31 +84,39 @@ func (s *Service) BuildRecipientPackage(ctx context.Context, owner string, reque
 	e.file = archive
 	s.recipientPackages.mu.Unlock()
 	hash := sha256.New()
-	pdfPath := pdf.file.Name()
-	if _, err := pdf.file.Seek(0, io.SeekStart); err != nil {
-		return result, err
-	}
 	receipt, err := WriteRecipientPackage(op.ctx, io.MultiWriter(archive, hash),
-		[]RecipientPackageDocument{inputs.document}, func(context.Context, int) (io.ReadCloser, []byte, error) {
-			file := pdf.file
-			pdf.file = nil // The writer owns and closes this exact verified handle.
-			return file, inputs.text, nil
+		documents, func(ctx context.Context, i int) (io.ReadCloser, []byte, error) {
+			item := inputs[i]
+			pdf, err := s.stageNumberedArtifact(ctx, op.directory, item.reservation, item.artifact)
+			if err != nil {
+				return nil, nil, err
+			}
+			staged := &stagedRecipientPDF{file: pdf.file, path: pdf.file.Name()}
+			presentation, err := item.reservation.Recipe.Presentation()
+			if err != nil {
+				return nil, nil, errors.Join(err, staged.Close())
+			}
+			if err := pdfproduction.VerifySaved(ctx, pdf.file, pdf.digest.Size,
+				item.review.Resolved, item.review.Recipe, presentation); err != nil {
+				return nil, nil, errors.Join(err, staged.Close())
+			}
+			if _, err := pdf.file.Seek(0, io.SeekStart); err != nil {
+				return nil, nil, errors.Join(err, staged.Close())
+			}
+			return staged, item.text, nil
 		})
 	if err != nil {
-		return result, err
-	}
-	if err := os.Remove(pdfPath); err != nil {
 		return result, err
 	}
 	files, err := archive.Stat()
 	if err != nil {
 		return result, err
 	}
-	receipt.Documents = []RecipientPackageDocument{inputs.document}
+	receipt.Documents = documents
 	if err = VerifyRecipientPackage(op.ctx, archive, files.Size(), receipt); err != nil {
 		return result, err
 	}
-	result = PreparedRecipientPackage{ID: e.result.ID, AllocationID: request.AllocationID,
+	result = PreparedRecipientPackage{ID: e.result.ID,
 		Receipt: receipt, Size: files.Size(), SHA256: hex.EncodeToString(hash.Sum(nil)),
 		ExpiresAt: s.clock().UTC().Add(recipientPackageLifetime)}
 	commit := func() error {
@@ -149,71 +150,87 @@ func (s *Service) BuildRecipientPackage(ctx context.Context, owner string, reque
 	return result, err
 }
 
+type stagedRecipientPDF struct {
+	file *os.File
+	path string
+}
+
+func (s *stagedRecipientPDF) Read(p []byte) (int, error) { return s.file.Read(p) }
+
+func (s *stagedRecipientPDF) Close() error {
+	return errors.Join(s.file.Close(), os.Remove(s.path))
+}
+
 type recipientPackageInputs struct {
 	reservation NumberedReservation
 	artifact    store.BatesArtifact
 	review      RedactionReview
-	document    RecipientPackageDocument
 	text        []byte
 }
 
-func (s *Service) admitRecipientPackage(ctx context.Context, request RedactionRenderRequest) (result recipientPackageInputs, err error) {
-	a, err := s.catalog.BatesAllocation(ctx, request.AllocationID.String())
-	if errors.Is(err, store.ErrNotFound) {
-		return result, ErrNumberedAllocationNotFound
-	}
-	if err != nil {
-		return result, err
-	}
-	artifact, err := s.catalog.BatesArtifact(ctx, a.AllocationID)
-	if errors.Is(err, store.ErrNotFound) {
-		return result, ErrRecipientPackageNotPublished
-	}
-	if err != nil {
-		return result, err
-	}
-	ns, err := s.catalog.BatesNamespace(ctx, a.NamespaceID, "", "", 0)
-	if err != nil {
-		return result, err
-	}
-	r, err := CheckBatesArtifact(artifact, a, ns)
-	if err != nil {
-		return result, err
-	}
-	if r == nil {
-		return result, fmt.Errorf("%w: select a completed numbered redaction", ErrRecipientPackageInvalid)
-	}
-	if err := r.Recipe.Qualify(); err != nil {
-		return result, err
-	}
-	review, err := MatchRedactionReview(request.Preparation, request.Masks,
-		request.Preparation.Selection.Revision, request.ReviewSHA256)
-	if err != nil {
-		return result, err
-	}
-	if err := r.Recipe.MatchReview(review); err != nil {
-		return result, err
-	}
-	textSize := int64(review.Resolved.PageCount)
-	for _, run := range review.Resolved.Runs {
-		textSize += int64(len(run.Text))
-		if textSize > MaxRecipientPackageTextBytes {
-			return result, ErrRecipientPackageLimit
+func (s *Service) admitRecipientPackage(ctx context.Context, requests []RedactionRenderRequest) ([]recipientPackageInputs, []RecipientPackageDocument, error) {
+	inputs := make([]recipientPackageInputs, len(requests))
+	documents := make([]RecipientPackageDocument, len(requests))
+	for i, request := range requests {
+		a, err := s.catalog.BatesAllocation(ctx, request.AllocationID.String())
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil, ErrNumberedAllocationNotFound
 		}
+		if err != nil {
+			return nil, nil, err
+		}
+		artifact, err := s.catalog.BatesArtifact(ctx, a.AllocationID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil, ErrRecipientPackageNotPublished
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		ns, err := s.catalog.BatesNamespace(ctx, a.NamespaceID, "", "", 0)
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := CheckBatesArtifact(artifact, a, ns)
+		if err != nil {
+			return nil, nil, err
+		}
+		if r == nil {
+			return nil, nil, fmt.Errorf("%w: select a completed numbered redaction", ErrRecipientPackageInvalid)
+		}
+		if err := r.Recipe.Qualify(); err != nil {
+			return nil, nil, err
+		}
+		review, err := MatchRedactionReview(request.Preparation, request.Masks,
+			request.Preparation.Selection.Revision, request.ReviewSHA256)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := r.Recipe.MatchReview(review); err != nil {
+			return nil, nil, err
+		}
+		textSize := int64(review.Resolved.PageCount)
+		for _, run := range review.Resolved.Runs {
+			textSize += int64(len(run.Text))
+			if textSize > MaxRecipientPackageTextBytes {
+				return nil, nil, ErrRecipientPackageLimit
+			}
+		}
+		text, err := redaction.Text(review.Resolved)
+		if err != nil {
+			return nil, nil, err
+		}
+		ordinal := i + 1
+		labels := r.Recipe.Labels()
+		documents[i] = RecipientPackageDocument{Ordinal: ordinal, DocumentID: labels[0], AllocationID: a.AllocationID,
+			NamespaceID: a.NamespaceID, ArtifactManifestSHA256: artifact.ManifestSHA256,
+			RecipeSHA256: artifact.RecipeSHA256, ReviewSHA256: review.SHA256,
+			PageCount: artifact.PageCount, Labels: labels,
+			PDF:  RecipientPackageFile{Path: fmt.Sprintf("VOL001/PDF/%06d.pdf", ordinal), Size: artifact.Size, SHA256: artifact.BlobSHA256},
+			Text: recipientFile(fmt.Sprintf("VOL001/TEXT/%06d.txt", ordinal), text)}
+		inputs[i] = recipientPackageInputs{reservation: *r, artifact: artifact, review: review, text: text}
 	}
-	text, err := redaction.Text(review.Resolved)
-	if err != nil {
-		return result, err
+	if err := ValidateRecipientDocuments(documents); err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrRecipientPackageLimit, err)
 	}
-	labels := r.Recipe.Labels()
-	document := RecipientPackageDocument{Ordinal: 1, DocumentID: labels[0], AllocationID: a.AllocationID,
-		NamespaceID: a.NamespaceID, ArtifactManifestSHA256: artifact.ManifestSHA256,
-		RecipeSHA256: artifact.RecipeSHA256, ReviewSHA256: review.SHA256,
-		PageCount: artifact.PageCount, Labels: labels,
-		PDF:  RecipientPackageFile{Path: "VOL001/PDF/000001.pdf", Size: artifact.Size, SHA256: artifact.BlobSHA256},
-		Text: recipientFile("VOL001/TEXT/000001.txt", text)}
-	if err := ValidateRecipientDocuments([]RecipientPackageDocument{document}); err != nil {
-		return result, fmt.Errorf("%w: %w", ErrRecipientPackageLimit, err)
-	}
-	return recipientPackageInputs{reservation: *r, artifact: artifact, review: review, document: document, text: text}, nil
+	return inputs, documents, nil
 }
