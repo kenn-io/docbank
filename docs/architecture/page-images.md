@@ -764,7 +764,14 @@ DOS dates, no extra fields or comments, PDF and text pairs followed by DAT,
 OPT, and the two root JSON files. Before atomic no-replace publication, an
 independent checker reads every entry through CRC and SHA-256 verification,
 parses DAT and OPT, applies the mapping, and compares the resulting
-correspondence with admitted documents. No database rows or new API routes are
-needed, and the existing importer owns received label authority.
+correspondence with admitted documents. Offline verification through
+`redaction package verify` snapshots the regular archive file up to 512 MiB,
+runs the same structural and load-file checker (`VerifyRecipientPackageArchive`)
+without a daemon, and when `--selection` is supplied validates every review
+digest, text hash, verifier version, and numbered presentation before running
+`VerifySaved` directly against each stored PDF via `io.SectionReader`
+(`VerifyRecipientPackageReviews`) with no fallback to structural checks. No
+database rows or new API routes are needed, and the existing importer owns
+received label authority.
 [The operator guide](../usage/document-processing.md#package-completed-numbered-pdfs-for-a-recipient)
 owns limits, staging, recovery, and recipient instructions.

@@ -781,6 +781,23 @@ hashes are updated too. Compare the reported whole-archive SHA-256 against the
 value you saved from `redaction render`, or against a trusted vault version's
 `blob_hash`. The archive's own receipt is not that independent record.
 
+To verify a recipient ZIP offline after downloading, copying, or recovering it
+(from `redaction package`, MCP, or **Productions**), run `redaction package verify`.
+Without `--selection`, it checks the ZIP inventory, stored entry hashes,
+`DATA.DAT`, `DATA.OPT`, `mapping.json`, and `receipt.json`
+(`package_structure_and_hashes`). Passing `--selection` with your private `selection.json` also runs embedded
+PDFium checks for masks and reviewed text against those reviews and for visible
+Bates labels against `receipt.json` across every document in order
+(`masks_text_and_numbers`), and refuses mismatches or unsupported verifier
+versions without falling back.
+
+Not in the latest release yet:
+
+```sh
+docbank redaction package verify recipient.zip
+docbank redaction package verify recipient.zip --selection selection.json --json
+```
+
 To retain the ZIP in a vault, store it as an ordinary file:
 
 ```sh
