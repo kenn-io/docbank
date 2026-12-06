@@ -1721,7 +1721,58 @@
   );
   const showingResults = $derived(activeQuery !== "" || tagBrowse);
   const emptyRoot = $derived(!showingResults && directory?.path === "/");
-  const emptyVault = $derived(!snapshotActive && !loading && emptyRoot && rows.length === 0);
+  // True only while the documents page shows the empty-vault onboarding.
+  const emptyVault = $derived(
+    !hostedRoute &&
+      !photoMode &&
+      !docsPage &&
+      !snapshotActive &&
+      !loading &&
+      emptyRoot &&
+      rows.length === 0,
+  );
+  // A first import from a terminal, a coding agent, or a watched folder does not notify this
+  // page, so the empty vault checks the root whenever the person returns to the window, and
+  // when it comes back into view on a listing loaded before they left (Settings, Photos, a
+  // search). Only a root that gained entries reloads, so an unchanged empty vault never flashes
+  // the loading state.
+  let emptyVaultListing: Node | null = null;
+  $effect(() => {
+    const session = webSession;
+    if (!emptyVault || !directory || !session) return;
+    const rootID = directory.id;
+    const returning = directory === emptyVaultListing;
+    emptyVaultListing = directory;
+    const controller = new AbortController();
+    let current = true;
+    let checking = false;
+    const check = async () => {
+      if (checking || document.visibilityState !== "visible") return;
+      checking = true;
+      try {
+        const page = await generated.listChildren(
+          rootID,
+          { limit: 1, offset: 0 },
+          { session, signal: controller.signal },
+        );
+        if (current && page.items.length > 0) void loadDirectory(rootID, false);
+      } catch (cause) {
+        // Other failures leave the empty vault in place; the next return checks again.
+        if (current && cause instanceof APIError && cause.status === 401) handleFailure(cause);
+      } finally {
+        checking = false;
+      }
+    };
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    if (returning) void check();
+    return () => {
+      current = false;
+      controller.abort();
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  });
   const addDisabledReason = $derived(
     !directory || loading
       ? "Waiting for the folder to load"
