@@ -465,12 +465,64 @@ func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) (retErr 
 	defer func() {
 		retErr = preserveCanceledDBError(ctx, retErr)
 	}()
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning read transaction: %w", err)
 	}
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil && !errors.Is(closeErr, sql.ErrConnDone) {
+			retErr = errors.Join(retErr, closeErr)
+		}
+	}()
+	opts := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
+	var tx *sql.Tx
+	if s.postgresSchema != "" {
+		// Let cancellation reach BEGIN's network I/O, then detach it so we own
+		// rollback completion before returning the connection to the pool.
+		beginCtx, cancelBegin := context.WithCancel(context.WithoutCancel(ctx))
+		defer cancelBegin()
+		beginCancelled := make(chan struct{})
+		stopBeginCancel := context.AfterFunc(ctx, func() {
+			cancelBegin()
+			close(beginCancelled)
+		})
+		tx, err = conn.BeginTx(beginCtx, opts)
+		if !stopBeginCancel() {
+			<-beginCancelled
+		}
+	} else {
+		// SQLite BEGIN DEFERRED takes no lock and performs no network I/O.
+		// Detaching BeginTx's context keeps database/sql's Tx.awaitDone from
+		// rolling back and closing a SQLite connection after withReadTx returns.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("beginning read transaction: %w", err)
+		}
+		tx, err = conn.BeginTx(context.WithoutCancel(ctx), opts)
+	}
+	if err != nil {
+		return fmt.Errorf("beginning read transaction: %w", err)
+	}
+	rollbackDone := make(chan struct{})
+	var rollbackErr error
+	stopRollback := context.AfterFunc(ctx, func() {
+		rollbackErr = tx.Rollback()
+		close(rollbackDone)
+	})
+	defer func() {
+		if !stopRollback() {
+			<-rollbackDone
+			if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+				retErr = errors.Join(retErr, rollbackErr)
+			}
+		}
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			retErr = errors.Join(retErr, err)
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	if err := tx.Commit(); err != nil {
