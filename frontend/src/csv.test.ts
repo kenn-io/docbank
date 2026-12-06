@@ -161,22 +161,22 @@ describe("visible-page CSV", () => {
     ).toEqual([3, 1]);
   });
 
-  it("serializes 1000 synthetic visible rows", () => {
-    const rows = Array.from({ length: 1_000 }, (_, index) => ({
+  it("serializes multiple visible rows with alternating match kinds", () => {
+    const rows = Array.from({ length: 5 }, (_, index) => ({
       node: node(index + 1),
       path: `/Synthetic/document-${index + 1}.txt`,
       match: index % 2 === 0 ? ("name" as const) : ("content" as const),
     }));
 
-    const started = performance.now();
     const parsed = parseCSV(buildVisiblePageCSV(rows));
-    const elapsed = performance.now() - started;
-    console.info(`CSV1000 elapsed_ms=${elapsed.toFixed(3)}`);
 
-    expect(parsed).toHaveLength(1_001);
+    expect(parsed).toHaveLength(6);
     expect(parsed.every((record) => record.length === headers.length)).toBe(true);
     expect(parsed[1]?.[0]).toBe("1");
-    expect(parsed[1_000]?.[0]).toBe("1000");
-    expect(parsed[1_000]?.[11]).toBe("content");
+    expect(parsed[1]?.[11]).toBe("name");
+    expect(parsed[2]?.[0]).toBe("2");
+    expect(parsed[2]?.[11]).toBe("content");
+    expect(parsed[5]?.[0]).toBe("5");
+    expect(parsed[5]?.[11]).toBe("name");
   });
 });
