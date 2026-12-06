@@ -1531,6 +1531,12 @@ docbank redaction verify <preparation.json> <masks.json> <review.json> <archive.
 docbank redaction package <selection.json> <recipient.zip> [--json]
 ```
 
+Not in the latest release yet:
+
+```
+docbank redaction package verify <recipient.zip> [--selection <selection.json>] [--json]
+```
+
 `prepare`, `resolve`, and `render` use the daemon to inspect and redact a
 retained native PDF. `render` saves one ZIP containing the fresh PDF,
 sanitized text, and receipt. See

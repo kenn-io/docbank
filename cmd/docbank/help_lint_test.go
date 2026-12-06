@@ -27,7 +27,7 @@ var helpHintCommand = regexp.MustCompile(`"(docbank [^"\n]+)"`)
 // Parents whose RunE performs work, rather than just cmd.Help().
 var workParents = map[string]bool{
 	"docbank mcp": true, "docbank jobs": true, "docbank document move": true, "docbank package import": true,
-	"docbank web": true, "docbank web sessions": true,
+	"docbank redaction package": true, "docbank web": true, "docbank web sessions": true,
 }
 
 var helpAllCapsArgument = regexp.MustCompile(`^[A-Z]+$`)

@@ -26,7 +26,10 @@ type recipientPackageResult struct {
 
 func newRedactionPackageCommand() *cobra.Command {
 	var asJSON bool
-	cmd := &cobra.Command{Use: "package <selection.json> <recipient.zip>", Short: "Package reviewed numbered PDFs for recipient import", Args: cobra.ExactArgs(2),
+	cmd := &cobra.Command{Use: "package <selection.json> <recipient.zip>", Short: "Package reviewed numbered PDFs for recipient import",
+		Long: "Bundle completed numbered redactions from selection.json into one verified\n" +
+			"recipient ZIP for delivery. Check a saved recipient ZIP offline with verify.",
+		Args:    cobra.ExactArgs(2),
 		Example: "  docbank redaction package selection.json recipient.zip --json",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			selection, err := daemonconn.ReadRecipientSelection(cmd.Context(), args[0])
@@ -62,6 +65,7 @@ func newRedactionPackageCommand() *cobra.Command {
 			return recipientCLIError(publishRecipientPackage(ctx, cmd, destination, asJSON, c, checked))
 		}}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON package receipt and saved archive identity")
+	cmd.AddCommand(newRedactionPackageVerifyCommand())
 	return cmd
 }
 
