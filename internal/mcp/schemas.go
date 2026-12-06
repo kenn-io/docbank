@@ -517,11 +517,11 @@ func findBatesExportsSchemas() (schema, schema) {
 	}, "kind", "occurrence_id")
 	candidate := objectSchema(schema{
 		"artifact_id": uuidSchema(), allocationIDField: uuidSchema(), "snapshot_id": uuidSchema(),
-		"blob_sha256": sha256Schema(), "size": integerSchema(1, 0), "media_type": schema{"type": "string", jsonSchemaConst: batesExportMediaType},
+		"blob_sha256": sha256Schema(), schemaSizeField: integerSchema(1, 0), "media_type": schema{"type": "string", jsonSchemaConst: batesExportMediaType},
 		"page_count": integerSchema(1, 1_000_000), "manifest_sha256": sha256Schema(), schemaStateField: enumSchema("verified"),
 		schemaCreatedAtField: dateTimeSchema(), "evidence": arraySchema(evidence, maxBatesCandidateEvidence),
 		"evidence_truncated": booleanSchema(), "evidence_cursor": stringSchema(maxCursorCharacters),
-	}, "artifact_id", allocationIDField, "snapshot_id", "blob_sha256", "size", "media_type", "page_count", "manifest_sha256", schemaStateField, schemaCreatedAtField, "evidence", "evidence_truncated")
+	}, "artifact_id", allocationIDField, "snapshot_id", "blob_sha256", schemaSizeField, "media_type", "page_count", "manifest_sha256", schemaStateField, schemaCreatedAtField, "evidence", "evidence_truncated")
 	return input, rootObjectSchema(withPrivateCache(schema{
 		"items": arraySchema(candidate, 250), "next_cursor": stringSchema(maxCursorCharacters),
 	}), cacheRequired("items")...)
@@ -544,9 +544,9 @@ func exportBatesFileSchemas() (schema, schema) {
 			"review_path":      schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
 		}, allocationIDField, "destination_path", "overwrite"), rootObjectSchema(withPrivateCache(schema{
 			allocationIDField: uuidSchema(), "artifact_id": uuidSchema(), "destination_path": stringSchema(maxPathCharacters),
-			"blob_sha256": sha256Schema(), "manifest_sha256": sha256Schema(), "size": integerSchema(1, 512<<20), "verification": enumSchema("recorded_bytes_and_numbers", "masks_text_and_numbers", "stamped_labels"),
+			"blob_sha256": sha256Schema(), "manifest_sha256": sha256Schema(), schemaSizeField: integerSchema(1, 512<<20), "verification": enumSchema("recorded_bytes_and_numbers", "masks_text_and_numbers", "stamped_labels"),
 			schemaStateField: enumSchema("published", "published_durability_unknown"),
-		}), cacheRequired(allocationIDField, "artifact_id", "destination_path", "blob_sha256", "manifest_sha256", "size", "verification", schemaStateField)...)
+		}), cacheRequired(allocationIDField, "artifact_id", "destination_path", "blob_sha256", "manifest_sha256", schemaSizeField, "verification", schemaStateField)...)
 }
 
 func exportLoadFilePackageSchemas() (schema, schema) {
@@ -559,10 +559,10 @@ func exportLoadFilePackageSchemas() (schema, schema) {
 			"snapshot_id": uuidSchema(), "source_package_id": uuidSchema(), "bates_allocation_id": uuidSchema(),
 			"profile_id": stringSchema(128), "destination_path": stringSchema(maxPathCharacters),
 			"archive_sha256": sha256Schema(), "manifest_sha256": sha256Schema(), "crosswalk_sha256": sha256Schema(),
-			"size": integerSchema(1, 512<<20), "records": integerSchema(1, 100_000), "pages": integerSchema(0, 1_000_000),
+			schemaSizeField: integerSchema(1, 512<<20), "records": integerSchema(1, 100_000), "pages": integerSchema(0, 1_000_000),
 			schemaStateField: enumSchema("published", "published_durability_unknown"),
 		}), cacheRequired("snapshot_id", "profile_id", "destination_path", "archive_sha256", "manifest_sha256",
-			"crosswalk_sha256", "size", "records", "pages", schemaStateField)...)
+			"crosswalk_sha256", schemaSizeField, "records", "pages", schemaStateField)...)
 }
 
 func privateCacheProperties() schema {
