@@ -257,8 +257,9 @@ daemon exit forever. The background daemon's idle-timeout loop uses this same
 supervisor, along with text extraction, watched inboxes, and configured
 automatic packing. Scheduled packing appears as the `storage:pack` job, waits
 the configured interval after each completed run, and runs without an unmanaged
-goroutine. A pass starts only if the maintenance gate admits it at once.
-Otherwise the job shows as idle and tries again within a minute. An enabled
+goroutine. A pass starts only if both the maintenance gate and Kit's storage maintenance
+lease admit it at once. Otherwise the job shows as idle and tries again within a
+minute. An enabled
 backup schedule from `config.toml` or a runtime override starts the
 `backup:scheduled` job under the same supervisor. It waits the interval counted
 from the last capture, stops when shutdown begins, and keeps the daemon awake
