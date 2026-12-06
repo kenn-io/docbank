@@ -145,17 +145,17 @@ request-handling details.
 The daemon ends an upload after five minutes without incoming data, releasing
 the gate so waiting maintenance can proceed. Uploads that keep sending continue.
 
-Scheduled packing never queues at this gate. It asks for both exclusive sides
-without waiting, and starts only when no mutation, backup capture,
-physical-authority commit, backup freeze, or other maintenance holds or awaits
-them. A pass that cannot start at once is deferred and retried later, so a
-waiting pass never refuses mutations or delays queued work. Once admitted, it
-holds the gate like requested maintenance until it returns.
+Scheduled packing never queues at this gate or at Kit's storage coordinator. It
+asks for both exclusive gate sides and Kit's storage maintenance lease without
+waiting, and starts only when no mutation, backup capture, physical-authority
+commit, backup freeze, placement or evacuation source cleanup, or other
+maintenance holds or awaits them. If Kit's maintenance lease is busy, the pass
+releases the gate at once without touching packs or the catalog. A pass that
+cannot start at once is deferred and retried later, so a waiting pass never
+refuses mutations or delays queued work. Once both are acquired, it holds them
+like requested maintenance until it returns.
 
-The gate is always taken before Kit's storage coordinator. An admitted pass
-still waits for Kit's maintenance lease, which placement and evacuation source
-cleanup take per object outside the gate. Mutations receive
-`503 maintenance_busy` during that wait.
+The gate is always taken before Kit's storage coordinator.
 
 `OperationGate` is the daemon HTTP scheduler. It distinguishes ordinary
 mutating handlers from whole-run maintenance handlers and lets queued requests
