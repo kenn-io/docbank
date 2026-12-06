@@ -507,6 +507,8 @@ type Config struct {
 	ProcessingProfiles map[string]ProcessingProfileConfig `toml:"processing_profiles"`
 	Watches            []WatchConfig                      `toml:"watch"`
 
+	SuppliedMediaEmbeddingProfile string `toml:"supplied_media_embedding_profile"`
+
 	EffectiveProfiles map[string]ResolvedProcessingProfile `toml:"-"`
 }
 
@@ -844,6 +846,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := validateProcessingProfiles(c); err != nil {
+		return err
+	}
+	if err := c.validateSuppliedMediaEmbeddingProfile(); err != nil {
 		return err
 	}
 	if err := validateMCPConfig(c); err != nil {
@@ -1827,6 +1832,37 @@ func (c BackupConfig) ValidateSchedule() error {
 	}
 	if c.Interval.Std() > 0 && (c.Repo == "" || c.KeepLast < 1) {
 		return errors.New("[backup] repo and positive keep_last are required when interval is enabled")
+	}
+	return nil
+}
+
+func (c Config) validateSuppliedMediaEmbeddingProfile() error {
+	name := c.SuppliedMediaEmbeddingProfile
+	if name == "" {
+		return nil
+	}
+	if strings.TrimSpace(name) != name || strings.TrimSpace(name) == "" {
+		return fmt.Errorf("supplied_media_embedding_profile %q must not have surrounding whitespace", name)
+	}
+	switch name {
+	case "supplied-transcript", "supplied-captions", "pdf-text", LocalFacesProfile:
+		return fmt.Errorf("supplied_media_embedding_profile %q cannot reference a built-in profile", name)
+	case LocalTextProfile:
+		if _, ok := c.ProcessingProfiles[LocalTextProfile]; !ok {
+			return nil
+		}
+	}
+	profile, err := c.ProcessingProfile(name)
+	if err != nil {
+		return fmt.Errorf("supplied_media_embedding_profile: %w", err)
+	}
+	if len(profile.Document.Embeddings) == 0 {
+		return fmt.Errorf("supplied_media_embedding_profile %q has no embedding bindings", name)
+	}
+	for _, binding := range profile.Document.Embeddings {
+		if binding.InputKind != document.EmbeddingInputRenditionChunk {
+			return fmt.Errorf("supplied_media_embedding_profile %q requires rendition_chunk bindings", name)
+		}
 	}
 	return nil
 }

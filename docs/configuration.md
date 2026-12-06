@@ -1229,6 +1229,17 @@ transport policy, or environment binding, restart the daemon.
 
 ### Embedding workers and credentials
 
+Set `supplied_media_embedding_profile` at the top level of `config.toml`
+(before any `[table]` header) to an executable processing profile whose
+embedding bindings all use `rendition_chunk` to give `supplied-transcript`
+those bindings; a missing, built-in, or unusable donor fails validation or
+startup. The supplied provider and its source-input, retention, and evidence
+policies stay unchanged. The composed profile needs its own processing consent,
+and changing the donor changes its fingerprint. The default is empty, so
+supplied transcripts and captions stay lexical. To embed an existing supplied
+transcript, grant consent for the composed profile and retry its processing.
+See [recording search integration](agents/integration.md#search-transcripts-for-exact-recordings).
+
 If you move an embedding endpoint or change its timeout, you still need the
 updated descriptor fingerprint and consent for the current profile. After you
 grant consent, Docbank reuses compatible saved vectors, and an unchanged

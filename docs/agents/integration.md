@@ -93,8 +93,8 @@ sibling `/agents/integration.md` URL.
 To match a transcript back to a particular recording, such as an audio message,
 send `media_sources` to `POST /api/v1/search`. Each selector names `source_id`,
 `source_version_id`, and `content_version_id`, and you include its content
-version in the request's `fence`. Use `lexical` or `auto` mode without
-reranking. The
+version in the request's `fence`. Use `lexical`, `auto`, `semantic`, or
+`hybrid` mode without reranking. The
 [search API reference](../architecture/http-api.md#coverage-and-source-fenced-search)
 defines the selector limits and optional supplied-input restrictions.
 
@@ -104,6 +104,21 @@ the selected recording. Docbank selects the covering transcripts before ranking
 and applying limits, and removed or changed recordings leave coverage
 incomplete without crowding out valid matches. Read the exact transcript below
 to verify the evidence's build and supplied-input identity.
+
+For semantic or hybrid retrieval, the requested profile must already have
+embedded the selected transcripts through ordinary processing; search never
+processes media or grants consent. Supplied transcripts have no embeddings
+unless [`supplied_media_embedding_profile`](../configuration.md#embedding-workers-and-credentials)
+names a donor profile. Semantic evidence has `kind: "embedding"` with its input,
+generation, set, and vector-space identities, and no `segment_id`. Its excerpt
+and timing come from the embedding input. When a hybrid result also has lexical
+evidence, use the lexical excerpt and timing.
+
+When the selected builds have no embeddings, the search returns word matches
+with `actual_mode: "lexical"` and a `semantic_unavailable` degradation, and
+coverage stays incomplete. If selected embeddings exist while the vector index
+is still catching up or stale, the route still returns `409 index_unavailable`
+or `409 stale_index` so clients can retry.
 
 ## Read an exact media transcript
 
