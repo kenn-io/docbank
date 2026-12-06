@@ -281,7 +281,6 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without unavailable-index search errors must be replaced")
 	rec.Metadata[metaProtocolVersion] = "125" // Before live_current and size content-reference filters.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons that ignore live_current and size content-reference filters must be replaced")
-<<<<<<< HEAD
 	rec.Metadata[metaProtocolVersion] = "123" // Before face suggestions.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "face suggestion clients must replace daemons without their routes")
 	rec.Metadata[metaProtocolVersion] = "130" // Before document date queries.
@@ -308,10 +307,6 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 139 daemons")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
 	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
-=======
-	rec.Metadata[metaProtocolVersion] = "125" // Before live_current and size content-reference filters.
-	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons that ignore live_current and size content-reference filters must be replaced")
->>>>>>> 587b804c9 (fix(daemon): replace daemons without content-reference filters)
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"
 	assert.False(t, discoverOptions(true).Accept(rec, info), "an incompatible protocol must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see incompatible daemons")

@@ -20,7 +20,13 @@ type getPersonInput struct {
 	AssertionLimit  int    `json:"assertion_limit"`
 }
 
-func getPerson(ctx context.Context, lease *daemonLease, raw []byte) (personDetailToolOutput, error) {
+// personEnvelopeBudget bounds the complete MCP envelope boundedToolSuccess
+// builds for every read tool: the structured content plus its duplicate
+// escaped-text copy. A fraction of the raw struct rejects identities that
+// cannot be paginated even when the actual response still fits.
+const personEnvelopeBudget = maxToolResponseBytes - 8<<10
+
+func getPerson(ctx context.Context, lease *daemonLease, raw []byte, envelopeBudget int) (personDetailToolOutput, error) {
 	var input getPersonInput
 	if err := decodeReadArguments(raw, &input); err != nil {
 		return personDetailToolOutput{}, err
@@ -32,19 +38,25 @@ func getPerson(ctx context.Context, lease *daemonLease, raw []byte) (personDetai
 		return personDetailToolOutput{}, err
 	}
 	output := personDetailToolOutput{privateCache: newPrivateCache(), PersonDetail: detail}
-	err = fitToolPage(&output, func() int { return len(output.Assertions) }, func(end int) {
+	for {
+		envelope, err := toolEnvelopeBytes(output, nil)
+		if err != nil {
+			return personDetailToolOutput{}, err
+		}
+		if envelope <= envelopeBudget {
+			return output, nil
+		}
+		if len(output.Assertions) <= 1 {
+			return personDetailToolOutput{}, errToolResultTooLarge
+		}
+		end := max(1, len(output.Assertions)*envelopeBudget/envelope)
 		output.Assertions = output.Assertions[:end]
 		output.AssertionsTruncated = true
-		output.AssertionsNextCursor = output.Assertions[end-1].AssertionID
-	})
-	return output, err
+		output.AssertionsNextCursor = output.Assertions[len(output.Assertions)-1].AssertionID
+	}
 }
 
 func fitToolPage(output any, count func() int, shrink func(int)) error {
-	// The real ceiling is the complete MCP envelope boundedToolSuccess
-	// builds for every read tool: the structured content plus its duplicate
-	// escaped-text copy. A fraction of the raw struct rejects identities
-	// that cannot be paginated even when the actual response still fits.
 	const envelopeBudget = maxToolResponseBytes - 8<<10
 	for {
 		envelope, err := toolEnvelopeBytes(output, nil)

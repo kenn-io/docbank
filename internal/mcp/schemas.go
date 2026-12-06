@@ -18,6 +18,7 @@ const (
 	packageIDField            = "package_id"
 	versionField              = "content_version_id"
 	personIDField             = "person_id"
+	sizeField                 = "size"
 	schemaStateField          = "state"
 	destinationPathField      = "destination_path"
 	schemaSizeField           = "size"
@@ -1102,7 +1103,7 @@ func fenceFingerprintSchema() schema {
 func findDocumentsByHashSchemas() (schema, schema) {
 	input := rootObjectSchema(schema{
 		"sha256": sha256Schema(), "size": integerSchema(0, 0),
-		schemaLimitField: schema{"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+		schemaLimitField:  schema{"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
 		schemaOffsetField: integerSchema(0, 1_000_000),
 	}, "sha256")
 	item := objectSchema(schema{
