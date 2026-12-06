@@ -803,8 +803,8 @@ file when a rendition is unavailable. The first supported literal query match
 is centered and highlighted. Scroll within the text to read surrounding
 context, or use **Previous match** and **Next match** to move between matches.
 **Find** searches the displayed document instead of the query terms until you
-clear it. **Show original preview** returns to the visual preview; email offers
-**Show email**.
+clear it. **Show original preview** returns to the visual preview (use **Show
+search context** to switch back); email offers **Show email**.
 
 Search highlights are case-insensitive literal occurrences, not exact ranked
 passage locations or semantic matches. Search word forms can differ from the

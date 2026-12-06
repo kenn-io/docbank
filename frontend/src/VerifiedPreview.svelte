@@ -82,6 +82,7 @@
   let relatedSources = $state<RelatedSelectedSource[]>([]);
   let navigationPending = $state(false);
   let navigationError = $state("");
+  let previewSection = $state<HTMLElement>();
   let tabContentFrame = $state<HTMLDivElement>();
   let navigationEpoch = 0;
   let navigationController: AbortController | undefined;
@@ -162,8 +163,28 @@
   function chooseTab(tab: typeof activeTab): void {
     cancelNavigation();
     navigationError = "";
-    visited = { key: contentKey, tabs: [...new Set([...visitedTabs, displayedTab])] };
+    visited = { key: contentKey, tabs: [...new Set([...visitedTabs, displayedTab, panelTab])] };
     activeTab = tab;
+  }
+  async function focusToggleFallback(): Promise<void> {
+    await tick();
+    const toggle = tabContentFrame?.querySelector<HTMLButtonElement>(
+      ".tab-content > div:not([hidden]) button.search-context-toggle",
+    );
+    if (toggle) {
+      toggle.focus();
+      return;
+    }
+    previewSection?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+  }
+  function showOriginalView(): void {
+    if (isEmail) chooseTab("email");
+    else originalPreviewKey = originalChoiceKey;
+    void focusToggleFallback();
+  }
+  function showSearchContextView(): void {
+    originalPreviewKey = "";
+    void focusToggleFallback();
   }
   async function openRelated(target: AttachmentIdentity): Promise<void> {
     cancelNavigation();
@@ -223,6 +244,7 @@
 </script>
 
 <section
+  bind:this={previewSection}
   class="verified-preview"
   aria-label={`Verified content of ${displayedSource.name}`}
   data-source-version={displayedSource.versionID}
@@ -365,7 +387,8 @@
                     {#if showSearchContext}<Button
                         size="sm"
                         surface="soft"
-                        onclick={() => (originalPreviewKey = "")}>Show search context</Button
+                        class="search-context-toggle"
+                        onclick={showSearchContextView}>Show search context</Button
                       >{/if}
                     {@render originalPreview()}
                   {/if}
@@ -389,13 +412,13 @@
                       authorizationRevision={displayedRevision}
                       {profileName}
                       observed={displayedObservation}
-                    {queryKey}
-                    {queryTerms}
-                    {queryHighlightError}
-                    {highlightSets}
-                    onprocess={onprocess ? () => onprocess?.(displayedSource) : undefined}
-                    {onauthfailure}
-                  />
+                      {queryKey}
+                      {queryTerms}
+                      {queryHighlightError}
+                      {highlightSets}
+                      onprocess={onprocess ? () => onprocess?.(displayedSource) : undefined}
+                      {onauthfailure}
+                    />
                   {:else if tab.value === "text"}
                     <!-- Preview's reader shows this tab. -->
                   {:else if tab.value === "attachments"}
@@ -424,13 +447,8 @@
 </section>
 
 {#snippet showOriginal()}
-  <Button
-    size="sm"
-    surface="soft"
-    onclick={() => {
-      if (isEmail) chooseTab("email");
-      else originalPreviewKey = originalChoiceKey;
-    }}>{isEmail ? "Show email" : "Show original preview"}</Button
+  <Button size="sm" surface="soft" class="search-context-toggle" onclick={showOriginalView}
+    >{isEmail ? "Show email" : "Show original preview"}</Button
   >
 {/snippet}
 

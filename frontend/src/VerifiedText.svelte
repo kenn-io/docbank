@@ -193,13 +193,25 @@
     void markKey;
     activeMatch = 0;
   });
-  // Preview's reader also serves the Text tab; keep Preview's position across that switch.
+  // Preview's reader also serves the Text tab; keep Preview's position across that switch,
+  // waiting until Preview is visible again if the reader visited another tab in between.
   let searchScroll = 0;
+  let restoreSearchScroll = false;
   $effect.pre(() => {
-    if (!searchContext) untrack(() => (searchScroll = textBox?.scrollTop ?? 0));
+    if (!searchContext) {
+      untrack(() => {
+        searchScroll = textBox?.scrollTop ?? 0;
+        restoreSearchScroll = true;
+      });
+    }
   });
   $effect(() => {
-    if (searchContext && textBox) untrack(() => (textBox!.scrollTop = searchScroll));
+    if (searchContext && active && textBox && restoreSearchScroll) {
+      untrack(() => {
+        restoreSearchScroll = false;
+        textBox!.scrollTop = searchScroll;
+      });
+    }
   });
   // Search context opens at the active match. Other views scroll only when the
   // reader moves between Find matches. Returning to a hidden Preview keeps the
@@ -313,19 +325,9 @@
     {#if searchContext}
       {#if !find && searchMatches.length}
         <nav class="search-matches" aria-label="Search matches">
-          <Button
-            size="sm"
-            surface="soft"
-            onclick={() => moveMatch(-1)}
-            ariaLabel="Previous search match">Previous match</Button
-          >
+          <Button size="sm" surface="soft" onclick={() => moveMatch(-1)}>Previous match</Button>
           <span aria-live="polite">Search match {activeMatch + 1} of {searchMatches.length}</span>
-          <Button
-            size="sm"
-            surface="soft"
-            onclick={() => moveMatch(1)}
-            ariaLabel="Next search match">Next match</Button
-          >
+          <Button size="sm" surface="soft" onclick={() => moveMatch(1)}>Next match</Button>
         </nav>
       {:else if !find && !queryHighlightError && !queryHighlightsPending}
         <p class="notice" role="status">
