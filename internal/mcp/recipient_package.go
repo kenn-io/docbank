@@ -27,7 +27,7 @@ var cleanupRecipientStage = (*filepublish.Stage).Cleanup
 var recipientPackageTool = toolDefinition{
 	name: "export_recipient_package", title: "Export recipient package", write: true, destructive: true,
 	description: "Save a recipient ZIP from completed numbered reviews using a CLI selection file on the MCP host. " +
-		"Optionally save a recipient-safe Markdown delivery cover sheet to cover_sheet_path. " +
+		"cover_sheet_path also saves a Markdown cover sheet. " +
 		"Requires --allow-package-writes. Check the selection and destination with the operator. " +
 		"PDF masks, text and numbers are fully checked; no weaker check is substituted. " +
 		"Use stdio for packages that may exceed HTTP MCP's two-minute deadline. " +
