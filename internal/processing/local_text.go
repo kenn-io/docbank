@@ -326,7 +326,7 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 		for _, candidate := range list {
 			candidates[candidate.name] = candidate
 			if candidate.service != nil {
-				defer candidate.service.Stop()
+				candidate.service.Stop()
 			}
 		}
 		if errors.Is(err, ErrRestartPending) {
@@ -343,7 +343,7 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 		} else if err != nil {
 			return LocalTextLaneReport{}, err
 		} else {
-			defer service.Stop()
+			service.Stop()
 			candidates[plan.Profile] = targetCandidate{name: plan.Profile, service: service}
 		}
 	}
@@ -378,36 +378,46 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 				endpointProfile = candidate.service.profiles[name]
 			}
 			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: laneEndpoint(ctx, endpointProfile, binding.Name), Dimensions: binding.Dimensions, Existing: !added, Moves: added}
-			fallback, noteBindings := false, []string{binding.Name}
-			for _, next := range nextBindings {
-				if next.Name == binding.Name {
-					row.Moves = row.Moves || next.Descriptor.Fingerprint != binding.Descriptor.Fingerprint || next.AuthorizationFingerprint != binding.AuthorizationFingerprint
-					if next.MediaFallbackBinding != "" {
-						fallback, noteBindings = true, append(noteBindings, next.MediaFallbackBinding)
-					}
-				}
-				if next.MediaFallbackBinding == binding.Name && !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool { return current.Name == next.Name }) {
-					fallback, row.Moves = true, true
-				}
-			}
-			var notes []string
-			for _, note := range candidate.retained {
-				if slices.Contains(noteBindings, note.Binding) {
-					notes = append(notes, note.Reason)
-				}
-			}
-			switch {
-			case candidate.inactive:
-				row.Reason = "profile consent is not active"
-			case len(notes) > 0 && (!row.Moves || fallback):
-				row.Reason = strings.Join(notes, "; ")
-			case !row.Moves:
-				row.Reason = cmp.Or(candidate.reason, refusal, "This lane keeps its current provider binding.")
-			}
+			fallback, noteBindings := laneMove(&row, binding, nextBindings, profile.portable.Embeddings)
+			row.Reason = laneReason(row.Moves, fallback, noteBindings, candidate, refusal)
 			rows = append(rows, row)
 		}
 	}
 	return rows
+}
+
+func laneMove(row *LocalTextLane, binding document.EmbeddingBindingV1, nextBindings, currentBindings []document.EmbeddingBindingV1) (bool, []string) {
+	fallback, noteBindings := false, []string{binding.Name}
+	for _, next := range nextBindings {
+		if next.Name == binding.Name {
+			row.Moves = row.Moves || next.Descriptor.Fingerprint != binding.Descriptor.Fingerprint || next.AuthorizationFingerprint != binding.AuthorizationFingerprint
+			if next.MediaFallbackBinding != "" {
+				fallback, noteBindings = true, append(noteBindings, next.MediaFallbackBinding)
+			}
+		}
+		if next.MediaFallbackBinding == binding.Name && !slices.ContainsFunc(currentBindings, func(current document.EmbeddingBindingV1) bool { return current.Name == next.Name }) {
+			fallback, row.Moves = true, true
+		}
+	}
+	return fallback, noteBindings
+}
+
+func laneReason(moves, fallback bool, noteBindings []string, candidate targetCandidate, refusal string) string {
+	var notes []string
+	for _, note := range candidate.retained {
+		if slices.Contains(noteBindings, note.Binding) {
+			notes = append(notes, note.Reason)
+		}
+	}
+	switch {
+	case candidate.inactive:
+		return "profile consent is not active"
+	case len(notes) > 0 && (!moves || fallback):
+		return strings.Join(notes, "; ")
+	case !moves:
+		return cmp.Or(candidate.reason, refusal, "This lane keeps its current provider binding.")
+	}
+	return ""
 }
 
 func laneEndpoint(ctx context.Context, profile configuredProfile, binding string) string {

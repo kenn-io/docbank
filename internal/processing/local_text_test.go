@@ -1180,7 +1180,10 @@ func TestCandidateEndpointRegistrationWaitsForActiveRun(t *testing.T) {
 	require.NoError(t, err)
 	candidate.Stop()
 	holds := setup.Service.embeddings.holds
-	fingerprint := source.portable.Embeddings[0].Descriptor.Fingerprint
+	binding := source.portable.Embeddings[0]
+	fingerprint := binding.Descriptor.Fingerprint
+	key := holds.credentialForBinding(binding)
+	holds.hold(key, time.Now().Add(time.Hour))
 	holds.mu.Lock()
 	before := holds.endpointRefs[fingerprint]
 	holds.mu.Unlock()
@@ -1189,6 +1192,7 @@ func TestCandidateEndpointRegistrationWaitsForActiveRun(t *testing.T) {
 	after := holds.endpointRefs[fingerprint]
 	_, present := holds.endpoints[fingerprint]
 	holds.mu.Unlock()
+	require.True(t, holds.held(holds.credentialForBinding(binding), time.Now()))
 	setup.Service.Stop()
 	holds.mu.Lock()
 	_, remaining := holds.endpoints[fingerprint]
@@ -1197,4 +1201,19 @@ func TestCandidateEndpointRegistrationWaitsForActiveRun(t *testing.T) {
 	require.Equal(t, 1, after)
 	require.True(t, present)
 	require.False(t, remaining)
+}
+
+func TestEmbeddingRetryEndpointDefaultPortAlias(t *testing.T) {
+	t.Parallel()
+	for _, pair := range [][2]string{{"https://embed.example/v1", "https://embed.example:443/v1"}, {"http://embed.example/v1", "http://embed.example:80/v1"}} {
+		holds := newEmbeddingAuthorizationHolds()
+		binding := document.EmbeddingBindingV1{Descriptor: document.ProviderDescriptorV1{Fingerprint: "shared"}}
+		holds.registerEndpoint("shared", pair[0])
+		key := holds.credentialForBinding(binding)
+		holds.hold(key, time.Now().Add(time.Hour))
+		holds.registerEndpoint("shared", pair[1])
+		require.True(t, holds.held(holds.credentialForBinding(binding), time.Now()))
+		holds.releaseEndpoint("shared")
+		require.True(t, holds.held(holds.credentialForBinding(binding), time.Now()))
+	}
 }
