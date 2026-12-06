@@ -2444,7 +2444,7 @@ it("offers direct upload, watched-folder setup, agent prompt, and docs from an e
   await screen.findByText("No documents yet");
   expect(screen.queryByRole("complementary", { name: "Document inspector" })).toBeNull();
   expect(screen.queryByText("Select a document")).toBeNull();
-  expect(screen.getByText("Ask your coding agent to set up Docbank")).toBeTruthy();
+  expect(screen.getByText("Set up with your coding agent")).toBeTruthy();
   expect(screen.getByRole("navigation", { name: "Documentation" })).toBeTruthy();
 
   const upload = screen.getByRole("button", { name: "Upload files" });
@@ -2476,7 +2476,7 @@ it("keeps the subfolder empty state and inspector outside the empty vault root",
   const reports = await screen.findByRole("cell", { name: "Reports" });
   await fireEvent.doubleClick(reports);
   await screen.findByText("Empty folder");
-  expect(screen.queryByText("Ask your coding agent to set up Docbank")).toBeNull();
+  expect(screen.queryByText("Set up with your coding agent")).toBeNull();
   expect(screen.getByRole("complementary", { name: "Document inspector" })).toBeTruthy();
 });
 
@@ -2531,7 +2531,7 @@ it("replaces the empty vault with the listing when the window regains focus afte
   window.dispatchEvent(new Event("focus"));
   expect(await screen.findByRole("cell", { name: "invoice.txt" })).toBeTruthy();
   expect(screen.queryByText("No documents yet")).toBeNull();
-  expect(screen.queryByText("Ask your coding agent to set up Docbank")).toBeNull();
+  expect(screen.queryByText("Set up with your coding agent")).toBeNull();
 });
 
 it("loads and edits tag bindings in an empty vault", async () => {

@@ -1,18 +1,26 @@
 <script lang="ts">
   import ArrowUpRightIcon from "@lucide/svelte/icons/arrow-up-right";
-  import FileStackIcon from "@lucide/svelte/icons/file-stack";
+  import CheckIcon from "@lucide/svelte/icons/check";
+  import CopyIcon from "@lucide/svelte/icons/copy";
   import FileUpIcon from "@lucide/svelte/icons/file-up";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import FolderSyncIcon from "@lucide/svelte/icons/folder-sync";
   import FolderUpIcon from "@lucide/svelte/icons/folder-up";
   import MailIcon from "@lucide/svelte/icons/mail";
-  import { Button, Card, CopyButton, EmptyState, overlayScrollbars } from "@kenn-io/kit-ui";
+  import {
+    Button,
+    Card,
+    CopyButton,
+    EmptyState,
+    copyToClipboard,
+    overlayScrollbars,
+  } from "@kenn-io/kit-ui";
   import type { AddChoice } from "./DocumentAddMenu.svelte";
 
-  const CLI_COMMAND = "docbank document add ~/Documents --dest /archive";
+  const CLI_COMMAND = "docbank document add /path/to/folder --dest /archive";
 
   const AGENT_PROMPT =
-    "Help me get started with Docbank. Read https://docbank.ai/llms.txt, run `docbank agent setup` to connect MCP, inspect OCR and indexing profiles with `docbank processing profiles`, and help me import my first folder of documents.";
+    "Help me get started with Docbank. Read https://docbank.ai/llms.txt, run `docbank agent setup` to connect MCP, and help me import my first folder of documents.";
 
   const DOC_LINKS = [
     { label: "Quickstart", href: "https://docbank.ai/docs/quickstart/" },
@@ -25,7 +33,6 @@
     { choice: "files", label: "Upload files", icon: FileUpIcon },
     { choice: "folder", label: "Upload folder", icon: FolderUpIcon },
     { choice: "mailbox", label: "Import mailbox", icon: MailIcon },
-    { choice: "loadFile", label: "Import load files", icon: FileStackIcon },
   ] as const satisfies ReadonlyArray<{ choice: AddChoice; label: string; icon: unknown }>;
 
   let {
@@ -39,6 +46,16 @@
   } = $props();
 
   const promptParts = AGENT_PROMPT.split("`");
+
+  let promptCopied = $state(false);
+  let promptCopiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function copyPrompt() {
+    if (!(await copyToClipboard(AGENT_PROMPT))) return;
+    promptCopied = true;
+    clearTimeout(promptCopiedTimer);
+    promptCopiedTimer = setTimeout(() => (promptCopied = false), 1500);
+  }
 
   function choose(choice: AddChoice) {
     if (uploadDisabledReason) return;
@@ -79,17 +96,25 @@
       {#snippet actions()}
         <CopyButton text={CLI_COMMAND} ariaLabel="Copy command" title="Copy command" />
       {/snippet}
-      <code class="command">{CLI_COMMAND}</code>
+      <!-- Wrap only between arguments so a narrow window never splits a flag like --dest. -->
+      <code class="command"
+        >{#each CLI_COMMAND.split(" ") as arg, index (index)}{#if index > 0}{" "}{/if}<span
+            >{arg}</span
+          >{/each}</code
+      >
     </Card>
 
-    <Card
-      level="inset"
-      padding="md"
-      title="Ask your coding agent to set up Docbank"
-      class="agent-prompt-card"
-    >
+    <Card level="inset" padding="md" title="Set up with your coding agent">
       {#snippet actions()}
-        <CopyButton text={AGENT_PROMPT} ariaLabel="Copy prompt" title="Copy prompt" />
+        <Button size="sm" onclick={copyPrompt}>
+          {#if promptCopied}
+            <CheckIcon size="14" aria-hidden="true" />
+            Copied
+          {:else}
+            <CopyIcon size="14" aria-hidden="true" />
+            Copy prompt
+          {/if}
+        </Button>
       {/snippet}
       <p class="prompt-text">
         {#each promptParts as part, index (index)}{#if index % 2 === 1}<code>{part}</code
@@ -143,20 +168,14 @@
     margin-top: var(--space-5);
   }
 
-  /* The title is long enough to wrap on a phone; keep the copy button beside it. */
-  .empty-vault-inner :global(.agent-prompt-card .kit-card__header) {
-    flex-wrap: nowrap;
-  }
-
-  .empty-vault-inner :global(.agent-prompt-card .kit-card__title) {
-    white-space: normal;
-  }
-
   .command {
     display: block;
     color: var(--text-primary);
     font-size: var(--font-size-sm);
-    overflow-wrap: anywhere;
+  }
+
+  .command span {
+    white-space: nowrap;
   }
 
   .prompt-text {

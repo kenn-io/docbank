@@ -16,10 +16,9 @@ it("dispatches each direct import action and watched-folder setup", async () => 
   await fireEvent.click(screen.getByRole("button", { name: "Upload files" }));
   await fireEvent.click(screen.getByRole("button", { name: "Upload folder" }));
   await fireEvent.click(screen.getByRole("button", { name: "Import mailbox" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Import load files" }));
   await fireEvent.click(screen.getByRole("button", { name: "Watch a folder" }));
 
-  expect(onselect.mock.calls).toEqual([["files"], ["folder"], ["mailbox"], ["loadFile"]]);
+  expect(onselect.mock.calls).toEqual([["files"], ["folder"], ["mailbox"]]);
   expect(onwatchfolder).toHaveBeenCalledOnce();
 });
 
@@ -32,7 +31,7 @@ it("disables upload actions with their reason while keeping Watch a folder activ
     onwatchfolder,
   });
 
-  for (const label of ["Upload files", "Upload folder", "Import mailbox", "Import load files"]) {
+  for (const label of ["Upload files", "Upload folder", "Import mailbox"]) {
     const button = screen.getByRole("button", { name: label });
     expect(button.hasAttribute("disabled")).toBe(true);
     expect(button.getAttribute("title")).toBe("Connecting upload channel");
@@ -56,12 +55,14 @@ it("copies the terminal command and agent prompt exactly as shown", async () => 
   expect(shownCommand).toMatch(/^docbank /);
   expect(writeText).toHaveBeenLastCalledWith(shownCommand);
 
-  await fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+  const copyPrompt = screen.getByRole("button", { name: "Copy prompt" });
+  await fireEvent.click(copyPrompt);
   const copiedPrompt = writeText.mock.lastCall![0];
   // The page renders backtick-quoted commands as code, so only the backticks differ.
   expect(copiedPrompt.replaceAll("`", "")).toBe(
     container.querySelector(".prompt-text")!.textContent?.trim(),
   );
+  expect(copyPrompt.textContent?.trim()).toBe("Copied");
 });
 
 it("opens documentation links in a new tab without a referrer", () => {
