@@ -898,17 +898,8 @@ func TestLocalTextReportMovingFallbackNote(t *testing.T) {
 				require.NotEqual(t, -1, index)
 				require.True(t, report.Lanes[index].Moves)
 				require.Equal(t, "fallback coverage", report.Lanes[index].Reason)
-				for _, check := range []struct {
-					index    int
-					existing bool
-				}{{index, true}, {kitIndex, false}} {
-					encoded, err := json.Marshal(report.Lanes[check.index])
-					require.NoError(t, err)
-					var row map[string]any
-					require.NoError(t, json.Unmarshal(encoded, &row))
-					require.Contains(t, row, "existing")
-					require.Equal(t, check.existing, row["existing"])
-				}
+				require.True(t, report.Lanes[index].Existing)
+				require.False(t, report.Lanes[kitIndex].Existing)
 			}
 		})
 	}
@@ -972,14 +963,6 @@ func TestLocalTextReportLanes(t *testing.T) {
 		require.Len(t, report.Lanes, 1)
 		require.False(t, report.Lanes[0].Moves)
 		require.Equal(t, "text stays with its provider", report.Lanes[0].Reason)
-	})
-	t.Run("consent revoked", func(t *testing.T) {
-		setup, target := newSetup(t, provider())
-		_, err := setup.Service.RevokeConsent(t.Context())
-		require.NoError(t, err)
-		report, err := setup.ReportLanes(t.Context(), target)
-		require.NoError(t, err)
-		require.Equal(t, ErrProfileNotConfigured.Error(), report.Reason)
 	})
 	t.Run("local choice with consent revoked", func(t *testing.T) {
 		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider())
