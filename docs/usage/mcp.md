@@ -285,8 +285,8 @@ rejects unknown fields. Every successful tool result includes both structured
 content and its JSON text representation, with the complete result, including
 resource links, capped at 1 MiB.
 
-Tests cap the default catalog at 151,024 bytes and the catalog with all write
-flags enabled at 248,668 bytes.
+Tests cap the default catalog at 152,072 bytes and the catalog with all write
+flags enabled at 249,716 bytes.
 They measure compact JSON of the complete client-decoded `tools/list` result
 with HTML escaping disabled to match the SDK, including output schemas,
 metadata, and cache fields; a larger catalog requires a reviewed budget edit.
@@ -303,7 +303,7 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `list_changes` | Returns up to 500 retained events with `cursor`, `kind`, `node_id`, and `revision`. Pass the saved `next_cursor` to resume; call again while `has_more` is true. |
 | `list_documents` | Lists current, live files. `path_prefix` defaults to `/` and is capped at 16,384 Unicode characters and 16 KiB of UTF-8. Sorts are `path`, `name`, `modified_at`, `size`, and `media_type`, in `asc` or `desc` order. Page size defaults to 50 and is capped at 250. |
 | `answer_question` | Searches for evidence with a question and returns passages, leads, coverage, and a receipt. Optional filters, including a daemon-resolved `under_path`, narrow the scope; profile, binding, reranking, and output limits can be selected explicitly. |
-| `search_documents` | Requires a 1–8,192-character query and exactly one source selector: 1–4,096 unique content-version IDs or metadata filters, including `under_path`, selecting every matching live file without a 4,096-file cap. The optional profile name is 1–128 characters. Omitting it uses the same profile and binding retries as `answer_question`. Results include the profile used. Mode defaults to `auto` and may be `auto`, `lexical`, `semantic`, or `hybrid`; result limit defaults to 20 and is capped at 100. Optional binding IDs are capped at 128 characters and require an explicit profile. Optional `rerank` is a boolean that requests the profile's configured reranker. |
+| `search_documents` | Requires a 1–8,192-character query and exactly one source selector: 1–4,096 unique content-version IDs or metadata filters, including `under_path`, selecting every matching live file without a 4,096-file cap. The optional profile name is 1–128 characters. Omitting it uses the same profile and binding retries as `answer_question`. Results include the profile used. Mode defaults to `auto` and may be `auto`, `lexical`, `semantic`, or `hybrid`; result limit defaults to 20 and is capped at 100. Optional `as_of` is a calendar `YYYY-MM-DD` date; omission uses the daemon's local date. Optional binding IDs are capped at 128 characters and require an explicit profile. Optional `rerank` is a boolean that requests the profile's configured reranker. |
 | `find_conflicts` | Requires a processing profile and uses the query, limit, and source selectors (including `under_path`) from `search_documents`. Retrieval is lexical only, with at most 20 hits. Compares money, percentages, and durations in whole source sentences and returns source dates and evidence IDs. |
 | `get_document` | Requires an exact positive node ID and current content-version UUID. A stale, trashed, moved-to-another-version, or mismatched identity is rejected. |
 | `get_original_download_url` | Returns a single-use URL for an exact original selection, without the 32 MiB read limit. The URL expires after two minutes. [Download originals](#download-originals). |
@@ -420,6 +420,15 @@ characters, each hit carries at most 64 evidence identities of up to 1,024
 characters each, and a result includes at most 64 skipped reasons of up to 2,048
 characters each. The `skipped_reasons` array can contain both failure codes and
 setup guidance.
+
+Search reports the evaluation date in top-level `as_of`. Each hit with a
+declared validity includes `validity.state` (`current`, `superseded`,
+`expired`, or `not_yet_effective`), its optional `effective_from` and
+`effective_to` dates, and up to 16 `superseded_by` entries with a current
+successor's `node_id`, `path`, and optional `effective_from`. Hits without a
+validity declaration omit `validity`. Validity ordering keeps in-force hits
+ahead of out-of-force hits while leaving each result's scores and
+`rerank_relevance` attached to it.
 
 Without a profile, `auto` tries hybrid search through the same query bindings as
 `answer_question`, including retries after provider failures, and preserves

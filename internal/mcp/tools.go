@@ -14,6 +14,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -361,6 +362,9 @@ func validToolSemantics(name string, arguments map[string]any) bool {
 		}
 		fallthrough
 	case "search_documents", "find_conflicts":
+		if name == "search_documents" && !validOptionalCalendarDate(arguments, "as_of") {
+			return false
+		}
 		if _, binding := arguments["binding_id"]; binding {
 			if _, profile := arguments["profile"]; !profile {
 				return false
@@ -385,6 +389,15 @@ func stringBytesWithin(arguments map[string]any, field string, maximum int) bool
 	}
 	text, ok := value.(string)
 	return ok && len(text) <= maximum
+}
+
+func validOptionalCalendarDate(arguments map[string]any, field string) bool {
+	value, ok := arguments[field]
+	if !ok {
+		return true
+	}
+	text, ok := value.(string)
+	return ok && document.ValidateDate(text) == nil
 }
 
 func validOptionalRFC3339Nano(arguments map[string]any, field string) bool {
