@@ -384,12 +384,16 @@
                       {/snippet}
                     </VerifiedText>
                   {:else}
-                    {#if showSearchContext}<Button
-                        size="sm"
-                        surface="soft"
-                        class="search-context-toggle"
-                        onclick={showSearchContextView}>Show search context</Button
-                      >{/if}
+                    {#if showSearchContext}
+                      <div class="original-preview-bar">
+                        <Button
+                          size="sm"
+                          surface="soft"
+                          class="search-context-toggle"
+                          onclick={showSearchContextView}>Back to matches</Button
+                        >
+                      </div>
+                    {/if}
                     {@render originalPreview()}
                   {/if}
                 {:else}
@@ -448,7 +452,7 @@
 
 {#snippet showOriginal()}
   <Button size="sm" surface="soft" class="search-context-toggle" onclick={showOriginalView}
-    >{isEmail ? "Show email" : "Show original preview"}</Button
+    >{isEmail ? "Email" : "Original"}</Button
   >
 {/snippet}
 
@@ -499,6 +503,16 @@
     border: 0;
     padding: 0;
     border-radius: 0;
+  }
+  .tab-content :global(.verified-text.search-context pre) {
+    padding: 0 var(--space-3) 0 0;
+  }
+  .original-preview-bar {
+    display: flex;
+    align-items: center;
+    padding-bottom: var(--space-3);
+    margin-bottom: var(--space-3);
+    border-bottom: 1px solid var(--border-muted);
   }
   .tab-content :global(.original-preview pre) {
     padding-right: calc(14px + var(--space-3));

@@ -801,10 +801,11 @@ that selected version. It uses the retained text rendition for PDFs, office
 files, scans, email and other processed formats, or an eligible original UTF-8
 file when a rendition is unavailable. The first supported literal query match
 is centered and highlighted. Scroll within the text to read surrounding
-context, or use **Previous match** and **Next match** to move between matches.
-**Find** searches the displayed document instead of the query terms until you
-clear it. **Show original preview** returns to the visual preview (use **Show
-search context** to switch back); email offers **Show email**.
+context, or use the match arrows when more than one match appears. Open **Find
+in document** from the toolbar to search the displayed text instead of the
+query terms until you close or clear it. For files with a distinct visual
+preview, **Original** switches to the original view (use **Back to matches** to
+return); email offers **Email**.
 
 Search highlights are case-insensitive literal occurrences, not exact ranked
 passage locations or semantic matches. Search word forms can differ from the

@@ -1,9 +1,20 @@
 <script lang="ts">
   import { tick, untrack, type Snippet } from "svelte";
-  import { Button, FindBar, SelectDropdown, Spinner, overlayScrollbars } from "@kenn-io/kit-ui";
+  import {
+    Button,
+    FindBar,
+    IconButton,
+    SelectDropdown,
+    Spinner,
+    overlayScrollbars,
+  } from "@kenn-io/kit-ui";
+  import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
+  import ChevronUpIcon from "@lucide/svelte/icons/chevron-up";
+  import SearchIcon from "@lucide/svelte/icons/search";
   import AppTooltip from "./AppTooltip.svelte";
   import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
   import { APIError } from "./api-transport.js";
+  import { isMarkdown } from "./documentReader.js";
   import { previewEligibility, readVerifiedPreview } from "./download.js";
   import type { HighlightTerm } from "./query.js";
   import {
@@ -60,10 +71,12 @@
   let error = $state("");
   let originalFallback = $state(false);
   let find = $state("");
+  let findOpen = $state(false);
   let highlightSetID = $state("");
   let activeMatch = $state(0);
   let textBox: HTMLElement | undefined = $state();
   let textFrame = $state<HTMLDivElement>();
+  let searchToolbar = $state<HTMLDivElement>();
   const loadKey = $derived(
     [
       session,
@@ -181,13 +194,34 @@
   });
 
   const searchMatches = $derived(searchContext && !find ? marked.matches : []);
+  // Plain-text files already display their verified original text, so an Original
+  // switch would show the same raw text without highlights. Keep it for rendered
+  // formats (PDF, images, Markdown, email, processed documents).
+  const showAlternative = $derived(!originalFallback || isMarkdown(source));
   // A newly accepted query replaces any Find term left from the previous one.
   let findQueryKey = "";
   $effect(() => {
     if (queryKey === findQueryKey) return;
     findQueryKey = queryKey;
     find = "";
+    findOpen = false;
   });
+  function toggleFind(): void {
+    if (findOpen) {
+      find = "";
+      activeMatch = 0;
+      findOpen = false;
+      return;
+    }
+    findOpen = true;
+  }
+  async function closeSearchFind(): Promise<void> {
+    find = "";
+    activeMatch = 0;
+    findOpen = false;
+    await tick();
+    searchToolbar?.querySelector<HTMLButtonElement>("button.find-toggle")?.focus();
+  }
   // A new query or Find input starts at the first match, even if text loads later.
   $effect(() => {
     void markKey;
@@ -266,8 +300,85 @@
   }
 </script>
 
-<div class="verified-text" class:search-context={searchContext}>
-  {#if text || resolution?.state === "verified_empty"}
+<div
+  class="verified-text"
+  class:search-context={searchContext}
+  class:has-toolbar={searchContext && !loading && !!text}
+>
+  {#if searchContext}
+    {#if !loading && text}
+      <div class="search-toolbar" bind:this={searchToolbar}>
+        {#if !find && searchMatches.length === 1}
+          <span class="match-count" aria-live="polite">1 match</span>
+        {:else if !find && searchMatches.length > 1}
+          <nav class="search-matches" aria-label="Search matches">
+            <span class="match-count" aria-live="polite"
+              >Match {activeMatch + 1} of {searchMatches.length}</span
+            >
+            <div class="match-arrows">
+              <IconButton size="sm" ariaLabel="Previous match" onclick={() => moveMatch(-1)}>
+                <ChevronUpIcon size={14} aria-hidden="true" />
+              </IconButton>
+              <IconButton size="sm" ariaLabel="Next match" onclick={() => moveMatch(1)}>
+                <ChevronDownIcon size={14} aria-hidden="true" />
+              </IconButton>
+            </div>
+          </nav>
+        {:else if !find && !queryHighlightError && !queryHighlightsPending}
+          <span class="match-status" role="status">
+            {queryTerms.length ? "No literal matches" : "No literal highlights"}
+          </span>
+        {/if}
+        <div class="toolbar-actions">
+          <IconButton
+            size="sm"
+            class="find-toggle"
+            ariaLabel="Find in document"
+            ariaPressed={findOpen}
+            onclick={toggleFind}
+          >
+            <SearchIcon size={14} aria-hidden="true" />
+          </IconButton>
+          <span class="verified"
+            ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
+              ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
+            ></span
+          >
+          {#if alternative && showAlternative}{@render alternative()}{/if}
+        </div>
+      </div>
+      {#if findOpen}
+        <div class="search-find">
+          <FindBar
+            query={find}
+            matchCount={findMatches.length}
+            currentIndex={Math.min(activeMatch, Math.max(0, findMatches.length - 1))}
+            autofocus={true}
+            placeholder="Find in document"
+            inputAriaLabel="Find in verified text"
+            previousLabel="Previous text match"
+            nextLabel="Next text match"
+            closeLabel="Clear text search"
+            oninput={(value) => {
+              find = value.slice(0, 256);
+              activeMatch = 0;
+            }}
+            onnext={() => moveMatch(1)}
+            onprev={() => moveMatch(-1)}
+            onclose={() => void closeSearchFind()}
+          />
+        </div>
+      {/if}
+    {:else if !loading && resolution?.state === "verified_empty"}
+      <div class="text-controls">
+        <span class="verified"
+          ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
+            ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
+          ></span
+        >
+      </div>
+    {/if}
+  {:else if text || resolution?.state === "verified_empty"}
     <div class="text-controls">
       {#if text}
         <FindBar
@@ -311,10 +422,9 @@
           ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
         ></span
       >
-      {#if text && alternative && searchContext}{@render alternative()}{/if}
     </div>
   {/if}
-  {#if queryHighlightError}<p class="notice" role="status">
+  {#if queryHighlightError}<p class="notice" class:search-note={searchContext} role="status">
       Query highlights unavailable: {queryHighlightError}
     </p>{/if}
   {#if loading}
@@ -322,23 +432,13 @@
   {:else if error}
     <p class="notice" role="alert">{error}</p>
   {:else if text}
-    {#if searchContext}
-      {#if !find && searchMatches.length}
-        <nav class="search-matches" aria-label="Search matches">
-          <Button size="sm" surface="soft" onclick={() => moveMatch(-1)}>Previous match</Button>
-          <span aria-live="polite">Search match {activeMatch + 1} of {searchMatches.length}</span>
-          <Button size="sm" surface="soft" onclick={() => moveMatch(1)}>Next match</Button>
-        </nav>
-      {:else if !find && !queryHighlightError && !queryHighlightsPending}
-        <p class="notice" role="status">
-          {queryTerms.length
-            ? "No literal search matches in this text. The result may match metadata or use different word forms."
-            : "No literal query highlights are available for this search. Read the context below."}
-        </p>
-      {/if}
+    {#if searchContext && !find && !searchMatches.length && !queryHighlightError && !queryHighlightsPending && queryTerms.length}
+      <p class="search-note" role="status">
+        No literal matches in this text. Result may match metadata or another word form.
+      </p>
     {/if}
     {#if originalFallback && resolution && ["failed", "historical_unavailable"].includes(resolution.state)}
-      <p class="notice" role="status">
+      <p class="notice" class:search-note={searchContext} role="status">
         {stateMessage(resolution.state as Exclude<RenditionTextResolution["state"], "ready">)}
       </p>
     {/if}
@@ -398,23 +498,77 @@
     height: 100%;
     min-height: 0;
   }
+  .verified-text.search-context.has-toolbar {
+    gap: 0;
+  }
+  .search-toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 28px;
+    padding-bottom: var(--space-4);
+    border-bottom: 1px solid var(--border-muted);
+    flex-shrink: 0;
+    font-size: var(--font-size-xs);
+    color: var(--text-muted);
+  }
+  .search-matches {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  .match-count {
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .match-arrows {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .match-status {
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+  .search-toolbar .verified {
+    margin-left: 0;
+  }
+  .search-find {
+    padding: var(--space-2) 0 0;
+    flex-shrink: 0;
+  }
+  .search-note {
+    margin: 0;
+    padding: var(--space-2) 0;
+    border: 0;
+    border-bottom: 1px solid var(--border-muted);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    flex-shrink: 0;
+  }
   .search-context .verified-text-frame {
     display: flex;
     flex: 1;
     flex-direction: column;
     min-height: 100px;
+    margin-top: var(--space-4);
   }
   .search-context pre {
     flex: 1;
     min-height: 0;
-  }
-  .search-matches {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-    font-size: var(--font-size-xs);
   }
   .text-controls {
     display: flex;
@@ -463,13 +617,14 @@
     white-space: pre-wrap;
   }
   mark {
-    border-radius: 2px;
-    background: color-mix(in srgb, var(--mark-color) 65%, transparent);
+    border-radius: 3px;
+    padding: 0 2px;
+    background: color-mix(in srgb, var(--mark-color) 28%, transparent);
     color: inherit;
   }
   mark.active {
-    outline: 2px solid var(--mark-color);
-    outline-offset: 1px;
+    background: color-mix(in srgb, var(--mark-color) 40%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--mark-color) 75%, var(--text-primary));
   }
   .notice {
     margin: 0;

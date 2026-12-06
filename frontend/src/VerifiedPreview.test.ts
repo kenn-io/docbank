@@ -427,6 +427,12 @@ it.each([
       .getByRole("tab", { name: tab === "preview" ? "Preview" : "Text" })
       .getAttribute("aria-selected"),
   ).toBe("true");
+  if (tab === "preview") {
+    expect(screen.queryByRole("button", { name: "Original" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Next match" })).toBeNull();
+    expect(screen.getByText("1 match")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Find in document" }));
+  }
   expect(screen.getByRole("textbox", { name: "Find in verified text" })).toBeTruthy();
 });
 

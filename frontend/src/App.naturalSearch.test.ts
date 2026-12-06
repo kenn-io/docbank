@@ -468,7 +468,7 @@ it.each([
   await screen.findByRole("checkbox", { name: "Rerank results" });
   await submitSearch("needle");
   await fireEvent.click((await screen.findByText("needle excerpt")).closest("tr")!);
-  await screen.findByText("Search match 1 of 1");
+  await screen.findByText("1 match");
   await fireEvent.click(screen.getByRole("tab", { name: "Text" }));
   expect(previewSelected()).toBe("false");
 
@@ -493,7 +493,7 @@ it.each([
     return;
   }
   expect(previewSelected()).toBe("true");
-  expect(await screen.findByText("Search match 1 of 2")).toBeTruthy();
+  expect(await screen.findByText("Match 1 of 2")).toBeTruthy();
 });
 
 it.each([

@@ -109,28 +109,30 @@ it("centers query matches, wraps navigation, and handles late query terms withou
   const view = render(VerifiedPreview, { ...props, queryTerms: [] });
   await screen.findByLabelText("Verified text of synthetic.pdf");
   await view.rerender({ ...props });
-  await screen.findByText("Search match 1 of 2");
+  await screen.findByText("Match 1 of 2");
   expect(document.querySelector("mark.active")?.textContent).toBe("Needle");
   await fireEvent.click(screen.getByRole("button", { name: "Next match" }));
-  expect(screen.getByText("Search match 2 of 2")).toBeTruthy();
+  expect(screen.getByText("Match 2 of 2")).toBeTruthy();
   expect(document.querySelector("mark.active")?.textContent).toBe("needle");
   await fireEvent.click(screen.getByRole("button", { name: "Next match" }));
-  expect(screen.getByText("Search match 1 of 2")).toBeTruthy();
+  expect(screen.getByText("Match 1 of 2")).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Previous match" }));
-  expect(screen.getByText("Search match 2 of 2")).toBeTruthy();
+  expect(screen.getByText("Match 2 of 2")).toBeTruthy();
   expect(rendition.readVerifiedRenditionText).toHaveBeenCalledOnce();
 });
 
 it("keeps Find separate from query navigation and reports absent literal matches", async () => {
   const view = render(VerifiedPreview, props);
+  await screen.findByText("Match 1 of 2");
+  await fireEvent.click(screen.getByRole("button", { name: "Find in document" }));
   const input = await screen.findByLabelText("Find in verified text");
   await fireEvent.input(input, { target: { value: "Later" } });
   expect(document.querySelectorAll("mark[data-source='find']")).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Next match" })).toBeNull();
   await fireEvent.input(input, { target: { value: "" } });
-  expect(screen.getByText("Search match 1 of 2")).toBeTruthy();
+  expect(screen.getByText("Match 1 of 2")).toBeTruthy();
   await view.rerender({ ...props, queryTerms: ["missing literal"] });
-  expect(await screen.findByText(/No literal search matches in this text/)).toBeTruthy();
+  expect(await screen.findByText(/No literal matches in this text/)).toBeTruthy();
   expect(screen.getByLabelText("Verified text of synthetic.pdf").textContent).toBe(context);
 });
 
@@ -164,7 +166,7 @@ it.each([
 
 it("keeps the reader's scroll position when returning to Preview", async () => {
   render(VerifiedPreview, props);
-  await screen.findByText("Search match 1 of 2");
+  await screen.findByText("Match 1 of 2");
   const scrollTo = vi.mocked(HTMLElement.prototype.scrollTo);
   await waitFor(() => expect(scrollTo).toHaveBeenCalled());
   scrollTo.mockClear();
@@ -179,7 +181,7 @@ it("keeps the reader's scroll position when returning to Preview", async () => {
 
 it("reads the verified text once when the reader then opens the Text tab", async () => {
   render(VerifiedPreview, props);
-  await screen.findByText("Search match 1 of 2");
+  await screen.findByText("Match 1 of 2");
   await fireEvent.click(screen.getByRole("tab", { name: "Text" }));
   await settle();
   expect(rendition.resolveRenditionText).toHaveBeenCalledOnce();
@@ -189,12 +191,12 @@ it("reads the verified text once when the reader then opens the Text tab", async
   expect(text!.textContent).toBe(context);
   expect(text!.closest(".verified-text")?.classList.contains("search-context")).toBe(false);
   expect(screen.queryByRole("button", { name: "Next match" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Show original preview" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Original" })).toBeNull();
 });
 
 it("restores Preview's scroll position after reading the same text in Text", async () => {
   render(VerifiedPreview, props);
-  await screen.findByText("Search match 1 of 2");
+  await screen.findByText("Match 1 of 2");
   const text = screen.getByLabelText("Verified text of synthetic.pdf");
   let scrollTop = 345;
   Object.defineProperty(text, "scrollTop", {
@@ -213,21 +215,21 @@ it("restores Preview's scroll position after reading the same text in Text", asy
 
 it("keeps the active match when the same query terms arrive again", async () => {
   const view = render(VerifiedPreview, { ...props, queryKey: "same" });
-  await screen.findByText("Search match 1 of 2");
+  await screen.findByText("Match 1 of 2");
   await fireEvent.click(screen.getByRole("button", { name: "Next match" }));
-  expect(screen.getByText("Search match 2 of 2")).toBeTruthy();
+  expect(screen.getByText("Match 2 of 2")).toBeTruthy();
   const scrollTo = vi.mocked(HTMLElement.prototype.scrollTo);
   await waitFor(() => expect(scrollTo).toHaveBeenCalled());
   scrollTo.mockClear();
   await view.rerender({ ...props, queryKey: "same", queryTerms: ["needle"] });
   await settle();
-  expect(screen.getByText("Search match 2 of 2")).toBeTruthy();
+  expect(screen.getByText("Match 2 of 2")).toBeTruthy();
   expect(scrollTo).not.toHaveBeenCalled();
 });
 
 it("centers the first match of a reloaded rendition with the same terms", async () => {
   const view = render(VerifiedPreview, { ...props, queryKey: "same" });
-  await screen.findByText("Search match 1 of 2");
+  await screen.findByText("Match 1 of 2");
   const scrollTo = vi.mocked(HTMLElement.prototype.scrollTo);
   await waitFor(() => expect(scrollTo).toHaveBeenCalled());
   scrollTo.mockClear();
@@ -241,7 +243,7 @@ it("centers the first match of a reloaded rendition with the same terms", async 
   );
   await view.rerender({ ...props, queryKey: "same", processingRevision: 1 });
   await waitFor(() => expect(rendition.readVerifiedRenditionText).toHaveBeenCalledTimes(2));
-  await screen.findByText("Search match 1 of 2");
+  await screen.findByText("Match 1 of 2");
   await waitFor(() => expect(scrollTo).toHaveBeenCalled());
 });
 
@@ -257,35 +259,35 @@ it("returns to search context when a result is reselected or a new query is acce
   const other = { ...source, key: "other", versionID: "22222222-2222-4222-8222-222222222222" };
   const view = render(VerifiedPreview, { ...props, queryKey: "first" });
   await screen.findByLabelText("Verified text of synthetic.pdf");
-  await fireEvent.click(screen.getByRole("button", { name: "Show original preview" }));
-  expect(await screen.findByRole("button", { name: "Show search context" })).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Original" }));
+  expect(await screen.findByRole("button", { name: "Back to matches" })).toBeTruthy();
   expect(screen.queryByLabelText("Verified text of synthetic.pdf")).toBeNull();
 
   // A metadata revision of the same selection keeps the reader's choice.
   await view.rerender({ ...props, queryKey: "first", authorizationRevision: 4 });
-  expect(screen.getByRole("button", { name: "Show search context" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Back to matches" })).toBeTruthy();
   expect(screen.queryByLabelText("Verified text of synthetic.pdf")).toBeNull();
 
   await view.rerender({ ...props, queryKey: "first", source: other });
   await screen.findByLabelText("Verified text of synthetic.pdf");
   await view.rerender({ ...props, queryKey: "first" });
   expect(await screen.findByLabelText("Verified text of synthetic.pdf")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Show search context" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Back to matches" })).toBeNull();
 
-  await fireEvent.click(screen.getByRole("button", { name: "Show original preview" }));
-  await screen.findByRole("button", { name: "Show search context" });
+  await fireEvent.click(screen.getByRole("button", { name: "Original" }));
+  await screen.findByRole("button", { name: "Back to matches" });
   await view.rerender({ ...props, queryKey: "second" });
   expect(await screen.findByLabelText("Verified text of synthetic.pdf")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Show search context" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Back to matches" })).toBeNull();
 });
 
 it("waits for query highlights before saying none are available", async () => {
   const view = render(VerifiedPreview, { ...props, queryTerms: [], queryHighlightsPending: true });
   await screen.findByLabelText("Verified text of synthetic.pdf");
-  expect(screen.queryByText(/No literal query highlights/)).toBeNull();
-  expect(screen.queryByText(/No literal search matches/)).toBeNull();
+  expect(screen.queryByText(/No literal highlights/)).toBeNull();
+  expect(screen.queryByText(/No literal matches/)).toBeNull();
   await view.rerender({ ...props, queryTerms: [], queryHighlightsPending: false });
-  expect(await screen.findByText(/No literal query highlights/)).toBeTruthy();
+  expect(await screen.findByText(/No literal highlights/)).toBeTruthy();
 });
 
 it("returns the same result to Preview when a new search is accepted", async () => {
@@ -304,14 +306,17 @@ it("returns the same result to Preview when a new search is accepted", async () 
 
 it("clears Find when a new query is accepted for the same document", async () => {
   const view = render(VerifiedPreview, { ...props, queryKey: "first" });
+  await screen.findByText("Match 1 of 2");
+  await fireEvent.click(screen.getByRole("button", { name: "Find in document" }));
   const input = await screen.findByLabelText<HTMLInputElement>("Find in verified text");
   await fireEvent.input(input, { target: { value: "Later" } });
   expect(document.querySelectorAll("mark[data-source='find']")).toHaveLength(1);
   await view.rerender({ ...props, queryKey: "second", queryTerms: ["evidence"] });
-  await screen.findByText("Search match 1 of 1");
+  await screen.findByText("1 match");
+  expect(screen.queryByRole("button", { name: "Next match" })).toBeNull();
   expect(document.querySelectorAll("mark[data-source='find']")).toHaveLength(0);
   expect(document.querySelector("mark.active")?.textContent).toBe("evidence");
-  expect(screen.getByLabelText<HTMLInputElement>("Find in verified text").value).toBe("");
+  expect(screen.queryByLabelText("Find in verified text")).toBeNull();
 });
 
 it("opens Preview when a different search result is selected after another tab", async () => {
@@ -395,7 +400,7 @@ it("centers matches by scrolling only their text container", async () => {
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(40);
   vi.spyOn(HTMLElement.prototype, "scrollTop", "get").mockReturnValue(70);
   render(VerifiedPreview, props);
-  await screen.findByText("Search match 1 of 2");
+  await screen.findByText("Match 1 of 2");
   const text = screen.getByLabelText("Verified text of synthetic.pdf");
   const scrollTo = vi.mocked(HTMLElement.prototype.scrollTo);
   await waitFor(() => {
@@ -408,7 +413,7 @@ it("centers matches by scrolling only their text container", async () => {
 
 it("restores Preview's scroll position after visiting Text and another tab", async () => {
   render(VerifiedPreview, props);
-  await screen.findByText("Search match 1 of 2");
+  await screen.findByText("Match 1 of 2");
   const text = screen.getByLabelText("Verified text of synthetic.pdf");
   let scrollTop = 345;
   Object.defineProperty(text, "scrollTop", {
@@ -432,7 +437,7 @@ it("restores Preview's scroll position after visiting Text and another tab", asy
 
 it("keeps the shared text reader mounted after a revision update on Text", async () => {
   const view = render(VerifiedPreview, props);
-  await screen.findByText("Search match 1 of 2");
+  await screen.findByText("Match 1 of 2");
   await fireEvent.click(screen.getByRole("tab", { name: "Text" }));
   await settle();
   // A metadata edit changes contentKey while Text is active, clearing visited tabs.
@@ -447,26 +452,26 @@ it("keeps the shared text reader mounted after a revision update on Text", async
 
 it("keeps keyboard focus inside the preview when toggling between search context and original view", async () => {
   render(VerifiedPreview, props);
-  const originalButton = await screen.findByRole("button", { name: "Show original preview" });
+  const originalButton = await screen.findByRole("button", { name: "Original" });
   originalButton.focus();
   await fireEvent.click(originalButton);
-  const contextButton = await screen.findByRole("button", { name: "Show search context" });
+  const contextButton = await screen.findByRole("button", { name: "Back to matches" });
   await waitFor(() => expect(document.activeElement).toBe(contextButton));
 
   await fireEvent.click(contextButton);
   await waitFor(() => expect(document.activeElement).not.toBe(document.body));
   expect(
     document.activeElement === screen.getByRole("tab", { name: "Preview" }) ||
-      document.activeElement === screen.queryByRole("button", { name: "Show original preview" }),
+      document.activeElement === screen.queryByRole("button", { name: "Original" }),
   ).toBe(true);
 });
 
-it("moves keyboard focus to the Email tab when Show email is activated", async () => {
+it("moves keyboard focus to the Email tab when Email is activated", async () => {
   render(VerifiedPreview, {
     ...props,
     source: { ...source, mimeType: "message/rfc822; charset=utf-8" },
   });
-  const emailButton = await screen.findByRole("button", { name: "Show email" });
+  const emailButton = await screen.findByRole("button", { name: "Email" });
   emailButton.focus();
   await fireEvent.click(emailButton);
   const emailTab = screen.getByRole("tab", { name: "Email" });
