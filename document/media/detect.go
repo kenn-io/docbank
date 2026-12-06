@@ -652,7 +652,7 @@ func scanMP4Boxes(data []byte, info *mp4Info, track *mp4TrackInfo, parent string
 				return false
 			}
 		case kind == "ctts" && parent == "stbl":
-			if track == nil || !parseCTTS(payload, info, track) {
+			if track == nil || !parseCTTS(payload, track) {
 				return false
 			}
 		case kind == "elst" && parent == "edts":
@@ -958,11 +958,10 @@ func parseSTTS(payload []byte, track *mp4TrackInfo) bool {
 	return true
 }
 
-// parseCTTS validates composition-time sample coverage. Composition offsets
-// interact with edit lists and may extend the presentation timeline beyond
-// decode timing, so their presence leaves duration unknown and therefore
-// fails closed under a configured duration cap.
-func parseCTTS(payload []byte, info *mp4Info, track *mp4TrackInfo) bool {
+// parseCTTS validates composition-time sample coverage. Track completion uses
+// cttsCount to mark duration unknown unless sound-track video mode exempts a
+// video track's composition offsets.
+func parseCTTS(payload []byte, track *mp4TrackInfo) bool {
 	if len(payload) < 8 || payload[0] > 1 || payload[1] != 0 || payload[2] != 0 || payload[3] != 0 {
 		return false
 	}
@@ -983,11 +982,6 @@ func parseCTTS(payload []byte, info *mp4Info, track *mp4TrackInfo) bool {
 		samples += sampleCount
 	}
 	track.compositionSamples = samples
-	// Sound-track inspection takes its bounds from the movie and sound, and a
-	// video track's composition offsets cannot lengthen either.
-	if !info.soundTrackVideo || track.handlerType != "vide" {
-		info.unknownDuration = true
-	}
 	return true
 }
 
@@ -1199,6 +1193,12 @@ func (track *mp4TrackInfo) finish(info *mp4Info) bool {
 		track.edtsCount != track.elstCount ||
 		track.cttsCount == 1 && track.compositionSamples != track.sampleCount {
 		return false
+	}
+	// Sound-track inspection takes its bounds from the movie and sound, and a
+	// video track's composition offsets cannot lengthen either. Evaluate after
+	// hdlr is parsed so box order inside mdia does not affect eligibility.
+	if track.cttsCount > 0 && (!info.soundTrackVideo || track.handlerType != "vide") {
+		info.unknownDuration = true
 	}
 	if track.editDuration > 0 {
 		info.trackDurations = append(info.trackDurations, track.editDuration)

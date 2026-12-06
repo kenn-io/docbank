@@ -109,12 +109,18 @@ func ALACM4A() []byte {
 
 // SizedMP4Video streams a synthetic MP4 with qualified AAC and 10,001 video
 // samples. Sample payloads are placeholders, never a provider/decoder fixture.
-func SizedMP4Video(size int64) io.Reader { return sizedMP4Video(size, false) }
+func SizedMP4Video(size int64) io.Reader { return sizedMP4Video(size, false, false) }
 
 // SizedMP4VideoComposition is SizedMP4Video with a valid video composition-offset table.
-func SizedMP4VideoComposition(size int64) io.Reader { return sizedMP4Video(size, true) }
+func SizedMP4VideoComposition(size int64) io.Reader { return sizedMP4Video(size, true, false) }
 
-func sizedMP4Video(size int64, composition bool) io.Reader {
+// SizedMP4VideoCompositionBeforeHandler places minf (including ctts) before
+// hdlr inside the video track's mdia box.
+func SizedMP4VideoCompositionBeforeHandler(size int64) io.Reader {
+	return sizedMP4Video(size, true, true)
+}
+
+func sizedMP4Video(size int64, composition, minfBeforeHandler bool) io.Reader {
 	data := M4A("mp4a")
 	mdat := bytes.Index(data, []byte("mdat")) - 4
 	moov := bytes.Index(data, []byte("moov")) - 4
@@ -147,7 +153,12 @@ func sizedMP4Video(size int64, composition bool) io.Reader {
 	}
 	boxes = append(boxes, Box("stsz", stsz), Box("stsc", stsc), Box("stco", stco))
 	stbl := Box("stbl", slices.Concat(boxes...))
-	track := Box("trak", slices.Concat(Box("tkhd", tkhd), Box("mdia", slices.Concat(Box("mdhd", mdhd), Box("hdlr", hdlr), Box("minf", slices.Concat(Box("dinf", dref), stbl))))))
+	minf := Box("minf", slices.Concat(Box("dinf", dref), stbl))
+	mdiaChildren := [][]byte{Box("mdhd", mdhd), Box("hdlr", hdlr), minf}
+	if minfBeforeHandler {
+		mdiaChildren = [][]byte{Box("mdhd", mdhd), minf, Box("hdlr", hdlr)}
+	}
+	track := Box("trak", slices.Concat(Box("tkhd", tkhd), Box("mdia", slices.Concat(mdiaChildren...))))
 	movie = append(movie, track...)
 	binary.BigEndian.PutUint32(movie[:4], uint32(len(movie))) //nolint:gosec // small metadata
 	mdatBytes := size - int64(mdat) - int64(len(movie))

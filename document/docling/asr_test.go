@@ -637,9 +637,12 @@ func TestDoclingASRVideoPolicyAndResponseBounds(t *testing.T) {
 	require.Error(t, err, "v2 must not authorize video")
 	workerDescriptor, err := WorkerASRDescriptor(100_000)
 	require.NoError(t, err)
-	_, err = NewWorkerASR(ASRProfile{Origin: "http://127.0.0.1", Descriptor: workerDescriptor,
-		MaxTranscriptChars: 100_000, AllowMP4: true}, nil, http.DefaultClient)
-	require.Error(t, err, "worker ASR must not authorize video")
+	validWorker := ASRProfile{Profile: workerProfile("http://127.0.0.1", workerDescriptor), MaxTranscriptChars: 100_000}
+	_, err = NewWorkerASR(validWorker, testSecrets{"worker": "synthetic-worker-key"}, http.DefaultClient)
+	require.NoError(t, err)
+	validWorker.AllowMP4 = true
+	_, err = NewWorkerASR(validWorker, testSecrets{"worker": "synthetic-worker-key"}, http.DefaultClient)
+	require.ErrorContains(t, err, "qualified deployment", "worker ASR must not authorize video")
 	for _, frameBytes := range []int{128 << 10, 2 << 20} {
 		t.Run(strconv.Itoa(frameBytes), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -760,7 +763,9 @@ func TestDoclingASRRejectsDelayedMP4SoundBeforeUpload(t *testing.T) {
 
 func TestDoclingASRM4AClientRejectsVideoUploadBeforeSubmission(t *testing.T) {
 	v2 := newASRFixture(t, "audio/mp4", "synthetic.m4a", mediatest.AACM4A())
-	video := newASRFixture(t, "video/mp4", "synthetic.mp4", mediatest.H264AACMP4())
+	// Bind the video's local capability proof and authorization to the v2
+	// descriptor so every identity check matches and only the format gate rejects it.
+	video := newASRFixture(t, "video/mp4", "synthetic.mp4", mediatest.H264AACMP4(), v2.descriptor)
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
@@ -768,17 +773,13 @@ func TestDoclingASRM4AClientRejectsVideoUploadBeforeSubmission(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	client := newASRClient(t, server.URL, v2.descriptor)
-	// Bypass RenderRendition's descriptor format check by calling Render directly
-	// with a v2-matching descriptor/policy authorization and video upload.
-	auth := video.authorization
-	auth.DescriptorFingerprint = v2.descriptor.Fingerprint
-	auth.PolicyFingerprint = v2.descriptor.PolicyFingerprint
-	_, err := client.Render(t.Context(), video.upload(), auth)
+	_, err := client.Render(t.Context(), video.upload(), video.authorization)
 	require.Error(t, err)
 	require.Zero(t, calls.Load())
 	providerErr, ok := errors.AsType[*document.RenditionProviderError](err)
 	require.True(t, ok)
 	assert.Equal(t, document.RenditionErrorPolicyRejected, providerErr.Code())
+	require.ErrorContains(t, providerErr.Unwrap(), "Docling ASR video sound-track capability does not match the upload")
 }
 
 // A video result must name the exact upload: filenames repeat, so only
