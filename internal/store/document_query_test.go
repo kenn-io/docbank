@@ -685,27 +685,33 @@ func TestDocumentCatalogPlan(t *testing.T) {
 	}
 }
 
+// checkDocumentCatalogPlanPostgres verifies that PostgreSQL uses the partial
+// oversized-name index and the covering index-only scan on nodes_live_children
+// for the flat-root catalog fast path.
 func checkDocumentCatalogPlanPostgres(t *testing.T) {
 	t.Helper()
 	setup, owner, login := newTemplateDatabase(t)
 	s := openPostgresStore(t, owner, login)
+	// Seed enough live root files for the planner to choose index scans over a
+	// sequential scan.
 	for i := range 1000 {
 		name := fmt.Sprintf("file-%04d", i)
 		_, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash(name), 1, "text/plain")
 		require.NoError(t, err)
 	}
 	// Run VACUUM ANALYZE as the schema owner. The runtime role silently skips
-	// ANALYZE with a warning, and populating the visibility map lets the
-	// planner cost the index-only scan on nodes_live_children accurately.
+	// ANALYZE with a warning, and without a populated visibility map the
+	// planner prices nodes_live_children as doing heap fetches and falls back
+	// to a narrower non-covering index scan.
 	_, err := setup.ExecContext(t.Context(), "VACUUM ANALYZE documents.nodes")
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		query string
 		args  []any
-		index string
+		want  string
 	}{
 		{documentCatalogRootSQL(true), []any{s.RootID()}, "nodes_live_oversized_file_names"},
-		{catalogDirectoryFilesSQL, []any{s.RootID(), 251}, "nodes_live_children"},
+		{catalogDirectoryFilesSQL, []any{s.RootID(), 251}, "Index Only Scan using nodes_live_children"},
 	} {
 		rows, err := s.db.QueryContext(t.Context(), "EXPLAIN "+tc.query, tc.args...)
 		require.NoError(t, err)
@@ -718,7 +724,7 @@ func checkDocumentCatalogPlanPostgres(t *testing.T) {
 		}
 		require.NoError(t, rows.Err())
 		require.NoError(t, rows.Close())
-		require.Contains(t, strings.Join(plan, "\n"), tc.index)
+		require.Contains(t, strings.Join(plan, "\n"), tc.want)
 	}
 }
 
