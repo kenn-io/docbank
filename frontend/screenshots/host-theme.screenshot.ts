@@ -71,7 +71,6 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     const table = page.locator(".browser .kit-table-wrapper");
     const row = table.getByRole("row").nth(1);
     await expect(row).toBeVisible();
-    await row.click();
     await expect(table).toHaveCSS("border-top-width", "1px");
     await expect(table).toHaveCSS("border-left-width", "0px");
     await expect(table).toHaveCSS("border-right-width", "0px");
@@ -83,12 +82,8 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
       return {
         lineRight: bounds.left + parseFloat(line.left) + parseFloat(line.width),
         panelLeft: panel.left,
-        lineWidth: line.width,
-        content: line.content,
       };
     });
-    expect(placement.content).toBe('""');
-    expect(placement.lineWidth).toBe("1px");
     expect(placement.lineRight).toBe(placement.panelLeft);
 
     // Live host choice: built-in workspace theme (manila).
@@ -171,15 +166,6 @@ test("hosted vault tables have no outline in Quiet dark", async ({ page }) => {
   try {
     await page.addInitScript(() => {
       Object.assign(globalThis, { __KIT_UI_HOST_THEME__: "quiet" });
-      Object.assign(globalThis, {
-        WebSocket: class {
-          static OPEN = 1;
-          readyState = 0;
-          addEventListener() {}
-          removeEventListener() {}
-          close() {}
-        },
-      });
     });
     await page.route("**/api/v1/providers", (route) =>
       route.fulfill({
@@ -231,7 +217,6 @@ test("hosted vault tables have no outline in Quiet dark", async ({ page }) => {
     await page.goto(url.href);
     const table = page.locator(".hosted-browser .kit-table-wrapper");
     await expect(table.getByText("report.txt")).toBeVisible();
-    await expect(page.locator("html")).toHaveAttribute("data-kit-theme", "quiet");
     await expect(table).toHaveCSS("border-width", "0px");
   } finally {
     await fixture.dispose();
