@@ -1038,7 +1038,9 @@ The response returns `requested_mode`, `actual_mode`, `coverage`,
 `degradations`, `results`, `truncated`, and `trace` (populated when
 `explain: true`). When you opt into reranking, the response also returns a
 `reranking` receipt with `applied`, `degraded`, or `skipped`, a bounded
-candidate count, and a degradation cause if applicable. Each result carries its
+candidate count, and a degradation cause if applicable. Applied receipts also
+include `profile_id`, the identity of the reranker that produced the scores;
+skipped and degraded receipts omit it. Each result carries its
 vault, node, and content-version identity with bounded evidence references. The
 source fence runs before retrieval, and vector scoring uses only eligible rows
 from current, live attachments. When reranking is applied, each reranked result
