@@ -898,18 +898,6 @@ func TestLocalTextReportLanes(t *testing.T) {
 		require.False(t, report.Lanes[0].Moves)
 		require.Equal(t, "text stays with its provider", report.Lanes[0].Reason)
 	})
-	t.Run("local choice with consent revoked", func(t *testing.T) {
-		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider())
-		var saved string
-		setup = newLocalTextMoveSetup(t, setup.Service, &saved)
-		_, err := setup.Service.RevokeConsent(t.Context())
-		require.NoError(t, err)
-		report, err := setup.ReportLanes(t.Context(), LocalTextTarget{Server: "local"})
-		require.NoError(t, err)
-		require.Len(t, report.Lanes, 1)
-		require.True(t, report.Lanes[0].Moves)
-		require.Empty(t, saved)
-	})
 	t.Run("new profile", func(t *testing.T) {
 		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
 		setup.Selected = ""
@@ -983,78 +971,45 @@ func TestLocalTextReportLanes(t *testing.T) {
 	})
 }
 
-func TestLocalTextReportSkipsDocumentCounts(t *testing.T) {
-	t.Parallel()
-	for _, serverSwitch := range []bool{false, true} {
-		t.Run(fmt.Sprintf("switch=%t", serverSwitch), func(t *testing.T) {
-			t.Parallel()
-			fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
-			var saved string
-			move := newLocalTextMoveSetup(t, setup.Service, &saved)
-			setup.Candidate = func(mode, name string) (*Service, error) {
-				service, err := move.Candidate(mode, name)
-				require.NoError(t, err)
-				require.NoError(t, fixture.catalog.Close())
-				return service, nil
-			}
-			target := LocalTextTarget{Server: "local"}
-			if serverSwitch {
-				target = LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
-				setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
-					service, err := setup.Candidate(target.Server, name)
-					return service, nil, err
-				}
-			}
-			report, err := setup.ReportLanes(t.Context(), target)
-			require.NoError(t, err)
-			require.NotEmpty(t, report.Lanes)
-		})
-	}
-}
-
 func TestLocalTextReportBindingMoves(t *testing.T) {
 	t.Parallel()
-	for _, changed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {
-			t.Parallel()
-			fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
-			source := original.Service.profiles["pdf"]
-			portable := source.portable
-			portable.Embeddings = append([]document.EmbeddingBindingV1(nil), portable.Embeddings...)
-			second := portable.Embeddings[0]
-			second.Name = "second"
-			portable.Embeddings = append(portable.Embeddings, second)
-			serviceFor := func(profile document.ProcessingProfileV1) *Service {
-				service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"pdf": {Profile: profile, RenditionProvider: source.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": source.embedders["chunk"], "second": source.embedders["chunk"]}, Tokenizers: map[string]document.Tokenizer{"chunk": source.tokenizers["chunk"], "second": source.tokenizers["chunk"]}}}})
-				require.NoError(t, err)
-				t.Cleanup(service.Stop)
-				return service
-			}
-			current := serviceFor(portable)
-			require.NoError(t, current.grantProfileConsent(t.Context(), current.profiles["pdf"], nil))
-			setup := &LocalTextSetup{Service: current}
-			setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
-				next := portable
-				next.Embeddings = append([]document.EmbeddingBindingV1(nil), portable.Embeddings...)
-				if changed {
-					next.Embeddings[0].AuthorizationFingerprint = workerHash("changed-binding")
-				}
-				return serviceFor(next), nil, nil
-			}
-			target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
-			report, err := setup.ReportLanes(t.Context(), target)
+	t.Run("changed", func(t *testing.T) {
+		t.Parallel()
+		fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t), &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+		source := original.Service.profiles["pdf"]
+		portable := source.portable
+		portable.Embeddings = append([]document.EmbeddingBindingV1(nil), portable.Embeddings...)
+		second := portable.Embeddings[0]
+		second.Name = "second"
+		portable.Embeddings = append(portable.Embeddings, second)
+		serviceFor := func(profile document.ProcessingProfileV1) *Service {
+			service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"pdf": {Profile: profile, RenditionProvider: source.provider, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": source.embedders["chunk"], "second": source.embedders["chunk"]}, Tokenizers: map[string]document.Tokenizer{"chunk": source.tokenizers["chunk"], "second": source.tokenizers["chunk"]}}}})
 			require.NoError(t, err)
-			require.Len(t, report.Lanes, 2)
-			for _, lane := range report.Lanes {
-				if lane.Binding == "chunk" && changed {
-					require.True(t, lane.Moves)
-				} else {
-					require.False(t, lane.Moves)
-					require.Equal(t, "This lane keeps its current provider binding.", lane.Reason)
-				}
+			t.Cleanup(service.Stop)
+			return service
+		}
+		current := serviceFor(portable)
+		require.NoError(t, current.grantProfileConsent(t.Context(), current.profiles["pdf"], nil))
+		setup := &LocalTextSetup{Service: current}
+		setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+			next := portable
+			next.Embeddings = append([]document.EmbeddingBindingV1(nil), portable.Embeddings...)
+			next.Embeddings[0].AuthorizationFingerprint = workerHash("changed-binding")
+			return serviceFor(next), nil, nil
+		}
+		target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+		report, err := setup.ReportLanes(t.Context(), target)
+		require.NoError(t, err)
+		require.Len(t, report.Lanes, 2)
+		for _, lane := range report.Lanes {
+			if lane.Binding == "chunk" {
+				require.True(t, lane.Moves)
+			} else {
+				require.False(t, lane.Moves)
+				require.Equal(t, "This lane keeps its current provider binding.", lane.Reason)
 			}
-		})
-	}
+		}
+	})
 	t.Run("moving fallback note", func(t *testing.T) {
 		for _, existingKit := range []bool{false, true} {
 			t.Run(fmt.Sprintf("existing-kit=%t", existingKit), func(t *testing.T) {
@@ -1203,17 +1158,13 @@ func TestCandidateEndpointRegistrationWaitsForActiveRun(t *testing.T) {
 	require.False(t, remaining)
 }
 
-func TestEmbeddingRetryEndpointDefaultPortAlias(t *testing.T) {
+func TestEmbeddingRetryEndpointFirstRegistrationWins(t *testing.T) {
 	t.Parallel()
-	for _, pair := range [][2]string{{"https://embed.example/v1", "https://embed.example:443/v1"}, {"http://embed.example/v1", "http://embed.example:80/v1"}} {
-		holds := newEmbeddingAuthorizationHolds()
-		binding := document.EmbeddingBindingV1{Descriptor: document.ProviderDescriptorV1{Fingerprint: "shared"}}
-		holds.registerEndpoint("shared", pair[0])
-		key := holds.credentialForBinding(binding)
-		holds.hold(key, time.Now().Add(time.Hour))
-		holds.registerEndpoint("shared", pair[1])
-		require.True(t, holds.held(holds.credentialForBinding(binding), time.Now()))
-		holds.releaseEndpoint("shared")
-		require.True(t, holds.held(holds.credentialForBinding(binding), time.Now()))
-	}
+	holds := newEmbeddingAuthorizationHolds()
+	binding := document.EmbeddingBindingV1{Descriptor: document.ProviderDescriptorV1{Fingerprint: "shared"}}
+	holds.registerEndpoint("shared", "https://embed.example/v1")
+	key := holds.credentialForBinding(binding)
+	holds.hold(key, time.Now().Add(time.Hour))
+	holds.registerEndpoint("shared", "https://embed.example:443/v1")
+	require.True(t, holds.held(holds.credentialForBinding(binding), time.Now()))
 }

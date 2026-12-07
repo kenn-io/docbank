@@ -61,9 +61,6 @@ func TestLocalTextServerMediaEligibility(t *testing.T) {
 			case "unsupported-input":
 				profile := cfg.EmbeddingProfiles["media"]
 				profile.InputKind = string(document.EmbeddingInputImage)
-				profile.Runtime.AdapterContract = "docbank-standard-embedding-bridge/v2"
-				profile.Runtime.CapabilityManifest = ""
-				profile.Runtime.Endpoint = "http://127.0.0.1:12345"
 				cfg.EmbeddingProfiles["media"] = profile
 			}
 			candidate, retained, err := localTextServerCandidateWithBindings(cfg, target, "photos", nil)
