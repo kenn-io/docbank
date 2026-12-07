@@ -14,7 +14,24 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vectorindex"
+	"go.kenn.io/kit/packstore"
 )
+
+// VectorIndexTransientError reports temporary storage failures (such as a busy
+// SQLite database or transient packstore unavailability) that a later scan can
+// retry in place instead of replacing a live vector index generation. Physical
+// corruption and lost ownership remain non-transient.
+func VectorIndexTransientError(isBusy func(error) bool) func(error) bool {
+	return func(err error) bool {
+		if errors.Is(err, packstore.ErrPhysicalCorrupt) || errors.Is(err, packstore.ErrStoreFenced) {
+			return false
+		}
+		if isBusy != nil && isBusy(err) {
+			return true
+		}
+		return errors.Is(err, packstore.ErrStoreUnavailable)
+	}
+}
 
 var ErrVectorIndexCandidateInvalid = errors.New("vector index candidate is invalid")
 

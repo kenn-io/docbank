@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/packstore"
 )
 
 func TestIndexWorkerRebuildPublishesSourceMembership(t *testing.T) {
@@ -918,4 +919,51 @@ func TestIndexWorkerScanDoesNotChurnUnsupportedSpace(t *testing.T) {
 	// A second scan with unchanged source membership must not claim/abandon again.
 	require.NoError(t, worker.scan(ctx))
 	assert.Equal(t, firstClaims, catalog.claim.FencingToken, "unchanged unsupported space must not churn build claims on every scan")
+}
+
+func TestIndexWorkerTransientUnavailableReadRetriesInPlaceWithoutReplacingGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	catalog, space := newIndexCatalogFixture(t)
+	firstMember := catalog.sources[space].Members[0]
+	worker := newIndexWorkerForTest(t, catalog)
+	worker.transient = VectorIndexTransientError(nil)
+	worker.retryable = func(err error) bool {
+		return !errors.Is(err, packstore.ErrPhysicalCorrupt) && !errors.Is(err, packstore.ErrStoreFenced)
+	}
+
+	// Publish the initial generation holding firstMember.
+	initial, err := worker.Rebuild(ctx, space)
+	require.NoError(t, err)
+	require.Equal(t, 1, catalog.readCalls)
+
+	// Add a second member whose payload read transiently fails once.
+	secondMember := catalog.addMember(t, space, "second-embedding-set", [][]float64{{0, 1}, {1, 0}})
+	catalog.setMembers(space, "source-manifest-v2", []store.VectorIndexMember{firstMember, secondMember})
+	catalog.readErrs = map[string]error{
+		secondMember.PayloadBlobHash: fmt.Errorf("temporary storage outage: %w", packstore.ErrStoreUnavailable),
+	}
+
+	err = worker.scan(ctx)
+	require.ErrorIs(t, err, packstore.ErrStoreUnavailable)
+	assert.Equal(t, []bool{false, false}, catalog.prepared,
+		"transient unavailable read must not trigger a replacement generation rebuild")
+	assert.Equal(t, initial.ID, catalog.active[space].ID,
+		"live generation must remain intact across a transient read failure")
+	assert.Equal(t, 2, catalog.readCalls,
+		"healthy first member must not be reread on transient failure")
+
+	// Once storage recovers, the next scan updates the existing generation in
+	// place without rereading firstMember.
+	delete(catalog.readErrs, secondMember.PayloadBlobHash)
+	require.NoError(t, worker.scan(ctx))
+	assert.Equal(t, []bool{false, false, false}, catalog.prepared,
+		"recovery after transient read failure must update in place")
+	assert.Equal(t, initial.ID, catalog.active[space].ID,
+		"recovered scan must keep the existing generation ID")
+	assert.Equal(t, 3, catalog.readCalls,
+		"recovery must read only the newly added member, never rereading healthy data")
+	assert.False(t, VectorIndexTransientError(nil)(packstore.ErrPhysicalCorrupt))
+	assert.False(t, VectorIndexTransientError(nil)(packstore.ErrStoreFenced))
+	assert.True(t, VectorIndexTransientError(nil)(fmt.Errorf("wrapped: %w", packstore.ErrStoreUnavailable)))
 }
