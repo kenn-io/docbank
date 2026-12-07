@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"io"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -989,4 +990,33 @@ func TestAlignActualTextCannotHideALaterTextObject(t *testing.T) {
 	var problem *redaction.Problem
 	require.ErrorAs(t, err, &problem)
 	require.Equal(t, "mapping_incomplete", problem.Code)
+}
+
+func TestAlignTextObjectsSharingGeometryNeedPageMask(t *testing.T) {
+	// The second HH has the same matrix and bounds as the first but no
+	// character, so neither object can be proven to own the observed text.
+	font := "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+	content := "BT /F1 24 Tf 72 720 Td (HH) Tj ET /Span <</ActualText (x)>> BDC " +
+		"BT /F1 24 Tf 300 720 Td (c) Tj ET BT /F1 24 Tf 72 720 Td (HH) Tj ET EMC"
+	data := redactiontest.FontPDF(content, font, "")
+	source := Source{Reader: bytes.NewReader(data), Size: int64(len(data)), SHA256: sum(data), StagingDirectory: t.TempDir()}
+	frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+		SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
+	require.NoError(t, err)
+	pages, err := InspectNativeText(t.Context(), source, []document.PageFrameV1{frame}, nil)
+	require.NoError(t, err)
+	var hh [4]int64
+	for _, glyph := range pages[0].Glyphs {
+		if glyph.GapReason == "ambiguous_or_nested_text_object" {
+			if hh == ([4]int64{}) {
+				hh = glyph.Bounds
+			}
+			hh[2] = glyph.Bounds[2]
+		}
+	}
+	require.NotZero(t, hh, "both HH objects share one key")
+	covered := slices.ContainsFunc(pages[0].NonTextBounds, func(bounds [4]int64) bool {
+		return bounds[0] <= hh[0] && bounds[1] <= hh[1] && bounds[2] >= hh[2] && bounds[3] >= hh[3]
+	})
+	require.True(t, covered, "non-text bounds %v must cover HH %v", pages[0].NonTextBounds, hh)
 }

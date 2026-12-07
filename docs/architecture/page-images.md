@@ -729,7 +729,9 @@ A text object that paints without any character of its own is treated like an
 image: its bounds become an unordered gap that needs a whole-page mask.
 PDFium gives an `/ActualText` span's replacement characters to the span's first
 text object, so every later object in the span would otherwise paint visible
-text that neither the map nor any gap covers.
+text that neither the map nor any gap covers. An object's key is only its
+matrix and bounds, so objects sharing a key cannot show which one owns the
+observed characters, and each of them also needs a whole-page mask.
 
 The pixel path samples the outward-rounded whitespace box without an extra
 border. Sampling never rounds inward to discard boundary pixels, which could

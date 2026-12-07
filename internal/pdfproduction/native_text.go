@@ -407,15 +407,21 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 	}
 	// ActualText can replace the characters of several text objects with
 	// those of the first, so a later object paints ink with no character of its
-	// own. Such ink is unexplained like an image's and needs a page mask.
+	// own. Such ink is unexplained like an image's and needs a page mask. A key
+	// is only geometry, so objects sharing one cannot prove which of them
+	// owns the observed characters.
 	observed := make(map[nativeObjectKey]bool, len(glyphs))
 	for index := range glyphs {
 		if glyphs[index].object != "" {
 			observed[glyphs[index].objectKey] = true
 		}
 	}
+	shared := make(map[nativeObjectKey]int, len(textBounds))
 	for _, object := range textBounds {
-		if !observed[object.key] {
+		shared[object.key]++
+	}
+	for _, object := range textBounds {
+		if !observed[object.key] || shared[object.key] > 1 {
 			painted = append(painted, object.bounds)
 		}
 	}
