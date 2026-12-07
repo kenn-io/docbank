@@ -30,25 +30,8 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     await expect(page.locator("html")).toHaveAttribute("data-kit-theme", "quiet");
     await expect(page.getByRole("cell", { name: "synthetic.txt", exact: true })).toBeVisible();
     expect(await background()).toBe("#151618");
-    const output = process.env.DOCBANK_SCREENSHOT_DIR;
-    if (output) {
-      await mkdir(output, { recursive: true });
-      await page.evaluate(() => document.fonts.ready);
-      await page.screenshot({
-        path: path.join(output, "host-quiet-dark.png"),
-        animations: "disabled",
-        clip: { x: 0, y: 56, width: 550, height: 155 },
-      });
-    }
     await page.emulateMedia({ colorScheme: "light" });
     await expect.poll(background).toBe("#f7f8fa");
-    if (output) {
-      await page.screenshot({
-        path: path.join(output, "host-quiet-light.png"),
-        animations: "disabled",
-        clip: { x: 0, y: 56, width: 550, height: 155 },
-      });
-    }
   } finally {
     await fixture.dispose();
   }
