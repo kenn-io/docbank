@@ -25,7 +25,7 @@
     "@lucide/svelte": "1.64.0",
     "@noble/hashes": "^2.2.0",
     "leaflet": "1.9.4",
-    "leaflet.markercluster": "1.5.3",
+    "leaflet.markercluster": "2.0.0",
     "svelte": "5.57.3",
     "yaml": "2.9.1"
   },
