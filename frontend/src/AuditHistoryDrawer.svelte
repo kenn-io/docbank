@@ -194,13 +194,13 @@
             <div class="identity">
               <dt>Operation</dt>
               <dd>
-                <CopyValue value={selectedEvent.operation_id} label="operation ID" />
+                <CopyValue value={selectedEvent.operation_id} label="operation ID" wrap />
               </dd>
             </div>
             <div class="identity">
               <dt>Scope</dt>
               <dd>
-                <CopyValue value={selectedEvent.scope_id} label="scope ID" />
+                <CopyValue value={selectedEvent.scope_id} label="scope ID" wrap />
               </dd>
             </div>
             <div>
@@ -248,6 +248,7 @@
                   {#if selectedEvent.prior_current_version_id}<CopyValue
                       value={selectedEvent.prior_current_version_id}
                       label="prior version ID"
+                      wrap
                     />{:else}<code>{optional(selectedEvent.prior_current_version_id)}</code>{/if}
                 </dd>
               </div>
@@ -259,6 +260,7 @@
                   {#if selectedEvent.resulting_current_version_id}<CopyValue
                       value={selectedEvent.resulting_current_version_id}
                       label="resulting version ID"
+                      wrap
                     />{:else}<code>{optional(selectedEvent.resulting_current_version_id)}</code
                     >{/if}
                 </dd>
@@ -268,7 +270,11 @@
               <div class="identity">
                 <dt>Source version</dt>
                 <dd>
-                  <CopyValue value={selectedEvent.source_version_id} label="source version ID" />
+                  <CopyValue
+                    value={selectedEvent.source_version_id}
+                    label="source version ID"
+                    wrap
+                  />
                 </dd>
               </div>
             {/if}
@@ -299,7 +305,11 @@
                   <div class="identity">
                     <dt>Tag ID</dt>
                     <dd>
-                      <CopyValue value={selectedEvent.attachment.identity.tag_id} label="tag ID" />
+                      <CopyValue
+                        value={selectedEvent.attachment.identity.tag_id}
+                        label="tag ID"
+                        wrap
+                      />
                     </dd>
                   </div>
                 {/if}
@@ -390,7 +400,7 @@
           </div>{/if}
         {#if state.ingest_id}<div>
             <dt>Ingest</dt>
-            <dd><CopyValue value={state.ingest_id} label="ingest ID" /></dd>
+            <dd><CopyValue value={state.ingest_id} label="ingest ID" wrap /></dd>
           </div>{/if}
         {#if state.original_path !== undefined}
           <div>

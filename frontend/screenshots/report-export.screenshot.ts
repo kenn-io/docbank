@@ -174,7 +174,11 @@ test("qualifies selected reports and original exports under a mount", async ({ p
       expect(plan.duplicate_policy ?? "preserve").toBe("preserve");
       fingerprint = plan.fingerprint;
       await exportDrawer.getByText("Details", { exact: true }).click();
-      await expect(exportDrawer.getByTestId("export-plan-fingerprint")).toHaveText(fingerprint);
+      await expect(
+        exportDrawer
+          .getByRole("button", { name: /^Copy export plan fingerprint:/ })
+          .getByText(/^[a-f0-9]{64}$/, { exact: true }),
+      ).toHaveText(fingerprint);
       await expect(
         exportDrawer.getByRole("heading", { name: "Archive ready", exact: true }),
       ).toBeVisible({ timeout: 30_000 });
@@ -185,7 +189,10 @@ test("qualifies selected reports and original exports under a mount", async ({ p
         path: path.join(captures!, "export-ready.png"),
         animations: "disabled",
       });
-      const hash = await exportDrawer.getByTestId("export-archive-hash").innerText();
+      const hash = await exportDrawer
+        .getByRole("button", { name: /^Copy archive hash:/ })
+        .getByText(/^[a-f0-9]{64}$/, { exact: true })
+        .innerText();
       const size = Number(
         await exportDrawer.getByTestId("export-archive-size").getAttribute("data-bytes"),
       );
