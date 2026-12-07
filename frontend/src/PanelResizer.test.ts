@@ -15,6 +15,10 @@ function handle(size = 400) {
   return screen.getByRole("separator", { name: "Resize panel" });
 }
 
+it("places the divider against the panel after it", () => {
+  expect(handle().classList.contains("kit-split-resize-handle--end")).toBe(true);
+});
+
 it("widens with ArrowLeft, narrows with ArrowRight, and remembers the width", async () => {
   const separator = handle();
   await fireEvent.keyDown(separator, { key: "ArrowLeft" });

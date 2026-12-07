@@ -40,6 +40,7 @@
 
 <div class="panel-resizer" bind:this={root}>
   <SplitResizeHandle
+    edge="end"
     ariaLabel={label}
     ariaValueMin={min}
     ariaValueMax={Math.max(min, limit())}
