@@ -469,12 +469,9 @@ func TestPassageSavedOtherMetricAvailability(t *testing.T) {
 func TestPassageEmptyRankingIsMeasuredZero(t *testing.T) {
 	comparison, err := embeddingeval.EvaluatePassages(t.Context(), "synthetic query", nil, passageConstantRunner{}, embeddingeval.PassageOptions{})
 	require.NoError(t, err)
-	metrics, err := embeddingeval.ScorePassageComparison(comparison, []embeddingeval.Judgment{{DocumentID: "missing", Grade: 1}})
-	require.NoError(t, err)
-	observation := passageObservation{Comparison: comparison, Metrics: metrics}
-	for i, metric := range []*embeddingeval.MetricSet{&metrics.Baseline, &metrics.Current, &metrics.P1, &metrics.P3} {
-		observation.NDCGAt10[i], observation.HitAt1[i] = &metric.NDCGAt10, &metric.HitAt1
-	}
+	observation := passageObservation{Comparison: comparison}
+	scorePassageObservation(&observation, []embeddingeval.Judgment{{DocumentID: "missing", Grade: 1}}, nil, nil)
+	require.Empty(t, observation.Failure)
 	data, err := json.Marshal(observation)
 	require.NoError(t, err)
 	var saved struct {

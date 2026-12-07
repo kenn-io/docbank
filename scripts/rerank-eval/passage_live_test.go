@@ -140,22 +140,28 @@ func runPassageCorpus(ctx context.Context, root, label string, corpus embeddinge
 			if runErr == nil {
 				observation.Comparison, runErr = embeddingeval.EvaluatePassages(ctx, query.Text, prepared.Candidates, runner, embeddingeval.PassageOptions{Deadline: 5 * time.Second, Rotation: repeat, Select: prepared.Select})
 			}
-			metrics, scoreErr := embeddingeval.ScorePassageComparison(observation.Comparison, judgments)
-			observation.Metrics = metrics
-			comparison := observation.Comparison
-			available := prepareErr == nil && scoreErr == nil && (runErr == nil || comparison.Current.Failure != "" || comparison.P1.Failure != "" || comparison.P3.Failure != "")
-			for i, metric := range []*embeddingeval.MetricSet{&metrics.Baseline, &metrics.Current, &metrics.P1, &metrics.P3} {
-				if available && (i == 0 || [3]string{comparison.Current.Failure, comparison.P1.Failure, comparison.P3.Failure}[i-1] == "") {
-					observation.NDCGAt10[i], observation.HitAt1[i] = &metric.NDCGAt10, &metric.HitAt1
-				}
-			}
-			if e := errors.Join(runErr, scoreErr); e != nil {
-				observation.Failure = e.Error()
-			}
+			scorePassageObservation(&observation, judgments, prepareErr, runErr)
 			report.Observations = append(report.Observations, observation)
 		}
 	}
 	return nil
+}
+
+// scorePassageObservation scores a comparison and marks each arm's metrics
+// available only when that arm ran to completion.
+func scorePassageObservation(observation *passageObservation, judgments []embeddingeval.Judgment, prepareErr, runErr error) {
+	metrics, scoreErr := embeddingeval.ScorePassageComparison(observation.Comparison, judgments)
+	observation.Metrics = metrics
+	comparison := observation.Comparison
+	available := prepareErr == nil && scoreErr == nil && (runErr == nil || comparison.Current.Failure != "" || comparison.P1.Failure != "" || comparison.P3.Failure != "")
+	for i, metric := range []*embeddingeval.MetricSet{&observation.Metrics.Baseline, &observation.Metrics.Current, &observation.Metrics.P1, &observation.Metrics.P3} {
+		if available && (i == 0 || [3]string{comparison.Current.Failure, comparison.P1.Failure, comparison.P3.Failure}[i-1] == "") {
+			observation.NDCGAt10[i], observation.HitAt1[i] = &metric.NDCGAt10, &metric.HitAt1
+		}
+	}
+	if e := errors.Join(runErr, scoreErr); e != nil {
+		observation.Failure = e.Error()
+	}
 }
 
 type passageBudgetedEmbeddings struct {
