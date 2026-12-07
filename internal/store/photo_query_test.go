@@ -36,6 +36,52 @@ func browsePhotoPage(t *testing.T, s *Store, raw string) PhotoBrowsePage {
 	return page
 }
 
+func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	for _, camera := range []string{"Camera A", "Camera B"} {
+		node := browsePhotoNode(t, s, camera+".jpg", browseHash(camera), "image/jpeg")
+		browsePhotoMetadata(t, s, node, camera, photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)))
+	}
+	asset, err := s.PhotoAssetForNode(t.Context(), browsePhotoPage(t, s, `{}`).Items[0].NodeID)
+	require.NoError(t, err)
+	readDB := s.db
+	release := make(chan struct{})
+	close(release)
+	counts := 0
+	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
+		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
+			counts++
+		}
+	}})
+	defer func() {
+		require.NoError(t, s.db.Close())
+		s.db = readDB
+	}()
+	for _, tc := range []struct {
+		name, raw string
+		facets    []string
+		assetIDs  []string
+		total     int64
+		counts    int
+	}{
+		{"matching facet", `{}`, []string{"camera"}, nil, 2, 0},
+		{"zero matches", `{"text":"absent"}`, []string{"camera"}, nil, 0, 0},
+		{"filtered facet", `{"filters":{"cameras":["Camera A"]}}`, []string{"camera"}, nil, 1, 1},
+		{"another facet matches", `{"filters":{"cameras":["Camera A"]}}`, []string{"camera", "lens"}, nil, 1, 0},
+		{"selected assets", `{}`, []string{"camera"}, []string{asset.ID}, 1, 1},
+		{"no facets", `{}`, nil, nil, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			counts = 0
+			page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: tc.facets, assetIDs: tc.assetIDs}, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.total, page.Total)
+			require.Equal(t, tc.counts, counts)
+		})
+	}
+}
+
 func TestPhotoBrowseReportsCompilerRelevanceAvailability(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
