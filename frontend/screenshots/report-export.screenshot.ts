@@ -169,6 +169,26 @@ test("qualifies selected reports and original exports under a mount", async ({ p
           await provenance.evaluate((element) => element.scrollWidth - element.clientWidth),
           `drawer overflow at ${width}px`,
         ).toBeLessThanOrEqual(1);
+        if (width === 320) {
+          const documentID = entry.getByRole("button", { name: `Copy document ID: ${one.id}` });
+          const controlBounds = await documentID.boundingBox();
+          const valueTop = await documentID
+            .getByText(String(one.id), { exact: true })
+            .evaluate((element) => {
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              return range.getBoundingClientRect().y;
+            });
+          if (!controlBounds) throw new Error("Document ID bounds missing");
+          const topInset = await documentID.evaluate((element) => {
+            const style = getComputedStyle(element);
+            return parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+          });
+          expect(
+            valueTop - controlBounds.y - topInset,
+            "blank line above document ID",
+          ).toBeLessThanOrEqual(4);
+        }
         if (width === 320 && process.env.DOCBANK_LONG_PATH_CAPTURE) {
           await entry.screenshot({
             path: process.env.DOCBANK_LONG_PATH_CAPTURE,
