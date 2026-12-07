@@ -1805,6 +1805,10 @@ func (service *Service) ResolveSourceFence(
 }
 
 func (service *Service) Search(ctx context.Context, request SearchRequest) (retrieval.Report, error) {
+	return service.searchWith(ctx, request, (*retrieval.Searcher).Search)
+}
+
+func (service *Service) searchWith(ctx context.Context, request SearchRequest, execute func(*retrieval.Searcher, context.Context, retrieval.Query) (retrieval.Report, error)) (retrieval.Report, error) {
 	asOf, err := document.ResolveValidityDate(request.AsOf)
 	if err != nil {
 		return retrieval.Report{}, fmt.Errorf("%w: %w", store.ErrInvalidSupersession, err)
@@ -1868,7 +1872,7 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 		searchScope.VectorSpaceID = profile.vectorSpaces[prepared.bindingID]
 	}
 	candidateLimit := min(profile.portable.Retrieval.LexicalLimit+profile.portable.Retrieval.VectorLimit, document.MaxRetrievalCandidateLimit)
-	report, err := prepared.searcher.Search(ctx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
+	report, err := execute(prepared.searcher, ctx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
 		LexicalLimit: profile.portable.Retrieval.LexicalLimit, VectorLimit: profile.portable.Retrieval.VectorLimit,
 		Limit: candidateLimit, Scope: searchScope, ContentFirst: request.ContentFirst,
 		ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: prepared.bindingID,
