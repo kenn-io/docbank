@@ -136,14 +136,13 @@ func TestPairedStagesRotateAndKeepFailuresVisible(t *testing.T) {
 				// Capture Done while live; canceled contexts may share a closed channel.
 				done[limit] = ctx.Done()
 				calls = append(calls, fmt.Sprint("select:", limit))
-				if capped && limit == 3 {
-					return nil, PassageSelection{Capped: true}, errors.New("selection capped")
-				}
 				selected := slices.Clone(candidates)
 				for i := range selected {
 					selected[i].Passages = []string{fmt.Sprint("passage", limit)}
 				}
-				return selected, PassageSelection{}, nil
+				// A capped selection is rejected even when it returns valid
+				// frozen candidates without an error.
+				return selected, PassageSelection{Capped: capped && limit == 3}, nil
 			}
 			runner := &captureEqualRunner{calls: &calls, deadlines: map[string]time.Time{}, done: map[string]<-chan struct{}{}}
 			comparison, err := EvaluatePassages(parent, "q", candidates, runner, PassageOptions{Deadline: time.Second, Rotation: rotation, Select: selectPassages})
