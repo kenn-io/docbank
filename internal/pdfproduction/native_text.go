@@ -243,6 +243,10 @@ func inspectNativePage(ctx context.Context, instance pdfium.Pdfium, documentRef 
 		}
 		observed = append(observed, nativeGlyphObservation{NativeGlyph: glyph, object: object, objectKey: key})
 	}
+	observed, err = acceptVerifiedActualText(ctx, instance, page, loaded.TextPage, observed)
+	if err != nil {
+		return result, err
+	}
 	var nonText [][4]int64
 	if err := reconcileNativeVisibility(ctx, instance, documentRef, page, frame, observed, &nonText, simpleFonts); err != nil {
 		return result, err

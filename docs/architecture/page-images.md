@@ -755,9 +755,24 @@ inside a nonadjacent character's box, still adds an ordered
 
 A proof that observes an inked whitespace alias adds an ordered
 `unproven_whitespace` gap, even if that alias is unused on the source page.
-Every gap still needs complete masking. Browser PDFs whose fonts draw `ffi` and
-similar ligatures as one glyph without matching text still refuse with an
-`actual_text_disagreement` gap.
+Every gap still needs complete masking.
+
+PDFium substitutes `/ActualText` for a text object's own characters, so that
+text is not evidence of what the glyphs show. Browsers use it for ligatures:
+Chromium draws "ffi" as one glyph whose font maps it to U+FB03 and records
+`ffi` in `/ActualText`. Inspection removes the parameter from the parsed page
+object and reads the object's glyphs again from a fresh text page. It accepts
+the `/ActualText` only when those glyphs spell exactly the same text, after
+expanding the seven Latin ligatures U+FB00–U+FB06 to their letters, and when
+PDFium's substituted characters equal it too. PDFium divides a substituted
+object's box evenly among its characters, so the map instead uses the glyph
+observations from the fresh text page, each with its own box. Letters that
+share one ligature glyph's box become a single observation, so they cannot hide
+each other's ink, and every glyph faces the ordinary character checks. An object with several `/ActualText` values, a
+value PDFium does not return as text, or any other difference keeps an
+`actual_text_disagreement` gap. Accepted text therefore carries the same trust
+as the font's own Unicode map for every other glyph. The parsed objects are not
+saved, and the page's own text and rendering do not read the removed parameter.
 
 Preparation is an inspection step. It does not apply masks, approve a review,
 retain redaction outputs, or provide restart recovery or numbering. The
