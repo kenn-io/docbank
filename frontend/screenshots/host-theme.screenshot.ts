@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { mkdir, mkdtemp, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 
@@ -10,8 +10,6 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
   try {
     const source = path.join(workspace, "synthetic.txt");
     await writeFile(source, "Synthetic document\n");
-    const modified = new Date("2025-01-15T12:00:00Z");
-    await utimes(source, modified, modified);
     await fixture.run("add", source, "--dest", "/");
     const url = await fixture.run("web", "--no-browser");
     await page.goto(url);
@@ -39,7 +37,7 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
       await page.screenshot({
         path: path.join(output, "host-quiet-dark.png"),
         animations: "disabled",
-        clip: { x: 0, y: 56, width: 976, height: 360 },
+        clip: { x: 0, y: 56, width: 550, height: 155 },
       });
     }
     await page.emulateMedia({ colorScheme: "light" });
@@ -48,7 +46,7 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
       await page.screenshot({
         path: path.join(output, "host-quiet-light.png"),
         animations: "disabled",
-        clip: { x: 0, y: 56, width: 976, height: 360 },
+        clip: { x: 0, y: 56, width: 550, height: 155 },
       });
     }
   } finally {
