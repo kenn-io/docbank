@@ -558,57 +558,68 @@ func TestSearchReadScopedEmptySearchSkipsVaultInfo(t *testing.T) {
 }
 
 func TestSearchReadEmptyResultRecordsMissWithoutDocumentResolution(t *testing.T) {
-	for _, tool := range []string{"search_documents", "find_conflicts"} {
-		t.Run(tool, func(t *testing.T) {
-			resolveCalls := 0
-			missCalls := 0
-			var receipt map[string]any
-			daemon := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-				switch request.URL.Path {
-				case "/api/v1/processing/profiles":
-					writeReadToolProfiles(t, response)
-				case "/api/v1/processing/source-fences/resolve":
-					writeDaemonJSON(t, response, api.DocumentSourceFenceResolution{Fence: api.ResolvedDocumentSourceFence{
-						VaultUID: testVaultID, ContentVersionIDs: []string{testVersionID}},
-						FenceFingerprint: testFenceFingerprint, ObservedScopeCount: 1})
-				case "/api/v1/search":
-					writeDaemonJSON(t, response, api.DocumentSearchReport{RequestedMode: "lexical", ActualMode: "lexical",
-						Coverage:     api.DocumentSearchCoverage{ScopedDocuments: 1, CompleteDocuments: 1, State: "complete"},
-						Degradations: []string{}, Results: []api.DocumentSearchResult{}})
-				case "/api/v1/miss-log":
-					missCalls++
-					assert.NoError(t, json.UnmarshalRead(request.Body, &receipt))
-					response.WriteHeader(http.StatusNoContent)
-				case "/api/v1/documents/resolve":
-					resolveCalls++
-					t.Fatal("zero-hit search must not resolve document summaries")
-				default:
-					http.NotFound(response, request)
-				}
-			}))
-			t.Cleanup(daemon.Close)
-			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-				return daemonconn.New(daemon.URL, ""), nil
-			}, func(*daemonconn.Connection) error { return nil })
+	// Recording is best-effort: a daemon that rejects the receipt must still
+	// leave the caller with the same empty page and no tool error.
+	for _, missStatus := range []int{http.StatusNoContent, http.StatusServiceUnavailable} {
+		for _, tool := range []string{"search_documents", "find_conflicts"} {
+			t.Run(fmt.Sprintf("%s/miss_log_%d", tool, missStatus), func(t *testing.T) {
+				resolveCalls := 0
+				missCalls := 0
+				var receipt map[string]any
+				daemon := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+					switch request.URL.Path {
+					case "/api/v1/processing/profiles":
+						writeReadToolProfiles(t, response)
+					case "/api/v1/processing/source-fences/resolve":
+						writeDaemonJSON(t, response, api.DocumentSourceFenceResolution{Fence: api.ResolvedDocumentSourceFence{
+							VaultUID: testVaultID, ContentVersionIDs: []string{testVersionID}},
+							FenceFingerprint: testFenceFingerprint, ObservedScopeCount: 1})
+					case "/api/v1/search":
+						writeDaemonJSON(t, response, api.DocumentSearchReport{RequestedMode: "lexical", ActualMode: "lexical",
+							Coverage:     api.DocumentSearchCoverage{ScopedDocuments: 1, CompleteDocuments: 1, State: "complete"},
+							Degradations: []string{}, Results: []api.DocumentSearchResult{}})
+					case "/api/v1/miss-log":
+						missCalls++
+						assert.NoError(t, json.UnmarshalRead(request.Body, &receipt))
+						if missStatus != http.StatusNoContent {
+							response.Header().Set("Content-Type", "application/problem+json")
+							response.WriteHeader(missStatus)
+							_, _ = fmt.Fprintf(response, `{"status":%d,"code":"miss_log_unavailable"}`, missStatus)
+							return
+						}
+						response.WriteHeader(http.StatusNoContent)
+					case "/api/v1/documents/resolve":
+						resolveCalls++
+						t.Fatal("zero-hit search must not resolve document summaries")
+					default:
+						http.NotFound(response, request)
+					}
+				}))
+				t.Cleanup(daemon.Close)
+				lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+					return daemonconn.New(daemon.URL, ""), nil
+				}, func(*daemonconn.Connection) error { return nil })
 
-			args := map[string]any{"query": "synthetic", "profile": "local", "content_version_ids": []string{testVersionID}}
-			if tool == "search_documents" {
-				args["mode"], args["limit"], args["binding_id"] = "lexical", 1, "synthetic-binding"
-			}
-			result, err := invokeReadTool(t.Context(), lease, tool, args)
-			require.NoError(t, err)
-			assert.Zero(t, resolveCalls)
-			assert.Equal(t, 1, missCalls)
-			output := structuredMap(t, result.StructuredContent)
-			if tool == "search_documents" {
-				assert.Equal(t, "synthetic-binding", receipt["binding_id"])
-				assert.Equal(t, []any{}, output["results"])
-			} else {
-				assert.Equal(t, []any{}, output["passages"])
-			}
-			assert.Empty(t, resourceLinkURIs(result))
-			assert.Equal(t, testVaultID, output["vault_id"])
-		})
+				args := map[string]any{"query": "synthetic", "profile": "local", "content_version_ids": []string{testVersionID}}
+				if tool == "search_documents" {
+					args["mode"], args["limit"], args["binding_id"] = "lexical", 1, "synthetic-binding"
+				}
+				result, err := invokeReadTool(t.Context(), lease, tool, args)
+				require.NoError(t, err)
+				require.False(t, result.IsError, result)
+				assert.Zero(t, resolveCalls)
+				assert.Equal(t, 1, missCalls)
+				output := structuredMap(t, result.StructuredContent)
+				if tool == "search_documents" {
+					assert.Equal(t, "synthetic-binding", receipt["binding_id"])
+					assert.Equal(t, []any{}, output["results"])
+				} else {
+					assert.Equal(t, []any{}, output["passages"])
+				}
+				assert.Empty(t, resourceLinkURIs(result))
+				assert.Equal(t, testVaultID, output["vault_id"])
+			})
+		}
 	}
 }
 
