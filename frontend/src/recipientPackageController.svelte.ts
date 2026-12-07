@@ -3,6 +3,7 @@ import { offerPreparedDownload } from "./download.js";
 import type { BatesExport } from "./generated/docbank.js";
 import type { NumberingInputs } from "./redactionNumbering.js";
 import {
+  formatRecipientCoverSheet,
   prepareRecipientPackage,
   releaseRecipientPackage,
   validateRecipientPackageBatch,
@@ -36,6 +37,7 @@ export class RecipientPackageController {
   allocation = $state("");
   message = $state("");
   error = $state("");
+  coverSheet = $state<{ name: string; content: string } | null>(null);
   private generation = 0;
   private request?: AbortController;
   private owned = false;
@@ -56,6 +58,7 @@ export class RecipientPackageController {
     this.allocation = ownerKey;
     this.error = "";
     this.message = "";
+    this.coverSheet = null;
     try {
       validateRecipientPackageBatch(entries);
     } catch (cause) {
@@ -71,11 +74,16 @@ export class RecipientPackageController {
     try {
       const result = await prepareRecipientPackage(this.session(), entries, request.signal);
       if (generation !== this.generation) return;
+      this.coverSheet = {
+        name: "recipient-cover-sheet.md",
+        content: formatRecipientCoverSheet(result),
+      };
       offerPreparedDownload(result);
       this.message = this.readyMessage;
       this.phase = "idle";
     } catch (cause) {
       if (generation !== this.generation) return;
+      this.coverSheet = null;
       if (cause instanceof APIError && cause.status === 401) {
         this.owned = previous;
         this.phase = "idle";
@@ -99,11 +107,25 @@ export class RecipientPackageController {
     }
   }
 
+  saveCoverSheet() {
+    if (!this.coverSheet) return;
+    const url = URL.createObjectURL(
+      new Blob([this.coverSheet.content], { type: "text/markdown;charset=utf-8" }),
+    );
+    offerPreparedDownload({ url, name: this.coverSheet.name });
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
+  clearCoverSheet(allocation: string) {
+    if (this.allocation === allocation) this.coverSheet = null;
+  }
+
   cancel() {
     this.generation++;
     this.request?.abort();
     this.error = "";
     this.message = "";
+    this.coverSheet = null;
     return this.release();
   }
 
@@ -141,12 +163,14 @@ export class RecipientPackageController {
     this.allocation = allocation;
     this.message = message;
     this.error = "";
+    this.coverSheet = null;
     return true;
   }
 
   detach(allocation: string) {
     if (this.allocation !== allocation) return;
     this.allocation = "";
+    this.coverSheet = null;
     if (this.phase === "building") void this.cancel();
   }
 
@@ -157,6 +181,7 @@ export class RecipientPackageController {
     this.request?.abort();
     this.allocation = "";
     this.message = "";
+    this.coverSheet = null;
     return this.release(true);
   }
 }

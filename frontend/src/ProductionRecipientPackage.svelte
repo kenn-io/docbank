@@ -45,6 +45,7 @@
     input.value = "";
     if (!file) return;
     localError = "";
+    controller.clearCoverSheet(artifact.allocation_id);
     if (kind === "preparation") prepFile = file;
     else if (kind === "masks") masksFile = file;
     else reviewFile = file;
@@ -162,6 +163,8 @@
             ariaLabel="Cancel recipient ZIP"
             onclick={() => void controller.cancel()}>Cancel</Button
           >
+        {:else if active && controller.coverSheet && controller.phase === "idle"}
+          <Button size="sm" onclick={() => controller.saveCoverSheet()}>Save cover sheet</Button>
         {/if}
       </div>
       {#if building}

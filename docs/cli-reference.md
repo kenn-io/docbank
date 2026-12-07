@@ -1578,6 +1578,15 @@ receipt in one recipient ZIP. It never overwrites the destination. See
 [Package completed numbered PDFs](usage/document-processing.md#package-completed-numbered-pdfs-for-a-recipient)
 for the selection format, limits, and recipient import commands.
 
+Not in the latest release yet: `--cover-sheet <path>`.
+
+```
+docbank redaction package <selection.json> <recipient.zip> [--cover-sheet <path>] [--json]
+```
+
+`--cover-sheet` writes a deterministic, recipient-safe Markdown delivery cover
+sheet beside the ZIP without overwriting an existing file.
+
 ## docbank rendition
 
 ```

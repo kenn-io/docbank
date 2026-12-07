@@ -323,3 +323,131 @@ func TestRecipientPackageTypedLimit(t *testing.T) {
 	require.Equal(t, recipientPackageLimitCode, result["code"])
 	require.Zero(t, requests.Load())
 }
+
+func TestRecipientPackageCoverSheet(t *testing.T) {
+	homeDir := filepath.Join(t.TempDir(), "home")
+	t.Setenv("DOCBANK_HOME", homeDir)
+	require.NoError(t, os.MkdirAll(homeDir, 0700))
+
+	t.Run("writes verified cover sheet", func(t *testing.T) {
+		f := reviewedBatesInputs(t, "docbank-fresh-objects/v3")
+		data := f.pdf(t, false)
+		f.bindPDF(t, data)
+		daemon := httptest.NewServer(reviewedBatesHandler(t, f, data))
+		defer daemon.Close()
+
+		args := recipientPackageArguments(t, f)
+		destination, ok := args["destination_path"].(string)
+		require.True(t, ok)
+		coverPath := filepath.Join(filepath.Dir(destination), "delivery-cover.md")
+		args["cover_sheet_path"] = coverPath
+
+		server := newBatesToolTestServer(t, daemon.URL, true)
+		raw := exportExchange(t, server, "stdio", "tools/call", map[string]any{"name": "export_recipient_package", "arguments": args})
+		result := objectField(t, decodeResult(t, raw), "structuredContent")
+		require.Equal(t, "published", result["state"], string(raw))
+		coverObj := objectField(t, result, "cover_sheet")
+		require.Equal(t, coverPath, coverObj["destination_path"])
+
+		savedZip, err := os.ReadFile(destination)
+		require.NoError(t, err)
+		savedCover, err := os.ReadFile(coverPath)
+		require.NoError(t, err)
+		require.EqualValues(t, len(savedCover), coverObj["size"])
+		require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(savedCover)), coverObj["sha256"])
+
+		receiptSHA, ok := result["receipt_sha256"].(string)
+		require.True(t, ok)
+		cover := string(savedCover)
+		require.Contains(t, cover, "- **Archive:** `"+filepath.Base(destination)+"`\n")
+		require.Contains(t, cover, fmt.Sprintf("- **Archive size:** %d bytes\n", len(savedZip)))
+		require.Contains(t, cover, fmt.Sprintf("- **Archive SHA-256:** `%x`\n", sha256.Sum256(savedZip)))
+		require.Contains(t, cover, "- **Receipt SHA-256:** `"+receiptSHA+"`\n")
+		require.Contains(t, cover, "- **Documents:** 1\n")
+		require.NotContains(t, cover, f.paths["preparation_path"])
+		require.NotContains(t, cover, f.paths["masks_path"])
+		require.NotContains(t, cover, f.paths["review_path"])
+	})
+
+	t.Run("rejects invalid cover sheet paths before daemon contact", func(t *testing.T) {
+		f := reviewedBatesInputs(t, "docbank-fresh-objects/v3")
+		f.bindPDF(t, []byte("not downloaded"))
+		outDir := t.TempDir()
+		existingCover := filepath.Join(outDir, "existing.md")
+		require.NoError(t, os.WriteFile(existingCover, []byte("keep me"), 0600))
+
+		cases := map[string]func(map[string]any){
+			"empty":      func(a map[string]any) { a["cover_sheet_path"] = "" },
+			"null":       func(a map[string]any) { a["cover_sheet_path"] = nil },
+			"relative":   func(a map[string]any) { a["cover_sheet_path"] = "cover.md" },
+			"same path":  func(a map[string]any) { a["cover_sheet_path"] = a["destination_path"] },
+			"existing":   func(a map[string]any) { a["cover_sheet_path"] = existingCover },
+			"insidehome": func(a map[string]any) { a["cover_sheet_path"] = filepath.Join(homeDir, "cover.md") },
+		}
+		for name, mutate := range cases {
+			t.Run(name, func(t *testing.T) {
+				var requests atomic.Int32
+				daemon := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					requests.Add(1)
+				}))
+				defer daemon.Close()
+				args := recipientPackageArguments(t, f)
+				mutate(args)
+				server := newBatesToolTestServer(t, daemon.URL, true)
+				raw := exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "export_recipient_package", "arguments": args}))
+				require.EqualValues(t, jsonrpc.CodeInvalidParams, decodeWireError(t, raw).Code)
+				require.Zero(t, requests.Load())
+			})
+		}
+		kept, err := os.ReadFile(existingCover)
+		require.NoError(t, err)
+		require.Equal(t, "keep me", string(kept))
+	})
+
+	t.Run("cover sheet refused after the zip is saved", func(t *testing.T) {
+		f := reviewedBatesInputs(t, "docbank-fresh-objects/v3")
+		data := f.pdf(t, false)
+		f.bindPDF(t, data)
+		args := recipientPackageArguments(t, f)
+		destination, ok := args["destination_path"].(string)
+		require.True(t, ok)
+		coverPath := filepath.Join(filepath.Dir(destination), "delivery-cover.md")
+		args["cover_sheet_path"] = coverPath
+		inner := reviewedBatesHandler(t, f, data)
+		// Another writer takes the cover sheet path after argument checks pass.
+		daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if file, err := os.OpenFile(coverPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); err == nil {
+				_, _ = file.WriteString("taken")
+				_ = file.Close()
+			}
+			inner.ServeHTTP(w, r)
+		}))
+		defer daemon.Close()
+		server := newBatesToolTestServer(t, daemon.URL, true)
+		result := exportCall(t, server, "export_recipient_package", args)
+		require.Equal(t, "recipient_cover_sheet_not_saved", result["code"])
+		require.Contains(t, result["message"], "ZIP was saved")
+		require.FileExists(t, destination)
+		kept, err := os.ReadFile(coverPath)
+		require.NoError(t, err)
+		require.Equal(t, "taken", string(kept))
+	})
+
+	t.Run("integrity failure leaves neither zip nor cover sheet", func(t *testing.T) {
+		f := reviewedBatesInputs(t, "docbank-fresh-objects/v3")
+		data := f.pdf(t, true)
+		f.bindPDF(t, data)
+		daemon := httptest.NewServer(reviewedBatesHandler(t, f, data))
+		defer daemon.Close()
+		args := recipientPackageArguments(t, f)
+		destination, ok := args["destination_path"].(string)
+		require.True(t, ok)
+		coverPath := filepath.Join(filepath.Dir(destination), "delivery-cover.md")
+		args["cover_sheet_path"] = coverPath
+		server := newBatesToolTestServer(t, daemon.URL, true)
+		result := exportCall(t, server, "export_recipient_package", args)
+		require.Equal(t, "redaction_integrity", result["code"])
+		require.NoFileExists(t, destination)
+		require.NoFileExists(t, coverPath)
+	})
+}

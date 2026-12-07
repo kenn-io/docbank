@@ -674,6 +674,68 @@ with zipfile.ZipFile(sys.argv[2]) as z:
       .click();
     const batchZIP = path.join(scratch, "productions-batch-recipient.zip");
     await (await batchDownload).saveAs(batchZIP);
+    const saveCoverBtn = batchRegion.getByRole("button", {
+      name: "Save cover sheet",
+      exact: true,
+    });
+    await expect(saveCoverBtn).toBeVisible();
+    await page.screenshot({
+      path: path.join(captures!, "productions-batch-cover-sheet.png"),
+      animations: "disabled",
+    });
+    const coverDownload = page.waitForEvent("download");
+    await saveCoverBtn.click();
+    const browserCoverPath = path.join(scratch, "recipient-cover-sheet.md");
+    await (await coverDownload).saveAs(browserCoverPath);
+    const browserCover = await readFile(browserCoverPath, "utf8");
+    const batchZIPBytes = await readFile(batchZIP);
+    const batchZIPSHA = createHash("sha256").update(batchZIPBytes).digest("hex");
+    expect(browserCover).toContain("- **Archive:** `recipient.zip`\n");
+    expect(browserCover).toContain(`- **Archive SHA-256:** \`${batchZIPSHA}\`\n`);
+    expect(browserCover).toContain("| 1 | `QUAL000007` | `QUAL000007` | `QUAL000008` | 2 |");
+    expect(browserCover).toContain("| 2 | `QUAL000003` | `QUAL000003` | `QUAL000004` | 2 |");
+    expect(browserCover).not.toContain("PRIVATE");
+
+    // Verify byte-for-byte parity with the Go CLI --cover-sheet output on the same two deliveries.
+    const cliDir = path.join(scratch, "cli-cover");
+    await mkdir(cliDir, { recursive: true });
+    const cliSelection = path.join(cliDir, "selection.json");
+    await writeFile(
+      cliSelection,
+      JSON.stringify({
+        contract: "native-pdf-recipient-selection/v1",
+        documents: [
+          {
+            allocation_id: committed!.allocation_id,
+            preparation: secondFiles[0]!,
+            masks: secondFiles[1]!,
+            review: secondFiles[2]!,
+          },
+          {
+            allocation_id: reserved!.allocation_id,
+            preparation: privateFiles[0]!,
+            masks: privateFiles[1]!,
+            review: privateFiles[2]!,
+          },
+        ],
+      }),
+    );
+    const cliZIP = path.join(cliDir, "recipient.zip");
+    const cliCoverPath = path.join(cliDir, "delivery-cover.md");
+    const cliOut = JSON.parse(
+      await run(
+        "redaction",
+        "package",
+        cliSelection,
+        cliZIP,
+        "--cover-sheet",
+        cliCoverPath,
+        "--json",
+      ),
+    );
+    expect(cliOut.cover_sheet.destination).toBe(cliCoverPath);
+    expect(await readFile(cliZIP)).toEqual(batchZIPBytes);
+    expect(await readFile(cliCoverPath, "utf8")).toBe(browserCover);
     const batchExtracted = path.join(scratch, "received-batch");
     await exec("python3", [
       "-c",

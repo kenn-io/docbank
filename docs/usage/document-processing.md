@@ -630,7 +630,10 @@ files, and choose **Download recipient ZIP**. To bundle up to 16 completed
 numbered redactions (at most 64 pages total) into one ordered recipient ZIP from
 the browser, choose **Combine recipient ZIP** in **Productions**, select and
 order the deliveries, choose each delivery's saved private preparation, masks,
-and review files, and choose **Download recipient ZIP**. Ordinary stamped Bates
+and review files, and choose **Download recipient ZIP**. After a recipient ZIP
+download starts, choose **Save cover sheet** to save a matching recipient-safe
+Markdown cover sheet (`recipient-cover-sheet.md`) listing the archive SHA-256,
+receipt SHA-256, package files, and ordered Bates ranges. Ordinary stamped Bates
 exports do not offer recipient ZIP packaging.
 
 From the CLI, `redaction package` bundles completed numbered redactions into one
@@ -670,6 +673,19 @@ represented in OPT.
 ```sh
 docbank redaction package selection.json recipient.zip --json
 ```
+
+Not in the latest release yet:
+
+```sh
+docbank redaction package selection.json recipient.zip --cover-sheet delivery-cover.md --json
+```
+
+Passing `--cover-sheet` writes a deterministic, recipient-safe Markdown cover
+sheet beside the ZIP without replacing an existing file. It records the archive
+name, size, whole-archive SHA-256, `receipt.json` SHA-256, load-file and mapping
+hashes, each document's ordered Bates range and PDF/text hashes, and the
+verification boundary, with no private review paths or payloads. JSON output
+adds a `cover_sheet` object with `destination`, `size`, and `sha256`.
 
 Before downloading any PDF, the command checks all local inputs and pins each
 reviewed text file's size and SHA-256. It then reads each document's inputs
