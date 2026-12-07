@@ -79,7 +79,7 @@ export const variedTextCases = [
   {
     name: "fi glyph name",
     target: "office",
-    match: false,
+    match: true,
     fonts: [
       "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [174 /fi] >> >>",
     ],
@@ -88,7 +88,7 @@ export const variedTextCases = [
   {
     name: "fi ToUnicode",
     target: "office",
-    match: false,
+    match: true,
     fonts: [
       "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [174 /fi] >> /ToUnicode CMAP >>",
     ],
