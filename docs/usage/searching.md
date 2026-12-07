@@ -417,6 +417,8 @@ definitions and run receipts survive backup and restore, whereas snapshot rows
 do not. You can also manage saved definitions in the
 [web management screen](web.md#saved-queries-and-highlights).
 
+Empty submitted searches can be kept in the opt-in [private search miss log](../configuration.md#private-search-miss-log). The log keeps query receipts without document excerpts and stays out of backups and portable bundles.
+
 A query payload uses `QueryV1`, a JSON object with version `v: 1`, search text,
 filters, and optional syntax, mode, and sort choices. A saved mode such as
 `hybrid` describes intent, and query snapshots reject it.

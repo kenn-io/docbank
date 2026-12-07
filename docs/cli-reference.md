@@ -2372,3 +2372,22 @@ and release builds inject both with `-ldflags`.
 `DOCBANK_LOG_LEVEL` sets the daemon or MCP process log level to `debug`,
 `info`, `warn`, or `error`, defaulting to `info`, for `docbank daemon run`,
 background-spawned daemons, and `docbank mcp` diagnostics.
+
+## Private search misses
+
+Enable recording with `[miss_log] enabled = true` in the vault configuration. Submitted empty searches from the CLI, web app,
+TUI, and daemon-backed MCP can be recorded. The log is off by default and
+contains private query text. The daemon's operator can inspect and delete it.
+
+Not in the latest release yet.
+
+```sh
+docbank miss-log list --limit 20 --offset 0
+docbank miss-log delete <record-id>
+docbank miss-log purge
+```
+
+List prints JSON. Management uses the master daemon credential and
+remains available with recording disabled. See the [configuration
+reference](configuration.md#private-search-miss-log) for retention, shared-daemon
+privacy, and backup exclusions.

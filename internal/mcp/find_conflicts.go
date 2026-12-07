@@ -51,6 +51,9 @@ func findConflicts(ctx context.Context, lease *daemonLease, raw []byte) (findCon
 		if err != nil {
 			return result, err
 		}
+		if len(result.report.Results) == 0 {
+			c.RecordMiss(ctx, api.DocumentSearchMiss(input.Query, result.request.Profile, result.request, result.report))
+		}
 		sources = make([]Source, len(result.report.Results))
 		for i, hit := range result.report.Results {
 			if !answerContentExcerpt(hit) {

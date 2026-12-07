@@ -181,6 +181,7 @@ or separate `[mcp.http] port` as `--listen` when printing configuration. For
 example, `--listen 127.0.0.1:7341` targets the daemon when its API port is 7341.
 Start the daemon with the same bearer binding available in its environment;
 printing configuration leaves starting the listener to you.
+Empty `search_documents`, `find_conflicts`, and `answer_question` searches from daemon-backed MCP can enter the opt-in [private search miss log](../configuration.md#private-search-miss-log), including searches with no documents in scope. Embedded library calls create no record. MCP has no miss-log management tools.
 
 Both transports expose the fixed read catalog described below. Standalone MCP
 also accepts six independent write flags that you can combine at startup:
