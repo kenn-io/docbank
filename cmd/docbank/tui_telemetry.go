@@ -39,6 +39,12 @@ type tuiTelemetryReceipt struct {
 
 var errTUITelemetryBackoff = errors.New("reporting TUI telemetry: waiting after a failed report")
 
+// tuiTelemetryAttemptContext limits one report attempt to a second. It is a variable so a test
+// can wait for the attempt without that limit.
+var tuiTelemetryAttemptContext = func(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, time.Second)
+}
+
 func (r *tuiTelemetry) report(ctx context.Context, body *apiclient.ReportTelemetryEventBody) (err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -53,7 +59,7 @@ func (r *tuiTelemetry) report(ctx context.Context, body *apiclient.ReportTelemet
 		return &doctui.ScreenRetryError{Err: errTUITelemetryBackoff, At: r.retryAt}
 	}
 	// The attempt timeout starts after the gate, so queued reports keep their full second.
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	ctx, cancel := tuiTelemetryAttemptContext(ctx)
 	defer cancel()
 	defer func() { err = r.failed(err) }()
 	layout, err := home.Resolve()

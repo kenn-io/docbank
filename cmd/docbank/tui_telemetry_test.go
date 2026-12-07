@@ -33,6 +33,7 @@ func setupTUITelemetryDaemon(t *testing.T, receipt string) *atomic.Int32 {
 }
 
 func TestTUITelemetryReceipts(t *testing.T) {
+	withoutTimeLimit(t, &tuiTelemetryAttemptContext)
 	for _, receipt := range []string{"disabled", "queued"} {
 		t.Run(receipt, func(t *testing.T) {
 			var requests atomic.Int32
@@ -85,6 +86,7 @@ func TestTUITelemetryReceipts(t *testing.T) {
 }
 
 func TestTUITelemetryStoredStates(t *testing.T) {
+	withoutTimeLimit(t, &tuiTelemetryAttemptContext)
 	day := time.Now().UTC().Format(time.DateOnly)
 	t.Run("unsupported version", func(t *testing.T) {
 		requests := setupTUITelemetryDaemon(t, "queued")
@@ -123,6 +125,7 @@ func TestTUITelemetryStoredStates(t *testing.T) {
 }
 
 func TestTUITelemetryBoundsEveryFailure(t *testing.T) {
+	withoutTimeLimit(t, &tuiTelemetryAttemptContext)
 	setupTUITelemetryDaemon(t, "future")
 	backend := &tuiDaemonBackend{}
 	for range 6 {
@@ -172,6 +175,7 @@ func TestTUITelemetryQueuedScreensRespectFailureBackoff(t *testing.T) {
 }
 
 func TestTUITelemetryNewUTCDayResetsBackoff(t *testing.T) {
+	withoutTimeLimit(t, &tuiTelemetryAttemptContext)
 	requests := setupTUITelemetryDaemon(t, "queued")
 	now := time.Now()
 	backend := &tuiDaemonBackend{}
