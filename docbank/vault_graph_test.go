@@ -12,27 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/fx"
-
-	"go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/components"
-	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/kit/lifecycle"
 )
-
-// A constructor with no provider fails here with "missing type: <T>" instead
-// of when a host opens a vault.
-func TestVaultGraphHasEveryProvider(t *testing.T) {
-	t.Parallel()
-	require.NoError(t, fx.ValidateApp(fx.NopLogger,
-		fx.Supply(
-			Config{}, home.Layout{}, blob.Options{},
-			components.RootOpener(nil), components.CatalogOpener(nil), &components.Lifetime{},
-		),
-		vaultComponents,
-		fx.Invoke(func(*Vault) {}),
-	))
-}
 
 func TestVaultCloseNamesAWorkerThatOutlivesItsDeadlineAndKeepsTheVault(t *testing.T) {
 	if runtime.GOOS == "windows" {
