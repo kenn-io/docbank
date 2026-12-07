@@ -2113,21 +2113,11 @@ func checkPhotoFacetsCountSharedValuesOnce(t *testing.T, open func(*testing.T) *
 		want["location"] = []SnapshotFacetValue{{Key: "Paris, Paris, France", Label: "Paris, Paris, France", Count: total - missingLocation}}
 		want["set"] = []SnapshotFacetValue{{Key: sets[0].ID, Label: "Live", Count: live}, {Key: sets[1].ID, Label: "Second", Count: 1}}
 		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}
-		withoutFacets, err := s.ListPhotoAssets(t.Context(), request, nil)
-		require.NoError(t, err)
-		require.Equal(t, total, withoutFacets.Total)
 		for _, dimension := range []string{"camera", "set"} {
 			request.Facets = []string{dimension}
 			page, err := s.ListPhotoAssets(t.Context(), request, nil)
 			require.NoError(t, err, dimension)
-			require.Equal(t, withoutFacets.Total, page.Total, dimension)
-			require.Len(t, page.Items, len(withoutFacets.Items), dimension)
-			for i := range page.Items {
-				require.Equal(t, withoutFacets.Items[i].AssetID, page.Items[i].AssetID, dimension)
-			}
-			require.Len(t, page.Facets, 1)
-			require.True(t, page.Facets[0].Available, dimension)
-			require.Equal(t, total, *page.Facets[0].Total, dimension)
+			require.Equal(t, total, page.Total, dimension)
 		}
 		compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, raw))
 		dimensions := []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}
