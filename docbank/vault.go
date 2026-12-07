@@ -33,6 +33,11 @@ import (
 var (
 	// ErrClosed means an operation targeted a closed embedded vault.
 	ErrClosed = errors.New("docbank vault is closed")
+	// ErrCloseIncomplete means Close ran out of time. Storage and the locks
+	// stay held until the process exits, so the vault cannot be opened or
+	// reset again in this process. Any other error from Close reports a vault
+	// that was released.
+	ErrCloseIncomplete = errors.New("docbank vault is not closed: storage and locks stay held until this process exits")
 	// ErrProcessingSpoolLocked means another open vault owns the upload directory.
 	ErrProcessingSpoolLocked = home.ErrProcessingSpoolLocked
 	// ErrContentUnavailable means catalog-authorized content could not be
@@ -286,9 +291,11 @@ func (gate embeddedMutationGate) CaptureContext(ctx context.Context, fn func() e
 //
 // The wait for the caller's own operations and readers has no limit. After
 // it, Close has 30 seconds to join the vault's workers and release what the
-// vault holds. A worker still running then is named in the error, and the
-// storage and locks it may be using stay held until the process exits. Every
-// later call returns that error.
+// vault holds. A worker still running then is named in the error, which is
+// ErrCloseIncomplete, and the storage and locks it may be using stay held
+// until the process exits. Any other error reports a vault that was released,
+// such as a worker that failed while the vault was open. Every later call
+// returns the first call's error.
 func (v *Vault) Close() error {
 	if v == nil {
 		return nil
@@ -307,6 +314,10 @@ func (v *Vault) Close() error {
 	stopCtx, cancel := context.WithTimeout(ctx, closeTimeout)
 	defer cancel()
 	v.closeErr = v.app.Stop(stopCtx)
+	if v.closeErr != nil && stopCtx.Err() != nil {
+		// The deadline passed, so what was still running kept what it uses.
+		v.closeErr = fmt.Errorf("%w: %w", ErrCloseIncomplete, v.closeErr)
+	}
 	return v.closeErr
 }
 

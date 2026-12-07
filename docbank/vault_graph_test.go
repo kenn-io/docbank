@@ -52,6 +52,7 @@ func TestVaultCloseNamesAWorkerThatOutlivesItsDeadlineAndKeepsTheVault(t *testin
 
 		begun := time.Now()
 		closeErr := vault.Close()
+		require.ErrorIs(t, closeErr, ErrCloseIncomplete)
 		require.ErrorIs(t, closeErr, context.DeadlineExceeded)
 		require.ErrorContains(t, closeErr, "workers did not stop: synthetic.stuck")
 		assert.Equal(t, closeTimeout, time.Since(begun))
@@ -105,7 +106,8 @@ func TestVaultCloseStopsTheWorkersWhenAChangeOutlivesItsDeadline(t *testing.T) {
 
 		closeErr := vault.Close()
 		require.ErrorIs(t, closeErr, context.DeadlineExceeded)
-		require.ErrorContains(t, closeErr, "waiting for a change in progress to finish")
+		require.ErrorIs(t, closeErr, ErrCloseIncomplete)
+		require.ErrorContains(t, closeErr, "told the workers to stop, but a change in progress did not finish")
 
 		synctest.Wait()
 		for _, worker := range vault.workers.Snapshot() {
@@ -196,9 +198,12 @@ func TestVaultCloseReportsAWorkerFailure(t *testing.T) {
 		return assert.AnError
 	})
 	<-failed
-	require.ErrorIs(t, vault.Close(), assert.AnError)
+	closeErr := vault.Close()
+	require.ErrorIs(t, closeErr, assert.AnError)
+	require.ErrorContains(t, closeErr, "worker synthetic.failing: ")
 
 	// The failure is reported, and the vault is still released.
+	require.NotErrorIs(t, closeErr, ErrCloseIncomplete)
 	reopened, err := New(t.Context(), Config{Root: root})
 	require.NoError(t, err)
 	require.NoError(t, reopened.Close())

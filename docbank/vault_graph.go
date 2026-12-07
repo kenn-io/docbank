@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
-	"strings"
 	"time"
 
 	"go.kenn.io/kit/lifecycle"
@@ -17,7 +15,6 @@ import (
 	"go.kenn.io/docbank/internal/components"
 	internalconfig "go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/jobs"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -230,9 +227,7 @@ func newVault(p vaultParams) *Vault {
 		emailSpoolParent: p.Layout.BlobTmpDir(),
 		lifecycle:        store.NewWaitRWMutex(), mutation: p.Gate.mutation, preservation: store.NewWaitRWMutex(),
 	}
-	declared := slices.Clone(p.Jobs.All)
-	slices.SortFunc(declared, func(a, b jobs.Job) int { return strings.Compare(a.Name, b.Name) })
-	for _, job := range declared {
+	for _, job := range p.Jobs.All {
 		vault.startProcessingWorker(p.Life.Run, job.Name, job.Run)
 	}
 	p.Lifecycle.Append(fx.StopHook(vault.processingFailure))
@@ -244,7 +239,7 @@ func newVault(p vaultParams) *Vault {
 		// later hook runs then, so nothing else would ever stop them.
 		vault.processingCancel()
 		if err != nil {
-			return fmt.Errorf("waiting for a change in progress to finish: %w", err)
+			return fmt.Errorf("told the workers to stop, but a change in progress did not finish: %w", err)
 		}
 		vault.mutation.Unlock()
 		return nil
@@ -258,16 +253,17 @@ func (v *Vault) startProcessingWorker(ctx context.Context, name string, run func
 	v.workers.GoErr(name, func() error { return run(ctx) })
 }
 
-// processingFailure is every failure the joined workers ended with. A worker
-// that panicked is reported with its stack, because nothing else records it.
+// processingFailure is every failure the joined workers ended with, each
+// under its worker's name. A worker that panicked is reported with its stack,
+// because a host may discard the default log, the only other record of it.
 func (v *Vault) processingFailure() error {
 	var failures []error
 	for _, worker := range v.workers.Snapshot() {
 		if worker.State != lifecycle.WorkerFailed {
 			continue
 		}
-		failure := worker.Err
-		if panicked, ok := errors.AsType[*lifecycle.PanicError](failure); ok {
+		failure := fmt.Errorf("worker %s: %w", worker.Name, worker.Err)
+		if panicked, ok := errors.AsType[*lifecycle.PanicError](worker.Err); ok {
 			failure = fmt.Errorf("%w\n%s", failure, panicked.Stack)
 		}
 		failures = append(failures, failure)
