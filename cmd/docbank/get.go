@@ -198,6 +198,16 @@ func prepareGetDestination(raw string, overwrite bool) (string, error) {
 }
 
 func prepareOutputDestination(label, raw string, overwrite bool) (string, error) {
+	return prepareDestination(label, raw, overwrite, "pass --overwrite to replace it")
+}
+
+// prepareNewDestination checks a destination for a command that never
+// replaces an existing file, so its refusal must not suggest --overwrite.
+func prepareNewDestination(label, raw string) (string, error) {
+	return prepareDestination(label, raw, false, "choose a path that does not exist")
+}
+
+func prepareDestination(label, raw string, overwrite bool, existsHint string) (string, error) {
 	if !utf8.ValidString(raw) {
 		return "", usageError(fmt.Errorf("%s %s is not valid UTF-8",
 			label, strconv.QuoteToASCII(raw)))
@@ -214,8 +224,8 @@ func prepareOutputDestination(label, raw string, overwrite bool) (string, error)
 		}
 		if !overwrite {
 			return "", usageError(fmt.Errorf(
-				"%s %s already exists; pass --overwrite to replace it",
-				label, strconv.Quote(abs)))
+				"%s %s already exists; %s",
+				label, strconv.Quote(abs), existsHint))
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("checking %s %s: %w", label, strconv.Quote(abs), err)

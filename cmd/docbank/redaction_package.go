@@ -49,7 +49,7 @@ func newRedactionPackageCommand() *cobra.Command {
 			if err != nil {
 				return recipientCLIError(err)
 			}
-			destination, err := prepareGetDestination(args[1], false)
+			destination, err := prepareNewDestination("recipient destination", args[1])
 			if err != nil {
 				return err
 			}
@@ -66,7 +66,7 @@ func newRedactionPackageCommand() *cobra.Command {
 			}
 			var coverDestination string
 			if coverSheetPath != "" {
-				coverDestination, err = prepareOutputDestination("cover sheet destination", coverSheetPath, false)
+				coverDestination, err = prepareNewDestination("cover sheet destination", coverSheetPath)
 				if err != nil {
 					return err
 				}
