@@ -35,7 +35,7 @@ func TestNaturalSearchExplainsExpiredMatch(t *testing.T) {
 	readme := fake.nodes["/README.txt"]
 	fake.naturalSearch = naturalSearchReport(readme.ID, readme.CurrentVersionID, "Solar maintenance schedule")
 	fake.naturalSearch.Results[0].Validity = &api.DocumentResultValidity{State: "expired"}
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.width, model.height = 112, 18
 	model.styles = newStyles(false)
@@ -64,7 +64,7 @@ func TestNaturalSearchKeepsValidityVisibleInShortViewport(t *testing.T) {
 		State:        "superseded",
 		SupersededBy: []api.DocumentValiditySuccessor{{NodeID: 99, Path: "/leases/lease-2025.pdf"}},
 	}
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.width, model.height = 80, 10
 	model.styles = newStyles(false)
@@ -90,7 +90,7 @@ func TestEmptyNaturalSearchSkipsRerank(t *testing.T) {
 		RequestedMode: "lexical", ActualMode: "lexical",
 		Coverage: api.DocumentSearchCoverage{State: "complete"},
 	}
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.naturalProfiles = fake.profiles
 	model.naturalMode, model.naturalRerank = naturalLexical, true
@@ -128,7 +128,7 @@ func TestNaturalSearchReportsFinalRerankedEmptiness(t *testing.T) {
 				want = []actionCall{{event: "search_run", searchType: "lexical"}}
 			}
 			fake.naturalRerankSearch.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "applied", CandidateCount: 1}
-			model, err := New(t.Context(), fake)
+			model, err := newConnected(t.Context(), fake)
 			require.NoError(t, err)
 			model.naturalProfiles = fake.profiles
 			model.naturalMode, model.naturalRerank = naturalLexical, true
@@ -171,7 +171,7 @@ func TestNaturalSearchReproductionStaleAndRerankState(t *testing.T) {
 	fake.naturalRerankSearch.Results[1].LexicalRank = 2
 	fake.naturalRerankSearch.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "applied", CandidateCount: 1}
 
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.requestID = 7
 	model.naturalSearchID = 3
@@ -223,7 +223,7 @@ func TestNaturalSearchReproductionStaleAndRerankState(t *testing.T) {
 func TestNaturalSearchGoldenFrame(t *testing.T) {
 	fake := newFakeBackend()
 	readme := fake.nodes["/README.txt"]
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.width, model.height = 112, 18
 	model.styles = newStyles(false)
@@ -305,7 +305,7 @@ func TestNaturalSearchPDFProfileFallback(t *testing.T) {
 
 func TestNaturalSearchWhyStripsTerminalControls(t *testing.T) {
 	fake := newFakeBackend()
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.width, model.height = 100, 9
 	model.styles = newStyles(false)
@@ -324,7 +324,7 @@ func TestNaturalSearchWhyStripsTerminalControls(t *testing.T) {
 
 func TestNaturalSearchWhyLinesScrollWithRows(t *testing.T) {
 	fake := newFakeBackend()
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.width, model.height = 100, 9
 	model.styles = newStyles(false)
@@ -348,7 +348,7 @@ func TestNaturalSearchWhyLinesScrollWithRows(t *testing.T) {
 func TestNaturalSearchFallbackKeepsCause(t *testing.T) {
 	fake := newFakeBackend()
 	readme := fake.nodes["/README.txt"]
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.naturalMode = naturalHybrid
 	model.naturalProfiles = fake.profiles
@@ -377,7 +377,7 @@ func TestNaturalSearchFallbackKeepsCause(t *testing.T) {
 func TestNaturalSearchModeProvenanceSurvivesModeChange(t *testing.T) {
 	fake := newFakeBackend()
 	readme := fake.nodes["/README.txt"]
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.width, model.height = 100, 9
 	model.styles = newStyles(false)
@@ -418,7 +418,7 @@ func TestNaturalSearchSettingsRestartActiveQuery(t *testing.T) {
 			readme := fake.nodes["/README.txt"]
 			fake.profiles[0].RerankingAvailable = true
 			fake.naturalSearch = naturalSearchReport(readme.ID, readme.CurrentVersionID, "fresh base")
-			model, err := New(t.Context(), fake)
+			model, err := newConnected(t.Context(), fake)
 			require.NoError(t, err)
 			model.mode, model.searchQuery = modeSearch, "maintenance"
 			model.searching = test.focused
@@ -471,7 +471,7 @@ func TestNaturalSearchSkipsUnavailableRows(t *testing.T) {
 			fake.naturalSearch.Results = append(fake.naturalSearch.Results,
 				naturalSearchReport(report.ID, report.CurrentVersionID, "available").Results...)
 			fake.nodeErrors = map[int64]error{readme.ID: runtime.NewClientAPIError(errors.New("node unavailable"), runtime.WithStatusCode(status))}
-			model, err := New(t.Context(), fake)
+			model, err := newConnected(t.Context(), fake)
 			require.NoError(t, err)
 			model.naturalProfiles = fake.profiles
 			model.naturalMode = naturalLexical
@@ -488,7 +488,7 @@ func TestNaturalSearchSkipsUnavailableRows(t *testing.T) {
 }
 
 func TestBrowseViewportFillsAfterResize(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model.rows = make([]row, 12)
 	model.cursor, model.offset = 11, 5
@@ -498,7 +498,7 @@ func TestBrowseViewportFillsAfterResize(t *testing.T) {
 }
 
 func TestNaturalSearchTruncationShowsDisplayedCount(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model.width, model.height = 180, 14
 	model.mode = modeSearch
@@ -510,7 +510,7 @@ func TestNaturalSearchTruncationShowsDisplayedCount(t *testing.T) {
 }
 
 func TestNaturalSearchProfilesFailureIsVisible(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model.width, model.height = 160, 14
 	model, _ = updateModel(t, model, naturalProfilesLoadedMsg{
@@ -533,7 +533,7 @@ func TestNaturalSearchProfilesRestartLatestSubmittedQuery(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake := newFakeBackend()
-			model, err := New(t.Context(), fake)
+			model, err := newConnected(t.Context(), fake)
 			require.NoError(t, err)
 			if test.accepted != "" {
 				model, _ = updateModel(t, model, searchLoadedMsg{
@@ -618,7 +618,7 @@ func TestNaturalSearchProfilesPreservePendingNavigation(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fake := newFakeBackend()
 			fake.search.Hits = []api.SearchHit{{Node: fake.nodes[test.path], Path: test.path}}
-			model, err := New(t.Context(), fake)
+			model, err := newConnected(t.Context(), fake)
 			require.NoError(t, err)
 			model.searching = true
 			model.searchInput.SetValue("accepted")
@@ -642,7 +642,7 @@ func TestNaturalSearchProfilesPreservePendingNavigation(t *testing.T) {
 }
 
 func TestNaturalSearchFooterMatchesCapabilities(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model.width, model.height = 180, 14
 	model.searching = true
@@ -657,7 +657,7 @@ func TestNaturalSearchFooterMatchesCapabilities(t *testing.T) {
 
 func TestNaturalSearchQueryInputShowsRerankStatus(t *testing.T) {
 	fake := newFakeBackend()
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.width, model.height = 100, 10
 	model.styles = newStyles(false)
@@ -675,7 +675,7 @@ func TestNaturalSearchQueryInputShowsRerankStatus(t *testing.T) {
 
 func TestNaturalSearchQueryInputKeepsLongCursorViewportVisible(t *testing.T) {
 	fake := newFakeBackend()
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	updated, _ := model.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 	model, ok := updated.(Model)
@@ -699,7 +699,7 @@ func TestNaturalSearchQueryInputKeepsLongCursorViewportVisible(t *testing.T) {
 
 func TestNaturalSearchProfileDefaultRestartsAcceptedQuery(t *testing.T) {
 	fake := newFakeBackend()
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.mode = modeSearch
 	model.searchQuery = "accepted query"
@@ -723,7 +723,7 @@ func TestNaturalSearchProfileDefaultRestartsAcceptedQuery(t *testing.T) {
 
 func TestNaturalSearchProfileDefaultRestartsPendingSubmittedQuery(t *testing.T) {
 	fake := newFakeBackend()
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.mode = modeSearch
 	model.searchQuery = "old query"
@@ -749,7 +749,7 @@ func TestNaturalSearchProfileDefaultRestartsPendingSubmittedQuery(t *testing.T) 
 
 func TestNaturalSearchProfilesRestartAcceptedQueryAfterFailure(t *testing.T) {
 	fake := newFakeBackend()
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.mode = modeSearch
 	model.searchQuery = "accepted query"
@@ -785,7 +785,7 @@ func TestNaturalSearchProfilesRestartAcceptedQueryAfterFailure(t *testing.T) {
 
 func TestNaturalSearchProfileDefaultDoesNotReopenBrowseAfterNavigation(t *testing.T) {
 	fake := newFakeBackend()
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.mode = modeSearch
 	model.searchQuery = "old query"
@@ -815,7 +815,7 @@ func TestNaturalSearchProfileDefaultDoesNotReopenBrowseAfterNavigation(t *testin
 
 func TestNaturalSearchRowsPreserveViewOnlyForRefresh(t *testing.T) {
 	fake := newFakeBackend()
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	selected := api.Node{ID: 2, Name: "selected.txt", Kind: nodeKindFile}
 	rows := []row{
@@ -850,7 +850,7 @@ func TestNaturalSearchRowsPreserveViewOnlyForRefresh(t *testing.T) {
 
 func TestNaturalSearchRerankPendingClearsWhenLeavingResults(t *testing.T) {
 	fake := newFakeBackend()
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.mode = modeSearch
 	model.rows = []row{{node: fake.nodes["/README.txt"], path: "/README.txt"}}
@@ -876,7 +876,7 @@ func TestNaturalSearchSettingsUseLatestSubmittedQuery(t *testing.T) {
 			fake := newFakeBackend()
 			fake.naturalSearch = naturalSearchReport(2, "version-2", "matching document")
 			fake.profiles[0].RerankingAvailable = true
-			model, err := New(t.Context(), fake)
+			model, err := newConnected(t.Context(), fake)
 			require.NoError(t, err)
 			model.naturalProfiles = fake.profiles
 			if acceptedQuery != "" {
@@ -907,7 +907,7 @@ func TestNaturalSearchSettingsUseLatestSubmittedQuery(t *testing.T) {
 }
 
 func TestNaturalSearchInactiveSettingsDoNotSubmit(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model.searching = true
 	model.searchInput.SetValue("unsubmitted")
@@ -930,7 +930,7 @@ func TestNaturalSearchInactiveSettingsDoNotSubmit(t *testing.T) {
 
 func TestNaturalSearchRerankNotesPreserveReceiptOutcomeAndCause(t *testing.T) {
 	fake := newFakeBackend()
-	model, err := New(t.Context(), fake)
+	model, err := newConnected(t.Context(), fake)
 	require.NoError(t, err)
 	model.requestID = 5
 	model.naturalSearchID = 3
@@ -971,7 +971,7 @@ func TestNaturalSearchRerankNotesPreserveReceiptOutcomeAndCause(t *testing.T) {
 func TestNaturalSearchReportsBaseModeWhenRerankSettles(t *testing.T) {
 	backend := newFakeBackend()
 	backend.profiles[0].RerankingAvailable = true
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.naturalProfiles = backend.profiles
 	model.naturalMode, model.naturalRerank = naturalAuto, true
@@ -1057,7 +1057,7 @@ func TestNaturalSearchReportsSupersededRerankOnce(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			backend := newFakeBackend()
 			backend.profiles[0].RerankingAvailable = true
-			model, err := New(t.Context(), backend)
+			model, err := newConnected(t.Context(), backend)
 			require.NoError(t, err)
 			model.naturalProfiles = backend.profiles
 			model.naturalMode, model.naturalRerank = naturalAuto, true
@@ -1075,7 +1075,7 @@ func TestNaturalSearchReportsSupersededRerankOnce(t *testing.T) {
 func TestNaturalSearchReportsReplacedRerankedSearchOnce(t *testing.T) {
 	backend := newFakeBackend()
 	backend.profiles[0].RerankingAvailable = true
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.naturalProfiles = backend.profiles
 	model.naturalMode, model.naturalRerank = naturalAuto, true
@@ -1094,7 +1094,7 @@ func TestNaturalSearchReportsReplacedRerankedSearchOnce(t *testing.T) {
 }
 
 func TestNaturalSearchRefreshRestartsPendingQuery(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model.mode, model.searchQuery = modeSearch, "old"
 	model.searchInput.SetValue("new")

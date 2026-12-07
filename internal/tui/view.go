@@ -70,6 +70,9 @@ func (m Model) render() string {
 	if m.width <= 0 || m.height <= 0 {
 		return "Loading Docbank..."
 	}
+	if m.connecting {
+		return m.renderConnecting()
+	}
 	lines := []string{m.renderTitleBar()}
 	if m.packagesOpen {
 		lines = append(lines, m.renderPackagesLocation())
@@ -139,6 +142,26 @@ func (m Model) render() string {
 		return m.renderConfirmation(content)
 	}
 	return content
+}
+
+// renderConnecting is the screen before the daemon answers: the wait, or the
+// whole failure with the two keys that still work.
+func (m Model) renderConnecting() string {
+	status := m.styles.stats.Render(joinSides(" Connecting to the daemon", m.styles.spinner.Render(m.spinnerIndicator())+" ", m.width))
+	hints := []hint{{text: hintQuit, priority: 60}}
+	var body []string
+	if m.connectErr != nil {
+		status = m.styles.error.Render(pad(" Daemon unavailable", m.width))
+		hints = []hint{{text: "r retry", priority: 100}, {text: hintQuit, priority: 60}}
+		body = appendWrapped(body, " "+m.connectErr.Error(), m.width, lipgloss.NewStyle())
+	}
+	height := max(m.height-3, 0)
+	body = body[:min(len(body), height)]
+	for len(body) < height {
+		body = append(body, "")
+	}
+	lines := append([]string{m.renderTitleBar(), status}, body...)
+	return strings.Join(append(lines, m.styles.footer.Render(pad(fitHints(hints, m.width), m.width))), "\n")
 }
 
 func (m Model) bodyViewportHeight() int {

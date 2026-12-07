@@ -14,9 +14,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,16 +29,40 @@ import (
 	doctui "go.kenn.io/docbank/internal/tui"
 )
 
-func TestTUIQuitReturnsBeforeSessionReportCompletes(t *testing.T) {
-	started := make(chan context.Context, 1)
+// The session report is sent after the session ended, which is often what
+// canceled the context. It must still be sent, and it must not hold the quit
+// for longer than a keypress takes to feel late.
+func TestTUISessionReportBudgetOutlastsACanceledSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ended, end := context.WithCancel(t.Context())
+		end()
+		budget, cancel := tuiSessionReportBudget(ended)
+		defer cancel()
+		require.NoError(t, budget.Err(), "a session that ended by cancellation must still report")
+		deadline, bounded := budget.Deadline()
+		require.True(t, bounded)
+		assert.Equal(t, 50*time.Millisecond, time.Until(deadline))
+	})
+}
+
+func TestTUIQuitFinishesAStalledSessionReport(t *testing.T) {
 	release := make(chan struct{})
+	// The report's budget ends when the test says so, once the daemon has the
+	// report and is sitting on it.
+	budget, endBudget := context.WithCancel(context.Background())
+	previousBudget := tuiSessionReportBudget
+	tuiSessionReportBudget = func(context.Context) (context.Context, context.CancelFunc) { return budget, endBudget }
+	t.Cleanup(func() { tuiSessionReportBudget = previousBudget })
+	var reported atomic.Bool
 	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/daemon/telemetry/events" {
 			var event api.TelemetryEventRequest
 			assert.NoError(t, json.UnmarshalRead(r.Body, &event))
 			if event.Event == "session_ended" {
-				started <- r.Context()
+				reported.Store(true)
+				endBudget()
+				// The daemon never answers the exit report while the TUI quits.
 				<-release
 			}
 			w.WriteHeader(http.StatusAccepted)
@@ -53,22 +79,7 @@ func TestTUIQuitReturnsBeforeSessionReportCompletes(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`[]`))
 	})
-	t.Cleanup(func() {
-		close(release)
-		// Wait for the detached exit report to release its lock before TempDir cleanup.
-		// Lock blocks until the report releases the file lock.
-		lock := flock.New(filepath.Join(os.Getenv("DOCBANK_HOME"), "telemetry-tui-state.json.lock"))
-		locked := make(chan error, 1)
-		go func() { locked <- lock.Lock() }()
-		select {
-		case err := <-locked:
-			require.NoError(t, err)
-		case <-time.After(30 * time.Second):
-			// A safety net for a report that never releases its lock.
-			require.FailNow(t, "the detached exit report kept its telemetry lock")
-		}
-		require.NoError(t, lock.Close())
-	})
+	t.Cleanup(func() { close(release) })
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	resetFlags(rootCmd)
@@ -82,23 +93,230 @@ func TestTUIQuitReturnsBeforeSessionReportCompletes(t *testing.T) {
 	var stderr bytes.Buffer
 	returned := make(chan int, 1)
 	go func() { returned <- runProcess([]string{"tui"}, io.Discard, &stderr) }()
-	var reportContext context.Context
-	select {
-	case reportContext = <-started:
-	case <-ctx.Done():
-		t.Fatal("TUI quit did not report session_ended")
-	}
-	// Hold the handler even if the client times out. A synchronous report can
-	// return on cancellation without ever receiving the handler's response.
 	select {
 	case code := <-returned:
 		require.Equal(t, exitSuccess, code, stderr.String())
-		require.NoError(t, reportContext.Err(), "TUI quit waited for the session report's client cancellation")
-	case <-reportContext.Done():
-		t.Fatal("session report's client canceled before TUI quit returned")
 	case <-ctx.Done():
 		t.Fatal("TUI quit waited for the stalled session report")
 	}
+	require.True(t, reported.Load(), "the TUI quit without sending its session report")
+	// The report holds this lock for as long as it runs.
+	lock := flock.New(filepath.Join(os.Getenv("DOCBANK_HOME"), "telemetry-tui-state.json.lock"))
+	free, err := lock.TryLock()
+	require.NoError(t, err)
+	require.True(t, free, "the session report was still running after the TUI returned")
+	require.NoError(t, lock.Close())
+}
+
+// tuiSession runs the TUI against a daemon the test controls, reads the
+// frames it draws, and types into it.
+type tuiSession struct {
+	t      *testing.T
+	ctx    context.Context
+	frames *io.PipeReader
+	screen bytes.Buffer
+	keys   *io.PipeWriter
+	done   chan error
+}
+
+func startTUISession(ctx context.Context, t *testing.T, ensure tuiClientFactory) *tuiSession {
+	t.Helper()
+	// Telemetry receipts and daemon lookups stay inside the test.
+	t.Setenv("DOCBANK_HOME", t.TempDir())
+	// A stalled session fails instead of hanging the suite.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	t.Cleanup(cancel)
+	frames, out := io.Pipe()
+	keysIn, keys := io.Pipe()
+	stop := context.AfterFunc(ctx, func() { _ = frames.CloseWithError(context.Cause(ctx)) })
+	t.Cleanup(func() { stop() })
+	previousOptions := tuiProgramOptions
+	tuiProgramOptions = []tea.ProgramOption{tea.WithInput(keysIn), tea.WithWindowSize(80, 24)}
+	t.Cleanup(func() { tuiProgramOptions = previousOptions })
+	session := &tuiSession{t: t, ctx: ctx, frames: frames, keys: keys, done: make(chan error, 1)}
+	go func() {
+		session.done <- runTUI(ctx, out, ensure)
+		_ = out.Close()
+	}()
+	return session
+}
+
+// await reads frames until the screen has shown text.
+func (s *tuiSession) await(text string) {
+	s.t.Helper()
+	chunk := make([]byte, 4096)
+	for !strings.Contains(ansi.Strip(s.screen.String()), text) {
+		n, err := s.frames.Read(chunk)
+		s.screen.Write(chunk[:n])
+		require.NoError(s.t, err, "the TUI never showed %q; it drew %q", text, ansi.Strip(s.screen.String()))
+	}
+}
+
+func (s *tuiSession) press(keys string) {
+	s.t.Helper()
+	_, err := io.WriteString(s.keys, keys)
+	require.NoError(s.t, err)
+}
+
+// wait returns what the command returned once it has stopped drawing.
+func (s *tuiSession) wait() error {
+	s.t.Helper()
+	_, _ = io.Copy(io.Discard, s.frames)
+	return <-s.done
+}
+
+// newTUIRootDaemon serves a vault root holding one synthetic file.
+func newTUIRootDaemon(t *testing.T) tuiClientFactory {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		root := api.Node{ID: 1, Kind: "dir", Path: "/", Revision: 1}
+		switch {
+		case r.URL.Path == "/api/v1/path":
+			assert.NoError(t, json.MarshalWrite(w, root))
+		case strings.Contains(r.URL.Path, "/children"):
+			file := api.Node{ID: 2, ParentID: new(int64(1)), Kind: "file", Name: "synthetic-report.txt", Revision: 1}
+			assert.NoError(t, json.MarshalWrite(w, api.NodePage{Directory: root, Items: []api.Node{file}, Total: 1, Limit: 1000}))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	return func(context.Context) (*daemonconn.Connection, error) {
+		return daemonconn.New(server.URL, ""), nil
+	}
+}
+
+func TestTUIDrawsBeforeTheDaemonAnswers(t *testing.T) {
+	daemon := newTUIRootDaemon(t)
+	answer := make(chan struct{})
+	session := startTUISession(t.Context(), t, func(ctx context.Context) (*daemonconn.Connection, error) {
+		select {
+		case <-answer:
+			return daemon(ctx)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	// The daemon is still held back here, so this frame did not wait for it.
+	session.await("Connecting to the daemon")
+	close(answer)
+	session.await("synthetic-report.txt")
+	session.press("q")
+	require.NoError(t, session.wait())
+}
+
+func TestTUIRetriesAFailedConnection(t *testing.T) {
+	daemon := newTUIRootDaemon(t)
+	var attempts atomic.Int32
+	session := startTUISession(t.Context(), t, func(ctx context.Context) (*daemonconn.Connection, error) {
+		if attempts.Add(1) == 1 {
+			return nil, errors.New("synthetic daemon start failure")
+		}
+		return daemon(ctx)
+	})
+	session.await("Daemon unavailable")
+	session.await("synthetic daemon start failure")
+	session.press("r")
+	session.await("synthetic-report.txt")
+	session.press("q")
+	require.NoError(t, session.wait(), "a connection that recovered is not an error")
+}
+
+func TestTUIReturnsTheConnectionFailureAfterQuit(t *testing.T) {
+	failure := errors.New("synthetic daemon start failure")
+	session := startTUISession(t.Context(), t, func(context.Context) (*daemonconn.Connection, error) {
+		return nil, failure
+	})
+	session.await("Daemon unavailable")
+	session.press("q")
+	require.ErrorIs(t, session.wait(), failure)
+}
+
+func TestTUIQuitDuringARetryIsNotTheEarlierFailure(t *testing.T) {
+	retrying := make(chan struct{})
+	var attempts atomic.Int32
+	session := startTUISession(t.Context(), t, func(ctx context.Context) (*daemonconn.Connection, error) {
+		if attempts.Add(1) == 1 {
+			return nil, errors.New("synthetic daemon start failure")
+		}
+		close(retrying)
+		// The retry never answers: only the quit can end it.
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	session.await("Daemon unavailable")
+	session.press("r")
+	select {
+	case <-retrying:
+	case <-session.ctx.Done():
+		t.Fatal("the TUI never retried")
+	}
+	session.press("q")
+	require.NoError(t, session.wait(), "the user retried, so the earlier failure is no longer what they were left with")
+}
+
+func TestTUICanceledContextQuitsLikeAKeyPress(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	session := startTUISession(ctx, t, newTUIRootDaemon(t))
+	session.await("synthetic-report.txt")
+	cancel()
+	require.NoError(t, session.wait(), "a canceled TUI must end as a quit, not as a killed program")
+}
+
+func TestTUIQuitWaitsForTheConnectInFlight(t *testing.T) {
+	entered := make(chan struct{})
+	var left atomic.Bool
+	session := startTUISession(t.Context(), t, func(ctx context.Context) (*daemonconn.Connection, error) {
+		close(entered)
+		// A daemon that never answers: only the quit can end this connect.
+		<-ctx.Done()
+		left.Store(true)
+		return nil, ctx.Err()
+	})
+	session.await("Connecting to the daemon")
+	select {
+	case <-entered:
+	case <-session.ctx.Done():
+		t.Fatal("the TUI never started connecting")
+	}
+	session.press("q")
+	require.NoError(t, session.wait(), "quitting before the daemon answered is not a failed connection")
+	assert.True(t, left.Load(), "the connect was still running after the TUI returned")
+}
+
+func TestTUIBackendCloseEndsAnAbandonedProcessingStream(t *testing.T) {
+	job := api.ProcessingJob{ID: strings.Repeat("a", 64), ContentVersionID: processingTestVersionID, ProfileFingerprint: strings.Repeat("b", 64)}
+	ended := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		assert.NoError(t, json.MarshalWrite(w, api.ProcessingJobEvent{Sequence: 1, Type: "job", Job: &job}))
+		assert.NoError(t, http.NewResponseController(w).Flush())
+		// The job runs until the client goes away.
+		<-r.Context().Done()
+		close(ended)
+	}))
+	t.Cleanup(server.Close)
+	backend := &tuiDaemonBackend{ensure: func(context.Context) (*daemonconn.Connection, error) {
+		return daemonconn.New(server.URL, ""), nil
+	}}
+	stream, err := backend.StartProcessingStream(t.Context(), api.StartProcessingRequest{Selector: api.ProcessingSelector{ContentVersionID: job.ContentVersionID}}, job.ProfileFingerprint)
+	require.NoError(t, err)
+	_, err = stream.Next()
+	require.NoError(t, err)
+
+	// The program ended before the model closed its stream.
+	require.NoError(t, backend.Close())
+	select {
+	case <-ended:
+	case <-time.After(30 * time.Second):
+		// A safety net for a stream that stays open.
+		require.FailNow(t, "the processing stream outlived the backend")
+	}
+	_, err = stream.Next()
+	require.ErrorIs(t, err, errTUIClosed)
+	_, err = backend.Stat(t.Context(), "/")
+	require.ErrorIs(t, err, errTUIClosed)
 }
 
 func TestTUIProgramRan(t *testing.T) {
