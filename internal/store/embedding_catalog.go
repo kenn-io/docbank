@@ -86,7 +86,13 @@ type EmbeddingInputGenerationRecord struct {
 	AttachmentID                 string
 	Inputs                       []EmbeddingInputReference
 	CreatedAt                    string
+	AdmissionOrigin              string
 }
+
+const (
+	EmbeddingAdmissionOriginExplicit       = "explicit"
+	EmbeddingAdmissionOriginAutomaticWatch = "automatic_watch"
+)
 
 // EmbeddingVectorRowRecord binds one canonical vector-set row to one exact E2
 // input without storing vector scalar values in SQLite.
@@ -232,7 +238,11 @@ func stageEmbeddingSetTx(ctx context.Context, tx *sql.Tx, record EmbeddingSetRec
 		if record.VectorSpace.ContractVersion == EmbeddingVectorSpaceContractV2 && sameEmbeddingVectorSemantics(stored.VectorSpace.Descriptor, record.VectorSpace.Descriptor) {
 			record.VectorSpace = stored.VectorSpace
 		}
-		if !reflect.DeepEqual(stored, record) {
+		storedComparable := stored
+		recordComparable := record
+		storedComparable.InputGeneration.AdmissionOrigin = ""
+		recordComparable.InputGeneration.AdmissionOrigin = ""
+		if !reflect.DeepEqual(storedComparable, recordComparable) {
 			return fmt.Errorf("embedding set %s names different immutable authority", record.ID)
 		}
 	}
@@ -757,6 +767,9 @@ func validateEmbeddingInputGeneration(record EmbeddingInputGenerationRecord) err
 	if err := validateUUIDv4(record.SourceVersionID); err != nil {
 		return fmt.Errorf("source version ID: %w", err)
 	}
+	if record.AdmissionOrigin != "" && record.AdmissionOrigin != EmbeddingAdmissionOriginExplicit && record.AdmissionOrigin != EmbeddingAdmissionOriginAutomaticWatch {
+		return errors.New("invalid embedding admission origin")
+	}
 	for value, subject := range map[string]string{
 		record.ID:                           "input-generation ID",
 		record.ProcessingProfileFingerprint: "input-generation profile fingerprint",
@@ -1144,23 +1157,41 @@ func insertInputGenerationTx(ctx context.Context, tx *sql.Tx, record EmbeddingIn
 	if record.AttachmentID != "" {
 		attachment = record.AttachmentID
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO embedding_input_generations(
+	hasOrigin, err := embeddingInputGenerationHasAdmissionOrigin(ctx, tx)
+	if err != nil {
+		return err
+	}
+	columns := `INSERT INTO embedding_input_generations(
 		generation_id,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,profile_fingerprint,
 		evidence_fingerprint,tokenizer_fingerprint,chunk_policy_fingerprint,
 		formatter_fingerprint,attachment_context_fingerprint,attachment_id,
-		input_count,created_at
-	) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING`, record.ID, nullableCatalogString(record.GenerationBlobHash), record.GenerationEncodedSize, record.GenerationChecksum,
+		input_count,created_at`
+	values := `) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`
+	args := []any{record.ID, nullableCatalogString(record.GenerationBlobHash), record.GenerationEncodedSize, record.GenerationChecksum,
 		record.SourceVersionID, record.ProcessingProfileFingerprint, record.EvidenceFingerprint,
 		record.TokenizerFingerprint, record.ChunkPolicyFingerprint, record.FormatterFingerprint,
 		record.AttachmentContextFingerprint, attachment,
-		len(record.Inputs), record.CreatedAt)
+		len(record.Inputs), record.CreatedAt}
+	if hasOrigin {
+		columns += `,admission_origin`
+		values = `) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`
+		args = append(args, record.AdmissionOrigin)
+	}
+	result, err := tx.ExecContext(ctx, columns+values+` ON CONFLICT DO NOTHING`, args...)
 	if err != nil {
 		return fmt.Errorf("inserting embedding input generation: %w", err)
 	}
 	inserted, _ := result.RowsAffected()
 	if inserted == 0 {
 		stored, err := loadInputGenerationTx(ctx, tx, record.ID)
-		if err != nil || !reflect.DeepEqual(stored, record) {
+		// Admission origin belongs to the consent authority of a job, not to
+		// the immutable E2 bytes. Explicit processing may resume a generation
+		// first admitted by the watch lane; preserve the stored origin.
+		storedComparable := stored
+		recordComparable := record
+		storedComparable.AdmissionOrigin = ""
+		recordComparable.AdmissionOrigin = ""
+		if err != nil || !reflect.DeepEqual(storedComparable, recordComparable) {
 			return fmt.Errorf("embedding input generation %s names different immutable authority", record.ID)
 		}
 		return nil
@@ -1341,12 +1372,25 @@ func loadInputGenerationsTx(ctx context.Context, tx metadataQuerier, ids []strin
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	records := map[string]EmbeddingInputGenerationRecord{}
 	counts := map[string]int{}
-	err := queryInChunks(ctx, tx, `SELECT generation_id,COALESCE(generation_blob_hash,''),generation_encoded_size,generation_checksum,source_version_id,
+	hasOrigin, err := embeddingInputGenerationHasAdmissionOrigin(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	columns := `SELECT generation_id,COALESCE(generation_blob_hash,''),generation_encoded_size,generation_checksum,source_version_id,
  profile_fingerprint,evidence_fingerprint,tokenizer_fingerprint,chunk_policy_fingerprint,formatter_fingerprint,attachment_context_fingerprint,
- COALESCE(attachment_id,''),input_count,created_at FROM embedding_input_generations WHERE generation_id IN (`, ids, func(rows *sql.Rows) error {
+	COALESCE(attachment_id,''),input_count,created_at`
+	if hasOrigin {
+		columns += `,admission_origin`
+	}
+	columns += ` FROM embedding_input_generations WHERE generation_id IN (`
+	err = queryInChunks(ctx, tx, columns, ids, func(rows *sql.Rows) error {
 		var r EmbeddingInputGenerationRecord
 		var count int
-		if err := rows.Scan(&r.ID, &r.GenerationBlobHash, &r.GenerationEncodedSize, &r.GenerationChecksum, &r.SourceVersionID, &r.ProcessingProfileFingerprint, &r.EvidenceFingerprint, &r.TokenizerFingerprint, &r.ChunkPolicyFingerprint, &r.FormatterFingerprint, &r.AttachmentContextFingerprint, &r.AttachmentID, &count, &r.CreatedAt); err != nil {
+		values := []any{&r.ID, &r.GenerationBlobHash, &r.GenerationEncodedSize, &r.GenerationChecksum, &r.SourceVersionID, &r.ProcessingProfileFingerprint, &r.EvidenceFingerprint, &r.TokenizerFingerprint, &r.ChunkPolicyFingerprint, &r.FormatterFingerprint, &r.AttachmentContextFingerprint, &r.AttachmentID, &count, &r.CreatedAt}
+		if hasOrigin {
+			values = append(values, &r.AdmissionOrigin)
+		}
+		if err := rows.Scan(values...); err != nil {
 			return err
 		}
 		records[r.ID], counts[r.ID] = r, count
@@ -1380,6 +1424,44 @@ func loadInputGenerationsTx(ctx context.Context, tx metadataQuerier, ids []strin
 		}
 	}
 	return records, nil
+}
+
+// Released SQLite layouts before schema 50 have no admission_origin column.
+// Probe the column directly so this helper remains valid on PostgreSQL, whose
+// transaction paths do not expose SQLite's pragma_table_info table function.
+func embeddingInputGenerationHasAdmissionOrigin(ctx context.Context, query metadataQuerier) (bool, error) {
+	rows, err := query.QueryContext(ctx, `SELECT admission_origin FROM embedding_input_generations LIMIT 0`)
+	if err == nil {
+		defer func() { _ = rows.Close() }()
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	message := strings.ToLower(err.Error())
+	if strings.Contains(message, "admission_origin") &&
+		(strings.Contains(message, "no such column") || strings.Contains(message, "does not exist")) {
+		return false, nil
+	}
+	return false, err
+}
+
+// Released SQLite layouts before schema 50 have no embedding_explicit_requests table.
+func embeddingHasExplicitRequestsTable(ctx context.Context, query metadataQuerier) (bool, error) {
+	rows, err := query.QueryContext(ctx, `SELECT 1 FROM embedding_explicit_requests LIMIT 0`)
+	if err == nil {
+		defer func() { _ = rows.Close() }()
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	message := strings.ToLower(err.Error())
+	if strings.Contains(message, "embedding_explicit_requests") &&
+		(strings.Contains(message, "no such table") || strings.Contains(message, "does not exist")) {
+		return false, nil
+	}
+	return false, err
 }
 
 func loadVectorSetTx(ctx context.Context, tx metadataQuerier, id string) (EmbeddingVectorSetRecord, error) {
@@ -1564,8 +1646,9 @@ type embeddingCatalogTableSchema struct {
 
 var embeddingCatalogSchema = []embeddingCatalogTableSchema{
 	{"embedding_vector_spaces", []string{metadataEmbeddingVectorSpaceIDField, "contract_version", "descriptor_json", "provider_descriptor", "provider_revision", "descriptor_fingerprint", "compatibility_id", "dimensions", "metric", "normalization", "scalar_encoding", "document_formatter", "query_formatter", "model_input_fingerprint"}},
-	{"embedding_input_generations", []string{metadataGenerationIDField, "generation_blob_hash", "generation_encoded_size", "generation_checksum", auditSourceVersionIDField, metadataEmbeddingProfileField, "evidence_fingerprint", "tokenizer_fingerprint", "chunk_policy_fingerprint", "formatter_fingerprint", "attachment_context_fingerprint", "attachment_id", "input_count", metadataCreatedAtField}},
+	{"embedding_input_generations", []string{metadataGenerationIDField, "generation_blob_hash", "generation_encoded_size", "generation_checksum", auditSourceVersionIDField, metadataEmbeddingProfileField, "evidence_fingerprint", "tokenizer_fingerprint", "chunk_policy_fingerprint", "formatter_fingerprint", "attachment_context_fingerprint", "attachment_id", "input_count", metadataCreatedAtField, "admission_origin"}},
 	{"embedding_generation_inputs", []string{metadataGenerationIDField, "input_id", "input_order", "rendered_checksum"}},
+	{"embedding_explicit_requests", []string{metadataGenerationIDField, "binding_id"}},
 	{"embedding_vector_sets", []string{"vector_set_id", "contract_version", metadataEmbeddingVectorSpaceIDField, "payload_blob_hash", "payload_size", "payload_checksum", "manifest_checksum", "row_count", "dimensions"}},
 	{"embedding_vector_rows", []string{"vector_set_id", "row_id", "row_order", "input_id", "dimensions", "checksum"}},
 	{"embedding_sets", []string{"embedding_set_id", "vault_uid", "binding_id", "input_kind", metadataContentVersionIDField, metadataEmbeddingProfileField, "embedding_input_fingerprint", metadataEmbeddingVectorSpaceIDField, "input_generation_id", "vector_set_id", metadataCreatedAtField}},

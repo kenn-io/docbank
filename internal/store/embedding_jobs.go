@@ -20,6 +20,12 @@ var ErrEmbeddingJobFenced = errors.New("embedding job claim is fenced")
 // EmbeddingJobMaxClaims is the foreground provider retry budget.
 const EmbeddingJobMaxClaims = 3
 
+// WatchRenditionChunkInputClass identifies the consent for unattended watch
+// chunk submissions. The embedding job still has input kind rendition_chunk.
+const WatchRenditionChunkInputClass = "watch_rendition_chunk"
+
+const watchRenditionChunkInputClassesJSON = `["` + WatchRenditionChunkInputClass + `"]`
+
 type EmbeddingJobRequest struct {
 	RetryUnavailable bool
 	VectorSpaceID    string
@@ -49,6 +55,7 @@ type EmbeddingJobStatus struct {
 	AuthorizationGrantID         string
 	AuthorizationIncarnationID   string
 	AuthorizationRevocationFence int64
+	Satisfied                    bool
 }
 
 type EmbeddingJobClaim struct {
@@ -111,6 +118,16 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 	if err != nil || authority.profile != profile.Fingerprint || authority.disclosure != binding.DisclosureFingerprint {
 		return EmbeddingJob{}, errors.New("enqueueing embedding job: consent does not match binding")
 	}
+	if slices.Contains(authority.inputs, WatchRenditionChunkInputClass) &&
+		(binding.InputKind != document.EmbeddingInputRenditionChunk || authority.inputsJSON != watchRenditionChunkInputClassesJSON) {
+		return EmbeddingJob{}, errors.New("enqueueing embedding job: watch consent requires rendition chunks")
+	}
+	if binding.InputKind == document.EmbeddingInputRenditionChunk && authority.inputsJSON == watchRenditionChunkInputClassesJSON {
+		// Keep the durable generation authority aligned with the consent lane
+		// even when a caller builds the request directly instead of using the
+		// processing service's watch admission helper.
+		request.InputGeneration.AdmissionOrigin = EmbeddingAdmissionOriginAutomaticWatch
+	}
 	vectorID := request.VectorSpaceID
 	contract := EmbeddingVectorSpaceContractV1
 	if vectorID == "" {
@@ -171,6 +188,18 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 			request.Authorization, time.Now().UTC(), s.postgresSchema != "")
 		if err != nil {
 			return err
+		}
+		if binding.InputKind == document.EmbeddingInputRenditionChunk && authority.inputsJSON != watchRenditionChunkInputClassesJSON {
+			hasExplicit, err := embeddingHasExplicitRequestsTable(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if hasExplicit {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO embedding_explicit_requests(generation_id,binding_id)
+					VALUES($1,$2) ON CONFLICT DO NOTHING`, request.InputGeneration.ID, binding.Name); err != nil {
+					return fmt.Errorf("recording explicit embedding request: %w", err)
+				}
+			}
 		}
 		jobID = embeddingJobID(s.vaultID, request.ContentVersionID, profile.Fingerprint,
 			binding.Name, binding.InputKind, request.InputGeneration.ID, authorization.GrantID,
@@ -238,12 +267,13 @@ func (s *Store) EmbeddingJobByID(ctx context.Context, id string) (EmbeddingJobSt
 	}
 	var status EmbeddingJobStatus
 	var failure sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT job_id,content_version_id,profile_fingerprint,binding_id,state,failure_code,claim_count,
-		authorization_grant_id,authorization_incarnation_id,authorization_revocation_fence
-		FROM embedding_jobs WHERE job_id=$1`, id).Scan(&status.ID, &status.ContentVersionID,
+	err := s.db.QueryRowContext(ctx, `SELECT j.job_id,j.content_version_id,j.profile_fingerprint,j.binding_id,j.state,j.failure_code,j.claim_count,
+		j.authorization_grant_id,j.authorization_incarnation_id,j.authorization_revocation_fence,
+		`+embeddingJobSatisfiedSQL+`
+		FROM embedding_jobs j WHERE j.job_id=$1`, id).Scan(&status.ID, &status.ContentVersionID,
 		&status.ProfileFingerprint, &status.BindingID, &status.State, &failure, &status.ClaimCount,
 		&status.AuthorizationGrantID,
-		&status.AuthorizationIncarnationID, &status.AuthorizationRevocationFence)
+		&status.AuthorizationIncarnationID, &status.AuthorizationRevocationFence, &status.Satisfied)
 	if errors.Is(err, sql.ErrNoRows) {
 		return EmbeddingJobStatus{}, ErrNotFound
 	}
@@ -300,7 +330,8 @@ func (s *Store) embeddingJobsForVersionProfile(ctx context.Context, versionID,
 		return nil, err
 	}
 	query := `SELECT j.job_id,j.content_version_id,j.profile_fingerprint,j.binding_id,j.state,j.failure_code,j.claim_count,
-		j.authorization_grant_id,j.authorization_incarnation_id,j.authorization_revocation_fence
+		j.authorization_grant_id,j.authorization_incarnation_id,j.authorization_revocation_fence,
+		` + embeddingJobSatisfiedSQL + `
 		FROM embedding_jobs j JOIN embedding_input_generations g ON g.generation_id=j.generation_id
 		WHERE j.content_version_id=$1 AND j.profile_fingerprint=$2
 		AND (j.input_kind IN ('original_file','image') OR EXISTS (
@@ -330,7 +361,7 @@ func (s *Store) embeddingJobsForVersionProfile(ctx context.Context, versionID,
 		if err := rows.Scan(&status.ID, &status.ContentVersionID, &status.ProfileFingerprint,
 			&status.BindingID, &status.State, &failure, &status.ClaimCount, &status.AuthorizationGrantID,
 			&status.AuthorizationIncarnationID,
-			&status.AuthorizationRevocationFence); err != nil {
+			&status.AuthorizationRevocationFence, &status.Satisfied); err != nil {
 			return nil, err
 		}
 		if failure.Valid {
@@ -519,8 +550,14 @@ func embeddingExecutableSpaces(ctx context.Context, tx *sql.Tx, fingerprints []s
 func (s *Store) embeddingClaimSQL(targeted bool) string {
 	d := metadataJSONDialect{s.postgresSchema != ""}
 	jobs := "embedding_jobs j"
-	if !d.postgres && !targeted {
-		jobs += " INDEXED BY embedding_jobs_vector_state_ready"
+	watchFilter := ""
+	if !targeted {
+		if !d.postgres {
+			jobs += " INDEXED BY embedding_jobs_vector_state_ready"
+		}
+		// Watch-consent jobs must only execute through a watch lane that
+		// verifies current watch routing, never through global worker claims.
+		watchFilter = ` AND NOT ` + embeddingJobWatchConsentSQL
 	}
 	return `SELECT j.job_id,j.state,j.claim_count,j.claim_epoch FROM ` + jobs + `
 			WHERE ($1='' OR j.job_id=$2)
@@ -528,10 +565,20 @@ func (s *Store) embeddingClaimSQL(targeted bool) string {
 			AND (j.state<>'running' OR j.lease_expires_at<=$4)
 			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=` + storedStringSQL(s.postgresSchema != "", "j.job_id") + `
 			    AND r.active=1 AND r.expires_at>$5)
-			AND ` + s.embeddingJobEligibleSQL("$7", "$6") + `
+			AND ` + s.embeddingJobEligibleSQL("$7", "$6") + watchFilter + `
 			AND j.job_id NOT IN (SELECT value FROM ` + d.arrayValues("$8") + `)
 			ORDER BY j.available_at,j.job_id LIMIT 1`
 }
+
+const embeddingJobWatchConsentSQL = `EXISTS(SELECT 1 FROM processing_consent_grants g
+		WHERE g.grant_id=j.authorization_grant_id AND g.input_classes_json='` + watchRenditionChunkInputClassesJSON + `')`
+
+const embeddingJobSatisfiedSQL = `EXISTS(SELECT 1 FROM embedding_heads h
+		JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
+		WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
+		  AND h.binding_id=j.binding_id
+		  AND h.input_kind=j.input_kind AND s.profile_fingerprint=j.profile_fingerprint
+		  AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id)`
 
 // embeddingJobEligibleSQL selects jobs j whose head is not yet published and
 // whose binding has an executable descriptor among the JSON array in arg.
@@ -546,12 +593,7 @@ func (s *Store) embeddingJobEligibleSQL(arg, spaceArg string) string {
 	if d.postgres {
 		spaceFilter = `j.vector_space_id = ANY(ARRAY(` + spaces + `))`
 	}
-	return spaceFilter + ` AND NOT EXISTS(SELECT 1 FROM embedding_heads h
-		JOIN embedding_sets s ON s.embedding_set_id=h.embedding_set_id
-		WHERE h.content_version_id=j.content_version_id AND h.profile_fingerprint=j.profile_fingerprint
-		  AND h.binding_id=j.binding_id
-		  AND h.input_kind=j.input_kind AND s.profile_fingerprint=j.profile_fingerprint
-		  AND s.input_generation_id=j.generation_id AND s.vector_space_id=j.vector_space_id)
+	return spaceFilter + ` AND NOT ` + embeddingJobSatisfiedSQL + `
 	AND EXISTS(SELECT 1 FROM processing_profiles p, ` + bindings + `
 	  WHERE p.profile_fingerprint=j.profile_fingerprint
 	    AND ` + d.text("b.value", "name") + `=j.binding_id AND ` + d.text("b.value", "input_kind") + `=j.input_kind
@@ -580,6 +622,7 @@ func (s *Store) embeddingProviderRetryPendingSQL() string {
 	return `SELECT EXISTS(SELECT 1 FROM (SELECT j.* FROM embedding_jobs j
 		WHERE j.state IN ('failed','retry_wait','running') AND j.failure_code='provider_unavailable'
 		AND ` + s.embeddingJobEligibleSQL("$2", "$1") + `
+		AND NOT ` + embeddingJobWatchConsentSQL + `
 		ORDER BY j.vector_space_id,j.failure_code,j.state LIMIT 9223372036854775807 OFFSET 0) j
 		WHERE EXISTS(SELECT 1 FROM content_versions v JOIN nodes n ON n.id=v.node_id
 		AND n.current_version_id=v.version_id AND n.trashed_at IS NULL WHERE v.version_id=j.content_version_id))`
@@ -853,13 +896,15 @@ func finishEmbeddingWorkTx(ctx context.Context, tx *sql.Tx, vaultID string, clai
 
 func loadEmbeddingJobWorkTx(ctx context.Context, tx *sql.Tx, vaultID, jobID string) (EmbeddingJobWork, error) {
 	var versionID, profileID, bindingID, generationID, spaceID, principal, scope string
-	var grantID, incarnationID string
+	var grantID, incarnationID, grantInputs string
 	var revocationFence int64
-	err := tx.QueryRowContext(ctx, `SELECT content_version_id,profile_fingerprint,binding_id,generation_id,
-		vector_space_id,principal,scope,authorization_grant_id,authorization_incarnation_id,
-		authorization_revocation_fence FROM embedding_jobs WHERE job_id=$1`, jobID).Scan(
+	err := tx.QueryRowContext(ctx, `SELECT j.content_version_id,j.profile_fingerprint,j.binding_id,j.generation_id,
+		j.vector_space_id,j.principal,j.scope,j.authorization_grant_id,j.authorization_incarnation_id,
+		j.authorization_revocation_fence,COALESCE(g.input_classes_json,'')
+		FROM embedding_jobs j LEFT JOIN processing_consent_grants g ON g.grant_id=j.authorization_grant_id
+		WHERE j.job_id=$1`, jobID).Scan(
 		&versionID, &profileID, &bindingID, &generationID, &spaceID, &principal, &scope,
-		&grantID, &incarnationID, &revocationFence)
+		&grantID, &incarnationID, &revocationFence, &grantInputs)
 	if err != nil {
 		return EmbeddingJobWork{}, err
 	}
@@ -886,13 +931,17 @@ func loadEmbeddingJobWorkTx(ctx context.Context, tx *sql.Tx, vaultID, jobID stri
 		Scan(&sourceHash, &sourceBytes, &filename, &mediaType); err != nil {
 		return EmbeddingJobWork{}, err
 	}
+	inputClass := string(binding.InputKind)
+	if binding.InputKind == document.EmbeddingInputRenditionChunk && grantInputs == watchRenditionChunkInputClassesJSON {
+		inputClass = WatchRenditionChunkInputClass
+	}
 	return EmbeddingJobWork{VaultID: vaultID, ContentVersionID: versionID, ProcessingProfile: profile,
 		Binding: binding, Descriptor: space.Descriptor, VectorSpaceID: spaceID,
 		EmbeddingInputFingerprint: fingerprints.EmbeddingInput[binding.Name], InputGeneration: generation,
 		SourceBlobHash: sourceHash, SourceBytes: sourceBytes, SourceFilename: filename, SourceMediaType: mediaType,
 		Consent: ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
 			ProfileFingerprint: profileID, DisclosureFingerprint: binding.DisclosureFingerprint,
-			InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
+			InputClasses: []string{inputClass}, RetainedArtifactClasses: []string{"embedding_vector_set"},
 			PriorAuthorization: &ProviderOperationAuthorization{GrantID: grantID,
 				ProcessingIncarnationID: incarnationID, RevocationFence: revocationFence}}}, nil
 }

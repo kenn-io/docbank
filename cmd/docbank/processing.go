@@ -114,6 +114,51 @@ var processingStatusCmd = &cobra.Command{
 	},
 }
 
+func newProcessingWatchConsentCommand() *cobra.Command {
+	var profile, fingerprint string
+	var consent bool
+	cmd := &cobra.Command{
+		Use:     "consent-watch-embeddings <path-or-id>",
+		Short:   "Allow automatic text-chunk embeddings for a watch-routed profile",
+		Example: "  docbank processing consent-watch-embeddings id:12 --profile asr --plan-fingerprint <watch-fingerprint-from-plan> --consent",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if profile == "" {
+				return usageError(errors.New("--profile is required"))
+			}
+			if !canonicalSHA256(fingerprint) {
+				return usageError(errors.New("--plan-fingerprint must be the exact lowercase SHA-256 watch embedding consent fingerprint"))
+			}
+			if !consent {
+				return usageError(errors.New("--consent is required to allow automatic watch embeddings"))
+			}
+			c, err := daemonconn.Ensure(cmd.Context())
+			if err != nil {
+				return err
+			}
+			selector, err := resolveProcessingSelector(cmd, c, args[0], profile)
+			if err != nil {
+				return err
+			}
+			_, err = c.API().GrantDocumentProcessingConsent(cmd.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{
+				Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: fingerprint, WatchEmbeddings: true},
+			})
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Automatic watch text-chunk embedding consent granted for %s.\n", profile)
+			if err != nil {
+				return fmt.Errorf("write consent status: %w", err)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&profile, "profile", "", "watch-routed processing profile")
+	cmd.Flags().StringVar(&fingerprint, "plan-fingerprint", "", "exact watch embedding consent fingerprint from processing plan")
+	cmd.Flags().BoolVar(&consent, "consent", false, "allow automatic watch text-chunk embeddings")
+	return cmd
+}
+
 func runProcessingProfiles(cmd *cobra.Command, c *daemonconn.Connection, jsonOutput bool) error {
 	profiles, err := c.API().ListDocumentProcessingProfiles(cmd.Context(), &apiclient.ListDocumentProcessingProfilesRequestOptions{})
 
@@ -181,6 +226,11 @@ func writeProcessingPlan(cmd *cobra.Command, plan api.ProcessingPlan) error {
 		_, _ = fmt.Fprintf(w, "scope:\t%s\n", plan.Estimate.Scope)
 	}
 	_, _ = fmt.Fprintf(w, "consent required:\t%t\n", plan.ConsentRequired)
+	if watch := plan.WatchEmbeddingConsent; watch != nil {
+		_, _ = fmt.Fprintf(w, "watch embedding consent:\t%s\n", watch.State)
+		_, _ = fmt.Fprintf(w, "watch embedding scope:\t%s\n", watch.Scope)
+		_, _ = fmt.Fprintf(w, "watch embedding fingerprint:\t%s\n", watch.Fingerprint)
+	}
 	_, _ = fmt.Fprintf(w, "backup:\t%s\n", plan.BackupConsequence)
 	if plan.RenditionIneligibleReason != "" {
 		_, _ = fmt.Fprintf(w, "ineligible:\t%s\n", plan.RenditionIneligibleReason)
@@ -368,6 +418,6 @@ func init() {
 	processingBuildCmd.Flags().BoolVar(&processingBuildNDJSON, "ndjson", false,
 		"emit one job record followed by one terminal status record")
 	processingStatusCmd.Flags().BoolVar(&processingStatusJSON, "json", false, "print JSON to stdout")
-	processingCmd.AddCommand(processingProfilesCmd, processingPlanCmd, processingBuildCmd, processingStatusCmd)
+	processingCmd.AddCommand(processingProfilesCmd, processingPlanCmd, processingBuildCmd, processingStatusCmd, newProcessingWatchConsentCommand())
 	rootCmd.AddCommand(processingCmd)
 }

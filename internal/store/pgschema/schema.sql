@@ -1132,7 +1132,8 @@ CREATE TABLE {{schema}}.embedding_input_generations (
     attachment_context_fingerprint TEXT COLLATE "C" NOT NULL,
     attachment_id                  TEXT COLLATE "C",
     input_count                    BIGINT NOT NULL,
-    created_at                     TEXT COLLATE "C" NOT NULL
+    created_at                     TEXT COLLATE "C" NOT NULL,
+    admission_origin               TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 
 CREATE TABLE {{schema}}.embedding_jobs (
@@ -1170,6 +1171,12 @@ CREATE TABLE {{schema}}.embedding_generation_inputs (
     rendered_checksum TEXT COLLATE "C" NOT NULL,
     PRIMARY KEY (generation_id, input_id),
     UNIQUE (generation_id, input_order)
+);
+
+CREATE TABLE {{schema}}.embedding_explicit_requests (
+    generation_id TEXT COLLATE "C" NOT NULL,
+    binding_id    TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (generation_id, binding_id)
 );
 
 CREATE TABLE {{schema}}.embedding_vector_sets (
@@ -2013,6 +2020,8 @@ ALTER TABLE {{schema}}.embedding_jobs ADD FOREIGN KEY (generation_id) REFERENCES
 ALTER TABLE {{schema}}.embedding_jobs ADD FOREIGN KEY (vector_space_id) REFERENCES {{schema}}.embedding_vector_spaces(vector_space_id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE;
 
 ALTER TABLE {{schema}}.embedding_generation_inputs ADD FOREIGN KEY (generation_id) REFERENCES {{schema}}.embedding_input_generations(generation_id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE;
+
+ALTER TABLE {{schema}}.embedding_explicit_requests ADD FOREIGN KEY (generation_id) REFERENCES {{schema}}.embedding_input_generations(generation_id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE;
 
 ALTER TABLE {{schema}}.embedding_vector_sets ADD FOREIGN KEY (vector_space_id) REFERENCES {{schema}}.embedding_vector_spaces(vector_space_id) DEFERRABLE INITIALLY IMMEDIATE;
 

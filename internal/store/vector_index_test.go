@@ -108,7 +108,7 @@ func TestVectorIndexSourceRejectsFuturePreview(t *testing.T) {
 		require.NoError(t, err)
 		_, err = tx.ExecContext(t.Context(), `UPDATE visual_preview_generations SET generation_id=?,canonical_result=?,checksum=?,contract_version='visual-preview/v999' WHERE generation_id=?`, previewID, canonical, checksum, preview.GenerationID)
 		require.NoError(t, err)
-		_, err = tx.ExecContext(t.Context(), `INSERT INTO embedding_input_generations SELECT ?,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,profile_fingerprint,?,tokenizer_fingerprint,chunk_policy_fingerprint,formatter_fingerprint,attachment_context_fingerprint,attachment_id,input_count,created_at FROM embedding_input_generations WHERE generation_id=?`, generationID, checksum, record.InputGeneration.ID)
+		_, err = tx.ExecContext(t.Context(), `INSERT INTO embedding_input_generations SELECT ?,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,profile_fingerprint,?,tokenizer_fingerprint,chunk_policy_fingerprint,formatter_fingerprint,attachment_context_fingerprint,attachment_id,input_count,created_at,admission_origin FROM embedding_input_generations WHERE generation_id=?`, generationID, checksum, record.InputGeneration.ID)
 		require.NoError(t, err)
 		_, err = tx.ExecContext(t.Context(), `INSERT INTO embedding_generation_inputs SELECT ?,input_id,input_order,rendered_checksum FROM embedding_generation_inputs WHERE generation_id=?`, generationID, record.InputGeneration.ID)
 		require.NoError(t, err)

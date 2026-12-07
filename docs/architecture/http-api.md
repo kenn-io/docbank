@@ -562,8 +562,18 @@ have separate grant records that are approved together, and consent is not
 limited to the document used for preview. The daemon uses the `daemon:operator`
 principal and `document-processing` scope for these routes.
 
+For a watch-routed profile with a rendition and text-chunk embeddings,
+`POST /processing/plans` also returns `watch_embedding_consent` with its own
+`fingerprint`, `state`, and `scope`. Use that fingerprint as
+`plan_fingerprint` with `watch_embeddings: true` and the same `selector` on
+the grants endpoint. The response includes `watch_embeddings: true`. This
+grant covers automatic embedding of published text from files that current
+watches route to the profile. Build consent covers rendition admission and
+explicit processing as described above.
+
 `POST /processing/consent/revocations` takes no body, returns `revoked_at`, and
-revokes this operator's processing grants across all profiles. Any new grant
+revokes this operator's processing grants across all profiles, including any
+watch grants. Any new grant
 must come from a reviewed plan, and revocation does not delete existing
 derivatives.
 

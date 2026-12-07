@@ -195,12 +195,12 @@ func registerProcessingRoutes(api huma.API, d Deps) {
 		grant, err := d.Processing.GrantConsent(ctx, processing.ConsentGrantRequest{
 			Selector: processing.Selector{NodeID: input.Body.Selector.NodeID,
 				ContentVersionID: input.Body.Selector.ContentVersionID, Profile: input.Body.Selector.Profile},
-			PlanFingerprint: input.Body.PlanFingerprint, ExpiresAt: expiresAt})
+			PlanFingerprint: input.Body.PlanFingerprint, ExpiresAt: expiresAt, WatchEmbeddings: input.Body.WatchEmbeddings})
 		if err != nil {
 			return nil, fromProcessingError(err)
 		}
 		result := ProcessingConsentGrant{PlanFingerprint: grant.PlanFingerprint,
-			ProfileFingerprint: grant.ProfileFingerprint}
+			ProfileFingerprint: grant.ProfileFingerprint, WatchEmbeddings: grant.WatchEmbeddings}
 		if grant.ExpiresAt != nil {
 			result.ExpiresAt = grant.ExpiresAt.UTC().Format(time.RFC3339Nano)
 		}
@@ -798,6 +798,11 @@ func fromProcessingPlan(plan processing.Plan) ProcessingPlan {
 			ProviderCalls: plan.Estimate.ProviderCalls, VectorSpaces: plan.Estimate.VectorSpaces,
 			Scope: plan.Estimate.Scope},
 		Flow: make([]ProcessingFlowHop, len(plan.Flow))}
+	if watch := plan.WatchEmbeddingConsent; watch != nil {
+		result.WatchEmbeddingConsent = &WatchEmbeddingConsentPlan{
+			Fingerprint: watch.Fingerprint, State: watch.State, Scope: watch.Scope,
+		}
+	}
 	for index, hop := range plan.Flow {
 		result.Flow[index] = ProcessingFlowHop{Capability: hop.Capability,
 			ProviderID: hop.ProviderID, TrustBoundary: hop.TrustBoundary,
@@ -817,6 +822,9 @@ func fromProcessingPlan(plan processing.Plan) ProcessingPlan {
 func fromProcessingError(err error) error {
 	if restart, ok := errors.AsType[*embedlocal.RestartRequiredError](err); ok {
 		return NewError(http.StatusConflict, "embedding_restart_required", restart.Error())
+	}
+	if errors.Is(err, processing.ErrWatchEmbeddingsUnavailable) {
+		return NewError(http.StatusUnprocessableEntity, "watch_embeddings_unavailable", processing.ErrWatchEmbeddingsUnavailable.Error())
 	}
 	if retained, ok := errors.AsType[*processing.LocalTextRetainedError](err); ok {
 		return NewError(http.StatusUnprocessableEntity, "processing_profile_unavailable", retained.Error())
