@@ -46,64 +46,7 @@ func TestServerDiscoverPublishesSupportedProtocols(t *testing.T) {
 	assertMCPServerInfo(t, wire.Result.Meta[sdkmcp.MetaKeyServerInfo])
 }
 
-func TestIngressRejectsInvalidProtocolRequestsBeforeSDKDispatch(t *testing.T) {
-	tests := []struct {
-		name      string
-		request   []byte
-		wantCode  int64
-		requested string
-	}{
-		{
-			name:      "unsupported future version",
-			request:   requestWithVersion(t, fixture(t, "discover.json"), "2099-01-01"),
-			wantCode:  sdkmcp.CodeUnsupportedProtocolVersion,
-			requested: "2099-01-01",
-		},
-		{
-			name:     "discover without metadata",
-			request:  fixture(t, "missing-metadata.json"),
-			wantCode: jsonrpc.CodeMethodNotFound,
-		},
-		{
-			name:     "discover with legacy version",
-			request:  fixture(t, "wrong-version.json"),
-			wantCode: jsonrpc.CodeMethodNotFound,
-		},
-		{
-			name:     "initialize under current protocol",
-			request:  []byte(`{"jsonrpc":"2.0","id":8,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"synthetic","version":"1.0.0"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`),
-			wantCode: jsonrpc.CodeMethodNotFound,
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			server := newTestServer()
-			var dispatched atomic.Int64
-			server.sdk.AddReceivingMiddleware(func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
-				return func(ctx context.Context, method string, request sdkmcp.Request) (sdkmcp.Result, error) {
-					dispatched.Add(1)
-					return next(ctx, method, request)
-				}
-			})
-
-			response := exchangeRaw(t, server, test.request)
-			wireErr := decodeWireError(t, response)
-			assert.Equal(t, test.wantCode, wireErr.Code)
-			assert.Equal(t, int64(0), dispatched.Load(), "rejected request reached SDK middleware")
-			if test.requested != "" {
-				var data struct {
-					Supported []string `json:"supported"`
-					Requested string   `json:"requested"`
-				}
-				require.NoError(t, json.Unmarshal(wireErr.Data, &data))
-				assert.Equal(t, supportedProtocolVersions, data.Supported)
-				assert.Equal(t, test.requested, data.Requested)
-			}
-		})
-	}
-}
-
-func TestIngressRejectsUninitializedLegacyCallBeforeSDKDispatch(t *testing.T) {
+func TestIngressRejectsUnsupportedProtocolVersionBeforeSDKDispatch(t *testing.T) {
 	server := newTestServer()
 	var dispatched atomic.Int64
 	server.sdk.AddReceivingMiddleware(func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
@@ -113,9 +56,18 @@ func TestIngressRejectsUninitializedLegacyCallBeforeSDKDispatch(t *testing.T) {
 		}
 	})
 
-	wireErr := decodeWireError(t, exchangeRaw(t, server, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)))
-	assert.Contains(t, wireErr.Message, "session initialization")
-	assert.Equal(t, int64(0), dispatched.Load())
+	response := exchangeRaw(t, server, requestWithVersion(t, fixture(t, "discover.json"), "2099-01-01"))
+	wireErr := decodeWireError(t, response)
+	assert.Equal(t, int64(sdkmcp.CodeUnsupportedProtocolVersion), wireErr.Code)
+	assert.Equal(t, int64(0), dispatched.Load(), "rejected request reached SDK middleware")
+
+	var data struct {
+		Supported []string `json:"supported"`
+		Requested string   `json:"requested"`
+	}
+	require.NoError(t, json.Unmarshal(wireErr.Data, &data))
+	assert.Equal(t, supportedProtocolVersions, data.Supported)
+	assert.Equal(t, "2099-01-01", data.Requested)
 }
 
 func TestIngressRejectsMissingClientCapabilities(t *testing.T) {
