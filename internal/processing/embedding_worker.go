@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 	"net"
-	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -348,16 +347,9 @@ func (holds *embeddingAuthorizationHolds) credentialForBinding(binding document.
 
 func (holds *embeddingAuthorizationHolds) registerEndpoint(descriptor, endpoint string) {
 	holds.mu.Lock()
-	parsed, err := url.Parse(endpoint)
-	if err == nil && ((parsed.Scheme == "https" && parsed.Port() == "443") || (parsed.Scheme == "http" && parsed.Port() == "80")) {
-		host := parsed.Hostname()
-		if strings.Contains(host, ":") {
-			host = "[" + host + "]"
-		}
-		parsed.Host = host
-		endpoint = parsed.String()
+	if holds.endpointRefs[descriptor] == 0 {
+		holds.endpoints[descriptor] = endpoint
 	}
-	holds.endpoints[descriptor] = endpoint
 	holds.endpointRefs[descriptor]++
 	holds.mu.Unlock()
 }
