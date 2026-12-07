@@ -353,7 +353,8 @@ func TestMatchRanksPagesAndLimit(t *testing.T) {
 		}
 		raw = strings.Replace(raw, "state: draft", "state: approved\napproved_hash: "+card.Hash(), 1)
 		sum := sha256.Sum256([]byte(raw))
-		name := map[int64]string{1: "d.md", 2: "b.md", 3: "c.md", 4: "a.md"}[id]
+		// Path order opposes relevance: only score, then phrasing count, then path yields [4, 2, 3].
+		name := map[int64]string{1: "a.md", 2: "d.md", 3: "b.md", 4: "c.md"}[id]
 		cards[id] = fixture{api.Node{ID: id, Kind: "file", Path: "/answer-cards/" + name, CurrentVersionID: fmt.Sprintf("00000000-0000-4000-8000-%012d", id+10), BlobHash: hex.EncodeToString(sum[:]), Size: int64(len(raw))}, []byte(raw)}
 	}
 	pages := 0
@@ -367,7 +368,7 @@ func TestMatchRanksPagesAndLimit(t *testing.T) {
 			ids := []int64{1, 3}
 			next := "next"
 			if r.URL.Query().Get("cursor") == "next" {
-				ids = []int64{2, 4}
+				ids = []int64{4, 2}
 				next = ""
 			}
 			items := []api.DocumentSummary{}
