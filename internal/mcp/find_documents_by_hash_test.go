@@ -143,8 +143,16 @@ func TestMCPFindDocumentsByHash(t *testing.T) {
 	require.EqualValues(t, selected.Size, item["size"])
 	require.Equal(t, selected.SHA256, item["blob_hash"])
 
-	out = exportCall(t, server, "find_documents_by_hash", map[string]any{"sha256": selected.SHA256, "size": 0})
-	require.Empty(t, out["items"])
+	// A size mismatch is an empty page, not a tool error.
+	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
+		"name": "find_documents_by_hash", "arguments": map[string]any{"sha256": selected.SHA256, "size": 0},
+	})))
+	require.NotEqual(t, true, result["isError"], "a size mismatch must not be a tool error")
+	out = objectField(t, result, "structuredContent")
+	items, ok = out["items"].([]any)
+	require.True(t, ok, "items must be an array")
+	require.EqualValues(t, 0, out["total"])
+	require.Empty(t, items)
 }
 
 func TestMCPFindDocumentsByHashPagesLongPaths(t *testing.T) {
