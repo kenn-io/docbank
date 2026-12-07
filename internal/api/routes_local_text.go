@@ -92,6 +92,27 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			}
 			return &output{Body: fromLocalTextPlan(plan)}, nil
 		})
+	type lanesOutput struct {
+		Body struct {
+			Lanes  []processing.LocalTextLane `json:"lanes"`
+			Reason string                     `json:"reason,omitempty"`
+		}
+	}
+	huma.Register(api, huma.Operation{OperationID: "reportLocalTextLanes", Method: http.MethodPost,
+		Path: "/api/v1/processing/local/lanes", Summary: "Report embedding lane moves"},
+		func(ctx context.Context, input *planInput) (*lanesOutput, error) {
+			if d.LocalText == nil {
+				return nil, processingUnavailable()
+			}
+			report, err := d.LocalText.ReportLanes(ctx, processing.LocalTextTarget{Server: input.Body.Server, EmbeddingServer: input.Body.EmbeddingServer, EmbeddingModel: input.Body.EmbeddingModel, EmbeddingDimensions: input.Body.EmbeddingDimensions})
+			if err != nil {
+				return nil, fromProcessingError(err)
+			}
+			out := &lanesOutput{}
+			out.Body.Lanes = report.Lanes
+			out.Body.Reason = report.Reason
+			return out, nil
+		})
 	type applyInput struct{ Body LocalTextApplyRequest }
 	huma.Register(api, huma.Operation{OperationID: "applyLocalText", Method: http.MethodPost,
 		Path: "/api/v1/processing/local/setup", Summary: "Approve vault-wide and ongoing text indexing"},

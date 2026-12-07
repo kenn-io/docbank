@@ -46,7 +46,7 @@ import (
 )
 
 func TestLocalTextServerMediaEligibility(t *testing.T) {
-	for _, name := range []string{"text-only", "kit"} {
+	for _, name := range []string{"text-only", "kit", "unsupported-input"} {
 		t.Run(name, func(t *testing.T) {
 			cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
 			cfg = addSyntheticVoyageMedia(t, t.TempDir(), cfg)
@@ -58,11 +58,24 @@ func TestLocalTextServerMediaEligibility(t *testing.T) {
 				cfg.EmbeddingProfiles["media"] = media
 			case "text-only":
 				target.EmbeddingModel = "text-model"
+			case "unsupported-input":
+				profile := cfg.EmbeddingProfiles["media"]
+				profile.InputKind = string(document.EmbeddingInputImage)
+				profile.Runtime.AdapterContract = bridgeEmbeddingAdapterV2
+				profile.Runtime.Endpoint = "http://127.0.0.1:12345"
+				profile.Runtime.CapabilityManifest = ""
+				cfg.EmbeddingProfiles["media"] = profile
+				require.NoError(t, cfg.Validate())
 			}
 			candidate, retained, err := localTextServerCandidateWithBindings(cfg, target, "photos", nil)
 			if name == "text-only" {
 				require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
-				require.Contains(t, retained, "photos: Voyage media stays with its provider for this text-only model")
+				require.Contains(t, retained, processing.LocalTextRetained{Binding: "media", Reason: "Voyage media stays with its provider for this text-only model"})
+				return
+			}
+			if name == "unsupported-input" {
+				require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
+				require.Contains(t, retained, processing.LocalTextRetained{Binding: "media", Reason: "image input stays with its provider because the embedding server switch does not support it"})
 				return
 			}
 			require.NoError(t, err)
@@ -91,13 +104,13 @@ func TestLocalTextServerRetainsContextualText(t *testing.T) {
 	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
 	_, retained, err := localTextServerCandidateWithBindings(cfg, target, "private-text", nil)
 	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
-	require.Contains(t, retained, "private-text: contextual text stays with its provider")
+	require.Contains(t, retained, processing.LocalTextRetained{Binding: "voyage-text", Reason: "contextual text stays with its provider"})
 }
 
 func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 	restore := func(choice config.LocalTextConfig) map[string]processing.LocalTextTarget {
 		seen := map[string]processing.LocalTextTarget{}
-		_, _ = restoreLocalTextTargets(config.Config{}, map[string]processing.ProfileConfig{}, choice, func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
+		_, _ = restoreLocalTextTargets(config.Config{}, map[string]processing.ProfileConfig{}, choice, func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []processing.LocalTextRetained, error) {
 			seen[name] = target
 			return nil, config.Config{}, nil, errors.New("synthetic projection")
 		}, slog.New(slog.DiscardHandler))
@@ -156,7 +169,7 @@ func TestLocalTextServerClearsRemovedMediaBindings(t *testing.T) {
 	_, err := cfg.ProcessingProfile("photos")
 	require.NoError(t, err)
 	var restart atomic.Bool
-	save := localTextSaveTarget(root, &restart, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []string, error) {
+	save := localTextSaveTarget(root, &restart, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
 		return localTextServerCandidateWithRetainedMedia(cfg, choice, target, name)
 	})
 	target := processing.LocalTextTarget{EmbeddingServer: "http://server-b.example/v1", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}
@@ -179,7 +192,7 @@ func TestLocalTextServerFailedRestoreRemovesOriginalProfile(t *testing.T) {
 	require.NoError(t, err)
 	choice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"photos": {Target: config.LocalTextServer{Server: "http://server.example/v1", Model: "gemini-embedding-2", Dimensions: 2}, Bindings: map[string]string{"media": "media-kit"}}}}
 	profiles := map[string]processing.ProfileConfig{"photos": {}}
-	_, selected := restoreLocalTextTargets(cfg, profiles, choice, func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []string, error) {
+	_, selected := restoreLocalTextTargets(cfg, profiles, choice, func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []processing.LocalTextRetained, error) {
 		candidate, retained, err := localTextServerCandidateWithRetainedMedia(cfg, choice, target, name)
 		return nil, candidate, retained, err
 	}, slog.New(slog.DiscardHandler))
@@ -195,7 +208,7 @@ func TestLocalTextServerBindingCollision(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, candidate.ProcessingProfiles["photos"].Embeddings, "media-kit")
 	require.Equal(t, "media", candidate.EmbeddingProfiles["media-kit"].Runtime.MediaFallbackBinding)
-	require.Contains(t, retained, "photos: "+voyageMediaRetained)
+	require.Contains(t, retained, processing.LocalTextRetained{Binding: "media", Reason: voyageMediaRetained})
 	unrelated := cfg.EmbeddingProfiles["semantic"]
 	cfg.EmbeddingProfiles["media-kit"] = unrelated
 	candidate, _, err = localTextServerCandidateWithBindings(cfg, target, "photos", nil)
@@ -327,6 +340,11 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 		_, err = connection.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: review.Fingerprint}})
 		require.NoError(t, err)
 	}
+	report, err := connection.API().ReportLocalTextLanes(t.Context(), &apiclient.ReportLocalTextLanesRequestOptions{Body: &api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: server.URL + "/api/v1/servers/example", EmbeddingModel: "gemini-embedding-2", EmbeddingDimensions: 2}})
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(report.Lanes, func(lane processing.LocalTextLane) bool {
+		return lane.Profile == "photos" && lane.Binding == "media-kit"
+	}), "report must include the selected Kit media binding")
 	require.NoError(t, connection.Close())
 	output, err := exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", server.URL+"/api/v1/servers/example", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2").CombinedOutput()
 	require.NoError(t, err, string(output))
@@ -706,4 +724,42 @@ func TestSharedEmbeddingServer(t *testing.T) {
 	mu.Unlock()
 	require.Positive(t, newModel)
 	require.True(t, found(), "the existing document is embedded with the new model")
+}
+func TestLocalTextReportCLI(t *testing.T) {
+	t.Run("unavailable", func(t *testing.T) {
+		t.Setenv("DOCBANK_HOME", filepath.Join(t.TempDir(), "absent"))
+		out, err := runCLI(t, "processing", "local", "--dry-run", "--json")
+		require.NoError(t, err)
+		require.JSONEq(t, `{"available":false,"reason":"daemon_unavailable"}`, out)
+		_, err = os.Stat(os.Getenv("DOCBANK_HOME"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+	t.Run("flag pairing", func(t *testing.T) {
+		for _, flag := range []string{"--dry-run", "--json"} {
+			cmd := newProcessingLocalCommand()
+			cmd.SetArgs([]string{flag})
+			require.ErrorContains(t, cmd.Execute(), "must be provided together")
+		}
+	})
+	for _, tc := range []struct{ name, response, want string }{
+		{"running", `{"lanes":[{"profile":"pdf","binding":"chunk","input_kind":"text","provider":"example","model":"model","endpoint":"https://example.com/v1","dimensions":2,"existing":true,"moves":true,"reason":""}]}`, `{"available":true,"lanes":[{"profile":"pdf","binding":"chunk","input_kind":"text","provider":"example","model":"model","endpoint":"https://example.com/v1","dimensions":2,"existing":true,"moves":true,"reason":""}]}`},
+		{"reason passthrough", `{"lanes":[],"reason":"processing profile is not configured"}`, `{"available":true,"lanes":[],"reason":"processing profile is not configured"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/api/v1/processing/local/lanes", r.URL.Path)
+				assert.Equal(t, http.MethodPost, r.Method)
+				var body api.LocalTextPlanRequest
+				if assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
+					assert.Equal(t, api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "https://192.0.2.1/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}, body)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, err := io.WriteString(w, tc.response)
+				assert.NoError(t, err)
+			})
+			out, err := runCLI(t, "processing", "local", "--dry-run", "--json", "--embedding-server", "https://192.0.2.1/v1", "--embedding-model", "model", "--embedding-dimensions", "2")
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, out)
+		})
+	}
 }

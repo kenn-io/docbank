@@ -95,7 +95,7 @@ func TestLocalTextServerProbesMovedBinding(t *testing.T) {
 	saved := false
 	var consent []store.ProviderOperationAuthorizationRequest
 	setup := &LocalTextSetup{Service: original.Service, Selected: "pdf"}
-	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []string, error) {
+	setup.CandidateTarget = func(_ LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
 		profile := original.Service.profiles[name]
 		portable := profile.portable
 		portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
@@ -171,7 +171,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 				saved := false
 				setup := &LocalTextSetup{Service: source, Selected: "pdf"}
 				var consent []store.ProviderOperationAuthorizationRequest
-				setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []string, error) {
+				setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
 					profile := source.profiles["pdf"]
 					portable := profile.portable
 					portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
