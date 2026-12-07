@@ -59,6 +59,8 @@ type hostingService struct {
 	redirect bool
 	// refuseHandshakes answers that many handshakes with 401.
 	refuseHandshakes int
+	// refuseDocuments answers that many document requests with 401.
+	refuseDocuments int
 	// refusals answers that many opens, renewals, and releases with refusal,
 	// "unavailable" unless set.
 	refusals int
@@ -245,6 +247,9 @@ func (s *hostingService) serveMount(w http.ResponseWriter, r *http.Request) {
 	case rest == "/vault" && s.refuseHandshakes > 0:
 		s.refuseHandshakes--
 		problem(http.StatusUnauthorized, "credential_invalid")
+	case rest != "/vault" && s.refuseDocuments > 0:
+		s.refuseDocuments--
+		problem(http.StatusUnauthorized, "credential_invalid")
 	case rest == "/vault":
 		w.Header().Set("Set-Cookie", "service=1")
 		assert.NoError(s.t, json.MarshalWrite(w, map[string]uuid.UUID{"vault_id": served, "vault_uuid": s.vault.VaultUUID}))
@@ -372,14 +377,14 @@ func TestForwarderReplacesACredentialBeforeItExpires(t *testing.T) {
 	require.Equal(t, "Bearer credential-2", service.received[2].Header.Get("Authorization"))
 
 	// The service replaced the credential behind Docbank's back, as another
-	// renewal of the same open would. Docbank renews and the next request works.
+	// renewal of the same open would. Docbank renews and sends the read again.
 	service.mu.Lock()
 	open := service.asked[1].RequestID
 	service.opens[open] = grant{"credential-other", 3, service.opens[open].actions}
 	service.mu.Unlock()
-	requireRefused(t, get(), http.StatusServiceUnavailable, "credential_refused")
 	require.Equal(t, http.StatusOK, get().Code)
 	require.Equal(t, int64(2), service.asked[3].Generation)
+	require.Equal(t, "Bearer credential-3", service.received[3].Header.Get("Authorization"))
 }
 
 func TestForwarderAsksForUploadOnlyWhenAddingDocuments(t *testing.T) {
@@ -482,8 +487,7 @@ func TestForwarderRenewsACredentialTheVaultRefusesAtFirstContact(t *testing.T) {
 	get := func() *httptest.ResponseRecorder {
 		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
 	}
-	requireRefused(t, get(), http.StatusServiceUnavailable, "credential_refused")
-	require.Equal(t, http.StatusOK, get().Code)
+	require.Equal(t, http.StatusOK, get().Code, "Docbank renews and tries the vault again")
 	require.Equal(t, []provider.Operation{"discover", "open", "renew"}, service.operations())
 
 	// Access that ended before first contact is reported as ended, and the
@@ -496,6 +500,62 @@ func TestForwarderRenewsACredentialTheVaultRefusesAtFirstContact(t *testing.T) {
 	requireRefused(t, serve(t, forwarder, http.MethodGet, first, ""), http.StatusForbidden, "access_ended")
 	require.Equal(t, []provider.Operation{"discover", "open", "discover", "open"}, ended.operations())
 	require.NotEqual(t, ended.asked[1].RequestID, ended.asked[3].RequestID)
+}
+
+func TestForwarderSendsARefusedReadOnceMore(t *testing.T) {
+	t.Parallel()
+	service := newHostingService(t)
+	service.approved = true
+	forwarder := service.forwarder(t)
+	get := func() *httptest.ResponseRecorder {
+		return serve(t, forwarder, http.MethodGet, service.path("/api/v1/path?path=/"), "")
+	}
+	require.Equal(t, http.StatusOK, get().Code)
+	refuse := func(times int) {
+		service.mu.Lock()
+		service.refuseDocuments = times
+		service.mu.Unlock()
+	}
+
+	// A read the vault refuses once is renewed and sent again.
+	refuse(1)
+	require.Equal(t, http.StatusOK, get().Code)
+	require.Equal(t, []provider.Operation{"discover", "open", "renew"}, service.operations())
+
+	// A read refused again after the renewal is not sent a third time.
+	refuse(2)
+	requireRefused(t, get(), http.StatusServiceUnavailable, "credential_refused")
+	require.Equal(t, []provider.Operation{"discover", "open", "renew", "renew"}, service.operations())
+
+	// A request with a body is not sent again: its body is already spent.
+	refuse(1)
+	requireRefused(t, serve(t, forwarder, http.MethodPost, service.path("/api/v1/documents/query"), `{"q":"zebra"}`),
+		http.StatusServiceUnavailable, "credential_refused")
+	require.Equal(t, []provider.Operation{"discover", "open", "renew", "renew", "renew"}, service.operations(),
+		"the stale credential is renewed once, for the refused request")
+	service.mu.Lock()
+	served := len(service.received)
+	service.mu.Unlock()
+
+	// The web application's reads get the same single retry.
+	read := func() error {
+		response, err := forwarder.Do(t.Context(), hostedvault.Request{
+			Provider: "work", VaultID: service.vault.ID, Method: http.MethodGet, Path: "/api/v1/path", RawQuery: "path=/",
+		})
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		return err
+	}
+	refuse(1)
+	require.NoError(t, read())
+	refuse(2)
+	refused, ok := errors.AsType[*hostedvault.RefusalError](read())
+	require.True(t, ok)
+	require.Equal(t, "credential_refused", refused.Code)
+	service.mu.Lock()
+	require.Len(t, service.received, served+1, "only the retried read that the vault admitted reached it")
+	service.mu.Unlock()
 }
 
 func TestForwarderEndsAnOpenThroughTheHelperThatMadeIt(t *testing.T) {

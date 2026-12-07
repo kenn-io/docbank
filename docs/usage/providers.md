@@ -181,7 +181,8 @@ Refusals from the daemon are JSON problem documents with `status`, `code`, and
 | `vault_response_invalid` | 502 | The hosted vault returned an unexpected, oversized, or unreadable response. |
 | `content_verification_failed` | 502 | The downloaded bytes did not match the declared SHA-256 digest or size. |
 | `provider_config_invalid` | 503 | Docbank could not read `providers.toml` or found invalid syntax. Fix the file and try again. |
-| `provider_unavailable`, `credential_refused`, `open_replaced` | 503 | Temporary problem. Send the request again. |
+| `provider_unavailable`, `open_replaced` | 503 | Temporary problem. Send the request again. |
+| `credential_refused` | 503 | The hosting service refused Docbank's credential. Docbank renews the credential and sends a read once more before it answers this, so the service refused the renewed credential too, or the request had a body, such as an upload, which Docbank does not send twice. Send the request again. |
 | `hosted_download_busy` | 503 | Four hosted downloads are already running. Wait a moment and try again. |
 | `hosted_staging_full` | 503 | Active hosted downloads fill the 2 GiB staging budget. Wait for them to finish and try again. |
 

@@ -237,7 +237,7 @@ func (f *Forwarder) EnsureAccess(
 	configRevision string,
 	upload bool,
 ) error {
-	_, _, _, err := f.accessChecked(ctx, openKey{provider: providerName, vault: vaultID}, configRevision, upload) //nolint:dogsled // EnsureAccess validates access without exposing credentials.
+	_, _, _, err := f.renewingAccess(ctx, openKey{provider: providerName, vault: vaultID}, configRevision, upload) //nolint:dogsled // EnsureAccess validates access without exposing credentials.
 	return f.normalizeAccessError(ctx, providerName, err)
 }
 
@@ -271,7 +271,21 @@ func (f *Forwarder) Do(ctx context.Context, req Request) (*http.Response, error)
 	if !strings.HasPrefix(req.Path, "/api/v1/") {
 		return nil, refuse(http.StatusBadRequest, "validation", "Hosted vault request path must start with /api/v1/")
 	}
-	open, openReq, access, err := f.accessChecked(
+	// A read carries no body, so one the vault refuses for its credential is
+	// sent once more with a renewed credential.
+	retry := req.Body == nil && (req.Method == http.MethodGet || req.Method == http.MethodHead)
+	for {
+		response, err := f.do(ctx, req)
+		if refused, ok := errors.AsType[*RefusalError](err); ok && refused.Code == "credential_refused" && retry {
+			retry = false
+			continue
+		}
+		return response, err
+	}
+}
+
+func (f *Forwarder) do(ctx context.Context, req Request) (*http.Response, error) {
+	open, openReq, access, err := f.renewingAccess(
 		ctx,
 		openKey{provider: req.Provider, vault: req.VaultID},
 		req.ConfigRevision,
