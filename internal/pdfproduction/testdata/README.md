@@ -33,3 +33,8 @@ Playwright's Chromium (`page.pdf`, one-inch margins) from two paragraphs of
 with `Identity-H` encoding, so no qualified font proof applies and kerned or
 antialiased letters reach into neighboring spaces. Liberation fonts are licensed
 under the SIL Open Font License, which permits embedding.
+
+`chromium-dejavu-sans-ligature.pdf` is the same page printed in 12-point DejaVu
+Sans. Chromium draws "ffi" in "office" as one glyph mapped to U+FB03 and records
+the letters in `/ActualText`. DejaVu fonts are licensed under the Bitstream Vera
+license, which permits embedding.

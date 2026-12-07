@@ -215,8 +215,8 @@ creates no retained job or output PDF.
 
 Not in the latest release yet: PDFs printed from a browser no longer report a
 gap at every space whose box catches ink from the letter beside it, so you can
-mask a single word. Fonts that draw `ffi` and similar ligatures as one glyph
-still leave a gap at each ligature.
+mask a single word. Ligatures such as "ffi" that a browser draws as one glyph
+are accepted when the font's own text for the glyph spells the same letters.
 
 The entire PDF must fit within 64 MiB and 16 pages. Retained evidence is capped
 at 8 MiB and the full result at 15 MiB. Preparation work has a 60-second request
