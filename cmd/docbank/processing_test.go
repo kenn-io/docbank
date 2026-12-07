@@ -23,6 +23,47 @@ import (
 
 const processingTestVersionID = "123e4567-e89b-42d3-a456-426614174000"
 
+func TestProcessingCLIWatchEmbeddingConsent(t *testing.T) {
+	watchFingerprint := strings.Repeat("a", 64)
+	selector := api.ProcessingSelector{NodeID: 42, ContentVersionID: processingTestVersionID, Profile: "asr"}
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/nodes/42":
+			assert.NoError(t, json.MarshalWrite(w, api.Node{
+				ID: 42, Kind: "file", CurrentVersionID: processingTestVersionID,
+			}))
+		case "POST /api/v1/processing/plans":
+			assert.NoError(t, json.MarshalWrite(w, api.ProcessingPlan{
+				Selector: selector, Fingerprint: strings.Repeat("b", 64),
+				WatchEmbeddingConsent: &api.WatchEmbeddingConsentPlan{
+					Fingerprint: watchFingerprint, State: "required", Scope: "Published transcripts from routed watches",
+				},
+			}))
+		case "POST /api/v1/processing/consent/grants":
+			var request api.ProcessingConsentGrantRequest
+			assert.NoError(t, json.UnmarshalRead(r.Body, &request))
+			assert.Equal(t, api.ProcessingConsentGrantRequest{
+				Selector: selector, PlanFingerprint: watchFingerprint, WatchEmbeddings: true,
+			}, request)
+			assert.NoError(t, json.MarshalWrite(w, api.ProcessingConsentGrant{PlanFingerprint: watchFingerprint, WatchEmbeddings: true}))
+		default:
+			t.Errorf("unexpected CLI request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	out, err := runCLI(t, "processing", "plan", "id:42", "--profile", "asr")
+	require.NoError(t, err)
+	require.Contains(t, out, watchFingerprint)
+	require.Contains(t, out, "Published transcripts from routed watches")
+	args := []string{"processing", "consent-watch-embeddings", "id:42", "--profile", "asr", "--plan-fingerprint", watchFingerprint}
+	_, err = runCLI(t, args...)
+	require.ErrorContains(t, err, "--consent is required")
+	out, err = runCLI(t, append(args, "--consent")...)
+	require.NoError(t, err)
+	require.Contains(t, out, "Automatic watch text-chunk embedding consent granted for asr")
+}
+
 func TestProcessingCLIProfilesPlanBuildAndStatus(t *testing.T) {
 	jobID := strings.Repeat("a", 64)
 	profileFingerprint := strings.Repeat("b", 64)

@@ -300,6 +300,9 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	rec.Metadata[metaProtocolVersion] = "136" // Before selected semantic search.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 136 daemons without selected semantic search must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 136 daemons")
+	rec.Metadata[metaProtocolVersion] = "139" // Before watch embedding consent.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 139 daemons without watch embedding consent must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 139 daemons")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
 	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"

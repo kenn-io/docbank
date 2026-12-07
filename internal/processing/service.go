@@ -116,6 +116,7 @@ type ServiceConfig struct {
 	MediaOrigins       map[string]MediaOriginPolicy
 	MediaOriginProbes  map[string]MediaOriginProbe
 	MediaTokenKey      [32]byte
+	WatchProfiles      []string
 }
 
 type configuredProfile struct {
@@ -186,6 +187,7 @@ type Service struct {
 
 	faceSuggestionsSignature string
 	faceSuggestionsPending   *faceSuggestionPass
+	watchEmbeddingProfiles   map[string]struct{}
 }
 
 type mediaOriginObservation struct {
@@ -278,10 +280,17 @@ type Plan struct {
 	// eligible or the profile has no rendition. Plan sets it after computing the
 	// fingerprint, and omitzero keeps the empty value out of that encoding, so
 	// plan fingerprints match those computed before this field existed.
-	RenditionIneligibleReason string `json:",omitzero"`
+	RenditionIneligibleReason string                     `json:",omitzero"`
+	WatchEmbeddingConsent     *WatchEmbeddingConsentPlan `json:",omitzero"`
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly bool }
+type WatchEmbeddingConsentPlan struct {
+	Fingerprint string
+	State       string
+	Scope       string
+}
+
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks bool }
 
 type pdfPasswordKey struct{}
 
@@ -294,12 +303,14 @@ type StartRequest struct {
 }
 
 type ConsentGrantRequest struct {
+	WatchEmbeddings bool
 	Selector        Selector
 	PlanFingerprint string
 	ExpiresAt       *time.Time
 }
 
 type ConsentGrant struct {
+	WatchEmbeddings    bool
 	PlanFingerprint    string
 	ProfileFingerprint string
 	ExpiresAt          *time.Time
@@ -683,6 +694,13 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			service.visionLocks[id] = make(chan struct{}, 1)
 		}
 	}
+	service.watchEmbeddingProfiles = make(map[string]struct{}, len(config.WatchProfiles))
+	for _, name := range config.WatchProfiles {
+		profile := service.profiles[name]
+		if profile.portable.Rendition != nil && slices.ContainsFunc(profile.portable.Embeddings, isChunkEmbedding) {
+			service.watchEmbeddingProfiles[profile.record.Fingerprint] = struct{}{}
+		}
+	}
 	descriptors := make([]document.RenditionDescriptor, 0, len(registeredRenditions))
 	for _, provider := range registeredRenditions {
 		descriptors = append(descriptors, provider.Descriptor())
@@ -813,6 +831,17 @@ func (service *Service) Plan(ctx context.Context, selector Selector) (Plan, erro
 		}
 	}
 	plan.ConsentRequired = plan.ConsentState != "active"
+	if service.canGrantWatchEmbeddingConsent(profile) {
+		_, err := service.authorizeWatchEmbeddings(ctx, profile)
+		state, err := processingConsentState(err)
+		if err != nil {
+			return Plan{}, err
+		}
+		plan.WatchEmbeddingConsent = &WatchEmbeddingConsentPlan{
+			Fingerprint: watchEmbeddingConsentFingerprint(plan.Fingerprint), State: state,
+			Scope: "Send text chunks from published renditions of current files imported by watches that route to this profile to its text-chunk embedding providers.",
+		}
+	}
 	return plan, nil
 }
 
@@ -1097,17 +1126,29 @@ func (service *Service) GrantConsent(ctx context.Context, request ConsentGrantRe
 	if err != nil {
 		return ConsentGrant{}, err
 	}
-	if request.PlanFingerprint == "" || request.PlanFingerprint != plan.Fingerprint {
+	fingerprint := plan.Fingerprint
+	if request.WatchEmbeddings {
+		if !service.canGrantWatchEmbeddingConsent(profile) {
+			return ConsentGrant{}, ErrWatchEmbeddingsUnavailable
+		}
+		fingerprint = watchEmbeddingConsentFingerprint(fingerprint)
+	}
+	if request.PlanFingerprint == "" || request.PlanFingerprint != fingerprint {
 		return ConsentGrant{}, ErrPlanChanged
 	}
 	if request.ExpiresAt != nil && !request.ExpiresAt.After(service.clock()) {
 		return ConsentGrant{}, fmt.Errorf("%w: expiry must be in the future", ErrInvalidConsentExpiry)
 	}
-	if err := service.grantProfileConsent(ctx, profile, request.ExpiresAt); err != nil {
+	if request.WatchEmbeddings {
+		err = service.grantWatchEmbeddingConsent(ctx, profile, request.ExpiresAt)
+	} else {
+		err = service.grantProfileConsent(ctx, profile, request.ExpiresAt)
+	}
+	if err != nil {
 		return ConsentGrant{}, err
 	}
-	return ConsentGrant{PlanFingerprint: plan.Fingerprint, ProfileFingerprint: profile.record.Fingerprint,
-		ExpiresAt: request.ExpiresAt}, nil
+	return ConsentGrant{PlanFingerprint: fingerprint, ProfileFingerprint: profile.record.Fingerprint,
+		ExpiresAt: request.ExpiresAt, WatchEmbeddings: request.WatchEmbeddings}, nil
 }
 
 func (service *Service) RevokeConsent(ctx context.Context) (ConsentRevocation, error) {
@@ -1252,11 +1293,7 @@ func (service *Service) profileConsentRequests(profile configuredProfile) []stor
 		requests = append(requests, service.renditionConsentRequest(profile))
 	}
 	for _, binding := range profile.portable.Embeddings {
-		request := store.ProviderOperationAuthorizationRequest{
-			Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint,
-			DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{string(binding.InputKind)},
-			RetainedArtifactClasses: []string{"embedding_vector_set"},
-		}
+		request := embeddingConsentRequest(profile, binding, service.principal, service.scope, false)
 		requests = append(requests, request)
 		if profile.embedders[binding.Name].Descriptor().SupportsTextQuery {
 			request.InputClasses = []string{"query_text"}
@@ -1288,7 +1325,10 @@ func (service *Service) grantProfileConsentUngated(ctx context.Context, profile 
 }
 
 func (service *Service) profileConsentGrants(profile configuredProfile, expiresAt *time.Time) []store.ProcessingConsentGrantRequest {
-	requests := service.profileConsentRequests(profile)
+	return processingConsentGrants(service.profileConsentRequests(profile), expiresAt)
+}
+
+func processingConsentGrants(requests []store.ProviderOperationAuthorizationRequest, expiresAt *time.Time) []store.ProcessingConsentGrantRequest {
 	grants := make([]store.ProcessingConsentGrantRequest, len(requests))
 	for index, request := range requests {
 		grants[index] = store.ProcessingConsentGrantRequest{
@@ -1498,9 +1538,14 @@ func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerp
 	return status, nil
 }
 
+func embeddingJobSatisfied(job store.EmbeddingJobStatus) bool {
+	return job.Satisfied && (job.State == statusQueued || job.State == "retry_wait" || job.State == "running" ||
+		(job.State == statusFailed && job.FailureCode == store.EmbeddingFailureProviderUnavailable))
+}
+
 func selectedMediaJobs(profile document.ProcessingProfileV1, jobID string, jobs []store.EmbeddingJobStatus) []store.EmbeddingJobStatus {
 	for _, job := range jobs {
-		if job.ID != jobID || job.State != statusCompleted {
+		if job.ID != jobID || (job.State != statusCompleted && !embeddingJobSatisfied(job)) {
 			continue
 		}
 		for _, binding := range profile.Embeddings {
@@ -1564,18 +1609,21 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 	}
 	for index, embedding := range embeddings {
 		status.EmbeddingJobIDs[index] = embedding.ID
-		if embedding.State == "completed" {
+		if embedding.State == statusCompleted || embeddingJobSatisfied(embedding) {
 			status.CompletedBindings++
 		}
 	}
 	if rendition != nil && rendition.State != store.RenditionJobCompleted {
 		return status
 	}
-	for _, wanted := range []string{"failed", "abandoned", "retry_wait", "running", "queued", "partial"} {
+	for _, wanted := range []string{statusFailed, statusAbandoned, "retry_wait", "running", statusQueued, statusPartial} {
 		for _, embedding := range embeddings {
 			state := embedding.State
-			if embedding.Activation == document.EmbeddingOptional && (state == "failed" || state == "abandoned") {
-				state = "partial"
+			if embeddingJobSatisfied(embedding) {
+				state = statusCompleted
+			}
+			if embedding.Activation == document.EmbeddingOptional && (state == statusFailed || state == statusAbandoned) {
+				state = statusPartial
 			}
 			if state == wanted {
 				status.State, status.Phase = state, "embedding"
@@ -1585,7 +1633,7 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 		}
 	}
 	for _, embedding := range embeddings {
-		if embedding.State != "completed" {
+		if embedding.State != statusCompleted && !embeddingJobSatisfied(embedding) {
 			status.State, status.Phase = embedding.State, "embedding"
 			status.FailureCode = string(embedding.FailureCode)
 			return status
@@ -2041,7 +2089,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		if options.directOnly && binding.InputKind != document.EmbeddingInputOriginalFile {
 			continue
 		}
-		if skipped[binding.Name] {
+		if skipped[binding.Name] || options.watchChunks && !isChunkEmbedding(binding) {
 			continue
 		}
 		var generation store.EmbeddingInputGenerationRecord
@@ -2069,9 +2117,13 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		default:
 			return jobIDs, fmt.Errorf("embedding binding %q has an unsupported input kind", binding.Name)
 		}
-		authorization := store.ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
-			ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
-			InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"}}
+		if binding.InputKind == document.EmbeddingInputRenditionChunk {
+			generation.AdmissionOrigin = store.EmbeddingAdmissionOriginExplicit
+			if options.watchChunks {
+				generation.AdmissionOrigin = store.EmbeddingAdmissionOriginAutomaticWatch
+			}
+		}
+		authorization := embeddingConsentRequest(profile, binding, principal, scope, options.watchChunks)
 		var admitted store.ProviderOperationAuthorization
 		if consentSetGrantID == "" {
 			admitted, err = service.catalog.AuthorizeProviderOperation(ctx, authorization)
@@ -2147,10 +2199,8 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			if status.State == "failed" && status.FailureCode == store.EmbeddingFailureAuthorization {
 				// Provider credentials and consent share a durable failure category.
 				// Preserve provider partial results when this binding still has consent.
-				_, consentErr := service.catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{
-					Principal: principal, Scope: scope, ProfileFingerprint: profile.record.Fingerprint,
-					DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{string(binding.InputKind)},
-					RetainedArtifactClasses: []string{"embedding_vector_set"}})
+				_, consentErr := service.catalog.AuthorizeProviderOperation(ctx,
+					embeddingConsentRequest(profile, binding, principal, scope, options.watchChunks))
 				if consentErr != nil {
 					return jobIDs, consentErr
 				}
@@ -2158,9 +2208,9 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 					heldErr = ErrEmbeddingAuthorizationHeld
 				}
 			}
-			if status.State == "completed" || status.State == "failed" ||
+			if status.State == statusCompleted || embeddingJobSatisfied(status) || status.State == statusFailed ||
 				(status.State == "retry_wait" && status.FailureCode == store.EmbeddingFailureProviderUnavailable && status.ClaimCount >= store.EmbeddingJobMaxClaims) {
-				if status.State == "completed" {
+				if status.State == statusCompleted || embeddingJobSatisfied(status) {
 					vectorSpaces = append(vectorSpaces, profile.vectorSpaces[binding.Name])
 				}
 				break

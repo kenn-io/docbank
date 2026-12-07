@@ -230,7 +230,7 @@ func findPeopleSchemas() (schema, schema) {
 func personSchemaProperties() schema {
 	return schema{
 		personIDField: uuidSchema(), "display_name": stringSchema(document.MaxPersonDisplayNameBytes), "origin": stringSchema(64),
-		"state": stringSchema(64), schemaRevisionField: integerSchema(1, 0), "created_at": dateTimeSchema(),
+		schemaStateField: stringSchema(64), schemaRevisionField: integerSchema(1, 0), "created_at": dateTimeSchema(),
 		"updated_at": dateTimeSchema(), "reached_through_person_id": uuidSchema(),
 	}
 }
@@ -889,6 +889,11 @@ func getProcessingPlanSchemas() (schema, schema) {
 		"consent_state":               enumSchema("active", "required", "expired", "revoked"),
 		"backup_consequence":          stringSchema(4096),
 		"rendition_ineligible_reason": stringSchema(64),
+		"watch_embedding_consent": objectSchema(schema{
+			"fingerprint": sha256Schema(),
+			"state":       enumSchema("active", "required", "expired", "revoked"),
+			"scope":       stringSchema(256),
+		}, "fingerprint", "state"),
 	}), cacheRequired("fingerprint", "vault_uid", "selector", "profile_fingerprint", "flow", "disclosed_classes",
 		"retained_classes", "estimate", "consent_required", "consent_state", "backup_consequence")...)
 	return input, output

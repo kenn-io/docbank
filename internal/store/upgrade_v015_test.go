@@ -697,6 +697,14 @@ func TestUpgradeReleasedV0150KeepsFailedEmbeddingJobs(t *testing.T) {
 				return result
 			}
 			reconcile(legacy)
+			var legacyMetadata bytes.Buffer
+			tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+			require.NoError(t, err)
+			err = exportEmbeddingGenerations(ctx, tx, newMetadataJSONWriter(&legacyMetadata))
+			require.NoError(t, errors.Join(err, tx.Rollback()),
+				"released SQLite metadata without admission_origin remains exportable")
+			assert.NotContains(t, legacyMetadata.String(), `"admission_origin"`,
+				"old layouts omit the field so current import defaults its origin")
 			var released strings.Builder
 			dumpReleasedTable(t, db, "embedding_jobs", &released)
 			require.NoError(t, db.Close())

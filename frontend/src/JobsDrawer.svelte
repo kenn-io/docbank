@@ -260,6 +260,7 @@
           <section class="job" aria-label={lane.title}>
             <div class="job-row">
               <strong class="job-name">{lane.title}</strong>
+              {#if lane.description}<span class="muted">{lane.description}</span>{/if}
               {#if state !== "Running"}{@render laneStateText(state)}{/if}
               <div class="controls">
                 {@render laneControls(lane)}
@@ -343,6 +344,7 @@
               <tr>
                 <th scope="row"
                   >{lane.title}
+                  {#if lane.description}<span class="muted">{lane.description}</span>{/if}
                   {#if processing}
                     {@render processingStatus(processing)}
                   {/if}

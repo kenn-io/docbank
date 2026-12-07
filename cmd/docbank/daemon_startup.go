@@ -366,14 +366,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 
 	for _, watch := range cfg.Watches {
-		names := []string{watch.Profile}
-		for _, family := range slices.Sorted(maps.Keys(watch.Profiles)) {
-			names = append(names, watch.Profiles[family])
-		}
-		for _, name := range names {
-			if name == "" {
-				continue
-			}
+		for _, name := range watchProfileNames([]config.WatchConfig{watch}) {
 			if _, ok := processingProfiles[name]; !ok {
 				return nil, fmt.Errorf("watch %q profile %q has no executable runtime", watch.Name, name)
 			}
@@ -421,8 +414,10 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("configuring media origins: %w", err)
 	}
+	watchProfiles := watchProfileNames(cfg.Watches)
 	processingService, err := processing.NewService(sigCtx, processing.ServiceConfig{
 		Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: processingProfiles,
+		WatchProfiles:     watchProfiles,
 		RenditionRuntimes: runtimeRegistry,
 		Principal:         "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(),
 		Lifecycle:     sigCtx,
@@ -776,6 +771,14 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil, err
 		}
 	}
+	for _, name := range watchProfiles {
+		coveredByLocalText := name == choice.Profile || slices.Contains(selectedProfiles, name)
+		if setup := processingService.WatchEmbeddings(name, cfg.Watches, coveredByLocalText); setup != nil {
+			if err := jobSupervisor.StartWorker("embed:watch:"+name, func(ctx context.Context) error { return setup.Backfill(ctx, logger) }); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	return vault, nil
 }
@@ -800,4 +803,20 @@ func startRenditionWorker(
 		return fmt.Errorf("starting rendition worker: %w", err)
 	}
 	return nil
+}
+
+// watchProfileNames returns the effective routed profiles once, in stable order.
+func watchProfileNames(watches []config.WatchConfig) []string {
+	names := make(map[string]bool)
+	for _, watch := range watches {
+		if watch.Profile != "" {
+			names[watch.Profile] = true
+		}
+		for _, name := range watch.Profiles {
+			if name != "" {
+				names[name] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
 }

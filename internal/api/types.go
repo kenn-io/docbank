@@ -107,7 +107,14 @@ type ProcessingPlan struct {
 	BackupConsequence  string              `json:"backup_consequence"`
 	// RenditionIneligibleReason is set when local inspection refuses to send
 	// this source to the rendition provider; starting the plan then fails.
-	RenditionIneligibleReason string `json:"rendition_ineligible_reason,omitzero"`
+	RenditionIneligibleReason string                     `json:"rendition_ineligible_reason,omitzero"`
+	WatchEmbeddingConsent     *WatchEmbeddingConsentPlan `json:"watch_embedding_consent,omitzero"`
+}
+
+type WatchEmbeddingConsentPlan struct {
+	Fingerprint string `json:"fingerprint" pattern:"^[0-9a-f]{64}$"`
+	State       string `json:"state" enum:"active,required,expired,revoked"`
+	Scope       string `json:"scope"`
 }
 
 type StartProcessingRequest struct {
@@ -121,12 +128,14 @@ type ProcessingConsentGrantRequest struct {
 	Selector        ProcessingSelector `json:"selector"`
 	PlanFingerprint string             `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	ExpiresAt       string             `json:"expires_at,omitzero" format:"date-time"`
+	WatchEmbeddings bool               `json:"watch_embeddings,omitzero" doc:"Grant automatic watch text-chunk embedding consent using the watch embedding consent fingerprint."`
 }
 
 type ProcessingConsentGrant struct {
 	PlanFingerprint    string `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	ProfileFingerprint string `json:"profile_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	ExpiresAt          string `json:"expires_at,omitzero" format:"date-time"`
+	WatchEmbeddings    bool   `json:"watch_embeddings,omitzero"`
 }
 
 type ProcessingConsentRevocation struct {

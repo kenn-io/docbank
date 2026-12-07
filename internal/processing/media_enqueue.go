@@ -12,7 +12,7 @@ import (
 var ErrMediaProcessingUnsupported = errors.New("media processing is unsupported")
 
 // Aggregate job states that decide a media operation's outcome.
-const statusFailed, statusAbandoned, statusCompleted, statusPartial = "failed", "abandoned", "completed", "partial"
+const statusFailed, statusAbandoned, statusCompleted, statusPartial, statusQueued = "failed", "abandoned", "completed", "partial", "queued"
 
 func (service *Service) mediaProcessingProfile(name string) (configuredProfile, error) {
 	profile, ok := service.profiles[name]

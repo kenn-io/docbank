@@ -524,7 +524,8 @@ stage. If consent is missing, the configured rendition remains unprocessed
 while baseline plain-text extraction continues, and watch status shows why.
 Granting consent later does not revisit skipped imports. See
 [watch processing configuration](../configuration.md#watched-inboxes) for
-supported profiles and scheduling limits.
+supported profiles, scheduling limits, and the opt-in for embedding published
+transcripts and other text renditions.
 
 By default, the daemon observes each file's filesystem identity, size, and
 modification time for a full settle window before reading it. When the

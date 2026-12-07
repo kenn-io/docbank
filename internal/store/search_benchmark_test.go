@@ -166,7 +166,7 @@ func BenchmarkSemanticMemberships(b *testing.B) {
       SELECT n+100,%d,version,'file',version,'2026-01-01','2026-01-01' FROM bench_members`, s.RootID()),
 					`INSERT INTO content_versions(version_id,node_id,blob_hash,size,mime_type,recorded_at,node_revision,introduced_operation_id,transition_kind)
       SELECT version,n+100,hash,20,'text/plain','2026-01-01',1,version,'content_create' FROM bench_members`,
-					`INSERT INTO embedding_input_generations SELECT generation,NULL,0,hash,version,e.profile_fingerprint,e.evidence_fingerprint,e.tokenizer_fingerprint,e.chunk_policy_fingerprint,e.formatter_fingerprint,e.attachment_context_fingerprint,NULL,1,e.created_at FROM bench_members CROSS JOIN embedding_input_generations e WHERE e.generation_id='` + record.InputGeneration.ID + `'`,
+					`INSERT INTO embedding_input_generations SELECT generation,NULL,0,hash,version,e.profile_fingerprint,e.evidence_fingerprint,e.tokenizer_fingerprint,e.chunk_policy_fingerprint,e.formatter_fingerprint,e.attachment_context_fingerprint,NULL,1,e.created_at,e.admission_origin FROM bench_members CROSS JOIN embedding_input_generations e WHERE e.generation_id='` + record.InputGeneration.ID + `'`,
 					`INSERT INTO embedding_generation_inputs SELECT generation,version,0,hash FROM bench_members`,
 					`INSERT INTO embedding_vector_sets SELECT vectors,e.contract_version,e.vector_space_id,payload_hash,b.payload_size,vectors,manifest,1,e.dimensions FROM bench_members b CROSS JOIN embedding_vector_sets e WHERE e.vector_set_id='` + record.VectorSet.ID + `'`,
 					`INSERT INTO embedding_vector_rows SELECT vectors,version,0,version,8,hash FROM bench_members`,

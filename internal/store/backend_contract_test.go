@@ -2255,6 +2255,13 @@ var backendSuites = []backendSuite{
 		{"SearchValiditySnapshot", nil, checkSearchValiditySnapshotPostgres},
 	}},
 	{name: "embeddings", postgres: "native operations", scope: "Document embedding catalogs, job claims, consent, reconciliation and publication; includes native image preparation; excludes ranked search.", scenarios: []backendScenario{
+		{"WatchedRenditionEmbeddingTargets", func(t *testing.T) {
+			t.Helper()
+			checkLocalTextEmbeddingHeads(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkLocalTextEmbeddingHeads(t, newPostgresQueryStore)
+		}},
 		{"EmbeddingWriteRevision", func(t *testing.T) { t.Helper(); checkEmbeddingWriteRevision(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingWriteRevision(t, newPostgresQueryStore) }},
 		{"EmbeddingAttachmentPurgeLeavesDirectBindingPublishable", func(t *testing.T) {
 			t.Helper()
@@ -2339,6 +2346,13 @@ var backendSuites = []backendSuite{
 		}, func(t *testing.T) {
 			t.Helper()
 			checkEmbeddingJobReconciliationRequiresExactChunkBindingPolicy(t, newPostgresQueryStore)
+		}},
+		{"EmbeddingWatchReconciliationBlocksWatchOnlyAndPreservesExplicitRestore", func(t *testing.T) {
+			t.Helper()
+			checkEmbeddingWatchReconciliationBlocksWatchOnlyAndPreservesExplicitRestore(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkEmbeddingWatchReconciliationBlocksWatchOnlyAndPreservesExplicitRestore(t, newPostgresQueryStore)
 		}},
 		{"EmbeddingJobLeaseCannotRenewAfterExpiry", func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmbeddingJobLeaseCannotRenewAfterExpiry(t, newPostgresQueryStore) }},
 		{"EmbeddingRetryLookupSkipsStaleVectorSpaces", func(t *testing.T) { t.Helper(); checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t, newTestStore) }, func(t *testing.T) {

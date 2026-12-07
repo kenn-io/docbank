@@ -323,8 +323,8 @@ func TestEmbeddingCatalogCurrentSchemaMissingTableFailsClosedBeforeBootstrap(t *
 	t.Parallel()
 	tables := []string{
 		"embedding_vector_spaces", "embedding_input_generations", "embedding_generation_inputs",
-		"embedding_vector_sets", "embedding_vector_rows", "embedding_sets", "embedding_heads",
-		"embedding_failures",
+		"embedding_explicit_requests", "embedding_vector_sets", "embedding_vector_rows", "embedding_sets",
+		"embedding_heads", "embedding_failures",
 	}
 	for _, driverCase := range v090UpgradeDrivers() {
 		for _, table := range tables {
