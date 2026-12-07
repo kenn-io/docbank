@@ -996,6 +996,7 @@
 
   .hosted-browser :global(.hosted-table) {
     border: 0;
+    box-shadow: none;
   }
 
   .hosted-browser :global(.hosted-table tbody tr) {

@@ -476,6 +476,7 @@ body .app-shell .breadcrumbs .kit-menu__trigger:hover {
 .browser .kit-table-wrapper {
   border: 0;
   border-top: 1px solid var(--border-muted);
+  box-shadow: none;
 }
 
 body .app-shell .browser tbody td {
