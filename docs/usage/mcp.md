@@ -285,8 +285,8 @@ rejects unknown fields. Every successful tool result includes both structured
 content and its JSON text representation, with the complete result, including
 resource links, capped at 1 MiB.
 
-Tests cap the default catalog at 152,072 bytes and the catalog with all write
-flags enabled at 249,716 bytes.
+Tests cap the default catalog at 152,652 bytes and the catalog with all write
+flags enabled at 250,735 bytes.
 They measure compact JSON of the complete client-decoded `tools/list` result
 with HTML escaping disabled to match the SDK, including output schemas,
 metadata, and cache fields; a larger catalog requires a reviewed budget edit.
@@ -302,7 +302,7 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `get_vault_info` | Returns the stable vault ID and aggregate live, trash, version, and blob counts. It never returns the host vault path. |
 | `list_changes` | Returns up to 500 retained events with `cursor`, `kind`, `node_id`, and `revision`. Pass the saved `next_cursor` to resume; call again while `has_more` is true. |
 | `list_documents` | Lists current, live files. `path_prefix` defaults to `/` and is capped at 16,384 Unicode characters and 16 KiB of UTF-8. Sorts are `path`, `name`, `modified_at`, `size`, and `media_type`, in `asc` or `desc` order. Page size defaults to 50 and is capped at 250. |
-| `answer_question` | Searches for evidence with a question and returns passages, leads, coverage, and a receipt. Optional filters, including a daemon-resolved `under_path`, narrow the scope; profile, binding, reranking, and output limits can be selected explicitly. |
+| `answer_question` | Searches for evidence with a question and returns passages, leads, coverage, and a receipt. Optional caller key terms add separate lexical searches. Optional filters, including a daemon-resolved `under_path`, narrow the scope; profile, binding, reranking, and output limits can be selected explicitly. |
 | `search_documents` | Requires a 1–8,192-character query and exactly one source selector: 1–4,096 unique content-version IDs or metadata filters, including `under_path`, selecting every matching live file without a 4,096-file cap. The optional profile name is 1–128 characters. Omitting it uses the same profile and binding retries as `answer_question`. Results include the profile used. Mode defaults to `auto` and may be `auto`, `lexical`, `semantic`, or `hybrid`; result limit defaults to 20 and is capped at 100. Optional `as_of` is a calendar `YYYY-MM-DD` date; omission uses the daemon's local date. Optional binding IDs are capped at 128 characters and require an explicit profile. Optional `rerank` is a boolean that requests the profile's configured reranker. |
 | `find_conflicts` | Requires a processing profile and uses the query, limit, and source selectors (including `under_path`) from `search_documents`. Retrieval is lexical only, with at most 20 hits. Compares money, percentages, and durations in whole source sentences and returns source dates and evidence IDs. |
 | `get_document` | Requires an exact positive node ID and current content-version UUID. A stale, trashed, moved-to-another-version, or mismatched identity is rejected. |
@@ -595,6 +595,17 @@ embedding index, a search with no match returns `INCOMPLETE_COVERAGE` with
 tool returns at most 20 leads. Passages and resource links arrive in order
 within the response budget, with `omitted_passages`, `omitted_leads`, and
 `omitted_links` reporting what did not fit.
+
+When the document uses different wording than the question, pass one to eight
+key `terms` alongside it. Each term is a unique, nonblank string of up to 64
+characters without surrounding whitespace, and runs its own lexical search in
+the question's scope and profile, without reranking; every word of a term must
+appear in one passage. A failed term search fails the call. Term results
+alternate with question results, question first. Different snippets from one
+document are kept, identical snippets and duplicate leads are removed, and the
+combined list observes `limit`. When terms ran, the receipt includes
+`terms_sha256`: the SHA-256 of the compact UTF-8 JSON array of terms in order,
+such as `["lease","renewal"]`, with no trailing newline.
 
 By default, the scope covers all live files. A scope above 4,096 versions
 reports `scope_too_large` along with its observed count; narrow it with filters.

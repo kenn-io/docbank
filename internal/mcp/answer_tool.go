@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"slices"
@@ -25,15 +26,20 @@ func answerContentExcerpt(result api.DocumentSearchResult) bool {
 		return false
 	}
 	for _, evidence := range result.Evidence {
-		if evidence.Kind == "rendition_segment" || evidence.Kind == "content_blob" {
+		if answerContentKind(evidence.Kind) {
 			return true
 		}
 	}
 	return false
 }
 
+func answerContentKind(kind string) bool {
+	return kind == "rendition_segment" || kind == "content_blob"
+}
+
 type answerInput struct {
 	Question          string                          `json:"question"`
+	Terms             []string                        `json:"terms"`
 	ContentVersionIDs []string                        `json:"content_version_ids"`
 	Filters           *api.DocumentSourceFenceFilters `json:"filters"`
 	Profile           string                          `json:"profile"`
@@ -54,6 +60,7 @@ type answerCitation struct {
 type answerReceipt struct {
 	QuestionSHA256      string                              `json:"question_sha256"`
 	ExecutedQuerySHA256 string                              `json:"executed_query_sha256,omitempty"`
+	TermsSHA256         string                              `json:"terms_sha256,omitempty"`
 	SearchExecuted      bool                                `json:"search_executed"`
 	ObservedScopeCount  int                                 `json:"observed_scope_count"`
 	VaultID             string                              `json:"vault_id,omitempty"`
@@ -184,8 +191,10 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		profile      api.ProcessingProfileSummary
 		binding      string
 		report       api.DocumentSearchReport
+		hits         []api.DocumentSearchResult
 		failure      string
 		executed     bool
+		truncated    bool
 		documents    []api.DocumentSummary
 		pageCoverage api.CoverageReport
 	}
@@ -206,13 +215,13 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		if err != nil {
 			return response{}, err
 		}
-		run := func(profile, binding, mode string) (api.DocumentSearchReport, error) {
-			return searchResolvedDocuments(ctx, c, api.DocumentSearchRequest{Query: input.Question, Mode: mode, Profile: profile, BindingID: binding, Limit: input.Limit, Rerank: input.Rerank, ContentFirst: true, Fence: api.DocumentSourceFence{VaultUID: fence.Fence.VaultUID, ContentVersionIDs: fence.Fence.ContentVersionIDs}})
+		run := func(query, profile, binding, mode string, rerank bool) (api.DocumentSearchReport, error) {
+			return searchResolvedDocuments(ctx, c, api.DocumentSearchRequest{Query: query, Mode: mode, Profile: profile, BindingID: binding, Limit: input.Limit, Rerank: rerank, ContentFirst: true, Fence: api.DocumentSourceFence{VaultUID: fence.Fence.VaultUID, ContentVersionIDs: fence.Fence.ContentVersionIDs}})
 		}
 		attempt, err := tryProfileSearch(ctx, profiles, selected, candidates, func(code string) bool {
 			return input.Profile == "" && daemonconn.BindingSearchFailure(code)
 		}, func(profile, binding string) (api.DocumentSearchReport, error) {
-			return run(profile, binding, "hybrid")
+			return run(input.Question, profile, binding, "hybrid", input.Rerank)
 		})
 		if err != nil {
 			facts, _ := toolProblemFacts(err)
@@ -222,12 +231,38 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		}
 		report, selected, binding, failure := attempt.value, attempt.profile, attempt.binding, attempt.failure
 		if binding == "" {
-			report, err = run(selected.Name, "", "lexical")
+			report, err = run(input.Question, selected.Name, "", "lexical", input.Rerank)
 			if err != nil {
 				return response{}, err
 			}
 		}
-		docs, err := resolveSearchSummaries(ctx, c, report.Results)
+		hits := report.Results
+		truncated := report.Truncated
+		if len(input.Terms) > 0 {
+			reports := make([]api.DocumentSearchReport, 0, len(input.Terms))
+			for _, term := range input.Terms {
+				termsReport, termsErr := run(term, selected.Name, "", "lexical", false)
+				if termsErr != nil {
+					return response{}, termsErr
+				}
+				reports = append(reports, termsReport)
+				truncated = truncated || termsReport.Truncated
+			}
+			var mergeTruncated bool
+			hits, mergeTruncated = mergeAnswerSearchResults(hits, reports, input.Limit)
+			truncated = truncated || mergeTruncated
+		}
+		uniqueResults := make([]api.DocumentSearchResult, 0, len(hits))
+		seenDocuments := make(map[api.DocumentIdentity]struct{}, len(hits))
+		for _, item := range hits {
+			identity := api.DocumentIdentity{NodeID: item.NodeID, ContentVersionID: item.ContentVersionID, Path: item.Path}
+			if _, exists := seenDocuments[identity]; exists {
+				continue
+			}
+			seenDocuments[identity] = struct{}{}
+			uniqueResults = append(uniqueResults, item)
+		}
+		docs, err := resolveSearchSummaries(ctx, c, uniqueResults)
 		if err != nil {
 			return response{}, err
 		}
@@ -241,7 +276,7 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 				pageCoverage.PageCoverageUnavailable = true
 			}
 		}
-		return response{fence: fence, profile: selected, binding: binding, report: report, failure: failure, executed: len(fence.Fence.ContentVersionIDs) > 0, documents: docs, pageCoverage: pageCoverage}, nil
+		return response{fence: fence, profile: selected, binding: binding, report: report, hits: hits, failure: failure, executed: len(fence.Fence.ContentVersionIDs) > 0, truncated: truncated, documents: docs, pageCoverage: pageCoverage}, nil
 	})
 	if err != nil {
 		if code, count := stableDomainError(err); code == "scope_too_large" {
@@ -272,6 +307,14 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 	if result.executed {
 		executedHash := sha256.Sum256([]byte(strings.TrimSpace(input.Question)))
 		out.Receipt.ExecutedQuerySHA256 = hex.EncodeToString(executedHash[:])
+		if len(input.Terms) > 0 {
+			termsHashInput, err := json.Marshal(input.Terms)
+			if err != nil {
+				return answerOutput{}, nil, err
+			}
+			termsHash := sha256.Sum256(termsHashInput)
+			out.Receipt.TermsSHA256 = hex.EncodeToString(termsHash[:])
+		}
 	}
 	out.Receipt.RequestedMode = result.report.RequestedMode
 	out.Receipt.ActualMode = result.report.ActualMode
@@ -309,10 +352,10 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		out.CoverageComplete = false
 		out.CoverageReasons = append(out.CoverageReasons, "page_coverage_incomplete")
 	}
-	if result.report.Truncated {
+	if result.truncated {
 		out.CoverageReasons = append(out.CoverageReasons, "retrieval_truncated")
 	}
-	for _, item := range result.report.Results {
+	for _, item := range result.hits {
 		ids, err := encodeSearchEvidenceIDs(item.Evidence)
 		if err != nil {
 			return answerOutput{}, nil, err
@@ -354,8 +397,8 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		for _, l := range out.Leads {
 			retained[answerCitation{l.NodeID, l.ContentVersionID}] = true
 		}
-		for _, item := range result.report.Results {
-			if !retained[answerCitation{item.NodeID, item.ContentVersionID}] {
+		for _, item := range result.hits {
+			if !slices.ContainsFunc(out.Passages, func(p AnswerPassage) bool { return p.Rank == item.Rank }) && !slices.ContainsFunc(out.Leads, func(l AnswerLead) bool { return l.Rank == item.Rank }) {
 				continue
 			}
 			for _, evidence := range item.Evidence {
@@ -378,7 +421,8 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 			}
 			return cmp.Compare(a.ContentVersionID, b.ContentVersionID)
 		})
-		omitted := out.OmittedPassages > 0 || out.OmittedLeads > 0 || result.report.Truncated
+		out.Receipt.CitedVersions = slices.Compact(out.Receipt.CitedVersions)
+		omitted := out.OmittedPassages > 0 || out.OmittedLeads > 0 || result.truncated
 		out.Status = ClassifyAnswer(AnswerEvidence{Passages: out.Passages, Leads: out.Leads}, out.CoverageComplete, omitted)
 		links := linksFor(retained)
 		if linkLimit < 0 {
