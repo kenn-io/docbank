@@ -653,7 +653,9 @@ func scanMP4Boxes(data []byte, info *mp4Info, track *mp4TrackInfo, parent string
 			if track == nil || !parseSTTS(payload, track) {
 				return false
 			}
-			if info.quickTimeSound && track.handlerType == "soun" {
+			// hdlr may follow minf inside mdia, so keep every track's timing
+			// and let qualifyM4AMovie judge it once the handler is known.
+			if info.quickTimeSound {
 				track.quickTimeSampleTiming = payload[8:]
 			}
 		case kind == "ctts" && parent == "stbl":

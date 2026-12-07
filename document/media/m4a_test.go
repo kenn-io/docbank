@@ -441,6 +441,7 @@ func TestInspectQuickTimeAudioTrack(t *testing.T) {
 	}{
 		{"native AAC", "phone.mov", "video/quicktime", nil, true},
 		{"version-zero AAC with channel layout", "phone.mov", "video/quicktime", quickTimeVersionZeroSound, true},
+		{"sound handler after sample tables", "phone.mov", "video/quicktime", quickTimeSoundHandlerLast, true},
 		{"uppercase suffix", "PHONE.MOV", "video/quicktime", nil, true},
 		{"wrong suffix", "phone.mp4", "video/quicktime", nil, false},
 		{"wrong MIME", "phone.mov", "video/mp4", nil, false},
@@ -548,12 +549,43 @@ func TestInspectQuickTimeRejectsLegacyPacketSizing(t *testing.T) {
 		binary.BigEndian.PutUint32(data[size:], binary.BigEndian.Uint32(data[size:])-8)
 	}
 	data = slices.Delete(data, stts+20, stts+28)
-	policy := inspectionPolicy(data, "phone.mov", "video/quicktime")
-	policy.MaxDurationMS, policy.QuickTimeAudioTrack = 24*60*60*1000, true
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
-	require.False(t, record.Eligible)
-	require.Equal(t, media.CapabilityReasonMalformed, record.Reason)
+	for name, movie := range map[string][]byte{
+		"handler first":               data,
+		"handler after sample tables": quickTimeSoundHandlerLast(slices.Clone(data)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy := inspectionPolicy(movie, "phone.mov", "video/quicktime")
+			policy.MaxDurationMS, policy.QuickTimeAudioTrack = 24*60*60*1000, true
+			record, err := media.InspectCapability(t.Context(), bytes.NewReader(movie), policy)
+			require.NoError(t, err)
+			require.False(t, record.Eligible)
+			require.Equal(t, media.CapabilityReasonMalformed, record.Reason)
+		})
+	}
+}
+
+// quickTimeSoundHandlerLast moves the sound track's hdlr after minf inside
+// mdia, so the sample tables are read before the track is known to be sound.
+// Box sizes and sample offsets are unchanged.
+func quickTimeSoundHandlerLast(b []byte) []byte {
+	mdia := bytes.LastIndex(b, []byte("mdia")) - 4
+	end := mdia + int(binary.BigEndian.Uint32(b[mdia:]))
+	var handler, others []byte
+	for offset := mdia + 8; offset < end; {
+		size := int(binary.BigEndian.Uint32(b[offset:]))
+		child := b[offset : offset+size]
+		if string(child[4:8]) == "hdlr" && handler == nil {
+			handler = slices.Clone(child)
+		} else {
+			others = append(others, child...)
+		}
+		offset += size
+	}
+	if handler == nil {
+		panic("sound track has no handler")
+	}
+	copy(b[mdia+8:end], slices.Concat(others, handler))
+	return b
 }
 
 func TestInspectQuickTimeRejectsDelayedSound(t *testing.T) {
