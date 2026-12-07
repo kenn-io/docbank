@@ -61,7 +61,11 @@ func TestLocalTextServerMediaEligibility(t *testing.T) {
 			case "unsupported-input":
 				profile := cfg.EmbeddingProfiles["media"]
 				profile.InputKind = string(document.EmbeddingInputImage)
+				profile.Runtime.AdapterContract = bridgeEmbeddingAdapterV2
+				profile.Runtime.Endpoint = "http://127.0.0.1:12345"
+				profile.Runtime.CapabilityManifest = ""
 				cfg.EmbeddingProfiles["media"] = profile
+				require.NoError(t, cfg.Validate())
 			}
 			candidate, retained, err := localTextServerCandidateWithBindings(cfg, target, "photos", nil)
 			if name == "text-only" {
