@@ -459,6 +459,8 @@ A locked Hidden photo returns HTTP 404; these commands do not unlock Hidden.
 
 ## docbank cards check
 
+Not in the latest release yet.
+
 ```text
 docbank cards check [--root /answer-cards] [--deep] [--json]
 ```
