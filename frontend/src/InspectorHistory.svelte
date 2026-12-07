@@ -10,7 +10,7 @@
     type HostedVaultTarget,
   } from "./hostedVault.js";
   import AppTooltip from "./AppTooltip.svelte";
-  import CopyValue from "./CopyValue.svelte";
+  import { CopyValue } from "@kenn-io/kit-ui";
 
   let {
     session,

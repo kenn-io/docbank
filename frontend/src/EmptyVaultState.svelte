@@ -11,7 +11,7 @@
   import {
     Button,
     Card,
-    CopyButton,
+    CopyCommand,
     EmptyState,
     copyToClipboard,
     overlayScrollbars,
@@ -101,15 +101,7 @@
     </EmptyState>
 
     <Card level="inset" padding="md" title="From a terminal">
-      {#snippet actions()}
-        <CopyButton text={CLI_COMMAND} ariaLabel="Copy command" title="Copy command" />
-      {/snippet}
-      <!-- Wrap only between arguments so a narrow window never splits a flag like --dest. -->
-      <code class="command"
-        >{#each CLI_COMMAND.split(" ") as arg, index (index)}{#if index > 0}{" "}{/if}<span
-            >{arg}</span
-          >{/each}</code
-      >
+      <CopyCommand command={CLI_COMMAND} width="fit" />
     </Card>
 
     <Card level="inset" padding="md" title="Set up with your coding agent">
@@ -174,16 +166,6 @@
     justify-content: center;
     gap: var(--space-2);
     margin-top: var(--space-5);
-  }
-
-  .command {
-    display: block;
-    color: var(--text-primary);
-    font-size: var(--font-size-sm);
-  }
-
-  .command span {
-    white-space: nowrap;
   }
 
   .prompt-text {

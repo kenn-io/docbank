@@ -4,7 +4,7 @@
   import { untrack } from "svelte";
   import { Disclosure, Button, Chip, Spinner } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
-  import CopyValue from "./CopyValue.svelte";
+  import { CopyValue } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
   import { readHistory, retryableHistoryError } from "./historyRead.js";
   import { type Node, type ProvenancePage } from "./generated/docbank.js";

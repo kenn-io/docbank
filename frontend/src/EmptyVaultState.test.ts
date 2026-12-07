@@ -50,8 +50,10 @@ it("copies the terminal command and agent prompt exactly as shown", async () => 
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   const { container } = render(EmptyVaultState, { onselect: vi.fn(), onwatchfolder: vi.fn() });
 
-  await fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
-  const shownCommand = container.querySelector(".command")!.textContent;
+  await fireEvent.click(screen.getByRole("button", { name: /^Copy command:/ }));
+  const shownCommand = screen
+    .getByRole("button", { name: /^Copy command:/ })
+    .querySelector(".kit-copy-command__text")!.textContent;
   expect(shownCommand).toMatch(/^docbank /);
   expect(writeText).toHaveBeenLastCalledWith(shownCommand);
 
@@ -74,12 +76,14 @@ it("reports a failed prompt copy, then restores the Copy prompt label", async ()
 
   const copyPrompt = screen.getByRole("button", { name: "Copy prompt" });
   await fireEvent.click(copyPrompt);
-  await vi.waitFor(() => expect(screen.getByRole("status").textContent).toBe("Couldn't copy"));
+  await vi.waitFor(() =>
+    expect(screen.getAllByRole("status").at(-1)!.textContent).toBe("Couldn't copy"),
+  );
   expect(copyPrompt.textContent?.trim()).toBe("Couldn't copy");
 
   await vi.advanceTimersByTimeAsync(1500);
   expect(copyPrompt.textContent?.trim()).toBe("Copy prompt");
-  expect(screen.getByRole("status").textContent).toBe("");
+  expect(screen.getAllByRole("status").at(-1)!.textContent).toBe("");
   vi.useRealTimers();
 });
 

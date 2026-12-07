@@ -5,7 +5,7 @@
     Button,
     Checkbox,
     Chip,
-    CopyButton,
+    CopyValue,
     RadioGroup,
     SelectDropdown,
     Spinner,
@@ -260,7 +260,8 @@
   <div class="hash">
     <dt>{label}</dt>
     <dd>
-      <code data-testid={testid}>{value}</code><CopyButton text={value} ariaLabel={copyLabel} />
+      <span data-testid={testid}><CopyValue {value} label={copyLabel.replace(/^Copy /, "")} /></span
+      >
     </dd>
   </div>
 {/snippet}

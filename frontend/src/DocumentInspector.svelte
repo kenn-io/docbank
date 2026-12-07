@@ -21,7 +21,7 @@
   import InspectorDetails from "./InspectorDetails.svelte";
   import TechnicalDetails from "./TechnicalDetails.svelte";
   import InspectorHistory from "./InspectorHistory.svelte";
-  import CopyValue from "./CopyValue.svelte";
+  import { CopyCommand } from "@kenn-io/kit-ui";
   import { pdfRedactionAction } from "./documentReader.js";
   import DocumentReader from "./DocumentReader.svelte";
   import DownloadButton from "./DownloadButton.svelte";
@@ -429,7 +429,7 @@
 {#if protect && node}
   <Modal title="Protect permanently" onclose={() => (protect = false)}>
     <p>Permanent protection must be enabled from the command line. Preview this folder:</p>
-    <CopyValue label="protection command" value={protectCommand} />
+    <CopyCommand label="protection command" command={protectCommand} width="fit" />
     <p>
       The preview includes retained versions and vault-wide metadata. Enabling protection can't be
       undone.

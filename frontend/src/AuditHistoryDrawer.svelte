@@ -3,12 +3,11 @@
   import { onMount } from "svelte";
   import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
   import DrawerShell from "./DrawerShell.svelte";
-  import CopyValue from "./CopyValue.svelte";
+  import { CopyValue } from "@kenn-io/kit-ui";
   import {
     Button,
     Card,
     Chip,
-    CopyButton,
     EmptyState,
     Spinner,
     Timeline,
@@ -189,24 +188,19 @@
             <div class="identity">
               <dt>Event</dt>
               <dd>
-                <code>{selectedEvent.id}</code><CopyButton
-                  text={selectedEvent.id}
-                  ariaLabel="Copy event ID"
-                />
+                <CopyValue value={selectedEvent.id} label="event ID" />
               </dd>
             </div>
             <div class="identity">
               <dt>Operation</dt>
               <dd>
-                <code>{selectedEvent.operation_id}</code>
-                <CopyButton text={selectedEvent.operation_id} ariaLabel="Copy operation ID" />
+                <CopyValue value={selectedEvent.operation_id} label="operation ID" />
               </dd>
             </div>
             <div class="identity">
               <dt>Scope</dt>
               <dd>
-                <code>{selectedEvent.scope_id}</code>
-                <CopyButton text={selectedEvent.scope_id} ariaLabel="Copy scope ID" />
+                <CopyValue value={selectedEvent.scope_id} label="scope ID" />
               </dd>
             </div>
             <div>
@@ -251,13 +245,10 @@
               <div class="identity">
                 <dt>Before version</dt>
                 <dd>
-                  <code>{optional(selectedEvent.prior_current_version_id)}</code>
-                  {#if selectedEvent.prior_current_version_id}
-                    <CopyButton
-                      text={selectedEvent.prior_current_version_id}
-                      ariaLabel="Copy prior version ID"
-                    />
-                  {/if}
+                  {#if selectedEvent.prior_current_version_id}<CopyValue
+                      value={selectedEvent.prior_current_version_id}
+                      label="prior version ID"
+                    />{:else}<code>{optional(selectedEvent.prior_current_version_id)}</code>{/if}
                 </dd>
               </div>
             {/if}
@@ -265,13 +256,11 @@
               <div class="identity">
                 <dt>After version</dt>
                 <dd>
-                  <code>{optional(selectedEvent.resulting_current_version_id)}</code>
-                  {#if selectedEvent.resulting_current_version_id}
-                    <CopyButton
-                      text={selectedEvent.resulting_current_version_id}
-                      ariaLabel="Copy resulting version ID"
-                    />
-                  {/if}
+                  {#if selectedEvent.resulting_current_version_id}<CopyValue
+                      value={selectedEvent.resulting_current_version_id}
+                      label="resulting version ID"
+                    />{:else}<code>{optional(selectedEvent.resulting_current_version_id)}</code
+                    >{/if}
                 </dd>
               </div>
             {/if}
@@ -279,11 +268,7 @@
               <div class="identity">
                 <dt>Source version</dt>
                 <dd>
-                  <code>{selectedEvent.source_version_id}</code>
-                  <CopyButton
-                    text={selectedEvent.source_version_id}
-                    ariaLabel="Copy source version ID"
-                  />
+                  <CopyValue value={selectedEvent.source_version_id} label="source version ID" />
                 </dd>
               </div>
             {/if}
@@ -297,11 +282,7 @@
               <div class="identity">
                 <dt>Baseline</dt>
                 <dd>
-                  <code>{selectedEvent.baseline_digest}</code>
-                  <CopyButton
-                    text={selectedEvent.baseline_digest}
-                    ariaLabel="Copy baseline digest"
-                  />
+                  <CopyValue value={selectedEvent.baseline_digest} label="baseline digest" />
                 </dd>
               </div>
             {/if}
@@ -318,11 +299,7 @@
                   <div class="identity">
                     <dt>Tag ID</dt>
                     <dd>
-                      <code>{selectedEvent.attachment.identity.tag_id}</code>
-                      <CopyButton
-                        text={selectedEvent.attachment.identity.tag_id}
-                        ariaLabel="Copy tag ID"
-                      />
+                      <CopyValue value={selectedEvent.attachment.identity.tag_id} label="tag ID" />
                     </dd>
                   </div>
                 {/if}
@@ -336,10 +313,9 @@
                   <div class="identity">
                     <dt>Provenance ID</dt>
                     <dd>
-                      <code>{selectedEvent.attachment.identity.provenance_id}</code>
-                      <CopyButton
-                        text={selectedEvent.attachment.identity.provenance_id}
-                        ariaLabel="Copy provenance ID"
+                      <CopyValue
+                        value={selectedEvent.attachment.identity.provenance_id}
+                        label="provenance ID"
                       />
                     </dd>
                   </div>

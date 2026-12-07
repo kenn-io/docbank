@@ -8,7 +8,7 @@
 </script>
 
 <script lang="ts">
-  import CopyValue from "./CopyValue.svelte";
+  import { CopyValue } from "@kenn-io/kit-ui";
   let { facts, label = "Details" }: { facts: InspectorFact[]; label?: string } = $props();
 </script>
 
