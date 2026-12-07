@@ -8775,6 +8775,25 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    LanesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/LanesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        lanes:
+          items:
+            $ref: "#/components/schemas/LocalTextLane"
+          type: array
+        reason:
+          type: string
+      required:
+        - lanes
+      type: object
     LocalTextApplyRequest:
       additionalProperties: false
       properties:
@@ -8811,6 +8830,46 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    LocalTextLane:
+      additionalProperties: false
+      properties:
+        binding:
+          type: string
+        dimensions:
+          format: int64
+          type: integer
+        endpoint:
+          type: string
+        existing:
+          type: boolean
+        input_kind:
+          type: string
+        model:
+          type: string
+        moves:
+          type: boolean
+        profile:
+          type: string
+        provider:
+          type: string
+        reason:
+          type: string
+      required:
+        - profile
+        - binding
+        - input_kind
+        - provider
+        - model
+        - endpoint
+        - dimensions
+        - existing
+        - moves
+        - reason
+      type: object
+      x-go-type: processing.LocalTextLane
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/processing
+        name: processing
     LocalTextPlan:
       additionalProperties: false
       properties:
@@ -18280,9 +18339,6 @@ components:
           format: uri
           readOnly: true
           type: string
-        allocation_id:
-          format: uuid
-          type: string
         contract:
           type: string
         expires_at:
@@ -18309,7 +18365,6 @@ components:
         - name
         - verification
         - id
-        - allocation_id
         - receipt
         - size
         - sha256
@@ -18371,6 +18426,27 @@ components:
         - documents
       type: object
       x-go-type: processing.RecipientPackageReceipt
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/processing
+        name: processing
+    RecipientPackageRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/RecipientPackageRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        documents:
+          items:
+            $ref: "#/components/schemas/RedactionRenderRequest"
+          type: array
+      required:
+        - documents
+      type: object
+      x-go-type: processing.RecipientPackageRequest
       x-go-type-import:
         path: go.kenn.io/docbank/internal/processing
         name: processing
@@ -32199,6 +32275,29 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Read aggregate document-processing status
+  /api/v1/processing/local/lanes:
+    post:
+      operationId: reportLocalTextLanes
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocalTextPlanRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LanesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Report embedding lane moves
   /api/v1/processing/local/plans:
     post:
       operationId: planLocalText
@@ -32925,7 +33024,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RedactionRenderRequest"
+              $ref: "#/components/schemas/RecipientPackageRequest"
         required: true
       responses:
         "201":
@@ -32940,7 +33039,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
           description: Package preparation failed
-      summary: Prepare a recipient ZIP from one completed numbered review
+      summary: Prepare a recipient ZIP from completed numbered reviews
   /api/v1/redaction/render:
     post:
       operationId: renderNativePDF

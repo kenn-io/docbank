@@ -805,7 +805,25 @@ func isContentCorruption(err error) bool {
 func Pack(
 	ctx context.Context, metadata *store.Store, blobs *blob.Store, maxBytes int64,
 ) (PackReport, error) {
-	stats, err := blobs.Maintainer().Pack(ctx, packstore.PackOptions{MaxBytes: maxBytes})
+	return packBlobs(ctx, metadata, blobs, packstore.PackOptions{MaxBytes: maxBytes})
+}
+
+// TryPack runs one bounded pack pass without waiting for Kit's storage
+// maintenance lease. When another operation holds or awaits that lease, it
+// returns packstore.ErrMaintenanceBusy at once.
+func TryPack(
+	ctx context.Context, metadata *store.Store, blobs *blob.Store, maxBytes int64,
+) (PackReport, error) {
+	return packBlobs(ctx, metadata, blobs, packstore.PackOptions{
+		MaxBytes: maxBytes,
+		NoWait:   true,
+	})
+}
+
+func packBlobs(
+	ctx context.Context, metadata *store.Store, blobs *blob.Store, opts packstore.PackOptions,
+) (PackReport, error) {
+	stats, err := blobs.Maintainer().Pack(ctx, opts)
 	if err != nil {
 		return PackReport{Stats: stats}, fmt.Errorf("packing blobs: %w", err)
 	}

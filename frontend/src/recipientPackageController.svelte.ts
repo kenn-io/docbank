@@ -2,7 +2,13 @@ import { APIError } from "./api-transport.js";
 import { offerPreparedDownload } from "./download.js";
 import type { BatesExport } from "./generated/docbank.js";
 import type { NumberingInputs } from "./redactionNumbering.js";
-import { prepareRecipientPackage, releaseRecipientPackage } from "./redactionRecipientPackage.js";
+import {
+  formatRecipientCoverSheet,
+  prepareRecipientPackage,
+  releaseRecipientPackage,
+  validateRecipientPackageBatch,
+  type RecipientPackageEntry,
+} from "./redactionRecipientPackage.js";
 
 // Server details stay in logs; these name what the operator can do next.
 function describe(cause: unknown): string {
@@ -15,7 +21,7 @@ function describe(cause: unknown): string {
       case "redaction_review_changed":
         return "This review no longer matches the kept PDF.";
       case "recipient_package_limit":
-        return "This PDF is too large for a recipient ZIP, or its labels cannot be imported.";
+        return "These PDFs exceed the recipient ZIP limits, or a label cannot be imported.";
       case "redaction_integrity":
         return "The kept PDF failed verification. No ZIP was created.";
     }
@@ -25,12 +31,13 @@ function describe(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-// One controller belongs to the reader, including all its completed reviews.
+// One controller belongs to the reader or Productions drawer across single and batch builds.
 export class RecipientPackageController {
   phase = $state<"idle" | "building" | "releasing" | "cleanup-failed">("idle");
   allocation = $state("");
   message = $state("");
   error = $state("");
+  coverSheet = $state<{ name: string; content: string } | null>(null);
   private generation = 0;
   private request?: AbortController;
   private owned = false;
@@ -42,30 +49,41 @@ export class RecipientPackageController {
     private readyMessage = "Download started. Keep this review open until it finishes.",
   ) {}
 
-  async start(inputs: NumberingInputs, artifact: BatesExport) {
+  start(inputs: NumberingInputs, artifact: BatesExport) {
+    return this.startBatch([{ inputs, artifact }], artifact.allocation_id);
+  }
+
+  async startBatch(entries: readonly RecipientPackageEntry[], ownerKey = "batch") {
     if (this.phase !== "idle") return;
-    const generation = ++this.generation,
-      previous = this.owned;
-    this.allocation = artifact.allocation_id;
+    this.allocation = ownerKey;
     this.error = "";
     this.message = "";
+    this.coverSheet = null;
+    try {
+      validateRecipientPackageBatch(entries);
+    } catch (cause) {
+      this.error = describe(cause);
+      return;
+    }
+    const generation = ++this.generation,
+      previous = this.owned;
     this.phase = "building";
     this.owned = true;
     const request = new AbortController();
     this.request = request;
     try {
-      const result = await prepareRecipientPackage(
-        this.session(),
-        inputs,
-        artifact,
-        request.signal,
-      );
+      const result = await prepareRecipientPackage(this.session(), entries, request.signal);
       if (generation !== this.generation) return;
+      this.coverSheet = {
+        name: "recipient-cover-sheet.md",
+        content: formatRecipientCoverSheet(result),
+      };
       offerPreparedDownload(result);
       this.message = this.readyMessage;
       this.phase = "idle";
     } catch (cause) {
       if (generation !== this.generation) return;
+      this.coverSheet = null;
       if (cause instanceof APIError && cause.status === 401) {
         this.owned = previous;
         this.phase = "idle";
@@ -89,11 +107,25 @@ export class RecipientPackageController {
     }
   }
 
+  saveCoverSheet() {
+    if (!this.coverSheet) return;
+    const url = URL.createObjectURL(
+      new Blob([this.coverSheet.content], { type: "text/markdown;charset=utf-8" }),
+    );
+    offerPreparedDownload({ url, name: this.coverSheet.name });
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
+  clearCoverSheet(allocation: string) {
+    if (this.allocation === allocation) this.coverSheet = null;
+  }
+
   cancel() {
     this.generation++;
     this.request?.abort();
     this.error = "";
     this.message = "";
+    this.coverSheet = null;
     return this.release();
   }
 
@@ -131,12 +163,14 @@ export class RecipientPackageController {
     this.allocation = allocation;
     this.message = message;
     this.error = "";
+    this.coverSheet = null;
     return true;
   }
 
   detach(allocation: string) {
     if (this.allocation !== allocation) return;
     this.allocation = "";
+    this.coverSheet = null;
     if (this.phase === "building") void this.cancel();
   }
 
@@ -147,6 +181,7 @@ export class RecipientPackageController {
     this.request?.abort();
     this.allocation = "";
     this.message = "";
+    this.coverSheet = null;
     return this.release(true);
   }
 }

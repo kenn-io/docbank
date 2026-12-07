@@ -63,6 +63,24 @@ media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error.
 
+To see what setup would do before you run it, add `--dry-run --json` to either
+command. It lists each current or newly selected embedding lane, with its
+provider, model, endpoint without credentials, and dimensions. A managed local
+endpoint uses the running server address, or `managed://kit-embed/<mode>` when
+no server can be discovered. A lane is
+one binding of a profile, such as text chunks or original media. `existing` is
+`true` for a saved binding and `false` for a proposed binding. `moves` is `true`
+when setup changes the binding or moves part of its content to a new binding.
+A lane that keeps its binding has `moves: false` and
+a reason, such as missing consent or an input kind the server doesn't serve.
+Setup may still rebuild vectors for an unchanged binding. A partly moving Voyage
+media lane has `moves: true` and names the files Voyage keeps. The report also
+lists the new Kit binding. If setup would refuse, the report gives a top-level
+reason. With `--server local`, the chosen profile can move even after consent was revoked because setup grants it
+again. Invalid server settings return the same error as setup. The report leaves the saved processing choice unchanged and starts no daemon. Without a running daemon this CLI can use, it prints
+`{"available":false,"reason":"daemon_unavailable"}`; start or restart the daemon
+and run it again.
+
 Use HTTPS for public servers. HTTP supports loopback, private, and shared
 network addresses.
 
@@ -212,6 +230,11 @@ resolver can proceed. A zero-gap result does not approve redaction or verify an
 output PDF. Keep the complete envelope with its evidence and frames; the map
 alone is not an execution authorization. This command applies no masks and
 creates no retained job or output PDF.
+
+Not in the latest release yet: PDFs printed from a browser no longer report a
+gap at every space whose box catches ink from the letter beside it, so you can
+mask a single word. Ligatures such as "ffi" that a browser draws as one glyph
+are accepted when the font's own text for the glyph spells the same letters.
 
 The entire PDF must fit within 64 MiB and 16 pages. Retained evidence is capped
 at 8 MiB and the full result at 15 MiB. Preparation work has a 60-second request
@@ -626,8 +649,15 @@ Productions. To build a recipient ZIP after closing the review tab, or for a
 numbered redaction published through the CLI or MCP, open **Productions**,
 locate the delivery by exact Bates number or in the Productions list, choose
 **Recipient ZIP**, choose your saved private preparation, masks, and review
-files, and choose **Download recipient ZIP**. Ordinary stamped Bates exports do
-not offer recipient ZIP packaging.
+files, and choose **Download recipient ZIP**. To bundle up to 16 completed
+numbered redactions (at most 64 pages total) into one ordered recipient ZIP from
+the browser, choose **Combine recipient ZIP** in **Productions**, select and
+order the deliveries, choose each delivery's saved private preparation, masks,
+and review files, and choose **Download recipient ZIP**. After a recipient ZIP
+download starts, choose **Save cover sheet** to save a matching recipient-safe
+Markdown cover sheet (`recipient-cover-sheet.md`) listing the archive SHA-256,
+receipt SHA-256, package files, and ordered Bates ranges. Ordinary stamped Bates
+exports do not offer recipient ZIP packaging.
 
 From the CLI, `redaction package` bundles completed numbered redactions into one
 ZIP for recipient import. It preserves each retained PDF and its numbers,
@@ -666,6 +696,19 @@ represented in OPT.
 ```sh
 docbank redaction package selection.json recipient.zip --json
 ```
+
+Not in the latest release yet:
+
+```sh
+docbank redaction package selection.json recipient.zip --cover-sheet delivery-cover.md --json
+```
+
+Passing `--cover-sheet` writes a deterministic, recipient-safe Markdown cover
+sheet beside the ZIP without replacing an existing file. It records the archive
+name, size, whole-archive SHA-256, `receipt.json` SHA-256, load-file and mapping
+hashes, each document's ordered Bates range and PDF/text hashes, and the
+verification boundary, with no private review paths or payloads. JSON output
+adds a `cover_sheet` object with `destination`, `size`, and `sha256`.
 
 Before downloading any PDF, the command checks all local inputs and pins each
 reviewed text file's size and SHA-256. It then reads each document's inputs
@@ -777,6 +820,23 @@ hashes are updated too. Compare the reported whole-archive SHA-256 against the
 value you saved from `redaction render`, or against a trusted vault version's
 `blob_hash`. The archive's own receipt is not that independent record.
 
+To verify a recipient ZIP offline after downloading, copying, or recovering it
+(from `redaction package`, MCP, or **Productions**), run `redaction package verify`.
+Without `--selection`, it checks the ZIP inventory, stored entry hashes,
+`DATA.DAT`, `DATA.OPT`, `mapping.json`, and `receipt.json`
+(`package_structure_and_hashes`). Passing `--selection` with your private `selection.json` also runs embedded
+PDFium checks for masks and reviewed text against those reviews and for visible
+Bates labels against `receipt.json` across every document in order
+(`masks_text_and_numbers`), and refuses mismatches or unsupported verifier
+versions without falling back.
+
+Not in the latest release yet:
+
+```sh
+docbank redaction package verify recipient.zip
+docbank redaction package verify recipient.zip --selection selection.json --json
+```
+
 To retain the ZIP in a vault, store it as an ordinary file:
 
 ```sh
@@ -812,27 +872,38 @@ automatically.
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.
 
-Both profiles admit PDFs whose page images are JPEG (`DCTDecode`) streams.
-Local inspection reads each JPEG frame header without decoding pixels:
+Both profiles admit PDFs whose page images are JPEG (`DCTDecode`), JBIG2
+(`JBIG2Decode`), or JPEG 2000 (`JPXDecode`) streams. Local inspection reads
+each image's header without decoding pixels:
 
-- Each image's decoded size (width × height × color components) must fit the
-  profile's `max_document_bytes`. A 2480×3508 RGB image, an A4 page at 300 DPI,
-  is 24.9 MiB. A larger image fails with `entry_bytes_exceeded`.
+- Each image's decoded size must fit the profile's `max_document_bytes`. For
+  JPEG, that size is width × height × color components. A 2480×3508 RGB image,
+  an A4 page at 300 DPI, is 24.9 MiB. A JBIG2 page uses one bit per pixel, so
+  an A4 page at 600 DPI is 4.1 MiB. JPEG 2000 uses one byte per sample for
+  each component of up to 8 bits and two bytes for up to 16 bits, and adds the
+  channels of a color palette. A larger
+  image fails with `entry_bytes_exceeded`.
 - The distinct images in one PDF may declare up to 160,000,000 bytes per page
   in total, and no more than 16 GiB in all. An image shared by several pages
   counts once. A PDF over this allowance fails with `visual_bounds_exceeded`.
-- An image whose `/Width` or `/Height` differs from its JPEG frame, or whose
-  JPEG header is invalid, fails with `malformed_input`.
+- An image whose `/Width` or `/Height` differs from its header, or whose
+  header is invalid, fails with `malformed_input`.
 
 Inspection still refuses these images with `unbounded_media_family`:
 
-- JBIG2 and JPEG 2000 (JPX) images. Many black-and-white scans use JBIG2.
 - Lossless, arithmetic-coded, hierarchical, or 12-bit JPEG, and JPEG that
   declares its height in a later DNL marker.
-- A JPEG stream that is not an image, or that another filter follows.
+- JBIG2 pages whose height is set by later stripes, JBIG2 segments of unknown
+  length, and JBIG2 regions wider or taller than their page.
+- JBIG2 shared segments (`/JBIG2Globals`) other than dictionaries, tables,
+  profiles, and extensions.
+- JPEG 2000 images with more than four components or palette channels, or more
+  than 16 bits per sample.
+- An image stream that is not an image, or that another filter follows.
 
 These limits bound the image sizes a PDF declares. They do not bound the memory
-Docling or Mistral uses to render a page. Because the allowance covers the whole
+Docling or Mistral uses to render a page, including JBIG2 symbol and pattern
+dictionaries, which inspection does not decode. Because the allowance covers the whole
 document, one page of a long PDF can still carry many large images. Admission
 measures a PDF; it does not decide whether the PDF is a scan.
 

@@ -125,6 +125,38 @@ func DecodeRedactionRenderRequest(data []byte) (RedactionRenderRequest, error) {
 	return RedactionRenderRequest{Preparation: raw.Preparation.RedactionPreparation, Masks: masks, ReviewSHA256: raw.ReviewSHA256, AllocationID: allocation}, err
 }
 
+func DecodeRecipientPackageRequest(data []byte) (RecipientPackageRequest, error) {
+	var raw struct {
+		Documents []jsontext.Value `json:"documents"`
+	}
+	if int64(len(data)) > MaxRedactionRequestBytes {
+		return RecipientPackageRequest{}, ErrRecipientPackageInvalid
+	}
+	if err := json.Unmarshal(data, &raw, json.RejectUnknownMembers(true)); err != nil {
+		return RecipientPackageRequest{}, fmt.Errorf("%w: %w", ErrRecipientPackageInvalid, err)
+	}
+	if len(raw.Documents) < 1 {
+		return RecipientPackageRequest{}, ErrRecipientPackageInvalid
+	}
+	if len(raw.Documents) > MaxRecipientPackageDocuments {
+		return RecipientPackageRequest{}, ErrRecipientPackageLimit
+	}
+	documents := make([]RedactionRenderRequest, len(raw.Documents))
+	seen := make(map[uuid.UUID]bool, len(raw.Documents))
+	for i, item := range raw.Documents {
+		decoded, err := DecodeRedactionRenderRequest(item)
+		if err != nil {
+			return RecipientPackageRequest{}, fmt.Errorf("%w: %w", ErrRecipientPackageInvalid, err)
+		}
+		if decoded.AllocationID == uuid.Nil() || seen[decoded.AllocationID] {
+			return RecipientPackageRequest{}, ErrRecipientPackageInvalid
+		}
+		seen[decoded.AllocationID] = true
+		documents[i] = decoded
+	}
+	return RecipientPackageRequest{Documents: documents}, nil
+}
+
 func DecodeNumberedReservationRequest(data []byte) (NumberedReservationRequest, error) {
 	var raw struct {
 		Preparation    redactionPreparationTransport `json:"preparation"`

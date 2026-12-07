@@ -618,6 +618,190 @@ with zipfile.ZipFile(sys.argv[2]) as z:
     await (await prodListDownload).saveAs(prodListZIP);
     expect(await readFile(prodListZIP)).toEqual(await readFile(secondZIP));
 
+    // Combine both completed numbered redactions into one ordered recipient ZIP from Productions.
+    await productions.getByRole("button", { name: "Combine recipient ZIP", exact: true }).click();
+    const batchRegion = productions.getByRole("region", {
+      name: "Combine recipient ZIP",
+      exact: true,
+    });
+    const batchPicker = batchRegion.getByRole("list", {
+      name: "Numbered redactions",
+      exact: true,
+    });
+    await batchPicker.getByRole("checkbox", { name: /QUAL000003–QUAL000004/ }).check();
+    await batchPicker.getByRole("checkbox", { name: /QUAL000007–QUAL000008/ }).check();
+    const selectedDocs = batchRegion.getByRole("list", {
+      name: "Selected documents",
+      exact: true,
+    });
+    // Place QUAL000007–QUAL000008 first and QUAL000003–QUAL000004 second.
+    const firstBatchCard = selectedDocs.getByRole("listitem", {
+      name: "QUAL000003–QUAL000004",
+      exact: true,
+    });
+    const secondBatchCard = selectedDocs.getByRole("listitem", {
+      name: "QUAL000007–QUAL000008",
+      exact: true,
+    });
+    await secondBatchCard
+      .getByRole("button", { name: "Move QUAL000007–QUAL000008 up", exact: true })
+      .click();
+    await secondBatchCard
+      .getByLabel("Choose preparation", { exact: true })
+      .setInputFiles(secondFiles[0]!);
+    await secondBatchCard
+      .getByLabel("Choose masks", { exact: true })
+      .setInputFiles(secondFiles[1]!);
+    await secondBatchCard
+      .getByLabel("Choose review", { exact: true })
+      .setInputFiles(secondFiles[2]!);
+    await firstBatchCard
+      .getByLabel("Choose preparation", { exact: true })
+      .setInputFiles(privateFiles[0]!);
+    await firstBatchCard
+      .getByLabel("Choose masks", { exact: true })
+      .setInputFiles(privateFiles[1]!);
+    await firstBatchCard
+      .getByLabel("Choose review", { exact: true })
+      .setInputFiles(privateFiles[2]!);
+    await page.screenshot({
+      path: path.join(captures!, "productions-batch-recipient-zip.png"),
+      animations: "disabled",
+    });
+    const batchDownload = page.waitForEvent("download");
+    await batchRegion
+      .getByRole("button", { name: "Download combined recipient ZIP", exact: true })
+      .click();
+    const batchZIP = path.join(scratch, "productions-batch-recipient.zip");
+    await (await batchDownload).saveAs(batchZIP);
+    const saveCoverBtn = batchRegion.getByRole("button", {
+      name: "Save cover sheet",
+      exact: true,
+    });
+    await expect(saveCoverBtn).toBeVisible();
+    await page.screenshot({
+      path: path.join(captures!, "productions-batch-cover-sheet.png"),
+      animations: "disabled",
+    });
+    const coverDownload = page.waitForEvent("download");
+    await saveCoverBtn.click();
+    const browserCoverPath = path.join(scratch, "recipient-cover-sheet.md");
+    await (await coverDownload).saveAs(browserCoverPath);
+    const browserCover = await readFile(browserCoverPath, "utf8");
+    const batchZIPBytes = await readFile(batchZIP);
+    const batchZIPSHA = createHash("sha256").update(batchZIPBytes).digest("hex");
+    expect(browserCover).toContain("- **Archive:** `recipient.zip`\n");
+    expect(browserCover).toContain(`- **Archive SHA-256:** \`${batchZIPSHA}\`\n`);
+    expect(browserCover).toContain("| 1 | `QUAL000007` | `QUAL000007` | `QUAL000008` | 2 |");
+    expect(browserCover).toContain("| 2 | `QUAL000003` | `QUAL000003` | `QUAL000004` | 2 |");
+    expect(browserCover).not.toContain("PRIVATE");
+
+    // Verify byte-for-byte parity with the Go CLI --cover-sheet output on the same two deliveries.
+    const cliDir = path.join(scratch, "cli-cover");
+    await mkdir(cliDir, { recursive: true });
+    const cliSelection = path.join(cliDir, "selection.json");
+    await writeFile(
+      cliSelection,
+      JSON.stringify({
+        contract: "native-pdf-recipient-selection/v1",
+        documents: [
+          {
+            allocation_id: committed!.allocation_id,
+            preparation: secondFiles[0]!,
+            masks: secondFiles[1]!,
+            review: secondFiles[2]!,
+          },
+          {
+            allocation_id: reserved!.allocation_id,
+            preparation: privateFiles[0]!,
+            masks: privateFiles[1]!,
+            review: privateFiles[2]!,
+          },
+        ],
+      }),
+    );
+    const cliZIP = path.join(cliDir, "recipient.zip");
+    const cliCoverPath = path.join(cliDir, "delivery-cover.md");
+    const cliOut = JSON.parse(
+      await run(
+        "redaction",
+        "package",
+        cliSelection,
+        cliZIP,
+        "--cover-sheet",
+        cliCoverPath,
+        "--json",
+      ),
+    );
+    expect(cliOut.cover_sheet.destination).toBe(cliCoverPath);
+    expect(await readFile(cliZIP)).toEqual(batchZIPBytes);
+    expect(await readFile(cliCoverPath, "utf8")).toBe(browserCover);
+    const batchExtracted = path.join(scratch, "received-batch");
+    await exec("python3", [
+      "-c",
+      `import sys, zipfile, pathlib
+with zipfile.ZipFile(sys.argv[1]) as z:
+ assert z.namelist()==['VOL001/PDF/000001.pdf','VOL001/TEXT/000001.txt','VOL001/PDF/000002.pdf','VOL001/TEXT/000002.txt','VOL001/DATA.DAT','VOL001/DATA.OPT','mapping.json','receipt.json']
+ assert z.read('VOL001/PDF/000001.pdf')==pathlib.Path(sys.argv[2]).read_bytes()
+ assert z.read('VOL001/TEXT/000001.txt')==b'SECRET KEEP SECRET\\f[REDACTED]\\f'
+ assert z.read('VOL001/PDF/000002.pdf')==pathlib.Path(sys.argv[3]).read_bytes()
+ assert z.read('VOL001/TEXT/000002.txt')==b'[REDACTED]\\f[REDACTED]\\f'
+ assert z.read('VOL001/DATA.OPT')==(
+  b'QUAL000007,VOL001,PDF\\\\000001.pdf,Y,,,2\\r\\n'
+  b'QUAL000008,VOL001,PDF\\\\000001.pdf,,,,\\r\\n'
+  b'QUAL000003,VOL001,PDF\\\\000002.pdf,Y,,,2\\r\\n'
+  b'QUAL000004,VOL001,PDF\\\\000002.pdf,,,,\\r\\n'
+ )
+ assert not any('PRIVATE' in name for name in z.namelist())
+ z.extractall(sys.argv[4])`,
+      batchZIP,
+      secondPDF,
+      pdf,
+      batchExtracted,
+    ]);
+    recipientStarted = true;
+    const batchPreflight = JSON.parse(
+      await recipientRun(
+        "package",
+        "preflight",
+        batchExtracted,
+        "--profile",
+        "dat-concordance-v1",
+        "--page-map-profile",
+        "opt-standard-v1",
+        "--encoding",
+        "utf-8",
+        "--map",
+        path.join(batchExtracted, "mapping.json"),
+        "--json",
+      ),
+    );
+    expect(batchPreflight.blocking).toBe(false);
+    expect(batchPreflight.records).toBe(2);
+    const batchImported = JSON.parse(
+      await recipientRun(
+        "package",
+        "import",
+        batchPreflight.preflight_id,
+        "--name",
+        "received-batch-delivery",
+        "--index-supplied-text",
+        "--json",
+      ),
+    );
+    await expect(async () => {
+      const status = JSON.parse(
+        await recipientRun("package", "import", "status", batchImported.operation_id, "--json"),
+      );
+      expect(status.state).toBe("complete");
+    }).toPass({ timeout: 20000 });
+    const batchMembers = JSON.parse(
+      await recipientRun("package", "members", batchImported.package_id, "--json"),
+    );
+    expect(batchMembers.items).toHaveLength(2);
+    await recipientRun("daemon", "stop");
+    recipientStarted = false;
+
     const afterPackage = await page.request.get(
       `${apiOrigin}/api/v1/bates/exports/${reserved!.allocation_id}`,
       { headers },

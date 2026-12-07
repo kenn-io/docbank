@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,7 +20,9 @@ import (
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 
+	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/store"
 )
 
 func TestRunPackScheduleRunsImmediatelyAndStopsWithContext(t *testing.T) {
@@ -510,5 +514,60 @@ func TestRunPackScheduleDeferralWithWaitingContentKeepsSettlePolling(t *testing.
 		require.NoError(t, supervisor.Settle(ctx))
 		assert.True(t, packed.Load(), "Settle returned while loose content waited for a deferred pass")
 		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
+}
+
+func TestTryPackReturnsBusyWithoutWaitingForStorageLease(t *testing.T) {
+	t.Parallel()
+	pack.EncodeFrame(make([]byte, 1024), pack.DefaultZstdLevel)
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		metadata, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, metadata.Close()) })
+		blobsDir := filepath.Join(root, "blobs")
+		require.NoError(t, os.MkdirAll(filepath.Join(blobsDir, "tmp"), 0o700))
+		blobs, err := blob.New(store.NewPackCatalog(metadata), blobsDir)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+
+		hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("try-pack content"))
+		require.NoError(t, err)
+		_, err = metadata.CreateFile(t.Context(), metadata.RootID(), "try-pack.txt", hash, size, "text/plain")
+		require.NoError(t, err)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+		leaseDone := make(chan error, 1)
+		go func() {
+			leaseDone <- blobs.WithMaintenance(t.Context(), func() error {
+				close(entered)
+				<-release
+				return nil
+			})
+		}()
+		<-entered
+
+		report, err := TryPack(t.Context(), metadata, blobs, 1<<20)
+		require.ErrorIs(t, err, packstore.ErrMaintenanceBusy)
+		assert.Zero(t, report.Stats.BlobsPacked)
+		assert.Zero(t, report.Stats.PacksSealed)
+
+		canceledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err = TryPack(canceledCtx, metadata, blobs, 1<<20)
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, packstore.ErrMaintenanceBusy)
+
+		releaseOnce.Do(func() { close(release) })
+		require.NoError(t, <-leaseDone)
+
+		report, err = TryPack(t.Context(), metadata, blobs, 1<<20)
+		require.NoError(t, err)
+		assert.Equal(t, 1, report.Stats.BlobsPacked)
+		assert.Equal(t, 1, report.Stats.PacksSealed)
+		assert.False(t, report.More)
 	})
 }

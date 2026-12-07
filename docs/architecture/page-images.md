@@ -21,9 +21,13 @@ filename or a default paper size.
 
 Native redaction admission compares page boxes at PDFium's binary32 precision.
 For each stored point/10,000 coordinate `q`, Docbank computes
-`p = round(float32(q / 10000) * 10000)` with ties away from zero, and requires
-`abs(p - q) <= 1` with the observed coordinate rounding to exactly `p`. That
-check is an exact projection check rather than a tolerance for neighboring
+`p = round(float32(q / 10000) * 10000)` with ties away from zero and requires
+`abs(p - q) <= 1`. The frame keeps only `q`, but the source decimal can be any
+value that rounds to it: LibreOffice writes A4 as 595.303937007874 points,
+which rounds to 5953039 while PDFium reads 595.303955078125, or 5953040. The
+observed coordinate must therefore round to a value between the binary32
+projections of `(q - 0.5) / 10000` and `(q + 0.5) / 10000`. That is an exact
+projection of the rounding interval rather than a tolerance for neighboring
 coordinates. The original frame, its digest, and its mask transform stay
 unchanged, and coordinates whose projection moves farther are refused even on a
 small crop.
@@ -588,26 +592,31 @@ proves that unmasked pixels match the original.
 
 ### Browser recipient packages
 
-`POST /api/v1/redaction/recipient-packages` takes one completed allocation and
-its preparation, masks, and review digest. It checks the retained recipe and
-allocation against the review, pins the PDF and label-free text descriptors,
-and copies the verified retained blob under capture. `VerifySaved` checks that
-same handle against the reviewed plan and numbered presentation, and the
-recipient writer and finished-archive checker then enforce the ordinary
-recipient-package contract. This path does not inspect or render the source,
-create a snapshot, reserve numbers, or publish a new artifact, and it works
-without the page runtime. Unsupported verifier versions are refused before
-packaging.
+`POST /api/v1/redaction/recipient-packages` takes one to sixteen completed
+allocations (`documents`) in delivery order, each with its preparation, masks,
+and review digest. It validates all inputs, checks every retained recipe and
+allocation against its review, pins every PDF and label-free text descriptor,
+and enforces the package limits (at most 16 documents, 64 pages, and 512 MiB,
+with unique allocations and OPT-safe labels) before taking the native slot or
+reading any PDF blob. It then stages and verifies each retained PDF one at a
+time under capture, runs `VerifySaved` on that exact handle against the reviewed
+plan and numbered presentation, streams it into the recipient ZIP, and removes
+each temporary PDF before staging the next. The recipient writer and
+finished-archive checker enforce the ordinary recipient-package contract. This
+path does not inspect or render the source, create a snapshot, reserve numbers,
+or publish a new artifact, and it works without the page runtime. Unsupported
+verifier versions are refused before packaging.
 
 The POST has a 17 MiB body limit and a finite 60-second upload deadline that
 clears after strict decoding. Building and delivery each have a ten-minute
 deadline. The response is at most 256 KiB and contains the checked receipt and
-an existing one-use web-download ticket. Browser code checks its single
-document against the completed delivery and independently hashes the approved
-UTF-8 text. ZIP bytes stream through the browser's download path rather than a
-JavaScript buffer. The browser transport counts the build POST as a read.
-API-key clients can use the same build, release, and ticket endpoints, and CLI
-users can package multiple completed deliveries with `redaction package`.
+an existing one-use web-download ticket. Browser code checks every returned
+document entry in order against the selected deliveries and independently hashes
+each approved UTF-8 text file. ZIP bytes stream through the browser's download
+path rather than a JavaScript buffer. The browser transport counts the build
+POST as a read. API-key clients can use the same build, release, and ticket
+endpoints, and CLI users can package multiple completed deliveries with
+`redaction package`.
 
 A separate, global one-entry store owns the package directory and verified ZIP
 handle. The native-operation slot is released when building finishes, and the
@@ -720,14 +729,62 @@ cancellation and PDFium errors still end inspection. Only complete proofs skip
 the whitespace pixel check, and all earlier hidden-text, ActualText, crop,
 generated-character, nested object, and annotation refusals remain.
 
+A text object that paints without any character of its own is treated like an
+image: its bounds become an unordered gap that needs a whole-page mask.
+PDFium gives an `/ActualText` span's replacement characters to the span's first
+text object, so every later object in the span would otherwise paint visible
+text that neither the map nor any gap covers. An object's key is only its
+matrix and bounds, so objects sharing a key cannot show which one owns the
+observed characters, and each of them also needs a whole-page mask.
+
 The pixel path samples the outward-rounded whitespace box without an extra
-border, and it can still include neighboring ink in Courier, Times, and
-Helvetica text. Ordinary glyph checks and ambiguity accounting keep their
-one-pixel border. Sampling never rounds inward to discard boundary pixels,
-which could miss small visible glyphs falsely mapped to whitespace. A proof
-that observes an inked whitespace alias adds an ordered `unproven_whitespace`
-gap, even if that alias is unused on the source page. Every gap still needs
-complete masking.
+border. Sampling never rounds inward to discard boundary pixels, which could
+miss small visible glyphs falsely mapped to whitespace. Kerning, serifs and
+antialiasing still put a neighbor's ink inside a space's box. In browser PDFs,
+which embed composite fonts that no proof covers, such ink made every page
+refuse single-word masks.
+
+Ink in a space's box therefore counts as the space's own unless it lies inside
+the one-pixel-bordered box of the visible character immediately before or after
+it. That border matches the ordinary glyph check. The search skips other
+whitespace and stops at any rejected character. Whitespace is decided after
+every ordinary character, so only accepted characters can explain its ink.
+
+This attribution is safe because the recipe pads every mask by two pixels at
+the qualified DPI. Masking a neighbor therefore burns everything it explains.
+A glyph mapped to whitespace can hide ink only inside an adjacent character's
+box, and it is burned or kept with that character. Ink anywhere else, including
+inside a nonadjacent character's box, still adds an ordered
+`visible_whitespace` gap.
+
+A proof that observes an inked whitespace alias adds an ordered
+`unproven_whitespace` gap, even if that alias is unused on the source page.
+Every gap still needs complete masking.
+
+PDFium substitutes `/ActualText` for a text object's own characters, so that
+text is not evidence of what the glyphs show. Browsers use it for ligatures:
+Chromium draws "ffi" as one glyph whose font maps it to U+FB03 and records
+`ffi` in `/ActualText`. Inspection removes the parameter from the parsed page
+object and reads the object's glyphs again from a fresh text page. It accepts
+the `/ActualText` only when those glyphs spell exactly the same text, after
+expanding the seven Latin ligatures U+FB00–U+FB06 to their letters, and when
+PDFium's substituted characters equal it too. PDFium divides a substituted
+object's box evenly among its characters, so the map instead uses the glyph
+observations from the fresh text page, each with its own box. Letters that
+share one ligature glyph's box become a single observation, so they cannot hide
+each other's ink, and every glyph faces the ordinary character checks.
+
+Fonts without `/ActualText` can also map one ligature glyph to several
+letters, as pdfTeX and LibreOffice do. PDFium again reports every letter with
+the glyph's whole box, so each letter's ink would be ambiguous and become a
+gap. Consecutive accepted letters of one text object with exactly the same box
+become one observation when together they spell `ff`, `fi`, `fl`, `ffi`, `ffl`
+or `st`. Any other run of letters sharing a box keeps separate observations
+and their gaps. An object with several `/ActualText` values, a
+value PDFium does not return as text, or any other difference keeps an
+`actual_text_disagreement` gap. Accepted text therefore carries the same trust
+as the font's own Unicode map for every other glyph. The parsed objects are not
+saved, and the page's own text and rendering do not read the removed parameter.
 
 Preparation is an inspection step. It does not apply masks, approve a review,
 retain redaction outputs, or provide restart recovery or numbering. The
@@ -759,7 +816,22 @@ DOS dates, no extra fields or comments, PDF and text pairs followed by DAT,
 OPT, and the two root JSON files. Before atomic no-replace publication, an
 independent checker reads every entry through CRC and SHA-256 verification,
 parses DAT and OPT, applies the mapping, and compares the resulting
-correspondence with admitted documents. No database rows or new API routes are
-needed, and the existing importer owns received label authority.
+correspondence with admitted documents. Offline verification through
+`redaction package verify` snapshots the regular archive file up to 512 MiB,
+runs the same structural and load-file checker (`VerifyRecipientPackageArchive`)
+without a daemon, and when `--selection` is supplied validates every review
+digest, text hash, verifier version, and numbered presentation before running
+`VerifySaved` directly against each stored PDF via `io.SectionReader`
+(`VerifyRecipientPackageReviews`) with no fallback to structural checks. No
+database rows or new API routes are needed, and the existing importer owns
+received label authority.
+
+Optional recipient-safe Markdown delivery cover sheets are rendered
+deterministically from the verified public archive and receipt metadata alone:
+`FormatRecipientCoverSheet` serves CLI `--cover-sheet` and MCP
+`cover_sheet_path`, and a matching client formatter serves the browser **Save
+cover sheet** action. The browser qualification compares the two byte for byte.
+Cover sheets carry no private review inputs, need no daemon route, and never
+replace an existing file.
 [The operator guide](../usage/document-processing.md#package-completed-numbered-pdfs-for-a-recipient)
 owns limits, staging, recovery, and recipient instructions.

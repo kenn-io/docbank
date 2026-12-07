@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"io"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -961,3 +962,61 @@ func scanEvidenceFor(t *testing.T, text string) document.NormalizedEvidenceV1 {
 }
 
 func sum(value []byte) string { return fmt.Sprintf("%x", sha256.Sum256(value)) }
+
+func TestAlignActualTextCannotHideALaterTextObject(t *testing.T) {
+	// PDFium gives the ActualText "cd" to the first object only, so SECRET
+	// paints ink without a character of its own.
+	font := "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+	content := "BT /F1 24 Tf 72 720 Td (ab) Tj /Span <</ActualText (cd)>> BDC (c) Tj (SECRET) Tj EMC (e) Tj ET"
+	m := alignNativeFixture(t, redactiontest.FontPDF(content, font, ""), "ab e")
+	require.NotContains(t, m.Text, "SECRET")
+	var ordered []redaction.Box
+	unordered := 0
+	for _, gap := range m.Gaps {
+		if gap.Unordered {
+			unordered++
+			continue
+		}
+		ordered = append(ordered, gap.Box)
+	}
+	require.Equal(t, 1, unordered, "the SECRET object needs a page mask")
+	decision := redaction.Decision{
+		ID:       "00000000-0000-4000-8000-000000000002",
+		MemberID: "00000000-0000-4000-8000-000000000003",
+		Action:   "redact",
+		Selector: redaction.Selector{Kind: "rectangle", MapSHA256: m.SHA256, Boxes: ordered},
+	}
+	_, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{decision}, QualifiedRecipe())
+	var problem *redaction.Problem
+	require.ErrorAs(t, err, &problem)
+	require.Equal(t, "mapping_incomplete", problem.Code)
+}
+
+func TestAlignTextObjectsSharingGeometryNeedPageMask(t *testing.T) {
+	// The second HH has the same matrix and bounds as the first but no
+	// character, so neither object can be proven to own the observed text.
+	font := "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+	content := "BT /F1 24 Tf 72 720 Td (HH) Tj ET /Span <</ActualText (x)>> BDC " +
+		"BT /F1 24 Tf 300 720 Td (c) Tj ET BT /F1 24 Tf 72 720 Td (HH) Tj ET EMC"
+	data := redactiontest.FontPDF(content, font, "")
+	source := Source{Reader: bytes.NewReader(data), Size: int64(len(data)), SHA256: sum(data), StagingDirectory: t.TempDir()}
+	frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+		SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
+	require.NoError(t, err)
+	pages, err := InspectNativeText(t.Context(), source, []document.PageFrameV1{frame}, nil)
+	require.NoError(t, err)
+	var hh [4]int64
+	for _, glyph := range pages[0].Glyphs {
+		if glyph.GapReason == "ambiguous_or_nested_text_object" {
+			if hh == ([4]int64{}) {
+				hh = glyph.Bounds
+			}
+			hh[2] = glyph.Bounds[2]
+		}
+	}
+	require.NotZero(t, hh, "both HH objects share one key")
+	covered := slices.ContainsFunc(pages[0].NonTextBounds, func(bounds [4]int64) bool {
+		return bounds[0] <= hh[0] && bounds[1] <= hh[1] && bounds[2] >= hh[2] && bounds[3] >= hh[3]
+	})
+	require.True(t, covered, "non-text bounds %v must cover HH %v", pages[0].NonTextBounds, hh)
+}

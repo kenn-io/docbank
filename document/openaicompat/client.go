@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,7 +33,9 @@ import (
 	"go.kenn.io/docbank/document/providerhttp"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/safefileio"
 	"go.kenn.io/kit/vector"
 )
 
@@ -297,10 +300,7 @@ func New(profile Profile, secrets SecretResolver, httpClient *http.Client) (*Cli
 	isolate.Timeout = 0
 	normalized.Descriptor = cloneDescriptor(descriptor)
 	client := &Client{profile: normalized, descriptor: cloneDescriptor(descriptor), secrets: secrets, http: &isolate}
-	baseURL := client.profile.Origin + "/v1"
-	if client.profile.API == embedconfig.APIKit && strings.Count(client.profile.Origin, "/") > 2 {
-		baseURL = client.profile.Origin // a normalized Kit origin keeps only a printed path prefix
-	}
+	baseURL := client.textEndpoint()
 	client.text, err = embedclient.New(embedclient.Options{
 		Model: embedconfig.Model{Name: client.descriptor.Model, Dimensions: client.descriptor.Dimension,
 			Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone, EncodingFormat: "float"},
@@ -313,6 +313,26 @@ func New(profile Profile, secrets SecretResolver, httpClient *http.Client) (*Cli
 		return nil, fmt.Errorf("openaicompat: configure text transport: %w", err)
 	}
 	return client, nil
+}
+
+func (client *Client) textEndpoint() string {
+	if client.profile.API == embedconfig.APIKit && strings.Count(client.profile.Origin, "/") > 2 {
+		return client.profile.Origin
+	}
+	return client.profile.Origin + "/v1"
+}
+
+// EmbeddingEndpoint reports the configured request base.
+func (client *Client) EmbeddingEndpoint(ctx context.Context) string {
+	if client.profile.ManagedService != "" {
+		dir, err := embedlocal.DefaultDir()
+		if err != nil || safefileio.ValidatePrivateDir(dir) != nil || (runtime.GOOS == "windows" && safefileio.ValidatePrivateDirForWrite(dir) != nil) {
+			return ""
+		}
+		endpoint, _ := embedlocal.Endpoint(ctx, embedlocal.Options{DataDir: dir, SkipOllama: true, Model: embedlocal.TextModel})
+		return endpoint
+	}
+	return client.textEndpoint()
 }
 
 // Descriptor returns a defensive copy of the immutable provider contract.

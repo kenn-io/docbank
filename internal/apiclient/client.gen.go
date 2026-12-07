@@ -12539,6 +12539,53 @@ func (c *Client) GetDocumentProcessingJob(ctx context.Context, options *GetDocum
 	return responseParser(ctx, resp)
 }
 
+// ReportLocalTextLanes Report embedding lane moves
+func (c *Client) ReportLocalTextLanes(ctx context.Context, options *ReportLocalTextLanesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReportLocalTextLanesResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/processing/local/lanes",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ReportLocalTextLanesResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ReportLocalTextLanesResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ReportLocalTextLanesResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ReportLocalTextLanesErrorResponse](resp, "ReportLocalTextLanesErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/processing/local/lanes")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // PlanLocalText Preview vault-wide text indexing
 func (c *Client) PlanLocalText(ctx context.Context, options *PlanLocalTextRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanLocalTextResponse, error) {
 	var err error
@@ -13507,7 +13554,7 @@ func (c *Client) DiscardRecipientPackages(ctx context.Context, reqEditors ...run
 	return responseParser(ctx, resp)
 }
 
-// BuildRecipientPackage Prepare a recipient ZIP from one completed numbered review
+// BuildRecipientPackage Prepare a recipient ZIP from completed numbered reviews
 func (c *Client) BuildRecipientPackage(ctx context.Context, options *BuildRecipientPackageRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BuildRecipientPackageResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
@@ -25697,6 +25744,34 @@ func (o *GetDocumentProcessingJobRequestOptions) GetHeader() (map[string]string,
 	return nil, nil
 }
 
+// ReportLocalTextLanesRequestOptions is the options needed to make a request to ReportLocalTextLanes.
+type ReportLocalTextLanesRequestOptions struct {
+	Body *ReportLocalTextLanesBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ReportLocalTextLanesRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *ReportLocalTextLanesRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ReportLocalTextLanesRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *ReportLocalTextLanesRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // PlanLocalTextRequestOptions is the options needed to make a request to PlanLocalText.
 type PlanLocalTextRequestOptions struct {
 	Body *PlanLocalTextBody
@@ -30145,6 +30220,8 @@ type ApplyFacesBody = FaceSetupApplyRequest
 
 type StartDocumentProcessingBody = StartProcessingRequest
 
+type ReportLocalTextLanesBody = LocalTextPlanRequest
+
 type PlanLocalTextBody = LocalTextPlanRequest
 
 type ApplyLocalTextBody = LocalTextApplyRequest
@@ -30169,7 +30246,7 @@ type DownloadRedactionPreviewBody = RedactionPreviewConfirmation
 
 type PublishNumberedPDFBody = RedactionRenderRequest
 
-type BuildRecipientPackageBody = RedactionRenderRequest
+type BuildRecipientPackageBody = RecipientPackageRequest
 
 type RenderNativePDFBody = RedactionRenderRequest
 
@@ -31884,6 +31961,10 @@ type GetDocumentProcessingJobResponse = api.ProcessingStatus
 
 type GetDocumentProcessingJobErrorResponse = Error
 
+type ReportLocalTextLanesResponse = LanesOutputBody
+
+type ReportLocalTextLanesErrorResponse = Error
+
 type PlanLocalTextResponse = api.LocalTextPlan
 
 type PlanLocalTextErrorResponse = Error
@@ -33074,7 +33155,16 @@ type JobRequest = bundle.JobRequest
 
 type LaneControl = api.LaneControl
 
+type LanesOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string         `json:"$schema,omitempty"`
+	Lanes  []LocalTextLane `json:"lanes"`
+	Reason *string         `json:"reason,omitempty"`
+}
+
 type LocalTextApplyRequest = api.LocalTextApplyRequest
+
+type LocalTextLane = processing.LocalTextLane
 
 type LocalTextPlan = api.LocalTextPlan
 
@@ -33736,7 +33826,6 @@ type RecipientPackageDocument = processing.RecipientPackageDocument
 type RecipientPackageDownload struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema       *string                 `json:"$schema,omitempty"`
-	AllocationID uuid.UUID               `json:"allocation_id"`
 	Contract     string                  `json:"contract"`
 	ExpiresAt    time.Time               `json:"expires_at"`
 	ID           string                  `json:"id"`
@@ -33751,6 +33840,8 @@ type RecipientPackageDownload struct {
 type RecipientPackageFile = processing.RecipientPackageFile
 
 type RecipientPackageReceipt = processing.RecipientPackageReceipt
+
+type RecipientPackageRequest = processing.RecipientPackageRequest
 
 type RedactionArchive = processing.RedactionArchive
 

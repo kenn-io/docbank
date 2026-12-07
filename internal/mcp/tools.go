@@ -687,6 +687,8 @@ func domainErrorMessage(code string) string {
 		return "The recipient package exceeds its document, page, text or archive limit."
 	case recipientPackageLocalIOCode:
 		return "The recipient ZIP could not be staged or saved; check the destination and available disk space."
+	case recipientCoverSheetNotSavedCode:
+		return "The verified recipient ZIP was saved, but its cover sheet was not. Inspect both paths; package again to unused paths for a cover sheet."
 	case "bates_local_io":
 		return "The local PDF could not be staged or saved; check the destination and available disk space."
 	case "download_selection_stale":
@@ -878,7 +880,7 @@ func sanitizedRPCError(err error) *jsonrpc.Error {
 
 func logOperationError(logger *slog.Logger, operation string, err error) {
 	code, _ := stableDomainError(err)
-	if errors.Is(err, errExportLocalIO) || errors.Is(err, errReportLocalIO) || (code == "bates_local_io" || code == recipientPackageLocalIOCode) || errors.Is(err, errPreparationLocalIO) || code == resolutionLocalIO || code == renderLocalIO {
+	if errors.Is(err, errExportLocalIO) || errors.Is(err, errReportLocalIO) || (code == "bates_local_io" || code == recipientPackageLocalIOCode || code == recipientCoverSheetNotSavedCode) || errors.Is(err, errPreparationLocalIO) || code == resolutionLocalIO || code == renderLocalIO {
 		logger.Error("MCP operation failed", "operation", operation,
 			"error_code", code, "error", err)
 		return

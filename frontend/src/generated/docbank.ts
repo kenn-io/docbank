@@ -3952,6 +3952,26 @@ export interface JobRequest {
   plan_id: string;
 }
 
+export interface LocalTextLane {
+  binding: string;
+  dimensions: number;
+  endpoint: string;
+  existing: boolean;
+  input_kind: string;
+  model: string;
+  moves: boolean;
+  profile: string;
+  provider: string;
+  reason: string;
+}
+
+export interface LanesOutputBody {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  lanes: LocalTextLane[];
+  reason?: string;
+}
+
 export type LocalTextApplyRequestServer = typeof LocalTextApplyRequestServer[keyof typeof LocalTextApplyRequestServer];
 
 
@@ -7979,7 +7999,6 @@ export interface RecipientPackageReceipt {
 export interface RecipientPackageDownload {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
-  allocation_id: string;
   contract: string;
   expires_at: string;
   id: string;
@@ -7989,6 +8008,22 @@ export interface RecipientPackageDownload {
   size: number;
   url: string;
   verification: string;
+}
+
+export interface RedactionRenderRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @pattern ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ */
+  allocation_id?: string;
+  masks: RedactionMask[];
+  preparation: RedactionPreparation;
+  review_sha256: string;
+}
+
+export interface RecipientPackageRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  documents: RedactionRenderRequest[];
 }
 
 export interface RedactionFileDigest {
@@ -8059,16 +8094,6 @@ export interface RedactionPreviewTicket {
   sha256: string;
   size: number;
   url: string;
-}
-
-export interface RedactionRenderRequest {
-  /** A URL to the JSON Schema for this object. */
-  readonly $schema?: string;
-  /** @pattern ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ */
-  allocation_id?: string;
-  masks: RedactionMask[];
-  preparation: RedactionPreparation;
-  review_sha256: string;
 }
 
 export interface RedactionResolveRequest {
@@ -20204,6 +20229,44 @@ export const getDocumentProcessingJob = async (id: string, options?: Parameters<
 
 
 
+export const getReportLocalTextLanesUrl = () => {
+
+
+
+
+  return `/api/v1/processing/local/lanes`
+}
+
+/**
+ * @summary Report embedding lane moves
+ */
+export const reportLocalTextLanes = async (localTextPlanRequest: LocalTextPlanRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LanesOutputBody> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<LanesOutputBody>(getReportLocalTextLanesUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(localTextPlanRequest)
+  }
+);}
+
+
+
 export const getPlanLocalTextUrl = () => {
 
 
@@ -20903,9 +20966,9 @@ export const getBuildRecipientPackageUrl = () => {
 }
 
 /**
- * @summary Prepare a recipient ZIP from one completed numbered review
+ * @summary Prepare a recipient ZIP from completed numbered reviews
  */
-export const buildRecipientPackage = async (redactionRenderRequest: RedactionRenderRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RecipientPackageDownload> => {
+export const buildRecipientPackage = async (recipientPackageRequest: RecipientPackageRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RecipientPackageDownload> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -20926,7 +20989,7 @@ return sessionJSON<RecipientPackageDownload>(getBuildRecipientPackageUrl(),
     ...options,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
-    body: JSON.stringify(redactionRenderRequest)
+    body: JSON.stringify(recipientPackageRequest)
   }
 );}
 

@@ -243,6 +243,11 @@ func inspectNativePage(ctx context.Context, instance pdfium.Pdfium, documentRef 
 		}
 		observed = append(observed, nativeGlyphObservation{NativeGlyph: glyph, object: object, objectKey: key})
 	}
+	observed, err = acceptVerifiedActualText(ctx, instance, page, loaded.TextPage, observed)
+	if err != nil {
+		return result, err
+	}
+	observed = mergeLigatureLetters(observed)
 	var nonText [][4]int64
 	if err := reconcileNativeVisibility(ctx, instance, documentRef, page, frame, observed, &nonText, simpleFonts); err != nil {
 		return result, err
@@ -401,9 +406,29 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 			groups[glyphs[index].objectKey] = group
 		}
 	}
-	pageObjects, painted, err := nativePageObjects(ctx, instance, page)
+	pageObjects, painted, textBounds, err := nativePageObjects(ctx, instance, page)
 	if err != nil {
 		return err
+	}
+	// ActualText can replace the characters of several text objects with
+	// those of the first, so a later object paints ink with no character of its
+	// own. Such ink is unexplained like an image's and needs a page mask. A key
+	// is only geometry, so objects sharing one cannot prove which of them
+	// owns the observed characters.
+	observed := make(map[nativeObjectKey]bool, len(glyphs))
+	for index := range glyphs {
+		if glyphs[index].object != "" {
+			observed[glyphs[index].objectKey] = true
+		}
+	}
+	shared := make(map[nativeObjectKey]int, len(textBounds))
+	for _, object := range textBounds {
+		shared[object.key]++
+	}
+	for _, object := range textBounds {
+		if !observed[object.key] || shared[object.key] > 1 {
+			painted = append(painted, object.bounds)
+		}
 	}
 	annotations, err := instance.FPDFPage_GetAnnotCount(&requests.FPDFPage_GetAnnotCount{Page: page})
 	if err != nil {
@@ -538,42 +563,29 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 		return err
 	}
 	visits := int64(0)
+	var spaces []int
 	for _, key := range keys {
 		group := groups[key]
 		for _, index := range group.indexes {
+			if nativeWhitespaceText(glyphs[index].Text) {
+				switch proofs[key] {
+				case whitespaceUnsupported:
+					// Decide from pixels after every visible neighbor is known.
+					spaces = append(spaces, index)
+				case whitespaceBlank:
+				case whitespaceInked:
+					glyphs[index].GapReason = "unproven_whitespace"
+				}
+				continue
+			}
 			box, ok, err := nativePhysicalBounds(frame, glyphs[index].Bounds)
 			if err != nil {
 				return err
 			}
-			whitespace := nativeWhitespaceText(glyphs[index].Text)
-			if whitespace {
-				switch proofs[key] {
-				case whitespaceUnsupported:
-					// Retain the pixel decision when no font proof applies.
-				case whitespaceBlank:
-					continue
-				case whitespaceInked:
-					glyphs[index].GapReason = "unproven_whitespace"
-					continue
-				}
-			}
-
-			padding := int64(1)
-			counts := ambiguity
-			if whitespace {
-				padding = 0  // Extra border pixels can belong to a neighboring glyph.
-				counts = nil // Any ink forbids treating this glyph as blank space.
-			}
-			rect := physicalPixelRect(baseline.Bounds(), frame, box, padding)
-			visible, visibilityErr := nativeGlyphHasDelta(ctx, baseline, noText, rect, counts, &visits)
+			rect := physicalPixelRect(baseline.Bounds(), frame, box, 1)
+			visible, visibilityErr := nativeGlyphHasDelta(ctx, baseline, noText, rect, ambiguity, &visits)
 			if visibilityErr != nil {
 				return visibilityErr
-			}
-			if whitespace {
-				if visible {
-					glyphs[index].GapReason = "visible_whitespace"
-				}
-				continue
 			}
 			if !ok || !visible {
 				glyphs[index].GapReason = "no_unambiguous_rendered_pixel_contribution"
@@ -581,7 +593,93 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 			}
 		}
 	}
+	before, after := nativeSpaceNeighbors(glyphs)
+	for _, index := range spaces {
+		box, _, err := nativePhysicalBounds(frame, glyphs[index].Bounds)
+		if err != nil {
+			return err
+		}
+		// Extra border pixels can belong to a neighboring glyph, so sample
+		// without padding.
+		rect := physicalPixelRect(baseline.Bounds(), frame, box, 0)
+		var neighbors []image.Rectangle
+		for _, neighbor := range []int{before[index], after[index]} {
+			if neighbor < 0 {
+				continue
+			}
+			neighborBox, ok, err := nativePhysicalBounds(frame, glyphs[neighbor].Bounds)
+			if err != nil {
+				return err
+			}
+			if ok {
+				neighbors = append(neighbors, physicalPixelRect(baseline.Bounds(), frame, neighborBox, 1))
+			}
+		}
+		visible, err := nativeSpaceHasOwnInk(ctx, baseline, noText, rect, neighbors, &visits)
+		if err != nil {
+			return err
+		}
+		if visible {
+			glyphs[index].GapReason = "visible_whitespace"
+		}
+	}
 	return nil
+}
+
+// nativeSpaceNeighbors returns, for each character, the index of the visible
+// character immediately before and after it, or -1. Kerning, serifs and
+// antialiasing put a neighbor's ink inside a space's box. Intervening
+// whitespace is skipped; any other rejected character leaves no neighbor on
+// that side. Two linear passes keep long runs of spaces cheap.
+func nativeSpaceNeighbors(glyphs []nativeGlyphObservation) (before, after []int) {
+	before, after = make([]int, len(glyphs)), make([]int, len(glyphs))
+	nearest := func(i, last int) int {
+		if nativeWhitespaceText(glyphs[i].Text) {
+			return last
+		}
+		if glyphs[i].GapReason != "" {
+			return -1
+		}
+		return i
+	}
+	last := -1
+	for i := range glyphs {
+		before[i] = last
+		last = nearest(i, last)
+	}
+	last = -1
+	for i := len(glyphs) - 1; i >= 0; i-- {
+		after[i] = last
+		last = nearest(i, last)
+	}
+	return before, after
+}
+
+// nativeSpaceHasOwnInk reports rendered text ink inside a whitespace box that
+// no adjacent visible character's own box explains.
+func nativeSpaceHasOwnInk(ctx context.Context, baseline, noText image.Image, space image.Rectangle,
+	neighbors []image.Rectangle, visits *int64) (bool, error) {
+	for y := space.Min.Y; y < space.Max.Y; y++ {
+		for x := space.Min.X; x < space.Max.X; x++ {
+			(*visits)++
+			if *visits&65535 == 0 {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+			}
+			if *visits > maxNativeVisibilityVisits {
+				return false, nativeLimitError("native glyph visibility work exceeds bounds")
+			}
+			if baseline.At(x, y) == noText.At(x, y) {
+				continue
+			}
+			point := image.Pt(x, y)
+			if !slices.ContainsFunc(neighbors, point.In) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func nativeWhitespaceText(value string) bool {
@@ -596,53 +694,70 @@ func nativeWhitespaceText(value string) bool {
 	return true
 }
 
-func nativePageObjects(ctx context.Context, instance pdfium.Pdfium, page requests.Page) (map[nativeObjectKey]references.FPDF_PAGEOBJECT, [][4]int64, error) {
+type nativeTextObjectBounds struct {
+	key    nativeObjectKey
+	bounds [4]int64
+}
+
+// nativePageObjects returns the uniquely keyed text objects, the bounds of
+// painted non-text objects, and every text object's bounds in paint order.
+func nativePageObjects(ctx context.Context, instance pdfium.Pdfium, page requests.Page) (map[nativeObjectKey]references.FPDF_PAGEOBJECT, [][4]int64, []nativeTextObjectBounds, error) {
 	count, err := instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page})
 	if err != nil {
-		return nil, nil, fmt.Errorf("counting native PDF objects: %w", err)
+		return nil, nil, nil, fmt.Errorf("counting native PDF objects: %w", err)
 	}
 	if count.Count < 0 {
-		return nil, nil, errors.New("native page object count is invalid")
+		return nil, nil, nil, errors.New("native page object count is invalid")
 	}
 	if count.Count > maxTextBytes {
-		return nil, nil, nativeLimitError("native page object count exceeds limit")
+		return nil, nil, nil, nativeLimitError("native page object count exceeds limit")
 	}
 	result := make(map[nativeObjectKey]references.FPDF_PAGEOBJECT)
 	duplicates := make(map[nativeObjectKey]bool)
 	var nonText [][4]int64
+	var textBounds []nativeTextObjectBounds
 	for index := range count.Count {
 		if index&255 == 0 {
 			if err := ctx.Err(); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
 		object, err := instance.FPDFPage_GetObject(&requests.FPDFPage_GetObject{Page: page, Index: index})
 		if err != nil {
-			return nil, nil, fmt.Errorf("read native page object: %w", err)
+			return nil, nil, nil, fmt.Errorf("read native page object: %w", err)
 		}
 		kind, err := instance.FPDFPageObj_GetType(&requests.FPDFPageObj_GetType{PageObject: object.PageObject})
 		if err != nil {
-			return nil, nil, fmt.Errorf("read native page object type: %w", err)
+			return nil, nil, nil, fmt.Errorf("read native page object type: %w", err)
 		}
 		if kind.Type != enums.FPDF_PAGEOBJ_TEXT {
 			if kind.Type == enums.FPDF_PAGEOBJ_UNKNOWN {
-				return nil, nil, errors.New("native page contains an unknown painted object")
+				return nil, nil, nil, errors.New("native page contains an unknown painted object")
 			}
 			bounds, boundsErr := instance.FPDFPageObj_GetBounds(&requests.FPDFPageObj_GetBounds{PageObject: object.PageObject})
 			if boundsErr != nil {
-				return nil, nil, fmt.Errorf("read non-text page object bounds: %w", boundsErr)
+				return nil, nil, nil, fmt.Errorf("read non-text page object bounds: %w", boundsErr)
 			}
 			quantized, boundsErr := quantizeBounds(float64(bounds.Left), float64(bounds.Bottom), float64(bounds.Right), float64(bounds.Top))
 			if boundsErr != nil {
-				return nil, nil, boundsErr
+				return nil, nil, nil, boundsErr
 			}
 			nonText = append(nonText, quantized)
 			continue
 		}
 		key, err := nativeTextObjectKey(instance, object.PageObject)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
+		bounds, err := instance.FPDFPageObj_GetBounds(&requests.FPDFPageObj_GetBounds{PageObject: object.PageObject})
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("read text page object bounds: %w", err)
+		}
+		quantized, err := quantizeBounds(float64(bounds.Left), float64(bounds.Bottom), float64(bounds.Right), float64(bounds.Top))
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		textBounds = append(textBounds, nativeTextObjectBounds{key: key, bounds: quantized})
 		if _, exists := result[key]; exists {
 			duplicates[key] = true
 		}
@@ -651,7 +766,7 @@ func nativePageObjects(ctx context.Context, instance pdfium.Pdfium, page request
 	for key := range duplicates {
 		delete(result, key)
 	}
-	return result, nonText, nil
+	return result, nonText, textBounds, nil
 }
 
 type physicalBounds struct{ x0, y0, x1, y1 int64 }

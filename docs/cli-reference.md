@@ -1450,6 +1450,13 @@ docbank processing build <path-or-id> --profile <name> --plan-fingerprint <sha25
 docbank processing status <job-id> [--json]
 ```
 
+Not in the latest release yet
+
+```
+docbank processing local [--server auto|local] --dry-run --json
+docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> --dry-run --json
+```
+
 `vision-fingerprints` prints the descriptor and disclosure fingerprints for a
 vision profile. It runs locally without a daemon or provider credential.
 `--task` defaults to `compatible-vision.describe-v1`; use
@@ -1474,6 +1481,21 @@ previews a rebuild when another model requires a new built-in index. It saves
 the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
+
+Pass `--dry-run --json` together to preview setup without running it. The
+output is `{"available":true,"lanes":[...]}`, with one entry per current or
+newly selected lane: `profile`, `binding`, `input_kind`,
+`provider`, `model`, `endpoint` (without credentials), `dimensions`,
+`existing`, `moves`, and `reason`. A managed local endpoint uses the running server address, or `managed://kit-embed/<mode>` when no server can be discovered.
+`existing` is `true` for a saved binding and `false` for a proposed binding.
+`moves` is `true` when setup changes the binding or moves part of its content to
+a new binding. An unchanged binding has `moves: false` and a
+reason; setup may still rebuild its vectors. A partly moving lane has
+`moves: true` and names what its provider keeps, such as the GIFs Voyage keeps.
+The report also lists the new binding. When setup would refuse, the report
+includes a top-level `reason`. Without a running
+daemon this CLI can use, the output is
+`{"available":false,"reason":"daemon_unavailable"}`. The report leaves the saved processing choice unchanged and starts no daemon. Start or restart the daemon to use the current CLI.
 
 To switch consented processing profiles to an embedding server instead, pass
 its URL, model, and vector width without `--server`:
@@ -1531,6 +1553,12 @@ docbank redaction verify <preparation.json> <masks.json> <review.json> <archive.
 docbank redaction package <selection.json> <recipient.zip> [--json]
 ```
 
+Not in the latest release yet:
+
+```
+docbank redaction package verify <recipient.zip> [--selection <selection.json>] [--json]
+```
+
 `prepare`, `resolve`, and `render` use the daemon to inspect and redact a
 retained native PDF. `render` saves one ZIP containing the fresh PDF,
 sanitized text, and receipt. See
@@ -1571,6 +1599,15 @@ PDFs, then saves their unchanged bytes, sanitized text, DAT, OPT, mapping, and
 receipt in one recipient ZIP. It never overwrites the destination. See
 [Package completed numbered PDFs](usage/document-processing.md#package-completed-numbered-pdfs-for-a-recipient)
 for the selection format, limits, and recipient import commands.
+
+Not in the latest release yet: `--cover-sheet <path>`.
+
+```
+docbank redaction package <selection.json> <recipient.zip> [--cover-sheet <path>] [--json]
+```
+
+`--cover-sheet` writes a deterministic, recipient-safe Markdown delivery cover
+sheet beside the ZIP without overwriting an existing file.
 
 ## docbank rendition
 

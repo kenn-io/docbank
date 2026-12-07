@@ -151,3 +151,19 @@ func isStageName(name, prefix string) bool {
 	}
 	return true
 }
+
+// SameDestination reports whether two destination paths name the same entry
+// after resolving their parent directories. Callers use it to reject two
+// outputs that would race for one path before any work starts; no-replace
+// publication still refuses the second file if this check misses an alias.
+func SameDestination(a, b string) bool {
+	if a == b {
+		return true
+	}
+	dirA, errA := filepath.EvalSymlinks(filepath.Dir(a))
+	dirB, errB := filepath.EvalSymlinks(filepath.Dir(b))
+	if errA != nil || errB != nil {
+		return false
+	}
+	return filepath.Join(dirA, filepath.Base(a)) == filepath.Join(dirB, filepath.Base(b))
+}

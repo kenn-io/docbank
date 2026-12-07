@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"os"
@@ -19,12 +21,14 @@ import (
 
 const recipientPackageLocalIOCode = "recipient_package_local_io"
 const recipientPackageLimitCode = "recipient_package_limit"
+const recipientCoverSheetNotSavedCode = "recipient_cover_sheet_not_saved"
 
 var cleanupRecipientStage = (*filepublish.Stage).Cleanup
 
 var recipientPackageTool = toolDefinition{
 	name: "export_recipient_package", title: "Export recipient package", write: true, destructive: true,
 	description: "Save a recipient ZIP from completed numbered reviews using a CLI selection file on the MCP host. " +
+		"cover_sheet_path also saves a Markdown cover sheet. " +
 		"Requires --allow-package-writes. Check the selection and destination with the operator. " +
 		"PDF masks, text and numbers are fully checked; no weaker check is substituted. " +
 		"Use stdio for packages that may exceed HTTP MCP's two-minute deadline. " +
@@ -36,6 +40,13 @@ var recipientPackageTool = toolDefinition{
 type recipientPackageInput struct {
 	SelectionPath   string `json:"selection_path"`
 	DestinationPath string `json:"destination_path"`
+	CoverSheetPath  string `json:"cover_sheet_path,omitzero"`
+}
+
+type recipientCoverSheetOutput struct {
+	DestinationPath string `json:"destination_path"`
+	Size            int64  `json:"size"`
+	SHA256          string `json:"sha256"`
 }
 
 type recipientPackageOutput struct {
@@ -49,6 +60,7 @@ type recipientPackageOutput struct {
 	Verification    string                             `json:"verification"`
 	Receipt         processing.RecipientPackageReceipt `json:"receipt"`
 	CleanupFailed   bool                               `json:"cleanup_failed"`
+	CoverSheet      *recipientCoverSheetOutput         `json:"cover_sheet,omitzero"`
 }
 
 func exportRecipientPackage(ctx context.Context, lease *daemonLease, raw []byte, logger *slog.Logger) (output recipientPackageOutput, err error) {
@@ -61,6 +73,20 @@ func exportRecipientPackage(ctx context.Context, lease *daemonLease, raw []byte,
 	}
 	if err := validateExportDestination(input.DestinationPath, false); err != nil {
 		return output, recipientPackageLocalError(ctx, err)
+	}
+	if input.CoverSheetPath != "" {
+		if len(input.CoverSheetPath) > maxPathBytes || !filepath.IsAbs(input.CoverSheetPath) || filepath.Clean(input.CoverSheetPath) != input.CoverSheetPath {
+			return output, invalidToolArgumentsError()
+		}
+		if err := validateExportDestination(input.CoverSheetPath, false); err != nil {
+			return output, recipientPackageLocalError(ctx, err)
+		}
+		if filepublish.SameDestination(input.CoverSheetPath, input.DestinationPath) {
+			return output, invalidToolArgumentsError()
+		}
+		if err := processing.ValidateRecipientCoverSheetArchiveName(filepath.Base(input.DestinationPath)); err != nil {
+			return output, invalidToolArgumentsError()
+		}
 	}
 	if !reviewedBatesActive.CompareAndSwap(false, true) {
 		return output, &reviewedBatesError{code: "redaction_busy"}
@@ -101,6 +127,45 @@ func exportRecipientPackage(ctx context.Context, lease *daemonLease, raw []byte,
 	if err != nil {
 		return output, recipientPackageError(ctx, err)
 	}
+	var coverStage *filepublish.Stage
+	var coverOut *recipientCoverSheetOutput
+	if input.CoverSheetPath != "" {
+		coverBytes, coverErr := processing.FormatRecipientCoverSheet(processing.RecipientCoverSheetInput{
+			ArchiveName:   filepath.Base(input.DestinationPath),
+			ArchiveSize:   archive.Size,
+			ArchiveSHA256: archive.SHA256,
+			ReceiptSHA256: archive.ReceiptSHA256,
+			Receipt:       archive.Receipt,
+		})
+		if coverErr != nil {
+			return output, recipientPackageError(ctx, coverErr)
+		}
+		coverStage, coverErr = filepublish.CreateStage(filepath.Dir(input.CoverSheetPath), "docbank-cover-sheet-")
+		if coverErr != nil {
+			return output, recipientPackageLocalError(ctx, coverErr)
+		}
+		defer func() {
+			if cleanupErr := cleanupRecipientStage(coverStage); cleanupErr != nil {
+				logger.Warn("MCP cover sheet stage cleanup failed", "error_code", recipientPackageLocalIOCode, "error", cleanupErr)
+				output.CleanupFailed = true
+				if output.State == "" {
+					err = errors.Join(err, recipientPackageLocalError(ctx, cleanupErr))
+				}
+			}
+		}()
+		if _, coverErr = coverStage.File.Write(coverBytes); coverErr != nil {
+			return output, recipientPackageLocalError(ctx, coverErr)
+		}
+		if coverErr = errors.Join(coverStage.File.Sync(), coverStage.File.Close()); coverErr != nil {
+			return output, recipientPackageLocalError(ctx, coverErr)
+		}
+		coverSum := sha256.Sum256(coverBytes)
+		coverOut = &recipientCoverSheetOutput{
+			DestinationPath: input.CoverSheetPath,
+			Size:            int64(len(coverBytes)),
+			SHA256:          hex.EncodeToString(coverSum[:]),
+		}
+	}
 	if err := errors.Join(stage.File.Sync(), stage.File.Close()); err != nil {
 		return output, recipientPackageLocalError(ctx, err)
 	}
@@ -116,9 +181,22 @@ func exportRecipientPackage(ctx context.Context, lease *daemonLease, raw []byte,
 		state = "published_durability_unknown"
 		logger.Warn("MCP recipient package saved with uncertain durability", "error_code", recipientPackageLocalIOCode, "error", publishErr)
 	}
+	if coverStage != nil {
+		coverPublished, coverPublishErr := filepublish.Publish(coverStage.Path(), input.CoverSheetPath, false)
+		if !coverPublished {
+			// The verified ZIP is already saved, so a generic local I/O code would
+			// suggest a retry that the existing ZIP now refuses.
+			return output, &reviewedBatesError{code: recipientCoverSheetNotSavedCode, cause: coverPublishErr}
+		}
+		if coverPublishErr != nil {
+			state = "published_durability_unknown"
+			logger.Warn("MCP cover sheet saved with uncertain durability", "error_code", recipientPackageLocalIOCode, "error", coverPublishErr)
+		}
+	}
 	return recipientPackageOutput{privateCache: newPrivateCache(), State: state,
 		DestinationPath: input.DestinationPath, Size: archive.Size, SHA256: archive.SHA256,
-		ReceiptSHA256: archive.ReceiptSHA256, Verification: "masks_text_and_numbers", Receipt: archive.Receipt}, nil
+		ReceiptSHA256: archive.ReceiptSHA256, Verification: "masks_text_and_numbers", Receipt: archive.Receipt,
+		CoverSheet: coverOut}, nil
 }
 
 func recipientPackageError(ctx context.Context, err error) error {

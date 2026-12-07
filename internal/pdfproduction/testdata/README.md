@@ -24,3 +24,17 @@ and calls the production `blankCodes` renderer with the actual source font.
 Every nonempty outline must paint nonzero alpha; every empty glyph must paint
 none. The test adds no FreeType dependency. A changed program requires a fresh
 independent inventory, program hashes and qualification before acceptance.
+
+## Browser PDF fixture
+
+`chromium-liberation-sans.pdf` is a synthetic US Letter page printed by
+Playwright's Chromium (`page.pdf`, one-inch margins) from two paragraphs of
+12-point Liberation Sans. Chromium embeds the font as a `CIDFontType2` subset
+with `Identity-H` encoding, so no qualified font proof applies and kerned or
+antialiased letters reach into neighboring spaces. Liberation fonts are licensed
+under the SIL Open Font License, which permits embedding.
+
+`chromium-dejavu-sans-ligature.pdf` is the same page printed in 12-point DejaVu
+Sans. Chromium draws "ffi" in "office" as one glyph mapped to U+FB03 and records
+the letters in `/ActualText`. DejaVu fonts are licensed under the Bitstream Vera
+license, which permits embedding.

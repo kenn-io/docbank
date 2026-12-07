@@ -288,8 +288,9 @@ retention, scheduled tag rules, retries, and stale warnings.
 
 Scheduled packing appears as the `storage:pack` job and keeps an auto-started
 daemon alive so the schedule can run. A scheduled pass starts only when the
-vault is idle. If a write, backup capture, or other maintenance is running or
-waiting, the pass does not wait for it. The daemon logs
+vault is idle. If a write, backup capture, placement or evacuation source
+cleanup, or other maintenance holds or waits for the gate or storage
+maintenance lease, the pass does not wait for it. The daemon logs
 `automatic packing deferred; vault busy` when packing first defers, logs a
 warning if deferrals continue for `pack_interval`, and tries again after one
 minute, or after `pack_interval` if that is shorter. A deferred pass never causes
@@ -298,11 +299,9 @@ stop. Loose content stays durable while it waits. When packing resumes after a
 deferral streak, its completion or cancellation log includes `deferrals` and
 `deferred_for`.
 
-Once a pass starts, it uses the same maintenance gate as `docbank storage pack`.
-New mutations receive `maintenance_busy` until the pass returns, and can retry.
-A started pass can also wait for the storage maintenance lease while a
-placement or evacuation removes its source objects. Mutations receive
-`maintenance_busy` during that wait too.
+Once a pass starts, it holds the same maintenance gate and storage maintenance
+lease as `docbank storage pack`. New mutations receive `maintenance_busy` until
+the pass returns, and can retry.
 
 Each pass requests cancellation at `pack_interval` and releases the gate when
 the pass returns, leaving any remaining indexed loose content for the next pass.
@@ -846,9 +845,10 @@ and keep normal certificate verification.
 
 `max_document_bytes` must be positive and at most 1 GiB, and
 `max_response_bytes` must be positive and at most 512 MiB.
-`max_document_bytes` also caps the decoded size of each JPEG image in a PDF.
-For example, a 2480×3508 8-bit RGB image (A4 at 300 DPI) is 24.9 MiB; a page
-image scanned at a higher resolution or with four color channels needs more.
+`max_document_bytes` also caps the decoded size of each JPEG, JBIG2, or JPEG
+2000 image in a PDF. For example, a 2480×3508 8-bit RGB image (A4 at 300 DPI)
+is 24.9 MiB; a page image scanned at a higher resolution or with four color
+channels needs more.
 [OCR](usage/document-processing.md#ocr) lists the other image limits.
 
 Set `max_units` to cap the PDF pages, presentation slides, or workbook sheets

@@ -1109,9 +1109,14 @@ numbered reviews as one importable ZIP:
 ```json
 {
   "selection_path": "/reviews/selection.json",
-  "destination_path": "/exports/recipient.zip"
+  "destination_path": "/exports/recipient.zip",
+  "cover_sheet_path": "/exports/delivery-cover.md"
 }
 ```
+
+`cover_sheet_path` is optional. When set, it saves a recipient-safe Markdown
+delivery cover sheet matching the verified ZIP without replacing an existing
+file.
 
 Use the CLI's
 [ordered selection file](document-processing.md#package-completed-numbered-pdfs-for-a-recipient).
@@ -1129,17 +1134,21 @@ reviewed PDF exports and recipient packages return `redaction_busy`, while
 ordinary reads remain available. The same retained PDFium backing and process
 memory ceiling described above apply.
 
-Both paths are absolute MCP-host paths, and the destination must sit outside the
-Docbank data directory and not already exist. A successful call reports `state`,
-`destination_path`, `size`, `sha256`, `receipt_sha256`,
-`verification: "masks_text_and_numbers"`, the recipient receipt, and
-`cleanup_failed`. `published_durability_unknown` means the file was saved but
-the directory sync failed. A later cleanup error leaves the saved result intact
-and sets `cleanup_failed`; check the stage named in the local log.
+All supplied paths are absolute MCP-host paths. `destination_path` and any
+`cover_sheet_path` must be distinct, sit outside the Docbank data directory, and
+not already exist. A successful call reports `state`, `destination_path`,
+`size`, `sha256`, `receipt_sha256`, `verification: "masks_text_and_numbers"`,
+the recipient receipt, `cleanup_failed`, and (when `cover_sheet_path` is set)
+`cover_sheet` with `destination_path`, `size`, and `sha256`.
+`published_durability_unknown` means the file was saved but the directory sync
+failed. A later cleanup error leaves the saved result intact and sets
+`cleanup_failed`; check the stage named in the local log.
 
 `recipient_package_limit` means a document, page, text, or archive bound was
 exceeded, and `recipient_package_local_io` means output staging or saving
-failed. Other full-check refusals use the codes described above. Malformed
+failed. `recipient_cover_sheet_not_saved` means the verified ZIP was saved but
+its cover sheet path was taken first; inspect both paths, and package again to
+unused paths if a cover sheet is still needed. Other full-check refusals use the codes described above. Malformed
 private inputs return invalid arguments without their contents or reader
 diagnostics. If the reply is lost, inspect the destination and its hash before
 retrying; existing files are never replaced. The ZIP is not retained in the

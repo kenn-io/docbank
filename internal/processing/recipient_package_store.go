@@ -11,7 +11,6 @@ import (
 	"os"
 	"sync"
 	"time"
-	"uuid"
 )
 
 var (
@@ -24,12 +23,11 @@ const recipientPackageLifetime = 2 * time.Minute
 
 // PreparedRecipientPackage describes one fully checked, temporary recipient ZIP.
 type PreparedRecipientPackage struct {
-	ID           string                  `json:"id"`
-	AllocationID uuid.UUID               `json:"allocation_id"`
-	Receipt      RecipientPackageReceipt `json:"receipt"`
-	Size         int64                   `json:"size"`
-	SHA256       string                  `json:"sha256"`
-	ExpiresAt    time.Time               `json:"expires_at"`
+	ID        string                  `json:"id"`
+	Receipt   RecipientPackageReceipt `json:"receipt"`
+	Size      int64                   `json:"size"`
+	SHA256    string                  `json:"sha256"`
+	ExpiresAt time.Time               `json:"expires_at"`
 }
 
 type recipientPackageStore struct {

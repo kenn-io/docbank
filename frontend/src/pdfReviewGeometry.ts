@@ -13,15 +13,19 @@ export interface ReaderRect {
   size: { width: number; height: number };
 }
 const quantize = (value: number) => Math.sign(value) * Math.round(Math.abs(value * 10000));
-// Match PDFium's specific binary32 projection, not any nearby coordinate.
+// Match PDFium's binary32 projection of a decimal that rounds to the frame
+// coordinate, not any nearby coordinate. Projecting both ends of the rounding
+// interval keeps the server's exact range.
 function boxCoordinateMatches(value: number, expected: number) {
   const projected = quantize(Math.fround(expected / 10000));
+  const actual = quantize(value);
   return (
     Number.isFinite(value) &&
     Number.isSafeInteger(expected) &&
     Number.isSafeInteger(projected) &&
     Math.abs(projected - expected) <= 1 &&
-    quantize(value) === projected
+    actual >= quantize(Math.fround((expected - 0.5) / 10000)) &&
+    actual <= quantize(Math.fround((expected + 0.5) / 10000))
   );
 }
 export function bindReaderPages(

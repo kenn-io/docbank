@@ -1,6 +1,7 @@
 <script lang="ts">
   import { listPackages, readBatesAllocation, type PackageSummary } from "./generated/docbank.js";
   import BatesRecovery from "./BatesRecovery.svelte";
+  import ProductionRecipientBatch from "./ProductionRecipientBatch.svelte";
   import ProductionRecipientPackage from "./ProductionRecipientPackage.svelte";
   import InspectorDetails from "./InspectorDetails.svelte";
   import DrawerShell from "./DrawerShell.svelte";
@@ -113,8 +114,16 @@
   let error = $state("");
   let historyError = $state("");
   let recoveryActive = $state(false);
+  let batchLoading = $state(false);
+  let batchLoadError = $state("");
+  let batchOpen = false;
   let controller = new AbortController();
   const detailLoading = new Set<string>();
+  const numberedRedactions = $derived(
+    history
+      .map((summary) => exportDetails[summary.allocation_id] ?? summary)
+      .filter(isNumberedRedactionExport),
+  );
   const packageController = new RecipientPackageController(
     () => session,
     (cause) => {
@@ -161,6 +170,9 @@
     controller = new AbortController();
     exportDetails = {};
     detailLoading.clear();
+    batchLoading = false;
+    batchLoadError = "";
+    batchOpen = false;
     void load(current, controller.signal);
     return () => {
       controller.abort();
@@ -229,6 +241,7 @@
       after = mode === "productions" ? page.next_after : undefined;
     } while (after);
     if (mode !== "productions") return;
+    if (batchOpen) void hydrateAllExportDetails();
     await Promise.all(
       items.map(async (item) => {
         try {
@@ -450,6 +463,43 @@
     }
   }
 
+  async function hydrateAllExportDetails(): Promise<void> {
+    batchOpen = true;
+    const current = session,
+      signal = controller.signal;
+    const missing = history.filter(
+      (item) =>
+        !exportDetails[item.allocation_id] &&
+        !(item.recipe && item.namespace) &&
+        !detailLoading.has(item.allocation_id),
+    );
+    if (!missing.length) {
+      batchLoadError = "";
+      return;
+    }
+    batchLoading = true;
+    batchLoadError = "";
+    for (const item of missing) detailLoading.add(item.allocation_id);
+    try {
+      await Promise.all(
+        missing.map(async (item) => {
+          try {
+            const next = await readBatesExport(current, item.allocation_id, signal);
+            if (signal.aborted || current !== session) return;
+            exportDetails[next.allocation_id] = next;
+          } finally {
+            detailLoading.delete(item.allocation_id);
+          }
+        }),
+      );
+    } catch (cause) {
+      if (!signal.aborted && current === session && !aborted(cause) && !unauthorized(cause))
+        batchLoadError = message(cause);
+    } finally {
+      if (!signal.aborted && current === session) batchLoading = false;
+    }
+  }
+
   function view(item: BatesExport): void {
     if (busy) return;
     viewedExport = item.allocation_id === activeExport?.allocation_id ? null : item;
@@ -537,6 +587,15 @@
       {#if !recoveryActive}
         {#if !loading && !error && !historyError && !packages.length && !history.length}
           <p class="tool-muted">No productions yet</p>
+        {/if}
+        {#if history.length >= 2}
+          <ProductionRecipientBatch
+            controller={packageController}
+            items={numberedRedactions}
+            loading={batchLoading}
+            loadError={batchLoadError}
+            onopen={() => void hydrateAllExportDetails()}
+          />
         {/if}
         {#if productions.length}
           <ul class="tool-list" aria-label="Productions">

@@ -831,7 +831,6 @@ it("builds a verified recipient ZIP from saved review files in Productions and r
         {
           contract: "native-pdf-recipient-download/v1",
           id: "e".repeat(48),
-          allocation_id: numberedAlloc,
           expires_at: "2026-01-01T00:02:00Z",
           name: "recipient.zip",
           verification: "masks_text_and_numbers",
@@ -960,8 +959,12 @@ it("builds a verified recipient ZIP from saved review files in Productions and r
   expect(downloads[0]!.download).toBe("recipient.zip");
   expect(packageBuilds).toHaveLength(1);
   expect(packageBuilds[0]).toMatchObject({
-    allocation_id: numberedAlloc,
-    review_sha256: review.sha256,
+    documents: [
+      {
+        allocation_id: numberedAlloc,
+        review_sha256: review.sha256,
+      },
+    ],
   });
   expect(
     await screen.findByText("Download started. Keep Productions open until it finishes."),
@@ -1220,4 +1223,377 @@ it("preserves hydrated Recipient ZIP controls and selected files while later his
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Release recipient ZIP" })).toBeNull(),
   );
+});
+
+it("combines multiple completed numbered redactions in order from Productions with fail-closed local checks", async () => {
+  const prep = JSON.parse(
+    readFileSync("../cmd/docbank/testdata/redaction-preparation.json", "utf8"),
+  ) as RedactionPreparation;
+  const makeReview = (maskID: string, textOut: string) => {
+    const masks: RedactionMask[] = [
+      {
+        id: maskID,
+        selector: { kind: "page", map_sha256: prep.map.sha256, pages: [1] },
+      },
+    ];
+    const selection = { node_id: prep.selection.node_id, source: prep.selection.source };
+    const preparationSHA = pageDigest({ ...prep, selection });
+    const decisionsSHA = pageDigest(
+      masks.map((m) => ({
+        id: m.id,
+        member_id: selection.source.version_id,
+        action: "redact",
+        reason: "",
+        label: "",
+        uncertain: false,
+        selector: m.selector,
+      })),
+    );
+    const rendererRecipe = {
+      contract: "raster-redaction/v1",
+      dpi: 300,
+      font_sha256: "1".repeat(64),
+      max_axis: 4000,
+      max_pixels: 12_000_000,
+      max_staging_bytes: 512 << 20,
+      padding_pixels: 2,
+      page_timeout_seconds: 60,
+      qualified_peak_rss_bytes: 1 << 30,
+      renderer_sha256: "2".repeat(64),
+      wasm_memory_bytes: 512 << 20,
+      writer_version: "v3",
+    };
+    const resolvedBase = {
+      contract: "redaction-plan/v1",
+      map_sha256: prep.map.sha256,
+      recipe_sha256: pageDigest(rendererRecipe),
+      page_count: 1,
+      pages: prep.map.pages,
+      gaps: prep.map.gaps,
+      redact_boxes: [],
+      removed: [],
+      runs: [{ page: 1, text: textOut }],
+      uncertain_decision_ids: [],
+      regions: [],
+    };
+    const resolved = { ...resolvedBase, sha256: pageDigest(resolvedBase) };
+    const reviewIdentity = {
+      contract: "native-pdf-redaction-review/v1",
+      selection,
+      preparation_sha256: preparationSHA,
+      decisions_sha256: decisionsSHA,
+      recipe: rendererRecipe,
+      resolved,
+    };
+    const review = {
+      ...reviewIdentity,
+      observed_node_revision: prep.selection.revision,
+      sha256: pageDigest(reviewIdentity),
+    };
+    return { masks, preparationSHA, decisionsSHA, resolved, review };
+  };
+
+  const first = makeReview("33333333-3333-4333-8333-333333333333", "[REDACTED]");
+  const second = makeReview("44444444-4444-4444-8444-444444444444", "SAFE TEXT");
+  const firstAlloc = "99999999-9999-4999-8999-999999999999";
+  const secondAlloc = "55555555-5555-4555-8555-555555555555";
+  const stampedAlloc = "77777777-7777-4777-8777-777777777777";
+  const makeArtifact = (
+    artifactID: string,
+    allocationID: string,
+    label: string,
+    seq: number,
+    blobHash: string,
+    data: ReturnType<typeof makeReview>,
+  ) => ({
+    artifact_id: artifactID,
+    allocation_id: allocationID,
+    state: "verified",
+    media_type: "application/pdf",
+    size: 512,
+    page_count: 1,
+    blob_sha256: blobHash,
+    recipe_sha256: "c".repeat(64),
+    manifest_sha256: "b".repeat(64),
+    created_at: "2026-09-21T00:02:00Z",
+    pages: [
+      {
+        ordinal: 1,
+        occurrence_id: `occ-${seq}`,
+        source_blob_sha256: "a".repeat(64),
+        source_page: 1,
+        output_page: 1,
+        label,
+      },
+    ],
+    allocation: {
+      allocation_id: allocationID,
+      namespace_id: namespace.namespace_id,
+      snapshot_id: snapshotID,
+      recipe_sha256: "c".repeat(64),
+      state: "committed",
+      start_sequence: seq,
+      end_sequence: seq,
+      labels: [
+        {
+          ordinal: 1,
+          occurrence_id: `occ-${seq}`,
+          source_page: 1,
+          output_page: 1,
+          label,
+        },
+      ],
+      created_at: "2026-09-21T00:02:00Z",
+    },
+    namespace,
+    recipe: {
+      contract: "native-pdf-numbered/v1",
+      preparation_sha256: data.preparationSHA,
+      decisions_sha256: data.decisionsSHA,
+      review_sha256: data.review.sha256,
+      resolved_sha256: data.resolved.sha256,
+      page_count: 1,
+    },
+  });
+
+  const firstArtifact = makeArtifact(
+    "88888888-8888-4888-8888-888888888888",
+    firstAlloc,
+    "ACME000010",
+    10,
+    "d".repeat(64),
+    first,
+  );
+  const secondArtifact = makeArtifact(
+    "66666666-6666-4666-8666-666666666666",
+    secondAlloc,
+    "ACME000020",
+    20,
+    "e".repeat(64),
+    second,
+  );
+  const stampedArtifact = {
+    ...firstArtifact,
+    artifact_id: "12121212-1212-4121-8121-121212121212",
+    allocation_id: stampedAlloc,
+    pages: [{ ...firstArtifact.pages[0]!, label: "ACME000030" }],
+    recipe: { contract: "bates-stamp/v1" },
+  };
+
+  const firstTextSHA = "85cc447c25875d0040f98bccb40aa49586270f026d482a20e5f0367fa58132c9";
+  const secondTextSHA = "79eadef7764b2f96800d66e9e57dbf9d94cd76565c732035d53deb3dd8009b25";
+  const profile = { encoding: "utf-8", date_format: "", declared_timezone: "" };
+  const fileEntry = (path: string) => ({ path, size: 10, sha256: "f".repeat(64) });
+  const packageBuilds: Record<string, unknown>[] = [];
+  const downloads: { href: string; download: string }[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    downloads.push({ href: this.href, download: this.download });
+  });
+
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init = {}) => {
+    const url = String(input);
+    if (url.startsWith("/api/v1/packages?")) return json({ items: [], limit: 250 });
+    if (url === "/api/v1/bates/exports?limit=50")
+      return json({
+        items: [firstArtifact, secondArtifact, stampedArtifact].map((item) => ({
+          ...item,
+          recipe: undefined,
+          allocation: undefined,
+          namespace: undefined,
+        })),
+        total: 3,
+      });
+    if (url.startsWith("/api/v1/bates/allocations/")) return json({ snapshot_id: snapshotID });
+    if (url === `/api/v1/bates/exports/${firstAlloc}`) return json(firstArtifact);
+    if (url === `/api/v1/bates/exports/${secondAlloc}`) return json(secondArtifact);
+    if (url === `/api/v1/bates/exports/${stampedAlloc}`) return json(stampedArtifact);
+    if (url === "/api/v1/redaction/recipient-packages" && init.method === "POST") {
+      packageBuilds.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return json(
+        {
+          contract: "native-pdf-recipient-download/v1",
+          id: "e".repeat(48),
+          expires_at: "2026-01-01T00:02:00Z",
+          name: "recipient.zip",
+          verification: "masks_text_and_numbers",
+          url: "/api/daemon/web-download/file?ticket=" + "B".repeat(43),
+          size: 2048,
+          sha256: "e".repeat(64),
+          receipt: {
+            contract: "native-pdf-recipient-package/v1",
+            document_count: 2,
+            page_count: 2,
+            dat_profile: {
+              ...profile,
+              id: "dat-concordance-v1",
+              field: 20,
+              qualifier: 254,
+              newline_in_field: 174,
+              header_row: true,
+              columns: ["DOCID", "LABELSET", "BEGBATES", "ENDBATES", "PDF", "TEXT", "PAGECOUNT"],
+            },
+            opt_profile: {
+              ...profile,
+              id: "opt-standard-v1",
+              field: 44,
+              qualifier: 0,
+              newline_in_field: 0,
+              header_row: false,
+              columns: [
+                "ImageKey",
+                "VolumeName",
+                "ImagePath",
+                "DocumentBreak",
+                "FolderBreak",
+                "BoxBreak",
+                "PageCount",
+              ],
+            },
+            load_file: fileEntry("VOL001/DATA.DAT"),
+            page_map: fileEntry("VOL001/DATA.OPT"),
+            mapping: fileEntry("mapping.json"),
+            documents: [
+              {
+                ordinal: 1,
+                document_id: "ACME000020",
+                allocation_id: secondAlloc,
+                namespace_id: namespace.namespace_id,
+                artifact_manifest_sha256: "b".repeat(64),
+                recipe_sha256: "c".repeat(64),
+                review_sha256: second.review.sha256,
+                page_count: 1,
+                labels: ["ACME000020"],
+                pdf: { path: "VOL001/PDF/000001.pdf", size: 512, sha256: "e".repeat(64) },
+                text: { path: "VOL001/TEXT/000001.txt", size: 10, sha256: secondTextSHA },
+              },
+              {
+                ordinal: 2,
+                document_id: "ACME000010",
+                allocation_id: firstAlloc,
+                namespace_id: namespace.namespace_id,
+                artifact_manifest_sha256: "b".repeat(64),
+                recipe_sha256: "c".repeat(64),
+                review_sha256: first.review.sha256,
+                page_count: 1,
+                labels: ["ACME000010"],
+                pdf: { path: "VOL001/PDF/000002.pdf", size: 512, sha256: "d".repeat(64) },
+                text: { path: "VOL001/TEXT/000002.txt", size: 11, sha256: firstTextSHA },
+              },
+            ],
+          },
+        },
+        201,
+      );
+    }
+    if (url === "/api/v1/redaction/recipient-packages" && init.method === "DELETE")
+      return new Response(null, { status: 204 });
+    throw new Error(`Unexpected request ${url}`);
+  });
+
+  render(BatesExportDrawer, {
+    mode: "productions",
+    session: "session",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+
+  await fireEvent.click(await screen.findByRole("button", { name: "Combine recipient ZIP" }));
+  const picker = await screen.findByRole("list", { name: "Numbered redactions" });
+  expect(within(picker).getByText(/ACME000010–ACME000010/)).toBeTruthy();
+  expect(within(picker).getByText(/ACME000020–ACME000020/)).toBeTruthy();
+  expect(within(picker).queryByText(/ACME000030/)).toBeNull();
+
+  await fireEvent.click(within(picker).getByRole("checkbox", { name: /ACME000010–ACME000010/ }));
+  await fireEvent.click(within(picker).getByRole("checkbox", { name: /ACME000020–ACME000020/ }));
+
+  const batchSection = screen.getByRole("region", { name: "Combine recipient ZIP" });
+  const selectedList = within(batchSection).getByRole("list", { name: "Selected documents" });
+  const jsonFile = (value: unknown, name: string) =>
+    new File([JSON.stringify(value)], name, { type: "application/json" });
+
+  // Attach files for first doc, then reorder second doc ahead of first; files must follow their row.
+  const firstCard = within(selectedList).getByRole("listitem", { name: "ACME000010–ACME000010" });
+  await fireEvent.change(within(firstCard).getByLabelText("Choose preparation"), {
+    target: { files: [jsonFile(prep, "first-prep.json")] },
+  });
+  await fireEvent.change(within(firstCard).getByLabelText("Choose masks"), {
+    target: { files: [jsonFile(first.masks, "first-masks.json")] },
+  });
+  await fireEvent.change(within(firstCard).getByLabelText("Choose review"), {
+    target: { files: [jsonFile(first.review, "first-review.json")] },
+  });
+
+  await fireEvent.click(
+    within(selectedList).getByRole("button", { name: "Move ACME000020–ACME000020 up" }),
+  );
+  const reordered = within(selectedList).getAllByRole("listitem");
+  expect(reordered[0]!.getAttribute("aria-label")).toBe("ACME000020–ACME000020");
+  expect(reordered[1]!.getAttribute("aria-label")).toBe("ACME000010–ACME000010");
+  expect(within(reordered[1]!).getByText("first-prep.json")).toBeTruthy();
+
+  // Mismatched review files for ACME000020 fail locally naming that delivery before any POST.
+  const secondCard = reordered[0]!;
+  await fireEvent.change(within(secondCard).getByLabelText("Choose preparation"), {
+    target: { files: [jsonFile(prep, "second-prep.json")] },
+  });
+  await fireEvent.change(within(secondCard).getByLabelText("Choose masks"), {
+    target: { files: [jsonFile(first.masks, "wrong-masks.json")] },
+  });
+  await fireEvent.change(within(secondCard).getByLabelText("Choose review"), {
+    target: { files: [jsonFile(first.review, "wrong-review.json")] },
+  });
+  const submitBtn = within(batchSection).getByRole("button", {
+    name: "Download combined recipient ZIP",
+  });
+  await fireEvent.click(submitBtn);
+  expect((await within(batchSection).findByRole("alert")).textContent).toContain(
+    "ACME000020–ACME000020",
+  );
+  expect(packageBuilds).toHaveLength(0);
+
+  // Supply matching files for ACME000020 and build in the explicit reordered sequence.
+  await fireEvent.change(within(secondCard).getByLabelText("Choose masks"), {
+    target: { files: [jsonFile(second.masks, "second-masks.json")] },
+  });
+  await fireEvent.change(within(secondCard).getByLabelText("Choose review"), {
+    target: { files: [jsonFile(second.review, "second-review.json")] },
+  });
+  await fireEvent.click(submitBtn);
+  await waitFor(() => expect(downloads).toHaveLength(1));
+  expect(downloads[0]!.download).toBe("recipient.zip");
+  expect(packageBuilds).toHaveLength(1);
+  expect(packageBuilds[0]).toMatchObject({
+    documents: [
+      { allocation_id: secondAlloc, review_sha256: second.review.sha256 },
+      { allocation_id: firstAlloc, review_sha256: first.review.sha256 },
+    ],
+  });
+
+  // Cover sheet action appears after the ZIP starts and downloads matching Markdown.
+  let savedCoverMarkdown = "";
+  vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+    void (blob as Blob).text().then((text) => {
+      savedCoverMarkdown = text;
+    });
+    return "blob:batch-cover-sheet";
+  });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const coverBtn = await within(batchSection).findByRole("button", { name: "Save cover sheet" });
+  await fireEvent.click(coverBtn);
+  expect(downloads).toHaveLength(2);
+  expect(downloads[1]).toEqual({
+    href: "blob:batch-cover-sheet",
+    download: "recipient-cover-sheet.md",
+  });
+  await waitFor(() => expect(savedCoverMarkdown).toContain("# Delivery Cover Sheet"));
+  expect(savedCoverMarkdown).toContain("| 1 | `ACME000020` |");
+  expect(savedCoverMarkdown).toContain("| 2 | `ACME000010` |");
+
+  // Reordering clears the stale cover sheet button until the new batch is built.
+  await fireEvent.click(
+    within(selectedList).getByRole("button", { name: "Move ACME000010–ACME000010 up" }),
+  );
+  expect(within(batchSection).queryByRole("button", { name: "Save cover sheet" })).toBeNull();
 });
