@@ -406,7 +406,7 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 			groups[glyphs[index].objectKey] = group
 		}
 	}
-	pageObjects, painted, textBounds, err := nativePageObjects(ctx, instance, page)
+	pageObjects, painted, textBounds, rules, err := nativePageObjects(ctx, instance, page)
 	if err != nil {
 		return err
 	}
@@ -443,7 +443,6 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 		// visible text as an explicit full-page coverage gap.
 		painted = append(painted, frame.CropBox)
 	}
-	*nonText = painted
 	for key, group := range groups {
 		object, ok := pageObjects[key]
 		if !ok || object == "" {
@@ -492,6 +491,12 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 		return err
 	}
 	defer baselineCleanup()
+	refusedRules, err := acceptNativeRules(ctx, instance, documentRef, page, frame, baseline, rules)
+	if err != nil {
+		return err
+	}
+	painted = append(painted, refusedRules...)
+	*nonText = painted
 	type changedObject struct {
 		object references.FPDF_PAGEOBJECT
 		mode   enums.FPDF_TEXT_RENDERMODE
@@ -700,62 +705,74 @@ type nativeTextObjectBounds struct {
 }
 
 // nativePageObjects returns the uniquely keyed text objects, the bounds of
-// painted non-text objects, and every text object's bounds in paint order.
-func nativePageObjects(ctx context.Context, instance pdfium.Pdfium, page requests.Page) (map[nativeObjectKey]references.FPDF_PAGEOBJECT, [][4]int64, []nativeTextObjectBounds, error) {
+// painted non-text objects other than thin rules, every text object's bounds
+// in paint order, and the candidate thin rules.
+func nativePageObjects(ctx context.Context, instance pdfium.Pdfium, page requests.Page) (map[nativeObjectKey]references.FPDF_PAGEOBJECT, [][4]int64, []nativeTextObjectBounds, []nativeRule, error) {
 	count, err := instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("counting native PDF objects: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("counting native PDF objects: %w", err)
 	}
 	if count.Count < 0 {
-		return nil, nil, nil, errors.New("native page object count is invalid")
+		return nil, nil, nil, nil, errors.New("native page object count is invalid")
 	}
 	if count.Count > maxTextBytes {
-		return nil, nil, nil, nativeLimitError("native page object count exceeds limit")
+		return nil, nil, nil, nil, nativeLimitError("native page object count exceeds limit")
 	}
 	result := make(map[nativeObjectKey]references.FPDF_PAGEOBJECT)
 	duplicates := make(map[nativeObjectKey]bool)
 	var nonText [][4]int64
 	var textBounds []nativeTextObjectBounds
+	var rules []nativeRule
 	for index := range count.Count {
 		if index&255 == 0 {
 			if err := ctx.Err(); err != nil {
-				return nil, nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 		}
 		object, err := instance.FPDFPage_GetObject(&requests.FPDFPage_GetObject{Page: page, Index: index})
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("read native page object: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("read native page object: %w", err)
 		}
 		kind, err := instance.FPDFPageObj_GetType(&requests.FPDFPageObj_GetType{PageObject: object.PageObject})
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("read native page object type: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("read native page object type: %w", err)
 		}
 		if kind.Type != enums.FPDF_PAGEOBJ_TEXT {
 			if kind.Type == enums.FPDF_PAGEOBJ_UNKNOWN {
-				return nil, nil, nil, errors.New("native page contains an unknown painted object")
+				return nil, nil, nil, nil, errors.New("native page contains an unknown painted object")
 			}
 			bounds, boundsErr := instance.FPDFPageObj_GetBounds(&requests.FPDFPageObj_GetBounds{PageObject: object.PageObject})
 			if boundsErr != nil {
-				return nil, nil, nil, fmt.Errorf("read non-text page object bounds: %w", boundsErr)
+				return nil, nil, nil, nil, fmt.Errorf("read non-text page object bounds: %w", boundsErr)
 			}
 			quantized, boundsErr := quantizeBounds(float64(bounds.Left), float64(bounds.Bottom), float64(bounds.Right), float64(bounds.Top))
 			if boundsErr != nil {
-				return nil, nil, nil, boundsErr
+				return nil, nil, nil, nil, boundsErr
+			}
+			if kind.Type == enums.FPDF_PAGEOBJ_PATH {
+				rule, ruleErr := nativeThinRule(instance, object.PageObject, quantized)
+				if ruleErr != nil {
+					return nil, nil, nil, nil, ruleErr
+				}
+				if rule {
+					rules = append(rules, nativeRule{object: object.PageObject, bounds: quantized})
+					continue
+				}
 			}
 			nonText = append(nonText, quantized)
 			continue
 		}
 		key, err := nativeTextObjectKey(instance, object.PageObject)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		bounds, err := instance.FPDFPageObj_GetBounds(&requests.FPDFPageObj_GetBounds{PageObject: object.PageObject})
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("read text page object bounds: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("read text page object bounds: %w", err)
 		}
 		quantized, err := quantizeBounds(float64(bounds.Left), float64(bounds.Bottom), float64(bounds.Right), float64(bounds.Top))
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		textBounds = append(textBounds, nativeTextObjectBounds{key: key, bounds: quantized})
 		if _, exists := result[key]; exists {
@@ -766,7 +783,7 @@ func nativePageObjects(ctx context.Context, instance pdfium.Pdfium, page request
 	for key := range duplicates {
 		delete(result, key)
 	}
-	return result, nonText, textBounds, nil
+	return result, nonText, textBounds, rules, nil
 }
 
 type physicalBounds struct{ x0, y0, x1, y1 int64 }

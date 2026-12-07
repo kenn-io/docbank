@@ -235,6 +235,9 @@ Not in the latest release yet: PDFs printed from a browser no longer report a
 gap at every space whose box catches ink from the letter beside it, so you can
 mask a single word. Ligatures such as "ffi" that a browser draws as one glyph
 are accepted when the font's own text for the glyph spells the same letters.
+Table borders and horizontal rules drawn as thin horizontal or vertical lines
+no longer need a whole-page mask, so you can mask single words in LibreOffice
+and LaTeX documents that contain tables.
 
 The entire PDF must fit within 64 MiB and 16 pages. Retained evidence is capped
 at 8 MiB and the full result at 15 MiB. Preparation work has a 60-second request
