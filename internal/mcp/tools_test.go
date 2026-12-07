@@ -31,8 +31,8 @@ func TestToolNames(t *testing.T) {
 }
 
 const (
-	defaultToolCatalogBudget  = 152_072
-	allWriteToolCatalogBudget = 250_155
+	defaultToolCatalogBudget  = 156_848
+	allWriteToolCatalogBudget = 254_931
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
@@ -138,6 +138,7 @@ func TestDefaultToolCatalogIsFixedBoundedAndReadOnly(t *testing.T) {
 	tools := toolCatalog(ServerOptions{})
 	wantNames := []string{
 		"docbank_skills",
+		"match_answer_cards",
 		"read_document_content", "get_original_download_url",
 		"resolve_text_citation", "check_answer", "get_text_outline", "read_text_section",
 		"get_kata_context",
