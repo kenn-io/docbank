@@ -527,6 +527,12 @@ func rerankerIdentityClient(receipt *api.DocumentSearchRerankingReceipt) *answer
 		report := answerTermsSearchReport(req, f.results...)
 		report.Reranking = f.report.Reranking
 		report.Degradations = slices.Clone(f.report.Degradations)
+		if report.Reranking == nil || report.Reranking.Outcome != "applied" {
+			// Only applied reranking carries per-result relevance on the wire.
+			for i := range report.Results {
+				report.Results[i].RerankRelevance = nil
+			}
+		}
 		return report, nil
 	}
 	return f
