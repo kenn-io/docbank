@@ -726,13 +726,30 @@ the whitespace pixel check, and all earlier hidden-text, ActualText, crop,
 generated-character, nested object, and annotation refusals remain.
 
 The pixel path samples the outward-rounded whitespace box without an extra
-border, and it can still include neighboring ink in Courier, Times, and
-Helvetica text. Ordinary glyph checks and ambiguity accounting keep their
-one-pixel border. Sampling never rounds inward to discard boundary pixels,
-which could miss small visible glyphs falsely mapped to whitespace. A proof
-that observes an inked whitespace alias adds an ordered `unproven_whitespace`
-gap, even if that alias is unused on the source page. Every gap still needs
-complete masking.
+border. Sampling never rounds inward to discard boundary pixels, which could
+miss small visible glyphs falsely mapped to whitespace. Kerning, serifs and
+antialiasing still put a neighbor's ink inside a space's box. In browser PDFs,
+which embed composite fonts that no proof covers, such ink made every page
+refuse single-word masks.
+
+Ink in a space's box therefore counts as the space's own unless it lies inside
+the one-pixel-bordered box of the visible character immediately before or after
+it. That border matches the ordinary glyph check. The search skips other
+whitespace and stops at any rejected character. Whitespace is decided after
+every ordinary character, so only accepted characters can explain its ink.
+
+This attribution is safe because the recipe pads every mask by two pixels at
+the qualified DPI. Masking a neighbor therefore burns everything it explains.
+A glyph mapped to whitespace can hide ink only inside an adjacent character's
+box, and it is burned or kept with that character. Ink anywhere else, including
+inside a nonadjacent character's box, still adds an ordered
+`visible_whitespace` gap.
+
+A proof that observes an inked whitespace alias adds an ordered
+`unproven_whitespace` gap, even if that alias is unused on the source page.
+Every gap still needs complete masking. Browser PDFs whose fonts draw `ffi` and
+similar ligatures as one glyph without matching text still refuse with an
+`actual_text_disagreement` gap.
 
 Preparation is an inspection step. It does not apply masks, approve a review,
 retain redaction outputs, or provide restart recovery or numbering. The
