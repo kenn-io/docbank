@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +18,8 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
+	docsqlite "go.kenn.io/docbank/sqlite"
+	"go.kenn.io/kit/packstore"
 )
 
 func TestVectorIndexFailedReadReleasesBuildClaim(t *testing.T) {
@@ -305,4 +309,156 @@ func checkVectorIndexRestoresRetainedVectors(t *testing.T, makeFixture publicati
 			require.Equal(t, calls, provider.runtime.calls(), "index recovery must not invoke the provider")
 		})
 	}
+}
+
+func TestVectorIndexRebuildAndRestoreRecoverDeletedSQLiteVectors(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "docbank.db")
+	catalog, err := store.Open(ctx, dbPath)
+	require.NoError(t, err)
+	fixture, _, embedding, _ := embeddingWorkerWithFixture(t, func(tb testing.TB) publicationFixture {
+		tb.Helper()
+		return publicationFixtureWithStore(tb, root, catalog)
+	}, document.EmbeddingInputOriginalFile)
+	count, err := embedding.ScanOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	spaces, err := fixture.catalog.ListVectorIndexSpaces(ctx)
+	require.NoError(t, err)
+	require.Len(t, spaces, 1)
+	space := spaces[0]
+	source, err := fixture.catalog.CaptureVectorIndexSource(ctx, space)
+	require.NoError(t, err)
+	require.Len(t, source.Members, 1)
+	member := source.Members[0]
+	payload, err := fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
+	require.NoError(t, err)
+	set, _, err := document.DecodeVectorSetV1(payload, document.VectorBounds{MaxRows: 100_000, MaxDimension: 1_048_576, MaxBytes: len(payload)})
+	require.NoError(t, err)
+
+	indexer, err := NewIndexWorker(IndexWorkerConfig{
+		Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "sqlite-recovery-index",
+		BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
+		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
+		},
+	})
+	require.NoError(t, err)
+
+	first, err := indexer.Rebuild(ctx, space)
+	require.NoError(t, err)
+
+	rawDB, err := store.DefaultSQLiteDriver().Open(dbPath, docsqlite.OpenOptions{
+		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, rawDB.Close()) })
+
+	// 1. Delete stored chunk mappings while leaving vector_index_heads and stamps intact.
+	_, err = rawDB.ExecContext(ctx, `DELETE FROM vector_store_chunks`)
+	require.NoError(t, err)
+	recovered, err := indexer.Rebuild(ctx, space)
+	require.NoError(t, err)
+	require.NotEqual(t, first.ID, recovered.ID, "Rebuild must replace a generation whose SQLite vector chunks disappeared")
+	lease, err := indexer.Acquire(ctx, space, "after-rebuild")
+	require.NoError(t, err)
+	hits, err := lease.Search(ctx, set.Vectors[0], 1)
+	require.NoError(t, err)
+	require.NoError(t, lease.Release(ctx))
+	require.Len(t, hits, 1)
+	require.Equal(t, member.VectorSetID, hits[0].SetID)
+
+	// 2. Drop the active generation's vec0 table while leaving catalog head intact.
+	var ord int64
+	require.NoError(t, rawDB.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=?`, recovered.ID).Scan(&ord))
+	_, err = rawDB.ExecContext(ctx, fmt.Sprintf(`DROP TABLE vector_store_v%d`, ord))
+	require.NoError(t, err)
+	report, err := indexer.Restore(ctx)
+	require.NoError(t, err)
+	require.Len(t, report.Rebuilt, 1)
+	require.NotEqual(t, recovered.ID, report.Rebuilt[0].ID, "Restore must replace a generation whose vec0 table disappeared")
+	lease, err = indexer.Acquire(ctx, space, "after-restore")
+	require.NoError(t, err)
+	hits, err = lease.Search(ctx, set.Vectors[0], 1)
+	require.NoError(t, err)
+	require.NoError(t, lease.Release(ctx))
+	require.Len(t, hits, 1)
+	require.Equal(t, member.VectorSetID, hits[0].SetID)
+}
+
+func TestServiceRebuildVectorSpacesPreservesGenerationOnTransientFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture, _, embedding, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
+	count, err := embedding.ScanOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	spaces, err := fixture.catalog.ListVectorIndexSpaces(ctx)
+	require.NoError(t, err)
+	require.Len(t, spaces, 1)
+	space := spaces[0]
+
+	service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: newTestOperationGate()}
+	readCounts := map[string]int{}
+	var failSetID string
+	worker, err := service.newVectorIndexWorker(func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+		readCounts[member.VectorSetID]++
+		if member.VectorSetID == failSetID {
+			return nil, fmt.Errorf("temporary blob outage: %w", packstore.ErrStoreUnavailable)
+		}
+		return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
+	})
+	require.NoError(t, err)
+
+	// Publish the initial generation for the first document.
+	initial, err := worker.Rebuild(ctx, space)
+	require.NoError(t, err)
+	firstSource, err := fixture.catalog.CaptureVectorIndexSource(ctx, space)
+	require.NoError(t, err)
+	require.Len(t, firstSource.Members, 1)
+	firstSetID := firstSource.Members[0].VectorSetID
+	require.Equal(t, 1, readCounts[firstSetID])
+
+	// Add a second document and publish its embeddings so the space has a small incremental update.
+	receipt, err := fixture.blobs.WriteDetailedContext(ctx, bytes.NewReader([]byte("second document for incremental rebuild")))
+	require.NoError(t, err)
+	secondNode, err := fixture.catalog.CreateFile(ctx, fixture.catalog.RootID(), "second.txt", receipt.Hash, receipt.Size, "text/plain", processingBlobPhysical(t, receipt))
+	require.NoError(t, err)
+	sibling := request
+	sibling.ContentVersionID = secondNode.CurrentVersionID
+	sibling.InputGeneration.ID = workerHash("second-incremental-generation")
+	sibling.InputGeneration.SourceVersionID = secondNode.CurrentVersionID
+	sibling.InputGeneration.GenerationChecksum = receipt.Hash
+	sibling.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: secondNode.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+	_, err = fixture.catalog.EnqueueEmbeddingJob(ctx, sibling)
+	require.NoError(t, err)
+	count, err = embedding.ScanOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	secondSource, err := fixture.catalog.CaptureVectorIndexSource(ctx, space)
+	require.NoError(t, err)
+	require.Len(t, secondSource.Members, 2)
+	for _, m := range secondSource.Members {
+		if m.VectorSetID != firstSetID {
+			failSetID = m.VectorSetID
+		}
+	}
+	require.NotEmpty(t, failSetID)
+
+	// A transient unavailable read must fail without triggering a replacement rebuild.
+	_, err = worker.Rebuild(ctx, space)
+	require.ErrorIs(t, err, packstore.ErrStoreUnavailable)
+	active, err := fixture.catalog.ActiveVectorIndexGeneration(ctx, space)
+	require.NoError(t, err)
+	require.Equal(t, initial.ID, active.ID, "transient storage error must keep the existing generation")
+	require.Equal(t, 1, readCounts[firstSetID], "transient storage error must not reread healthy first member")
+
+	// Once storage recovers, Rebuild finishes in place using the same generation ID.
+	failSetID = ""
+	recovered, err := worker.Rebuild(ctx, space)
+	require.NoError(t, err)
+	require.Equal(t, initial.ID, recovered.ID, "recovery after transient failure must update the existing generation in place")
+	require.Equal(t, 1, readCounts[firstSetID], "in-place recovery must not reread the healthy first member")
 }

@@ -243,13 +243,33 @@ func checkPhotoReviewRetainedVectorsPostgres(t *testing.T) {
 	request.Decision = "current"
 	_, err = s.DecidePhotoStack(ctx, request)
 	require.NoError(t, err)
-	// An index that lost its vectors falls back to capture-time grouping.
+	// An index that lost its vectors falls back to capture-time grouping,
+	// reports damaged integrity, and recovers vector grouping once rebuilt.
+	before, err := s.ActiveVectorIndexGeneration(ctx, index.space)
+	require.NoError(t, err)
+	intact, err := s.VectorIndexGenerationIntact(ctx, before.ID)
+	require.NoError(t, err)
+	require.True(t, intact)
 	var chunks string
 	require.NoError(t, setup.QueryRowContext(ctx, `SELECT 'documents_vectors.vector_store_chunks_g'||id FROM documents.vector_store_generations WHERE state='active'`).Scan(&chunks))
 	_, err = setup.ExecContext(ctx, `DELETE FROM `+chunks)
 	require.NoError(t, err)
+	intact, err = s.VectorIndexGenerationIntact(ctx, before.ID)
+	require.NoError(t, err)
+	require.False(t, intact, "deleting stored chunks must mark the published generation damaged")
 	groups, unavailable, _, _, err = s.PhotoStackGroups(ctx, ids, false, "")
 	require.NoError(t, err)
 	require.Empty(t, groups)
 	require.Empty(t, unavailable)
+	recovered := publishVectorIndexForTest(t, s, index.space, time.Now().UTC().Add(time.Second), vectorIndexPublish{
+		Owner: "photo-review-recovery", Rebuild: true, Vectors: vectors,
+	})
+	require.NotEqual(t, before.ID, recovered.ID)
+	intact, err = s.VectorIndexGenerationIntact(ctx, recovered.ID)
+	require.NoError(t, err)
+	require.True(t, intact)
+	groups, unavailable, _, _, err = s.PhotoStackGroups(ctx, ids, false, "")
+	require.NoError(t, err)
+	require.Empty(t, unavailable)
+	require.Equal(t, [][]string{ids}, groups, "rebuilding after vector loss must restore vector-based photo grouping")
 }

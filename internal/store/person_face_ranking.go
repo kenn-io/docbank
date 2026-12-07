@@ -34,20 +34,25 @@ func (s *Store) peopleForFaceTx(ctx context.Context, tx *sql.Tx, options PeopleS
 		return nil, hiddenErr
 	}
 	var indexes []*VectorIndexView
+	var vectorReader *photoStackVectorReader
 	if prefix == "" {
 		heads, err := vectorHeads(ctx, tx, "face")
 		if err != nil {
 			return nil, err
 		}
-		reader, err := s.openVectorReader(ctx, tx, heads)
+		vectorReader, err = s.openVectorReader(ctx, tx, heads)
 		if err != nil {
 			return nil, err
 		}
-		indexes = reader.indexes
+		indexes = vectorReader.indexes
 	}
 	vectors, err := s.faceMatchingVectorsTx(ctx, tx, options.FaceReader, snapshot, hiddenErr == nil, indexes)
+	closeErr := vectorReader.Close(ctx)
 	if err != nil && !errors.Is(err, ErrVectorSetUnavailable) {
-		return nil, err
+		return nil, errors.Join(err, closeErr)
+	}
+	if closeErr != nil {
+		return nil, closeErr
 	}
 	var source []float32
 	var space, generationID string

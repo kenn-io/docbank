@@ -274,8 +274,12 @@ func (s *Store) authorizedFaceCandidatesTx(ctx context.Context, tx *sql.Tx, read
 		return nil, err
 	}
 	vectors, err := s.faceMatchingVectorsTx(ctx, tx, reader, FaceMatchingSnapshot{Sets: sets}, false, indexes.indexes)
+	closeErr := indexes.Close(ctx)
 	if err != nil && !errors.Is(err, ErrVectorSetUnavailable) {
-		return nil, err
+		return nil, errors.Join(err, closeErr)
+	}
+	if closeErr != nil {
+		return nil, closeErr
 	}
 	byFace := map[string][]FaceVector{}
 	present := map[string]bool{}

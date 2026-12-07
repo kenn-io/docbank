@@ -230,6 +230,8 @@ func TestSearchFailureGuidanceForMissingPgvector(t *testing.T) {
 	t.Parallel()
 	guidance := searchFailureGuidance("vector_backend_unavailable")
 	require.Contains(t, guidance, "pgvector")
+	require.Contains(t, guidance, "USAGE")
+	require.Contains(t, guidance, "extension schema")
 	require.NotContains(t, guidance, "--consent", "missing pgvector must not advise building indexes with --consent")
 
 	for _, tc := range []struct {
@@ -252,6 +254,7 @@ func TestSearchFailureGuidanceForMissingPgvector(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, "vector_backend_unavailable", output.Code)
 			require.Contains(t, output.Message, "pgvector")
+			require.Contains(t, output.Message, "USAGE")
 			require.NotContains(t, output.Message, "internal Docbank MCP error")
 		})
 	}

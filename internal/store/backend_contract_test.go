@@ -565,6 +565,13 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkVectorIndexBrowseSnapshotConsistency(t, newPostgresQueryStore)
 		}},
+		{"VectorIndexPhotoReaderSurvivesReclaim", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexPhotoReaderSurvivesReclaim(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexPhotoReaderSurvivesReclaim(t, newPostgresQueryStore)
+		}},
 		{"VectorIndexOrphanKitReclaimPostgres", nil, checkVectorIndexOrphanKitReclaimPostgres},
 		{"VectorIndexWithoutPgvector", nil, checkVectorIndexWithoutPgvectorPostgres},
 	}},

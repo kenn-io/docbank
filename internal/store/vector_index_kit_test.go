@@ -1288,6 +1288,7 @@ func checkVectorIndexBrowseSnapshotConsistency(t *testing.T, newStore func(*test
 		require.True(t, ok, "withLexicalGenerationRead must supply a *sql.Tx so RowVectorsTx stays in the browsing snapshot")
 		reader, err := d.s.openVectorReader(ctx, tx, map[string]string{d.space: gen.ID})
 		require.NoError(t, err)
+		defer func() { require.NoError(t, reader.Close(ctx)) }()
 		require.Len(t, reader.indexes, 1)
 
 		// Concurrently trash row 1 and republish the generation in place
@@ -1367,4 +1368,58 @@ func TestVectorIndexUnleasedReclaimingRowVectorsAndOrphanKitReclaim(t *testing.T
 	removedAgain, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(2*time.Minute))
 	require.NoError(t, err)
 	assert.Zero(t, removedAgain, "completed retired tombstone with no physical storage must not be counted again")
+}
+
+// checkVectorIndexPhotoReaderSurvivesReclaim verifies that opening a photo
+// vector reader protects its selected generation from retirement and cleanup
+// until the reader closes, so concurrent trashing of the last eligible
+// document and reclamation cannot drop a PostgreSQL chunk table mid-read.
+func checkVectorIndexPhotoReaderSurvivesReclaim(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	d := newVectorIndexDocuments(t, newStore, 1)
+	gen := publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{
+		Vectors: map[string][][]float32{
+			d.rows[0].SetID: {vectorIndexQuery(1, 0)},
+		},
+	})
+	var nodeID int64
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
+		JOIN content_versions cv ON cv.version_id=es.content_version_id
+		WHERE es.vector_set_id=$1`, d.rows[0].SetID).Scan(&nodeID))
+
+	err := d.s.withLexicalGenerationRead(ctx, func(q metadataQuerier, _ LexicalGeneration) error {
+		tx, ok := q.(*sql.Tx)
+		require.True(t, ok)
+		reader, err := d.s.openVectorReader(ctx, tx, map[string]string{d.space: gen.ID})
+		require.NoError(t, err)
+		require.Len(t, reader.indexes, 1)
+
+		// Trash the last eligible document, retire the empty head, and run
+		// cleanup between opening the reader and loading its vectors.
+		_, _, trashErr := d.s.Trash(ctx, nodeID, UnconditionalRev)
+		require.NoError(t, trashErr)
+		require.NoError(t, d.s.RetireEmptyVectorIndexHead(ctx, d.space, now.Add(time.Second)))
+		removed, reclaimErr := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(2*time.Second))
+		require.NoError(t, reclaimErr)
+		if d.s.postgresSchema != "" {
+			assert.Zero(t, removed, "PostgreSQL photo vector reader lease must prevent reclamation while open")
+		}
+
+		got, err := reader.indexes[0].RowVectorsTx(ctx, tx, d.rows)
+		require.NoError(t, err, "photo vector read must survive retirement and cleanup between open and load")
+		require.Contains(t, got, d.rows[0])
+
+		require.NoError(t, reader.Close(ctx))
+		return nil
+	})
+	require.NoError(t, err)
+
+	if d.s.postgresSchema != "" {
+		removed, err := d.s.ReclaimVectorIndexGenerations(ctx, now.Add(3*time.Second))
+		require.NoError(t, err)
+		assert.Equal(t, 1, removed, "closing the photo vector reader must release its lease so cleanup reclaims the retired generation")
+	}
 }

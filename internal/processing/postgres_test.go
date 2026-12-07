@@ -1,9 +1,12 @@
 package processing
 
 import (
+	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -183,6 +186,87 @@ func TestVectorIndexWorkersPostgres(t *testing.T) {
 		t.Parallel()
 		checkVectorIndexMaintenanceCanRunDuringPayloadRead(t, postgresPublicationFixture)
 	})
+	t.Run("VectorIndexRebuildAndRestoreRecoverDeletedPostgresVectors", func(t *testing.T) {
+		t.Parallel()
+		checkVectorIndexRebuildAndRestoreRecoverDeletedPostgresVectors(t)
+	})
+}
+
+func checkVectorIndexRebuildAndRestoreRecoverDeletedPostgresVectors(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	setupDB, cfg, connection := pgstoretest.NewDatabase(t)
+	catalog, err := store.OpenPostgres(ctx, connection, cfg, t.TempDir())
+	require.NoError(t, err)
+	fixture, _, embedding, _ := embeddingWorkerWithFixture(t, func(tb testing.TB) publicationFixture {
+		tb.Helper()
+		return publicationFixtureWithStore(tb, tb.TempDir(), catalog)
+	}, document.EmbeddingInputOriginalFile)
+
+	count, err := embedding.ScanOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	spaces, err := fixture.catalog.ListVectorIndexSpaces(ctx)
+	require.NoError(t, err)
+	require.Len(t, spaces, 1)
+	space := spaces[0]
+	source, err := fixture.catalog.CaptureVectorIndexSource(ctx, space)
+	require.NoError(t, err)
+	require.Len(t, source.Members, 1)
+	member := source.Members[0]
+	payload, err := fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
+	require.NoError(t, err)
+	set, _, err := document.DecodeVectorSetV1(payload, document.VectorBounds{MaxRows: 100_000, MaxDimension: 1_048_576, MaxBytes: len(payload)})
+	require.NoError(t, err)
+
+	indexer, err := NewIndexWorker(IndexWorkerConfig{
+		Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "pg-recovery-index",
+		BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
+		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
+		},
+	})
+	require.NoError(t, err)
+
+	first, err := indexer.Rebuild(ctx, space)
+	require.NoError(t, err)
+
+	// 1. Delete all rows from the active generation's pgvector chunk table while
+	// leaving catalog heads and stamps unchanged.
+	var chunksTable string
+	require.NoError(t, setupDB.QueryRowContext(ctx,
+		`SELECT 'documents_vectors.vector_store_chunks_g' || id FROM documents.vector_store_generations WHERE gen_key=$1`,
+		first.ID).Scan(&chunksTable))
+	_, err = setupDB.ExecContext(ctx, `DELETE FROM `+chunksTable)
+	require.NoError(t, err)
+	recovered, err := indexer.Rebuild(ctx, space)
+	require.NoError(t, err)
+	require.NotEqual(t, first.ID, recovered.ID, "Rebuild must replace a PostgreSQL generation whose chunk rows disappeared")
+	lease, err := indexer.Acquire(ctx, space, "pg-after-rebuild")
+	require.NoError(t, err)
+	hits, err := lease.Search(ctx, set.Vectors[0], 1)
+	require.NoError(t, err)
+	require.NoError(t, lease.Release(ctx))
+	require.Len(t, hits, 1)
+	require.Equal(t, member.VectorSetID, hits[0].SetID)
+
+	// 2. Drop the active generation's chunk table completely and verify Restore recovers it.
+	require.NoError(t, setupDB.QueryRowContext(ctx,
+		`SELECT 'documents_vectors.vector_store_chunks_g' || id FROM documents.vector_store_generations WHERE gen_key=$1`,
+		recovered.ID).Scan(&chunksTable))
+	_, err = setupDB.ExecContext(ctx, "DROP TABLE "+chunksTable)
+	require.NoError(t, err)
+	report, err := indexer.Restore(ctx)
+	require.NoError(t, err)
+	require.Len(t, report.Rebuilt, 1)
+	require.NotEqual(t, recovered.ID, report.Rebuilt[0].ID, "Restore must replace a PostgreSQL generation whose chunk table was dropped")
+	lease, err = indexer.Acquire(ctx, space, "pg-after-restore")
+	require.NoError(t, err)
+	hits, err = lease.Search(ctx, set.Vectors[0], 1)
+	require.NoError(t, err)
+	require.NoError(t, lease.Release(ctx))
+	require.Len(t, hits, 1)
+	require.Equal(t, member.VectorSetID, hits[0].SetID)
 }
 
 // TestSearchUnavailableBackendPrecedesConsentPostgres verifies that semantic

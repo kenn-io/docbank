@@ -2210,13 +2210,22 @@ func kitMediaType(value string) bool {
 	return err == nil && (mediaType == "application/pdf" || strings.HasPrefix(mediaType, "image/") || strings.HasPrefix(mediaType, "video/"))
 }
 
-func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []string) error {
-	indexer, err := NewIndexWorker(IndexWorkerConfig{Catalog: service.catalog,
-		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
-			return service.catalog.ReadVectorIndexVectorSet(ctx, service.blobs, member)
-		},
-		Mutate: service.gate.MutateContext, Owner: "embedded-index-worker", BuildLease: 5 * time.Minute,
+func (service *Service) newVectorIndexWorker(readVectorSet func(context.Context, store.VectorIndexMember) ([]byte, error)) (*IndexWorker, error) {
+	var isSQLiteBusy func(error) bool
+	if driver := service.catalog.SQLiteDriver(); driver != nil {
+		isSQLiteBusy = driver.IsBusy
+	}
+	return NewIndexWorker(IndexWorkerConfig{Catalog: service.catalog,
+		ReadVectorSet: readVectorSet,
+		Transient:     VectorIndexTransientError(isSQLiteBusy),
+		Mutate:        service.gate.MutateContext, Owner: "embedded-index-worker", BuildLease: 5 * time.Minute,
 		ReaderLease: 5 * time.Minute, IdleDelay: time.Millisecond, Clock: service.clock})
+}
+
+func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []string) error {
+	indexer, err := service.newVectorIndexWorker(func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+		return service.catalog.ReadVectorIndexVectorSet(ctx, service.blobs, member)
+	})
 	if err != nil {
 		return err
 	}

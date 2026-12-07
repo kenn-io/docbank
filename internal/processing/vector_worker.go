@@ -63,6 +63,7 @@ type VectorIndexCatalog interface {
 	PublishVectorIndexGeneration(ctx context.Context, claim store.VectorIndexBuildClaim, generationID string, at time.Time) (store.VectorIndexGenerationRecord, error)
 	ActiveVectorIndexHead(ctx context.Context, vectorSpaceID string) (store.VectorIndexHead, error)
 	ActiveVectorIndexGeneration(ctx context.Context, vectorSpaceID string) (store.VectorIndexGenerationRecord, error)
+	VectorIndexGenerationIntact(ctx context.Context, generationID string) (bool, error)
 	AcquireVectorIndexGeneration(ctx context.Context, vectorSpaceID, owner string, at time.Time, lease time.Duration) (store.VectorIndexReaderLease, error)
 	OpenVectorIndexView(ctx context.Context, generation store.VectorIndexGenerationRecord) (*store.VectorIndexView, error)
 	ReleaseVectorIndexGeneration(ctx context.Context, leaseID string, fencingToken int64, at time.Time) error
@@ -196,9 +197,20 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string) (_
 	if err != nil {
 		return store.VectorIndexGenerationRecord{}, err
 	}
+	forceRebuild := false
 	if active, activeErr := worker.catalog.ActiveVectorIndexGeneration(ctx, vectorSpaceID); activeErr == nil &&
-		active.SourceManifestChecksum == source.ManifestChecksum {
-		return active, nil
+		active.SourceManifestChecksum != "" {
+		intact, checkErr := worker.catalog.VectorIndexGenerationIntact(ctx, active.ID)
+		if checkErr != nil {
+			return store.VectorIndexGenerationRecord{}, checkErr
+		}
+		if intact {
+			if active.SourceManifestChecksum == source.ManifestChecksum {
+				return active, nil
+			}
+		} else {
+			forceRebuild = true
+		}
 	}
 	var claim store.VectorIndexBuildClaim
 	var claimed bool
@@ -238,7 +250,7 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string) (_
 			}
 		}
 	}()
-	record, inPlace, err := worker.update(ctx, &claim, source, false)
+	record, inPlace, err := worker.update(ctx, &claim, source, forceRebuild)
 	if err != nil && inPlace && worker.rebuildAfter(ctx, err) {
 		// The published generation could not be brought up to date in place.
 		// Build a replacement; searches keep the old head until it publishes.

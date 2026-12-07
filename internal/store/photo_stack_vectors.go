@@ -6,19 +6,25 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"time"
 
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
+const photoStackVectorReaderLease = 5 * time.Minute
+
 // photoStackVectorReader holds the published generations selected for one
-// request.
+// request, together with any PostgreSQL reader leases keeping their chunk
+// tables alive until Close runs.
 type photoStackVectorReader struct {
+	store     *Store
 	indexes   []*VectorIndexView
 	heads     map[string]string
+	leases    []string
 	onHydrate func(int)
 }
 
-func (s *Store) hydratePhotoStackVectors(ctx context.Context, q metadataQuerier, frames map[string]photoStackFrame) error {
+func (s *Store) hydratePhotoStackVectors(ctx context.Context, q metadataQuerier, frames map[string]photoStackFrame) (err error) {
 	if len(frames) == 0 {
 		return nil
 	}
@@ -26,6 +32,7 @@ func (s *Store) hydratePhotoStackVectors(ctx context.Context, q metadataQuerier,
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, reader.Close(ctx)) }()
 	return reader.hydrate(ctx, q, frames)
 }
 
@@ -60,21 +67,88 @@ func (s *Store) newPhotoStackVectorReader(ctx context.Context, q metadataQuerier
 
 // openVectorReader opens a view of each head. Vector rows are immutable per
 // identity, so a head updated while the reader runs still returns correct
-// rows; rows it no longer holds are simply absent. A vault whose backend is
-// unavailable reads no index vectors.
-func (s *Store) openVectorReader(ctx context.Context, q metadataQuerier, heads map[string]string) (*photoStackVectorReader, error) {
-	reader := &photoStackVectorReader{heads: heads}
+// rows; rows it no longer holds are simply absent. On PostgreSQL, each open
+// generation acquires a reader lease so concurrent retirement and reclamation
+// cannot drop its per-generation chunk table before Close runs. A vault whose
+// backend is unavailable reads no index vectors.
+func (s *Store) openVectorReader(ctx context.Context, q metadataQuerier, heads map[string]string) (_ *photoStackVectorReader, retErr error) {
+	reader := &photoStackVectorReader{store: s, heads: heads}
+	defer func() {
+		if retErr != nil {
+			retErr = errors.Join(retErr, reader.Close(ctx))
+		}
+	}()
 	for _, space := range slices.Sorted(maps.Keys(heads)) {
-		view, err := s.openVectorIndexView(ctx, q, space, heads[space], 0, 0)
+		generationID := heads[space]
+		view, err := s.openVectorIndexView(ctx, q, space, generationID, 0, 0)
 		if errors.Is(err, ErrVectorIndexBackendUnavailable) {
+			if closeErr := reader.Close(ctx); closeErr != nil {
+				return nil, closeErr
+			}
+			reader.indexes = nil
 			return reader, nil
 		}
 		if err != nil {
 			return nil, err
 		}
+		if s.postgresSchema != "" && s.writeDB != nil {
+			leaseID, leased, err := s.acquirePhotoVectorReaderLease(ctx, generationID)
+			if err != nil {
+				return nil, err
+			}
+			if !leased {
+				continue
+			}
+			reader.leases = append(reader.leases, leaseID)
+		}
 		reader.indexes = append(reader.indexes, view)
 	}
 	return reader, nil
+}
+
+func (s *Store) acquirePhotoVectorReaderLease(ctx context.Context, generationID string) (string, bool, error) {
+	leaseID, err := newUUIDv4()
+	if err != nil {
+		return "", false, err
+	}
+	expires := time.Now().UTC().Add(photoStackVectorReaderLease).Format(timestampLayout)
+	leased := false
+	err = s.withBookkeepingTx(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `INSERT INTO vector_index_reader_leases(
+			lease_id,generation_id,owner,fencing_token,lease_expires_at)
+			SELECT $1,g.generation_id,$2,1,$3 FROM vector_index_generations g
+			WHERE g.generation_id=$4 AND g.reclaiming=0`,
+			leaseID, storedString(true, "photo-vector-reader"), expires, generationID)
+		if err != nil {
+			return err
+		}
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		leased = rows == 1
+		return nil
+	})
+	return leaseID, leased, err
+}
+
+// Close releases any reader leases acquired for this reader. It is safe to
+// call multiple times or on a nil reader.
+func (reader *photoStackVectorReader) Close(ctx context.Context) error {
+	if reader == nil || reader.store == nil || len(reader.leases) == 0 {
+		return nil
+	}
+	leases := reader.leases
+	reader.leases = nil
+	cleanupCtx := ctx
+	if ctx.Err() != nil {
+		var cancel context.CancelFunc
+		cleanupCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+	}
+	return reader.store.withBookkeepingTx(cleanupCtx, func(tx *sql.Tx) error {
+		return execInChunks(cleanupCtx, tx, `DELETE FROM vector_index_reader_leases WHERE lease_id IN (`, leases)
+	})
 }
 
 func (reader *photoStackVectorReader) hydrate(ctx context.Context, q metadataQuerier, frames map[string]photoStackFrame) error {
