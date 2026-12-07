@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { appendNodeProvenance, getNode } from "../src/generated/docbank.js";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -56,19 +57,17 @@ test("audit identifiers wrap and copy in a narrow drawer", async ({ browser }) =
     const runtime = JSON.parse(await readFile(path.join(vault, runtimeName), "utf8"));
     const api = `http://${runtime.address}`;
     const headers = { "X-Api-Key": runtime.metadata.api_key };
-    const node = await fetch(`${api}/api/v1/nodes/${original.id}`, { headers }).then((response) =>
-      response.json(),
-    );
-    const provenance = await fetch(`${api}/api/v1/nodes/${original.id}/provenance`, {
-      method: "POST",
-      headers: { ...headers, "Content-Type": "application/json", "If-Match": `"${node.revision}"` },
-      body: JSON.stringify({
+    const node = await getNode(original.id, { vaultPrefix: api, headers });
+    await appendNodeProvenance(
+      original.id,
+      {
         source_kind: "cli",
         source_description: "Synthetic import",
         original_path: "/reports/sample.txt",
-      }),
-    });
-    expect(provenance.status).toBe(201);
+      },
+      { "If-Match": `"${node.revision}"` },
+      { vaultPrefix: api, headers },
+    );
     await page.goto(issued.toString());
     await page.getByRole("row").filter({ hasText: "Reports" }).click();
     await page.getByRole("button", { name: "Open", exact: true }).click();
