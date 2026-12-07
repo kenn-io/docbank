@@ -71,7 +71,8 @@ var emailMetadataTables = []metadataRecordCodec{
 // Validate the entire graph after import and before export, including historical
 // attachments and body results that are no longer selected for serving.
 func validateEmailMetadataState(ctx context.Context, q metadataQuerier) error {
-	ids, err := loadProcessingMetadataIDs(ctx, q, "email authority", `SELECT generation_id FROM email_generations ORDER BY generation_id`)
+	// Attached generations are validated with their attachments below.
+	ids, err := loadProcessingMetadataIDs(ctx, q, "email authority", `SELECT generation_id FROM email_generations g WHERE NOT EXISTS(SELECT 1 FROM email_attachments a WHERE a.generation_id=g.generation_id) ORDER BY generation_id`)
 	if err != nil {
 		return err
 	}
