@@ -7624,6 +7624,7 @@ export interface ProcessingConsentGrant {
   plan_fingerprint: string;
   /** @pattern ^[0-9a-f]{64}$ */
   profile_fingerprint: string;
+  watch_embeddings?: boolean;
 }
 
 export interface ProcessingConsentGrantRequest {
@@ -7633,6 +7634,8 @@ export interface ProcessingConsentGrantRequest {
   /** @pattern ^[0-9a-f]{64}$ */
   plan_fingerprint: string;
   selector: ProcessingSelector;
+  /** Grant automatic watch text-chunk embedding consent using the watch embedding consent fingerprint. */
+  watch_embeddings?: boolean;
 }
 
 export interface ProcessingConsentReceipt {
@@ -7754,6 +7757,23 @@ export const ProcessingPlanConsentState = {
   revoked: 'revoked',
 } as const;
 
+export type WatchEmbeddingConsentPlanState = typeof WatchEmbeddingConsentPlanState[keyof typeof WatchEmbeddingConsentPlanState];
+
+
+export const WatchEmbeddingConsentPlanState = {
+  active: 'active',
+  required: 'required',
+  expired: 'expired',
+  revoked: 'revoked',
+} as const;
+
+export interface WatchEmbeddingConsentPlan {
+  /** @pattern ^[0-9a-f]{64}$ */
+  fingerprint: string;
+  scope: string;
+  state: WatchEmbeddingConsentPlanState;
+}
+
 export interface ProcessingPlan {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -7771,6 +7791,7 @@ export interface ProcessingPlan {
   retained_classes: string[];
   selector: ProcessingSelector;
   vault_uid: string;
+  watch_embedding_consent?: WatchEmbeddingConsentPlan;
 }
 
 export interface ProcessingPlanRequest {
