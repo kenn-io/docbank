@@ -162,3 +162,41 @@ func BenchmarkInspectMP4AudioTrack(b *testing.B) {
 		require.Equal(b, size, record.SourceBytes)
 	}
 }
+
+func TestInspectQuickTimeAudioTrackStreaming(t *testing.T) {
+	t.Parallel()
+	const size int64 = 64 << 10
+	hash := sha256.New()
+	_, err := io.Copy(hash, mediatest.SizedMOV(size))
+	require.NoError(t, err)
+	policy := inspectionPolicy(mediatest.H264AACMOV(), "phone.mov", "video/quicktime")
+	policy.ExpectedBytes, policy.MaxSourceBytes = size, size
+	policy.ExpectedSHA256 = hex.EncodeToString(hash.Sum(nil))
+	policy.MaxDurationMS, policy.QuickTimeAudioTrack = 24*60*60*1000, true
+	record, err := media.InspectCapability(t.Context(), mediatest.SizedMOV(size), policy)
+	require.NoError(t, err)
+	require.True(t, record.Eligible, record.Reason)
+	require.Equal(t, "video/quicktime", record.MediaType)
+	require.Equal(t, size, record.SourceBytes)
+}
+
+func BenchmarkInspectQuickTimeAudioTrack(b *testing.B) {
+	const size int64 = 48 << 20
+	hash := sha256.New()
+	_, err := io.Copy(hash, mediatest.SizedMOV(size))
+	require.NoError(b, err)
+	policy := inspectionPolicy(mediatest.H264AACMOV(), "phone.mov", "video/quicktime")
+	policy.ExpectedBytes, policy.MaxSourceBytes = size, size
+	policy.ExpectedSHA256 = hex.EncodeToString(hash.Sum(nil))
+	policy.MaxDurationMS, policy.QuickTimeAudioTrack = 24*60*60*1000, true
+	previous := debug.SetMemoryLimit(64 << 20)
+	defer debug.SetMemoryLimit(previous)
+	b.SetBytes(size)
+	b.ReportAllocs()
+	for b.Loop() {
+		record, err := media.InspectCapability(b.Context(), mediatest.SizedMOV(size), policy)
+		require.NoError(b, err)
+		require.True(b, record.Eligible, record.Reason)
+		require.Equal(b, size, record.SourceBytes)
+	}
+}

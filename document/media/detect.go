@@ -426,6 +426,7 @@ func isMP4(data []byte) bool {
 type mp4Info struct {
 	audioInspection           bool
 	soundTrackVideo           bool
+	quickTimeSound            bool
 	tracks                    []*mp4TrackInfo
 	boxCount, maxBoxes        int64
 	width, height, durationMS int64
@@ -526,6 +527,7 @@ type mp4TrackInfo struct {
 	codedWidth, codedHeight                          int64
 	mediaTimescale, mediaDuration                    uint64
 	sampleDuration                                   uint64
+	quickTimeSampleTiming                            []byte
 	editDuration                                     uint64
 	editCount                                        uint32
 	firstEditMediaTime                               uint64
@@ -644,12 +646,15 @@ func scanMP4Boxes(data []byte, info *mp4Info, track *mp4TrackInfo, parent string
 				return false
 			}
 		case kind == "stsd" && parent == "stbl":
-			if track == nil || !parseSTSD(payload, track, info.audioInspection) {
+			if track == nil || !parseSTSD(payload, track, info) {
 				return false
 			}
 		case kind == "stts" && parent == "stbl":
 			if track == nil || !parseSTTS(payload, track) {
 				return false
+			}
+			if info.quickTimeSound && track.handlerType == "soun" {
+				track.quickTimeSampleTiming = payload[8:]
 			}
 		case kind == "ctts" && parent == "stbl":
 			if track == nil || !parseCTTS(payload, track) {
@@ -843,7 +848,7 @@ func mp4Fixed1616Ceil(value uint32) int64 {
 // payload follows ISO/IEC 14496-12 VisualSampleEntry: width and height are
 // 16-bit integers at offsets 24 and 26 after the sample-entry box header.
 // Audio inspection also records each entry's M4A frame geometry.
-func parseSTSD(payload []byte, track *mp4TrackInfo, audio bool) bool {
+func parseSTSD(payload []byte, track *mp4TrackInfo, info *mp4Info) bool {
 	if len(payload) < 8 || payload[0] != 0 {
 		return false
 	}
@@ -863,7 +868,9 @@ func parseSTSD(payload []byte, track *mp4TrackInfo, audio bool) bool {
 		kind := string(entries[offset+4 : offset+8])
 		entry := entries[offset+headerLen : offset+size]
 		track.sampleEntryKinds = append(track.sampleEntryKinds, kind)
-		if audio {
+		if info.quickTimeSound {
+			track.audioFormats = append(track.audioFormats, validQuickTimeAACEntry(kind, entry))
+		} else if info.audioInspection {
 			track.audioFormats = append(track.audioFormats, validM4ASampleEntry(kind, entry))
 		}
 		var referenceIndex uint16
