@@ -538,42 +538,29 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 		return err
 	}
 	visits := int64(0)
+	var spaces []int
 	for _, key := range keys {
 		group := groups[key]
 		for _, index := range group.indexes {
+			if nativeWhitespaceText(glyphs[index].Text) {
+				switch proofs[key] {
+				case whitespaceUnsupported:
+					// Decide from pixels after every visible neighbor is known.
+					spaces = append(spaces, index)
+				case whitespaceBlank:
+				case whitespaceInked:
+					glyphs[index].GapReason = "unproven_whitespace"
+				}
+				continue
+			}
 			box, ok, err := nativePhysicalBounds(frame, glyphs[index].Bounds)
 			if err != nil {
 				return err
 			}
-			whitespace := nativeWhitespaceText(glyphs[index].Text)
-			if whitespace {
-				switch proofs[key] {
-				case whitespaceUnsupported:
-					// Retain the pixel decision when no font proof applies.
-				case whitespaceBlank:
-					continue
-				case whitespaceInked:
-					glyphs[index].GapReason = "unproven_whitespace"
-					continue
-				}
-			}
-
-			padding := int64(1)
-			counts := ambiguity
-			if whitespace {
-				padding = 0  // Extra border pixels can belong to a neighboring glyph.
-				counts = nil // Any ink forbids treating this glyph as blank space.
-			}
-			rect := physicalPixelRect(baseline.Bounds(), frame, box, padding)
-			visible, visibilityErr := nativeGlyphHasDelta(ctx, baseline, noText, rect, counts, &visits)
+			rect := physicalPixelRect(baseline.Bounds(), frame, box, 1)
+			visible, visibilityErr := nativeGlyphHasDelta(ctx, baseline, noText, rect, ambiguity, &visits)
 			if visibilityErr != nil {
 				return visibilityErr
-			}
-			if whitespace {
-				if visible {
-					glyphs[index].GapReason = "visible_whitespace"
-				}
-				continue
 			}
 			if !ok || !visible {
 				glyphs[index].GapReason = "no_unambiguous_rendered_pixel_contribution"
@@ -581,7 +568,82 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 			}
 		}
 	}
+	for _, index := range spaces {
+		box, _, err := nativePhysicalBounds(frame, glyphs[index].Bounds)
+		if err != nil {
+			return err
+		}
+		// Extra border pixels can belong to a neighboring glyph, so sample
+		// without padding.
+		rect := physicalPixelRect(baseline.Bounds(), frame, box, 0)
+		neighbors, err := nativeSpaceNeighbors(baseline.Bounds(), frame, glyphs, index)
+		if err != nil {
+			return err
+		}
+		visible, err := nativeSpaceHasOwnInk(ctx, baseline, noText, rect, neighbors, &visits)
+		if err != nil {
+			return err
+		}
+		if visible {
+			glyphs[index].GapReason = "visible_whitespace"
+		}
+	}
 	return nil
+}
+
+// nativeSpaceNeighbors returns the pixel boxes of the visible characters
+// immediately before and after a whitespace character. Kerning, serifs and
+// antialiasing put their ink inside the space's box. Intervening whitespace is
+// skipped; any other rejected character ends the search on that side.
+func nativeSpaceNeighbors(bounds image.Rectangle, frame document.PageFrameV1,
+	glyphs []nativeGlyphObservation, space int) ([]image.Rectangle, error) {
+	var neighbors []image.Rectangle
+	for _, step := range []int{-1, 1} {
+		for i := space + step; i >= 0 && i < len(glyphs); i += step {
+			if nativeWhitespaceText(glyphs[i].Text) {
+				continue
+			}
+			if glyphs[i].GapReason != "" {
+				break
+			}
+			box, ok, err := nativePhysicalBounds(frame, glyphs[i].Bounds)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				neighbors = append(neighbors, physicalPixelRect(bounds, frame, box, 1))
+			}
+			break
+		}
+	}
+	return neighbors, nil
+}
+
+// nativeSpaceHasOwnInk reports rendered text ink inside a whitespace box that
+// no adjacent visible character's own box explains.
+func nativeSpaceHasOwnInk(ctx context.Context, baseline, noText image.Image, space image.Rectangle,
+	neighbors []image.Rectangle, visits *int64) (bool, error) {
+	for y := space.Min.Y; y < space.Max.Y; y++ {
+		for x := space.Min.X; x < space.Max.X; x++ {
+			(*visits)++
+			if *visits&65535 == 0 {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+			}
+			if *visits > maxNativeVisibilityVisits {
+				return false, nativeLimitError("native glyph visibility work exceeds bounds")
+			}
+			if baseline.At(x, y) == noText.At(x, y) {
+				continue
+			}
+			point := image.Pt(x, y)
+			if !slices.ContainsFunc(neighbors, point.In) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func nativeWhitespaceText(value string) bool {
