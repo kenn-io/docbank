@@ -19,6 +19,8 @@ var ErrReportSelectionChanged = errors.New("report selection changed")
 
 var ErrUnknownReportCollection = errors.New("unknown report collection")
 
+const termReportSearchMissing = "missing"
+
 type termReportVersion struct {
 	identity           report.Identity
 	size               int64
@@ -65,6 +67,16 @@ func (s *Store) MaterializeTermReportFrame(
 			frame.GenerationKind = "rendition"
 			frame.GenerationID = generation.ID
 		}
+		matchProfile := &coverage.ProfileFingerprint
+		var legacyProfileFingerprint string
+		if generation.ID != "" && coverage.Configuration == "unconfigured" {
+			legacyProfile, err := legacyPlainTextProfile()
+			if err != nil {
+				return err
+			}
+			legacyProfileFingerprint = legacyProfile.Fingerprint
+			matchProfile = &legacyProfileFingerprint
+		}
 		witnesses, err := reportCollectionWitnesses(ctx, q, request, budget, postgres)
 		if err != nil {
 			return err
@@ -106,7 +118,7 @@ func (s *Store) MaterializeTermReportFrame(
 					Kind: string(dependency.Kind), ID: dependency.ID, Revision: dependency.Revision,
 				})
 			}
-			population, err := matchedPopulation(compiled, generation.ID, &coverage.ProfileFingerprint)
+			population, err := matchedPopulation(compiled, generation.ID, matchProfile)
 			if err != nil {
 				return err
 			}
@@ -144,11 +156,16 @@ func (s *Store) MaterializeTermReportFrame(
 					return fmt.Errorf("document %d date evidence: %w", info.identity.NodeID, err)
 				}
 			}
-			if generation.ID == "" {
+			switch {
+			case generation.ID == "":
 				if err := readTermReportNativeText(ctx, q, info, i, budget, textBudget, &frame, postgres); err != nil {
 					return fmt.Errorf("document %d native text: %w", info.identity.NodeID, err)
 				}
-			} else {
+			case coverage.Configuration == "unconfigured":
+				if err := readTermReportLegacyPlainText(ctx, q, info, i, legacyProfileFingerprint, generation.ID, budget, textBudget, &frame, postgres); err != nil {
+					return fmt.Errorf("document %d native text: %w", info.identity.NodeID, err)
+				}
+			default:
 				if err := readTermReportRendition(ctx, q, info, i, coverage, generation.ID, budget, &frame); err != nil {
 					return fmt.Errorf("document %d rendition text: %w", info.identity.NodeID, err)
 				}
@@ -282,7 +299,7 @@ func readTermReportMembers(ctx context.Context, q metadataQuerier, request repor
 			Kind:                string(DocumentEventKindForMIMEType(version.mimeType)),
 			CollectionWitnesses: witnesses[version.identity.NodeID],
 			RawMatches:          make([]bool, len(request.Terms)),
-			Coverage:            report.MemberCoverage{SearchState: "missing", DateEvidenceState: report.StateComplete, FamilyState: report.StateComplete},
+			Coverage:            report.MemberCoverage{SearchState: termReportSearchMissing, DateEvidenceState: report.StateComplete, FamilyState: report.StateComplete},
 		}
 		date := version.createdAt
 		basis := "node_created_at"
@@ -355,14 +372,14 @@ func readTermReportNativeText(ctx context.Context, q metadataQuerier, info termR
 		ORDER BY e.status='ok' DESC,e.extracted_at DESC,e.extractor DESC LIMIT 1`,
 		info.identity.SHA256, info.identity.VersionID).Scan(&extractionID, &extractor, &status, &textBytes)
 	if errors.Is(err, sql.ErrNoRows) {
-		frame.Members[index].Coverage.SearchState = "missing"
+		frame.Members[index].Coverage.SearchState = termReportSearchMissing
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	if status != "ok" || textBytes == 0 {
-		frame.Members[index].Coverage.SearchState = "missing"
+		frame.Members[index].Coverage.SearchState = termReportSearchMissing
 		return nil
 	}
 	if textBytes > 16<<20 {
@@ -393,6 +410,89 @@ func readTermReportNativeText(ctx context.Context, q metadataQuerier, info termR
 	return nil
 }
 
+// readTermReportLegacyPlainText binds a migrated plain-text document serving in
+// generationID under the built-in plain-text/legacy-v1 profile. Those builds
+// carry no physical rendition_artifacts blobs; their verified text remains in
+// extracted_text and must match the serving build's markdown_checksum.
+func readTermReportLegacyPlainText(ctx context.Context, q metadataQuerier, info termReportVersion,
+	index int, profileFingerprint, generationID string, budget, textBudget report.Budget, frame *report.Frame, postgres bool,
+) error {
+	var attachmentID, buildID, sourceHash, markdownHash string
+	err := q.QueryRowContext(ctx, `SELECT h.attachment_id,a.build_id,b.source_sha256,b.markdown_checksum
+		FROM rendition_heads h
+		JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
+			AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
+		JOIN rendition_builds b ON b.build_id=a.build_id AND b.vault_uid=a.vault_uid
+		JOIN rendition_lexical_generation_builds gb ON gb.build_id=b.build_id AND gb.generation_id=$1
+		WHERE h.content_version_id=$2 AND h.profile_fingerprint=$3 AND b.provider_operation_id=$4
+		LIMIT 1`,
+		generationID, info.identity.VersionID, profileFingerprint, storedString(postgres, legacyPlainTextProvider),
+	).Scan(&attachmentID, &buildID, &sourceHash, &markdownHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		frame.Members[index].Coverage.SearchState = termReportSearchMissing
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if sourceHash != info.identity.SHA256 {
+		return ErrRenditionTextUnavailable
+	}
+	var extractionID, textBytes int64
+	var status string
+	err = q.QueryRowContext(ctx, `SELECT e.id,e.status,COALESCE(`+documentCatalogByteLength(postgres, "e.text")+`,0)
+		FROM text_searchable_versions sv JOIN extracted_text e
+		ON e.blob_hash=$1 AND e.extractor=$2 AND e.extractor_version=$3
+		WHERE sv.version_id=$4 LIMIT 1`,
+		info.identity.SHA256, storedString(postgres, legacyPlainTextExtractor),
+		legacyPlainTextExtractorVersion, info.identity.VersionID,
+	).Scan(&extractionID, &status, &textBytes)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && status != ExtractionOK {
+		return ErrRenditionTextUnavailable
+	}
+	if err != nil {
+		return err
+	}
+	if textBytes == 0 {
+		empty := sha256.Sum256(nil)
+		if hex.EncodeToString(empty[:]) != markdownHash {
+			return ErrRenditionTextUnavailable
+		}
+		frame.Members[index].Coverage.SearchState = termReportSearchMissing
+		return nil
+	}
+	if textBytes > 16<<20 {
+		return fmt.Errorf("%w: native text exceeds per-document report limit", report.ErrReportLimit)
+	}
+	if _, err := budget.Reserve(ctx, 1024); err != nil {
+		return err
+	}
+	if _, err := textBudget.Reserve(ctx, textBytes); err != nil {
+		return err
+	}
+	var text string
+	if err := q.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE id=$1`, extractionID).Scan(&text); err != nil {
+		return err
+	}
+	bytes := []byte(text)
+	digest := sha256.Sum256(bytes)
+	textSHA := hex.EncodeToString(digest[:])
+	if textSHA != markdownHash {
+		return ErrRenditionTextUnavailable
+	}
+	frame.Texts = append(frame.Texts, report.TextBinding{
+		Kind: "native", Document: info.identity, NodeRevision: info.revision,
+		ProfileFingerprint: profileFingerprint, GenerationID: generationID,
+		AttachmentID: attachmentID, BuildID: buildID,
+		Size: int64(len(bytes)), Native: &report.NativeText{
+			Text: bytes, TextSHA256: textSHA,
+			ExtractorID: legacyPlainTextExtractor, Status: status, SearchableVersionID: info.identity.VersionID,
+		},
+	})
+	frame.Members[index].Coverage.SearchState = report.StateComplete
+	return nil
+}
+
 // readTermReportRendition captures the entire authority tuple while the lexical
 // generation and metadata snapshot are held. Physical reads later use only this
 // immutable artifact hash, never a live rendition head.
@@ -400,7 +500,7 @@ func readTermReportRendition(ctx context.Context, q metadataQuerier, info termRe
 	index int, coverage CoverageSelection, generationID string, budget report.Budget, frame *report.Frame,
 ) error {
 	if coverage.Configuration != "configured" {
-		frame.Members[index].Coverage.SearchState = "missing"
+		frame.Members[index].Coverage.SearchState = termReportSearchMissing
 		return nil
 	}
 	binding := report.TextBinding{Kind: "rendition", Document: info.identity,
@@ -421,7 +521,7 @@ func readTermReportRendition(ctx context.Context, q metadataQuerier, info termRe
 		&binding.AttachmentID, &binding.BuildID, &sourceHash, &markdownHash,
 		&binding.ArtifactID, &binding.ArtifactSHA256, &binding.Size, &artifactChecksum)
 	if errors.Is(err, sql.ErrNoRows) {
-		frame.Members[index].Coverage.SearchState = "missing"
+		frame.Members[index].Coverage.SearchState = termReportSearchMissing
 		return nil
 	}
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
@@ -54,6 +55,62 @@ func TestReportCLIDownloadByID(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(output), &page))
 	require.Equal(t, 1, page.Total)
 	require.Equal(t, summary.ID, page.Items[0].Summary.ID)
+}
+
+func TestReportCLIDownloadAfterRestart(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	vault := t.TempDir()
+	t.Setenv("DOCBANK_HOME", vault)
+
+	stop := startServe(t)
+	waitForDaemon(t, vault)
+	source := writeSourceFile(t, "synthetic-report.txt", "synthetic alpha")
+	_, err := runCLI(t, "add", source, "--dest", "/")
+	require.NoError(t, err)
+	settleDaemon(t)
+	stop()
+
+	// Restarting runs startup legacy plain-text migration before the report is created.
+	startServe(t)
+	waitForDaemon(t, vault)
+	settleDaemon(t)
+
+	out, err := runCLI(t, "search", "alpha")
+	require.NoError(t, err)
+	require.Contains(t, out, "/synthetic-report.txt")
+	connection, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	node, err := connection.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{
+		Query: &apiclient.ResolvePathQuery{Path: "/synthetic-report.txt"},
+	})
+	require.NoError(t, err)
+	summary, err := connection.CreateTermReport(t.Context(), report.Request{
+		Version: 1, Timezone: "UTC", CoverageMode: "available_only",
+		SelectedDocuments: &report.SelectedDocuments{Documents: []report.Identity{{
+			NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: node.BlobHash,
+		}}},
+		Terms: []report.Term{{Number: 1, Expression: "alpha", Syntax: "simple",
+			Dates: report.DateRange{Start: "2020-01-01", End: "2100-01-01"}}},
+	})
+	require.NoError(t, err)
+
+	t.Chdir(t.TempDir())
+	_, err = runCLI(t, "search-export", "download", summary.ID, "--output", "report.zip")
+	require.NoError(t, err)
+	_, err = runCLI(t, "search-export", "csv", "report.zip", "--output", "counts.csv")
+	require.NoError(t, err)
+	content, err := os.ReadFile("counts.csv")
+	require.NoError(t, err)
+	rows, err := csv.NewReader(strings.NewReader(string(content))).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, "1", rows[1][3])
 }
 
 func TestReportDownloadPreflight(t *testing.T) {
