@@ -7,7 +7,7 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(await mkdtemp(path.join(repository, ".superpowers", "host-theme-")));
   try {
-    await fixture.seed(1);
+    await fixture.seed(2);
     const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     const textColor = () => page.evaluate(() => getComputedStyle(document.body).color);
     const bodyFontSize = () => page.evaluate(() => getComputedStyle(document.body).fontSize);
@@ -40,6 +40,19 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     await expect.poll(background).toBe("rgb(240, 240, 238)");
     await expect.poll(activeNavBackground).toBe("rgb(231, 231, 227)");
 
+    await page.emulateMedia({ colorScheme: "dark" });
+    const navigation = page.getByRole("navigation", { name: "Docbank navigation" });
+    await navigation.getByRole("button", { name: "All files" }).click();
+    const rows = page.locator(".browser tbody tr");
+    await expect(rows).toHaveCount(2);
+    await rows.first().click();
+    await rows.last().hover();
+    const selectedFill = await rows.first().evaluate((row) => getComputedStyle(row).backgroundColor);
+    const hoverFill = await rows.last().evaluate((row) => getComputedStyle(row).backgroundColor);
+    expect(selectedFill).not.toBe(hoverFill);
+    await page.mouse.move(1000, 900);
+    await page.emulateMedia({ colorScheme: "light" });
+
     // Fallback host theme name (quiet).
     await page.addInitScript(() => {
       let current: unknown = null;
@@ -69,7 +82,14 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
       .getByRole("button", { name: "All files" })
       .click();
     const table = page.locator(".browser .kit-table-wrapper");
-    await expect(table.getByRole("row").nth(1)).toBeVisible();
+    const row = table.getByRole("row").nth(1);
+    await expect(row).toBeVisible();
+    await row.click();
+    const quietSelected = await row.evaluate((item) => getComputedStyle(item).backgroundColor);
+    const otherRow = table.getByRole("row").nth(2);
+    await otherRow.hover();
+    const quietHover = await otherRow.evaluate((item) => getComputedStyle(item).backgroundColor);
+    expect(quietSelected).not.toBe(quietHover);
     const edges = await table.evaluate((wrapper) => {
       const outer = wrapper.getBoundingClientRect();
       const inner = wrapper.querySelector("tbody tr")!.getBoundingClientRect();
@@ -215,8 +235,8 @@ test("hosted vault tables have no outline in Quiet dark", async ({ page }) => {
       route.fulfill({
         json: {
           directory: root,
-          items: [file],
-          total: 1,
+          items: [file, { ...file, id: 3, name: "notes.txt", path: "/notes.txt" }],
+          total: 2,
           limit: 1000,
           offset: 0,
         },
@@ -225,7 +245,13 @@ test("hosted vault tables have no outline in Quiet dark", async ({ page }) => {
     await page.route(`**/hosted/work/${vaultID}/api/v1/nodes/2`, (route) =>
       route.fulfill({ json: file }),
     );
+    await page.route(`**/hosted/work/${vaultID}/api/v1/nodes/3`, (route) =>
+      route.fulfill({ json: { ...file, id: 3, name: "notes.txt", path: "/notes.txt" } }),
+    );
     await page.route(`**/hosted/work/${vaultID}/api/v1/nodes/2/versions?*`, (route) =>
+      route.fulfill({ json: { items: [], total: 0, limit: 5, offset: 0 } }),
+    );
+    await page.route(`**/hosted/work/${vaultID}/api/v1/nodes/3/versions?*`, (route) =>
       route.fulfill({ json: { items: [], total: 0, limit: 5, offset: 0 } }),
     );
     const url = new URL(await fixture.run("web", "--no-browser"));
@@ -234,6 +260,15 @@ test("hosted vault tables have no outline in Quiet dark", async ({ page }) => {
     const table = page.locator(".hosted-browser .kit-table-wrapper");
     await expect(table.getByText("report.txt")).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-kit-theme", "quiet");
+    await table.getByText("report.txt").click();
+    const selectedRow = table.getByRole("row").filter({ hasText: "report.txt" });
+    const hoveredRow = table.getByRole("row").filter({ hasText: "notes.txt" });
+    await hoveredRow.hover();
+    const selectedColor = await selectedRow.evaluate(
+      (row) => getComputedStyle(row).backgroundColor,
+    );
+    const hoverColor = await hoveredRow.evaluate((row) => getComputedStyle(row).backgroundColor);
+    expect(selectedColor).not.toBe(hoverColor);
     if (process.env.DOCBANK_HOSTED_THEME_SCREENSHOT) {
       await page.screenshot({ path: process.env.DOCBANK_HOSTED_THEME_SCREENSHOT });
     }
