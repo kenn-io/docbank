@@ -247,6 +247,7 @@ func inspectNativePage(ctx context.Context, instance pdfium.Pdfium, documentRef 
 	if err != nil {
 		return result, err
 	}
+	observed = mergeLigatureLetters(observed)
 	var nonText [][4]int64
 	if err := reconcileNativeVisibility(ctx, instance, documentRef, page, frame, observed, &nonText, simpleFonts); err != nil {
 		return result, err

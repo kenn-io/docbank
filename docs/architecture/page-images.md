@@ -768,7 +768,15 @@ PDFium's substituted characters equal it too. PDFium divides a substituted
 object's box evenly among its characters, so the map instead uses the glyph
 observations from the fresh text page, each with its own box. Letters that
 share one ligature glyph's box become a single observation, so they cannot hide
-each other's ink, and every glyph faces the ordinary character checks. An object with several `/ActualText` values, a
+each other's ink, and every glyph faces the ordinary character checks.
+
+Fonts without `/ActualText` can also map one ligature glyph to several
+letters, as pdfTeX and LibreOffice do. PDFium again reports every letter with
+the glyph's whole box, so each letter's ink would be ambiguous and become a
+gap. Consecutive accepted letters of one text object with exactly the same box
+become one observation when together they spell `ff`, `fi`, `fl`, `ffi`, `ffl`
+or `st`. Any other run of letters sharing a box keeps separate observations
+and their gaps. An object with several `/ActualText` values, a
 value PDFium does not return as text, or any other difference keeps an
 `actual_text_disagreement` gap. Accepted text therefore carries the same trust
 as the font's own Unicode map for every other glyph. The parsed objects are not
