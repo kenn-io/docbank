@@ -555,6 +555,8 @@ approved again after its citations are updated.
 
 ## docbank cards match
 
+Not in the latest release yet.
+
 ```text
 docbank cards match <question...> [--root /answer-cards] [--limit 3] [--json]
 ```
