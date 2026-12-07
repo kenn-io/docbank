@@ -2,6 +2,7 @@ package answercard
 
 import (
 	"bytes"
+	"cmp"
 	"container/list"
 	"context"
 	"crypto/sha256"
@@ -73,6 +74,8 @@ type Matcher struct {
 	entries map[string]*list.Element
 	lru     list.List
 	bytes   int
+	// maxVersions caps cached entries; zero means maxCachedVersions.
+	maxVersions int
 }
 
 func NewMatcher() *Matcher { return &Matcher{entries: map[string]*list.Element{}} }
@@ -103,7 +106,7 @@ func (m *Matcher) remember(key string, data []byte) {
 	}
 	m.entries[key] = m.lru.PushFront(cachedCard{key: key, data: data})
 	m.bytes += len(data)
-	for len(m.entries) > maxCachedVersions || m.bytes > maxCacheBytes {
+	for len(m.entries) > cmp.Or(m.maxVersions, maxCachedVersions) || m.bytes > maxCacheBytes {
 		e := m.lru.Back()
 		entry := cachedCardValue(e)
 		delete(m.entries, entry.key)

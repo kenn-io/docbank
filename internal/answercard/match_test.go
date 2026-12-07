@@ -185,11 +185,11 @@ func TestMatcherCacheBounds(t *testing.T) {
 	if m.cached("vault-a/0") != nil || m.bytes > maxCacheBytes {
 		t.Fatal("cache byte limit not enforced")
 	}
-	m = NewMatcher()
-	for i := range maxCachedVersions + 1 {
+	m = &Matcher{maxVersions: 4}
+	for i := range m.maxVersions + 1 {
 		m.remember(strconv.Itoa(i), []byte{1})
 	}
-	if m.cached("0") != nil || len(m.entries) > maxCachedVersions {
+	if m.cached("0") != nil || len(m.entries) > m.maxVersions {
 		t.Fatal("cache entry limit not enforced")
 	}
 }
