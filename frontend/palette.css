@@ -3,45 +3,54 @@
  * kit-ui's theme for application-specific elements.
  * This file sits outside src/ because kit-ui-check guards component styles.
  */
-:root {
-  --folder-ink: var(--accent-blue);
-  --folder-fill: color-mix(in srgb, var(--accent-blue) 15%, var(--bg-surface));
-  --selection-bg: color-mix(in srgb, var(--accent-blue) 10%, var(--bg-surface));
+@layer kit.tokens, kit.app, kit.host;
 
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-
-  --font-sans:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial,
-    sans-serif;
-  --font-mono:
-    ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  --letter-spacing-label: 0;
-
-  --font-size-2xs: 0.6875rem; /* 11px */
-  --font-size-xs: 0.75rem; /* 12px */
-  --font-size-sm: 0.8125rem; /* 13px */
-  --font-size-md: 0.875rem; /* 14px — UI base */
-  --font-size-lg: 0.9375rem; /* 15px */
-  --font-size-xl: 1.125rem; /* 18px */
-  --font-size-2xl: 1.5rem; /* 24px */
-
-  --header-height: 56px;
-  --nav-width: 232px;
-  --inspector-width: clamp(300px, 28vw, 380px);
-}
-
-/* Repeats kit-ui's handheld type scale, which the base block above would
- * otherwise override by source order. */
-@media (hover: none) and (pointer: coarse) {
+@layer kit.app {
   :root {
-    --font-size-2xs: 0.75rem;
-    --font-size-xs: 0.875rem;
-    --font-size-sm: 0.9375rem;
-    --font-size-md: 1rem;
-    --font-size-lg: 1.0625rem;
-    --font-size-xl: 1.25rem;
-    --font-size-2xl: 1.75rem;
+    --folder-ink: var(--accent-blue);
+    --folder-fill: color-mix(in srgb, var(--accent-blue) 15%, var(--bg-surface));
+    --selection-bg: color-mix(in srgb, var(--accent-blue) 10%, var(--bg-surface));
+
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+
+    --font-sans:
+      -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial,
+      sans-serif;
+    --font-mono:
+      ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --letter-spacing-label: 0;
+
+    --header-height: 56px;
+    --nav-width: 232px;
+    --inspector-width: clamp(300px, 28vw, 380px);
+  }
+
+  /* Leave kit-ui's forced touch type scale (:root.kit-type-touch in kit.tokens)
+   * intact when active. :where() keeps specificity equal to :root so the
+   * coarse-pointer block below overrides by source order. */
+  :root:where(:not(.kit-type-touch)) {
+    --font-size-2xs: 0.6875rem; /* 11px */
+    --font-size-xs: 0.75rem; /* 12px */
+    --font-size-sm: 0.8125rem; /* 13px */
+    --font-size-md: 0.875rem; /* 14px — UI base */
+    --font-size-lg: 0.9375rem; /* 15px */
+    --font-size-xl: 1.125rem; /* 18px */
+    --font-size-2xl: 1.5rem; /* 24px */
+  }
+
+  /* Repeats kit-ui's handheld type scale, which the base block above would
+   * otherwise override by layer order. */
+  @media (hover: none) and (pointer: coarse) {
+    :root {
+      --font-size-2xs: 0.75rem;
+      --font-size-xs: 0.875rem;
+      --font-size-sm: 0.9375rem;
+      --font-size-md: 1rem;
+      --font-size-lg: 1.0625rem;
+      --font-size-xl: 1.25rem;
+      --font-size-2xl: 1.75rem;
+    }
   }
 }
