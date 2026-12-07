@@ -2,7 +2,6 @@ package processing
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
