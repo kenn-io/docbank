@@ -76,6 +76,22 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
       return [inner.left - outer.left, outer.right - inner.right];
     });
     expect(edges).toEqual([0, 0]);
+    await page.mouse.move(1000, 900);
+    const divider = page.getByRole("separator", { name: "Resize document inspector" });
+    const placement = await divider.evaluate((handle) => {
+      const bounds = handle.getBoundingClientRect();
+      const line = getComputedStyle(handle, "::before");
+      const panel = handle.parentElement!.nextElementSibling!.getBoundingClientRect();
+      return {
+        lineRight: bounds.left + parseFloat(line.left) + parseFloat(line.width),
+        panelLeft: panel.left,
+        lineWidth: line.width,
+        content: line.content,
+      };
+    });
+    expect(placement.content).toBe('\"\"');
+    expect(placement.lineWidth).toBe("1px");
+    expect(placement.lineRight).toBe(placement.panelLeft);
 
     // Live host choice: built-in workspace theme (manila).
     await page.evaluate(() => {
