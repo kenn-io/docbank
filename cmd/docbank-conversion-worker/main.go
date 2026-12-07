@@ -23,12 +23,23 @@ import (
 // joining the worker, and releasing the spool all finish within it.
 var workerStopTimeout = 10 * time.Second
 
+// workerDrainTimeout is the share of workerStopTimeout that requests in flight
+// get to finish. Their connections are closed after it, and what is left of
+// the deadline is for their handlers to return and the spool to be released.
+var workerDrainTimeout = 8 * time.Second
+
 // runWorker is the worker's polling loop. Tests replace it with one that
 // ignores cancellation.
 var runWorker = (*Worker).Run
 
-// closeSpool releases the spool. A test replaces it.
-var closeSpool = (*Worker).Close
+// releaseSpool starts releasing the spool and returns where the result
+// arrives. Close waits for the requests that still use the spool and takes no
+// context, so the caller applies the deadline. A test replaces it.
+var releaseSpool = func(worker *Worker) <-chan error {
+	released := make(chan error, 1)
+	go func() { released <- worker.Close() }()
+	return released
+}
 
 // errStillRunning reports a shutdown that ran out of time. The spool stays
 // owned, because what is still running may be using it.
@@ -37,24 +48,22 @@ var errStillRunning = errors.New("conversion worker did not stop")
 // stillRunningError is the errStillRunning an operator reads. Its text is
 // one line. A failure of the worker's own comes first when there is one,
 // because it is what the operator can act on and it is not why the spool
-// stayed owned. The ended contexts stay in the chain and out of the text,
-// because they only repeat that the worker was stopped and ran out of time.
+// stayed owned. Without one, the text says what to do next: the operating
+// system releases the spool when the process exits, so a restart is safe.
 type stillRunningError struct {
 	timeout time.Duration
 	// failure is what the server or the conversion runner failed with.
 	failure error
-	// stopped holds the contexts that ended.
-	stopped error
 }
 
 func (e *stillRunningError) Error() string {
 	if e.failure != nil {
-		return fmt.Sprintf("conversion worker failed: %v; it did not stop within %s and exits without releasing the spool", e.failure, e.timeout)
+		return fmt.Sprintf("conversion worker failed: %v; it did not stop within %s and is exiting", e.failure, e.timeout)
 	}
-	return fmt.Sprintf("%v within %s; it exits without releasing the spool", errStillRunning, e.timeout)
+	return fmt.Sprintf("%v within %s and is exiting; start it again on the same spool", errStillRunning, e.timeout)
 }
 
-func (e *stillRunningError) Unwrap() []error { return []error{errStillRunning, e.failure, e.stopped} }
+func (e *stillRunningError) Unwrap() []error { return []error{errStillRunning, e.failure} }
 
 func main() {
 	// This standalone service owns the root lifetime; requests derive from it.
@@ -118,7 +127,7 @@ func run(ctx context.Context, args []string, environment func(string) string, ou
 	go func() { serving <- server.Serve(listener) }()
 	go func() { running <- runWorker(worker, lifetime) }()
 	// failure is what the server or the conversion runner failed with.
-	// stopped is the contexts that ended. A stop in time returns both.
+	// stopped is the context that ended. A stop in time returns both.
 	var failure, stopped error
 	select {
 	case <-ctx.Done():
@@ -141,17 +150,17 @@ func run(ctx context.Context, args []string, environment func(string) string, ou
 	// still uses the spool, so it would never return. The process exits with
 	// the spool owned, and the operating system releases it.
 	stillRunning := func() error {
-		return &stillRunningError{
-			timeout: workerStopTimeout, failure: failure,
-			stopped: errors.Join(stopped, context.Cause(cleanup)),
-		}
+		return &stillRunningError{timeout: workerStopTimeout, failure: failure}
 	}
-	if err := server.Shutdown(cleanup); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			stopped = errors.Join(stopped, err)
-		} else {
+	drain, stopDrain := context.WithTimeout(cleanup, workerDrainTimeout)
+	err = server.Shutdown(drain)
+	stopDrain()
+	if err != nil {
+		if !errors.Is(err, context.DeadlineExceeded) {
 			failure = errors.Join(failure, err)
 		}
+		// A request that outlasted the drain loses its connection, so that its
+		// handler returns while there is still time to release the spool.
 		failure = errors.Join(failure, server.Close())
 	}
 	if serving != nil {
@@ -167,16 +176,16 @@ func run(ctx context.Context, args []string, environment func(string) string, ou
 				failure = errors.Join(failure, err)
 			}
 		case <-cleanup.Done():
-			return stillRunning()
 		}
 	}
-	// Close waits for the requests that still use the spool and has no
-	// context, so the deadline is applied here.
-	closed := make(chan error, 1)
-	closeWorker := closeSpool
-	go func() { closed <- closeWorker(worker) }()
+	// The deadline is final. A select picks at random between a runner that
+	// has returned and a deadline that has passed, so the deadline is checked
+	// on its own before anything is released.
+	if cleanup.Err() != nil {
+		return stillRunning()
+	}
 	select {
-	case err := <-closed:
+	case err := <-releaseSpool(worker):
 		return errors.Join(stopped, failure, err)
 	case <-cleanup.Done():
 		return stillRunning()
