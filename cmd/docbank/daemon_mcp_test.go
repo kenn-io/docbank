@@ -189,6 +189,56 @@ func TestDaemonMCPHTTPReadsSameVaultAndShutsDown(t *testing.T) {
 				assert.Equal(t, "image/png", response.Header.Get("Content-Type"))
 				assert.Equal(t, declaredIcon, data)
 			}
+			// Legacy 2025-11-25 clients can initialize and call tools over the same
+			// authenticated stateless endpoint.
+			legacyInitReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+mcpAddress+"/mcp",
+				strings.NewReader(`{"jsonrpc":"2.0","id":10,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"synthetic-legacy","version":"1.0.0"}}}`))
+			require.NoError(t, err)
+			legacyInitReq.Host = "docbank:7341"
+			legacyInitReq.Header.Set("Content-Type", "application/json")
+			legacyInitReq.Header.Set("Accept", "application/json, text/event-stream")
+			legacyInitReq.Header.Set("Authorization", "Bearer synthetic-mcp-bearer")
+			legacyInitResp, err := http.DefaultClient.Do(legacyInitReq)
+			require.NoError(t, err)
+			legacyInitBody, err := io.ReadAll(legacyInitResp.Body)
+			require.NoError(t, legacyInitResp.Body.Close())
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, legacyInitResp.StatusCode, string(legacyInitBody))
+			assert.Empty(t, legacyInitResp.Header.Get("Mcp-Session-Id"))
+			var legacyInit struct {
+				Result struct {
+					ProtocolVersion string `json:"protocolVersion"`
+				} `json:"result"`
+			}
+			require.NoError(t, json.Unmarshal(legacyInitBody, &legacyInit))
+			assert.Equal(t, "2025-11-25", legacyInit.Result.ProtocolVersion)
+
+			legacyCallReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+mcpAddress+"/mcp",
+				strings.NewReader(`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"get_vault_info","arguments":{}}}`))
+			require.NoError(t, err)
+			legacyCallReq.Host = "docbank:7341"
+			legacyCallReq.Header.Set("Content-Type", "application/json")
+			legacyCallReq.Header.Set("Accept", "application/json, text/event-stream")
+			legacyCallReq.Header.Set("Mcp-Protocol-Version", "2025-11-25")
+			legacyCallReq.Header.Set("Authorization", "Bearer synthetic-mcp-bearer")
+			legacyCallResp, err := http.DefaultClient.Do(legacyCallReq)
+			require.NoError(t, err)
+			legacyCallBody, err := io.ReadAll(legacyCallResp.Body)
+			require.NoError(t, legacyCallResp.Body.Close())
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, legacyCallResp.StatusCode, string(legacyCallBody))
+			var legacyCall struct {
+				Result struct {
+					IsError bool `json:"isError"`
+					Content struct {
+						VaultID string `json:"vault_id"`
+					} `json:"structuredContent"`
+				} `json:"result"`
+			}
+			require.NoError(t, json.Unmarshal(legacyCallBody, &legacyCall))
+			assert.False(t, legacyCall.Result.IsError, string(legacyCallBody))
+			assert.Equal(t, info.VaultID, legacyCall.Result.Content.VaultID, string(legacyCallBody))
+
 			// The MCP bearer never authorizes the API beside it.
 			_, err = daemonconn.New("http://"+record.Address, "synthetic-mcp-bearer").API().VaultInfo(t.Context())
 			require.Error(t, err)

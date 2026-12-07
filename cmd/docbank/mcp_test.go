@@ -169,6 +169,59 @@ func TestMCPCommandWriteFlagsSelectTools(t *testing.T) {
 	}
 }
 
+func TestMCPCommandAcceptsLegacyInitializeOverStdio(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	command := exec.CommandContext(ctx, executable, "-test.run=^TestMCPCommandWriteFlagsSelectTools$")
+	command.Env = append(os.Environ(), "DOCBANK_TEST_MCP_TOOL_CATALOG=mcp", "DOCBANK_HOME="+t.TempDir())
+	input, err := command.StdinPipe()
+	require.NoError(t, err)
+	defer func() { _ = input.Close() }()
+	output, err := command.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, command.Start())
+	t.Cleanup(func() { _ = command.Process.Kill() })
+
+	reader := bufio.NewReader(output)
+	_, err = io.WriteString(input, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ts-sdk-synthetic","version":"1.32.2"}}}`+"\n")
+	require.NoError(t, err)
+	initLine, err := reader.ReadBytes('\n')
+	require.NoError(t, err)
+	var initResp struct {
+		Result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(initLine, &initResp))
+	assert.Equal(t, "2025-11-25", initResp.Result.ProtocolVersion)
+
+	_, err = io.WriteString(input, `{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n")
+	require.NoError(t, err)
+	_, err = io.WriteString(input, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`+"\n")
+	require.NoError(t, err)
+	listLine, err := reader.ReadBytes('\n')
+	require.NoError(t, err)
+	var catalog struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(listLine, &catalog))
+	names := make(map[string]bool, len(catalog.Result.Tools))
+	for _, tool := range catalog.Result.Tools {
+		names[tool.Name] = true
+	}
+	assert.True(t, names["docbank_skills"])
+	assert.True(t, names["get_vault_info"])
+
+	require.NoError(t, input.Close())
+	require.NoError(t, command.Wait())
+}
+
 func TestMCPCommandValidatesTransportSpecificOptionsBeforeStarting(t *testing.T) {
 	tests := []struct {
 		args []string
