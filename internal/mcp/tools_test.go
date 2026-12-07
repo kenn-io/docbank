@@ -39,9 +39,12 @@ func TestToolSchemas(t *testing.T) {
 	require.NoError(t, mcptoolschema.Check(t.Context(), server.sdk))
 }
 
+// Budgets fit the current catalog exactly. find_documents_by_hash added 1,833
+// bytes after trimming its description and output schema; a new tool needs a
+// reviewed raise like this one.
 const (
-	defaultToolCatalogBudget  = 152_776
-	allWriteToolCatalogBudget = 250_859
+	defaultToolCatalogBudget  = 154_609
+	allWriteToolCatalogBudget = 252_692
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
@@ -117,25 +120,22 @@ func TestToolCatalogBudget(t *testing.T) {
 func TestToolCatalogBudgetRejectsOversize(t *testing.T) {
 	server := NewServerWithOptions(ServerOptions{})
 	baseline := listCatalogThroughClient(t, server)
-	// Replace a description so the fixture needs no spare bytes in the production catalog.
+	// Replace a description so the measured size covers unescaped HTML characters.
 	fixture := *baseline.Tools[0]
 	fixture.Description = "<>&"
-	register := func() {
-		server.sdk.AddTool(&fixture, func(context.Context, *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
-			return &sdkmcp.CallToolResult{}, nil
-		})
-	}
-	register()
-	data := catalogJSON(t, listCatalogThroughClient(t, server))
-	fixture.Description += strings.Repeat("x", defaultToolCatalogBudget+1-len(data))
-	register()
+	server.sdk.AddTool(&fixture, func(context.Context, *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
+		return &sdkmcp.CallToolResult{}, nil
+	})
 	result := listCatalogThroughClient(t, server)
-	data = catalogJSON(t, result)
-	require.Len(t, data, defaultToolCatalogBudget+1)
+	data := catalogJSON(t, result)
 	wire := catalogWireJSON(t, server)
-	require.Len(t, wire, defaultToolCatalogBudget+1)
-	err := toolCatalogBudgetError(t, result, defaultToolCatalogBudget)
-	require.ErrorContains(t, err, fmt.Sprintf("%d bytes exceeds %d-byte budget", defaultToolCatalogBudget+1, defaultToolCatalogBudget))
+	require.Len(t, wire, len(data))
+	// Derive the ceiling from the measured catalog so the check never depends on
+	// headroom under the production budget.
+	require.NoError(t, toolCatalogBudgetError(t, result, len(data)))
+	ceiling := len(data) - 1
+	err := toolCatalogBudgetError(t, result, ceiling)
+	require.ErrorContains(t, err, fmt.Sprintf("%d bytes exceeds %d-byte budget", len(data), ceiling))
 	var catalog struct {
 		Tools []json.RawMessage `json:"tools"`
 	}

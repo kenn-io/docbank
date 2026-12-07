@@ -801,7 +801,7 @@ func listDocumentVersionsSchemas() (schema, schema) {
 	input := rootObjectSchema(schema{
 		"node_id":         integerSchema(1, 0),
 		schemaLimitField:  integerSchema(1, 250),
-		schemaOffsetField: integerSchema(0, 0),
+		schemaOffsetField: integerSchema(0, 1_000_000),
 	}, "node_id")
 	item := objectSchema(schema{
 		"node_id":            integerSchema(1, 0),
@@ -1113,7 +1113,7 @@ func findDocumentsByHashSchemas() (schema, schema) {
 	output := rootObjectSchema(withPrivateCache(schema{
 		"items": arraySchema(item, 100), "total": integerSchema(0, 0),
 		"next_offset":    integerSchema(1, 0),
-		schemaLimitField: integerSchema(1, 100), schemaOffsetField: integerSchema(0, 1<<31-1),
+		schemaLimitField: integerSchema(1, 100), schemaOffsetField: integerSchema(0, 0),
 	}), cacheRequired("items", "total", schemaLimitField, schemaOffsetField)...)
 	return input, output
 }
