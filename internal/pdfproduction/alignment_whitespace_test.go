@@ -132,6 +132,32 @@ func TestAlignSpaceInkOutsideAdjacentGlyphsRequiresMask(t *testing.T) {
 	}
 }
 
+func TestNativeSpaceNeighborsSkipWhitespaceAndStopAtRejected(t *testing.T) {
+	glyph := func(text, gap string) nativeGlyphObservation {
+		return nativeGlyphObservation{Text: text, GapReason: gap}
+	}
+	glyphs := []nativeGlyphObservation{
+		glyph(" ", ""),                     // 0: nothing before
+		glyph("a", ""),                     // 1
+		glyph(" ", ""),                     // 2
+		glyph("\n", "missing_text_object"), // 3: generated whitespace is skipped
+		glyph(" ", "visible_whitespace"),   // 4
+		glyph("b", ""),                     // 5
+		glyph(" ", ""),                     // 6
+		glyph("", "no_unambiguous_rendered_pixel_contribution"), // 7
+		glyph(" ", ""), // 8
+		glyph("c", ""), // 9
+		glyph(" ", ""), // 10: nothing after
+	}
+	before, after := nativeSpaceNeighbors(glyphs)
+	for _, tc := range []struct{ index, before, after int }{
+		{0, -1, 1}, {2, 1, 5}, {4, 1, 5}, {6, 5, -1}, {8, -1, 9}, {10, 9, -1},
+	} {
+		require.Equal(t, tc.before, before[tc.index], "before %d", tc.index)
+		require.Equal(t, tc.after, after[tc.index], "after %d", tc.index)
+	}
+}
+
 func whitespacePDF(t *testing.T, font string, x float64, text string) []byte {
 	t.Helper()
 	pdf := fpdf.New("P", "pt", "Letter", "")

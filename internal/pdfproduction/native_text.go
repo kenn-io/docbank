@@ -568,6 +568,7 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 			}
 		}
 	}
+	before, after := nativeSpaceNeighbors(glyphs)
 	for _, index := range spaces {
 		box, _, err := nativePhysicalBounds(frame, glyphs[index].Bounds)
 		if err != nil {
@@ -576,9 +577,18 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 		// Extra border pixels can belong to a neighboring glyph, so sample
 		// without padding.
 		rect := physicalPixelRect(baseline.Bounds(), frame, box, 0)
-		neighbors, err := nativeSpaceNeighbors(baseline.Bounds(), frame, glyphs, index)
-		if err != nil {
-			return err
+		var neighbors []image.Rectangle
+		for _, neighbor := range []int{before[index], after[index]} {
+			if neighbor < 0 {
+				continue
+			}
+			neighborBox, ok, err := nativePhysicalBounds(frame, glyphs[neighbor].Bounds)
+			if err != nil {
+				return err
+			}
+			if ok {
+				neighbors = append(neighbors, physicalPixelRect(baseline.Bounds(), frame, neighborBox, 1))
+			}
 		}
 		visible, err := nativeSpaceHasOwnInk(ctx, baseline, noText, rect, neighbors, &visits)
 		if err != nil {
@@ -591,32 +601,33 @@ func reconcileNativeVisibility(ctx context.Context, instance pdfium.Pdfium, docu
 	return nil
 }
 
-// nativeSpaceNeighbors returns the pixel boxes of the visible characters
-// immediately before and after a whitespace character. Kerning, serifs and
-// antialiasing put their ink inside the space's box. Intervening whitespace is
-// skipped; any other rejected character ends the search on that side.
-func nativeSpaceNeighbors(bounds image.Rectangle, frame document.PageFrameV1,
-	glyphs []nativeGlyphObservation, space int) ([]image.Rectangle, error) {
-	var neighbors []image.Rectangle
-	for _, step := range []int{-1, 1} {
-		for i := space + step; i >= 0 && i < len(glyphs); i += step {
-			if nativeWhitespaceText(glyphs[i].Text) {
-				continue
-			}
-			if glyphs[i].GapReason != "" {
-				break
-			}
-			box, ok, err := nativePhysicalBounds(frame, glyphs[i].Bounds)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				neighbors = append(neighbors, physicalPixelRect(bounds, frame, box, 1))
-			}
-			break
+// nativeSpaceNeighbors returns, for each character, the index of the visible
+// character immediately before and after it, or -1. Kerning, serifs and
+// antialiasing put a neighbor's ink inside a space's box. Intervening
+// whitespace is skipped; any other rejected character leaves no neighbor on
+// that side. Two linear passes keep long runs of spaces cheap.
+func nativeSpaceNeighbors(glyphs []nativeGlyphObservation) (before, after []int) {
+	before, after = make([]int, len(glyphs)), make([]int, len(glyphs))
+	nearest := func(i, last int) int {
+		if nativeWhitespaceText(glyphs[i].Text) {
+			return last
 		}
+		if glyphs[i].GapReason != "" {
+			return -1
+		}
+		return i
 	}
-	return neighbors, nil
+	last := -1
+	for i := range glyphs {
+		before[i] = last
+		last = nearest(i, last)
+	}
+	last = -1
+	for i := len(glyphs) - 1; i >= 0; i-- {
+		after[i] = last
+		last = nearest(i, last)
+	}
+	return before, after
 }
 
 // nativeSpaceHasOwnInk reports rendered text ink inside a whitespace box that
