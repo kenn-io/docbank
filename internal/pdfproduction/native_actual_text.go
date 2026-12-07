@@ -21,6 +21,46 @@ var latinLigatures = strings.NewReplacer(
 	"ﬄ", "ffl", "ﬅ", "st", "ﬆ", "st",
 )
 
+// ligatureLetters are the letter runs that PDFium reports for one Latin
+// ligature glyph.
+var ligatureLetters = map[string]bool{"ff": true, "fi": true, "fl": true, "ffi": true, "ffl": true, "st": true}
+
+// mergeLigatureLetters joins the letters PDFium reports for one ligature glyph.
+// A font's Unicode map can give a ligature glyph several letters, and PDFium
+// reports each one with the whole glyph's box. Those identical boxes would make
+// every letter's ink ambiguous, so each would become a gap. Consecutive
+// accepted letters of one text object with exactly the same box become one
+// observation, but only when together they spell a Latin ligature; any other
+// shared box keeps its separate, ambiguous observations.
+func mergeLigatureLetters(glyphs []nativeGlyphObservation) []nativeGlyphObservation {
+	accepted := func(glyph nativeGlyphObservation) bool {
+		return glyph.GapReason == "" && glyph.Text != "" && glyph.object != ""
+	}
+	result := make([]nativeGlyphObservation, 0, len(glyphs))
+	for start := 0; start < len(glyphs); {
+		end := start + 1
+		if accepted(glyphs[start]) {
+			for end < len(glyphs) && accepted(glyphs[end]) && glyphs[end].objectKey == glyphs[start].objectKey &&
+				glyphs[end].Bounds == glyphs[start].Bounds {
+				end++
+			}
+		}
+		var letters strings.Builder
+		for _, glyph := range glyphs[start:end] {
+			letters.WriteString(glyph.Text)
+		}
+		if end-start > 1 && ligatureLetters[letters.String()] {
+			merged := glyphs[start]
+			merged.Text = letters.String()
+			result = append(result, merged)
+		} else {
+			result = append(result, glyphs[start:end]...)
+		}
+		start = end
+	}
+	return result
+}
+
 // acceptVerifiedActualText replaces characters refused only because their
 // text object carries /ActualText. PDFium substitutes that text for the
 // object's own characters and divides the object's box evenly among them, so

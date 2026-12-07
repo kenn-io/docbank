@@ -107,3 +107,41 @@ func TestAlignChromiumLigatureWords(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(redacted), "Contact the\r\n[REDACTED] before Friday.")
 }
+
+func TestInspectLigatureLettersShareOneGlyph(t *testing.T) {
+	// A font's Unicode map can give one ligature glyph several letters, as
+	// LaTeX and LibreOffice do. PDFium reports each with the glyph's whole box.
+	const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>"
+	for _, tc := range []struct{ name, unicode, accepted string }{
+		{name: "ffi ligature", unicode: "006600660069", accepted: "ffi"},
+		{name: "fl ligature", unicode: "0066006C", accepted: "fl"},
+		{name: "other letters", unicode: "00780079007A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmap := "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <" + tc.unicode + "> endbfchar"
+			data := redactiontest.FontPDF("BT /F1 24 Tf 72 720 Td (o) Tj (A) Tj (ce) Tj ET", font, cmap)
+			frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+				SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
+			require.NoError(t, err)
+			pages, err := InspectNativeText(t.Context(), Source{Reader: bytes.NewReader(data), Size: int64(len(data)),
+				SHA256: sum(data), StagingDirectory: t.TempDir()}, []document.PageFrameV1{frame}, nil)
+			require.NoError(t, err)
+			var text strings.Builder
+			gaps := 0
+			for _, glyph := range pages[0].Glyphs {
+				if glyph.GapReason == "" {
+					text.WriteString(glyph.Text)
+				} else {
+					gaps++
+				}
+			}
+			if tc.accepted == "" {
+				require.Equal(t, "oce", text.String())
+				require.Equal(t, 3, gaps, "glyphs %+v", pages[0].Glyphs)
+				return
+			}
+			require.Equal(t, "o"+tc.accepted+"ce", text.String())
+			require.Zero(t, gaps, "glyphs %+v", pages[0].Glyphs)
+		})
+	}
+}
