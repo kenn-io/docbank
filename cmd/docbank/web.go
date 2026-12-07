@@ -52,7 +52,7 @@ with a vault ID or exact display name to open that hosted vault directly).
 With --no-browser, the authenticated URL is printed instead. It contains the
 browser credentials: do not paste it into logs, issue trackers, or chat.`,
 	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		opts := webOptions{
 			noBrowser: webNoBrowser,
 			provider:  webProvider,
@@ -75,12 +75,9 @@ browser credentials: do not paste it into logs, issue trackers, or chat.`,
 		if !docweb.Available() {
 			return errors.New("this binary does not contain the web application; rebuild with make build")
 		}
-		c, err := daemonconn.EnsureWeb(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = c.Close() }()
-		return runWeb(cmd.Context(), cmd.OutOrStdout(), layout.Root, c, opts, openWebBrowser)
+		return oneShot(func(ctx context.Context, c webConnection) error {
+			return runWeb(ctx, cmd.OutOrStdout(), layout.Root, c.Connection, opts, openWebBrowser)
+		})(cmd, args)
 	},
 }
 

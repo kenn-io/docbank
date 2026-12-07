@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strconv"
@@ -10,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/daemonconn"
 )
 
 var watchCmd = &cobra.Command{
@@ -28,21 +28,17 @@ var watchListCmd = &cobra.Command{
 	Use:     "list",
 	Short:   "List effective watch configuration and runner status",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		items, err := c.API().ListWatchedInboxes(cmd.Context())
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		items, err := c.API().ListWatchedInboxes(ctx)
 
 		if err != nil {
 			return err
 		}
 		if watchListJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), *items)
+			return writeCLIJSON(c.cmd.OutOrStdout(), *items)
 		}
-		return writeWatchedInboxes(cmd.OutOrStdout(), items.Items)
-	},
+		return writeWatchedInboxes(c.cmd.OutOrStdout(), items.Items)
+	}),
 }
 
 func writeWatchedInboxes(w io.Writer, items []api.WatchedInbox) error {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -30,17 +31,15 @@ func photoAlbumWrite(use, short, example string, args cobra.PositionalArgs, writ
 			if err := checkPhotoRevisionFlag(cmd); err != nil {
 				return err
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			album, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAlbum, error) {
-				return withPhotoRevision(cmd, photoAlbumRevision(cmd, c, args[0]), func(revision *int64) (api.PhotoAlbum, error) { return write(cmd, c, args, *revision, cookie) })
-			})
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), album)
+			return oneShot(func(_ context.Context, c *daemonconn.Connection) error {
+				album, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAlbum, error) {
+					return withPhotoRevision(cmd, photoAlbumRevision(cmd, c, args[0]), func(revision *int64) (api.PhotoAlbum, error) { return write(cmd, c, args, *revision, cookie) })
+				})
+				if err != nil {
+					return err
+				}
+				return writeCLIJSON(cmd.OutOrStdout(), album)
+			})(cmd, args)
 		}}
 	command.Flags().Int64Var(&photoRevision, "revision", 0, "expected album revision (default: current, retried once)")
 	return command
@@ -61,49 +60,37 @@ Output: JSON.`,
 		Use:     "list",
 		Short:   "List albums and included counts",
 		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			c, err := daemonconn.Ensure(cmd.Context())
+		RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+			out, err := c.PhotoAlbums(ctx)
 			if err != nil {
 				return err
 			}
-			out, err := c.PhotoAlbums(cmd.Context())
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), out)
-		}}
+			return writeCLIJSON(c.cmd.OutOrStdout(), out)
+		})}
 	show := &cobra.Command{
 		Example: `  docbank photos albums show <album-id>`,
 		Use:     "show <album-id>",
 		Short:   "Show an album",
 		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := daemonconn.Ensure(cmd.Context())
+		RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+			out, err := c.PhotoAlbum(ctx, c.args[0])
 			if err != nil {
 				return err
 			}
-			out, err := c.PhotoAlbum(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), out)
-		}}
+			return writeCLIJSON(c.cmd.OutOrStdout(), out)
+		})}
 	create := &cobra.Command{
 		Example: `  docbank photos albums create 'Acme site visit'`,
 		Use:     "create <name>",
 		Short:   "Create an empty album",
 		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := daemonconn.Ensure(cmd.Context())
+		RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+			out, err := c.CreatePhotoAlbum(ctx, c.args[0])
 			if err != nil {
 				return err
 			}
-			out, err := c.CreatePhotoAlbum(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), out)
-		}}
+			return writeCLIJSON(c.cmd.OutOrStdout(), out)
+		})}
 	rename := photoAlbumWrite("rename <album-id> <name>", "Rename an album", "  docbank photos albums rename <album-id> 'Acme site visit'", cobra.ExactArgs(2), func(cmd *cobra.Command, c *daemonconn.Connection, args []string, revision int64, _ string) (api.PhotoAlbum, error) {
 		return c.UpdatePhotoAlbum(cmd.Context(), args[0], revision, api.UpdatePhotoAlbumRequest{Name: &args[1]})
 	})
@@ -169,15 +156,13 @@ Output: JSON.`,
 			if err != nil {
 				return err
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			out, err := c.BrowsePhotoAlbum(cmd.Context(), api.PhotoBrowseRequest{Query: api.QueryPayload(canonical), PageSize: pageSize, Cursor: cursor})
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), out)
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				out, err := c.BrowsePhotoAlbum(ctx, api.PhotoBrowseRequest{Query: api.QueryPayload(canonical), PageSize: pageSize, Cursor: cursor})
+				if err != nil {
+					return err
+				}
+				return writeCLIJSON(cmd.OutOrStdout(), out)
+			})(cmd, args)
 		}}
 	members.Flags().StringVar(&sort, "sort", "added_time", "added_time, import_time, or capture_time")
 	members.Flags().StringVar(&direction, "direction", "desc", "asc or desc")

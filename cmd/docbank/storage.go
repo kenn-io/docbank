@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -38,52 +39,48 @@ var storageStatusCmd = &cobra.Command{
 	Use:     "status [store]",
 	Short:   "Report loose and packed storage usage",
 	Args:    cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if len(args) == 1 {
-			stores, err := c.API().ListBlobStores(cmd.Context(), &apiclient.ListBlobStoresRequestOptions{Query: &apiclient.ListBlobStoresQuery{Refresh: new(storageStatusRefresh)}})
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		if len(c.args) == 1 {
+			stores, err := c.API().ListBlobStores(ctx, &apiclient.ListBlobStoresRequestOptions{Query: &apiclient.ListBlobStoresQuery{Refresh: new(storageStatusRefresh)}})
 
 			if err != nil {
 				return err
 			}
-			selected, err := selectBlobStore(*stores, args[0])
+			selected, err := selectBlobStore(*stores, c.args[0])
 			if err != nil {
 				return err
 			}
 			if storageStatusJSON {
-				return writeStorageJSON(cmd, selected)
+				return writeStorageJSON(c.cmd, selected)
 			}
-			return writeBlobStore(cmd, selected)
+			return writeBlobStore(c.cmd, selected)
 		}
-		status, err := c.API().StorageStatus(cmd.Context(), &apiclient.StorageStatusRequestOptions{Query: &apiclient.StorageStatusQuery{Refresh: new(storageStatusRefresh)}})
+		status, err := c.API().StorageStatus(ctx, &apiclient.StorageStatusRequestOptions{Query: &apiclient.StorageStatusQuery{Refresh: new(storageStatusRefresh)}})
 
 		if err != nil {
 			return err
 		}
 		if storageStatusJSON {
-			enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
+			enc := jsontext.NewEncoder(c.cmd.OutOrStdout(), jsontext.WithIndent("  "))
 			return json.MarshalEncode(enc, status)
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "loose: %d blob(s), %d byte(s)\n",
+		_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "loose: %d blob(s), %d byte(s)\n",
 			status.LooseBlobs, status.LooseBytes)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+		_, _ = fmt.Fprintf(c.cmd.OutOrStdout(),
 			"packed: %d live blob(s) in %d pack(s), %d stored byte(s), %d raw byte(s)\n",
 			status.PackedBlobs, status.Packs, status.PackedStoredBytes, status.PackedRawBytes)
 		if status.DeadPackedBytes > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "pending repack: %d stored byte(s)\n",
+			_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "pending repack: %d stored byte(s)\n",
 				status.DeadPackedBytes)
 		}
 		for _, store := range status.Stores {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+			_, _ = fmt.Fprintf(c.cmd.OutOrStdout(),
 				"store %q (%s): %s, %d object(s), %d stored byte(s)\n",
 				store.Name, store.ID, store.State,
 				store.AuthoritativeObjects, store.StoredBytes)
 		}
 		return nil
-	},
+	}),
 }
 
 var (
@@ -110,22 +107,20 @@ var storageAddCmd = &cobra.Command{
 				return usageError(errors.New(
 					"storage add --run requires --token from a fresh preview"))
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			result, err := c.API().RegisterBlobStore(cmd.Context(), &apiclient.RegisterBlobStoreRequestOptions{Body: &apiclient.RegisterBlobStoreBody{PreviewToken: storageAddToken}})
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				result, err := c.API().RegisterBlobStore(ctx, &apiclient.RegisterBlobStoreRequestOptions{Body: &apiclient.RegisterBlobStoreBody{PreviewToken: storageAddToken}})
 
-			if err != nil {
-				return err
-			}
-			if storageAddJSON {
-				return writeStorageJSON(cmd, result)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"attached store %q (%s) through binding %q; state: %s\n",
-				result.Name, result.ID, result.Binding, result.State)
-			return nil
+				if err != nil {
+					return err
+				}
+				if storageAddJSON {
+					return writeStorageJSON(cmd, result)
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"attached store %q (%s) through binding %q; state: %s\n",
+					result.Name, result.ID, result.Binding, result.State)
+				return nil
+			})(cmd, args)
 		}
 		if storageAddToken != "" {
 			return usageError(errors.New("--token requires --run"))
@@ -134,31 +129,29 @@ var storageAddCmd = &cobra.Command{
 			return usageError(errors.New(
 				"storage add preview requires a name and --binding"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		preview, err := c.API().PreviewBlobStoreRegistration(cmd.Context(), &apiclient.PreviewBlobStoreRegistrationRequestOptions{Body: &apiclient.PreviewBlobStoreRegistrationBody{Name: args[0], Binding: storageAddBinding, Takeover: new(storageAddTakeover)}})
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			preview, err := c.API().PreviewBlobStoreRegistration(ctx, &apiclient.PreviewBlobStoreRegistrationRequestOptions{Body: &apiclient.PreviewBlobStoreRegistrationBody{Name: args[0], Binding: storageAddBinding, Takeover: new(storageAddTakeover)}})
 
-		if err != nil {
-			return err
-		}
-		if storageAddJSON {
-			return writeStorageJSON(cmd, preview)
-		}
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Storage registration preview — no changes made")
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Store: %q (%s)\n", preview.Store.Name, preview.Store.ID)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Binding: %q (%s)\n",
-			preview.Store.Binding, preview.Store.Kind)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Ownership marker: %s\n", preview.MarkerAction)
-		if preview.Takeover {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(),
-				"WARNING: takeover fences the namespace's previous owner.")
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"To attach exactly this store:\n  docbank storage add --run --token %s\n",
-			preview.PreviewToken)
-		return nil
+			if err != nil {
+				return err
+			}
+			if storageAddJSON {
+				return writeStorageJSON(cmd, preview)
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Storage registration preview — no changes made")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Store: %q (%s)\n", preview.Store.Name, preview.Store.ID)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Binding: %q (%s)\n",
+				preview.Store.Binding, preview.Store.Kind)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Ownership marker: %s\n", preview.MarkerAction)
+			if preview.Takeover {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(),
+					"WARNING: takeover fences the namespace's previous owner.")
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+				"To attach exactly this store:\n  docbank storage add --run --token %s\n",
+				preview.PreviewToken)
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -172,26 +165,22 @@ var storageListCmd = &cobra.Command{
 	Use:     "list",
 	Short:   "List primary and secondary physical stores",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		stores, err := c.API().ListBlobStores(cmd.Context(), &apiclient.ListBlobStoresRequestOptions{Query: &apiclient.ListBlobStoresQuery{Refresh: new(storageListRefresh)}})
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		stores, err := c.API().ListBlobStores(ctx, &apiclient.ListBlobStoresRequestOptions{Query: &apiclient.ListBlobStoresQuery{Refresh: new(storageListRefresh)}})
 
 		if err != nil {
 			return err
 		}
 		if storageListJSON {
-			return writeStorageJSON(cmd, stores)
+			return writeStorageJSON(c.cmd, stores)
 		}
 		for _, item := range *stores {
-			if err := writeBlobStore(cmd, item); err != nil {
+			if err := writeBlobStore(c.cmd, item); err != nil {
 				return err
 			}
 		}
 		return nil
-	},
+	}),
 }
 
 var storageDetachJSON bool
@@ -201,22 +190,18 @@ var storageDetachCmd = &cobra.Command{
 	Use:     "detach <store>",
 	Short:   "Detach one empty secondary store",
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		item, err := c.API().DetachBlobStore(cmd.Context(), &apiclient.DetachBlobStoreRequestOptions{PathParams: &apiclient.DetachBlobStorePath{StoreID: args[0]}})
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		item, err := c.API().DetachBlobStore(ctx, &apiclient.DetachBlobStoreRequestOptions{PathParams: &apiclient.DetachBlobStorePath{StoreID: c.args[0]}})
 
 		if err != nil {
 			return err
 		}
 		if storageDetachJSON {
-			return writeStorageJSON(cmd, item)
+			return writeStorageJSON(c.cmd, item)
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "detached store %q (%s)\n", item.Name, item.ID)
+		_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "detached store %q (%s)\n", item.Name, item.ID)
 		return nil
-	},
+	}),
 }
 
 var storageUnregisterCmd = &cobra.Command{
@@ -224,17 +209,13 @@ var storageUnregisterCmd = &cobra.Command{
 	Use:     "unregister <store>",
 	Short:   "Forget one detached and empty secondary store",
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		if _, err := c.API().UnregisterBlobStore(ctx, &apiclient.UnregisterBlobStoreRequestOptions{PathParams: &apiclient.UnregisterBlobStorePath{StoreID: c.args[0]}}); err != nil {
 			return err
 		}
-		if _, err := c.API().UnregisterBlobStore(cmd.Context(), &apiclient.UnregisterBlobStoreRequestOptions{PathParams: &apiclient.UnregisterBlobStorePath{StoreID: args[0]}}); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "unregistered store %q\n", args[0])
+		_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "unregistered store %q\n", c.args[0])
 		return nil
-	},
+	}),
 }
 
 var (
@@ -264,22 +245,20 @@ var storagePlaceCmd = &cobra.Command{
 				return usageError(errors.New(
 					"storage place --run requires --token from a fresh preview"))
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			operation, err := c.API().StartStoragePlacement(cmd.Context(), &apiclient.StartStoragePlacementRequestOptions{Body: &apiclient.StartStoragePlacementBody{PreviewToken: storagePlaceToken}})
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				operation, err := c.API().StartStoragePlacement(ctx, &apiclient.StartStoragePlacementRequestOptions{Body: &apiclient.StartStoragePlacementBody{PreviewToken: storagePlaceToken}})
 
-			if err != nil {
-				return err
-			}
-			if storagePlaceJSON {
-				return writeStorageJSON(cmd, operation)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"started placement %s (%d object(s)); inspect with docbank jobs show %s\n",
-				operation.ID, operation.TotalObjects, operation.ID)
-			return nil
+				if err != nil {
+					return err
+				}
+				if storagePlaceJSON {
+					return writeStorageJSON(cmd, operation)
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"started placement %s (%d object(s)); inspect with docbank jobs show %s\n",
+					operation.ID, operation.TotalObjects, operation.ID)
+				return nil
+			})(cmd, args)
 		}
 		if storagePlaceToken != "" {
 			return usageError(errors.New("--token requires --run"))
@@ -288,53 +267,43 @@ var storagePlaceCmd = &cobra.Command{
 			return usageError(errors.New(
 				"storage place preview requires a node selector and --to store"))
 		}
-		selector, err := parseNodeSelector(args[0])
-		if err != nil {
-			return err
-		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		node, err := selector.resolve(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		preview, err := c.API().PreviewStoragePlacement(cmd.Context(), &apiclient.PreviewStoragePlacementRequestOptions{Body: &apiclient.PreviewStoragePlacementBody{NodeID: node.ID, Source: new(storagePlaceFrom), Destination: storagePlaceTo, RetireSource: new(storagePlaceMove), AllowAuditedRemoteOnly: new(storagePlaceAllowAuditedRemoteOnly)}})
+		return oneShot(func(ctx context.Context, c nodeCall) error {
+			preview, err := c.API().PreviewStoragePlacement(ctx, &apiclient.PreviewStoragePlacementRequestOptions{Body: &apiclient.PreviewStoragePlacementBody{NodeID: c.node.ID, Source: new(storagePlaceFrom), Destination: storagePlaceTo, RetireSource: new(storagePlaceMove), AllowAuditedRemoteOnly: new(storagePlaceAllowAuditedRemoteOnly)}})
 
-		if err != nil {
-			return err
-		}
-		if storagePlaceJSON {
-			return writeStorageJSON(cmd, preview)
-		}
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Storage placement preview — no changes made")
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"Selection: %q (id:%d), %d retained version(s), %d unique object(s)\n",
-			node.Path, node.ID, preview.Versions, preview.Objects)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"Transfer: %d byte(s); already present: %d byte(s)\n",
-			preview.TransferBytes, preview.AlreadyPresentBytes)
-		if preview.ReadBackBytes > 0 || preview.RemoteEgressBytes > 0 ||
-			preview.ScratchBytes > 0 {
+			if err != nil {
+				return err
+			}
+			if storagePlaceJSON {
+				return writeStorageJSON(cmd, preview)
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Storage placement preview — no changes made")
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"Verification read-back: %d byte(s); remote egress: %d byte(s); local scratch: %d byte(s)\n",
-				preview.ReadBackBytes, preview.RemoteEgressBytes, preview.ScratchBytes)
-		}
-		if storagePlaceMove {
+				"Selection: %q (id:%d), %d retained version(s), %d unique object(s)\n",
+				c.node.Path, c.node.ID, preview.Versions, preview.Objects)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"Source retirement: %d byte(s) eligible; %d shared, %d audit-pinned, %d pack-blocked\n",
-				preview.RetirableBytes, preview.SharedBytes,
-				preview.AuditPinnedBytes, preview.PackBlockedBytes)
-		}
-		if storagePlaceAllowAuditedRemoteOnly {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(),
-				"WARNING: audited content may lose its primary copy; Docbank cannot prevent external store deletion.")
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"To run exactly this plan:\n  docbank storage place --run --token %s\n",
-			preview.PreviewToken)
-		return nil
+				"Transfer: %d byte(s); already present: %d byte(s)\n",
+				preview.TransferBytes, preview.AlreadyPresentBytes)
+			if preview.ReadBackBytes > 0 || preview.RemoteEgressBytes > 0 ||
+				preview.ScratchBytes > 0 {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"Verification read-back: %d byte(s); remote egress: %d byte(s); local scratch: %d byte(s)\n",
+					preview.ReadBackBytes, preview.RemoteEgressBytes, preview.ScratchBytes)
+			}
+			if storagePlaceMove {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"Source retirement: %d byte(s) eligible; %d shared, %d audit-pinned, %d pack-blocked\n",
+					preview.RetirableBytes, preview.SharedBytes,
+					preview.AuditPinnedBytes, preview.PackBlockedBytes)
+			}
+			if storagePlaceAllowAuditedRemoteOnly {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(),
+					"WARNING: audited content may lose its primary copy; Docbank cannot prevent external store deletion.")
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+				"To run exactly this plan:\n  docbank storage place --run --token %s\n",
+				preview.PreviewToken)
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -360,22 +329,20 @@ var storageEvacuateCmd = &cobra.Command{
 				return usageError(errors.New(
 					"storage evacuate --run requires --token from a fresh preview"))
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			operation, err := c.API().StartStorageEvacuation(cmd.Context(), &apiclient.StartStorageEvacuationRequestOptions{Body: &apiclient.StartStorageEvacuationBody{PreviewToken: storageEvacuateToken}})
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				operation, err := c.API().StartStorageEvacuation(ctx, &apiclient.StartStorageEvacuationRequestOptions{Body: &apiclient.StartStorageEvacuationBody{PreviewToken: storageEvacuateToken}})
 
-			if err != nil {
-				return err
-			}
-			if storageEvacuateJSON {
-				return writeStorageJSON(cmd, operation)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"started evacuation %s (%d object(s)); inspect with docbank jobs show %s\n",
-				operation.ID, operation.TotalObjects, operation.ID)
-			return nil
+				if err != nil {
+					return err
+				}
+				if storageEvacuateJSON {
+					return writeStorageJSON(cmd, operation)
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"started evacuation %s (%d object(s)); inspect with docbank jobs show %s\n",
+					operation.ID, operation.TotalObjects, operation.ID)
+				return nil
+			})(cmd, args)
 		}
 		if storageEvacuateToken != "" {
 			return usageError(errors.New("--token requires --run"))
@@ -384,37 +351,35 @@ var storageEvacuateCmd = &cobra.Command{
 			return usageError(errors.New(
 				"storage evacuate preview requires one secondary store"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		preview, err := c.API().PreviewStorageEvacuation(cmd.Context(), &apiclient.PreviewStorageEvacuationRequestOptions{Body: &apiclient.PreviewStorageEvacuationBody{Store: args[0]}})
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			preview, err := c.API().PreviewStorageEvacuation(ctx, &apiclient.PreviewStorageEvacuationRequestOptions{Body: &apiclient.PreviewStorageEvacuationBody{Store: args[0]}})
 
-		if err != nil {
-			return err
-		}
-		if storageEvacuateJSON {
-			return writeStorageJSON(cmd, preview)
-		}
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Storage evacuation preview — no changes made")
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"Move %d object(s), %d byte(s), into the fixed primary\n",
-			preview.Objects, preview.TransferBytes)
-		if preview.ReadBackBytes > 0 || preview.RemoteEgressBytes > 0 ||
-			preview.ScratchBytes > 0 {
+			if err != nil {
+				return err
+			}
+			if storageEvacuateJSON {
+				return writeStorageJSON(cmd, preview)
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Storage evacuation preview — no changes made")
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"Verification read-back: %d byte(s); remote egress: %d byte(s); local scratch: %d byte(s)\n",
-				preview.ReadBackBytes, preview.RemoteEgressBytes, preview.ScratchBytes)
-		}
-		if preview.PackBlockedBytes > 0 {
+				"Move %d object(s), %d byte(s), into the fixed primary\n",
+				preview.Objects, preview.TransferBytes)
+			if preview.ReadBackBytes > 0 || preview.RemoteEgressBytes > 0 ||
+				preview.ScratchBytes > 0 {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"Verification read-back: %d byte(s); remote egress: %d byte(s); local scratch: %d byte(s)\n",
+					preview.ReadBackBytes, preview.RemoteEgressBytes, preview.ScratchBytes)
+			}
+			if preview.PackBlockedBytes > 0 {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"%d packed byte(s) retire only after complete store handoff\n",
+					preview.PackBlockedBytes)
+			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"%d packed byte(s) retire only after complete store handoff\n",
-				preview.PackBlockedBytes)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"To start exactly this evacuation:\n  docbank storage evacuate --run --token %s\n",
-			preview.PreviewToken)
-		return nil
+				"To start exactly this evacuation:\n  docbank storage evacuate --run --token %s\n",
+				preview.PreviewToken)
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -450,26 +415,25 @@ func newStorageRecoveryCommand(
 						"storage %s --run requires --token from a fresh preview", kind,
 					))
 				}
-				c, err := daemonconn.Ensure(cmd.Context())
-				if err != nil {
-					return err
-				}
-				var operation *api.StorageOperation
-				if kind == "repair" {
-					operation, err = c.API().StartStorageRepair(cmd.Context(), &apiclient.StartStorageRepairRequestOptions{Body: &apiclient.StartStorageRepairBody{PreviewToken: flags.token}})
-				} else {
-					operation, err = c.API().StartStorageSalvage(cmd.Context(), &apiclient.StartStorageSalvageRequestOptions{Body: &apiclient.StartStorageSalvageBody{PreviewToken: flags.token}})
-				}
-				if err != nil {
-					return err
-				}
-				if flags.json {
-					return writeStorageJSON(cmd, operation)
-				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-					"started %s %s; inspect with docbank jobs show %s\n",
-					kind, operation.ID, operation.ID)
-				return nil
+				return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+					var operation *api.StorageOperation
+					var err error
+					if kind == "repair" {
+						operation, err = c.API().StartStorageRepair(ctx, &apiclient.StartStorageRepairRequestOptions{Body: &apiclient.StartStorageRepairBody{PreviewToken: flags.token}})
+					} else {
+						operation, err = c.API().StartStorageSalvage(ctx, &apiclient.StartStorageSalvageRequestOptions{Body: &apiclient.StartStorageSalvageBody{PreviewToken: flags.token}})
+					}
+					if err != nil {
+						return err
+					}
+					if flags.json {
+						return writeStorageJSON(cmd, operation)
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+						"started %s %s; inspect with docbank jobs show %s\n",
+						kind, operation.ID, operation.ID)
+					return nil
+				})(cmd, args)
 			}
 			if flags.token != "" {
 				return usageError(errors.New("--token requires --run"))
@@ -482,32 +446,31 @@ func newStorageRecoveryCommand(
 			if _, err := packstore.ParseHash(args[0]); err != nil {
 				return usageError(errors.New("blob hash must be canonical lowercase SHA-256"))
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			var preview *api.StorageRecoveryPreview
-			if kind == "repair" {
-				preview, err = c.API().PreviewStorageRepair(cmd.Context(), &apiclient.PreviewStorageRepairRequestOptions{Body: &apiclient.PreviewStorageRepairBody{Hash: args[0], Store: flags.store}})
-			} else {
-				preview, err = c.API().PreviewStorageSalvage(cmd.Context(), &apiclient.PreviewStorageSalvageRequestOptions{Body: &apiclient.PreviewStorageSalvageBody{Hash: args[0], Store: flags.store}})
-			}
-			if err != nil {
-				return err
-			}
-			if flags.json {
-				return writeStorageJSON(cmd, preview)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"Storage %s preview — no changes made\n", kind)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"Blob %s (%d byte(s)): %s → %s\n",
-				preview.Hash, preview.Bytes,
-				strings.Join(preview.SourceStoreIDs, ", "), preview.DestinationStoreID)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"To start exactly this %s:\n  docbank storage %s --run --token %s\n",
-				kind, kind, preview.PreviewToken)
-			return nil
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				var preview *api.StorageRecoveryPreview
+				var err error
+				if kind == "repair" {
+					preview, err = c.API().PreviewStorageRepair(ctx, &apiclient.PreviewStorageRepairRequestOptions{Body: &apiclient.PreviewStorageRepairBody{Hash: args[0], Store: flags.store}})
+				} else {
+					preview, err = c.API().PreviewStorageSalvage(ctx, &apiclient.PreviewStorageSalvageRequestOptions{Body: &apiclient.PreviewStorageSalvageBody{Hash: args[0], Store: flags.store}})
+				}
+				if err != nil {
+					return err
+				}
+				if flags.json {
+					return writeStorageJSON(cmd, preview)
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"Storage %s preview — no changes made\n", kind)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"Blob %s (%d byte(s)): %s → %s\n",
+					preview.Hash, preview.Bytes,
+					strings.Join(preview.SourceStoreIDs, ", "), preview.DestinationStoreID)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"To start exactly this %s:\n  docbank storage %s --run --token %s\n",
+					kind, kind, preview.PreviewToken)
+				return nil
+			})(cmd, args)
 		},
 	}
 	command.Flags().StringVar(&flags.store, "store", "",
@@ -534,30 +497,26 @@ var storagePackCmd = &cobra.Command{
 	Use:     "pack",
 	Short:   "Pack authorized loose blobs into immutable pack files",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		report, err := c.API().StoragePack(cmd.Context(), &apiclient.StoragePackRequestOptions{Body: &apiclient.StoragePackBody{MaxBytes: new(storagePackMaxBytes)}})
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		report, err := c.API().StoragePack(ctx, &apiclient.StoragePackRequestOptions{Body: &apiclient.StoragePackBody{MaxBytes: new(storagePackMaxBytes)}})
 
 		if err != nil {
 			return err
 		}
 		if storagePackJSON {
-			enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
+			enc := jsontext.NewEncoder(c.cmd.OutOrStdout(), jsontext.WithIndent("  "))
 			return json.MarshalEncode(enc, report)
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "packed %d blob(s), %d raw byte(s), sealed %d pack(s)\n",
+		_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "packed %d blob(s), %d raw byte(s), sealed %d pack(s)\n",
 			report.BlobsPacked, report.BytesPacked, report.PacksSealed)
 		if report.LooseSwept > 0 || report.LooseOrphansRemoved > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+			_, _ = fmt.Fprintf(c.cmd.OutOrStdout(),
 				"removed %d redundant loose file(s) and %d orphan loose object(s)\n",
 				report.LooseSwept, report.LooseOrphansRemoved)
 		}
 		if report.PacksAdopted+report.PacksRemoved+report.PacksQuarantined+
 			report.PacksUnreadable+report.RecordsDropped > 0 || report.MappingsPruned > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+			_, _ = fmt.Fprintf(c.cmd.OutOrStdout(),
 				"reconciled packs: %d adopted, %d removed, %d quarantined, %d unreadable; "+
 					"%d record(s) dropped, %d mapping(s) pruned\n",
 				report.PacksAdopted, report.PacksRemoved, report.PacksQuarantined,
@@ -565,19 +524,19 @@ var storagePackCmd = &cobra.Command{
 		}
 		if report.BlobsMissing+report.BlobsCorrupt+report.BlobsDeferredOversized+
 			report.PacksDeferredOversized > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+			_, _ = fmt.Fprintf(c.cmd.OutOrStdout(),
 				"deferred: %d missing blob(s), %d corrupt blob(s), %d oversized blob(s), %d oversized pack(s)\n",
 				report.BlobsMissing, report.BlobsCorrupt, report.BlobsDeferredOversized,
 				report.PacksDeferredOversized)
 		}
 		if report.LooseOrphanSweepSuppressed {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "orphan loose sweep suppressed: reference inventory was incomplete")
+			_, _ = fmt.Fprintln(c.cmd.OutOrStdout(), "orphan loose sweep suppressed: reference inventory was incomplete")
 		}
 		if report.BudgetExhausted {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "byte budget exhausted; rerun if loose blobs remain")
+			_, _ = fmt.Fprintln(c.cmd.OutOrStdout(), "byte budget exhausted; rerun if loose blobs remain")
 		}
 		return nil
-	},
+	}),
 }
 
 var (
@@ -592,34 +551,30 @@ var storageRepackCmd = &cobra.Command{
 	Use:     "repack",
 	Short:   "Rewrite sparse packs and retire dead pack files",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		report, err := c.API().StorageRepack(cmd.Context(), &apiclient.StorageRepackRequestOptions{Body: &apiclient.StorageRepackBody{MaxBytes: new(storageRepackMaxBytes), MinAge: new(storageRepackMinAge.String()), MinDeadBytes: new(storageRepackMinDeadBytes)}})
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		report, err := c.API().StorageRepack(ctx, &apiclient.StorageRepackRequestOptions{Body: &apiclient.StorageRepackBody{MaxBytes: new(storageRepackMaxBytes), MinAge: new(storageRepackMinAge.String()), MinDeadBytes: new(storageRepackMinDeadBytes)}})
 
 		if err != nil {
 			return err
 		}
 		if storageRepackJSON {
-			enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
+			enc := jsontext.NewEncoder(c.cmd.OutOrStdout(), jsontext.WithIndent("  "))
 			return json.MarshalEncode(enc, report)
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+		_, _ = fmt.Fprintf(c.cmd.OutOrStdout(),
 			"selected %d pack(s); rewrote %d live blob(s), %d raw byte(s), into %d pack(s)\n",
 			report.PacksSelected, report.BlobsRepacked, report.BytesRepacked, report.PacksSealed)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "retired %d source pack(s); pruned %d stale mapping(s)\n",
+		_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "retired %d source pack(s); pruned %d stale mapping(s)\n",
 			report.PacksRemoved, report.MappingsPruned)
 		if report.PacksDeferredOversized > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "deferred %d oversized pack(s)\n",
+			_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "deferred %d oversized pack(s)\n",
 				report.PacksDeferredOversized)
 		}
 		if report.BudgetExhausted {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "byte budget exhausted; rerun to continue selected work")
+			_, _ = fmt.Fprintln(c.cmd.OutOrStdout(), "byte budget exhausted; rerun to continue selected work")
 		}
 		return nil
-	},
+	}),
 }
 
 func init() {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -28,21 +29,19 @@ func newKataCommand() *cobra.Command {
 			}
 			// Keep caller input stable: the daemon resolves paths after replay reconciliation.
 			request := kataevidence.CiteRequest{Selector: selection, Title: title, Brief: brief, Issue: issue, IdempotencyKey: key}
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			result, err := connection.CiteKataEvidence(cmd.Context(), request)
-			if err != nil {
-				return err
-			}
-			if asJSON {
-				return writeCLIJSON(cmd.OutOrStdout(), result)
-			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", result.QualifiedRef, result.Title); err != nil {
-				return fmt.Errorf("writing Kata issue: %w", err)
-			}
-			return nil
+			return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+				result, err := connection.CiteKataEvidence(ctx, request)
+				if err != nil {
+					return err
+				}
+				if asJSON {
+					return writeCLIJSON(cmd.OutOrStdout(), result)
+				}
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", result.QualifiedRef, result.Title); err != nil {
+					return fmt.Errorf("writing Kata issue: %w", err)
+				}
+				return nil
+			})(cmd, args)
 		}}
 	cite.Flags().IntVar(&start, "start", 0, "first Unicode code-point offset (included)")
 	cite.Flags().IntVar(&end, "end", 0, "last Unicode code-point offset (excluded), at most 1000 after start")
@@ -62,18 +61,16 @@ func newKataCommand() *cobra.Command {
 				return usageError(errors.New("offset is out of range"))
 			}
 			request := kataevidence.ContextRequest{Issue: args[0], Offset: offset}
-			connection, err := daemonconn.Ensure(cmd.Context())
-			var result kataevidence.Context
-			if err == nil {
-				result, err = connection.KataContext(cmd.Context(), request)
-			}
-			if err != nil {
-				return err
-			}
-			if asJSON {
-				return writeCLIJSON(cmd.OutOrStdout(), result)
-			}
-			return writeKataContext(cmd.OutOrStdout(), result)
+			return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+				result, err := connection.KataContext(ctx, request)
+				if err != nil {
+					return err
+				}
+				if asJSON {
+					return writeCLIJSON(cmd.OutOrStdout(), result)
+				}
+				return writeKataContext(cmd.OutOrStdout(), result)
+			})(cmd, args)
 		}}
 	contextCmd.Flags().IntVar(&offset, "offset", 0, "evidence entry offset from the preceding page")
 	contextCmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")

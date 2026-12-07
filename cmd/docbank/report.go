@@ -143,7 +143,7 @@ history lists recorded runs; download saves a retained report.`,
 	terms.Flags().StringVar(&input, "input", "", "versioned report request JSON file (required)")
 	terms.Flags().StringVar(&output, "output", "", "destination for the evidence packet (required)")
 	terms.Flags().BoolVar(&overwrite, "overwrite", false, "replace an existing destination")
-	terms.RunE = func(cmd *cobra.Command, _ []string) error {
+	terms.RunE = func(cmd *cobra.Command, args []string) error {
 		if input == "" || output == "" {
 			return usageError(fmt.Errorf("%s create requires --input and --output", reportCommandPath(cmd)))
 		}
@@ -154,36 +154,34 @@ history lists recorded runs; download saves a retained report.`,
 		if err := readReportJSON(input, &request); err != nil {
 			return err
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		summary, err := connection.CreateTermReport(cmd.Context(), request)
-		if err != nil {
-			return err
-		}
-		if err := writeReportCoverage(cmd.OutOrStdout(), summary); err != nil {
-			return fmt.Errorf("report %s; inspect with docbank report show %s: %w",
-				summary.ID, summary.ID, err)
-		}
-		if summary.State == "needs_review" {
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "export %s needs date review; run %s dates %s, then %s revise %s --choices choices.json --output %s\n",
-				summary.ID, reportCommandPath(cmd), summary.ID, reportCommandPath(cmd), summary.ID, output)
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			summary, err := connection.CreateTermReport(ctx, request)
 			if err != nil {
-				return fmt.Errorf("report %s; run docbank report dates %s; "+
-					"writing review instructions: %w", summary.ID, summary.ID, err)
+				return err
+			}
+			if err := writeReportCoverage(cmd.OutOrStdout(), summary); err != nil {
+				return fmt.Errorf("report %s; inspect with docbank report show %s: %w",
+					summary.ID, summary.ID, err)
+			}
+			if summary.State == "needs_review" {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "export %s needs date review; run %s dates %s, then %s revise %s --choices choices.json --output %s\n",
+					summary.ID, reportCommandPath(cmd), summary.ID, reportCommandPath(cmd), summary.ID, output)
+				if err != nil {
+					return fmt.Errorf("report %s; run docbank report dates %s; "+
+						"writing review instructions: %w", summary.ID, summary.ID, err)
+				}
+				return nil
+			}
+			if err := downloadReportPacket(ctx, connection, summary.ID, output, overwrite); err != nil {
+				return reportDeliveryError(summary.ID, output, err)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · export %s · internally verified; source evidence not checked offline\n", output, summary.ID)
+			if err != nil {
+				return fmt.Errorf("report %s verified file is saved at %q; writing report output: %w",
+					summary.ID, output, err)
 			}
 			return nil
-		}
-		if err := downloadReportPacket(cmd.Context(), connection, summary.ID, output, overwrite); err != nil {
-			return reportDeliveryError(summary.ID, output, err)
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · export %s · internally verified; source evidence not checked offline\n", output, summary.ID)
-		if err != nil {
-			return fmt.Errorf("report %s verified file is saved at %q; writing report output: %w",
-				summary.ID, output, err)
-		}
-		return nil
+		})(cmd, args)
 	}
 
 	verify := &cobra.Command{
@@ -249,17 +247,13 @@ history lists recorded runs; download saves a retained report.`,
 	var limit int
 	dates.Flags().StringVar(&cursor, "cursor", "", "continue from a date-page cursor")
 	dates.Flags().IntVar(&limit, "limit", 50, "maximum members on this page (1–100)")
-	dates.RunE = func(cmd *cobra.Command, args []string) error {
-		connection, err := daemonconn.Ensure(cmd.Context())
+	dates.RunE = oneShot(func(ctx context.Context, c daemonCall) error {
+		page, err := c.TermReportDates(ctx, c.args[0], report.DatePageRequest{Cursor: cursor, Limit: limit})
 		if err != nil {
 			return err
 		}
-		page, err := connection.TermReportDates(cmd.Context(), args[0], report.DatePageRequest{Cursor: cursor, Limit: limit})
-		if err != nil {
-			return err
-		}
-		return json.MarshalWrite(cmd.OutOrStdout(), page)
-	}
+		return json.MarshalWrite(c.cmd.OutOrStdout(), page)
+	})
 
 	revise := &cobra.Command{
 		Example: `  docbank report revise <report-id> --choices choices.json --output revised.zip`,
@@ -282,35 +276,33 @@ history lists recorded runs; download saves a retained report.`,
 		if err := readReportJSON(choicesPath, &choices); err != nil {
 			return err
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		summary, err := connection.ReviseTermReport(cmd.Context(), args[0], choices)
-		if err != nil {
-			return err
-		}
-		if err := writeReportCoverage(cmd.OutOrStdout(), summary); err != nil {
-			return fmt.Errorf("report %s; inspect with docbank report show %s: %w",
-				summary.ID, summary.ID, err)
-		}
-		if summary.State == "needs_review" {
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "export %s still needs date review; run %s dates %s\n", summary.ID, reportCommandPath(cmd), summary.ID)
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			summary, err := connection.ReviseTermReport(ctx, args[0], choices)
 			if err != nil {
-				return fmt.Errorf("report %s; run docbank report dates %s; "+
-					"writing revision status: %w", summary.ID, summary.ID, err)
+				return err
+			}
+			if err := writeReportCoverage(cmd.OutOrStdout(), summary); err != nil {
+				return fmt.Errorf("report %s; inspect with docbank report show %s: %w",
+					summary.ID, summary.ID, err)
+			}
+			if summary.State == "needs_review" {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "export %s still needs date review; run %s dates %s\n", summary.ID, reportCommandPath(cmd), summary.ID)
+				if err != nil {
+					return fmt.Errorf("report %s; run docbank report dates %s; "+
+						"writing revision status: %w", summary.ID, summary.ID, err)
+				}
+				return nil
+			}
+			if err := downloadReportPacket(ctx, connection, summary.ID, revisionOutput, revisionOverwrite); err != nil {
+				return reportDeliveryError(summary.ID, revisionOutput, err)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · export %s · internally verified; source evidence not checked offline\n", revisionOutput, summary.ID)
+			if err != nil {
+				return fmt.Errorf("report %s verified file is saved at %q; writing revision status: %w",
+					summary.ID, revisionOutput, err)
 			}
 			return nil
-		}
-		if err := downloadReportPacket(cmd.Context(), connection, summary.ID, revisionOutput, revisionOverwrite); err != nil {
-			return reportDeliveryError(summary.ID, revisionOutput, err)
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · export %s · internally verified; source evidence not checked offline\n", revisionOutput, summary.ID)
-		if err != nil {
-			return fmt.Errorf("report %s verified file is saved at %q; writing revision status: %w",
-				summary.ID, revisionOutput, err)
-		}
-		return nil
+		})(cmd, args)
 	}
 	root.AddCommand(terms, verify, csv, dates, revise)
 	root.AddCommand(newReportShowCommand(), newReportHistoryCommand())

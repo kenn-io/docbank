@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -27,18 +28,16 @@ func newReportShowCommand() *cobra.Command {
 		if !daemonconn.IsTermReportID(args[0]) {
 			return usageError(errors.New("report ID must be 48 lowercase hexadecimal characters"))
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		summary, err := connection.GetTermReport(cmd.Context(), args[0])
-		if err != nil {
-			return err
-		}
-		if asJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), summary)
-		}
-		return writeReportSummary(cmd.OutOrStdout(), summary, reportCommandPath(cmd))
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			summary, err := connection.GetTermReport(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), summary)
+			}
+			return writeReportSummary(cmd.OutOrStdout(), summary, reportCommandPath(cmd))
+		})(cmd, args)
 	}
 	return cmd
 }
@@ -54,25 +53,23 @@ func newReportHistoryCommand() *cobra.Command {
 	cmd.Flags().IntVar(&offset, "offset", 0, "number of recorded runs to skip (0–100)")
 	cmd.Flags().IntVar(&limit, "limit", 20, "maximum recorded runs on this page (1–50)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON to stdout")
-	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if offset < 0 || offset > 100 || limit < 1 || limit > 50 {
 			return usageError(errors.New("history offset must be 0–100 and limit must be 1–50"))
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		page, err := connection.API().ListTermReportHistory(cmd.Context(),
-			&apiclient.ListTermReportHistoryRequestOptions{Query: &apiclient.ListTermReportHistoryQuery{
-				Offset: new(int64(offset)), Limit: new(int64(limit)),
-			}})
-		if err != nil {
-			return err
-		}
-		if asJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), page)
-		}
-		return writeReportHistory(cmd.OutOrStdout(), *page, offset, reportCommandPath(cmd))
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			page, err := connection.API().ListTermReportHistory(ctx,
+				&apiclient.ListTermReportHistoryRequestOptions{Query: &apiclient.ListTermReportHistoryQuery{
+					Offset: new(int64(offset)), Limit: new(int64(limit)),
+				}})
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), page)
+			}
+			return writeReportHistory(cmd.OutOrStdout(), *page, offset, reportCommandPath(cmd))
+		})(cmd, args)
 	}
 	return cmd
 }

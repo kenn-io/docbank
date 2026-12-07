@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -94,41 +95,38 @@ func init() {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
 	photosCmd.AddCommand(hidden)
 	for _, action := range []string{"setup", "change", "disable", "lock", "reset", "state"} {
-		command := &cobra.Command{Use: action, Short: action + " Hidden photos access", Example: "  docbank photos hidden " + action, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
+		command := &cobra.Command{Use: action, Short: action + " Hidden photos access", Example: "  docbank photos hidden " + action, Args: cobra.NoArgs, RunE: oneShot(func(ctx context.Context, c daemonCall) error {
 			if action == "state" {
-				state, err := connection.PhotoHiddenState(cmd.Context())
+				state, err := c.PhotoHiddenState(ctx)
 				if err != nil {
 					return err
 				}
-				return writeCLIJSON(cmd.OutOrStdout(), state)
+				return writeCLIJSON(c.cmd.OutOrStdout(), state)
 			}
 			var passcode, next string
-			input := bufio.NewReaderSize(cmd.InOrStdin(), 2048)
-			_, terminal := inputTerminal(cmd)
+			var err error
+			input := bufio.NewReaderSize(c.cmd.InOrStdin(), 2048)
+			_, terminal := inputTerminal(c.cmd)
 			if action == "setup" {
-				passcode, err = readNewPhotoPasscode(cmd, input, "Passcode", terminal)
+				passcode, err = readNewPhotoPasscode(c.cmd, input, "Passcode", terminal)
 			} else if action != "lock" && action != "reset" {
-				passcode, err = readPhotoPasscode(cmd, input, "Passcode")
+				passcode, err = readPhotoPasscode(c.cmd, input, "Passcode")
 			}
 			if err != nil {
 				return err
 			}
 			if action == "change" {
-				next, err = readNewPhotoPasscode(cmd, input, "New passcode", terminal)
+				next, err = readNewPhotoPasscode(c.cmd, input, "New passcode", terminal)
 				if err != nil {
 					return err
 				}
 			}
-			state, _, err := connection.PhotoHidden(cmd.Context(), action, passcode, next)
+			state, _, err := c.PhotoHidden(ctx, action, passcode, next)
 			if err != nil {
 				return err
 			}
-			return writeCLIJSON(cmd.OutOrStdout(), state)
-		}}
+			return writeCLIJSON(c.cmd.OutOrStdout(), state)
+		})}
 		hidden.AddCommand(command)
 	}
 	for _, hide := range []bool{true, false} {
@@ -140,41 +138,39 @@ func init() {
 			if err := checkPhotoRevisionFlag(cmd); err != nil {
 				return err
 			}
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			asset, err := withPhotoHidden(cmd, connection, func(cookie string) (api.PhotoAsset, error) {
-				assetID := args[0]
-				if !hide && (strings.HasPrefix(assetID, nodeIDSelectorPrefix) || strings.HasPrefix(assetID, "/")) {
-					selector, err := parseNodeSelector(assetID)
-					if err != nil {
-						return api.PhotoAsset{}, err
+			return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+				asset, err := withPhotoHidden(cmd, connection, func(cookie string) (api.PhotoAsset, error) {
+					assetID := args[0]
+					if !hide && (strings.HasPrefix(assetID, nodeIDSelectorPrefix) || strings.HasPrefix(assetID, "/")) {
+						selector, err := parseNodeSelector(assetID)
+						if err != nil {
+							return api.PhotoAsset{}, err
+						}
+						node, err := selector.resolveIncludingTrash(ctx, connection)
+						if err != nil {
+							return api.PhotoAsset{}, err
+						}
+						asset, err := connection.PhotoAssetForNode(ctx, node.ID, cookie)
+						if err != nil {
+							return api.PhotoAsset{}, err
+						}
+						assetID = asset.ID
 					}
-					node, err := selector.resolveIncludingTrash(cmd.Context(), connection)
-					if err != nil {
-						return api.PhotoAsset{}, err
-					}
-					asset, err := connection.PhotoAssetForNode(cmd.Context(), node.ID, cookie)
-					if err != nil {
-						return api.PhotoAsset{}, err
-					}
-					assetID = asset.ID
-				}
-				return withPhotoRevision(cmd, func() (*int64, error) {
-					asset, err := connection.PhotoAsset(cmd.Context(), assetID, cookie)
-					if err != nil {
-						return nil, err
-					}
-					return &asset.Revision, nil
-				}, func(revision *int64) (api.PhotoAsset, error) {
-					return connection.SetPhotoAssetHidden(cmd.Context(), assetID, *revision, hide, cookie)
+					return withPhotoRevision(cmd, func() (*int64, error) {
+						asset, err := connection.PhotoAsset(ctx, assetID, cookie)
+						if err != nil {
+							return nil, err
+						}
+						return &asset.Revision, nil
+					}, func(revision *int64) (api.PhotoAsset, error) {
+						return connection.SetPhotoAssetHidden(ctx, assetID, *revision, hide, cookie)
+					})
 				})
-			})
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), asset)
+				if err != nil {
+					return err
+				}
+				return writeCLIJSON(cmd.OutOrStdout(), asset)
+			})(cmd, args)
 		}}
 		if !hide {
 			command.Use = action + " <asset-id|path-or-id>"

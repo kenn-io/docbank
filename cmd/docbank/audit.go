@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -58,18 +59,16 @@ var auditEnableCmd = &cobra.Command{
 					"audit enable --run requires --acknowledge-permanent-retention",
 				))
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			status, err := c.EnableAudit(cmd.Context(), auditEnableToken, true)
-			if err != nil {
-				return err
-			}
-			if auditEnableJSON {
-				return writeAuditJSON(cmd.OutOrStdout(), status)
-			}
-			return writeAuditEnabled(cmd.OutOrStdout(), status)
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				status, err := c.EnableAudit(ctx, auditEnableToken, true)
+				if err != nil {
+					return err
+				}
+				if auditEnableJSON {
+					return writeAuditJSON(cmd.OutOrStdout(), status)
+				}
+				return writeAuditEnabled(cmd.OutOrStdout(), status)
+			})(cmd, args)
 		}
 		if auditEnableToken != "" || auditEnableAcknowledge {
 			return usageError(errors.New(
@@ -96,18 +95,16 @@ var auditEnableCmd = &cobra.Command{
 				opts.Path = selector.path
 			}
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		preview, err := c.PreviewAudit(cmd.Context(), opts)
-		if err != nil {
-			return err
-		}
-		if auditEnableJSON {
-			return writeAuditJSON(cmd.OutOrStdout(), preview)
-		}
-		return writeAuditPreview(cmd.OutOrStdout(), preview)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			preview, err := c.PreviewAudit(ctx, opts)
+			if err != nil {
+				return err
+			}
+			if auditEnableJSON {
+				return writeAuditJSON(cmd.OutOrStdout(), preview)
+			}
+			return writeAuditPreview(cmd.OutOrStdout(), preview)
+		})(cmd, args)
 	},
 }
 
@@ -143,18 +140,16 @@ var auditStatusCmd = &cobra.Command{
 				path = selector.path
 			}
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		status, err := c.AuditStatus(cmd.Context(), path, nodeID)
-		if err != nil {
-			return err
-		}
-		if auditStatusJSON {
-			return writeAuditJSON(cmd.OutOrStdout(), status)
-		}
-		return writeAuditStatus(cmd.OutOrStdout(), status)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			status, err := c.AuditStatus(ctx, path, nodeID)
+			if err != nil {
+				return err
+			}
+			if auditStatusJSON {
+				return writeAuditJSON(cmd.OutOrStdout(), status)
+			}
+			return writeAuditStatus(cmd.OutOrStdout(), status)
+		})(cmd, args)
 	},
 }
 

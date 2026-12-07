@@ -38,16 +38,12 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 		Use:   "import <mbox-or-zip>",
 		Short: "Stream an archive to the daemon and start a resumable import",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := daemonconn.Ensure(cmd.Context())
+		RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+			dir, err := c.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: dest}})
 			if err != nil {
 				return err
 			}
-			dir, err := c.API().ResolvePath(cmd.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: dest}})
-			if err != nil {
-				return err
-			}
-			file, err := os.Open(args[0])
+			file, err := os.Open(c.args[0])
 			if err != nil {
 				return err
 			}
@@ -59,7 +55,7 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > store.MailboxContainerBytes {
 				return store.ErrMailboxLimit
 			}
-			hash, err := hashMailboxSource(cmd.Context(), file, info.Size())
+			hash, err := hashMailboxSource(ctx, file, info.Size())
 			if err != nil {
 				return err
 			}
@@ -69,39 +65,39 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			if jobID == "" {
 				jobID = id
 			}
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Mailbox source: %s; import: %s\n", id, jobID)
+			_, _ = fmt.Fprintf(c.cmd.ErrOrStderr(), "Mailbox source: %s; import: %s\n", id, jobID)
 			format := "mbox"
-			if strings.EqualFold(filepath.Ext(args[0]), ".zip") {
+			if strings.EqualFold(filepath.Ext(c.args[0]), ".zip") {
 				format = "zip"
 			}
 			request := store.MailboxContainerRequest{ID: id, Format: format, SHA256: hash, Size: info.Size()}
-			container, err := c.BeginMailboxContainer(cmd.Context(), request)
+			container, err := c.BeginMailboxContainer(ctx, request)
 			if err != nil {
 				return err
 			}
-			if err = uploadMailboxChunks(cmd.Context(), c, file, container, cmd.ErrOrStderr()); err != nil {
+			if err = uploadMailboxChunks(ctx, c.Connection, file, container, c.cmd.ErrOrStderr()); err != nil {
 				return fmt.Errorf("upload interrupted; retry with --id %s --job-id %s: %w", id, jobID, err)
 			}
-			if _, err = c.SealMailboxContainer(cmd.Context(), id); err != nil {
+			if _, err = c.SealMailboxContainer(ctx, id); err != nil {
 				return err
 			}
-			sample, err := c.PreviewMailbox(cmd.Context(), id, dialect)
+			sample, err := c.PreviewMailbox(ctx, id, dialect)
 			if err != nil {
 				return err
 			}
 			if preview {
-				return json.MarshalWrite(cmd.OutOrStdout(), struct {
+				return json.MarshalWrite(c.cmd.OutOrStdout(), struct {
 					ContainerID string `json:"container_id"`
 					SHA256      string `json:"sha256"`
 					Preview     any    `json:"preview"`
 				}{id, hash, sample})
 			}
-			job, err := c.BeginMailboxJob(cmd.Context(), store.MailboxJobRequest{ID: jobID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: dir.ID, LabelTags: labelTags}})
+			job, err := c.BeginMailboxJob(ctx, store.MailboxJobRequest{ID: jobID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: dir.ID, LabelTags: labelTags}})
 			if err != nil {
 				return err
 			}
-			return json.MarshalWrite(cmd.OutOrStdout(), job)
-		}}
+			return json.MarshalWrite(c.cmd.OutOrStdout(), job)
+		})}
 	upload.Flags().StringVar(&dest, "dest", "/", "destination virtual directory")
 	upload.Flags().StringVar(&dialect, "dialect", "mboxrd", "explicit mailbox dialect: mboxrd or mboxo")
 	upload.Flags().StringVar(&id, "id", "", "stable source upload identity for retries")
@@ -125,20 +121,16 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			Short:   shorts[action],
 			Example: "  docbank email mailbox " + action + " <job-id>",
 			Args:    cobra.ExactArgs(1),
-			RunE: func(cmd *cobra.Command, args []string) error {
-				c, err := daemonconn.Ensure(cmd.Context())
-				if err != nil {
-					return err
-				}
+			RunE: oneShot(func(ctx context.Context, c daemonCall) error {
 				if action == "cancel" {
-					return c.CancelMailboxJob(cmd.Context(), args[0])
+					return c.CancelMailboxJob(ctx, c.args[0])
 				}
 				if action == "watch" {
-					return c.WatchMailboxJob(cmd.Context(), args[0], func(j store.MailboxJob) error {
-						if err := json.MarshalWrite(cmd.OutOrStdout(), j); err != nil {
+					return c.WatchMailboxJob(ctx, c.args[0], func(j store.MailboxJob) error {
+						if err := json.MarshalWrite(c.cmd.OutOrStdout(), j); err != nil {
 							return err
 						}
-						_, err := fmt.Fprintln(cmd.OutOrStdout())
+						_, err := fmt.Fprintln(c.cmd.OutOrStdout())
 						if err != nil {
 							return fmt.Errorf("write mailbox event: %w", err)
 						}
@@ -146,24 +138,24 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 					})
 				}
 				if action == "receipts" {
-					out, err := c.MailboxOccurrences(cmd.Context(), args[0], after, limit)
+					out, err := c.MailboxOccurrences(ctx, c.args[0], after, limit)
 					if err != nil {
 						return err
 					}
-					return json.MarshalWrite(cmd.OutOrStdout(), out)
+					return json.MarshalWrite(c.cmd.OutOrStdout(), out)
 				}
-				job, err := c.MailboxJob(cmd.Context(), args[0])
+				job, err := c.MailboxJob(ctx, c.args[0])
 				if err != nil {
 					return err
 				}
 				if action == "resume" || action == "continue" {
-					job, err = c.ResumeMailboxJob(cmd.Context(), job.MailboxJobRequest, action == "continue")
+					job, err = c.ResumeMailboxJob(ctx, job.MailboxJobRequest, action == "continue")
 					if err != nil {
 						return err
 					}
 				}
-				return json.MarshalWrite(cmd.OutOrStdout(), job)
-			}}
+				return json.MarshalWrite(c.cmd.OutOrStdout(), job)
+			})}
 		if action == "receipts" {
 			command.Flags().Int64Var(&after, "after", 0, "return occurrences after this ordinal")
 			command.Flags().IntVar(&limit, "limit", 100, "page size, at most 100")

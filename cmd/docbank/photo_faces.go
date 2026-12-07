@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -39,17 +40,13 @@ func parsePhotoFaceBox(value string) (*document.FaceBox, error) {
 func photoFacesCommand() *cobra.Command {
 	faces := &cobra.Command{Long: "Create a face box or mark a person in the whole photo; list reads both.\nUse current_version_id from docbank document stat <path-or-id> --json.\nName faces with a person ID; create people separately.\nClear whole-photo marks in the browser or HTTP API.", Use: "faces", Short: "Record faces and people in photos", Args: cobra.NoArgs, Annotations: map[string]string{helpOnlyAnnotation: helpOnlyMarker},
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
-	faces.AddCommand(&cobra.Command{Use: "list <content-version-id>", Example: "  docbank photos faces list 11111111-1111-4111-8111-111111111111", Short: "List face boxes and people", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
+	faces.AddCommand(&cobra.Command{Use: "list <content-version-id>", Example: "  docbank photos faces list 11111111-1111-4111-8111-111111111111", Short: "List face boxes and people", Args: cobra.ExactArgs(1), RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		page, err := withPhotoHidden(c.cmd, c.Connection, func(cookie string) (api.PhotoFacePage, error) { return c.PhotoFaces(ctx, c.args[0], cookie) })
 		if err != nil {
 			return err
 		}
-		page, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoFacePage, error) { return c.PhotoFaces(cmd.Context(), args[0], cookie) })
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), page)
-	}})
+		return writeCLIJSON(c.cmd.OutOrStdout(), page)
+	})})
 	var boxText, personID, faceID string
 	create := &cobra.Command{Use: "create <content-version-id>", Example: "  docbank photos faces create 11111111-1111-4111-8111-111111111111 --box 0.1,0.2,0.3,0.4", Short: "Mark a face box or a person in the whole photo", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		box, err := parsePhotoFaceBox(boxText)
@@ -63,17 +60,15 @@ func photoFacesCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		result, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoFaceResult, error) {
-			return c.CreatePhotoFace(cmd.Context(), args[0], request, cookie)
-		})
-		if err != nil {
-			return photoFaceCreateError(request.FaceID, err)
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), result)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			result, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoFaceResult, error) {
+				return c.CreatePhotoFace(ctx, args[0], request, cookie)
+			})
+			if err != nil {
+				return photoFaceCreateError(request.FaceID, err)
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), result)
+		})(cmd, args)
 	}}
 	create.Flags().StringVar(&boxText, "box", "", "x,y,width,height as fractions of the EXIF-oriented preview before rotation")
 	create.Flags().StringVar(&personID, "person", "", "person ID to name a face; omit --box to mark the whole photo")
@@ -111,23 +106,21 @@ func addPhotoFaceDecisionCommands(faces *cobra.Command) {
 			if action == "key" && request.FaceID != "" && request.Revision < 1 {
 				return errors.New("--revision is required when --face is set")
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if request.OperationID == "" {
-				request.OperationID = uuid.New().String()
-				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "operation ID %s (pass --operation-id %s to retry)\n", request.OperationID, request.OperationID); err != nil {
-					return fmt.Errorf("write operation ID: %w", err)
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				if request.OperationID == "" {
+					request.OperationID = uuid.New().String()
+					if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "operation ID %s (pass --operation-id %s to retry)\n", request.OperationID, request.OperationID); err != nil {
+						return fmt.Errorf("write operation ID: %w", err)
+					}
 				}
-			}
-			result, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoFaceDecisionResult, error) {
-				return c.DecidePhotoFace(cmd.Context(), args[0], request, cookie)
-			})
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), result)
+				result, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoFaceDecisionResult, error) {
+					return c.DecidePhotoFace(ctx, args[0], request, cookie)
+				})
+				if err != nil {
+					return err
+				}
+				return writeCLIJSON(cmd.OutOrStdout(), result)
+			})(cmd, args)
 		}}
 		command.Flags().StringVar(&request.OperationID, "operation-id", "", "operation UUID for replaying a decision")
 		command.Flags().Int64Var(&request.Revision, "revision", 0, "expected face revision")
@@ -158,25 +151,21 @@ func addPhotoFaceDecisionCommands(faces *cobra.Command) {
 		faces.AddCommand(command)
 	}
 	var undoOperationID string
-	undo := &cobra.Command{Use: "undo <receipt-id>", Example: "  docbank photos faces undo 44444444-4444-4444-8444-444444444444", Short: "Undo a face decision", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
+	undo := &cobra.Command{Use: "undo <receipt-id>", Example: "  docbank photos faces undo 44444444-4444-4444-8444-444444444444", Short: "Undo a face decision", Args: cobra.ExactArgs(1), RunE: oneShot(func(ctx context.Context, c daemonCall) error {
 		if undoOperationID == "" {
 			undoOperationID = uuid.New().String()
-			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "operation ID %s (pass --operation-id %s to retry)\n", undoOperationID, undoOperationID); err != nil {
+			if _, err := fmt.Fprintf(c.cmd.ErrOrStderr(), "operation ID %s (pass --operation-id %s to retry)\n", undoOperationID, undoOperationID); err != nil {
 				return fmt.Errorf("write operation ID: %w", err)
 			}
 		}
-		result, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoFaceDecisionResult, error) {
-			return c.UndoPhotoFaceDecisionWithOperationID(cmd.Context(), args[0], undoOperationID, cookie)
+		result, err := withPhotoHidden(c.cmd, c.Connection, func(cookie string) (api.PhotoFaceDecisionResult, error) {
+			return c.UndoPhotoFaceDecisionWithOperationID(ctx, c.args[0], undoOperationID, cookie)
 		})
 		if err != nil {
 			return err
 		}
-		return writeCLIJSON(cmd.OutOrStdout(), result)
-	}}
+		return writeCLIJSON(c.cmd.OutOrStdout(), result)
+	})}
 	undo.Flags().StringVar(&undoOperationID, "operation-id", "", "operation UUID for replaying undo")
 	faces.AddCommand(undo)
 }

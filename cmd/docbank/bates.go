@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -39,7 +40,7 @@ func newBatesNamespacesCommand() *cobra.Command {
 		Use:     "namespaces",
 		Short:   "List or create a Bates namespace",
 		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if create {
 				if padding < 1 || padding > 10 {
 					return usageError(errors.New("--padding must be between 1 and 10 when creating a namespace"))
@@ -52,46 +53,44 @@ func newBatesNamespacesCommand() *cobra.Command {
 					return usageError(errors.New("--limit must be between 1 and 250"))
 				}
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if create {
-				result, err := c.API().CreateBatesNamespace(cmd.Context(), &apiclient.CreateBatesNamespaceRequestOptions{
-					Body: &api.BatesNamespaceRequest{Prefix: prefix, Suffix: suffix, Padding: padding}})
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				if create {
+					result, err := c.API().CreateBatesNamespace(ctx, &apiclient.CreateBatesNamespaceRequestOptions{
+						Body: &api.BatesNamespaceRequest{Prefix: prefix, Suffix: suffix, Padding: padding}})
+					if err != nil {
+						return err
+					}
+					if asJSON {
+						return writeCLIJSON(cmd.OutOrStdout(), result)
+					}
+					_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s padding=%d\n", result.NamespaceID, result.Prefix, result.Padding)
+					if err != nil {
+						return fmt.Errorf("writing Bates namespace: %w", err)
+					}
+					return nil
+				}
+				pageLimit := int64(limit)
+				page, err := c.API().ListBatesNamespaces(ctx, &apiclient.ListBatesNamespacesRequestOptions{
+					Query: &apiclient.ListBatesNamespacesQuery{Cursor: &cursor, Limit: &pageLimit}})
 				if err != nil {
 					return err
 				}
 				if asJSON {
-					return writeCLIJSON(cmd.OutOrStdout(), result)
+					return writeCLIJSON(cmd.OutOrStdout(), page)
 				}
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s padding=%d\n", result.NamespaceID, result.Prefix, result.Padding)
-				if err != nil {
-					return fmt.Errorf("writing Bates namespace: %w", err)
+				for _, item := range page.Items {
+					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s padding=%d\n", item.NamespaceID, item.Prefix, item.Padding); err != nil {
+						return fmt.Errorf("writing Bates namespaces: %w", err)
+					}
+				}
+				if page.NextCursor != "" {
+					_, err = fmt.Fprintf(cmd.OutOrStdout(), "next_cursor: %s\n", page.NextCursor)
+					if err != nil {
+						return fmt.Errorf("writing Bates namespace cursor: %w", err)
+					}
 				}
 				return nil
-			}
-			pageLimit := int64(limit)
-			page, err := c.API().ListBatesNamespaces(cmd.Context(), &apiclient.ListBatesNamespacesRequestOptions{
-				Query: &apiclient.ListBatesNamespacesQuery{Cursor: &cursor, Limit: &pageLimit}})
-			if err != nil {
-				return err
-			}
-			if asJSON {
-				return writeCLIJSON(cmd.OutOrStdout(), page)
-			}
-			for _, item := range page.Items {
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s padding=%d\n", item.NamespaceID, item.Prefix, item.Padding); err != nil {
-					return fmt.Errorf("writing Bates namespaces: %w", err)
-				}
-			}
-			if page.NextCursor != "" {
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "next_cursor: %s\n", page.NextCursor)
-				if err != nil {
-					return fmt.Errorf("writing Bates namespace cursor: %w", err)
-				}
-			}
-			return nil
+			})(cmd, args)
 		}}
 	cmd.Flags().BoolVar(&create, "create", false, "create or find the exact prefix and suffix namespace")
 	cmd.Flags().StringVar(&prefix, "prefix", "", "bates label prefix")
@@ -126,30 +125,28 @@ func newBatesPlanCommand() *cobra.Command {
 			if startAt < 0 {
 				return usageError(errors.New("--start-at must be nonnegative"))
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			request := api.BatesPlanRequest{NamespaceID: namespace, SnapshotID: args[0], StartAt: startAt}
-			plan, err := c.API().PlanBatesStamp(cmd.Context(), &apiclient.PlanBatesStampRequestOptions{Body: &request})
-			if err != nil {
-				return err
-			}
-			if recipeOut != "" {
-				recipe := batesRecipeForPlan(*plan, position, margin)
-				if err := writeBatesRecipe(recipeOut, recipe); err != nil {
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				request := api.BatesPlanRequest{NamespaceID: namespace, SnapshotID: args[0], StartAt: startAt}
+				plan, err := c.API().PlanBatesStamp(ctx, &apiclient.PlanBatesStampRequestOptions{Body: &request})
+				if err != nil {
 					return err
 				}
-			}
-			if asJSON {
-				return writeCLIJSON(cmd.OutOrStdout(), plan)
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "tentative %d-%d (%d pages); nothing stamped or reserved\n",
-				plan.StartSequence, plan.EndSequence, len(plan.Labels))
-			if err != nil {
-				return fmt.Errorf("writing Bates preview: %w", err)
-			}
-			return nil
+				if recipeOut != "" {
+					recipe := batesRecipeForPlan(*plan, position, margin)
+					if err := writeBatesRecipe(recipeOut, recipe); err != nil {
+						return err
+					}
+				}
+				if asJSON {
+					return writeCLIJSON(cmd.OutOrStdout(), plan)
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "tentative %d-%d (%d pages); nothing stamped or reserved\n",
+					plan.StartSequence, plan.EndSequence, len(plan.Labels))
+				if err != nil {
+					return fmt.Errorf("writing Bates preview: %w", err)
+				}
+				return nil
+			})(cmd, args)
 		}}
 	cmd.Flags().StringVar(&namespace, "namespace", "", "bates namespace ID for the exported PDFs (required)")
 	cmd.Flags().Int64Var(&startAt, "start-at", 0, "first Bates number; zero continues the namespace cursor")
@@ -238,24 +235,22 @@ func newBatesReserveCommand() *cobra.Command {
 			if _, err := uuid.Parse(operationID); err != nil {
 				return usageError(fmt.Errorf("--operation-id must be a UUID: %w", err))
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			request := api.BatesReserveRequest{OperationID: operationID, SnapshotID: args[0], Recipe: recipe}
-			allocation, err := c.API().ReserveBatesRange(cmd.Context(), &apiclient.ReserveBatesRangeRequestOptions{Body: &request})
-			if err != nil {
-				return err
-			}
-			if asJSON {
-				return writeCLIJSON(cmd.OutOrStdout(), allocation)
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "reserved %s: %d-%d (%d pages)\n", allocation.AllocationID,
-				allocation.StartSequence, allocation.EndSequence, len(allocation.Labels))
-			if err != nil {
-				return fmt.Errorf("writing Bates reservation: %w", err)
-			}
-			return nil
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				request := api.BatesReserveRequest{OperationID: operationID, SnapshotID: args[0], Recipe: recipe}
+				allocation, err := c.API().ReserveBatesRange(ctx, &apiclient.ReserveBatesRangeRequestOptions{Body: &request})
+				if err != nil {
+					return err
+				}
+				if asJSON {
+					return writeCLIJSON(cmd.OutOrStdout(), allocation)
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "reserved %s: %d-%d (%d pages)\n", allocation.AllocationID,
+					allocation.StartSequence, allocation.EndSequence, len(allocation.Labels))
+				if err != nil {
+					return fmt.Errorf("writing Bates reservation: %w", err)
+				}
+				return nil
+			})(cmd, args)
 		}}
 	cmd.Flags().StringVar(&recipePath, "recipe", "", "stamp recipe JSON from bates plan --recipe-out")
 	cmd.Flags().StringVar(&operation, "operation-id", "", "idempotency UUID for a reservation; generated when omitted")
@@ -275,24 +270,22 @@ func newBatesShowCommand() *cobra.Command {
 			if err != nil {
 				return usageError(fmt.Errorf("allocation ID must be a UUID: %w", err))
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			allocation, err := c.API().ReadBatesAllocation(cmd.Context(), &apiclient.ReadBatesAllocationRequestOptions{
-				PathParams: &apiclient.ReadBatesAllocationPath{ID: id}})
-			if err != nil {
-				return err
-			}
-			if asJSON {
-				return writeCLIJSON(cmd.OutOrStdout(), allocation)
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s %d-%d (%d pages)\n", allocation.AllocationID,
-				allocation.State, allocation.StartSequence, allocation.EndSequence, len(allocation.Labels))
-			if err != nil {
-				return fmt.Errorf("writing Bates allocation: %w", err)
-			}
-			return nil
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				allocation, err := c.API().ReadBatesAllocation(ctx, &apiclient.ReadBatesAllocationRequestOptions{
+					PathParams: &apiclient.ReadBatesAllocationPath{ID: id}})
+				if err != nil {
+					return err
+				}
+				if asJSON {
+					return writeCLIJSON(cmd.OutOrStdout(), allocation)
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s %d-%d (%d pages)\n", allocation.AllocationID,
+					allocation.State, allocation.StartSequence, allocation.EndSequence, len(allocation.Labels))
+				if err != nil {
+					return fmt.Errorf("writing Bates allocation: %w", err)
+				}
+				return nil
+			})(cmd, args)
 		}}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON to stdout")
 	return cmd

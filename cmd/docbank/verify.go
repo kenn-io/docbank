@@ -1,11 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
-
-	"go.kenn.io/docbank/internal/daemonconn"
 )
 
 var verifyCmd = &cobra.Command{
@@ -17,37 +16,33 @@ could not finish.`,
 	Use:     "verify",
 	Short:   "Validate metadata and re-hash every stored blob",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		rep, err := c.API().Verify(cmd.Context())
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		rep, err := c.API().Verify(ctx)
 
 		if err != nil {
 			return err
 		}
 		for _, p := range rep.Problems {
 			if p.StoreID == "" {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", p.Problem, p.Hash)
+				_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "%s: %s\n", p.Problem, p.Hash)
 			} else {
 				_, _ = fmt.Fprintf(
-					cmd.OutOrStdout(), "%s: %s (store %s)\n",
+					c.cmd.OutOrStdout(), "%s: %s (store %s)\n",
 					p.Problem, p.Hash, p.StoreID,
 				)
 			}
 		}
 		for _, problem := range rep.MetadataProblems {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "metadata: %s\n", problem)
+			_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "metadata: %s\n", problem)
 		}
 		problemCount := len(rep.Problems) + len(rep.MetadataProblems)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d blob(s) ok, %d problem(s)\n",
+		_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "%d blob(s) ok, %d problem(s)\n",
 			rep.OK, problemCount)
 		if problemCount > 0 {
 			return integrityError(fmt.Errorf("verify found %d problem(s)", problemCount))
 		}
 		return nil
-	},
+	}),
 }
 
 func init() { registerGroupedCommand(vaultCmd, verifyCmd, "verify") }

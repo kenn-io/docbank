@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -12,7 +13,6 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/home"
 )
 
 var daemonCmd = &cobra.Command{
@@ -54,18 +54,14 @@ Reuse a compatible daemon with its existing idle policy. A new daemon stays
 running until docbank daemon stop; use daemon restart to keep an automatic
 daemon running.`,
 	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		layout, err := home.Resolve()
+	RunE: oneShot(func(ctx context.Context, c vaultCall) error {
+		res, err := daemonconn.EnsureDaemon(ctx, c.layout.Root, true)
 		if err != nil {
 			return err
 		}
-		res, err := daemonconn.EnsureDaemon(cmd.Context(), layout.Root, true)
-		if err != nil {
-			return err
-		}
-		printEnsured(cmd, res)
+		printEnsured(c.cmd, res)
 		return nil
-	},
+	}),
 }
 
 var daemonStatusJSON bool
@@ -75,23 +71,19 @@ var daemonStatusCmd = &cobra.Command{
 	Use:     "status",
 	Short:   "Report the daemon's status (never starts one)",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		layout, err := home.Resolve()
-		if err != nil {
-			return err
-		}
-		rec, info, ok, err := daemonconn.Find(cmd.Context(), layout.Root)
+	RunE: oneShot(func(ctx context.Context, c vaultCall) error {
+		rec, info, ok, err := daemonconn.Find(ctx, c.layout.Root)
 		out := map[string]any{"running": ok}
 		switch {
 		case err != nil:
 			return err
 		case !daemonStatusJSON && !ok:
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "daemon not running")
+			_, _ = fmt.Fprintln(c.cmd.OutOrStdout(), "daemon not running")
 			return errors.New("daemon not running")
 		case !daemonStatusJSON:
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "running: pid %d at %s (%s), up %s\n", rec.PID, rec.Address, info.Version, time.Since(rec.StartedAt).Round(time.Second))
+			_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "running: pid %d at %s (%s), up %s\n", rec.PID, rec.Address, info.Version, time.Since(rec.StartedAt).Round(time.Second))
 			if lifetime := daemonLifetime(rec); lifetime != "" {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), lifetime)
+				_, _ = fmt.Fprintln(c.cmd.OutOrStdout(), lifetime)
 			}
 			return nil
 		case ok:
@@ -104,8 +96,8 @@ var daemonStatusCmd = &cobra.Command{
 				out["idle_timeout"] = timeout
 			}
 		}
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  ")), out)
-	},
+		return json.MarshalEncode(jsontext.NewEncoder(c.cmd.OutOrStdout(), jsontext.WithIndent("  ")), out)
+	}),
 }
 
 // daemonLifetime is empty for a foreground daemon, which has no idle exit.
@@ -131,22 +123,18 @@ var daemonStopCmd = &cobra.Command{
 	Use:     "stop",
 	Short:   "Stop the running daemon (never starts one)",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		layout, err := home.Resolve()
-		if err != nil {
-			return err
-		}
-		stopped, err := daemonconn.Stop(cmd.Context(), layout.Root)
+	RunE: oneShot(func(ctx context.Context, c vaultCall) error {
+		stopped, err := daemonconn.Stop(ctx, c.layout.Root)
 		if err != nil {
 			return err
 		}
 		if stopped == nil {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no daemon running")
+			_, _ = fmt.Fprintln(c.cmd.OutOrStdout(), "no daemon running")
 			return nil
 		}
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "stopped")
+		_, _ = fmt.Fprintln(c.cmd.OutOrStdout(), "stopped")
 		return nil
-	},
+	}),
 }
 
 var daemonRestartOpenWeb bool
@@ -158,32 +146,27 @@ var daemonRestartCmd = &cobra.Command{
 	Long: `Stop the daemon if one is running, then start it again. Succeeds when no
 daemon was running.`,
 	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		layout, err := home.Resolve()
-		if err != nil {
-			return err
-		}
-		rec, wasRunning, err := daemonconn.Restart(cmd.Context(), layout.Root, !daemonRestartOpenWeb)
+	RunE: oneShot(func(ctx context.Context, c vaultCall) error {
+		rec, wasRunning, err := daemonconn.Restart(ctx, c.layout.Root, !daemonRestartOpenWeb)
 		if err != nil {
 			return err
 		}
 		if daemonRestartOpenWeb {
-			c, err := daemonconn.EnsureWeb(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = c.Close() }()
-			return runWeb(cmd.Context(), cmd.OutOrStdout(), layout.Root, c, webOptions{}, openWebBrowser)
+			// The web connection is dialed only after the restart, so it
+			// reaches the daemon that replaced the one just stopped.
+			return oneShot(func(ctx context.Context, web webConnection) error {
+				return runWeb(ctx, c.cmd.OutOrStdout(), c.layout.Root, web.Connection, webOptions{}, openWebBrowser)
+			})(c.cmd, c.args)
 		}
 		if wasRunning {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "restarted: pid %d at %s (%s)\n",
+			_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "restarted: pid %d at %s (%s)\n",
 				rec.PID, rec.Address, rec.Version)
 		} else {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "started (was not running): pid %d at %s (%s)\n",
+			_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "started (was not running): pid %d at %s (%s)\n",
 				rec.PID, rec.Address, rec.Version)
 		}
 		return nil
-	},
+	}),
 }
 
 func init() {

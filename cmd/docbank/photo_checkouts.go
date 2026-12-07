@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -66,22 +67,20 @@ Use retire to release source holds.`, Args: cobra.NoArgs, Annotations: map[strin
 				limit, _ := cmd.Flags().GetInt64("byte-limit")
 				request = api.PhotoCheckoutCreateRequest{Selection: selection, Destination: destination, ByteLimit: limit}
 			}
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if create {
-				result, err := connection.CreatePhotoCheckout(cmd.Context(), request)
+			return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+				if create {
+					result, err := connection.CreatePhotoCheckout(ctx, request)
+					if err != nil {
+						return err
+					}
+					return writeCLIJSON(cmd.OutOrStdout(), result)
+				}
+				estimate, err := connection.EstimatePhotoCheckout(ctx, selection)
 				if err != nil {
 					return err
 				}
-				return writeCLIJSON(cmd.OutOrStdout(), result)
-			}
-			estimate, err := connection.EstimatePhotoCheckout(cmd.Context(), selection)
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), estimate)
+				return writeCLIJSON(cmd.OutOrStdout(), estimate)
+			})(cmd, args)
 		}}
 		child.Flags().StringSlice("asset", nil, "asset IDs")
 		child.Flags().StringSlice("album", nil, "album IDs")
@@ -92,56 +91,44 @@ Use retire to release source holds.`, Args: cobra.NoArgs, Annotations: map[strin
 		}
 		command.AddCommand(child)
 	}
-	command.AddCommand(&cobra.Command{Use: listCommand, Short: "List photo checkouts", Example: "  docbank photos checkout list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		out, err := connection.PhotoCheckouts(cmd.Context())
+	command.AddCommand(&cobra.Command{Use: listCommand, Short: "List photo checkouts", Example: "  docbank photos checkout list", Args: cobra.NoArgs, RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		out, err := c.PhotoCheckouts(ctx)
 		if err != nil {
 			return err
 		}
 		for _, checkout := range out {
 			if checkout.SkippedPhotoCount > 0 {
-				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s: %d photos skipped\n", checkout.ID, checkout.SkippedPhotoCount); err != nil {
+				if _, err := fmt.Fprintf(c.cmd.ErrOrStderr(), "%s: %d photos skipped\n", checkout.ID, checkout.SkippedPhotoCount); err != nil {
 					return fmt.Errorf("writing checkout skip summary: %w", err)
 				}
 			}
 		}
-		return writeCLIJSON(cmd.OutOrStdout(), out)
-	}})
-	status := &cobra.Command{Use: "status <checkout-id>", Short: "Inspect photo checkout progress", Example: "  docbank photos checkout status 00000000-0000-4000-8000-000000000001", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		after, _ := cmd.Flags().GetString("after")
-		limit, _ := cmd.Flags().GetInt("limit")
-		out, err := connection.PhotoCheckoutStatus(cmd.Context(), args[0], after, limit)
+		return writeCLIJSON(c.cmd.OutOrStdout(), out)
+	})})
+	status := &cobra.Command{Use: "status <checkout-id>", Short: "Inspect photo checkout progress", Example: "  docbank photos checkout status 00000000-0000-4000-8000-000000000001", Args: cobra.ExactArgs(1), RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		after, _ := c.cmd.Flags().GetString("after")
+		limit, _ := c.cmd.Flags().GetInt("limit")
+		out, err := c.PhotoCheckoutStatus(ctx, c.args[0], after, limit)
 		if err != nil {
 			return err
 		}
 		if out.Checkout.SkippedPhotoCount > 0 {
-			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%d photos skipped\n", out.Checkout.SkippedPhotoCount); err != nil {
+			if _, err := fmt.Fprintf(c.cmd.ErrOrStderr(), "%d photos skipped\n", out.Checkout.SkippedPhotoCount); err != nil {
 				return fmt.Errorf("writing checkout skip summary: %w", err)
 			}
 		}
-		return writeCLIJSON(cmd.OutOrStdout(), out)
-	}}
+		return writeCLIJSON(c.cmd.OutOrStdout(), out)
+	})}
 	status.Flags().String("after", "", "file ID from the previous page")
 	status.Flags().Int("limit", 100, "entries per page (1-250)")
 	command.AddCommand(status)
-	command.AddCommand(&cobra.Command{Use: "retire <checkout-id>", Short: "Release source holds; the destination stays protected until copies are cleared", Example: "  docbank photos checkout retire 00000000-0000-4000-8000-000000000001", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		connection, err := daemonconn.Ensure(cmd.Context())
+	command.AddCommand(&cobra.Command{Use: "retire <checkout-id>", Short: "Release source holds; the destination stays protected until copies are cleared", Example: "  docbank photos checkout retire 00000000-0000-4000-8000-000000000001", Args: cobra.ExactArgs(1), RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		out, err := c.RetirePhotoCheckout(ctx, c.args[0])
 		if err != nil {
 			return err
 		}
-		out, err := connection.RetirePhotoCheckout(cmd.Context(), args[0])
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), out)
-	}})
+		return writeCLIJSON(c.cmd.OutOrStdout(), out)
+	})})
 	for _, spec := range []struct{ action, short string }{
 		{"scan", "Inspect checkout edits and untracked files"},
 		{"commit", "Commit stable checkout edits as new versions"},
@@ -160,31 +147,30 @@ Use retire to release source holds.`, Args: cobra.NoArgs, Annotations: map[strin
 			if action == "rebind" && args[1] == "" {
 				return usageError(errors.New("destination must not be empty"))
 			}
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if action == "commit" {
-				out, err := connection.CommitPhotoCheckout(cmd.Context(), args[0])
+			return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+				if action == "commit" {
+					out, err := connection.CommitPhotoCheckout(ctx, args[0])
+					if err != nil {
+						return err
+					}
+					return writeCLIJSON(cmd.OutOrStdout(), out)
+				}
+				var out api.PhotoCheckoutCreateResult
+				var err error
+				if action == "scan" {
+					out, err = connection.ScanPhotoCheckout(ctx, args[0])
+				} else {
+					destination, pathErr := filepath.Abs(args[1])
+					if pathErr != nil {
+						return pathErr
+					}
+					out, err = connection.RebindPhotoCheckout(ctx, args[0], destination)
+				}
 				if err != nil {
 					return err
 				}
 				return writeCLIJSON(cmd.OutOrStdout(), out)
-			}
-			var out api.PhotoCheckoutCreateResult
-			if action == "scan" {
-				out, err = connection.ScanPhotoCheckout(cmd.Context(), args[0])
-			} else {
-				destination, pathErr := filepath.Abs(args[1])
-				if pathErr != nil {
-					return pathErr
-				}
-				out, err = connection.RebindPhotoCheckout(cmd.Context(), args[0], destination)
-			}
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), out)
+			})(cmd, args)
 		}})
 	}
 	return command

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -55,42 +56,40 @@ var mediaSubmitCmd = &cobra.Command{
 	Use:     "submit",
 	Short:   "Retain supplied recording bytes or a private reference",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if (mediaFile == "") == (mediaReferenceFile == "") {
 			return usageError(errors.New("use exactly one of --file or --reference-file"))
 		}
 		if err := requireMediaMutationFlags(); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		occurrence := mediaOccurrenceFlags(mediaSubmitFilename(mediaFile))
-		if mediaReferenceFile != "" {
-			reference, err := readPrivateReference(mediaReferenceFile)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			occurrence := mediaOccurrenceFlags(mediaSubmitFilename(mediaFile))
+			if mediaReferenceFile != "" {
+				reference, err := readPrivateReference(mediaReferenceFile)
+				if err != nil {
+					return err
+				}
+				receipt, err := c.SubmitRemoteRecording(ctx, api.MediaReferenceBody{
+					OperationID: mediaOperationID, ReferenceURL: reference, Acquire: mediaAcquire,
+					Occurrence: occurrence, Processing: mediaProcessingFlags()})
+				if err != nil {
+					return err
+				}
+				return writeCLIJSON(cmd.OutOrStdout(), receipt)
+			}
+			file, metadata, err := openMediaUpload(mediaFile)
 			if err != nil {
 				return err
 			}
-			receipt, err := c.SubmitRemoteRecording(cmd.Context(), api.MediaReferenceBody{
-				OperationID: mediaOperationID, ReferenceURL: reference, Acquire: mediaAcquire,
-				Occurrence: occurrence, Processing: mediaProcessingFlags()})
+			defer func() { _ = file.Close() }()
+			metadata.OperationID, metadata.Occurrence, metadata.Processing = mediaOperationID, occurrence, mediaProcessingFlags()
+			receipt, err := c.SubmitSuppliedMedia(ctx, metadata, file)
 			if err != nil {
 				return err
 			}
 			return writeCLIJSON(cmd.OutOrStdout(), receipt)
-		}
-		file, metadata, err := openMediaUpload(mediaFile)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = file.Close() }()
-		metadata.OperationID, metadata.Occurrence, metadata.Processing = mediaOperationID, occurrence, mediaProcessingFlags()
-		receipt, err := c.SubmitSuppliedMedia(cmd.Context(), metadata, file)
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		})(cmd, args)
 	}}
 
 var mediaListCmd = &cobra.Command{
@@ -98,34 +97,26 @@ var mediaListCmd = &cobra.Command{
 	Use:     listCommand,
 	Short:   "List caller-visible recording sources",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		page, err := c.MediaSources(ctx, mediaCursor, mediaLimit)
 		if err != nil {
 			return err
 		}
-		page, err := c.MediaSources(cmd.Context(), mediaCursor, mediaLimit)
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), page)
-	}}
+		return writeCLIJSON(c.cmd.OutOrStdout(), page)
+	})}
 
 var mediaStatusCmd = &cobra.Command{
 	Example: `  docbank media status <source-id>`,
 	Use:     "status <source-id>",
 	Short:   "Show current recording status",
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		receipt, err := c.MediaStatus(ctx, c.args[0])
 		if err != nil {
 			return err
 		}
-		receipt, err := c.MediaStatus(cmd.Context(), args[0])
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
-	}}
+		return writeCLIJSON(c.cmd.OutOrStdout(), receipt)
+	})}
 
 var mediaOperationCmd = &cobra.Command{
 	Example: `  docbank media operation <operation-id>`,
@@ -137,15 +128,13 @@ var mediaOperationCmd = &cobra.Command{
 		if err != nil {
 			return usageError(fmt.Errorf("operation ID must be a UUID: %w", err))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		receipt, err := c.MediaOperationReceipt(cmd.Context(), operationID)
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			receipt, err := c.MediaOperationReceipt(ctx, operationID)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		})(cmd, args)
 	}}
 
 var mediaTranscriptCmd = &cobra.Command{
@@ -157,15 +146,13 @@ var mediaTranscriptCmd = &cobra.Command{
 		if mediaSourceVersionID == "" || mediaContentVersionID == "" {
 			return usageError(errors.New("--source-version-id and --content-version-id are required"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		transcript, err := c.MediaTranscript(cmd.Context(), args[0], mediaSourceVersionID, mediaContentVersionID)
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), transcript)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			transcript, err := c.MediaTranscript(ctx, args[0], mediaSourceVersionID, mediaContentVersionID)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), transcript)
+		})(cmd, args)
 	}}
 
 var mediaRetryCmd = &cobra.Command{
@@ -177,16 +164,14 @@ var mediaRetryCmd = &cobra.Command{
 		if mediaOperationID == "" || mediaProfile == "" {
 			return usageError(errors.New("--operation-id and --processing-profile are required"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		receipt, err := c.RetryMedia(cmd.Context(), args[0], api.MediaRetryBody{OperationID: mediaOperationID,
-			Processing: &api.MediaProcessingBody{Profile: mediaProfile, SuppliedInputID: mediaInputID}})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			receipt, err := c.RetryMedia(ctx, args[0], api.MediaRetryBody{OperationID: mediaOperationID,
+				Processing: &api.MediaProcessingBody{Profile: mediaProfile, SuppliedInputID: mediaInputID}})
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		})(cmd, args)
 	}}
 
 var mediaImportCmd = &cobra.Command{
@@ -203,19 +188,17 @@ var mediaImportCmd = &cobra.Command{
 			return err
 		}
 		defer func() { _ = file.Close() }()
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		receipt, err := c.ImportMediaArtifact(cmd.Context(), args[0], api.MediaArtifactMetadata{
-			OperationID: mediaOperationID, OccurrenceID: mediaOccurrenceID, Kind: mediaArtifactKind,
-			Origin: mediaOrigin, Provider: mediaProvider, Language: mediaLanguage,
-			Filename: supplied.Filename, MediaType: supplied.MediaType, SHA256: supplied.SHA256,
-			ByteLength: supplied.ByteLength}, file)
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			receipt, err := c.ImportMediaArtifact(ctx, args[0], api.MediaArtifactMetadata{
+				OperationID: mediaOperationID, OccurrenceID: mediaOccurrenceID, Kind: mediaArtifactKind,
+				Origin: mediaOrigin, Provider: mediaProvider, Language: mediaLanguage,
+				Filename: supplied.Filename, MediaType: supplied.MediaType, SHA256: supplied.SHA256,
+				ByteLength: supplied.ByteLength}, file)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		})(cmd, args)
 	}}
 
 var mediaOccurrencesCmd = &cobra.Command{
@@ -233,18 +216,14 @@ var mediaOccurrencesListCmd = &cobra.Command{
 	Use:     listCommand,
 	Short:   "List caller-visible occurrences",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		page, err := c.MediaOccurrences(cmd.Context(), daemonconn.MediaOccurrenceOptions{
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		page, err := c.MediaOccurrences(ctx, daemonconn.MediaOccurrenceOptions{
 			Cursor: mediaCursor, Limit: mediaLimit, SourceID: mediaSourceID})
 		if err != nil {
 			return err
 		}
-		return writeCLIJSON(cmd.OutOrStdout(), page)
-	}}
+		return writeCLIJSON(c.cmd.OutOrStdout(), page)
+	})}
 
 var mediaOccurrencesDeclareCmd = &cobra.Command{
 	Example: `  docbank media occurrences declare <source-id> --operation-id <uuidv4> --occurrence-ref acme-meeting --revision 2`,
@@ -255,16 +234,14 @@ var mediaOccurrencesDeclareCmd = &cobra.Command{
 		if err := requireMediaMutationFlags(); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		receipt, err := c.DeclareMediaOccurrence(cmd.Context(), api.MediaOccurrenceMutationBody{
-			OperationID: mediaOperationID, SourceID: args[0], Occurrence: mediaOccurrenceFlags("")})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			receipt, err := c.DeclareMediaOccurrence(ctx, api.MediaOccurrenceMutationBody{
+				OperationID: mediaOperationID, SourceID: args[0], Occurrence: mediaOccurrenceFlags("")})
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		})(cmd, args)
 	}}
 
 var mediaOccurrencesRevokeCmd = &cobra.Command{
@@ -276,16 +253,14 @@ var mediaOccurrencesRevokeCmd = &cobra.Command{
 		if mediaOperationID == "" || mediaOccurrenceRevision == "" {
 			return usageError(errors.New("--operation-id and --revision are required"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		receipt, err := c.RevokeMediaOccurrence(cmd.Context(), args[0], api.MediaOccurrenceRevokeBody{
-			OperationID: mediaOperationID, Revision: mediaOccurrenceRevision})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			receipt, err := c.RevokeMediaOccurrence(ctx, args[0], api.MediaOccurrenceRevokeBody{
+				OperationID: mediaOperationID, Revision: mediaOccurrenceRevision})
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		})(cmd, args)
 	}}
 
 var mediaOriginsCmd = &cobra.Command{
@@ -293,24 +268,20 @@ var mediaOriginsCmd = &cobra.Command{
 	Use:     "origins",
 	Short:   "List registered acquisition origins",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		page, err := c.MediaOrigins(ctx)
 		if err != nil {
 			return err
 		}
-		page, err := c.MediaOrigins(cmd.Context())
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), page)
-	}}
+		return writeCLIJSON(c.cmd.OutOrStdout(), page)
+	})}
 
 var mediaAcquisitionPlanCmd = &cobra.Command{
 	Example: `  docbank media acquisition-plan --reference-file ./reference.txt > plan.json`,
 	Use:     "acquisition-plan",
 	Short:   "Recognize a private reference without egress",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if mediaReferenceFile == "" {
 			return usageError(errors.New("--reference-file is required"))
 		}
@@ -318,15 +289,13 @@ var mediaAcquisitionPlanCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		plan, err := c.PlanMediaAcquisition(cmd.Context(), api.MediaReferenceBody{ReferenceURL: reference})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), plan)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			plan, err := c.PlanMediaAcquisition(ctx, api.MediaReferenceBody{ReferenceURL: reference})
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), plan)
+		})(cmd, args)
 	}}
 
 var mediaConsentCmd = &cobra.Command{
@@ -344,7 +313,7 @@ var mediaConsentGrantCmd = &cobra.Command{
 	Use:     "grant",
 	Short:   "Grant one exact acquisition plan",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if mediaOperationID == "" || mediaPlanFile == "" {
 			return usageError(errors.New("--operation-id and --plan-file are required"))
 		}
@@ -356,16 +325,14 @@ var mediaConsentGrantCmd = &cobra.Command{
 		if err := json.Unmarshal(data, &plan, json.RejectUnknownMembers(true)); err != nil || plan.PlanToken == "" {
 			return usageError(errors.New("plan file is not a media acquisition plan"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		receipt, err := c.GrantMediaAcquisition(cmd.Context(), api.MediaAcquisitionGrantBody{
-			OperationID: mediaOperationID, PlanToken: plan.PlanToken})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			receipt, err := c.GrantMediaAcquisition(ctx, api.MediaAcquisitionGrantBody{
+				OperationID: mediaOperationID, PlanToken: plan.PlanToken})
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		})(cmd, args)
 	}}
 
 var mediaConsentRevokeCmd = &cobra.Command{
@@ -373,20 +340,18 @@ var mediaConsentRevokeCmd = &cobra.Command{
 	Use:     "revoke",
 	Short:   "Revoke acquisition consent for one origin",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if mediaOperationID == "" || mediaOrigin == "" {
 			return usageError(errors.New("--operation-id and --origin are required"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		receipt, err := c.RevokeMediaAcquisition(cmd.Context(), api.MediaAcquisitionRevokeBody{
-			OperationID: mediaOperationID, OriginID: mediaOrigin})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			receipt, err := c.RevokeMediaAcquisition(ctx, api.MediaAcquisitionRevokeBody{
+				OperationID: mediaOperationID, OriginID: mediaOrigin})
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		})(cmd, args)
 	}}
 
 func init() {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -34,15 +35,13 @@ var photoImportCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("resolving %q: %w", args[0], err)
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		operation, err := connection.StartPhotoImport(cmd.Context(), root, destination)
-		if err != nil {
-			return err
-		}
-		return writePhotoImportOutput(cmd, operation)
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			operation, err := connection.StartPhotoImport(ctx, root, destination)
+			if err != nil {
+				return err
+			}
+			return writePhotoImportOutput(cmd, operation)
+		})(cmd, args)
 	},
 }
 

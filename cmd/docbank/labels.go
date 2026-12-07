@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -42,38 +43,36 @@ var labelsLookupCmd = &cobra.Command{
 		if err := validatePackageReadLimit(labelLookupLimit); err != nil {
 			return usageError(err)
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		query := &apiclient.ListPackageLabelCandidatesQuery{Label: args[0], Limit: new(int64(labelLookupLimit))}
-		if labelLookupPackage != "" {
-			query.PackageID = &labelLookupPackage
-		}
-		if labelLookupSet != "" {
-			query.LabelSet = &labelLookupSet
-		}
-		if labelLookupCursor != "" {
-			query.Cursor = &labelLookupCursor
-		}
-		if labelLookupProvenance != "" {
-			value := apiclient.ListPackageLabelCandidatesQueryProvenance(labelLookupProvenance)
-			query.Provenance = &value
-		}
-		page, err := connection.API().ListPackageLabelCandidates(cmd.Context(), &apiclient.ListPackageLabelCandidatesRequestOptions{Query: query})
-		if err != nil {
-			return err
-		}
-		if labelLookupJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), page)
-		}
-		for _, item := range page.Items {
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%s\n",
-				strconv.QuoteToASCII(item.Label), item.Provenance, strconv.QuoteToASCII(item.LabelSet), item.PackageID, item.OccurrenceID); err != nil {
-				return fmt.Errorf("writing label matches: %w", err)
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			query := &apiclient.ListPackageLabelCandidatesQuery{Label: args[0], Limit: new(int64(labelLookupLimit))}
+			if labelLookupPackage != "" {
+				query.PackageID = &labelLookupPackage
 			}
-		}
-		return nil
+			if labelLookupSet != "" {
+				query.LabelSet = &labelLookupSet
+			}
+			if labelLookupCursor != "" {
+				query.Cursor = &labelLookupCursor
+			}
+			if labelLookupProvenance != "" {
+				value := apiclient.ListPackageLabelCandidatesQueryProvenance(labelLookupProvenance)
+				query.Provenance = &value
+			}
+			page, err := connection.API().ListPackageLabelCandidates(ctx, &apiclient.ListPackageLabelCandidatesRequestOptions{Query: query})
+			if err != nil {
+				return err
+			}
+			if labelLookupJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), page)
+			}
+			for _, item := range page.Items {
+				if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%s\n",
+					strconv.QuoteToASCII(item.Label), item.Provenance, strconv.QuoteToASCII(item.LabelSet), item.PackageID, item.OccurrenceID); err != nil {
+					return fmt.Errorf("writing label matches: %w", err)
+				}
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 

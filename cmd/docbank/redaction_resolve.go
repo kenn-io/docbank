@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -20,19 +21,16 @@ func newRedactionResolveCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = connection.Close() }()
-			review, err := connection.ResolveNativePDF(cmd.Context(), request)
-			if err != nil {
-				return redactionCLIError(writeRedactionProposal(cmd.ErrOrStderr(), err))
-			}
-			if asJSON {
-				return writeCLIJSON(cmd.OutOrStdout(), review)
-			}
-			return writeRedactionReview(cmd.OutOrStdout(), review)
+			return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+				review, err := connection.ResolveNativePDF(ctx, request)
+				if err != nil {
+					return redactionCLIError(writeRedactionProposal(cmd.ErrOrStderr(), err))
+				}
+				if asJSON {
+					return writeCLIJSON(cmd.OutOrStdout(), review)
+				}
+				return writeRedactionReview(cmd.OutOrStdout(), review)
+			})(cmd, args)
 		}}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON for saving and rendering")
 	return cmd

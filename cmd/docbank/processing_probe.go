@@ -15,7 +15,6 @@ import (
 	"go.kenn.io/docbank/document/mistral"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/filepublish"
-	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/kit/safefileio"
 )
 
@@ -24,12 +23,8 @@ func newProcessingProbeCommand() *cobra.Command {
 	var overwrite bool
 	cmd := &cobra.Command{Use: "probe", Short: "Probe Mistral OCR and save its capability manifest", Args: cobra.NoArgs,
 		Example: "  docbank processing probe --profile ocr --seeds ./mistral-seeds",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			layout, err := home.Resolve()
-			if err != nil {
-				return err
-			}
-			cfg, err := config.Load(layout.Root)
+		RunE: oneShot(func(ctx context.Context, c vaultCall) error {
+			cfg, err := config.Load(c.layout.Root)
 			if err != nil {
 				return err
 			}
@@ -37,14 +32,14 @@ func newProcessingProbeCommand() *cobra.Command {
 				return err
 			}
 			// An interrupt cancels the probe so its temporary files are removed.
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			policy, client, configured, err := newMistralProbeClient(ctx, cfg, profile)
 			if err != nil {
 				return err
 			}
-			return runMistralProbe(ctx, cmd.OutOrStdout(), client, policy, configured, seeds, overwrite)
-		}}
+			return runMistralProbe(ctx, c.cmd.OutOrStdout(), client, policy, configured, seeds, overwrite)
+		})}
 	cmd.Flags().StringVar(&profile, "profile", "", "named processing profile using Mistral OCR")
 	cmd.Flags().StringVar(&seeds, "seeds", "", "directory containing synthetic doc, ppt, xls, numbers, and msg seeds")
 	cmd.Flags().BoolVar(&overwrite, "overwrite", false, "replace an existing capability manifest")

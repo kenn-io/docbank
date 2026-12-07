@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -36,26 +36,16 @@ var provenanceCmd = &cobra.Command{
 		if provenanceOffset < 0 {
 			return usageError(errors.New("--offset must not be negative"))
 		}
-		selector, err := parseNodeSelector(args[0])
-		if err != nil {
-			return err
-		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		node, err := selector.resolveIncludingTrash(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		page, err := c.Provenance(cmd.Context(), node.ID, provenanceLimit, provenanceOffset)
-		if err != nil {
-			return err
-		}
-		if provenanceJSON {
-			return writeProvenanceJSON(cmd, page)
-		}
-		return writeProvenance(cmd, page)
+		return oneShot(func(ctx context.Context, c nodeIncludingTrashCall) error {
+			page, err := c.Provenance(ctx, c.node.ID, provenanceLimit, provenanceOffset)
+			if err != nil {
+				return err
+			}
+			if provenanceJSON {
+				return writeProvenanceJSON(cmd, page)
+			}
+			return writeProvenance(cmd, page)
+		})(cmd, args)
 	},
 }
 

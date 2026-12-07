@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -28,23 +29,21 @@ docbank document add --dest, which creates parents.`,
 		if err := validateMkdirPathArgument(args[0]); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		node, err := c.MkdirPath(cmd.Context(), args[0])
-		if err != nil {
-			return err
-		}
-		if mkdirJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), node)
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "created %s %s\n",
-			formatNodeSelector(node.ID), strconv.Quote(node.Path))
-		if err != nil {
-			return fmt.Errorf("writing created directory: %w", err)
-		}
-		return nil
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			node, err := c.MkdirPath(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			if mkdirJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), node)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "created %s %s\n",
+				formatNodeSelector(node.ID), strconv.Quote(node.Path))
+			if err != nil {
+				return fmt.Errorf("writing created directory: %w", err)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,28 +11,15 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/daemonconn"
 )
 
 func documentFactsCommand(kind string) *cobra.Command {
 	var asJSON, full bool
-	cmd := &cobra.Command{Use: kind + " <path-or-id>", Short: "Show a document's " + kind, Example: "  docbank document " + kind + " /notes.txt", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		selector, err := parseNodeSelector(args[0])
-		if err != nil {
-			return err
-		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		node, err := selector.resolveIncludingTrash(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		if node.CurrentVersionID == "" {
+	cmd := &cobra.Command{Use: kind + " <path-or-id>", Short: "Show a document's " + kind, Example: "  docbank document " + kind + " /notes.txt", Args: cobra.ExactArgs(1), RunE: oneShot(func(ctx context.Context, c nodeIncludingTrashCall) error {
+		if c.node.CurrentVersionID == "" {
 			return errors.New("document has no current content version")
 		}
-		versionID, err := uuid.Parse(node.CurrentVersionID)
+		versionID, err := uuid.Parse(c.node.CurrentVersionID)
 		if err != nil {
 			return fmt.Errorf("invalid content version ID: %w", err)
 		}
@@ -41,25 +29,25 @@ func documentFactsCommand(kind string) *cobra.Command {
 		}
 		if kind == "dates" {
 			d := apiclient.GetVersionDatesQueryDisclosure(disclosure)
-			result, err := c.API().GetVersionDates(cmd.Context(), &apiclient.GetVersionDatesRequestOptions{PathParams: &apiclient.GetVersionDatesPath{VersionID: versionID}, Query: &apiclient.GetVersionDatesQuery{Disclosure: &d}})
+			result, err := c.API().GetVersionDates(ctx, &apiclient.GetVersionDatesRequestOptions{PathParams: &apiclient.GetVersionDatesPath{VersionID: versionID}, Query: &apiclient.GetVersionDatesQuery{Disclosure: &d}})
 			if err != nil {
 				return err
 			}
 			if asJSON {
-				return writeVersionJSON(cmd.OutOrStdout(), result)
+				return writeVersionJSON(c.cmd.OutOrStdout(), result)
 			}
-			return writeVersionDatesTable(cmd.OutOrStdout(), result)
+			return writeVersionDatesTable(c.cmd.OutOrStdout(), result)
 		}
 		d := apiclient.GetVersionPeopleQueryDisclosure(disclosure)
-		result, err := c.API().GetVersionPeople(cmd.Context(), &apiclient.GetVersionPeopleRequestOptions{PathParams: &apiclient.GetVersionPeoplePath{VersionID: versionID}, Query: &apiclient.GetVersionPeopleQuery{Disclosure: &d}})
+		result, err := c.API().GetVersionPeople(ctx, &apiclient.GetVersionPeopleRequestOptions{PathParams: &apiclient.GetVersionPeoplePath{VersionID: versionID}, Query: &apiclient.GetVersionPeopleQuery{Disclosure: &d}})
 		if err != nil {
 			return err
 		}
 		if asJSON {
-			return writeVersionJSON(cmd.OutOrStdout(), result)
+			return writeVersionJSON(c.cmd.OutOrStdout(), result)
 		}
-		return writeVersionPeopleTable(cmd.OutOrStdout(), result)
-	}}
+		return writeVersionPeopleTable(c.cmd.OutOrStdout(), result)
+	})}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
 	cmd.Flags().BoolVar(&full, "full", false, "include sensitive claims")
 	return cmd

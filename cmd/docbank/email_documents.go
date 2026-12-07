@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -30,15 +31,13 @@ Output: show and relations print JSON; release prints a text confirmation.`,
 			if err := document.ValidateEmailDocumentOperationID(args[0]); err != nil {
 				return usageError(err)
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			receipt, err := c.EmailDocumentPublication(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				receipt, err := c.EmailDocumentPublication(ctx, args[0])
+				if err != nil {
+					return err
+				}
+				return writeCLIJSON(cmd.OutOrStdout(), receipt)
+			})(cmd, args)
 		},
 	}
 	var query document.EmailDocumentRelationQuery
@@ -47,19 +46,17 @@ Output: show and relations print JSON; release prints a text confirmation.`,
 		Use:     "relations",
 		Short:   "Read one page of exact parent or child relationships as JSON",
 		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := document.NormalizeEmailDocumentRelationQuery(query); err != nil {
 				return usageError(err)
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			page, err := c.EmailDocumentRelations(cmd.Context(), query)
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), page)
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				page, err := c.EmailDocumentRelations(ctx, query)
+				if err != nil {
+					return err
+				}
+				return writeCLIJSON(cmd.OutOrStdout(), page)
+			})(cmd, args)
 		},
 	}
 	relations.Flags().StringVar(&query.ParentVersionID, "parent-version", "", "select an exact parent version")
@@ -81,18 +78,16 @@ a mailbox transfer receipt or an export cannot be released (HTTP 409).`,
 			if err := document.ValidateEmailDocumentOperationID(args[0]); err != nil {
 				return usageError(err)
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if err := c.RemoveEmailDocumentPublication(cmd.Context(), args[0], digest); err != nil {
-				return err
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "released email document publication %s; child documents remain\n", args[0])
-			if err != nil {
-				return fmt.Errorf("writing receipt release: %w", err)
-			}
-			return nil
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				if err := c.RemoveEmailDocumentPublication(ctx, args[0], digest); err != nil {
+					return err
+				}
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "released email document publication %s; child documents remain\n", args[0])
+				if err != nil {
+					return fmt.Errorf("writing receipt release: %w", err)
+				}
+				return nil
+			})(cmd, args)
 		},
 	}
 	release.Flags().StringVar(&digest, "request-digest", "", "exact request_digest from the receipt")

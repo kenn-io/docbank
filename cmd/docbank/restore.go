@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 
@@ -24,26 +25,24 @@ var restoreCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		n, err := c.API().GetNode(cmd.Context(), &apiclient.GetNodeRequestOptions{PathParams: &apiclient.GetNodePath{ID: id}})
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			n, err := c.API().GetNode(ctx, &apiclient.GetNodeRequestOptions{PathParams: &apiclient.GetNodePath{ID: id}})
 
-		if err != nil {
-			return err
-		}
-		restored, err := c.API().RestoreNode(cmd.Context(), &apiclient.RestoreNodeRequestOptions{PathParams: &apiclient.RestoreNodePath{ID: id}, Header: &apiclient.RestoreNodeHeaders{IfMatch: strconv.Quote(strconv.FormatInt(n.Revision, 10))}})
+			if err != nil {
+				return err
+			}
+			restored, err := c.API().RestoreNode(ctx, &apiclient.RestoreNodeRequestOptions{PathParams: &apiclient.RestoreNodePath{ID: id}, Header: &apiclient.RestoreNodeHeaders{IfMatch: strconv.Quote(strconv.FormatInt(n.Revision, 10))}})
 
-		if err != nil {
-			return err
-		}
-		if restoreJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), restored)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "restored [%s] %s\n",
-			formatNodeSelector(restored.ID), restored.Path)
-		return nil
+			if err != nil {
+				return err
+			}
+			if restoreJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), restored)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "restored [%s] %s\n",
+				formatNodeSelector(restored.ID), restored.Path)
+			return nil
+		})(cmd, args)
 	},
 }
 

@@ -36,24 +36,21 @@ func newRedactionCommand() *cobra.Command {
 			if version != "" && !daemonconn.IsCanonicalUUIDv4(version) {
 				return usageError(errors.New("--version must be a canonical lowercase UUIDv4"))
 			}
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = connection.Close() }()
-			selection, err := selectPreparationSource(cmd.Context(), connection, selector, version)
-			if err != nil {
-				return err
-			}
-			result, err := connection.PrepareNativePDF(cmd.Context(),
-				processing.RedactionPreparationRequest{Selection: selection})
-			if err != nil {
-				return redactionPreparationCLIError(err)
-			}
-			if jsonOutput {
-				return writeCLIJSON(cmd.OutOrStdout(), result)
-			}
-			return writeRedactionPreparation(cmd.OutOrStdout(), result)
+			return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+				selection, err := selectPreparationSource(ctx, connection, selector, version)
+				if err != nil {
+					return err
+				}
+				result, err := connection.PrepareNativePDF(ctx,
+					processing.RedactionPreparationRequest{Selection: selection})
+				if err != nil {
+					return redactionPreparationCLIError(err)
+				}
+				if jsonOutput {
+					return writeCLIJSON(cmd.OutOrStdout(), result)
+				}
+				return writeRedactionPreparation(cmd.OutOrStdout(), result)
+			})(cmd, args)
 		}}
 	prepare.Flags().StringVar(&version, "version", "", "retained content version (defaults to current)")
 	prepare.Flags().BoolVar(&jsonOutput, "json", false, "print JSON including original text")

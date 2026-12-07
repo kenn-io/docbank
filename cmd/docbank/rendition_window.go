@@ -74,12 +74,9 @@ Prints a continuation command when more text remains.`,
 				return usageError(err)
 			}
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = c.Close() }()
-		return runRenditionWindow(cmd, c, options)
+		return oneShot(func(_ context.Context, c *daemonconn.Connection) error {
+			return runRenditionWindow(cmd, c, options)
+		})(cmd, args)
 	}
 	return cmd
 }

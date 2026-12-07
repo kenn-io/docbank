@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/v2"
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -18,13 +19,9 @@ func newMailboxArchiveCommand() *cobra.Command {
 		Use:   "register <archive-id> <description>",
 		Short: "Register an application-independent EML archive identity",
 		Args:  cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			return c.RegisterMailboxArchive(cmd.Context(), store.MailboxArchive{ID: args[0], Description: args[1]})
-		}}
+		RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+			return c.RegisterMailboxArchive(ctx, store.MailboxArchive{ID: c.args[0], Description: c.args[1]})
+		})}
 }
 
 func newMailboxTransferCommand() *cobra.Command {
@@ -41,45 +38,43 @@ message. Output: JSON durable transfer receipt.`,
 			if archive == "" || reference == "" {
 				return store.ErrMailboxInvalid
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			dir, err := c.API().ResolvePath(cmd.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: dest}})
-			if err != nil {
-				return err
-			}
-			source, err := os.Open(args[0])
-			if err != nil {
-				return err
-			}
-			defer func() { _ = source.Close() }()
-			info, err := source.Stat()
-			if err != nil {
-				return err
-			}
-			if !info.Mode().IsRegular() || info.Size() > 128<<20 {
-				return store.ErrMailboxLimit
-			}
-			hash, err := hashMailboxSource(cmd.Context(), source, info.Size())
-			if err != nil {
-				return err
-			}
-			if _, err = source.Seek(0, io.SeekStart); err != nil {
-				return err
-			}
-			request := store.MailboxTransferRequest{ArchiveID: archive, Reference: reference, DestinationID: dir.ID, Name: "message.eml", Settings: settings, SHA256: hash, Size: info.Size()}
-			if cmd.Flags().Changed("if-rev") {
-				if revision < 1 {
-					return store.ErrMailboxInvalid
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				dir, err := c.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: dest}})
+				if err != nil {
+					return err
 				}
-				request.ExpectedRevision = &revision
-			}
-			receipt, err := c.TransferMailboxEML(cmd.Context(), request, source)
-			if err != nil {
-				return err
-			}
-			return json.MarshalWrite(cmd.OutOrStdout(), receipt)
+				source, err := os.Open(args[0])
+				if err != nil {
+					return err
+				}
+				defer func() { _ = source.Close() }()
+				info, err := source.Stat()
+				if err != nil {
+					return err
+				}
+				if !info.Mode().IsRegular() || info.Size() > 128<<20 {
+					return store.ErrMailboxLimit
+				}
+				hash, err := hashMailboxSource(ctx, source, info.Size())
+				if err != nil {
+					return err
+				}
+				if _, err = source.Seek(0, io.SeekStart); err != nil {
+					return err
+				}
+				request := store.MailboxTransferRequest{ArchiveID: archive, Reference: reference, DestinationID: dir.ID, Name: "message.eml", Settings: settings, SHA256: hash, Size: info.Size()}
+				if cmd.Flags().Changed("if-rev") {
+					if revision < 1 {
+						return store.ErrMailboxInvalid
+					}
+					request.ExpectedRevision = &revision
+				}
+				receipt, err := c.TransferMailboxEML(ctx, request, source)
+				if err != nil {
+					return err
+				}
+				return json.MarshalWrite(cmd.OutOrStdout(), receipt)
+			})(cmd, args)
 		}}
 	command.Flags().StringVar(&archive, "archive", "", "registered source archive identity")
 	command.Flags().StringVar(&reference, "reference", "", "stable occurrence reference within the archive")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -23,7 +24,7 @@ var auditVerifyCmd = &cobra.Command{
 	Use:     "verify",
 	Short:   "Replay audit authority and verify every protected blob",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		var expected *api.AuditEvidence
 		if auditVerifyExpected != "" {
 			var err error
@@ -32,30 +33,28 @@ var auditVerifyCmd = &cobra.Command{
 				return err
 			}
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		report, err := c.VerifyAudit(cmd.Context(), expected)
-		if err != nil {
-			return err
-		}
-		if auditVerifyJSON {
-			err = writeAuditJSON(cmd.OutOrStdout(), report)
-		} else {
-			err = writeAuditVerification(cmd.OutOrStdout(), report)
-		}
-		if err != nil {
-			return err
-		}
-		problems := len(report.MetadataProblems) + len(report.Problems)
-		if report.EvidenceCheck != nil {
-			problems += len(report.EvidenceCheck.Problems)
-		}
-		if problems != 0 {
-			return integrityError(fmt.Errorf("audit verification found %d problem(s)", problems))
-		}
-		return nil
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			report, err := c.VerifyAudit(ctx, expected)
+			if err != nil {
+				return err
+			}
+			if auditVerifyJSON {
+				err = writeAuditJSON(cmd.OutOrStdout(), report)
+			} else {
+				err = writeAuditVerification(cmd.OutOrStdout(), report)
+			}
+			if err != nil {
+				return err
+			}
+			problems := len(report.MetadataProblems) + len(report.Problems)
+			if report.EvidenceCheck != nil {
+				problems += len(report.EvidenceCheck.Problems)
+			}
+			if problems != 0 {
+				return integrityError(fmt.Errorf("audit verification found %d problem(s)", problems))
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 

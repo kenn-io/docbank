@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -50,15 +51,13 @@ var peopleListCmd = &cobra.Command{
 		if len(args) == 1 {
 			query = args[0]
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		page, err := c.People(cmd.Context(), query, peopleCursor, peopleLimit)
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), page)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			page, err := c.People(ctx, query, peopleCursor, peopleLimit)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), page)
+		})(cmd, args)
 	},
 }
 
@@ -68,29 +67,25 @@ var peopleShowCmd = &cobra.Command{
 	Use:     "show <person-id>",
 	Short:   "Show one person and its selectors",
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		cursor, err := cmd.Flags().GetString("assertion-cursor")
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		cursor, err := c.cmd.Flags().GetString("assertion-cursor")
 		if err != nil {
 			return fmt.Errorf("reading --assertion-cursor: %w", err)
 		}
-		limit, err := cmd.Flags().GetInt("assertion-limit")
+		limit, err := c.cmd.Flags().GetInt("assertion-limit")
 		if err != nil {
 			return fmt.Errorf("reading --assertion-limit: %w", err)
 		}
-		cookie, err := peopleHiddenCookie(cmd, c)
+		cookie, err := peopleHiddenCookie(c.cmd, c.Connection)
 		if err != nil {
 			return err
 		}
-		person, err := c.PersonPage(cmd.Context(), args[0], api.PersonAssertionPage{Cursor: cursor, Limit: limit, HiddenCookie: cookie})
+		person, err := c.PersonPage(ctx, c.args[0], api.PersonAssertionPage{Cursor: cursor, Limit: limit, HiddenCookie: cookie})
 		if err != nil {
 			return err
 		}
-		return writeCLIJSON(cmd.OutOrStdout(), person)
-	},
+		return writeCLIJSON(c.cmd.OutOrStdout(), person)
+	}),
 }
 
 var peopleCreateCmd = &cobra.Command{
@@ -99,17 +94,13 @@ var peopleCreateCmd = &cobra.Command{
 	Use:     "create <display-name>",
 	Short:   "Create one canonical person",
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		person, err := c.CreatePerson(ctx, c.args[0])
 		if err != nil {
 			return err
 		}
-		person, err := c.CreatePerson(cmd.Context(), args[0])
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), person)
-	},
+		return writeCLIJSON(c.cmd.OutOrStdout(), person)
+	}),
 }
 
 var peopleRenameCmd = &cobra.Command{
@@ -122,15 +113,13 @@ var peopleRenameCmd = &cobra.Command{
 		if err := requirePeopleRevision(); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		person, err := c.RenamePerson(cmd.Context(), args[0], peopleRevision, args[1])
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), person)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			person, err := c.RenamePerson(ctx, args[0], peopleRevision, args[1])
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), person)
+		})(cmd, args)
 	},
 }
 
@@ -144,15 +133,13 @@ var peopleRetireCmd = &cobra.Command{
 		if err := requirePeopleRevision(); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		person, err := c.RetirePerson(cmd.Context(), args[0], peopleRevision)
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), person)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			person, err := c.RetirePerson(ctx, args[0], peopleRevision)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), person)
+		})(cmd, args)
 	},
 }
 
@@ -177,17 +164,15 @@ var peopleMergeCmd = &cobra.Command{
 				return fmt.Errorf("writing merge operation ID: %w", err)
 			}
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		receipt, err := c.MergePerson(cmd.Context(), args[0], peopleRevision, api.MergePersonRequest{
-			AbsorbedPersonID: args[1], AbsorbedRevision: peopleAbsorbedRevision, OperationID: operationID,
-		})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			receipt, err := c.MergePerson(ctx, args[0], peopleRevision, api.MergePersonRequest{
+				AbsorbedPersonID: args[1], AbsorbedRevision: peopleAbsorbedRevision, OperationID: operationID,
+			})
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		})(cmd, args)
 	},
 }
 
@@ -226,22 +211,20 @@ list_package_custodians.`,
 				return fmt.Errorf("writing split operation ID: %w", err)
 			}
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		cookie, err := peopleHiddenCookie(cmd, c)
-		if err != nil {
-			return err
-		}
-		receipt, err := c.SplitPerson(cmd.Context(), args[0], peopleRevision, api.SplitPersonRequest{
-			OperationID: operationID, DisplayName: peopleDisplayName, IdentityIDs: peopleIdentityIDs,
-			AssertionIDs: peopleAssertionIDs, AssignmentIDs: peopleAssignmentIDs, ExternalIdentities: external,
-		}, cookie)
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			cookie, err := peopleHiddenCookie(cmd, c)
+			if err != nil {
+				return err
+			}
+			receipt, err := c.SplitPerson(ctx, args[0], peopleRevision, api.SplitPersonRequest{
+				OperationID: operationID, DisplayName: peopleDisplayName, IdentityIDs: peopleIdentityIDs,
+				AssertionIDs: peopleAssertionIDs, AssignmentIDs: peopleAssignmentIDs, ExternalIdentities: external,
+			}, cookie)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		})(cmd, args)
 	},
 }
 

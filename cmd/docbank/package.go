@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -82,21 +83,19 @@ var packagePreflightCmd = &cobra.Command{
 			return err
 		}
 		request.SourceKind, request.SourceRef = "root", reference
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		result, err := c.API().CreatePackagePreflight(cmd.Context(), &apiclient.CreatePackagePreflightRequestOptions{Body: &request})
-		if err != nil {
-			return err
-		}
-		if packagePreflightJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), result)
-		}
-		if _, err = fmt.Fprintf(cmd.OutOrStdout(), "preflight %s: %d records, %d pages, blocking=%t\n", result.PreflightID, result.Records, result.Pages, result.Blocking); err != nil {
-			return fmt.Errorf("writing package preflight: %w", err)
-		}
-		return nil
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			result, err := c.API().CreatePackagePreflight(ctx, &apiclient.CreatePackagePreflightRequestOptions{Body: &request})
+			if err != nil {
+				return err
+			}
+			if packagePreflightJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), result)
+			}
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "preflight %s: %d records, %d pages, blocking=%t\n", result.PreflightID, result.Records, result.Pages, result.Blocking); err != nil {
+				return fmt.Errorf("writing package preflight: %w", err)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -117,19 +116,17 @@ or import cancel <operation-id> to request cancellation.`,
 		if operation == "" {
 			operation = uuid.New().String()
 		}
-		client, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		result, err := client.API().CreatePackageImport(cmd.Context(), &apiclient.CreatePackageImportRequestOptions{Body: &api.PackageImportRequest{
-			PreflightID: args[0], Into: packageImportInto, Name: packageImportName,
-			Party: packageImportParty, OperationID: operation,
-			AcceptPartial: packageImportPartial, IndexSuppliedText: packageImportSuppliedText,
-		}})
-		if err != nil {
-			return err
-		}
-		return writePackageImport(cmd, result)
+		return oneShot(func(ctx context.Context, client *daemonconn.Connection) error {
+			result, err := client.API().CreatePackageImport(ctx, &apiclient.CreatePackageImportRequestOptions{Body: &api.PackageImportRequest{
+				PreflightID: args[0], Into: packageImportInto, Name: packageImportName,
+				Party: packageImportParty, OperationID: operation,
+				AcceptPartial: packageImportPartial, IndexSuppliedText: packageImportSuppliedText,
+			}})
+			if err != nil {
+				return err
+			}
+			return writePackageImport(cmd, result)
+		})(cmd, args)
 	},
 }
 
@@ -139,21 +136,20 @@ var packageImportStatusCmd = &cobra.Command{
 	Short:   "Read load-file import progress",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
+		// Parsed before the command connects, so a mistyped ID starts no daemon.
 		operation, err := uuid.Parse(args[0])
 		if err != nil {
 			return usageError(errors.New("operation ID must be a UUID"))
 		}
-		result, err := client.API().ReadPackageImport(cmd.Context(), &apiclient.ReadPackageImportRequestOptions{
-			PathParams: &apiclient.ReadPackageImportPath{OperationID: operation},
-		})
-		if err != nil {
-			return err
-		}
-		return writePackageImport(cmd, result)
+		return oneShot(func(ctx context.Context, c daemonCall) error {
+			result, err := c.API().ReadPackageImport(ctx, &apiclient.ReadPackageImportRequestOptions{
+				PathParams: &apiclient.ReadPackageImportPath{OperationID: operation},
+			})
+			if err != nil {
+				return err
+			}
+			return writePackageImport(c.cmd, result)
+		})(cmd, args)
 	},
 }
 
@@ -163,21 +159,20 @@ var packageImportCancelCmd = &cobra.Command{
 	Short:   "Cancel a queued or running load-file import",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
+		// Parsed before the command connects, so a mistyped ID starts no daemon.
 		operation, err := uuid.Parse(args[0])
 		if err != nil {
 			return usageError(errors.New("operation ID must be a UUID"))
 		}
-		result, err := client.API().CancelPackageImport(cmd.Context(), &apiclient.CancelPackageImportRequestOptions{
-			PathParams: &apiclient.CancelPackageImportPath{OperationID: operation},
-		})
-		if err != nil {
-			return err
-		}
-		return writePackageImport(cmd, result)
+		return oneShot(func(ctx context.Context, c daemonCall) error {
+			result, err := c.API().CancelPackageImport(ctx, &apiclient.CancelPackageImportRequestOptions{
+				PathParams: &apiclient.CancelPackageImportPath{OperationID: operation},
+			})
+			if err != nil {
+				return err
+			}
+			return writePackageImport(c.cmd, result)
+		})(cmd, args)
 	},
 }
 
@@ -186,7 +181,7 @@ var packageExportCmd = &cobra.Command{
 	Use:     "export <snapshot-id> <local-file>",
 	Short:   "Build and download a verified load-file export",
 	Args:    cobra.ExactArgs(2),
-	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if packageExportProfile == "" {
 			return usageError(errors.New("--profile is required"))
 		}
@@ -209,35 +204,33 @@ var packageExportCmd = &cobra.Command{
 		if inside {
 			return usageError(errors.New("export destination must be outside the Docbank data directory"))
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		staging, err := makePrivateStagingDirAt(filepath.Dir(destination), "docbank-package-export-")
-		if err != nil {
-			return err
-		}
-		defer func() { retErr = errors.Join(retErr, staging.removeAll()) }()
-		file, stagedPath, err := staging.createFile(filepath.Base(destination))
-		if err != nil {
-			return err
-		}
-		receipt, exportErr := connection.CreatePackageExport(cmd.Context(), api.PackageExportRequest{
-			SnapshotID: snapshot.String(), ProfileID: packageExportProfile,
-			SourcePackageID: packageExportSourcePackage, BatesAllocationID: packageExportBatesAllocation,
-		}, file)
-		if err := errors.Join(exportErr, file.Sync(), file.Close()); err != nil {
-			return err
-		}
-		if err := publishGetFile(stagedPath, destination, packageExportOverwrite); err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · %d records · %d pages · SHA-256 %s\n",
-			destination, receipt.Records, receipt.Pages, receipt.ArchiveSHA256)
-		if err != nil {
-			return fmt.Errorf("writing package export receipt: %w", err)
-		}
-		return nil
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) (retErr error) {
+			staging, err := makePrivateStagingDirAt(filepath.Dir(destination), "docbank-package-export-")
+			if err != nil {
+				return err
+			}
+			defer func() { retErr = errors.Join(retErr, staging.removeAll()) }()
+			file, stagedPath, err := staging.createFile(filepath.Base(destination))
+			if err != nil {
+				return err
+			}
+			receipt, exportErr := connection.CreatePackageExport(ctx, api.PackageExportRequest{
+				SnapshotID: snapshot.String(), ProfileID: packageExportProfile,
+				SourcePackageID: packageExportSourcePackage, BatesAllocationID: packageExportBatesAllocation,
+			}, file)
+			if err := errors.Join(exportErr, file.Sync(), file.Close()); err != nil {
+				return err
+			}
+			if err := publishGetFile(stagedPath, destination, packageExportOverwrite); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · %d records · %d pages · SHA-256 %s\n",
+				destination, receipt.Records, receipt.Pages, receipt.ArchiveSHA256)
+			if err != nil {
+				return fmt.Errorf("writing package export receipt: %w", err)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -246,36 +239,34 @@ var packageListCmd = &cobra.Command{
 	Use:     "list",
 	Short:   "List received and produced load-file packages",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := validatePackageReadLimit(packageReadLimit); err != nil {
 			return usageError(err)
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		query := &apiclient.ListPackagesQuery{Limit: new(int64(packageReadLimit))}
-		if packageListDirection != "" {
-			direction := apiclient.ListPackagesQueryDirection(packageListDirection)
-			query.Direction = &direction
-		}
-		if packageListAfter != "" {
-			query.After = &packageListAfter
-		}
-		page, err := connection.API().ListPackages(cmd.Context(), &apiclient.ListPackagesRequestOptions{Query: query})
-		if err != nil {
-			return err
-		}
-		if packageReadJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), page)
-		}
-		for _, item := range page.Items {
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%d documents\t%d pages\n",
-				item.PackageID, item.Direction, item.State, item.PackageName, item.MemberCount, item.PageCount); err != nil {
-				return fmt.Errorf("writing package list: %w", err)
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			query := &apiclient.ListPackagesQuery{Limit: new(int64(packageReadLimit))}
+			if packageListDirection != "" {
+				direction := apiclient.ListPackagesQueryDirection(packageListDirection)
+				query.Direction = &direction
 			}
-		}
-		return nil
+			if packageListAfter != "" {
+				query.After = &packageListAfter
+			}
+			page, err := connection.API().ListPackages(ctx, &apiclient.ListPackagesRequestOptions{Query: query})
+			if err != nil {
+				return err
+			}
+			if packageReadJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), page)
+			}
+			for _, item := range page.Items {
+				if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%d documents\t%d pages\n",
+					item.PackageID, item.Direction, item.State, item.PackageName, item.MemberCount, item.PageCount); err != nil {
+					return fmt.Errorf("writing package list: %w", err)
+				}
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -288,25 +279,23 @@ var packageShowCmd = &cobra.Command{
 		if _, err := uuid.Parse(args[0]); err != nil {
 			return usageError(errors.New("package ID must be a UUID"))
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		result, err := connection.API().GetPackage(cmd.Context(), &apiclient.GetPackageRequestOptions{
-			PathParams: &apiclient.GetPackagePath{PackageID: args[0]},
-		})
-		if err != nil {
-			return err
-		}
-		if packageReadJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), result)
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · %s · %s · %d documents · %d pages\n",
-			result.PackageName, result.Direction, result.State, result.MemberCount, result.PageCount)
-		if err != nil {
-			return fmt.Errorf("writing package: %w", err)
-		}
-		return nil
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			result, err := connection.API().GetPackage(ctx, &apiclient.GetPackageRequestOptions{
+				PathParams: &apiclient.GetPackagePath{PackageID: args[0]},
+			})
+			if err != nil {
+				return err
+			}
+			if packageReadJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), result)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · %s · %s · %d documents · %d pages\n",
+				result.PackageName, result.Direction, result.State, result.MemberCount, result.PageCount)
+			if err != nil {
+				return fmt.Errorf("writing package: %w", err)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -322,26 +311,24 @@ var packageMembersCmd = &cobra.Command{
 		if err := validatePackageReadLimit(packageReadLimit); err != nil {
 			return usageError(err)
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		page, err := connection.API().ListPackageMembers(cmd.Context(), &apiclient.ListPackageMembersRequestOptions{
-			PathParams: &apiclient.ListPackageMembersPath{PackageID: args[0]},
-			Query:      &apiclient.ListPackageMembersQuery{AfterOrdinal: new(int64(packageReadAfterOrdinal)), Limit: new(int64(packageReadLimit))},
-		})
-		if err != nil {
-			return err
-		}
-		if packageReadJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), page)
-		}
-		for _, item := range page.Items {
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%d\t%s\t%s\t%s\n", item.Ordinal, item.RowID, item.DocumentKind, strconv.QuoteToASCII(item.DisplayName)); err != nil {
-				return fmt.Errorf("writing package members: %w", err)
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			page, err := connection.API().ListPackageMembers(ctx, &apiclient.ListPackageMembersRequestOptions{
+				PathParams: &apiclient.ListPackageMembersPath{PackageID: args[0]},
+				Query:      &apiclient.ListPackageMembersQuery{AfterOrdinal: new(int64(packageReadAfterOrdinal)), Limit: new(int64(packageReadLimit))},
+			})
+			if err != nil {
+				return err
 			}
-		}
-		return nil
+			if packageReadJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), page)
+			}
+			for _, item := range page.Items {
+				if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%d\t%s\t%s\t%s\n", item.Ordinal, item.RowID, item.DocumentKind, strconv.QuoteToASCII(item.DisplayName)); err != nil {
+					return fmt.Errorf("writing package members: %w", err)
+				}
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -354,24 +341,22 @@ var packageRecordCmd = &cobra.Command{
 		if _, err := uuid.Parse(args[0]); err != nil {
 			return usageError(errors.New("package ID must be a UUID"))
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		result, err := connection.API().GetPackageRecord(cmd.Context(), &apiclient.GetPackageRecordRequestOptions{
-			PathParams: &apiclient.GetPackageRecordPath{PackageID: args[0], RowID: args[1]},
-		})
-		if err != nil {
-			return err
-		}
-		if packageReadJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), result)
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s row %d · %s\n%s\n", strconv.QuoteToASCII(result.LoadFile), result.RowOrdinal, result.RowID, strconv.QuoteToASCII(string(result.RawJSON)))
-		if err != nil {
-			return fmt.Errorf("writing package record: %w", err)
-		}
-		return nil
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			result, err := connection.API().GetPackageRecord(ctx, &apiclient.GetPackageRecordRequestOptions{
+				PathParams: &apiclient.GetPackageRecordPath{PackageID: args[0], RowID: args[1]},
+			})
+			if err != nil {
+				return err
+			}
+			if packageReadJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), result)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s row %d · %s\n%s\n", strconv.QuoteToASCII(result.LoadFile), result.RowOrdinal, result.RowID, strconv.QuoteToASCII(string(result.RawJSON)))
+			if err != nil {
+				return fmt.Errorf("writing package record: %w", err)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 

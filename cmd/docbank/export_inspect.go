@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -21,19 +22,17 @@ func newExportShowPlanCommand() *cobra.Command {
 		if err := validateExportID("plan ID", args[0]); err != nil {
 			return err
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		plan, err := connection.API().GetExportPlan(cmd.Context(),
-			&apiclient.GetExportPlanRequestOptions{PathParams: &apiclient.GetExportPlanPath{ID: args[0]}})
-		if err != nil {
-			return err
-		}
-		if exportJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), plan)
-		}
-		return writeExportPlanHeader(cmd.OutOrStdout(), *plan)
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			plan, err := connection.API().GetExportPlan(ctx,
+				&apiclient.GetExportPlanRequestOptions{PathParams: &apiclient.GetExportPlanPath{ID: args[0]}})
+			if err != nil {
+				return err
+			}
+			if exportJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), plan)
+			}
+			return writeExportPlanHeader(cmd.OutOrStdout(), *plan)
+		})(cmd, args)
 	}
 	return cmd
 }
@@ -55,22 +54,20 @@ func newExportProblemsCommand() *cobra.Command {
 		if after < 0 || after > bundle.MaxOutputProblems {
 			return usageError(fmt.Errorf("after must be 0–%d", bundle.MaxOutputProblems))
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		page, err := connection.API().GetExportOutputProblems(cmd.Context(),
-			&apiclient.GetExportOutputProblemsRequestOptions{
-				PathParams: &apiclient.GetExportOutputProblemsPath{ID: args[0]},
-				Query:      &apiclient.GetExportOutputProblemsQuery{After: new(after)},
-			})
-		if err != nil {
-			return err
-		}
-		if exportJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), page)
-		}
-		return writeExportProblems(cmd.OutOrStdout(), *page)
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			page, err := connection.API().GetExportOutputProblems(ctx,
+				&apiclient.GetExportOutputProblemsRequestOptions{
+					PathParams: &apiclient.GetExportOutputProblemsPath{ID: args[0]},
+					Query:      &apiclient.GetExportOutputProblemsQuery{After: new(after)},
+				})
+			if err != nil {
+				return err
+			}
+			if exportJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), page)
+			}
+			return writeExportProblems(cmd.OutOrStdout(), *page)
+		})(cmd, args)
 	}
 	return cmd
 }

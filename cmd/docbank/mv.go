@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -47,33 +48,31 @@ reorganization plan atomically when several nodes need to move together.`,
 		if !strings.HasPrefix(args[1], "/") {
 			return usageError(errors.New("move destination must be an absolute virtual path"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		var moved *api.Node
-		if source.isID() {
-			current, resolveErr := source.resolve(cmd.Context(), c)
-			if resolveErr != nil {
-				return resolveErr
-			}
-			movedValue, moveErr := c.MoveToPath(
-				cmd.Context(), current.ID, current.Revision, args[1],
-			)
-			moved, err = &movedValue, moveErr
-		} else {
-			moved, err = c.API().MovePath(cmd.Context(), &apiclient.MovePathRequestOptions{Body: &apiclient.MovePathBody{SrcPath: source.path, DestPath: args[1]}})
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			var moved *api.Node
+			if source.isID() {
+				current, resolveErr := source.resolve(ctx, c)
+				if resolveErr != nil {
+					return resolveErr
+				}
+				movedValue, moveErr := c.MoveToPath(
+					ctx, current.ID, current.Revision, args[1],
+				)
+				moved, err = &movedValue, moveErr
+			} else {
+				moved, err = c.API().MovePath(ctx, &apiclient.MovePathRequestOptions{Body: &apiclient.MovePathBody{SrcPath: source.path, DestPath: args[1]}})
 
-		}
-		if err != nil {
-			return err
-		}
-		if mvJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), moved)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "moved [%s] %s\n",
-			formatNodeSelector(moved.ID), moved.Path)
-		return nil
+			}
+			if err != nil {
+				return err
+			}
+			if mvJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), moved)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "moved [%s] %s\n",
+				formatNodeSelector(moved.ID), moved.Path)
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -95,42 +94,40 @@ directory that another item moves in the same transaction.`,
 		if err != nil {
 			return usageError(err)
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		moves := make([]api.BatchMoveItem, len(plan.Moves))
-		for index, item := range plan.Moves {
-			selector, parseErr := parseNodeSelector(item.Source)
-			if parseErr != nil {
-				return fmt.Errorf("move %d source: %w", index, parseErr)
-			}
-			move := api.BatchMoveItem{DestinationPath: item.Destination}
-			if selector.isID() {
-				node, resolveErr := selector.resolve(cmd.Context(), c)
-				if resolveErr != nil {
-					return resolveErr
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			moves := make([]api.BatchMoveItem, len(plan.Moves))
+			for index, item := range plan.Moves {
+				selector, parseErr := parseNodeSelector(item.Source)
+				if parseErr != nil {
+					return fmt.Errorf("move %d source: %w", index, parseErr)
 				}
-				move.NodeID, move.Revision = node.ID, node.Revision
-			} else {
-				move.SourcePath = selector.path
+				move := api.BatchMoveItem{DestinationPath: item.Destination}
+				if selector.isID() {
+					node, resolveErr := selector.resolve(ctx, c)
+					if resolveErr != nil {
+						return resolveErr
+					}
+					move.NodeID, move.Revision = node.ID, node.Revision
+				} else {
+					move.SourcePath = selector.path
+				}
+				moves[index] = move
 			}
-			moves[index] = move
-		}
-		report, err := c.BatchMove(cmd.Context(), moves)
-		if err != nil {
-			return err
-		}
-		if mvJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), report)
-		}
-		for _, receipt := range report.Items {
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "moved [%s] %q -> %q\n",
-				formatNodeSelector(receipt.Node.ID), receipt.FromPath, receipt.Node.Path); err != nil {
-				return fmt.Errorf("writing batch move receipt: %w", err)
+			report, err := c.BatchMove(ctx, moves)
+			if err != nil {
+				return err
 			}
-		}
-		return nil
+			if mvJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), report)
+			}
+			for _, receipt := range report.Items {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "moved [%s] %q -> %q\n",
+					formatNodeSelector(receipt.Node.ID), receipt.FromPath, receipt.Node.Path); err != nil {
+					return fmt.Errorf("writing batch move receipt: %w", err)
+				}
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 

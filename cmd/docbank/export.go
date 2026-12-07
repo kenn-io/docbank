@@ -50,7 +50,7 @@ var exportPreviewCmd = &cobra.Command{
 	Use:     "preview --request selection.json",
 	Short:   "Review up to 1,000 original versions or 16 rendered photos",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		request, err := readExportRequest(exportRequestPath)
 		if err != nil {
 			return err
@@ -63,55 +63,53 @@ var exportPreviewCmd = &cobra.Command{
 		if request.PhotoRender != nil {
 			role = "photo_rendered"
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		var cookie string
-		unlock := func() error {
-			passcode, err := readPhotoPasscode(cmd, bufio.NewReaderSize(cmd.InOrStdin(), 2048), "Hidden photos passcode")
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			var cookie string
+			unlock := func() error {
+				passcode, err := readPhotoPasscode(cmd, bufio.NewReaderSize(cmd.InOrStdin(), 2048), "Hidden photos passcode")
+				if err != nil {
+					return err
+				}
+				_, cookie, err = connection.PhotoHidden(ctx, "unlock", passcode, "")
+				return err
+			}
+			withCookie := func(_ context.Context, r *http.Request) error {
+				if cookie != "" {
+					r.Header.Set("Cookie", cookie)
+				}
+				return nil
+			}
+			if request.Photos != nil && request.Photos.Hidden {
+				if err := unlock(); err != nil {
+					return err
+				}
+			}
+			source, err := connection.API().CreateExportSource(ctx,
+				&apiclient.CreateExportSourceRequestOptions{Body: &bundle.SourceRequest{
+					OperationID: request.SourceOperationID, Kind: kind, Members: request.Members, Photos: request.Photos,
+				}}, withCookie)
 			if err != nil {
 				return err
 			}
-			_, cookie, err = connection.PhotoHidden(cmd.Context(), "unlock", passcode, "")
-			return err
-		}
-		withCookie := func(_ context.Context, r *http.Request) error {
-			if cookie != "" {
-				r.Header.Set("Cookie", cookie)
+			planRequest := &apiclient.CreateExportPlanRequestOptions{Body: &bundle.PlanRequest{
+				OperationID: request.PlanOperationID, SourceID: source.ID,
+				MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: role}}, PhotoRender: request.PhotoRender,
+			}}
+			plan, err := connection.API().CreateExportPlan(ctx, planRequest, withCookie)
+			if request.PhotoRender != nil && cookie == "" && errors.Is(err, store.ErrHiddenLocked) {
+				if err := unlock(); err != nil {
+					return err
+				}
+				plan, err = connection.API().CreateExportPlan(ctx, planRequest, withCookie)
 			}
-			return nil
-		}
-		if request.Photos != nil && request.Photos.Hidden {
-			if err := unlock(); err != nil {
+			if err != nil {
 				return err
 			}
-		}
-		source, err := connection.API().CreateExportSource(cmd.Context(),
-			&apiclient.CreateExportSourceRequestOptions{Body: &bundle.SourceRequest{
-				OperationID: request.SourceOperationID, Kind: kind, Members: request.Members, Photos: request.Photos,
-			}}, withCookie)
-		if err != nil {
-			return err
-		}
-		planRequest := &apiclient.CreateExportPlanRequestOptions{Body: &bundle.PlanRequest{
-			OperationID: request.PlanOperationID, SourceID: source.ID,
-			MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: role}}, PhotoRender: request.PhotoRender,
-		}}
-		plan, err := connection.API().CreateExportPlan(cmd.Context(), planRequest, withCookie)
-		if request.PhotoRender != nil && cookie == "" && errors.Is(err, store.ErrHiddenLocked) {
-			if err := unlock(); err != nil {
-				return err
+			if exportJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), plan)
 			}
-			plan, err = connection.API().CreateExportPlan(cmd.Context(), planRequest, withCookie)
-		}
-		if err != nil {
-			return err
-		}
-		if exportJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), plan)
-		}
-		return writeExportPreview(cmd.OutOrStdout(), *plan)
+			return writeExportPreview(cmd.OutOrStdout(), *plan)
+		})(cmd, args)
 	},
 }
 
@@ -149,18 +147,16 @@ var exportStartCmd = &cobra.Command{
 			return usageError(errors.New(
 				"--fingerprint must be 64 lowercase hexadecimal characters"))
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		job, err := connection.API().CreateExportJob(cmd.Context(),
-			&apiclient.CreateExportJobRequestOptions{Body: &bundle.JobRequest{
-				OperationID: exportOperationID, PlanID: args[0], Fingerprint: exportFingerprint,
-			}})
-		if err != nil {
-			return err
-		}
-		return writeExportJob(cmd, *job)
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			job, err := connection.API().CreateExportJob(ctx,
+				&apiclient.CreateExportJobRequestOptions{Body: &bundle.JobRequest{
+					OperationID: exportOperationID, PlanID: args[0], Fingerprint: exportFingerprint,
+				}})
+			if err != nil {
+				return err
+			}
+			return writeExportJob(cmd, *job)
+		})(cmd, args)
 	},
 }
 
@@ -173,18 +169,16 @@ var exportStatusCmd = &cobra.Command{
 		if err := validateExportID("job ID", args[0]); err != nil {
 			return err
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		job, err := connection.API().GetExportJob(cmd.Context(),
-			&apiclient.GetExportJobRequestOptions{
-				PathParams: &apiclient.GetExportJobPath{ID: args[0]},
-			})
-		if err != nil {
-			return err
-		}
-		return writeExportJob(cmd, *job)
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			job, err := connection.API().GetExportJob(ctx,
+				&apiclient.GetExportJobRequestOptions{
+					PathParams: &apiclient.GetExportJobPath{ID: args[0]},
+				})
+			if err != nil {
+				return err
+			}
+			return writeExportJob(cmd, *job)
+		})(cmd, args)
 	},
 }
 
@@ -197,29 +191,27 @@ var exportCancelCmd = &cobra.Command{
 		if err := validateExportID("job ID", args[0]); err != nil {
 			return err
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		_, err = connection.API().CancelExportJob(cmd.Context(),
-			&apiclient.CancelExportJobRequestOptions{
-				PathParams: &apiclient.CancelExportJobPath{ID: args[0]},
-				Body:       &apiclient.CancelExportJobBody{},
-			})
-		if err != nil {
-			return err
-		}
-		if exportJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), struct {
-				JobID    string `json:"job_id"`
-				Accepted bool   `json:"accepted"`
-			}{args[0], true})
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "cancellation request accepted for %s\n", args[0])
-		if err != nil {
-			return fmt.Errorf("writing export cancellation result: %w", err)
-		}
-		return nil
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			_, err := connection.API().CancelExportJob(ctx,
+				&apiclient.CancelExportJobRequestOptions{
+					PathParams: &apiclient.CancelExportJobPath{ID: args[0]},
+					Body:       &apiclient.CancelExportJobBody{},
+				})
+			if err != nil {
+				return err
+			}
+			if exportJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), struct {
+					JobID    string `json:"job_id"`
+					Accepted bool   `json:"accepted"`
+				}{args[0], true})
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "cancellation request accepted for %s\n", args[0])
+			if err != nil {
+				return fmt.Errorf("writing export cancellation result: %w", err)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -236,29 +228,27 @@ two minutes.`,
 		if err := validateExportID("job ID", args[0]); err != nil {
 			return err
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if _, err = connection.API().ReleaseExportJob(cmd.Context(),
-			&apiclient.ReleaseExportJobRequestOptions{
-				PathParams: &apiclient.ReleaseExportJobPath{ID: args[0]},
-			}); err != nil {
-			return err
-		}
-		if exportJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), struct {
-				JobID    string `json:"job_id"`
-				Released bool   `json:"released"`
-			}{args[0], true})
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(),
-			"released export %s and its retained archive; the local download is unchanged\n",
-			args[0])
-		if err != nil {
-			return fmt.Errorf("writing export release result: %w", err)
-		}
-		return nil
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			if _, err := connection.API().ReleaseExportJob(ctx,
+				&apiclient.ReleaseExportJobRequestOptions{
+					PathParams: &apiclient.ReleaseExportJobPath{ID: args[0]},
+				}); err != nil {
+				return err
+			}
+			if exportJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), struct {
+					JobID    string `json:"job_id"`
+					Released bool   `json:"released"`
+				}{args[0], true})
+			}
+			_, err := fmt.Fprintf(cmd.OutOrStdout(),
+				"released export %s and its retained archive; the local download is unchanged\n",
+				args[0])
+			if err != nil {
+				return fmt.Errorf("writing export release result: %w", err)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 

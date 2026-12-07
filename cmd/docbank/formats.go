@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"text/tabwriter"
@@ -28,61 +29,59 @@ States: qualified, unqualified, unsupported, not_applicable.`,
 	Use:     "formats",
 	Short:   "Report per-format capability coverage",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if formatsFormat != "" && formatsExtension != "" {
 			return usageError(errors.New("exactly one of --format or --extension may be set"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		response, err := c.FormatCapabilities(
-			cmd.Context(), formatsFamily, formatsFormat, formatsExtension)
-		if err != nil {
-			return err
-		}
-		if formatsJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), response)
-		}
-		writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		if len(response.Formats) != 0 {
-			_, _ = fmt.Fprintln(writer, "FORMAT\tCAPABILITY\tSTATE\tREASON")
-			for _, format := range response.Formats {
-				for _, capability := range document.AllCapabilityKeys() {
-					state := format.Capabilities[capability]
-					reason := state.Note
-					if reason == "" {
-						reason = state.Evidence
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			response, err := c.FormatCapabilities(
+				ctx, formatsFamily, formatsFormat, formatsExtension)
+			if err != nil {
+				return err
+			}
+			if formatsJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), response)
+			}
+			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			if len(response.Formats) != 0 {
+				_, _ = fmt.Fprintln(writer, "FORMAT\tCAPABILITY\tSTATE\tREASON")
+				for _, format := range response.Formats {
+					for _, capability := range document.AllCapabilityKeys() {
+						state := format.Capabilities[capability]
+						reason := state.Note
+						if reason == "" {
+							reason = state.Evidence
+						}
+						if reason == "" {
+							reason = "-"
+						}
+						_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n",
+							format.ID, capability, state.State, reason)
 					}
-					if reason == "" {
-						reason = "-"
-					}
-					_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n",
-						format.ID, capability, state.State, reason)
 				}
 			}
-		}
-		if len(response.Formats) == 0 && response.Lookup != nil {
-			_, _ = fmt.Fprintln(writer, "QUERY\tMATCH\tDETAIL")
-			lookup := response.Lookup
-			switch lookup.Match {
-			case document.FormatLookupFormat:
-				detail := fmt.Sprintf("Matched %s.", lookup.Format.ID)
-				if formatsFamily != "" && lookup.Format.QueryFamily != formatsFamily {
-					detail = fmt.Sprintf("Matched %s in family %s; excluded by --family %s.",
-						lookup.Format.ID, lookup.Format.QueryFamily, formatsFamily)
+			if len(response.Formats) == 0 && response.Lookup != nil {
+				_, _ = fmt.Fprintln(writer, "QUERY\tMATCH\tDETAIL")
+				lookup := response.Lookup
+				switch lookup.Match {
+				case document.FormatLookupFormat:
+					detail := fmt.Sprintf("Matched %s.", lookup.Format.ID)
+					if formatsFamily != "" && lookup.Format.QueryFamily != formatsFamily {
+						detail = fmt.Sprintf("Matched %s in family %s; excluded by --family %s.",
+							lookup.Format.ID, lookup.Format.QueryFamily, formatsFamily)
+					}
+					_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\n", lookup.Query, lookup.Match, detail)
+				case document.FormatLookupPending:
+					_, _ = fmt.Fprintf(writer, "%s\t%s\t%s: %s\n",
+						lookup.Query, lookup.Match,
+						lookup.Pending.Label, lookup.Pending.Note)
+				case document.FormatLookupUnknown:
+					_, _ = fmt.Fprintf(writer, "%s\t%s\tNo catalog or pending format matched.\n",
+						lookup.Query, lookup.Match)
 				}
-				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\n", lookup.Query, lookup.Match, detail)
-			case document.FormatLookupPending:
-				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s: %s\n",
-					lookup.Query, lookup.Match,
-					lookup.Pending.Label, lookup.Pending.Note)
-			case document.FormatLookupUnknown:
-				_, _ = fmt.Fprintf(writer, "%s\t%s\tNo catalog or pending format matched.\n",
-					lookup.Query, lookup.Match)
 			}
-		}
-		return writer.Flush()
+			return writer.Flush()
+		})(cmd, args)
 	},
 }
 
