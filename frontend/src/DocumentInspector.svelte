@@ -355,7 +355,12 @@
                 value: snapshot?.content_version_id ?? node?.current_version_id,
                 copy: true,
               },
-              { label: "SHA-256", value: snapshot?.blob_hash ?? node?.blob_hash, copy: true },
+              {
+                label: "SHA-256",
+                value: snapshot?.blob_hash ?? node?.blob_hash,
+                copy: true,
+                wrap: true,
+              },
             ]
           : []),
         { label: "ID", value: snapshot?.node_id ?? node?.id, copy: true },

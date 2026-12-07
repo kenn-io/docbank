@@ -260,7 +260,7 @@
   <div class="hash">
     <dt>{label}</dt>
     <dd>
-      <CopyValue {value} label={copyLabel} />
+      <CopyValue {value} label={copyLabel} wrap />
     </dd>
   </div>
 {/snippet}

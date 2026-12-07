@@ -52,7 +52,7 @@
       ? [
           { label: "Vault ID", value: evidence.vault_id, copy: true },
           { label: "Lineage ID", value: evidence.lineage_id, copy: true },
-          { label: "Allocation head", value: evidence.allocation_head, copy: true },
+          { label: "Allocation head", value: evidence.allocation_head, copy: true, wrap: true },
           { label: "Allocations", value: evidence.allocation_entry_count },
           { label: "Sequence", value: evidence.operation_sequence_high_water },
         ]
@@ -152,7 +152,7 @@
                 facts={[
                   { label: "Scope", value: scope.id, copy: true },
                   { label: "Entries", value: scope.entry_count },
-                  { label: "Chain head", value: scope.chain_head, copy: true },
+                  { label: "Chain head", value: scope.chain_head, copy: true, wrap: true },
                 ]}
               />
             {/each}

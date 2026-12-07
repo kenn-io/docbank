@@ -4,6 +4,7 @@
     value: string | number | undefined | null;
     copy?: boolean;
     mono?: boolean;
+    wrap?: boolean;
   };
 </script>
 
@@ -21,6 +22,7 @@
             label={fact.label}
             value={String(fact.value)}
             mono={fact.mono ?? true}
+            wrap={fact.wrap ?? false}
           />{:else}{fact.value}{/if}
       </dd>
     </div>

@@ -188,7 +188,7 @@
             <div class="identity">
               <dt>Event</dt>
               <dd>
-                <CopyValue value={selectedEvent.id} label="event ID" />
+                <CopyValue value={selectedEvent.id} wrap label="event ID" />
               </dd>
             </div>
             <div class="identity">
@@ -282,7 +282,7 @@
               <div class="identity">
                 <dt>Baseline</dt>
                 <dd>
-                  <CopyValue value={selectedEvent.baseline_digest} label="baseline digest" />
+                  <CopyValue value={selectedEvent.baseline_digest} wrap label="baseline digest" />
                 </dd>
               </div>
             {/if}
@@ -315,6 +315,7 @@
                     <dd>
                       <CopyValue
                         value={selectedEvent.attachment.identity.provenance_id}
+                        wrap
                         label="provenance ID"
                       />
                     </dd>

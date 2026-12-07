@@ -155,7 +155,7 @@
   function facts(version: ContentVersion) {
     return [
       { label: "Version ID", value: version.id, copy: true },
-      { label: "SHA-256", value: version.blob_hash, copy: true },
+      { label: "SHA-256", value: version.blob_hash, copy: true, wrap: true },
       { label: "Type", value: version.mime_type || "application/octet-stream" },
       { label: "Restored from", value: version.source_version_id, copy: true },
       { label: "Operation ID", value: version.introduced_operation_id, copy: true },

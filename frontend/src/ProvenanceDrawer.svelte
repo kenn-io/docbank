@@ -133,7 +133,7 @@
                 </div>
                 <div>
                   <dt>Record hash</dt>
-                  <dd><CopyValue value={fact.identity} label="record hash" /></dd>
+                  <dd><CopyValue value={fact.identity} wrap label="record hash" /></dd>
                 </div>
                 <div>
                   <dt>Document ID</dt>
@@ -157,7 +157,7 @@
                   </div>{/if}
                 {#if fact.supersedes}<div>
                     <dt>Replaces</dt>
-                    <dd><CopyValue value={fact.supersedes} label="replaced record hash" /></dd>
+                    <dd><CopyValue value={fact.supersedes} wrap label="replaced record hash" /></dd>
                   </div>{/if}
               </dl>
             </Disclosure>
