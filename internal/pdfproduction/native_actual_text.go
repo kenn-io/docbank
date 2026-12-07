@@ -21,97 +21,121 @@ var latinLigatures = strings.NewReplacer(
 	"ﬄ", "ffl", "ﬅ", "st", "ﬆ", "st",
 )
 
-// acceptVerifiedActualText re-inspects characters refused only because their
+// acceptVerifiedActualText replaces characters refused only because their
 // text object carries /ActualText. PDFium substitutes that text for the
-// object's own characters, so it is accepted only when the object's glyphs,
-// read through their font's Unicode map with the /ActualText removed, spell
-// the same text after expanding Latin ligatures. A verified object then faces
-// every other character check; anything else stays an
-// actual_text_disagreement gap.
+// object's own characters and divides the object's box evenly among them, so
+// neither the text nor the boxes describe the glyphs. The object is accepted
+// only when its glyphs, read through their font's Unicode map from a text page
+// built without the /ActualText, spell the same text after expanding Latin
+// ligatures. Its substituted characters are then replaced by those glyph
+// observations with their own boxes, and a ligature becomes one observation
+// carrying all of its letters. Anything else stays an actual_text_disagreement
+// gap.
 //
 // The /ActualText parameters are removed from the parsed page objects and not
 // restored. Nothing later reads marks: the source text page was built before
 // the removal, rendering ignores marks, and the page's parsed objects are
 // discarded when the page closes without being saved.
 func acceptVerifiedActualText(ctx context.Context, instance pdfium.Pdfium, page requests.Page,
-	textPage references.FPDF_TEXTPAGE, glyphs []nativeGlyphObservation) error {
-	claims := map[nativeObjectKey]references.FPDF_PAGEOBJECT{}
-	for _, glyph := range glyphs {
-		if glyph.GapReason == "actual_text_disagreement" && glyph.object != "" {
-			if _, ok := claims[glyph.objectKey]; !ok {
-				claims[glyph.objectKey] = glyph.object
-			}
-		}
+	textPage references.FPDF_TEXTPAGE, glyphs []nativeGlyphObservation) ([]nativeGlyphObservation, error) {
+	runs := actualTextRuns(glyphs)
+	if len(runs) == 0 {
+		return glyphs, nil
 	}
-	if len(claims) == 0 {
-		return nil
-	}
-	verified, err := verifyActualText(ctx, instance, page, claims)
-	if err != nil || len(verified) == 0 {
-		return err
-	}
-	actualText := map[references.FPDF_PAGEOBJECT]bool{}
-	substituted := map[nativeObjectKey]string{}
-	var indexes []int
-	for index := range glyphs {
-		if glyphs[index].GapReason != "actual_text_disagreement" {
-			continue
-		}
-		if _, ok := verified[glyphs[index].objectKey]; !ok {
-			continue
-		}
-		glyph, object, key, err := inspectNativeGlyph(instance, textPage, index, actualText, verified)
-		if err != nil {
-			return err
-		}
-		glyphs[index] = nativeGlyphObservation{NativeGlyph: glyph, object: object, objectKey: key}
-		indexes = append(indexes, index)
-		substituted[key] += glyph.Text
-	}
-	// The characters PDFium produced must be exactly the verified text, so a
-	// substitution that differs from its own /ActualText cannot pass.
-	for _, index := range indexes {
-		key := glyphs[index].objectKey
-		if substituted[key] != verified[key] {
-			glyphs[index].GapReason = "actual_text_disagreement"
-			glyphs[index].Text = ""
-		}
-	}
-	return nil
-}
-
-// verifyActualText returns each claimed object's /ActualText when the object's
-// own glyphs spell it.
-func verifyActualText(ctx context.Context, instance pdfium.Pdfium, page requests.Page,
-	claims map[nativeObjectKey]references.FPDF_PAGEOBJECT) (map[nativeObjectKey]string, error) {
-	actual := make(map[nativeObjectKey]string, len(claims))
-	for key, object := range claims {
+	actual := make(map[nativeObjectKey]string, len(runs))
+	for key, run := range runs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		value, ok, err := removeActualText(instance, object)
+		substituted, err := substitutedText(instance, textPage, run)
 		if err != nil {
 			return nil, err
 		}
-		if ok {
+		value, ok, err := removeActualText(instance, glyphs[run.start].object)
+		if err != nil {
+			return nil, err
+		}
+		// PDFium must have produced exactly this object's /ActualText.
+		if ok && substituted == value {
 			actual[key] = value
 		}
 	}
 	if len(actual) == 0 {
-		return actual, nil
+		return glyphs, nil
 	}
-	own, err := objectGlyphText(ctx, instance, page, actual)
+	own, err := objectGlyphs(ctx, instance, page, actual)
 	if err != nil {
 		return nil, err
 	}
-	verified := make(map[nativeObjectKey]string, len(actual))
-	for key, value := range actual {
-		text, ok := own[key]
-		if ok && text != "" && latinLigatures.Replace(text) == value {
-			verified[key] = value
+	replacements := make(map[int][]nativeGlyphObservation, len(own))
+	for key, observed := range own {
+		var text strings.Builder
+		for _, glyph := range observed {
+			text.WriteString(glyph.Text)
+		}
+		if text.String() == actual[key] {
+			replacements[runs[key].start] = observed
 		}
 	}
-	return verified, nil
+	if len(replacements) == 0 {
+		return glyphs, nil
+	}
+	result := make([]nativeGlyphObservation, 0, len(glyphs))
+	for index := 0; index < len(glyphs); index++ {
+		replacement, ok := replacements[index]
+		if !ok {
+			result = append(result, glyphs[index])
+			continue
+		}
+		result = append(result, replacement...)
+		index = runs[glyphs[index].objectKey].end - 1
+	}
+	return result, nil
+}
+
+type actualTextRun struct{ start, end int }
+
+// actualTextRuns finds each object whose characters were all refused for
+// /ActualText and appear as one contiguous run.
+func actualTextRuns(glyphs []nativeGlyphObservation) map[nativeObjectKey]actualTextRun {
+	runs := map[nativeObjectKey]actualTextRun{}
+	split := map[nativeObjectKey]bool{}
+	for index, glyph := range glyphs {
+		if glyph.object == "" {
+			continue
+		}
+		run, seen := runs[glyph.objectKey]
+		switch {
+		case glyph.GapReason != "actual_text_disagreement":
+			split[glyph.objectKey] = true
+		case !seen:
+			runs[glyph.objectKey] = actualTextRun{start: index, end: index + 1}
+		case run.end == index:
+			run.end++
+			runs[glyph.objectKey] = run
+		default:
+			split[glyph.objectKey] = true
+		}
+	}
+	for key := range split {
+		delete(runs, key)
+	}
+	return runs
+}
+
+func substitutedText(instance pdfium.Pdfium, textPage references.FPDF_TEXTPAGE, run actualTextRun) (string, error) {
+	var text strings.Builder
+	for index := run.start; index < run.end; index++ {
+		value, err := instance.FPDFText_GetUnicode(&requests.FPDFText_GetUnicode{TextPage: textPage, Index: index})
+		if err != nil {
+			return "", fmt.Errorf("read native ActualText character: %w", err)
+		}
+		if value.Unicode == 0 || value.Unicode > utf8.MaxRune || value.Unicode >= 0xd800 && value.Unicode <= 0xdfff {
+			return "", nil
+		}
+		text.WriteRune(rune(value.Unicode))
+	}
+	return text.String(), nil
 }
 
 // removeActualText removes the object's only /ActualText and returns it. An
@@ -165,10 +189,11 @@ func removeActualText(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT)
 	return value.Value, true, nil
 }
 
-// objectGlyphText reads the claimed objects' characters from a fresh text page
-// built without their /ActualText.
-func objectGlyphText(ctx context.Context, instance pdfium.Pdfium, page requests.Page,
-	claims map[nativeObjectKey]string) (_ map[nativeObjectKey]string, resultErr error) {
+// objectGlyphs inspects the claimed objects' characters on a fresh text page
+// built without their /ActualText. An object with any refused glyph is
+// omitted, and each ligature glyph carries all of its letters.
+func objectGlyphs(ctx context.Context, instance pdfium.Pdfium, page requests.Page,
+	claims map[nativeObjectKey]string) (_ map[nativeObjectKey][]nativeGlyphObservation, resultErr error) {
 	loaded, err := instance.FPDFText_LoadPage(&requests.FPDFText_LoadPage{Page: page})
 	if err != nil {
 		return nil, fmt.Errorf("load native glyph text page: %w", err)
@@ -181,50 +206,41 @@ func objectGlyphText(ctx context.Context, instance pdfium.Pdfium, page requests.
 	if err != nil {
 		return nil, fmt.Errorf("count native glyph text: %w", err)
 	}
-	text := make(map[nativeObjectKey]string, len(claims))
-	unmapped := map[nativeObjectKey]bool{}
+	glyphs := make(map[nativeObjectKey][]nativeGlyphObservation, len(claims))
+	refused := map[nativeObjectKey]bool{}
+	actualText := map[references.FPDF_PAGEOBJECT]bool{}
 	for index := range count.Count {
 		if index&1023 == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 		}
-		generated, err := instance.FPDFText_IsGenerated(&requests.FPDFText_IsGenerated{TextPage: loaded.TextPage, Index: index})
-		if err != nil {
-			return nil, fmt.Errorf("inspect generated native glyph: %w", err)
-		}
-		if generated.IsGenerated {
-			continue
-		}
-		object, err := instance.FPDFText_GetTextObject(&requests.FPDFText_GetTextObject{TextPage: loaded.TextPage, Index: index})
-		if err != nil || object.TextObject == "" {
-			continue
-		}
-		key, err := nativeTextObjectKey(instance, object.TextObject)
+		glyph, object, key, err := inspectNativeGlyph(instance, loaded.TextPage, index, actualText)
 		if err != nil {
 			return nil, err
+		}
+		if object == "" {
+			continue
 		}
 		if _, ok := claims[key]; !ok {
 			continue
 		}
-		mapping, err := instance.FPDFText_HasUnicodeMapError(&requests.FPDFText_HasUnicodeMapError{TextPage: loaded.TextPage, Index: index})
-		if err != nil {
-			return nil, fmt.Errorf("inspect native glyph Unicode mapping: %w", err)
-		}
-		value, err := instance.FPDFText_GetUnicode(&requests.FPDFText_GetUnicode{TextPage: loaded.TextPage, Index: index})
-		if err != nil {
-			return nil, fmt.Errorf("read native glyph Unicode: %w", err)
-		}
-		if mapping.HasUnicodeMapError || value.Unicode == 0 || value.Unicode > utf8.MaxRune ||
-			value.Unicode >= 0xd800 && value.Unicode <= 0xdfff {
-			// An unmappable glyph cannot confirm any text.
-			unmapped[key] = true
+		if glyph.GapReason != "" || glyph.Text == "" {
+			refused[key] = true
 			continue
 		}
-		text[key] += string(rune(value.Unicode))
+		glyph.Text = latinLigatures.Replace(glyph.Text)
+		// PDFium reports each letter of a ligature with the whole glyph's box.
+		// One observation per glyph keeps those letters from hiding each
+		// other's ink.
+		if previous := glyphs[key]; len(previous) > 0 && previous[len(previous)-1].Bounds == glyph.Bounds {
+			previous[len(previous)-1].Text += glyph.Text
+			continue
+		}
+		glyphs[key] = append(glyphs[key], nativeGlyphObservation{NativeGlyph: glyph, object: object, objectKey: key})
 	}
-	for key := range unmapped {
-		delete(text, key)
+	for key := range refused {
+		delete(glyphs, key)
 	}
-	return text, nil
+	return glyphs, nil
 }

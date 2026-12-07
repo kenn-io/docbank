@@ -763,9 +763,12 @@ Chromium draws "ffi" as one glyph whose font maps it to U+FB03 and records
 `ffi` in `/ActualText`. Inspection removes the parameter from the parsed page
 object and reads the object's glyphs again from a fresh text page. It accepts
 the `/ActualText` only when those glyphs spell exactly the same text, after
-expanding the seven Latin ligatures U+FB00–U+FB06 to their letters. The
-substituted characters must also equal the `/ActualText`, and they then face
-every other character check. An object with several `/ActualText` values, a
+expanding the seven Latin ligatures U+FB00–U+FB06 to their letters, and when
+PDFium's substituted characters equal it too. PDFium divides a substituted
+object's box evenly among its characters, so the map instead uses the glyph
+observations from the fresh text page, each with its own box. Letters that
+share one ligature glyph's box become a single observation, so they cannot hide
+each other's ink, and every glyph faces the ordinary character checks. An object with several `/ActualText` values, a
 value PDFium does not return as text, or any other difference keeps an
 `actual_text_disagreement` gap. Accepted text therefore carries the same trust
 as the font's own Unicode map for every other glyph. The parsed objects are not

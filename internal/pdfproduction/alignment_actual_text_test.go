@@ -57,6 +57,30 @@ func TestInspectActualTextMustMatchGlyphText(t *testing.T) {
 	}
 }
 
+func TestInspectVerifiedActualTextKeepsGlyphBoxes(t *testing.T) {
+	// PDFium divides a substituted object's box evenly among its characters.
+	// Narrow i glyphs would then push SECRET's boxes right of its ink.
+	const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+	inspect := func(content string) []NativeGlyph {
+		data := redactiontest.FontPDF(content, font, "")
+		frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+			SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
+		require.NoError(t, err)
+		pages, err := InspectNativeText(t.Context(), Source{Reader: bytes.NewReader(data), Size: int64(len(data)),
+			SHA256: sum(data), StagingDirectory: t.TempDir()}, []document.PageFrameV1{frame}, nil)
+		require.NoError(t, err)
+		return pages[0].Glyphs
+	}
+	plain := inspect("BT /F1 24 Tf 72 720 Td (iiii SECRET) Tj ET")
+	marked := inspect("BT /F1 24 Tf 72 720 Td /Span <</ActualText (iiii SECRET)>> BDC (iiii SECRET) Tj EMC ET")
+	require.Len(t, marked, len(plain))
+	for index := range plain {
+		require.Equal(t, plain[index].Text, marked[index].Text)
+		require.Empty(t, marked[index].GapReason, "glyph %d", index)
+		require.Equal(t, plain[index].Bounds, marked[index].Bounds, "glyph %d %q", index, plain[index].Text)
+	}
+}
+
 func TestAlignChromiumLigatureWords(t *testing.T) {
 	// Chromium draws "ffi" in "office" as one DejaVu Sans glyph mapped to
 	// U+FB03 and records the letters in /ActualText.

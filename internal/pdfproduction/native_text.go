@@ -237,13 +237,14 @@ func inspectNativePage(ctx context.Context, instance pdfium.Pdfium, documentRef 
 				return result, err
 			}
 		}
-		glyph, object, key, err := inspectNativeGlyph(instance, loaded.TextPage, index, actualText, nil)
+		glyph, object, key, err := inspectNativeGlyph(instance, loaded.TextPage, index, actualText)
 		if err != nil {
 			return result, err
 		}
 		observed = append(observed, nativeGlyphObservation{NativeGlyph: glyph, object: object, objectKey: key})
 	}
-	if err := acceptVerifiedActualText(ctx, instance, page, loaded.TextPage, observed); err != nil {
+	observed, err = acceptVerifiedActualText(ctx, instance, page, loaded.TextPage, observed)
+	if err != nil {
 		return result, err
 	}
 	var nonText [][4]int64
@@ -257,7 +258,7 @@ func inspectNativePage(ctx context.Context, instance pdfium.Pdfium, documentRef 
 	return result, nil
 }
 
-func inspectNativeGlyph(instance pdfium.Pdfium, textPage references.FPDF_TEXTPAGE, index int, actualText map[references.FPDF_PAGEOBJECT]bool, verified map[nativeObjectKey]string) (NativeGlyph, references.FPDF_PAGEOBJECT, nativeObjectKey, error) {
+func inspectNativeGlyph(instance pdfium.Pdfium, textPage references.FPDF_TEXTPAGE, index int, actualText map[references.FPDF_PAGEOBJECT]bool) (NativeGlyph, references.FPDF_PAGEOBJECT, nativeObjectKey, error) {
 	box, err := instance.FPDFText_GetCharBox(&requests.FPDFText_GetCharBox{TextPage: textPage, Index: index})
 	if err != nil {
 		return NativeGlyph{}, "", nativeObjectKey{}, fmt.Errorf("read native character box: %w", err)
@@ -311,15 +312,16 @@ func inspectNativeGlyph(instance pdfium.Pdfium, textPage references.FPDF_TEXTPAG
 		g.GapReason = "unicode_mapping_error"
 		return g, object.TextObject, key, nil
 	}
-	present, cached := actualText[object.TextObject]
-	if !cached {
-		present, err = objectHasActualText(instance, object.TextObject)
-		if err != nil {
-			return g, object.TextObject, key, err
-		}
-		actualText[object.TextObject] = present
+	if present, ok := actualText[object.TextObject]; ok && present {
+		g.GapReason = "actual_text_disagreement"
+		return g, object.TextObject, key, nil
 	}
-	if _, ok := verified[key]; present && !ok {
+	present, err := objectHasActualText(instance, object.TextObject)
+	if err != nil {
+		return g, object.TextObject, key, err
+	}
+	actualText[object.TextObject] = present
+	if present {
 		g.GapReason = "actual_text_disagreement"
 		return g, object.TextObject, key, nil
 	}
