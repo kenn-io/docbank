@@ -202,6 +202,8 @@ func TestRecipientPackageCoverSheetFlagValidation(t *testing.T) {
 	outDir := t.TempDir()
 	existingCover := filepath.Join(outDir, "existing.md")
 	require.NoError(t, os.WriteFile(existingCover, []byte("keep me"), 0600))
+	existingZIP := filepath.Join(outDir, "existing.zip")
+	require.NoError(t, os.WriteFile(existingZIP, []byte("keep me"), 0600))
 
 	cases := []struct {
 		name string
@@ -210,7 +212,8 @@ func TestRecipientPackageCoverSheetFlagValidation(t *testing.T) {
 	}{
 		{"empty cover sheet flag", []string{selectionPath, filepath.Join(outDir, "a.zip"), "--cover-sheet="}, "--cover-sheet must not be empty"},
 		{"same as zip destination", []string{selectionPath, filepath.Join(outDir, "same.zip"), "--cover-sheet", filepath.Join(outDir, "same.zip")}, "must differ from the recipient ZIP path"},
-		{"existing cover sheet", []string{selectionPath, filepath.Join(outDir, "b.zip"), "--cover-sheet", existingCover}, "cover sheet destination " + strconv.Quote(existingCover) + " already exists"},
+		{"existing cover sheet", []string{selectionPath, filepath.Join(outDir, "b.zip"), "--cover-sheet", existingCover}, "cover sheet destination " + strconv.Quote(existingCover) + " already exists; choose a path that does not exist"},
+		{"existing zip", []string{selectionPath, existingZIP}, "recipient destination " + strconv.Quote(existingZIP) + " already exists; choose a path that does not exist"},
 		{"inside docbank home", []string{selectionPath, filepath.Join(outDir, "c.zip"), "--cover-sheet", filepath.Join(homeDir, "cover.md")}, "cover sheet destination must be outside the Docbank data directory"},
 		{"invalid archive name", []string{selectionPath, filepath.Join(outDir, " leading.zip"), "--cover-sheet", filepath.Join(outDir, "d.md")}, "invalid archive name for cover sheet"},
 	}
@@ -225,7 +228,9 @@ func TestRecipientPackageCoverSheetFlagValidation(t *testing.T) {
 			require.Equal(t, exitUsage, commandExitCode(err, false))
 		})
 	}
-	kept, err := os.ReadFile(existingCover)
-	require.NoError(t, err)
-	require.Equal(t, "keep me", string(kept))
+	for _, path := range []string{existingCover, existingZIP} {
+		kept, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, "keep me", string(kept))
+	}
 }
