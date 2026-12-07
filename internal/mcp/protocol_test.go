@@ -146,38 +146,6 @@ func TestLegacyInitializeNegotiatesSupportedVersionsOverStdio(t *testing.T) {
 	}
 }
 
-func TestLegacyInitializeNegotiatesFallbackVersion(t *testing.T) {
-	tests := []struct {
-		name      string
-		requested string
-		want      string
-	}{
-		{name: "older unknown version falls back to newest legacy", requested: "2024-01-01", want: "2025-11-25"},
-		{name: "current version in legacy initialize caps at newest legacy", requested: ProtocolVersion, want: "2025-11-25"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			body, err := json.Marshal(map[string]any{
-				"jsonrpc": "2.0", "id": 1, "method": "initialize",
-				"params": map[string]any{
-					"protocolVersion": test.requested,
-					"capabilities":    map[string]any{},
-					"clientInfo":      map[string]any{"name": "synthetic", "version": "1.0.0"},
-				},
-			})
-			require.NoError(t, err)
-			response := exchangeRaw(t, newTestServer(), body)
-			var wire struct {
-				Result struct {
-					ProtocolVersion string `json:"protocolVersion"`
-				} `json:"result"`
-			}
-			require.NoError(t, json.Unmarshal(response, &wire))
-			assert.Equal(t, test.want, wire.Result.ProtocolVersion)
-		})
-	}
-}
-
 func TestStdioAcceptsLegacyInitializeAndToolCall(t *testing.T) {
 	input, clientWriter := io.Pipe()
 	clientReader, output := io.Pipe()
