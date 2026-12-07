@@ -12,8 +12,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/emailpdf"
-	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/components"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
@@ -88,21 +88,30 @@ func prepareEmailPDFState(cfg config.Config, logger *slog.Logger) (*emailPDFStat
 	}, nil
 }
 
-func startEmailPDFRuntime(
-	state *emailPDFState, cfg config.Config, supervisor *jobs.Supervisor, catalog *store.Store, blobs *blob.Store,
-	decodeSpool, renderSpool string, registry *processing.RenditionRuntimeRegistry,
-	gate *api.OperationGate, logger *slog.Logger,
-) error {
+func provideVaultEmailPDF(cfg daemonLoadedConfig, logger *slog.Logger) (*emailPDFState, error) {
+	return prepareEmailPDFState(cfg.Config, logger)
+}
+
+// newEmailPDFJobs declares the probe that verifies a configured email PDF
+// runtime. The probe registers the runtime and starts a rendition worker for
+// it. Without a probe to wait for, the rendition runtimes the processing
+// service registered are final, so registration is sealed here.
+func newEmailPDFJobs(
+	state *emailPDFState, cfg config.Config, supervisor *jobs.Supervisor, service *processing.Service,
+	spool components.RecoveredSpool, dir daemonVaultDir, p components.JobParams,
+) []jobs.Job {
+	registry := service.RenditionRuntimes()
 	if state == nil || !state.needsProbe {
 		registry.Seal()
 		return nil
 	}
-	return supervisor.StartWorker("probe:email-pdf", func(ctx context.Context) error {
+	renderSpool, logger := dir.EmailPDFSpoolDir(), p.Host.Logger
+	return []jobs.Job{jobs.Worker("probe:email-pdf", func(ctx context.Context) error {
 		defer registry.Seal()
 		if err := emailpdf.RecoverStale(ctx, renderSpool); err != nil {
 			logger.Warn("email PDF staging retained; recovery will retry on the next start", "error", err)
 		}
-		r, err := emailPDFQualifyFunc(ctx, cfg, catalog, blobs, decodeSpool, renderSpool, registry)
+		r, err := emailPDFQualifyFunc(ctx, cfg, p.Catalog, p.Blobs, spool.Directory, renderSpool, registry)
 		if err != nil {
 			reason := err.Error()
 			if !errors.Is(err, emailpdf.ErrUnavailable) {
@@ -113,11 +122,17 @@ func startEmailPDFRuntime(
 			return err
 		}
 		state.setReady(r)
-		if err := startRenditionWorker(supervisor, catalog, blobs, registry, 1, gate, logger); err != nil && !errors.Is(err, jobs.ErrClosed) {
+		// The first rendition worker is declared only when a provider was
+		// bound while the daemon was built, so this one takes the next name.
+		worker, err := components.NewRenditionWorker(p, registry, daemonRenditionOwner(1))
+		if err != nil {
 			return err
 		}
+		if err := supervisor.StartWorker(components.RenditionsJobName(1), worker.Run); err != nil && !errors.Is(err, jobs.ErrClosed) {
+			return fmt.Errorf("starting rendition worker: %w", err)
+		}
 		return nil
-	})
+	})}
 }
 
 func configureEmailPDF(ctx context.Context, cfg config.Config, catalog *store.Store, blobs *blob.Store, decodeSpool, renderSpool string, registry *processing.RenditionRuntimeRegistry) (*processing.EmailPDFRuntime, error) {

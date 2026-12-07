@@ -10,12 +10,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -38,11 +36,7 @@ func TestStartProcessingJobsRegistersEmailWithoutRenditionRuntime(t *testing.T) 
 		require.NoError(t, supervisor.Shutdown(shutdownCtx))
 		cancel()
 	})
-	err = startProcessingJobs(
-		supervisor, catalog, blobs, layout.BlobTmpDir(),
-		processing.NewRenditionRuntimeRegistry(), api.NewOperationGate(), slog.Default(),
-	)
-	require.NoError(t, err)
+	startDerivationJobs(t, supervisor, catalog, blobs, layout.BlobTmpDir(), slog.Default())
 	var names []string
 	for _, job := range supervisor.Snapshot() {
 		names = append(names, job.Name)

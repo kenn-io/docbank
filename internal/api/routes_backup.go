@@ -53,7 +53,7 @@ type backupRestoreRequest struct {
 	StoreMap    string `json:"store_map,omitzero" doc:"Loopback-only server-local path to an owner-private TOML restore mapping file."`
 }
 
-func registerBackupRoutes(api huma.API, d Deps, g *gate) {
+func registerBackupRoutes(shutdown context.Context, api huma.API, d Deps, g *gate) {
 	registerBackupCleanupRoutes(api, d)
 	registerBackupScheduleRoutes(api, d, g)
 	type initOutput struct{ Body BackupRepository }
@@ -149,7 +149,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
 			hctx.SetHeader("Content-Type", "application/x-ndjson")
 			hctx.SetHeader("Cache-Control", "no-store")
-			runCtx, cancel := context.WithCancel(hctx.Context())
+			runCtx, cancel := streamContext(hctx.Context(), shutdown)
 			defer cancel()
 			stream := newEventStreamWriter[BackupCreateEvent](hctx.BodyWriter(), cancel)
 			snapshot, createErr := createBackupSnapshot(
@@ -163,7 +163,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 				return
 			}
 			if createErr != nil {
-				stream.send(BackupCreateEvent{Type: "error", Error: backupProblem(createErr)})
+				stream.send(BackupCreateEvent{Type: "error", Error: stoppedOr(shutdown, backupProblem(createErr))})
 				return
 			}
 			stream.send(BackupCreateEvent{Type: "result", Snapshot: &snapshot})
@@ -250,7 +250,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
 			hctx.SetHeader("Content-Type", "application/x-ndjson")
 			hctx.SetHeader("Cache-Control", "no-store")
-			runCtx, cancel := context.WithCancel(hctx.Context())
+			runCtx, cancel := streamContext(hctx.Context(), shutdown)
 			defer cancel()
 			stream := newEventStreamWriter[BackupVerifyEvent](hctx.BodyWriter(), cancel)
 			report, verifyErr := verifyBackupRepository(runCtx, repo, in.Body,
@@ -263,7 +263,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 				return
 			}
 			if verifyErr != nil {
-				stream.send(BackupVerifyEvent{Type: "error", Error: backupProblem(verifyErr)})
+				stream.send(BackupVerifyEvent{Type: "error", Error: stoppedOr(shutdown, backupProblem(verifyErr))})
 				return
 			}
 			stream.send(BackupVerifyEvent{Type: "result", Report: &report})
@@ -320,7 +320,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
 			hctx.SetHeader("Content-Type", "application/x-ndjson")
 			hctx.SetHeader("Cache-Control", "no-store")
-			runCtx, cancel := context.WithCancel(hctx.Context())
+			runCtx, cancel := streamContext(hctx.Context(), shutdown)
 			defer cancel()
 			stream := newEventStreamWriter[BackupRestoreEvent](hctx.BodyWriter(), cancel)
 			report, restoreErr := restoreBackupSnapshot(
@@ -335,7 +335,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 				return
 			}
 			if restoreErr != nil {
-				stream.send(BackupRestoreEvent{Type: "error", Error: backupProblem(restoreErr)})
+				stream.send(BackupRestoreEvent{Type: "error", Error: stoppedOr(shutdown, backupProblem(restoreErr))})
 				return
 			}
 			stream.send(BackupRestoreEvent{Type: "result", Report: &report})
@@ -736,6 +736,31 @@ type eventStreamWriter[T any] struct {
 	flusher  http.Flusher
 	cancel   context.CancelFunc
 	writeErr error
+}
+
+// streamContext returns the context an open-ended response stream runs under.
+// It ends with the request and when the server begins to shut down. The work
+// behind a stream has no bound, so it does not get the grace period that lets
+// an ordinary request finish: it would only hold the shutdown for that long
+// and then be canceled anyway.
+func streamContext(request, shutdown context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(request)
+	stop := context.AfterFunc(shutdown, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// stoppedOr is the terminal error of a stream. Work that the server's
+// shutdown canceled is reported as that, so a client can tell a daemon that
+// stopped from one that failed.
+func stoppedOr(shutdown context.Context, problem *Error) *Error {
+	if shutdown.Err() != nil {
+		return NewError(http.StatusServiceUnavailable, "unavailable",
+			"the daemon stopped before the request finished; run it again")
+	}
+	return problem
 }
 
 func newEventStreamWriter[T any](w io.Writer, cancel context.CancelFunc) *eventStreamWriter[T] {

@@ -33,25 +33,33 @@ no longer applies to standalone operation.
 1. Resolves `$DOCBANK_HOME` and creates only that root directory.
 2. Takes the vault lock **exclusively** for its entire run.
 3. Initializes the remaining layout, loads and validates `config.toml`, and binds
-   the API listener.
+   its listeners.
 4. Checks whether the SQLite database needs a released-schema cutover or
    interrupted-upgrade recovery:
-   - **Ordinary startup:** opens the store, removes stale files from
+   - **Ordinary startup:** opens the store and removes stale files from
      `blobs/tmp/` (logging a warning and retrying on the next start if a
-     staging file cannot be removed), and launches any configured external tool
-     probes (`probe:email-pdf`, `probe:page-runtime`) asynchronously during
-     vault initialization so they do not block readiness. It then publishes the
-     runtime record, starts deferred store maintenance (`maintenance:indexes`,
-     legacy plain-text migration, batched photo technical metadata refresh),
-     and serves the full API.
+     staging file cannot be removed). It then writes the runtime record and
+     serves the full API.
    - **Schema upgrade:** mounts a lightweight startup handler serving
      `/api/ping`, `/api/daemon/challenge`, `/health`, `/api/daemon/shutdown`,
      and `/api/v1/jobs` (returning HTTP 503 with `Retry-After` on vault data
-     routes), starts `maintenance:schema-upgrade`, and publishes the runtime
-     record immediately so readiness and job checks answer while the cutover
-     runs. Once the cutover and store initialization succeed, the daemon swaps
-     in the full API handler atomically and starts deferred maintenance.
-5. Serves requests until `SIGINT`, `SIGTERM`, or a shutdown request arrives.
+     routes), and writes the runtime record immediately so readiness and job
+     checks answer while the cutover runs. Once the cutover and store
+     initialization succeed, the daemon swaps in the full API handler
+     atomically.
+5. Starts its background tasks: `maintenance:schema-upgrade` when a cutover is
+   needed, configured external tool probes (`probe:email-pdf`,
+   `probe:page-runtime`), deferred store maintenance (`maintenance:indexes`,
+   legacy plain-text migration, batched photo technical metadata refresh),
+   watches, and processing. After a schema upgrade, the vault's own tasks start
+   once the upgrade has opened it.
+6. Serves requests until `SIGINT`, `SIGTERM`, or a shutdown request arrives.
+
+Each step runs only when the steps before it succeeded, so a daemon that fails
+to start has run no background task. A background task is anything that can
+wait until the daemon answers: index maintenance, watches, processing, and
+probes of optional tools. Until a probe finishes, the feature it enables
+reports that it is not available yet.
 
 The other lifecycle commands control that process:
 
@@ -69,21 +77,44 @@ During graceful shutdown, the daemon:
 
 1. Cancels background tasks.
 2. Drains in-flight HTTP requests.
-3. Ends its [hosted vault](../usage/providers.md#use-a-hosted-vault) opens
+3. Waits for background tasks to return.
+4. Ends its [hosted vault](../usage/providers.md#use-a-hosted-vault) opens
    through each provider's helper.
-4. Waits for background tasks to return.
 5. Closes the store.
 6. Releases the vault lock.
 7. Removes the runtime record used for discovery.
 
-HTTP draining, ending hosted vault opens, and background-task draining each
-have a ten-second ceiling.
-If a daemon hosts MCP HTTP, it drains MCP first for at most half of the HTTP
-budget so in-flight MCP reads can finish against its API. Any read still
-running after that is canceled, leaving the rest of the budget for the API.
-Clients allow 35 seconds for graceful exit before forcing termination, which
-gives scheduling and cleanup extra time without cutting into any of those
-budgets.
+The whole shutdown has one 30-second deadline. Two steps get a share of it:
+
+- In-flight HTTP requests get ten seconds to finish. The daemon then cancels
+  the requests still running and waits for their handlers to return. If a
+  daemon hosts MCP HTTP, it drains MCP first for at most half of the ten
+  seconds so in-flight MCP reads can finish against its API. Any read still
+  running after that is canceled, leaving the rest for the API.
+- A request that answers with a stream does not get those ten seconds. Its
+  work has no bound, so waiting would only delay the stop. A bulk add and a
+  backup create, verify, or restore end as soon as shutdown begins, and the
+  stream's last event is an `unavailable` error that says the daemon
+  stopped; run the command again once the daemon is back. A followed change
+  feed and photo events end at the same moment by closing the connection,
+  with no last event; reconnect from the last cursor once the daemon is back.
+- Ending hosted vault opens gets at most ten seconds, because it calls other
+  machines.
+
+If a request handler or background task is still running when the deadline
+passes, the daemon exits with a failure status without running the later
+steps. It writes an error record that names what did not stop to its
+[log](#logs), and a foreground `docbank daemon run` also prints it. It does not
+close the store or release the lock underneath work that may still use them;
+the operating system releases both when the process exits, so the next start
+proceeds normally. A signal that arrives while the daemon is starting stops
+the startup, and the daemon exits successfully unless something it had
+already opened fails to close.
+
+Clients allow 35 seconds for graceful exit, which gives scheduling extra time
+without cutting into the deadline. A daemon still alive after that is
+terminated by `docbank daemon stop` or `restart`, which report an error only
+if the process survives that too.
 
 During API shutdown, the daemon invalidates cached query snapshots, rejects new
 snapshot builds, and signals active builders before waiting for cleanup. It

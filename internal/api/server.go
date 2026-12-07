@@ -156,7 +156,8 @@ type Server struct {
 	requestLog    *requestLogger
 	masterOwner   string
 
-	stopPhotoEvents context.CancelFunc
+	// stopStreams ends every open-ended response stream when shutdown begins.
+	stopStreams context.CancelFunc
 }
 
 // newHumaConfig returns the Huma settings every Docbank API shares: its schema
@@ -282,10 +283,14 @@ func NewServer(d Deps) *Server {
 	registerKataRoutes(humaAPI, d, g)
 	registerFormatRoutes(humaAPI, d)
 	registerMutateRoutes(humaAPI, d, g) // Task 6
-	registerOpsRoutes(humaAPI, d, g)    // Task 7
+	// Open-ended response streams belong to the server and end when it
+	// begins to shut down.
+	streams, stopStreams := context.WithCancel(context.Background())
+	s.stopStreams = stopStreams
+	registerOpsRoutes(streams, humaAPI, d, g) // Task 7
 	registerStorageRegistryRoutes(humaAPI, d, g)
 	registerStoragePlacementRoutes(humaAPI, d, g)
-	registerBackupRoutes(humaAPI, d, g)
+	registerBackupRoutes(streams, humaAPI, d, g)
 	registerSettingsRoutes(humaAPI, d)
 	registerJobRoutes(humaAPI, d)
 	registerWatchRoutes(humaAPI, d)
@@ -320,11 +325,8 @@ func NewServer(d Deps) *Server {
 	registerMediaRoutes(mux, humaAPI, d, g)
 	registerPackageRoutes(mux, humaAPI, d, g, s.webDownloads, s.webSessions)
 	registerBatesRoutes(mux, humaAPI, d, g, s.webDownloads, s.webSessions, cursorService)
-	// Photo event streams belong to the server and end at Close.
-	photoEventsContext, stopPhotoEvents := context.WithCancel(context.Background())
-	s.stopPhotoEvents = stopPhotoEvents
-	registerPhotoEvents(photoEventsContext, mux, humaAPI, d)
-	registerChanges(photoEventsContext, mux, humaAPI, d)
+	registerPhotoEvents(streams, mux, humaAPI, d)
+	registerChanges(streams, mux, humaAPI, d)
 	registerPhotoRoutes(humaAPI, d, g)
 	registerPhotoFaceRoutes(humaAPI, d, g)
 	registerPhotoFaceDecisionRoutes(humaAPI, d, g)
@@ -428,12 +430,20 @@ func (s *Server) Close() {
 	}
 }
 
-// Shutdown revokes browser credentials, closes every accepted upload
-// connection, cancels processing, and waits for their executions to return.
-func (s *Server) Shutdown(ctx context.Context) error {
-	if s.stopPhotoEvents != nil {
-		s.stopPhotoEvents()
+// StopStreams ends the open-ended response streams. Their work has no bound,
+// so the daemon calls this as soon as it begins to stop, before it waits for
+// anything else.
+func (s *Server) StopStreams() {
+	if s.stopStreams != nil {
+		s.stopStreams()
 	}
+}
+
+// Shutdown ends the open-ended response streams, revokes browser credentials,
+// closes every accepted upload connection, cancels processing, and waits for
+// their executions to return.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.StopStreams()
 	if s.deps.Processing != nil {
 		s.deps.Processing.Stop()
 	}

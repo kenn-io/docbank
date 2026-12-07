@@ -31,6 +31,9 @@ type OperationGate struct {
 	// afterUploadVerification pauses a retry before it reports the result in tests.
 	afterUploadVerification  func()
 	beforeUploadVerification func()
+	// beforeStreamIngest pauses a bulk ingest stream before its work in tests.
+	// It receives the context the work runs under.
+	beforeStreamIngest func(context.Context)
 }
 
 // NewOperationGate creates one daemon-wide operation coordinator. Every

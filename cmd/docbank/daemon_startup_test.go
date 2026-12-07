@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/fx"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/emailpdf"
@@ -26,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/components"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
@@ -35,6 +37,7 @@ import (
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 	docsqlite "go.kenn.io/docbank/sqlite"
+	"go.kenn.io/kit/lifecycle"
 )
 
 func seedReleasedV090Vault(t *testing.T, root string) string {
@@ -275,8 +278,8 @@ func TestDaemonFailedInitDoesNotCloseStoreUnderRunningJobs(t *testing.T) {
 		SettleTime:      config.Duration(time.Second),
 		ScanInterval:    config.Duration(time.Second),
 	}}
-	// Configuration validation must pass so initialization opens the store and
-	// hits the executable-runtime check inside initializeDaemonVault.
+	// Configuration validation must pass so that building the vault opens the
+	// store and reaches the executable-runtime check.
 	require.NoError(t, cfg.Validate())
 
 	supervisor := jobs.New(t.Context(), nil)
@@ -288,27 +291,22 @@ func TestDaemonFailedInitDoesNotCloseStoreUnderRunningJobs(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	reporter := telemetry.New(telemetry.Options{Dir: layout.Root, Logger: logger})
 	t.Cleanup(func() { require.NoError(t, reporter.Close()) })
-	registered := false
-	_, err = initializeDaemonVault(daemonVaultParams{
-		rootCtx:           t.Context(),
-		sigCtx:            t.Context(),
-		layout:            layout,
-		cfg:               cfg,
-		logger:            logger,
-		telemetryReporter: reporter,
-		jobSupervisor:     supervisor,
-		tracker:           api.NewActivityTracker(),
-		startedAt:         time.Now(),
-		shutdownToken:     "test-token",
-		stop:              func() {},
-		apiAddr:           "127.0.0.1:0",
-		registerVault:     func(*daemonVault) { registered = true },
-	})
+	var vault *daemonVault
+	_, err = lifecycle.New(t.Context(), nil,
+		fx.Supply(
+			&components.Lifetime{Build: t.Context(), Run: t.Context(), Cancel: func() {}},
+			daemonVaultDir{layout}, components.Root{}, daemonLoadedConfig{cfg}, logger, reporter,
+			components.Spool{Directory: layout.BlobTmpDir(), EmailParent: layout.BlobTmpDir()},
+			supervisor, api.NewActivityTracker(),
+			daemonServing{startedAt: time.Now(), shutdownToken: "test-token", stop: func() {}, apiAddress: "127.0.0.1:0"},
+		),
+		daemonVaultComponents,
+		fx.Populate(&vault),
+	)
 	require.ErrorContains(t, err, `watch "inbox" profile "documents" has no executable runtime`)
-	assert.False(t, registered, "failed initialization must not hand off vault ownership")
-	assert.Empty(t, supervisor.Snapshot(), "failed initialization must not launch any supervised worker before closing storage")
+	assert.Nil(t, vault, "a vault that failed to build must not be handed to the daemon")
 
-	// Confirm the database was created during Phase 1 and cleanly closed on failure.
+	// The store was created while the vault was built and closed on failure.
 	reopened, err := store.Open(t.Context(), layout.DBPath())
 	require.NoError(t, err)
 	require.NoError(t, reopened.Close())

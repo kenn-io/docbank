@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -356,4 +358,73 @@ func ingestAuthorityCounts(t *testing.T, s *testStore) (ingests, labels int) {
 		}
 	}
 	return ingests, labels
+}
+
+func TestRunningIngestStreamEndsWhenStreamsAreStopped(t *testing.T) {
+	t.Parallel()
+	gate := api.NewOperationGate()
+	paused := make(chan struct{})
+	// A stream that shutdown does not end fails the test instead of hanging it.
+	guard, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	api.SetBeforeStreamIngest(gate, func(ctx context.Context) {
+		close(paused)
+		// The stream has answered and its work has not begun. Only the end of
+		// its own context lets it go on.
+		select {
+		case <-ctx.Done():
+		case <-guard.Done():
+		}
+	})
+	ts, s := newTestServer(t, func(d *api.Deps) { d.Gate = gate })
+	source := filepath.Join(t.TempDir(), "stream.txt")
+	require.NoError(t, os.WriteFile(source, []byte("synthetic"), 0o600))
+
+	// The daemon stops the streams first, before it waits for anything else.
+	go func() {
+		<-paused
+		s.Server.StopStreams()
+	}()
+	_, text := do(t, ts, http.MethodPost, "/api/v1/ingest/stream", nil, map[string]any{
+		"paths": []string{source}, "dest": "/inbox",
+	})
+	require.NoError(t, guard.Err(), "the running stream was left to finish on its own")
+
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	var terminal struct {
+		Type  string     `json:"type"`
+		Error *api.Error `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &terminal))
+	require.Equal(t, "error", terminal.Type, text)
+	require.NotNil(t, terminal.Error)
+	assert.Equal(t, "unavailable", terminal.Error.Code)
+	_, err := s.NodeByPath(t.Context(), "/inbox/stream.txt")
+	require.ErrorIs(t, err, store.ErrNotFound, "the stream that shutdown ended must store nothing")
+}
+
+// A stream's work has no bound, so it ends when the server begins to shut
+// down and does not use the grace period ordinary requests get.
+func TestIngestStreamEndsWhenTheServerShutsDown(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	source := filepath.Join(t.TempDir(), "stream.txt")
+	require.NoError(t, os.WriteFile(source, []byte("synthetic"), 0o600))
+	require.NoError(t, s.Server.Shutdown(t.Context()))
+
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/ingest/stream", nil, map[string]any{
+		"paths": []string{source}, "dest": "/inbox",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	var terminal struct {
+		Type  string     `json:"type"`
+		Error *api.Error `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &terminal))
+	require.Equal(t, "error", terminal.Type, body)
+	require.NotNil(t, terminal.Error)
+	assert.Equal(t, "unavailable", terminal.Error.Code, "the client must be able to tell a stopped daemon from a failed one")
+	_, err := s.NodeByPath(t.Context(), "/inbox/stream.txt")
+	require.ErrorIs(t, err, store.ErrNotFound, "a stream that began after shutdown must store nothing")
 }

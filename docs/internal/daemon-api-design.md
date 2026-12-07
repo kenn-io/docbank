@@ -33,6 +33,72 @@ When a change makes old clients unsafe against a new daemon, or vice versa,
 bump the daemon protocol revision even when both development binaries still
 report the same version string.
 
+## Startup and shutdown structure
+
+The daemon is an [fx](https://uber-go.github.io/fx/) application run by
+`go.kenn.io/kit/lifecycle`. fx builds the dependency graph. The lifecycle
+package runs the hooks, so the daemon never calls fx's own `Start`, `Stop`, or
+`Run`. `cmd/docbank/daemon_app.go` holds the graph and states the order.
+
+Follow these rules when you add or change a component:
+
+- **A constructor acquires and never starts.** It takes the lock, binds the
+  listener, or opens the store, and registers the release next to the
+  acquisition. It starts no goroutine that uses what it built. The components
+  then stop in reverse dependency order without a hand-written list.
+- **Readiness is the first start hook.** It writes the runtime record and
+  serves. Keep work out of constructors unless a request could observe its
+  absence: recovery that deletes what it finds, validation that must fail the
+  start, and state that live queries read. Everything else is a background job.
+- **A background job is a declaration.** A constructor returns a `jobs.Job`,
+  registered with `components.Job` or `components.JobList`. A job that runs
+  only under a condition returns an empty list without it. One start hook after
+  readiness hands every declaration to the supervisor, in name order. Start a
+  job by a call only when a request or another job creates it while the daemon
+  runs.
+- **One lifetime value owns the root context.** `components.Lifetime` carries
+  the context constructors do I/O under and the context background work runs
+  under. Do not create another root context for daemon work. Two contexts are
+  roots on purpose, because what runs under them outlives the signal that
+  begins shutdown: the one request handlers run under, which the HTTP drain
+  cancels after the grace period, and the one open-ended response streams run
+  under, which the daemon cancels as its first shutdown step.
+- **Shutdown has one deadline**, `daemonconn.ShutdownTimeout`. Steps that need
+  a limit of their own take a share of it with `context.WithTimeout` on the
+  hook's context: the HTTP grace period and ending hosted vault opens. Do not
+  add a second deadline that starts when an earlier step ends.
+- **Nothing is released under running work.** When the deadline passes, the
+  hook that is still running is waited for and no later hook runs. The error
+  names the request handlers or jobs that did not return.
+
+The daemon has two graphs. The outer graph owns the process: the vault lock,
+config, logging, listeners, the HTTP servers, and the supervisor. The inner
+vault graph owns the store and everything opened over it. The split exists
+because a store written by an older release must be upgraded before it can be
+opened, and the daemon answers status requests while the upgrade runs. The
+upgrade is a background job that builds the vault graph when it finishes.
+
+`internal/components` holds the constructors the daemon shares with the
+[embedded vault](../embedding.md): the vault root, the catalog, blob storage,
+the processing upload directory, and the processing jobs. Add a part there
+when both hosts run it, and give `components.Host` a field for what differs
+between them.
+
+The job supervisor runs its jobs in a `lifecycle.Workers` group, which starts
+them, recovers and logs a panic or a failure, and joins them. The supervisor
+adds unique names, the status that `GET /api/v1/jobs` returns, the busy flag
+and error a running job reports, and the parking that lets `Settle` drive
+polling workers in tests. The supervisor records a job's final status in the
+same step that releases `Settle`, so a caller that settled reads it. A transient
+job runs in the group under its kind and a number, because the group keeps a
+record for every name it has run and a transient job's own name is unique to
+one request. A shutdown that runs out of time names the job that way, and the
+log line of a failed transient job carries the job's own name in its error.
+
+Each graph has a test that validates it without running a constructor
+(`fx.ValidateApp`), so a missing provider fails in a unit test. Tests of
+shutdown order run the real hooks against synthetic jobs on fake time.
+
 ## Runtime record and trust boundary
 
 Docbank is a single-user local service. `$DOCBANK_HOME` is private to the
