@@ -1,13 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspect, promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import type { DatePage, Identity, JobList, Node, Plan, Summary } from "../src/generated/docbank.js";
-import { getGetTermReportUrl } from "../src/generated/docbank.js";
+import { appendNodeProvenance, getGetTermReportUrl, getNode } from "../src/generated/docbank.js";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -121,6 +121,65 @@ test("qualifies selected reports and original exports under a mount", async ({ p
       const detail = String(cause).replaceAll(session, "[redacted]");
       throw new Error("Could not open the synthetic browser session", { cause: new Error(detail) });
     }
+    await test.step("long source paths stay inside the inspector and provenance drawer", async () => {
+      const runtimeName = (await readdir(vault)).find((name) => /^daemon\.\d+\.json$/.test(name));
+      if (!runtimeName) throw new Error("Synthetic daemon runtime record missing");
+      const runtime = JSON.parse(await readFile(path.join(vault, runtimeName), "utf8"));
+      const api = `http://${runtime.address}`;
+      const headers = { "X-Api-Key": runtime.metadata.api_key };
+      const node = await getNode(one.id, { vaultPrefix: api, headers });
+      const longPath = `/reports/${"long-name-".repeat(24)}sample.txt`;
+      await appendNodeProvenance(
+        one.id,
+        {
+          source_kind: "cli",
+          source_description: "Synthetic import",
+          original_path: longPath,
+        },
+        { "If-Match": `"${node.revision}"` },
+        { vaultPrefix: api, headers },
+      );
+      await page.getByRole("row").filter({ hasText: "one.txt" }).click();
+      const inspector = page.getByRole("complementary", { name: "Document inspector" });
+      await expect(
+        inspector.getByRole("button", { name: `Copy source path: ${longPath}` }),
+      ).toBeVisible();
+      for (const width of [1440, 390, 320]) {
+        await page.setViewportSize({ width, height: 960 });
+        const overflow = await inspector.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        );
+        expect(overflow, `inspector overflow at ${width}px`).toBeLessThanOrEqual(1);
+      }
+      await inspector.getByRole("button", { name: "All imports" }).click();
+      const provenance = page.getByRole("dialog", { name: /^Provenance for/ });
+      const entry = provenance.getByRole("listitem").filter({ hasText: longPath });
+      await entry.getByText("Import details").click();
+      const hash = entry.getByRole("button", { name: /^Copy record hash:/ });
+      for (const width of [1440, 390, 320]) {
+        await page.setViewportSize({ width, height: 960 });
+        const bounds = await hash.boundingBox();
+        expect(bounds, `record hash at ${width}px`).not.toBeNull();
+        expect(bounds!.x, `record hash left edge at ${width}px`).toBeGreaterThanOrEqual(0);
+        expect(
+          bounds!.x + bounds!.width,
+          `record hash right edge at ${width}px`,
+        ).toBeLessThanOrEqual(width);
+        expect(
+          await provenance.evaluate((element) => element.scrollWidth - element.clientWidth),
+          `drawer overflow at ${width}px`,
+        ).toBeLessThanOrEqual(1);
+        if (width === 320 && process.env.DOCBANK_LONG_PATH_CAPTURE) {
+          await entry.screenshot({
+            path: process.env.DOCBANK_LONG_PATH_CAPTURE,
+            animations: "disabled",
+          });
+        }
+      }
+      await provenance.getByRole("button", { name: "Close provenance" }).click();
+      await page.setViewportSize({ width: 1440, height: 960 });
+    });
+
     const drawer = page.getByRole("dialog", { name: "Search term report", exact: true });
     const exportDrawer = page.getByRole("dialog", { name: "Verified export", exact: true });
 

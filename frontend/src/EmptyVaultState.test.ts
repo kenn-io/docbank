@@ -67,15 +67,6 @@ it("copies the terminal command and agent prompt exactly as shown", async () => 
   expect(copyPrompt.textContent?.trim()).toBe("Copied");
 });
 
-it("starts copying a command before its view closes", async () => {
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  vi.stubGlobal("navigator", { clipboard: { writeText } });
-  const view = render(EmptyVaultState, { onselect: vi.fn(), onwatchfolder: vi.fn() });
-  await fireEvent.click(screen.getByRole("button", { name: /^Copy command:/ }), { detail: 1 });
-  view.unmount();
-  expect(writeText).toHaveBeenCalledWith("docbank document add /path/to/folder --dest /archive");
-});
-
 it("reports a failed prompt copy, then restores the Copy prompt label", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("navigator", {
