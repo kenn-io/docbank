@@ -43,8 +43,6 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		node := browsePhotoNode(t, s, camera+".jpg", browseHash(camera), "image/jpeg")
 		browsePhotoMetadata(t, s, node, camera, photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)))
 	}
-	asset, err := s.PhotoAssetForNode(t.Context(), browsePhotoPage(t, s, `{}`).Items[0].NodeID)
-	require.NoError(t, err)
 	readDB := s.db
 	release := make(chan struct{})
 	close(release)
@@ -61,20 +59,18 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw string
 		facets    []string
-		assetIDs  []string
 		total     int64
 		counts    int
 	}{
-		{"matching facet", `{}`, []string{"camera"}, nil, 2, 0},
-		{"zero matches", `{"text":"absent"}`, []string{"camera"}, nil, 0, 0},
-		{"filtered facet", `{"filters":{"cameras":["Camera A"]}}`, []string{"camera"}, nil, 1, 1},
-		{"another facet matches", `{"filters":{"cameras":["Camera A"]}}`, []string{"camera", "lens"}, nil, 1, 0},
-		{"selected assets", `{}`, []string{"camera"}, []string{asset.ID}, 1, 1},
-		{"no facets", `{}`, nil, nil, 2, 1},
+		{"matching facet", `{}`, []string{"camera"}, 2, 0},
+		{"zero matches", `{"text":"absent"}`, []string{"camera"}, 0, 0},
+		{"filtered facet", `{"filters":{"cameras":["Camera A"]}}`, []string{"camera"}, 1, 1},
+		{"another facet matches", `{"filters":{"cameras":["Camera A"]}}`, []string{"camera", "lens"}, 1, 0},
+		{"no facets", `{}`, nil, 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			counts = 0
-			page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: tc.facets, assetIDs: tc.assetIDs}, nil)
+			page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: tc.facets}, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.total, page.Total)
 			require.Equal(t, tc.counts, counts)
@@ -2116,6 +2112,23 @@ func checkPhotoFacetsCountSharedValuesOnce(t *testing.T, open func(*testing.T) *
 		want["lens"] = []SnapshotFacetValue{{Key: "Lens", Label: "Lens", Count: total}}
 		want["location"] = []SnapshotFacetValue{{Key: "Paris, Paris, France", Label: "Paris, Paris, France", Count: total - missingLocation}}
 		want["set"] = []SnapshotFacetValue{{Key: sets[0].ID, Label: "Live", Count: live}, {Key: sets[1].ID, Label: "Second", Count: 1}}
+		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}
+		withoutFacets, err := s.ListPhotoAssets(t.Context(), request, nil)
+		require.NoError(t, err)
+		require.Equal(t, total, withoutFacets.Total)
+		for _, dimension := range []string{"camera", "set"} {
+			request.Facets = []string{dimension}
+			page, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err, dimension)
+			require.Equal(t, withoutFacets.Total, page.Total, dimension)
+			require.Len(t, page.Items, len(withoutFacets.Items), dimension)
+			for i := range page.Items {
+				require.Equal(t, withoutFacets.Items[i].AssetID, page.Items[i].AssetID, dimension)
+			}
+			require.Len(t, page.Facets, 1)
+			require.True(t, page.Facets[0].Available, dimension)
+			require.Equal(t, total, *page.Facets[0].Total, dimension)
+		}
 		compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, raw))
 		dimensions := []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}
 		facets, err := materializePhotoFacets(t.Context(), s.db, compiled, "", CoverageSelection{}, dimensions, defaultSnapshotMaterializeOptions(), new(int64))

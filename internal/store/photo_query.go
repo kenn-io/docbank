@@ -254,13 +254,11 @@ func (s *Store) ListPhotoAssets(
 			}
 		}
 		counted := false
-		if boundary == nil && len(request.assetIDs) == 0 {
-			for _, facet := range page.Facets {
-				if facet.Available && facet.Total != nil && reflect.DeepEqual(compiled.Query.Filters, queryWithoutSnapshotFacet(compiled.Query, facet.Dimension).Filters) {
-					page.Total = *facet.Total
-					counted = true
-					break
-				}
+		for _, facet := range page.Facets {
+			if facet.Available && reflect.DeepEqual(compiled.Query.Filters, queryWithoutSnapshotFacet(compiled.Query, facet.Dimension).Filters) {
+				page.Total = *facet.Total
+				counted = true
+				break
 			}
 		}
 		if boundary == nil && !counted {
