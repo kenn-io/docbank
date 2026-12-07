@@ -961,3 +961,32 @@ func scanEvidenceFor(t *testing.T, text string) document.NormalizedEvidenceV1 {
 }
 
 func sum(value []byte) string { return fmt.Sprintf("%x", sha256.Sum256(value)) }
+
+func TestAlignActualTextCannotHideALaterTextObject(t *testing.T) {
+	// PDFium gives the ActualText "cd" to the first object only, so SECRET
+	// paints ink without a character of its own.
+	font := "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+	content := "BT /F1 24 Tf 72 720 Td (ab) Tj /Span <</ActualText (cd)>> BDC (c) Tj (SECRET) Tj EMC (e) Tj ET"
+	m := alignNativeFixture(t, redactiontest.FontPDF(content, font, ""), "ab e")
+	require.NotContains(t, m.Text, "SECRET")
+	var ordered []redaction.Box
+	unordered := 0
+	for _, gap := range m.Gaps {
+		if gap.Unordered {
+			unordered++
+			continue
+		}
+		ordered = append(ordered, gap.Box)
+	}
+	require.Equal(t, 1, unordered, "the SECRET object needs a page mask")
+	decision := redaction.Decision{
+		ID:       "00000000-0000-4000-8000-000000000002",
+		MemberID: "00000000-0000-4000-8000-000000000003",
+		Action:   "redact",
+		Selector: redaction.Selector{Kind: "rectangle", MapSHA256: m.SHA256, Boxes: ordered},
+	}
+	_, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{decision}, QualifiedRecipe())
+	var problem *redaction.Problem
+	require.ErrorAs(t, err, &problem)
+	require.Equal(t, "mapping_incomplete", problem.Code)
+}
