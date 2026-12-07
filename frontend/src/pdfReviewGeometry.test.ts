@@ -114,8 +114,9 @@ describe("reader coordinate authority", () => {
     bindReaderPages({ normalizedRotation: true, pages: [page] }, [frame]);
     frame.crop_box = [385512, 251234, 11905512, 8171234];
     page.boxes.crop.left = 38.55120086669922;
-    // This adjacent edge rounds to 11905513, not the frame's projection 11905511.
-    page.boxes.crop.right = 1190.55126953125;
+    // This binary32 edge rounds to 11905514. No decimal that rounds to the
+    // frame's 11905512 projects there.
+    page.boxes.crop.right = 1190.5513916015625;
     expect(() => bindReaderPages({ normalizedRotation: true, pages: [page] }, [frame])).toThrow(
       /differs from the server/,
     );

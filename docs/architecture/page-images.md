@@ -21,9 +21,13 @@ filename or a default paper size.
 
 Native redaction admission compares page boxes at PDFium's binary32 precision.
 For each stored point/10,000 coordinate `q`, Docbank computes
-`p = round(float32(q / 10000) * 10000)` with ties away from zero, and requires
-`abs(p - q) <= 1` with the observed coordinate rounding to exactly `p`. That
-check is an exact projection check rather than a tolerance for neighboring
+`p = round(float32(q / 10000) * 10000)` with ties away from zero and requires
+`abs(p - q) <= 1`. The frame keeps only `q`, but the source decimal can be any
+value that rounds to it: LibreOffice writes A4 as 595.303937007874 points,
+which rounds to 5953039 while PDFium reads 595.303955078125, or 5953040. The
+observed coordinate must therefore round to a value between the binary32
+projections of `(q - 0.5) / 10000` and `(q + 0.5) / 10000`. That is an exact
+projection of the rounding interval rather than a tolerance for neighboring
 coordinates. The original frame, its digest, and its mask transform stay
 unchanged, and coordinates whose projection moves farther are refused even on a
 small crop.

@@ -60,8 +60,9 @@ func TestNativeSourceGeometryRefusesDisagreement(t *testing.T) {
 		{"distinct inherited crop", media, crop, media, crop, 0, true},
 		// A small crop, not an over-limit 8192pt raster: only projection exceeds the bound.
 		{"large offset", [4]float64{0, 0, 9000, 144}, [4]float64{8192.0004, 24, 8360.0004, 120}, [4]float64{0, 0, 9000, 144}, [4]float64{8192.0004, 24, 8360.0004, 120}, 0, false},
-		// Both round within one unit of the frame, but only .5512 is its projection.
-		{"adjacent outside projection", [4]float64{0, 0, 1296, 1008}, [4]float64{38.5512, 25.1234, 1190.5513, 817.1234}, [4]float64{0, 0, 1296, 1008}, [4]float64{38.5512, 25.1234, 1190.5512, 817.1234}, 0, false},
+		// .5514's binary32 value lies outside the projection of every decimal
+		// that rounds to the frame's .5512.
+		{"adjacent outside projection", [4]float64{0, 0, 1296, 1008}, [4]float64{38.5512, 25.1234, 1190.5514, 817.1234}, [4]float64{0, 0, 1296, 1008}, [4]float64{38.5512, 25.1234, 1190.5512, 817.1234}, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := redactiontest.GeometryPDF(tc.media, tc.crop, []int{0}, tc.inherited)
@@ -115,4 +116,17 @@ func TestNativeSourceGeometryEqualInheritedBoxes(t *testing.T) {
 		text.WriteString(glyph.Text)
 	}
 	require.Equal(t, "SECRET KEEP", text.String())
+}
+
+func TestNativeBoxMatchesBinary32ProjectionOfRoundingInterval(t *testing.T) {
+	// LibreOffice writes A4 as 595.303937007874 points. The frame keeps
+	// 5953039, while PDFium's binary32 value 595.303955078125 quantizes to
+	// 5953040.
+	frame := [4]int64{0, 0, 5953039, 8418898}
+	require.True(t, nativeBoxMatches([4]int64{0, 0, 5953040, 8418898}, frame))
+	require.True(t, nativeBoxMatches([4]int64{0, 0, 5953039, 8418898}, frame))
+	// 595.30385 also rounds to the frame and is 595.303833 in binary32.
+	require.True(t, nativeBoxMatches([4]int64{0, 0, 5953038, 8418898}, frame))
+	require.False(t, nativeBoxMatches([4]int64{0, 0, 5953041, 8418898}, frame))
+	require.False(t, nativeBoxMatches([4]int64{0, 0, 5953037, 8418898}, frame))
 }

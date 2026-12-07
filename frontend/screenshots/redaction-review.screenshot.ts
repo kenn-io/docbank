@@ -986,6 +986,21 @@ test("reviews masks and downloads the exact verified PDF in the browser", async 
     await checkReaderBoxes(quantized, geometry[0]!);
     await quantized.getByRole("button", { name: "Close", exact: true }).click();
     await expect(quantized).toBeHidden();
+    // LibreOffice writes A4 with more decimals than the frame keeps, so PDFium's
+    // binary32 width rounds one unit past the frame's own projection.
+    await writeFile(path.join(scratch, "libreoffice-a4.pdf"), croppedReviewPDF("libreoffice"));
+    await run("add", path.join(scratch, "libreoffice-a4.pdf"), "--dest", "/", "--json");
+    await open("libreoffice-a4.pdf");
+    const a4 = page.getByRole("dialog", { name: "Redact libreoffice-a4.pdf", exact: true });
+    await originalPage(1, a4);
+    await checkReaderBoxes(a4, geometry[2]!);
+    await expect(a4.getByRole("switch", { name: "Draw rectangle", exact: true })).toBeEnabled();
+    await a4.screenshot({
+      path: path.join(captures!, "redaction-libreoffice-a4.png"),
+      animations: "disabled",
+    });
+    await a4.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(a4).toBeHidden();
     // A four-decimal crop over 1,024 points exercises PDFium's float32 boxes
     // against the server's retained integer geometry, on every intrinsic rotation.
     await writeFile(path.join(scratch, "fractional.pdf"), croppedReviewPDF("fractional"));
