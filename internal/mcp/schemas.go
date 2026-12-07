@@ -23,7 +23,6 @@ const (
 	schemaSizeField           = "size"
 	schemaSHA256Field         = "sha256"
 	schemaRoleField           = "role"
-	schemaSHA256Field         = "sha256"
 	schemaVaultIDField        = "vault_id"
 	schemaRevisionField       = "revision"
 	schemaLimitField          = "limit"
