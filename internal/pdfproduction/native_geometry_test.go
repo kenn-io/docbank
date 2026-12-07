@@ -130,10 +130,13 @@ func TestNativeGeometryPipeline(t *testing.T) {
 				regions := [][4]image.Rectangle{
 					{image.Rect(200, 160, 404, 201), image.Rect(199, 200, 240, 404), image.Rect(296, 199, 500, 240), image.Rect(160, 296, 201, 500)},
 					{image.Rect(139, 3067, 343, 3106), image.Rect(194, 139, 233, 343), image.Rect(4457, 194, 4661, 233), image.Rect(3067, 4457, 3106, 4661)},
+					// The uncropped A4 page puts the baseline near y=3208 of 3508 rows.
+					{image.Rect(295, 3160, 506, 3215), image.Rect(293, 295, 348, 506), image.Rect(1975, 293, 2186, 348), image.Rect(3160, 1975, 3215, 2186)},
 				}
 				keepRegions := [][4]image.Rectangle{
 					{image.Rect(416, 160, 551, 201), image.Rect(199, 416, 240, 551), image.Rect(149, 199, 284, 240), image.Rect(160, 149, 201, 284)},
 					{image.Rect(356, 3067, 490, 3106), image.Rect(194, 356, 233, 490), image.Rect(4310, 194, 4444, 233), image.Rect(3067, 4310, 3106, 4444)},
+					{image.Rect(514, 3160, 656, 3215), image.Rect(293, 514, 348, 656), image.Rect(1825, 293, 1967, 348), image.Rect(3160, 1825, 3215, 1967)},
 				}
 				w, h := fixture.Pixels[0], fixture.Pixels[1]
 				if page.Number%2 == 0 {
