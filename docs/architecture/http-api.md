@@ -2697,7 +2697,7 @@ Set `live_current=true` to return only live current documents. Optional `size`
 matches the exact nonnegative byte size, and omitting it differs from
 `size=0`. Totals and paging apply after filtering. An unknown hash or size
 mismatch returns HTTP 200 with an empty `items` array. These filters use daemon
-protocol revision 140.
+protocol revision 141.
 
 `GET /duplicates` finds hashes shared by at least two live current file nodes,
 returning `items`, `total`, and `total_references` for that population while
