@@ -7,6 +7,7 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(await mkdtemp(path.join(repository, ".superpowers", "host-theme-")));
   try {
+    await fixture.seed(1);
     const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     const textColor = () => page.evaluate(() => getComputedStyle(document.body).color);
     const bodyFontSize = () => page.evaluate(() => getComputedStyle(document.body).fontSize);
@@ -63,6 +64,18 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     await expect.poll(background).toBe("rgb(247, 248, 250)");
     await page.emulateMedia({ colorScheme: "dark" });
     await expect.poll(background).toBe("rgb(21, 22, 24)");
+    await page
+      .getByRole("navigation", { name: "Docbank navigation" })
+      .getByRole("button", { name: "All files" })
+      .click();
+    const table = page.locator(".browser .kit-table-wrapper");
+    await expect(table.getByRole("row").nth(1)).toBeVisible();
+    const edges = await table.evaluate((wrapper) => {
+      const outer = wrapper.getBoundingClientRect();
+      const inner = wrapper.querySelector("tbody tr")!.getBoundingClientRect();
+      return [inner.left - outer.left, outer.right - inner.right];
+    });
+    expect(edges).toEqual([0, 0]);
 
     // Live host choice: built-in workspace theme (manila).
     await page.evaluate(() => {
