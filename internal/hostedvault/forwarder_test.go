@@ -248,7 +248,14 @@ func (s *hostingService) serveMount(w http.ResponseWriter, r *http.Request) {
 		s.refuseHandshakes--
 		problem(http.StatusUnauthorized, "credential_invalid")
 	case rest != "/vault" && s.refuseDocuments > 0:
+		// The service replaced the credential, so only a renewed one works.
 		s.refuseDocuments--
+		for id, open := range s.opens {
+			if r.Header.Get("Authorization") == "Bearer "+open.credential {
+				open.credential = "revoked-" + open.credential
+				s.opens[id] = open
+			}
+		}
 		problem(http.StatusUnauthorized, "credential_invalid")
 	case rest == "/vault":
 		w.Header().Set("Set-Cookie", "service=1")
@@ -556,6 +563,22 @@ func TestForwarderSendsARefusedReadOnceMore(t *testing.T) {
 	service.mu.Lock()
 	require.Len(t, service.received, served+1, "only the retried read that the vault admitted reached it")
 	service.mu.Unlock()
+
+	// A vault that refuses first contact twice is not asked a third time: the
+	// handshake's own retry is the read's one retry.
+	fresh := newHostingService(t)
+	fresh.approved, fresh.refuseHandshakes = true, 2
+	freshForwarder := fresh.forwarder(t)
+	response, err := freshForwarder.Do(t.Context(), hostedvault.Request{
+		Provider: "work", VaultID: fresh.vault.ID, Method: http.MethodGet, Path: "/api/v1/path", RawQuery: "path=/",
+	})
+	if response != nil {
+		_ = response.Body.Close()
+	}
+	refused, ok = errors.AsType[*hostedvault.RefusalError](err)
+	require.True(t, ok, "two refused first contacts fail the read")
+	require.Equal(t, "credential_refused", refused.Code)
+	require.Equal(t, []provider.Operation{"discover", "open", "renew"}, fresh.operations())
 }
 
 func TestForwarderEndsAnOpenThroughTheHelperThatMadeIt(t *testing.T) {
