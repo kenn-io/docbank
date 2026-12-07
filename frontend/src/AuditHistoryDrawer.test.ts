@@ -234,7 +234,7 @@ describe("audited history drawer", () => {
     });
 
     expect(await screen.findByText("/Taxes/draft.pdf → /Taxes/return.pdf")).toBeTruthy();
-    expect(screen.getByText(pathEvent.id)).toBeTruthy();
+    expect(screen.getByRole("button", { name: `Copy event ID: ${pathEvent.id}` })).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: "Load older events" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));

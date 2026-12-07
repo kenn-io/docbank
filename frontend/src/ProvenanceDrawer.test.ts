@@ -86,7 +86,7 @@ describe("provenance drawer", () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/nodes/42/provenance?limit=1000&offset=0");
 
     expect(screen.getByText("Superseded")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "Copy source path" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: /^Copy source path:/ })).toHaveLength(2);
     expect(screen.getByText("Added from folder")).toBeTruthy();
     expect(screen.getAllByText("Import details")).toHaveLength(2);
 
@@ -121,7 +121,7 @@ it("offers the import ID for command-line imports", async () => {
     onclose: vi.fn(),
     onauthfailure: vi.fn(),
   });
-  expect((await screen.findByRole("button", { name: "Copy import ID" })).textContent).toContain(
+  expect((await screen.findByRole("button", { name: /^Copy import ID:/ })).textContent).toContain(
     active.ingest_id,
   );
 });
@@ -172,7 +172,7 @@ it.each([
   expect(await screen.findByText("Added from URL")).toBeTruthy();
   await fireEvent.click(screen.getByText("Import details"));
   expect(screen.queryByText("Source")).toBeNull();
-  expect(screen.getByRole("button", { name: "Copy final URL" }).textContent).toContain(
+  expect(screen.getByRole("button", { name: /^Copy final URL:/ }).textContent).toContain(
     "https://example.com/filing.pdf",
   );
   expect(

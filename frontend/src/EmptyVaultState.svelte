@@ -101,7 +101,7 @@
     </EmptyState>
 
     <Card level="inset" padding="md" title="From a terminal">
-      <CopyCommand command={CLI_COMMAND} width="fit" />
+      <CopyCommand command={CLI_COMMAND} />
     </Card>
 
     <Card level="inset" padding="md" title="Set up with your coding agent">

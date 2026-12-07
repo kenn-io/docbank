@@ -256,12 +256,11 @@
   }
 </script>
 
-{#snippet hash(label: string, value: string, testid: string, copyLabel: string)}
+{#snippet hash(label: string, value: string, copyLabel: string)}
   <div class="hash">
     <dt>{label}</dt>
     <dd>
-      <span data-testid={testid}><CopyValue {value} label={copyLabel.replace(/^Copy /, "")} /></span
-      >
+      <CopyValue {value} label={copyLabel} />
     </dd>
   </div>
 {/snippet}
@@ -612,12 +611,7 @@
               </div>
             </dl>
             <dl class="hashes">
-              {@render hash(
-                "Archive SHA-256",
-                receipt.sha256,
-                "export-archive-hash",
-                "Copy archive hash",
-              )}
+              {@render hash("Archive SHA-256", receipt.sha256, "archive hash")}
             </dl>
             {#if view.downloadOffered}<p class="tool-muted" role="status">
                 Download started in your browser.
@@ -806,18 +800,8 @@
               </ul>
             {/if}
             <dl class="hashes">
-              {@render hash(
-                "Member SHA-256",
-                plan.source.member_hash,
-                "export-member-hash",
-                "Copy export member hash",
-              )}
-              {@render hash(
-                "Plan fingerprint",
-                plan.fingerprint,
-                "export-plan-fingerprint",
-                "Copy export plan fingerprint",
-              )}
+              {@render hash("Member SHA-256", plan.source.member_hash, "export member hash")}
+              {@render hash("Plan fingerprint", plan.fingerprint, "export plan fingerprint")}
             </dl>
           </div>
         </Disclosure>

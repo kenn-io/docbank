@@ -126,7 +126,7 @@
     {:else if protectionDisabled || (report && !report.enabled)}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <p class="empty">No folders are protected</p>
-      <CopyCommand command="docbank audit enable /folder" width="fit" />
+      <CopyCommand command="docbank audit enable /folder" />
     {:else if report && evidence}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="status" aria-live="polite">

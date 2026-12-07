@@ -429,7 +429,7 @@
 {#if protect && node}
   <Modal title="Protect permanently" onclose={() => (protect = false)}>
     <p>Permanent protection must be enabled from the command line. Preview this folder:</p>
-    <CopyCommand label="protection command" command={protectCommand} width="fit" />
+    <CopyCommand label="protection command" command={protectCommand} />
     <p>
       The preview includes retained versions and vault-wide metadata. Enabling protection can't be
       undone.
