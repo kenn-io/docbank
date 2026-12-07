@@ -2781,6 +2781,7 @@ func TestFailedConnectionShowsTheErrorAndRetries(t *testing.T) {
 		// The error wraps to the frame instead of being cut at its edge.
 		unwrapped := strings.ReplaceAll(strings.ReplaceAll(frame, "\n", ""), " ", "")
 		assert.Contains(t, unwrapped, strings.ReplaceAll(failure, " ", ""))
+		assert.NotContains(t, frame, "quit to see the full error", "an error that fits is not marked as cut off")
 		lines := strings.Split(frame, "\n")
 		assert.Len(t, lines, 12)
 		for index, line := range lines {
@@ -2800,6 +2801,25 @@ func TestFailedConnectionShowsTheErrorAndRetries(t *testing.T) {
 		assert.Equal(t, 2, backend.connects)
 		assert.NotContains(t, ansi.Strip(model.View().Content), "Connecting to the daemon")
 	})
+}
+
+// A daemon that exits while it starts can report many lines, and the last ones
+// often hold the cause. The screen has no scrolling, so it says where the rest is.
+func TestFailedConnectionMarksAnErrorCutOffByTheWindow(t *testing.T) {
+	backend := newFakeBackend()
+	backend.connectErr = errors.New("synthetic start failure\n" + strings.Repeat("synthetic detail\n", 18) + "synthetic root cause")
+	model, err := New(t.Context(), backend)
+	require.NoError(t, err)
+	model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: 40, Height: 12})
+	model, _ = updateModel(t, model, model.connect()())
+
+	lines := strings.Split(ansi.Strip(model.View().Content), "\n")
+
+	require.Len(t, lines, 12)
+	assert.Contains(t, lines[2], "synthetic start failure")
+	assert.Equal(t, "... quit to see the full error", strings.TrimSpace(lines[10]), "the last line above the footer says the error continues")
+	assert.Contains(t, lines[11], "r retry │ q quit")
+	assert.NotContains(t, strings.Join(lines, "\n"), "synthetic root cause")
 }
 
 func TestFailedConnectionQuits(t *testing.T) {
