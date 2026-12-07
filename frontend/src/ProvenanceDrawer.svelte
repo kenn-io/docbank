@@ -129,7 +129,7 @@
                 {/if}
                 <div>
                   <dt>Import ID</dt>
-                  <dd><CopyValue value={fact.ingest_id} label="import ID" /></dd>
+                  <dd><CopyValue value={fact.ingest_id} label="import ID" wrap /></dd>
                 </div>
                 <div>
                   <dt>Record hash</dt>
@@ -137,7 +137,7 @@
                 </div>
                 <div>
                   <dt>Document ID</dt>
-                  <dd><CopyValue value={String(fact.node_id)} label="document ID" /></dd>
+                  <dd><CopyValue value={String(fact.node_id)} label="document ID" wrap /></dd>
                 </div>
                 <div>
                   <dt>Source type</dt>
