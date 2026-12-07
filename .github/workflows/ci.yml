@@ -103,7 +103,8 @@ jobs:
         version: [16, 18]
     services:
       postgres:
-        image: postgres:${{ matrix.version }}
+        # Use the pgvector image so PostgreSQL vector-index tests can install the vector extension.
+        image: pgvector/pgvector:0.8.7-pg${{ matrix.version }}
         env:
           POSTGRES_USER: docbank_test
           POSTGRES_PASSWORD: docbank_test

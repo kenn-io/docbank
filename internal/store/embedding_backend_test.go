@@ -1,6 +1,8 @@
 package store
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -10,8 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
-
 	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/pgtest"
+	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
 func checkImageEmbeddingPublicationPostgres(t *testing.T) {
@@ -26,6 +29,129 @@ func checkImageEmbeddingPublicationPostgres(t *testing.T) {
 	require.Equal(t, f.request.InputGeneration.EvidenceFingerprint, preview.Checksum)
 	record, _ := f.publish(t)
 	require.Equal(t, record.ID, embeddingHeadSetIDForTest(t, f.s, f.node.CurrentVersionID, f.request.Profile.Fingerprint, f.request.BindingID, document.EmbeddingInputImage))
+}
+
+func checkEmbeddingWatchReconciliationBlocksWatchOnlyAndPreservesExplicitRestore(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := open(t)
+	ctx := t.Context()
+	_, versionID, profile, attachmentID := seedEmbeddingCatalog(t, s)
+	record := embeddingSetFixture(ctx, s, versionID, profile.Fingerprint,
+		document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
+	record, err := normalizeEmbeddingSetRecord(record)
+	require.NoError(t, err)
+	binding := workerProfileEmbeddingBinding(t, profile, "chunk")
+	watchAuth := ProviderOperationAuthorizationRequest{
+		Principal: "operator:watch-reconcile", Scope: "embedding:watch",
+		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
+		InputClasses: []string{WatchRenditionChunkInputClass}, RetainedArtifactClasses: []string{"embedding_vector_set"},
+	}
+	ordinaryAuth := ProviderOperationAuthorizationRequest{
+		Principal: "operator:watch-reconcile", Scope: "embedding:ordinary",
+		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
+		InputClasses: []string{string(document.EmbeddingInputRenditionChunk)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
+	}
+	_, err = s.GrantConsent(ctx, grantRequestForAuthorization(watchAuth, nil))
+	require.NoError(t, err)
+	_, err = s.GrantConsent(ctx, grantRequestForAuthorization(ordinaryAuth, nil))
+	require.NoError(t, err)
+	job, err := s.EnqueueEmbeddingJob(ctx, EmbeddingJobRequest{
+		ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
+		Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: watchAuth,
+	})
+	require.NoError(t, err)
+	at := time.Now().UTC()
+	claim, work, found, err := s.ClaimEmbeddingWork(ctx, job.ID, "watch-reconcile-worker", at, time.Minute,
+		[]string{record.VectorSpace.Descriptor.Fingerprint})
+	require.NoError(t, err)
+	require.True(t, found)
+	_, err = s.RevokeConsent(ctx, ProcessingConsentRevocationRequest{
+		Principal: watchAuth.Principal, Scope: watchAuth.Scope,
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.FailEmbeddingWork(ctx, claim, work, EmbeddingFailureAuthorization,
+		EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
+
+	reconcile := func(target *Store, generations map[string]EmbeddingInputGenerationRecord) int {
+		t.Helper()
+		result, reconcileErr := target.ReconcileEmbeddingJobs(ctx, EmbeddingReconcileRequest{
+			Mutate: embeddingTestMutation, At: time.Now().UTC(), Limit: 100,
+			DescriptorFingerprints: []string{record.VectorSpace.Descriptor.Fingerprint},
+			HydrateGeneration: func(_ context.Context, generation EmbeddingInputGenerationRecord) (EmbeddingInputGenerationRecord, error) {
+				full, ok := generations[generation.ID]
+				if !ok {
+					return EmbeddingInputGenerationRecord{}, ErrNotFound
+				}
+				return HydrateEmbeddingInputGeneration(generation, full.GenerationJSON, full.EvidenceJSON)
+			},
+		})
+		require.NoError(t, reconcileErr)
+		return result.Enqueued
+	}
+	generations := map[string]EmbeddingInputGenerationRecord{record.InputGeneration.ID: record.InputGeneration}
+
+	require.Zero(t, reconcile(s, generations), "revoked watch work must not recover under active ordinary consent")
+	_, err = s.GrantConsent(ctx, grantRequestForAuthorization(watchAuth, nil))
+	require.NoError(t, err)
+	require.Zero(t, reconcile(s, generations), "watch-only work stays with the watch backfill lane rather than global reconciliation")
+
+	// Seed a second watch-only generation alongside an explicit request on the
+	// first watch-origin generation, then verify backup/restore preserves
+	// explicit recovery under ordinary consent without leaking watch-only work.
+	var secondVersion, buildID string
+	require.NoError(t, s.db.QueryRowContext(ctx,
+		`SELECT version_id FROM content_versions WHERE version_id<>$1 AND blob_hash=$2 ORDER BY version_id LIMIT 1`,
+		versionID, catalogSourceHash).Scan(&secondVersion))
+	require.NoError(t, s.db.QueryRowContext(ctx,
+		`SELECT build_id FROM rendition_attachments WHERE attachment_id=$1`, attachmentID).Scan(&buildID))
+	secondAttachment := testSHA256([]byte("watch-reconcile-second-attachment"))
+	require.NoError(t, publishRenditionForTest(t, s, RenditionAttachmentRecord{
+		ID: secondAttachment, VaultID: s.VaultID(), ContentVersionID: secondVersion,
+		BuildID: buildID, Profile: profile, AttachedAt: embeddingCatalogTime,
+	}, embeddingCatalogTime, testSHA256([]byte("watch-reconcile-second-lexical"))))
+	watchOnly := embeddingSetFixture(ctx, s, secondVersion, profile.Fingerprint,
+		document.EmbeddingInputRenditionChunk, "chunk", secondAttachment)
+	watchOnly, err = normalizeEmbeddingSetRecord(watchOnly)
+	require.NoError(t, err)
+	generations[watchOnly.InputGeneration.ID] = watchOnly.InputGeneration
+	_, err = s.EnqueueEmbeddingJob(ctx, EmbeddingJobRequest{
+		ContentVersionID: secondVersion, Profile: profile, BindingID: binding.Name,
+		Descriptor: watchOnly.VectorSpace.Descriptor, InputGeneration: watchOnly.InputGeneration, Authorization: watchAuth,
+	})
+	require.NoError(t, err)
+	_, err = s.EnqueueEmbeddingJob(ctx, EmbeddingJobRequest{
+		ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
+		Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: ordinaryAuth,
+	})
+	require.NoError(t, err)
+
+	var exported bytes.Buffer
+	require.NoError(t, s.ExportMetadata(ctx, &exported))
+	var restored *Store
+	if s.postgresSchema != "" {
+		setup, owner, login := newTemplateDatabase(t)
+		cfg := pgschema.Config{Schema: s.postgresSchema, SchemaOwner: owner}
+		release := pgtest.ReserveSchemaInstall(t)
+		importErr := ImportPostgresMetadata(ctx, setup, cfg, bytes.NewReader(exported.Bytes()))
+		release()
+		require.NoError(t, importErr)
+		restored = openPostgresStore(t, owner, login)
+	} else {
+		restored = open(t)
+		require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	}
+	require.NoError(t, restored.ValidateMetadata(ctx))
+	_, err = restored.GrantConsent(ctx, grantRequestForAuthorization(ordinaryAuth, nil))
+	require.NoError(t, err)
+	require.Equal(t, 1, reconcile(restored, generations),
+		"restored explicit request on a watch-origin generation must recover under ordinary consent without recovering watch-only work")
+	explicitJobs, err := restored.EmbeddingJobsForVersionProfile(ctx, versionID, profile.Fingerprint)
+	require.NoError(t, err)
+	require.Len(t, explicitJobs, 1)
+	watchOnlyJobs, err := restored.EmbeddingJobsForVersionProfile(ctx, secondVersion, profile.Fingerprint)
+	require.NoError(t, err)
+	require.Empty(t, watchOnlyJobs, "watch-only generation must stay blocked from ordinary consent recovery after restore")
 }
 
 func checkEmbeddingPublicationPostgres(t *testing.T) {

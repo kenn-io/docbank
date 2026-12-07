@@ -205,8 +205,20 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 				if err == nil && suppression.active {
 					continue
 				}
+				if binding.InputKind == document.EmbeddingInputRenditionChunk && generation.AdmissionOrigin == EmbeddingAdmissionOriginAutomaticWatch {
+					// A watch-admitted generation may enter explicit recovery only
+					// when durable explicit-request intent was recorded. Watch-only
+					// recovery stays with the watch backfill lane using live routing.
+					requested, err := generationHasExplicitRequestTx(ctx, tx, generation.ID, binding.Name)
+					if err != nil {
+						return err
+					}
+					if !requested {
+						continue
+					}
+				}
 				consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint,
-					binding.DisclosureFingerprint, binding.InputKind, request.At.UTC(), &result.ConsentExpiresAt, s.postgresSchema != "")
+					binding.DisclosureFingerprint, []string{string(binding.InputKind)}, request.At.UTC(), &result.ConsentExpiresAt, s.postgresSchema != "")
 				if err != nil {
 					return err
 				}
@@ -316,10 +328,19 @@ func exactEmbeddingHeadExistsTx(ctx context.Context, tx *sql.Tx, versionID, prof
 	return exists, err
 }
 
+func generationHasExplicitRequestTx(ctx context.Context, tx *sql.Tx, generationID, bindingID string) (bool, error) {
+	var requested bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM embedding_explicit_requests
+		WHERE generation_id=$1 AND binding_id=$2
+	)`, generationID, bindingID).Scan(&requested)
+	return requested, err
+}
+
 func embeddingReconcileConsentTx(ctx context.Context, tx *sql.Tx, vaultID, profile, disclosure string,
-	inputKind document.EmbeddingInputKind, at time.Time, expiry *time.Time, postgres bool,
+	inputClasses []string, at time.Time, expiry *time.Time, postgres bool,
 ) (ProviderOperationAuthorizationRequest, bool, error) {
-	inputs, _ := json.Marshal([]string{string(inputKind)})
+	inputs, _ := json.Marshal(inputClasses)
 	retained, _ := json.Marshal([]string{"embedding_vector_set"})
 	rows, err := tx.QueryContext(ctx, `SELECT g.principal,g.scope FROM processing_consent_grants g
 		JOIN current_processing_incarnation c ON c.incarnation_id=g.incarnation_id
@@ -340,7 +361,7 @@ func embeddingReconcileConsentTx(ctx context.Context, tx *sql.Tx, vaultID, profi
 		}
 		candidate := ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
 			ProfileFingerprint: profile, DisclosureFingerprint: disclosure,
-			InputClasses: []string{string(inputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"}}
+			InputClasses: inputClasses, RetainedArtifactClasses: []string{"embedding_vector_set"}}
 		candidates = append(candidates, candidate)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -457,7 +478,7 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 				if _, rejected := request.ImageRejections[key]; rejected {
 					continue
 				}
-				consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint, binding.DisclosureFingerprint, binding.InputKind, request.At, consentExpiry, s.postgresSchema != "")
+				consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint, binding.DisclosureFingerprint, []string{string(binding.InputKind)}, request.At, consentExpiry, s.postgresSchema != "")
 				if err != nil {
 					return err
 				}

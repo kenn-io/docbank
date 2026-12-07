@@ -21,9 +21,13 @@ filename or a default paper size.
 
 Native redaction admission compares page boxes at PDFium's binary32 precision.
 For each stored point/10,000 coordinate `q`, Docbank computes
-`p = round(float32(q / 10000) * 10000)` with ties away from zero, and requires
-`abs(p - q) <= 1` with the observed coordinate rounding to exactly `p`. That
-check is an exact projection check rather than a tolerance for neighboring
+`p = round(float32(q / 10000) * 10000)` with ties away from zero and requires
+`abs(p - q) <= 1`. The frame keeps only `q`, but the source decimal can be any
+value that rounds to it: LibreOffice writes A4 as 595.303937007874 points,
+which rounds to 5953039 while PDFium reads 595.303955078125, or 5953040. The
+observed coordinate must therefore round to a value between the binary32
+projections of `(q - 0.5) / 10000` and `(q + 0.5) / 10000`. That is an exact
+projection of the rounding interval rather than a tolerance for neighboring
 coordinates. The original frame, its digest, and its mask transform stay
 unchanged, and coordinates whose projection moves farther are refused even on a
 small crop.
@@ -768,7 +772,15 @@ PDFium's substituted characters equal it too. PDFium divides a substituted
 object's box evenly among its characters, so the map instead uses the glyph
 observations from the fresh text page, each with its own box. Letters that
 share one ligature glyph's box become a single observation, so they cannot hide
-each other's ink, and every glyph faces the ordinary character checks. An object with several `/ActualText` values, a
+each other's ink, and every glyph faces the ordinary character checks.
+
+Fonts without `/ActualText` can also map one ligature glyph to several
+letters, as pdfTeX and LibreOffice do. PDFium again reports every letter with
+the glyph's whole box, so each letter's ink would be ambiguous and become a
+gap. Consecutive accepted letters of one text object with exactly the same box
+become one observation when together they spell `ff`, `fi`, `fl`, `ffi`, `ffl`
+or `st`. Any other run of letters sharing a box keeps separate observations
+and their gaps. An object with several `/ActualText` values, a
 value PDFium does not return as text, or any other difference keeps an
 `actual_text_disagreement` gap. Accepted text therefore carries the same trust
 as the font's own Unicode map for every other glyph. The parsed objects are not

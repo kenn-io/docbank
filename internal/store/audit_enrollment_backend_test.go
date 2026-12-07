@@ -281,6 +281,7 @@ var postgresEnrollmentCatalogs = []string{
 	"document_people_generations",
 	"document_people_heads",
 	"email_attachments",
+	"embedding_explicit_requests",
 	"embedding_failures",
 	"embedding_generation_inputs",
 	"embedding_jobs",

@@ -11,16 +11,17 @@ import (
 )
 
 const (
-	metadataEmbeddingVectorSpaceType    = "embedding_vector_space"
-	metadataEmbeddingGenerationType     = "embedding_input_generation"
-	metadataEmbeddingInputType          = "embedding_generation_input"
-	metadataEmbeddingVectorSetType      = "embedding_vector_set"
-	metadataEmbeddingVectorRowType      = "embedding_vector_row"
-	metadataEmbeddingSetType            = "embedding_set"
-	metadataEmbeddingHeadType           = "embedding_head"
-	metadataEmbeddingFailureType        = "embedding_failure"
-	metadataEmbeddingVectorSpaceIDField = "vector_space_id"
-	metadataEmbeddingProfileField       = "profile_fingerprint"
+	metadataEmbeddingVectorSpaceType     = "embedding_vector_space"
+	metadataEmbeddingGenerationType      = "embedding_input_generation"
+	metadataEmbeddingInputType           = "embedding_generation_input"
+	metadataEmbeddingExplicitRequestType = "embedding_explicit_request"
+	metadataEmbeddingVectorSetType       = "embedding_vector_set"
+	metadataEmbeddingVectorRowType       = "embedding_vector_row"
+	metadataEmbeddingSetType             = "embedding_set"
+	metadataEmbeddingHeadType            = "embedding_head"
+	metadataEmbeddingFailureType         = "embedding_failure"
+	metadataEmbeddingVectorSpaceIDField  = "vector_space_id"
+	metadataEmbeddingProfileField        = "profile_fingerprint"
 )
 
 type metadataEmbeddingVectorSpace struct {
@@ -57,6 +58,7 @@ type metadataEmbeddingGeneration struct {
 	AttachmentID                 *string `json:"attachment_id"`
 	InputCount                   int     `json:"input_count"`
 	CreatedAt                    string  `json:"created_at"`
+	AdmissionOrigin              *string `json:"admission_origin,omitzero"`
 }
 
 type metadataEmbeddingInput struct {
@@ -65,6 +67,12 @@ type metadataEmbeddingInput struct {
 	InputID          string `json:"input_id" db:"input_id,bytes"`
 	Order            int    `json:"order" db:"input_order"`
 	RenderedChecksum string `json:"rendered_checksum" db:"rendered_checksum"`
+}
+
+type metadataEmbeddingExplicitRequest struct {
+	Type         string `json:"type"`
+	GenerationID string `json:"generation_id" db:"generation_id"`
+	BindingID    string `json:"binding_id" db:"binding_id"`
 }
 
 type metadataEmbeddingVectorSet struct {
@@ -151,6 +159,19 @@ var embeddingMetadataTables = []metadataRecordCodec{
 			}
 			return nil
 		}}),
+	newMetadataTable(metadataTable[metadataEmbeddingExplicitRequest]{
+		record:    metadataEmbeddingExplicitRequest{Type: metadataEmbeddingExplicitRequestType},
+		table:     "embedding_explicit_requests",
+		exportAll: exportEmbeddingExplicitRequests,
+		validate: func(value metadataEmbeddingExplicitRequest) error {
+			if err := validateCatalogSHA256(value.GenerationID, "embedding explicit request generation ID"); err != nil {
+				return err
+			}
+			if value.BindingID == "" {
+				return errors.New("embedding explicit request binding ID is required")
+			}
+			return nil
+		}}),
 	newMetadataTable(metadataTable[metadataEmbeddingVectorSet]{
 		record: metadataEmbeddingVectorSet{Type: metadataEmbeddingVectorSetType}, table: "embedding_vector_sets",
 		suffix: "ORDER BY vector_set_id", validate: validateMetadataEmbeddingVectorSet}),
@@ -184,10 +205,19 @@ var embeddingMetadataTables = []metadataRecordCodec{
 }
 
 func exportEmbeddingGenerations(ctx context.Context, tx metadataQuerier, write metadataWrite) error {
-	rows, err := tx.QueryContext(ctx, `SELECT generation_id,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,
+	hasOrigin, err := embeddingInputGenerationHasAdmissionOrigin(ctx, tx)
+	if err != nil {
+		return err
+	}
+	query := `SELECT generation_id,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,
 		profile_fingerprint,evidence_fingerprint,tokenizer_fingerprint,chunk_policy_fingerprint,
 		formatter_fingerprint,attachment_context_fingerprint,attachment_id,
-		input_count,created_at FROM embedding_input_generations ORDER BY generation_id`)
+		input_count,created_at`
+	if hasOrigin {
+		query += `,admission_origin`
+	}
+	query += ` FROM embedding_input_generations ORDER BY generation_id`
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return err
 	}
@@ -196,11 +226,15 @@ func exportEmbeddingGenerations(ctx context.Context, tx metadataQuerier, write m
 		value := metadataEmbeddingGeneration{Type: metadataEmbeddingGenerationType}
 		var generationBlob sql.NullString
 		var attachment sql.NullString
-		if err := rows.Scan(&value.ID, &generationBlob, &value.GenerationEncodedSize, &value.GenerationChecksum, &value.SourceVersionID,
+		values := []any{&value.ID, &generationBlob, &value.GenerationEncodedSize, &value.GenerationChecksum, &value.SourceVersionID,
 			&value.ProfileFingerprint, &value.EvidenceFingerprint, &value.TokenizerFingerprint,
 			&value.ChunkPolicyFingerprint, &value.FormatterFingerprint,
 			&value.AttachmentContextFingerprint, &attachment,
-			&value.InputCount, &value.CreatedAt); err != nil {
+			&value.InputCount, &value.CreatedAt}
+		if hasOrigin {
+			values = append(values, &value.AdmissionOrigin)
+		}
+		if err := rows.Scan(values...); err != nil {
 			return err
 		}
 		if attachment.Valid {
@@ -217,6 +251,9 @@ func exportEmbeddingGenerations(ctx context.Context, tx metadataQuerier, write m
 }
 
 func validateMetadataEmbeddingGeneration(value metadataEmbeddingGeneration) error {
+	if value.AdmissionOrigin != nil && *value.AdmissionOrigin != "" && *value.AdmissionOrigin != EmbeddingAdmissionOriginExplicit && *value.AdmissionOrigin != EmbeddingAdmissionOriginAutomaticWatch {
+		return errors.New("invalid embedding admission origin")
+	}
 	if value.InputCount < 1 || value.InputCount > maxEmbeddingCatalogRows {
 		return errors.New("embedding input count exceeds bounds")
 	}
@@ -228,12 +265,38 @@ func validateMetadataEmbeddingGeneration(value metadataEmbeddingGeneration) erro
 }
 
 func importMetadataEmbeddingGeneration(ctx context.Context, tx *sql.Tx, value metadataEmbeddingGeneration, postgres bool) error {
+	origin := ""
+	if value.AdmissionOrigin != nil {
+		origin = *value.AdmissionOrigin
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO embedding_input_generations(
 		generation_id,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,profile_fingerprint,evidence_fingerprint,
 		tokenizer_fingerprint,chunk_policy_fingerprint,formatter_fingerprint,
-		attachment_context_fingerprint,attachment_id,input_count,created_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, value.ID, nullableCatalogString(value.GenerationBlobHash), value.GenerationEncodedSize, value.GenerationChecksum, value.SourceVersionID, value.ProfileFingerprint, value.EvidenceFingerprint, value.TokenizerFingerprint, value.ChunkPolicyFingerprint, value.FormatterFingerprint, value.AttachmentContextFingerprint, value.AttachmentID, value.InputCount, value.CreatedAt)
+		attachment_context_fingerprint,attachment_id,input_count,created_at,admission_origin)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, value.ID, nullableCatalogString(value.GenerationBlobHash), value.GenerationEncodedSize, value.GenerationChecksum, value.SourceVersionID, value.ProfileFingerprint, value.EvidenceFingerprint, value.TokenizerFingerprint, value.ChunkPolicyFingerprint, value.FormatterFingerprint, value.AttachmentContextFingerprint, value.AttachmentID, value.InputCount, value.CreatedAt, origin)
 	return err
+}
+
+func exportEmbeddingExplicitRequests(ctx context.Context, tx metadataQuerier, write metadataWrite) error {
+	hasTable, err := embeddingHasExplicitRequestsTable(ctx, tx)
+	if err != nil || !hasTable {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT generation_id,binding_id FROM embedding_explicit_requests ORDER BY generation_id,binding_id`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		value := metadataEmbeddingExplicitRequest{Type: metadataEmbeddingExplicitRequestType}
+		if err := rows.Scan(&value.GenerationID, &value.BindingID); err != nil {
+			return err
+		}
+		if err := write(value); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 func validateMetadataEmbeddingVectorSet(value metadataEmbeddingVectorSet) error {
@@ -367,6 +430,9 @@ func validateEmbeddingMetadataState(ctx context.Context, tx metadataQuerier) (re
 			return fmt.Errorf("validating embedding input generation %s: %w", id, err)
 		}
 	}
+	if err := validateEmbeddingExplicitRequests(ctx, tx); err != nil {
+		return err
+	}
 	vectorSetIDs, err := loadProcessingMetadataIDs(ctx, tx, "embedding vector set",
 		`SELECT vector_set_id FROM embedding_vector_sets ORDER BY vector_set_id`)
 	if err != nil {
@@ -458,6 +524,46 @@ func validateRestoredEmbeddingAuthority(ctx context.Context, tx metadataQuerier,
 	}
 	if evidenceChecksum != set.InputGeneration.EvidenceFingerprint {
 		return errors.New("stored E2 generation evidence does not match attachment")
+	}
+	return nil
+}
+
+func validateEmbeddingExplicitRequests(ctx context.Context, tx metadataQuerier) (retErr error) {
+	hasTable, err := embeddingHasExplicitRequestsTable(ctx, tx)
+	if err != nil || !hasTable {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT r.generation_id,r.binding_id,g.profile_fingerprint
+		FROM embedding_explicit_requests r
+		JOIN embedding_input_generations g ON g.generation_id=r.generation_id
+		ORDER BY r.generation_id,r.binding_id`)
+	if err != nil {
+		return fmt.Errorf("listing explicit embedding requests for validation: %w", err)
+	}
+	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
+	type explicitRequest struct{ generationID, bindingID, profileFingerprint string }
+	var requests []explicitRequest
+	for rows.Next() {
+		var row explicitRequest
+		if err := rows.Scan(&row.generationID, &row.bindingID, &row.profileFingerprint); err != nil {
+			return fmt.Errorf("reading explicit embedding request for validation: %w", err)
+		}
+		requests = append(requests, row)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterating explicit embedding requests for validation: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("closing explicit embedding requests after validation: %w", err)
+	}
+	for _, row := range requests {
+		binding, _, err := embeddingProfileBindingAuthority(ctx, tx, row.profileFingerprint, row.bindingID)
+		if err != nil {
+			return fmt.Errorf("validating explicit embedding request %s/%s: %w", row.generationID, row.bindingID, err)
+		}
+		if binding.InputKind != document.EmbeddingInputRenditionChunk {
+			return fmt.Errorf("explicit embedding request %s/%s does not reference a rendition chunk binding", row.generationID, row.bindingID)
+		}
 	}
 	return nil
 }

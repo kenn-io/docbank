@@ -1,8 +1,13 @@
 import geometry from "../../internal/redactiontest/testdata/page-geometry.json" with { type: "json" };
 // Independent PDF authoring keeps crop/rotation expectations literal in the browser test.
-export function croppedReviewPDF(kind: "control" | "fractional" | "quantized" = "control"): Buffer {
+export function croppedReviewPDF(
+  kind: "control" | "fractional" | "quantized" | "libreoffice" = "control",
+): Buffer {
   const fractional = kind === "fractional";
-  const fixture = kind === "control" ? undefined : geometry[fractional ? 1 : 0]!;
+  const fixture =
+    kind === "control"
+      ? undefined
+      : geometry[{ quantized: 0, fractional: 1, libreoffice: 2 }[kind]]!;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "",
@@ -14,7 +19,9 @@ export function croppedReviewPDF(kind: "control" | "fractional" | "quantized" = 
     kids.push(id);
     const stream = fractional
       ? "BT /F1 12 Tf 72.5512 781.1234 Td (SECRET) Tj 72 0 Td (KEEP) Tj ET\n"
-      : "BT /F1 12 Tf 48 72 Td (SECRET) Tj 72 0 Td (KEEP) Tj ET\n";
+      : kind === "libreoffice"
+        ? "BT /F1 12 Tf 72 720 Td (SECRET) Tj 72 0 Td (KEEP) Tj ET\n"
+        : "BT /F1 12 Tf 48 72 Td (SECRET) Tj 72 0 Td (KEEP) Tj ET\n";
     const boxes = fixture
       ? `/MediaBox [${fixture.media.join(" ")}] /CropBox [${fixture.crop.join(" ")}]`
       : "/MediaBox [0 0 216 144] /CropBox [24 36 168 108]";

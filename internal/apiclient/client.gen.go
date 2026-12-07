@@ -34341,6 +34341,8 @@ type VersionUnresolvedName = api.VersionUnresolvedName
 
 type VolumeLimits = bundle.VolumeLimits
 
+type WatchEmbeddingConsentPlan = api.WatchEmbeddingConsentPlan
+
 type WatchProcessingStatus = api.WatchProcessingStatus
 
 type WatchSettings = config.WatchSettings

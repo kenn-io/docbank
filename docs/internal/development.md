@@ -518,9 +518,7 @@ catalog. Run owner setup explicitly to upgrade.
 
 For a schema change, update the canonical SQL and add the next forward
 migration. Include changes to indexes, defaults, and incompatible seed
-values. Migration SQL runs inside the setup transaction. Keep at most one
-migration per PR. Once a migration reaches main or
-a retained catalog, fix it through a new forward migration. `make test-pg`
+values. Migration SQL runs inside the setup transaction. `make test-pg`
 compares a catalog installed by current setup with one upgraded from the
 version 1 schema and seed rows. It checks the installed objects and required
 rows. SQLite layout and portable metadata versions have their own history.
@@ -531,11 +529,9 @@ backup and binary. For fingerprint-only development builds, recreate
 disposable catalogs. Preserve any data you need in a portable backup from the
 matching build and restore it into a fresh numbered catalog.
 
-Do not add SQL `CHECK` constraints. Value validation belongs in Go and must be
-shared by writes, imports, restores and audits. Primary keys, foreign keys,
-nullability and uniqueness describe structural relationships. Existing released
-SQLite constraints are compatibility commitments; this rule does not authorize
-removing them from an immutable schema or migration.
+Value validation in Go is shared by writes, imports, restores, and audits.
+Existing released SQLite `CHECK` constraints are compatibility commitments and
+stay in their immutable schemas until a forward schema change removes them.
 
 The `audit_record_single_genesis` partial unique index is the intentional
 exception to the closed-list rule: its three-kind predicate preserves one

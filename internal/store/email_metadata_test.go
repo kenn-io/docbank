@@ -57,3 +57,19 @@ func TestEmailMetadataRoundTripAndTamper(t *testing.T) {
 	require.Error(t, s.ValidateMetadata(t.Context()))
 	require.Error(t, s.ExportMetadata(t.Context(), &bytes.Buffer{}))
 }
+
+func TestEmailMetadataValidatesUnattachedGeneration(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	f := newEmailFixture(t, s, "source.eml")
+	_, err := s.PublishEmailGeneration(t.Context(), f.publication)
+	require.NoError(t, err)
+	for _, table := range []string{"email_heads", "email_body_results", "email_attachments"} {
+		_, err = s.db.ExecContext(t.Context(), "DELETE FROM "+table)
+		require.NoError(t, err)
+	}
+	require.NoError(t, s.ValidateMetadata(t.Context()))
+	_, err = s.db.ExecContext(t.Context(), `UPDATE email_generations SET checksum=?`, fakeHash("e2"))
+	require.NoError(t, err)
+	require.ErrorIs(t, s.ValidateMetadata(t.Context()), ErrEmailCorrupt)
+}
