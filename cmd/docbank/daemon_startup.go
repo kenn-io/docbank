@@ -204,14 +204,16 @@ func (h *daemonVaultHost) publish() {
 	h.web.Store(h.vault.srv.LocalWebHandler())
 }
 
-// startJobs starts the opened vault's declared jobs and resumes its durable
-// work. A failure leaves the jobs that did start to the daemon's shutdown,
-// which joins them before it releases the vault.
+// startJobs resumes the opened vault's durable work and then starts its
+// declared jobs. Resuming writes to the catalog, so it finishes first: store
+// maintenance is a declared job that can hold the SQLite writer for as long as
+// an index build takes. A failure leaves the jobs that did start to the
+// daemon's shutdown, which joins them before it releases the vault.
 func (h *daemonVaultHost) startJobs(ctx context.Context) error {
-	if err := h.jobs.StartJobs(h.vault.jobs); err != nil {
+	if err := h.vault.resume(ctx, h.jobs); err != nil {
 		return err
 	}
-	return h.vault.resume(ctx, h.jobs)
+	return h.jobs.StartJobs(h.vault.jobs)
 }
 
 // startJobsAtReady starts the jobs of a vault that was opened while the
@@ -439,7 +441,14 @@ func daemonRenditionOwner(index int) string {
 	return fmt.Sprintf("daemon-rendition-worker-%d", index)
 }
 
-func provideVaultExports(catalog *store.Store, blobs *blob.Store, dir daemonVaultDir, gate *api.OperationGate) (*processing.ExportWorker, error) {
+// provideVaultExports also cancels the exports that browser sessions of the
+// preceding process left queued or running, because those sessions can no
+// longer authorize them. It does so here, before the API takes a request: the
+// catalog cannot tell such an export from one a new session has just queued.
+func provideVaultExports(life *components.Lifetime, catalog *store.Store, blobs *blob.Store, dir daemonVaultDir, gate *api.OperationGate) (*processing.ExportWorker, error) {
+	if err := catalog.RevokeAbandonedExportSessions(life.Build); err != nil {
+		return nil, fmt.Errorf("canceling the exports of ended browser sessions: %w", err)
+	}
 	return processing.NewExportWorker(catalog, blobs, dir.Root, gate)
 }
 

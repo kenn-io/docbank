@@ -53,9 +53,11 @@ Follow these rules when you add or change a component:
 - **A background job is a declaration.** A constructor returns a `jobs.Job`,
   registered with `components.Job` or `components.JobList`. A job that runs
   only under a condition returns an empty list without it. One start hook after
-  readiness hands every declaration to the supervisor, in name order. Start a
-  job by a call only when a request or another job creates it while the daemon
-  runs.
+  readiness resumes the vault's durable work and then hands every declaration
+  to the supervisor, in name order. Resuming writes to the catalog, so it
+  finishes before store maintenance, a declared job, can hold the SQLite
+  writer. Start a job by a call only when a request or another job creates it
+  while the daemon runs.
 - **One lifetime value owns the root context.** `components.Lifetime` carries
   the context constructors do I/O under and the context background work runs
   under. Do not create another root context for daemon work. Two contexts are

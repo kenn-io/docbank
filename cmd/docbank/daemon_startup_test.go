@@ -14,14 +14,18 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/fx"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/document/emailpdf"
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/api"
@@ -684,4 +688,68 @@ func TestDaemonDeferredStoreMaintenanceRunsInBackground(t *testing.T) {
 	legacyPending, err := reopened.LegacyPlainTextPending(t.Context())
 	require.NoError(t, err)
 	assert.False(t, legacyPending)
+}
+
+// Resuming durable work writes to the catalog, and store maintenance is a
+// declared job that can hold the SQLite writer for as long as an index build
+// takes.
+func TestVaultResumesDurableWorkBeforeItsDeclaredJobsStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		var resumed atomic.Bool
+		startedAfterResume := make(chan bool, 1)
+		host := &daemonVaultHost{jobs: supervisor, vault: &daemonVault{
+			jobs: []jobs.Job{jobs.Worker("synthetic.maintenance", func(ctx context.Context) error {
+				startedAfterResume <- resumed.Load()
+				<-ctx.Done()
+				return ctx.Err()
+			})},
+			resume: func(context.Context, *jobs.Supervisor) error {
+				// A job that was started already runs now, before the resume ends.
+				synctest.Wait()
+				resumed.Store(true)
+				return nil
+			},
+		}}
+
+		require.NoError(t, host.startJobs(t.Context()))
+
+		assert.True(t, <-startedAfterResume, "a declared job ran while durable work was still being resumed")
+		supervisor.Stop()
+		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
+}
+
+// A browser session ends with its daemon, so nothing can collect an export it
+// left behind. The next daemon cancels it before it takes a request, while no
+// new session's export can be mistaken for it.
+func TestDaemonStartCancelsTheExportsOfEndedBrowserSessions(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCBANK_HOME", dir)
+	layout := home.Layout{Root: dir}
+	require.NoError(t, layout.Ensure())
+	const owner = "ended-browser-session"
+	s, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	node, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.txt", strings.Repeat("e", 64), 12, "text/plain")
+	require.NoError(t, err)
+	source, err := s.CreateExportSource(t.Context(), owner, bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
+	require.NoError(t, err)
+	plan, err := s.CreateExportPlan(t.Context(), owner, bundle.PlanRequest{
+		OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}},
+	})
+	require.NoError(t, err)
+	job, err := s.QueueExportJob(t.Context(), owner, bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+
+	stop := startServe(t)
+	stop()
+
+	s, err = store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	stored, err := s.ExportJob(t.Context(), owner, job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "canceled", stored.State)
 }
