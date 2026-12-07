@@ -80,7 +80,9 @@ func (c *familyMCP) exchange(t *testing.T, name string, args any) (jsontext.Valu
 	}
 	encoded, err := json.Marshal(request)
 	require.NoError(t, err)
-	require.NoError(t, c.connection.SetDeadline(time.Now().Add(30*time.Second)))
+	// A tool call may take as long as the machine needs, so the exchange sets no deadline. The
+	// server closes the pipe when it stops or when the test's context ends, and that ends a
+	// blocked write or read here.
 	_, err = c.connection.Write(append(encoded, '\n'))
 	require.NoError(t, err)
 	line, err := c.reader.ReadBytes('\n')

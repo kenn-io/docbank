@@ -327,11 +327,11 @@ func TestTUIBackendDoesNotReplayMutationAfterResponseIsLost(t *testing.T) {
 }
 
 func TestTUIBackendDoesNotReplayActionAfterResponseIsLost(t *testing.T) {
-	var accepted []string
+	var accepted atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
+		_, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
-		accepted = append(accepted, string(body))
+		accepted.Add(1)
 		hijacker, ok := w.(http.Hijacker)
 		if !ok {
 			t.Error("test server does not support connection hijacking")
@@ -356,7 +356,7 @@ func TestTUIBackendDoesNotReplayActionAfterResponseIsLost(t *testing.T) {
 	err := backend.ReportAction(t.Context(), "search_run", "lexical", "")
 	require.Error(t, err)
 	assert.True(t, daemonconn.IsTransportError(err))
-	require.Len(t, accepted, 1)
+	require.Equal(t, int32(1), accepted.Load())
 }
 
 func TestTUIBackendReportsTruncatedMutationReceiptAsUnconfirmed(t *testing.T) {

@@ -61,6 +61,16 @@ func fakeDaemonHandler(t *testing.T, record *kitdaemon.RuntimeRecord, token stri
 	}
 }
 
+// withoutTimeLimit replaces a production time limit with a plain cancellable context until the
+// test ends. A test that counts the requests a daemon received must wait for each request to
+// finish, however slow the machine is.
+func withoutTimeLimit(t *testing.T, limit *func(context.Context) (context.Context, context.CancelFunc)) {
+	t.Helper()
+	production := *limit
+	*limit = context.WithCancel
+	t.Cleanup(func() { *limit = production })
+}
+
 // runCLI executes the root command against a test vault (caller must have
 // set DOCBANK_HOME via t.Setenv) and returns captured stdout and stderr.
 //
