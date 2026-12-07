@@ -44,8 +44,8 @@ func TestVaultCloseDrainsProcessingMutationBeforeCancel(t *testing.T) {
 		vault.processingCancel = func() { stopWorkers(); cancel() }
 		entered, proceed := make(chan struct{}), make(chan struct{})
 		mutationDone := make(chan error, 1)
-		vault.startProcessingWorker(ctx, func(ctx context.Context) error {
-			err := (embeddedMutationGate{vault: vault}).MutateContext(ctx, func() error {
+		vault.startProcessingWorker(ctx, "synthetic.mutation", func(ctx context.Context) error {
+			err := vault.mutationGate().MutateContext(ctx, func() error {
 				close(entered)
 				<-proceed
 				_, err := vault.metadata.EnsureDir(ctx, vault.metadata.RootID(), "shutdown-committed")

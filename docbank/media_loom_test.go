@@ -182,7 +182,7 @@ func runLoomManualExportEmbedded(t *testing.T, captionOrigin string) {
 			PlanRequest: ProcessingPlanRequest{Selector: selector}, PlanFingerprint: plan.Fingerprint})
 		require.NoError(t, err)
 		vault.processingCancel()
-		vault.processingWG.Wait()
+		require.NoError(t, vault.workers.Wait(t.Context()))
 		queued, err := vault.RetryMedia(t.Context(), "00000000-0000-4000-8000-000000000504", remote.SourceID,
 			MediaProcessingRequest{Profile: "supplied-captions", SuppliedInputID: caption.SuppliedInputID})
 		if err != nil {

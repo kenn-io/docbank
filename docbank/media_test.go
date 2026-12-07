@@ -165,7 +165,7 @@ func TestMediaSuppliedTranscriptConsumer(t *testing.T) {
 					PlanRequest: ProcessingPlanRequest{Selector: selector}, PlanFingerprint: plan.Fingerprint})
 				require.NoError(t, err)
 				vault.processingCancel()
-				vault.processingWG.Wait()
+				require.NoError(t, vault.workers.Wait(t.Context()))
 				queued, err := vault.RetryMedia(t.Context(),
 					"00000000-0000-4000-8000-000000000403", receipt.SourceID,
 					MediaProcessingRequest{Profile: "supplied-transcript", SuppliedInputID: artifact.SuppliedInputID})
@@ -257,7 +257,7 @@ func TestRemoteRecordingManualEmbedded(t *testing.T) {
 			PlanRequest: ProcessingPlanRequest{Selector: selector}, PlanFingerprint: plan.Fingerprint})
 		require.NoError(t, err)
 		vault.processingCancel()
-		vault.processingWG.Wait()
+		require.NoError(t, vault.workers.Wait(t.Context()))
 		queued, err := vault.RetryMedia(t.Context(), "00000000-0000-4000-8000-000000000444",
 			remote.SourceID, MediaProcessingRequest{Profile: "supplied-transcript", SuppliedInputID: input.SuppliedInputID})
 		require.NoError(t, err)

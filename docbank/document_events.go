@@ -17,7 +17,7 @@ func (v *Vault) RebuildDocumentEvents(
 		return DocumentEventBuild{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	gate := embeddedMutationGate{vault: v}
+	gate := v.mutationGate()
 	var build store.DocumentEventBuild
 	err := gate.MutateContext(ctx, func() error {
 		var err error

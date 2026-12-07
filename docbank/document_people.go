@@ -17,7 +17,7 @@ func (v *Vault) RebuildDocumentPeople(ctx context.Context, operationID string) (
 		return DocumentPeopleBuild{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	gate := embeddedMutationGate{vault: v}
+	gate := v.mutationGate()
 	var build store.DocumentPeopleBuild
 	err := gate.MutateContext(ctx, func() error {
 		var err error

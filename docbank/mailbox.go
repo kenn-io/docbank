@@ -39,6 +39,6 @@ func (v *Vault) TransferEML(ctx context.Context, request MailboxTransferRequest,
 		return MailboxTransferReceipt{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	service := mailbox.Service{Store: v.metadata, Blobs: v.blobs, Spool: v.emailSpoolParent, Mutate: (embeddedMutationGate{vault: v}).MutateContext}
+	service := mailbox.Service{Store: v.metadata, Blobs: v.blobs, Spool: v.emailSpoolParent, Mutate: (v.mutationGate()).MutateContext}
 	return service.Transfer(ctx, "vault:"+v.metadata.VaultID(), request, source)
 }
