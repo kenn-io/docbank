@@ -247,6 +247,9 @@ func InspectReleasedSchemaUpgrade(
 	}
 	kind, classifyErr := classifyDatabaseSchema(ctx, driver, db, "")
 	closeErr := db.Close()
+	if errors.Is(classifyErr, ErrUnsupportedDevelopmentSchema) {
+		classifyErr = fmt.Errorf("%w; move the vault folder %s aside, then start Docbank again", classifyErr, filepath.Dir(path))
+	}
 	if classifyErr != nil || closeErr != nil {
 		return ReleasedSchemaUpgradeStatus{}, errors.Join(classifyErr, closeErr)
 	}
@@ -481,8 +484,8 @@ func classifyVersionedDatabaseSchema(ctx context.Context, driver docsqlite.Drive
 		return databaseSchema{version: version, source: source}, nil
 	}
 	return databaseSchema{}, fmt.Errorf(
-		"opening database: development schema version %d has no supported JSONL cutover; recreate the vault",
-		version,
+		"opening database: development schema version %d %w",
+		version, ErrUnsupportedDevelopmentSchema,
 	)
 }
 

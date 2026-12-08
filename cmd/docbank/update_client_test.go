@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/kit/selfupdate"
 
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 )
 
@@ -199,6 +200,26 @@ func coordinateDaemonUpdate(t *testing.T, explicit, installFails bool) {
 		assert.Contains(t, out.String(), "daemon restarted")
 	}
 	assert.Equal(t, []string{"lock", "stop", "start", "unlock"}, order)
+}
+
+func TestUpdateReportsUnsupportedDevelopmentSchema(t *testing.T) {
+	ts, _ := fakeReleaseServer(t, "9.9.9")
+	c := newFakeClient(t, ts, "0.0.1")
+	dest := filepath.Join(t.TempDir(), "docbank")
+	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
+	var out strings.Builder
+	err := runUpdate(t.Context(), &out, updateOptions{
+		Yes: true, Client: &c, Root: t.TempDir(), Destination: dest,
+		WithLaunchLock: func(_ context.Context, _ string, fn func() error) error { return fn() },
+		Stop: func(context.Context, string) (*kitdaemon.RuntimeRecord, error) {
+			return &kitdaemon.RuntimeRecord{}, nil
+		},
+		Start: func(context.Context, string, bool) error {
+			return fmt.Errorf("move vault aside: %w", store.ErrUnsupportedDevelopmentSchema)
+		},
+	})
+	require.ErrorIs(t, err, store.ErrUnsupportedDevelopmentSchema)
+	assert.NotContains(t, err.Error(), "docbank daemon start")
 }
 
 func TestUpdateCheckOnly(t *testing.T) {

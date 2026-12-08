@@ -279,6 +279,7 @@ func TestCommandErrorHint(t *testing.T) {
 		{"stale", rmCmd, store.ErrStaleRevision, exitStale, true, `hint: re-read the affected object and review any fresh preview before retrying with its current revision; run "docbank document remove --help" for flags and examples`},
 		{"integrity", verifyCmd, daemonconn.ErrIntegrity, exitIntegrity, true, `hint: run "docbank vault verify" for a full report; do not trust affected bytes or retry writes until resolved`},
 		{"config", infoCmd, daemonconn.ErrDaemonConfigInvalid, exitGeneral, true, `hint: fix $DOCBANK_HOME/config.toml or its startup environment overrides, then retry; see "docbank daemon start --help"`},
+		{"development schema", processingBuildCmd, store.ErrUnsupportedDevelopmentSchema, exitGeneral, true, ""},
 		{"processing unavailable", processingPlanCmd, daemonconn.ErrProcessingUnavailable, exitGeneral, true, `hint: inspect "docbank processing profiles" and configure an available profile before planning again`},
 		{"processing consent", processingBuildCmd, daemonconn.ErrProcessingConsent, exitGeneral, true, `hint: review a fresh "docbank processing plan <path-or-id> --profile <profile>"; build only with its --plan-fingerprint and --consent`},
 		{"processing plan changed", processingBuildCmd, daemonconn.ErrProcessingPlanChanged, exitGeneral, true, `hint: review a fresh "docbank processing plan <path-or-id> --profile <profile>"; build only with its --plan-fingerprint and --consent`},

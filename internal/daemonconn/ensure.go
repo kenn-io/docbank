@@ -29,13 +29,15 @@ import (
 
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 )
 
 const (
-	daemonStartProblemPrefix        = "DOCBANK_DAEMON_START_PROBLEM="
-	daemonStartProblemVaultLocked   = "vault_locked"
-	daemonStartProblemConfigInvalid = "config_invalid"
+	daemonStartProblemPrefix            = "DOCBANK_DAEMON_START_PROBLEM="
+	daemonStartProblemVaultLocked       = "vault_locked"
+	daemonStartProblemConfigInvalid     = "config_invalid"
+	daemonStartProblemDevelopmentSchema = "development_schema"
 )
 
 // ErrDaemonConfigInvalid marks a configuration rejected during daemon startup.
@@ -75,6 +77,8 @@ func WriteDaemonStartProblem(w io.Writer, err error) error {
 		code = daemonStartProblemVaultLocked
 	case errors.Is(err, ErrDaemonConfigInvalid):
 		code = daemonStartProblemConfigInvalid
+	case errors.Is(err, store.ErrUnsupportedDevelopmentSchema):
+		code = daemonStartProblemDevelopmentSchema
 	default:
 		return nil
 	}
@@ -654,6 +658,8 @@ func parseDaemonStartOutput(output string) (string, error) {
 			cause = home.ErrVaultLocked
 		case daemonStartProblemPrefix + daemonStartProblemConfigInvalid:
 			cause = ErrDaemonConfigInvalid
+		case daemonStartProblemPrefix + daemonStartProblemDevelopmentSchema:
+			cause = store.ErrUnsupportedDevelopmentSchema
 		default:
 			kept = append(kept, line)
 		}

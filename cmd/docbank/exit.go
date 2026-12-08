@@ -139,6 +139,9 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
+		return ""
+	}
 	if hinted, ok := errors.AsType[*hintedError](err); ok {
 		return "hint: " + hinted.hint
 	}

@@ -322,6 +322,9 @@ func daemonProcessingStart[T any](
 }
 
 func daemonStartupAcquisitionError(err error) error {
+	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
+		return err
+	}
 	if _, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
 		return err
 	}

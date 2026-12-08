@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/filepublish"
+	"go.kenn.io/docbank/internal/store"
 )
 
 const testMCPBearer = "synthetic-mcp-http-token"
@@ -908,6 +909,28 @@ func TestInvalidConfigDiagnosticAtStartupAndToolCall(t *testing.T) {
 		require.EqualError(t, err, "local Docbank daemon is unavailable")
 		assert.NotErrorIs(t, err, daemonconn.ErrDaemonConfigInvalid)
 	})
+}
+
+func TestDevelopmentSchemaDiagnosticAtStartupAndToolCall(t *testing.T) {
+	diagnostic := fmt.Errorf("development schema version 40 %w; move the vault folder /example/vault aside, then start Docbank again", store.ErrUnsupportedDevelopmentSchema)
+	newLease := func() *daemonLease {
+		return newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+			return nil, diagnostic
+		}, func(*daemonconn.Connection) error { return nil })
+	}
+	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
+	err := server.prepareHTTP(t.Context(), testMCPBearer)
+	require.ErrorIs(t, err, store.ErrUnsupportedDevelopmentSchema)
+	require.EqualError(t, err, diagnostic.Error())
+
+	server = newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
+	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
+		"name": "get_vault_info", "arguments": map[string]any{},
+	})))
+	content := objectField(t, result, "structuredContent")
+	assert.Equal(t, "daemon_unavailable", content["code"])
+	assert.Equal(t, diagnostic.Error(), content["message"])
+	assert.NotContains(t, content["message"], "retry")
 }
 
 func TestHTTPDisconnectPropagatesCancellationIntoSDKHandler(t *testing.T) {
