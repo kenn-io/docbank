@@ -31,21 +31,21 @@ const (
 func exportFixture() []misslog.Receipt {
 	receipts := []misslog.Receipt{}
 	for i := range 120 {
-		receipts = append(receipts, misslog.Receipt{ID: fmt.Sprintf("unlabeled-%03d", i), Request: misslog.Request{Query: "synthetic unlabeled"}})
+		receipts = append(receipts, misslog.Receipt{ID: fmt.Sprintf("unlabeled-%03d", i), Query: "synthetic unlabeled"})
 	}
 	pinned := func(node int64) *misslog.Label {
 		return &misslog.Label{Verdict: misslog.VerdictMissing, Expected: &misslog.ExpectedDocument{NodeID: node, ContentVersionID: exportVersionOne}}
 	}
 	return append(receipts,
 		misslog.Receipt{ID: "negative", Version: 2, Label: &misslog.Label{Verdict: misslog.VerdictNoneInVault},
-			Request: misslog.Request{Query: exportQuestion, FenceFingerprint: "sha256:synthetic-fence", Filters: map[string]any{"under_path": "/synthetic/private"}}},
-		misslog.Receipt{ID: "positive", Version: 2, Label: pinned(7), Request: misslog.Request{Query: "synthetic positive",
-			Filters: map[string]any{"tag_id": "synthetic-tag"}, Coverage: map[string]any{"state": "complete"}}},
-		misslog.Receipt{ID: "changed", Version: 2, Label: pinned(8), Request: misslog.Request{Query: "synthetic changed"}},
-		misslog.Receipt{ID: "gone", Version: 2, Label: pinned(9), Request: misslog.Request{Query: "synthetic gone"}},
-		misslog.Receipt{ID: "trashed", Version: 2, Label: pinned(10), Request: misslog.Request{Query: "synthetic trashed"}},
-		misslog.Receipt{ID: "unpinned", Version: 2, Label: &misslog.Label{Verdict: misslog.VerdictMissing}, Request: misslog.Request{Query: "synthetic unpinned"}},
-		misslog.Receipt{ID: "blank", Version: 2, Label: &misslog.Label{Verdict: misslog.VerdictNoneInVault}, Request: misslog.Request{Query: " ", Filters: map[string]any{"tag_id": "synthetic-tag"}}},
+			Query: exportQuestion, FenceFingerprint: "sha256:synthetic-fence", Filters: map[string]any{"under_path": "/synthetic/private"}},
+		misslog.Receipt{ID: "positive", Version: 2, Label: pinned(7), Query: "synthetic positive",
+			Filters: map[string]any{"tag_id": "synthetic-tag"}, Coverage: map[string]any{"state": "complete"}},
+		misslog.Receipt{ID: "changed", Version: 2, Label: pinned(8), Query: "synthetic changed"},
+		misslog.Receipt{ID: "gone", Version: 2, Label: pinned(9), Query: "synthetic gone"},
+		misslog.Receipt{ID: "trashed", Version: 2, Label: pinned(10), Query: "synthetic trashed"},
+		misslog.Receipt{ID: "unpinned", Version: 2, Label: &misslog.Label{Verdict: misslog.VerdictMissing}, Query: "synthetic unpinned"},
+		misslog.Receipt{ID: "blank", Version: 2, Label: &misslog.Label{Verdict: misslog.VerdictNoneInVault}, Query: " ", Filters: map[string]any{"tag_id": "synthetic-tag"}},
 	)
 }
 

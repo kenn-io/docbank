@@ -78,13 +78,10 @@ func exportMissLog(cmd *cobra.Command, raw string, begin func(io.Writer) (func([
 	if _, err := filepublish.Publish(stage.Path(), destination, false); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "exported: %d\n", exported); err != nil {
-		return err
-	}
+	// The file is already published, so the summary is best effort.
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "exported: %d\n", exported)
 	for _, reason := range slices.Sorted(maps.Keys(skipped)) {
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "skipped %s: %d\n", reason, skipped[reason]); err != nil {
-			return err
-		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "skipped %s: %d\n", reason, skipped[reason])
 	}
 	return nil
 }
@@ -141,7 +138,7 @@ func expectedTargetSkip(ctx context.Context, c *daemonconn.Connection, targets m
 		case errors.Is(err, store.ErrNotFound):
 		case err != nil:
 			return "", err
-		case node.Kind == "file" && node.Path != "":
+		case node.Path != "": // Live; folders have no current version.
 			current = node.CurrentVersionID
 		}
 		targets[expected.NodeID] = current
