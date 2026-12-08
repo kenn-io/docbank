@@ -116,7 +116,7 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
   }
 });
 
-test("file table edges and inspector divider align", async ({ page }) => {
+test("file table has no side borders or shadow", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
     await mkdtemp(path.join(repository, ".superpowers", "table-edges-")),
@@ -137,6 +137,22 @@ test("file table edges and inspector divider align", async ({ page }) => {
     await expect(table).toHaveCSS("border-left-width", "0px");
     await expect(table).toHaveCSS("border-right-width", "0px");
     await expect(table).toHaveCSS("box-shadow", "none");
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("inspector divider aligns with the table and panel", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const fixture = photoFixture(await mkdtemp(path.join(repository, ".superpowers", "divider-")));
+  try {
+    await fixture.seed(1);
+    await page.goto(await fixture.run("web", "--no-browser"));
+    await page
+      .getByRole("navigation", { name: "Docbank navigation" })
+      .getByRole("button", { name: "All files" })
+      .click();
+    await expect(page.locator(".browser .kit-table-wrapper").getByRole("row").nth(1)).toBeVisible();
     const divider = page.getByRole("separator", { name: "Resize document inspector" });
     const placement = await divider.evaluate((handle) => {
       const bounds = handle.getBoundingClientRect();
