@@ -152,8 +152,8 @@ func TestMissLogCountsUnqueuedPDFAsPending(t *testing.T) {
 	require.Len(t, rows, 1)
 	text, ok := rows[0].Coverage["text"].(map[string]any)
 	require.True(t, ok, rows[0].Coverage)
-	assert.Equal(t, float64(1), text["pending"])
-	assert.Equal(t, float64(0), text["no_text"])
+	assert.InDelta(t, 1, text["pending"], 0)
+	assert.InDelta(t, 0, text["no_text"], 0)
 }
 
 func TestMissLogBrowserMayRecordButCannotManage(t *testing.T) {

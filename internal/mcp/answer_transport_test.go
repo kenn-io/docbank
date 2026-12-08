@@ -655,8 +655,8 @@ func TestAnswerQuestionRecordsOnlyFinalEmptyOutcome(t *testing.T) {
 			var receipt map[string]any
 			require.NoError(t, json.Unmarshal(miss, &receipt))
 			coverage := schemaMap(t, receipt["coverage"])
-			require.Equal(t, float64(1), coverage["pdfs_without_text"])
-			require.Equal(t, float64(2), coverage["pages_without_text"])
+			require.InDelta(t, 1, coverage["pdfs_without_text"], 0)
+			require.InDelta(t, 2, coverage["pages_without_text"], 0)
 			require.Equal(t, true, coverage["page_coverage_partial"])
 			require.Equal(t, false, coverage["page_coverage_unavailable"])
 			require.NotContains(t, string(miss), testVersionID)
