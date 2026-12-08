@@ -12,7 +12,8 @@ import (
 )
 
 func TestDaemonStartReportsUnsupportedDevelopmentSchema(t *testing.T) {
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "vault with spaces")
+	require.NoError(t, os.Mkdir(root, 0700))
 	t.Setenv("DOCBANK_HOME", root)
 	path := filepath.Join(root, "docbank.db")
 	catalog, err := store.Open(t.Context(), path)
@@ -26,8 +27,7 @@ func TestDaemonStartReportsUnsupportedDevelopmentSchema(t *testing.T) {
 	child := exec.CommandContext(t.Context(), buildDocbank(t), "daemon", "start")
 	output, err := child.CombinedOutput()
 	require.Error(t, err)
-	require.Contains(t, string(output), root)
-	require.Contains(t, string(output), "aside")
+	require.Contains(t, string(output), `development schema version 40 was never released; move the vault folder "`+root+`" aside, then start Docbank again`)
 	require.NotContains(t, string(output), "hint:")
 	require.NotContains(t, string(output), "daemon status")
 	require.NotContains(t, string(output), "recreate")
