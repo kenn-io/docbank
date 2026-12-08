@@ -10471,6 +10471,9 @@ components:
         limit:
           format: int64
           type: integer
+        next_before:
+          maxLength: 128
+          type: string
         offset:
           format: int64
           type: integer
@@ -28151,6 +28154,14 @@ paths:
             format: int64
             minimum: 0
             type: integer
+        - description: next_before from the previous page
+          explode: false
+          in: query
+          name: before
+          schema:
+            description: next_before from the previous page
+            maxLength: 128
+            type: string
       responses:
         "200":
           content:

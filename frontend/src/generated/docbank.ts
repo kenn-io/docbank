@@ -4631,6 +4631,8 @@ export interface MissLogPage {
   readonly $schema?: string;
   items: MissLogReceipt[];
   limit: number;
+  /** @maxLength 128 */
+  next_before?: string;
   offset: number;
 }
 
@@ -10441,6 +10443,11 @@ limit?: number;
  * @minimum 0
  */
 offset?: number;
+/**
+ * next_before from the previous page
+ * @maxLength 128
+ */
+before?: string;
 };
 
 export type MoveNodeHeaders = {

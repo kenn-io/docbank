@@ -6251,6 +6251,7 @@ func (c *Client) ListMissLog(ctx context.Context, options *ListMissLogRequestOpt
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
+		"before": {Style: "form", Explode: &[]bool{false}[0]},
 		"limit":  {Style: "form", Explode: &[]bool{false}[0]},
 		"offset": {Style: "form", Explode: &[]bool{false}[0]},
 	}
@@ -30866,6 +30867,9 @@ type GetMediaTranscriptQuery struct {
 type ListMissLogQuery struct {
 	Limit  *int64 `json:"limit,omitempty"`
 	Offset *int64 `json:"offset,omitempty"`
+
+	// Before next_before from the previous page
+	Before *string `json:"before,omitempty"`
 }
 
 type ListChildrenQuery struct {
