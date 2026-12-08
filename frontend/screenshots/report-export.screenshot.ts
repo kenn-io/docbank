@@ -122,6 +122,13 @@ test("qualifies selected reports and original exports under a mount", async ({ p
       throw new Error("Could not open the synthetic browser session", { cause: new Error(detail) });
     }
     await test.step("long source paths stay inside the inspector and provenance drawer", async () => {
+      const settleLayout = () =>
+        page.evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            ),
+        );
       const runtimeName = (await readdir(vault)).find((name) => /^daemon\.\d+\.json$/.test(name));
       if (!runtimeName) throw new Error("Synthetic daemon runtime record missing");
       const runtime = JSON.parse(await readFile(path.join(vault, runtimeName), "utf8"));
@@ -146,10 +153,12 @@ test("qualifies selected reports and original exports under a mount", async ({ p
       ).toBeVisible();
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 960 });
-        const overflow = await inspector.evaluate(
-          (element) => element.scrollWidth - element.clientWidth,
-        );
-        expect(overflow, `inspector overflow at ${width}px`).toBeLessThanOrEqual(1);
+        await settleLayout();
+        await expect
+          .poll(() => inspector.evaluate((element) => element.scrollWidth - element.clientWidth), {
+            message: `inspector overflow at ${width}px`,
+          })
+          .toBeLessThanOrEqual(1);
       }
       await inspector.getByRole("button", { name: "All imports" }).click();
       const provenance = page.getByRole("dialog", { name: /^Provenance for/ });
@@ -158,36 +167,49 @@ test("qualifies selected reports and original exports under a mount", async ({ p
       const hash = entry.getByRole("button", { name: /^Copy record hash:/ });
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 960 });
-        const bounds = await hash.boundingBox();
-        expect(bounds, `record hash at ${width}px`).not.toBeNull();
-        expect(bounds!.x, `record hash left edge at ${width}px`).toBeGreaterThanOrEqual(0);
-        expect(
-          bounds!.x + bounds!.width,
-          `record hash right edge at ${width}px`,
-        ).toBeLessThanOrEqual(width);
-        expect(
-          await provenance.evaluate((element) => element.scrollWidth - element.clientWidth),
-          `drawer overflow at ${width}px`,
-        ).toBeLessThanOrEqual(1);
+        await settleLayout();
+        await expect
+          .poll(async () => (await hash.boundingBox())?.x ?? -1, {
+            message: `record hash left edge at ${width}px`,
+          })
+          .toBeGreaterThanOrEqual(0);
+        await expect
+          .poll(
+            async () => {
+              const bounds = await hash.boundingBox();
+              return bounds ? bounds.x + bounds.width : width + 1;
+            },
+            { message: `record hash right edge at ${width}px` },
+          )
+          .toBeLessThanOrEqual(width);
+        await expect
+          .poll(() => provenance.evaluate((element) => element.scrollWidth - element.clientWidth), {
+            message: `drawer overflow at ${width}px`,
+          })
+          .toBeLessThanOrEqual(1);
         if (width === 320) {
           const documentID = entry.getByRole("button", { name: `Copy document ID: ${one.id}` });
-          const controlBounds = await documentID.boundingBox();
-          const valueTop = await documentID
-            .getByText(String(one.id), { exact: true })
-            .evaluate((element) => {
-              const range = document.createRange();
-              range.selectNodeContents(element);
-              return range.getBoundingClientRect().y;
-            });
-          if (!controlBounds) throw new Error("Document ID bounds missing");
-          const topInset = await documentID.evaluate((element) => {
-            const style = getComputedStyle(element);
-            return parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
-          });
-          expect(
-            valueTop - controlBounds.y - topInset,
-            "blank line above document ID",
-          ).toBeLessThanOrEqual(4);
+          await expect
+            .poll(
+              async () => {
+                const controlBounds = await documentID.boundingBox();
+                if (!controlBounds) throw new Error("Document ID bounds missing");
+                const valueTop = await documentID
+                  .getByText(String(one.id), { exact: true })
+                  .evaluate((element) => {
+                    const range = document.createRange();
+                    range.selectNodeContents(element);
+                    return range.getBoundingClientRect().y;
+                  });
+                const topInset = await documentID.evaluate((element) => {
+                  const style = getComputedStyle(element);
+                  return parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+                });
+                return valueTop - controlBounds.y - topInset;
+              },
+              { message: "blank line above document ID" },
+            )
+            .toBeLessThanOrEqual(4);
         }
       }
       await provenance.getByRole("button", { name: "Close provenance" }).click();
