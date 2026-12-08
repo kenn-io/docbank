@@ -129,6 +129,8 @@ interface HarnessOptions {
   profilesPending?: boolean;
   files: (ReturnType<typeof node> | Node)[];
   baseReport: unknown;
+  // Answers later base searches, so a refreshed page is distinguishable.
+  refreshReport?: unknown;
   baseSearchStatus?: number;
   legacySearchStatus?: number;
   legacyFailureAfter?: number;
@@ -146,6 +148,17 @@ interface HarnessOptions {
   tagSearch?: unknown;
   snapshotRows?: SnapshotRow[];
   localText?: { status: () => unknown; apply: () => Promise<Response> };
+}
+
+const refreshedNote = "synthetic refreshed page";
+
+// A refresh repeats an empty search without recording it. Wait until the
+// refreshed page is on screen and its effects have run before checking.
+async function expectRefreshRecordsNothing(harness: { misses: unknown[]; postBodies: unknown[] }) {
+  await screen.findByText(`Search note: ${refreshedNote}`);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(harness.postBodies).toHaveLength(2);
+  expect(harness.misses).toHaveLength(1);
 }
 
 function installHarness(options: HarnessOptions) {
@@ -330,7 +343,7 @@ function installHarness(options: HarnessOptions) {
       }
       baseCalls += 1;
       if (options.basePending && baseCalls === 1) return basePending;
-      return json(options.baseReport);
+      return json(baseCalls > 1 && options.refreshReport ? options.refreshReport : options.baseReport);
     }
     if (url.startsWith("/api/v1/search?") && method === "GET") {
       legacyCalls += 1;
@@ -544,6 +557,7 @@ it.each([
       ],
       files: [node(2, "existing.txt", baseVersion)],
       baseReport: report("hybrid", rerank ? [result(baseCandidate, 1, "stale base excerpt")] : []),
+      refreshReport: { ...report("hybrid", []), degradations: [refreshedNote] },
       rerankStatus,
       rerankReport: {
         ...report("hybrid", [result(rerankedCandidate, 1, "stale reranked excerpt")], {
@@ -594,8 +608,7 @@ it.each([
     });
     if (!rerank) {
       await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
-      await waitFor(() => expect(harness.postBodies).toHaveLength(2));
-      expect(harness.misses).toHaveLength(1);
+      await expectRefreshRecordsNothing(harness);
     }
   },
 );
@@ -2456,6 +2469,7 @@ it.each(["tag-filtered", "fallback", "filtered", "saved"])(
       ],
       files: [node(2, "existing.txt", baseVersion)],
       baseReport: report("hybrid", []),
+      refreshReport: { ...report("hybrid", []), degradations: [refreshedNote] },
       ...(kind === "fallback"
         ? { baseSearchStatus: 500, tagSearch: { hits: [], limit: 1000, truncated: false } }
         : {}),
@@ -2536,7 +2550,6 @@ it.each(["tag-filtered", "fallback", "filtered", "saved"])(
     }
     if (kind === "fallback" || kind === "filtered" || kind === "saved") return;
     await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
-    await waitFor(() => expect(harness.postBodies).toHaveLength(2));
-    expect(harness.misses).toHaveLength(1);
+    await expectRefreshRecordsNothing(harness);
   },
 );
