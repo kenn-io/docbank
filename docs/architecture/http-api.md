@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-01
+last_edited: 2026-12-07
 title: HTTP API
 description: The agent-first HTTP API, with filesystem-shaped endpoints, revision preconditions, and the daemon's error contract.
 ---
@@ -3233,12 +3233,14 @@ as the CLI, so the daemon stays the sole standalone owner of SQLite, blob,
 pack, rendition, processing, and lock authority. MCP has no direct-vault or
 remote-daemon mode.
 
-The MCP boundary implements exactly protocol `2026-07-28` through the official Go SDK
-v1.8.0. Stdio is newline framed, and its optional HTTP transport is stateless,
-POST-only, and separately authenticated, with loopback as the usual listen
-address. The MCP bearer resolves from a named credential binding and cannot
-equal the daemon's configured, ephemeral, or runtime-discovered API key; the
-daemon API key is never accepted as an inbound MCP credential.
+The MCP boundary supports protocol `2026-07-28` (`server/discover`) alongside
+the legacy `initialize` handshake (`2025-11-25`, `2025-06-18`, `2025-03-26`,
+and `2024-11-05`) through the official Go SDK v1.8.0. Stdio is newline framed,
+and its optional HTTP transport is stateless, POST-only, and separately
+authenticated, with loopback as the usual listen address. The MCP bearer
+resolves from a named credential binding and cannot equal the daemon's
+configured, ephemeral, or runtime-discovered API key; the daemon API key is
+never accepted as an inbound MCP credential.
 
 MCP exposes 43 bounded read tools, including photo inspection, plus opt-in
 write tools for processing enqueue, package and Bates work, photo mutation,

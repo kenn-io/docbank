@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-13
+last_edited: 2026-12-07
 title: CLI reference
 description: Every docbank command, with its flags, output formats, and error behavior.
 ---
@@ -1713,10 +1713,12 @@ docbank mcp [--transport stdio|http] [--listen <ip:port>] [--allowed-host <host[
             [--allow-photo-edits] [--allow-report-writes] [--allow-kata-writes]
 ```
 
-Run the selected vault's exact MCP `2026-07-28` server as another client of
-the local daemon. `--transport` defaults to `stdio`, which accepts one JSON-RPC
-message per line, reserves stdout for protocol frames, and writes only redacted
-diagnostics to stderr. `--listen` is invalid for stdio.
+Run the selected vault's MCP server as another client of the local daemon. It
+supports MCP `2026-07-28` (`server/discover`) and the `initialize` handshake
+for `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`. `--transport`
+defaults to `stdio`, which accepts one JSON-RPC message per line, reserves
+stdout for protocol frames, and writes only redacted diagnostics to stderr.
+`--listen` is invalid for stdio.
 
 HTTP mode requires `--transport http`, an explicit IPv4 or IPv6 `--listen`
 address, and a separate named credential binding from TOML or
@@ -1796,15 +1798,15 @@ secret unresolved; with no selected binding, printing uses the listener's
 conventional `DOCBANK_MCP_HTTP_TOKEN` variable. HTTP write flags belong on a
 standalone listener's startup command.
 
-Clients must support MCP `2026-07-28`. The Codex snippet reminds you to run
-`codex features enable mcp_2026_07_28` once to persist the client's MCP
-protocol support in `config.toml` for either transport, then launch with plain
-`codex`. Generated Codex stdio configuration also sets
-`CODEX_MCP_PROTOCOL_VERSION=2026-07-28` for Codex, which reads it to pick the
-protocol version and does not pass it to the server. After upgrading Docbank,
-rerun `docbank mcp config` and replace the saved configuration so its protocol
-selection matches the installed server. See the
-[MCP setup guide](usage/mcp.md#start-the-server).
+Docbank supports MCP `2026-07-28` and legacy `initialize` clients (`2025-11-25`
+through `2024-11-05`). The Codex snippet reminds you to run
+`codex features enable mcp_2026_07_28` once to opt Codex into MCP `2026-07-28`
+in `config.toml` for either transport, then launch with plain `codex`. Generated
+Codex stdio configuration also sets `CODEX_MCP_PROTOCOL_VERSION=2026-07-28` for
+Codex, which reads it to pick the protocol version and does not pass it to the
+server. After upgrading Docbank, rerun `docbank mcp config` and replace the
+saved configuration so its protocol selection matches the installed server. See
+the [MCP setup guide](usage/mcp.md#start-the-server).
 
 ## docbank provider
 
