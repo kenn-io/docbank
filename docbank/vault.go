@@ -314,20 +314,17 @@ func (v *Vault) Close() error {
 	stopCtx, cancel := context.WithTimeout(ctx, closeTimeout)
 	defer cancel()
 	v.closeErr = v.app.Stop(stopCtx)
-	if v.closeErr != nil && !v.released() {
-		// A release step did not run, so what was still running kept what it uses.
+	if v.closeErr == nil {
+		return nil
+	}
+	// The last release step closes the vault root, after storage is closed and
+	// the hierarchy lock is released. A root that is still open means a step
+	// did not run, so what was still running kept what it uses. The deadline
+	// alone does not say: a stop that ran past it can have finished every step.
+	if _, err := v.root.Stat("."); !errors.Is(err, os.ErrClosed) {
 		v.closeErr = fmt.Errorf("%w: %w", ErrCloseIncomplete, v.closeErr)
 	}
 	return v.closeErr
-}
-
-// released reports whether the last release step ran. That step releases the
-// hierarchy lock and closes the vault root, after storage is closed. A stop
-// that ran past its deadline can still have finished every step, so the
-// deadline alone does not say.
-func (v *Vault) released() bool {
-	_, err := v.root.Stat(".")
-	return errors.Is(err, os.ErrClosed)
 }
 
 // SQLiteDriver reports the adapter selected for this vault. PostgreSQL vaults
