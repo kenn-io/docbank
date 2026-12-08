@@ -445,9 +445,15 @@ func daemonRenditionOwner(index int) string {
 // preceding process left queued or running, because those sessions can no
 // longer authorize them. It does so here, before the API takes a request: the
 // catalog cannot tell such an export from one a new session has just queued.
-func provideVaultExports(life *components.Lifetime, catalog *store.Store, blobs *blob.Store, dir daemonVaultDir, gate *api.OperationGate) (*processing.ExportWorker, error) {
+//
+// An export record that cannot be canceled does not keep the vault closed: the
+// daemon still serves documents, and the export stays until it expires.
+func provideVaultExports(life *components.Lifetime, catalog *store.Store, blobs *blob.Store, dir daemonVaultDir, gate *api.OperationGate, logger *slog.Logger) (*processing.ExportWorker, error) {
 	if err := catalog.RevokeAbandonedExportSessions(life.Build); err != nil {
-		return nil, fmt.Errorf("canceling the exports of ended browser sessions: %w", err)
+		if life.Build.Err() != nil {
+			return nil, fmt.Errorf("canceling the exports of ended browser sessions: %w", err)
+		}
+		logger.Warn("an export of an ended browser session was not canceled; it stays until it expires", "error", err)
 	}
 	return processing.NewExportWorker(catalog, blobs, dir.Root, gate)
 }

@@ -753,3 +753,42 @@ func TestDaemonStartCancelsTheExportsOfEndedBrowserSessions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "canceled", stored.State)
 }
+
+// One export record that cannot be read must not cost the user every
+// document: before the daemon canceled these exports while it opened the
+// vault, such a record failed only the export job.
+func TestDaemonStartsWhenAnEndedSessionsExportCannotBeCanceled(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCBANK_HOME", dir)
+	layout := home.Layout{Root: dir}
+	require.NoError(t, layout.Ensure())
+	const owner = "ended-browser-session"
+	s, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	node, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.txt", strings.Repeat("e", 64), 12, "text/plain")
+	require.NoError(t, err)
+	source, err := s.CreateExportSource(t.Context(), owner, bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
+	require.NoError(t, err)
+	plan, err := s.CreateExportPlan(t.Context(), owner, bundle.PlanRequest{
+		OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}},
+	})
+	require.NoError(t, err)
+	job, err := s.QueueExportJob(t.Context(), owner, bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	db, err := store.DefaultSQLiteDriver().Open(layout.DBPath(), docsqlite.OpenOptions{
+		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
+	})
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE export_jobs SET canonical_json='{"synthetic_unknown_member":true}' WHERE id=?`, job.ID)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	startServe(t)
+	rec := waitForDaemon(t, dir)
+
+	client := daemonconn.New("http://"+rec.Address, rec.Metadata["api_key"])
+	t.Cleanup(func() { _ = client.Close() })
+	_, err = client.API().ListJobs(t.Context())
+	require.NoError(t, err, "the daemon must serve while the unreadable export record stays")
+}
