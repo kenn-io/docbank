@@ -32,11 +32,26 @@ no longer applies to standalone operation.
 
 1. Resolves `$DOCBANK_HOME` and creates only that root directory.
 2. Takes the vault lock **exclusively** for its entire run.
-3. Initializes the remaining layout, then loads and validates `config.toml`.
-4. Opens the store and removes stale files from `blobs/tmp/`. The exclusive
-   lock keeps any other Docbank writer out during cleanup.
-5. Binds the API listener and serves requests until `SIGINT`, `SIGTERM`, or a
-   shutdown request arrives.
+3. Initializes the remaining layout, loads and validates `config.toml`, and binds
+   the API listener.
+4. Checks whether the SQLite database needs a released-schema cutover or
+   interrupted-upgrade recovery:
+   - **Ordinary startup:** opens the store, removes stale files from
+     `blobs/tmp/` (logging a warning and retrying on the next start if a
+     staging file cannot be removed), and launches any configured external tool
+     probes (`probe:email-pdf`, `probe:page-runtime`) asynchronously during
+     vault initialization so they do not block readiness. It then publishes the
+     runtime record, starts deferred store maintenance (`maintenance:indexes`,
+     legacy plain-text migration, batched photo technical metadata refresh),
+     and serves the full API.
+   - **Schema upgrade:** mounts a lightweight startup handler serving
+     `/api/ping`, `/api/daemon/challenge`, `/health`, `/api/daemon/shutdown`,
+     and `/api/v1/jobs` (returning HTTP 503 with `Retry-After` on vault data
+     routes), starts `maintenance:schema-upgrade`, and publishes the runtime
+     record immediately so readiness and job checks answer while the cutover
+     runs. Once the cutover and store initialization succeed, the daemon swaps
+     in the full API handler atomically and starts deferred maintenance.
+5. Serves requests until `SIGINT`, `SIGTERM`, or a shutdown request arrives.
 
 The other lifecycle commands control that process:
 

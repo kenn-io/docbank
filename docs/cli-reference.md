@@ -1674,10 +1674,24 @@ capability boundary.
 docbank web [--no-browser]
 ```
 
+Not in the latest release yet:
+
+```
+docbank web [--no-browser] [--provider <name> [--vault <id-or-name>]]
+```
+
 Open the embedded web application, starting or reconnecting to a compatible
 daemon for the selected vault. Use the application to browse, search, inspect,
 download verified documents, and upload files into the current folder. See the
 [web application guide](usage/web.md) for all available workflows.
+
+Pass `--provider <name>` to open a configured hosting provider directly, and
+optionally `--vault <id-or-name>` (a canonical vault UUID or exact display
+name) to open that hosted vault directly. Passing `--vault` requires
+`--provider`. When only `--provider` is passed, Docbank opens the vault
+directly if that provider has one vault, or opens the sidebar vault switcher on
+that provider when multiple vaults or sign-in are pending. See
+[Hosted vault providers](usage/providers.md#open-a-hosted-vault-in-the-web-application).
 
 The CLI passes a daemon-issued browser session through an owner-private launch
 file rather than a child-process argument. The master API key stays on the

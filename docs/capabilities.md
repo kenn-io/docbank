@@ -38,7 +38,11 @@ in-process.
   each tag's color when you rename it.
 - Move several nodes in one atomic operation that either applies the whole plan
   or changes nothing.
-- Watch local inbox folders and import files once they stop changing.
+- Watch local inbox folders and import files once they stop changing, manage
+  watched folders in **Settings → Watched folders**, and opt into automatic
+  text-chunk embeddings for watched profiles with separate consent.
+- Declare when one document supersedes another and set inclusive effective date
+  windows, then check where a document stands on any date.
 
 Start with [Importing documents](usage/importing.md) and
 [Organizing and tagging](usage/organizing.md). For photos, see
@@ -62,13 +66,22 @@ Start with [Importing documents](usage/importing.md) and
   query's results so its rows, counts, and facets stay fixed.
 - Search by meaning in the web app and TUI once you configure embeddings, or
   find similar documents locally from stored embeddings.
+- Rank in-force documents ahead of superseded, expired, and future documents in
+  processing search and MCP `search_documents`, and evaluate standing on a
+  chosen date with `--as-of` (or `as_of`).
+- Read a document version's derived dates, primary date, people links,
+  assertions, and unresolved names through the CLI, HTTP API, and MCP; see
+  [People](usage/people.md#read-a-documents-people).
+- Open text search results in the web app directly into verified text in
+  **Preview** with the first literal match centered and highlighted.
 - Read archived email with decoded or raw headers, and follow any attachment to
   the exact version that arrived with the message.
-- Read imported or generated transcripts with speaker labels and timing, and
-  match search evidence to the exact retained transcript build.
+- Read imported or generated transcripts with speaker labels and timing,
+  transcribe WAV, MP3, M4A (`v2`), and opt-in MP4 sound tracks (`v3`) through
+  Docling ASR, and match search evidence to the exact retained transcript build.
 - [Search transcripts for selected recordings](agents/integration.md#search-transcripts-for-exact-recordings)
-  over HTTP while keeping each recording's identity even when multiple
-  recordings share the same audio.
+  by keywords or meaning over HTTP while keeping each recording's identity even
+  when multiple recordings share the same audio.
 - Search photos in the web app and narrow results with filter counts. You can
   group by month or capture session, adjust grid density, and keep your
   selection and place when switching workspaces.
@@ -102,6 +115,10 @@ See [Photo assets](usage/photos.md), [Searching](usage/searching.md), the
   packages with native files.
 - Reserve Bates labels and export selected pages as stamped PDFs. Labels from
   an abandoned export are never reused.
+- Review and redact native PDFs, bundle up to 16 completed numbered redactions
+  into one verified recipient ZIP from **Productions**, the CLI, or MCP, save a
+  matching Markdown delivery cover sheet, and
+  [verify saved recipient ZIPs offline](usage/document-processing.md#check-and-retain-a-saved-archive).
 - Store PDF renderings of email with the full body and an attachment inventory.
   Rendering new PDFs requires an opt-in Linux setup, while stored PDFs can be
   downloaded on any platform.
@@ -197,10 +214,13 @@ for how to operate stores and what each one is trusted with.
 - Check through MCP whether numbers and identifiers in an answer appear in its
   saved citations, or compare conflicting figures across sources with
   `find_conflicts`. A match does not prove the answer is true.
-- Create, rename, retire, merge, and split people through the CLI or API, confirm
-  local face suggestions in photos, and read person records through MCP.
-- Connect the local daemon to [hosted vault providers](usage/providers.md) and
-  call hosted vaults at `/hosted/<provider>/<vault ID>/api/v1/...` with the
+- Create, rename, retire, merge, and split people through the CLI or API, set
+  up and confirm local face suggestions in **Photos → People**, and read person
+  records through MCP.
+- Connect the local daemon to [hosted vault providers](usage/providers.md),
+  open hosted vaults in a local `docbank web` session (or
+  [launch directly onto a provider or vault](usage/web.md#open-a-hosted-vault)),
+  and call hosted vaults at `/hosted/<provider>/<vault ID>/api/v1/...` with the
   daemon API key.
 - Generate the OpenAPI contract offline or fetch it from the running daemon.
 - Act on a document you inspected using its stable ID and revision.
@@ -257,12 +277,19 @@ fit together.
 
 The daemon extracts plain text, EPUB, and PDF text layers locally, and indexes
 new PDFs for ordinary search as they are added. With configuration, it can also
-transcribe audio and convert documents through Docling, run Mistral OCR, and
-use [embedding runtimes](configuration.md#embedding-workers-and-credentials).
-Installing a provider package does not register it with the daemon or prepare
-imports for semantic search. Other processing runs on new imports only after
-you turn it on, for example with local text search, face suggestions, or a
-watch that routes files to a profile.
+transcribe audio and opt-in MP4 sound tracks and convert documents through
+Docling (directly or through a separate
+[durable conversion worker](usage/conversion-worker.md)), run Mistral OCR,
+enter locked PDF passwords in the browser processing dialog, and use
+[embedding runtimes](configuration.md#embedding-workers-and-credentials) or a
+shared embedding server that lists Docbank. You can configure backups,
+date-search time zone, photo defaults, watched folders, and Search by meaning
+from **Settings** in the web app, and inspect or verify **Protected folders**
+there (enrolling a scope stays a CLI or API action). Installing a provider
+package does not register it with the daemon or prepare imports for semantic
+search. Other processing runs on new imports only after you turn it on, for
+example with local text search, face suggestions, or a watch that routes files
+to a profile.
 
 ## What Docbank does not do
 

@@ -120,12 +120,14 @@ indexing is enabled. If restart fails, the choice stays saved, and you can run
 
 To set up local text search in the web app:
 
-1. Open **System → Search by meaning** and review the download size.
+1. Open **Settings → Search by meaning** (from the gear icon in the header) and
+   review the download size.
 2. Choose **Turn on** to approve setup. Setup starts the server and saves the
    indexing choice for this vault and new imports.
-3. Run `docbank daemon restart`, then reopen the web app to start indexing and
-   search by meaning. The tab keeps the restart instruction until the daemon
-   restarts.
+3. Choose **Restart Docbank** when prompted. For a local browser session,
+   Docbank restarts and signs you back in automatically; on a remote session,
+   run `docbank daemon restart` on the computer running Docbank, then sign in
+   again. Indexing starts after the restart.
 
 A successful built-in setup in the web app or CLI records the choice for other
 tools on this computer that share the built-in server. If another tool recorded
@@ -235,6 +237,9 @@ Not in the latest release yet: PDFs printed from a browser no longer report a
 gap at every space whose box catches ink from the letter beside it, so you can
 mask a single word. Ligatures such as "ffi" that a browser draws as one glyph
 are accepted when the font's own text for the glyph spells the same letters.
+Font-mapped ligatures (`ff`, `fi`, `fl`, `ffi`, `ffl`, `st`) in LaTeX and
+LibreOffice PDFs are also accepted without `/ActualText`, and page boxes with
+extra decimal precision (such as LibreOffice A4 exports) pass admission.
 
 The entire PDF must fit within 64 MiB and 16 pages. Retained evidence is capped
 at 8 MiB and the full result at 15 MiB. Preparation work has a 60-second request
