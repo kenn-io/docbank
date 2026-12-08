@@ -127,7 +127,7 @@ func TestMissLogExportEvalCSV(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][]string{
 		{"source_record_id", "question", "verdict", "expected_node_id", "expected_content_version_id", "scope_fingerprint"},
-		{"negative", exportQuestion, "none_in_vault", "", "", "sha256:synthetic-fence"},
+		{"negative", "'" + exportQuestion, "none_in_vault", "", "", "sha256:synthetic-fence"},
 		{"positive", "synthetic positive", "missing", "7", exportVersionOne, ""},
 	}, rows)
 	requireExportPrivate(t, target, data)

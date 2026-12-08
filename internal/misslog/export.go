@@ -52,12 +52,22 @@ func WriteEvalCSV(w *csv.Writer, examples []ReviewedExample) error {
 		if example.Expected != nil {
 			nodeID, versionID = strconv.FormatInt(example.Expected.NodeID, 10), example.Expected.ContentVersionID
 		}
-		if err := w.Write([]string{example.SourceRecordID, example.Question, example.Verdict, nodeID, versionID, example.ScopeFingerprint}); err != nil {
+		if err := w.Write([]string{example.SourceRecordID, spreadsheetText(example.Question), example.Verdict, nodeID, versionID, spreadsheetText(example.ScopeFingerprint)}); err != nil {
 			return err
 		}
 	}
 	w.Flush()
 	return w.Error()
+}
+
+// spreadsheetText keeps a submitted value from running as a spreadsheet
+// formula by prefixing an apostrophe to text that starts like one. Browser
+// sessions can submit receipts, so their text is not trusted.
+func spreadsheetText(value string) string {
+	if value != "" && strings.ContainsRune("=+-@\t\r", rune(value[0])) {
+		return "'" + value
+	}
+	return value
 }
 
 // WriteCardsJSONL writes reviewed examples as one intake object per line.
