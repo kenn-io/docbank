@@ -268,7 +268,8 @@ describe("audited history drawer", () => {
           expectedValues.length,
         );
         for (const value of expectedValues) {
-          expect(screen.getByRole("button", { name: `Copy ${label}: ${value}` })).toBeTruthy();
+          const control = screen.getByRole("button", { name: `Copy ${label}: ${value}` });
+          expect(control.querySelector(".kit-copy-value__value--wrap")).toBeTruthy();
         }
       }
       cleanup();
