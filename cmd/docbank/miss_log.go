@@ -53,7 +53,7 @@ holds a document the search should have found, optionally naming that file
 with --expected; the daemon pins its current version. Use --verdict
 none_in_vault when the vault has no answer. Prints the stored label as JSON.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body := apiclient.MissLogLabelRequest{Verdict: apiclient.MissLogLabelRequestVerdict(verdict)}
+			body := apiclient.MissLogLabelRequest{Verdict: verdict}
 			if cmd.Flags().Changed("expected") {
 				body.ExpectedNodeID = &expected
 			}
