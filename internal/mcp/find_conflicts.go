@@ -52,7 +52,9 @@ func findConflicts(ctx context.Context, lease *daemonLease, raw []byte) (findCon
 			return result, err
 		}
 		if len(result.report.Results) == 0 {
+			// The empty page is complete; the receipt cannot undo it.
 			c.RecordMiss(ctx, api.DocumentSearchMiss(input.Query, result.request.Profile, result.request, result.report))
+			return result, nil
 		}
 		sources = make([]Source, len(result.report.Results))
 		for i, hit := range result.report.Results {

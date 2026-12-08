@@ -189,6 +189,9 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		documents    []api.DocumentSummary
 		pageCoverage api.CoverageReport
 	}
+	// Only a daemon-backed answer records a miss, and only once its empty
+	// outcome is final.
+	var daemon daemonDocumentClient
 	result, err := documentRead(ctx, session, func(ctx context.Context, c answerClient) (response, error) {
 		filters := input.Filters
 		if filters == nil && len(input.ContentVersionIDs) == 0 {
@@ -227,14 +230,6 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 				return response{}, err
 			}
 		}
-		if daemon, ok := c.(daemonDocumentClient); ok && len(report.Results) == 0 {
-			receipt := api.DocumentSearchMiss(input.Question, selected.Name, api.DocumentSearchRequest{BindingID: binding,
-				Fence: api.DocumentSourceFence{VaultUID: fence.Fence.VaultUID, ContentVersionIDs: fence.Fence.ContentVersionIDs}}, report)
-			if failure != "" {
-				receipt.RequestedMode, receipt.Degradations = "hybrid", slices.Concat(receipt.Degradations, []string{failure})
-			}
-			daemon.RecordMiss(ctx, receipt)
-		}
 		docs, err := resolveSearchSummaries(ctx, c, report.Results)
 		if err != nil {
 			return response{}, err
@@ -249,6 +244,7 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 				pageCoverage.PageCoverageUnavailable = true
 			}
 		}
+		daemon, _ = c.(daemonDocumentClient)
 		return response{fence: fence, profile: selected, binding: binding, report: report, failure: failure, executed: len(fence.Fence.ContentVersionIDs) > 0, documents: docs, pageCoverage: pageCoverage}, nil
 	})
 	if err != nil {
@@ -403,6 +399,25 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 			return answerOutput{}, nil, err
 		}
 		if envelope <= maxToolResponseBytes-(4<<10) {
+			if daemon.Connection != nil && len(result.report.Results) == 0 {
+				receipt := api.DocumentSearchMiss(input.Question, result.profile.Name, api.DocumentSearchRequest{BindingID: result.binding,
+					Fence: api.DocumentSourceFence{VaultUID: result.fence.Fence.VaultUID, ContentVersionIDs: result.fence.Fence.ContentVersionIDs}}, result.report)
+				if result.failure != "" {
+					receipt.RequestedMode, receipt.Degradations = "hybrid", slices.Concat(receipt.Degradations, []string{result.failure})
+				}
+				if result.executed {
+					// Keep the answer's page coverage as counts, without source IDs.
+					pages := 0
+					for _, gap := range result.pageCoverage.PagesWithoutText {
+						pages += len(gap.Pages)
+					}
+					receipt.Coverage["pdfs_without_text"] = len(result.pageCoverage.PagesWithoutText)
+					receipt.Coverage["pages_without_text"] = pages
+					receipt.Coverage["page_coverage_unavailable"] = result.pageCoverage.PageCoverageUnavailable
+					receipt.Coverage["page_coverage_partial"] = result.pageCoverage.PageCoverage == "partial"
+				}
+				daemon.RecordMiss(ctx, receipt)
+			}
 			return out, links, nil
 		}
 		if len(out.PagesWithoutText) > 0 {

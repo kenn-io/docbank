@@ -592,3 +592,74 @@ func TestSearchRerankRelevanceFollowsDemotedResults(t *testing.T) {
 		require.InDelta(t, expectedScores[i], rel, 1e-9)
 	}
 }
+
+func TestAnswerQuestionRecordsOnlyFinalEmptyOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		cancelDuring string // the request during which the caller gives up
+		wantMiss     bool
+	}{
+		{name: "receipt keeps page coverage", wantMiss: true},
+		{name: "caller gives up during receipt", cancelDuring: "/api/v1/miss-log", wantMiss: true},
+		{name: "caller gives up during page coverage", cancelDuring: "/api/v1/coverage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fence := api.ResolvedDocumentSourceFence{VaultUID: testVaultID, ContentVersionIDs: []string{testVersionID}}
+			fingerprint, err := processing.SourceFenceFingerprint(processing.SourceFence{VaultUID: fence.VaultUID, ContentVersionIDs: fence.ContentVersionIDs})
+			require.NoError(t, err)
+			var requests []string
+			var miss []byte
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.URL.Path)
+				if r.URL.Path == tc.cancelDuring {
+					cancel()
+				}
+				switch r.URL.Path {
+				case "/api/v1/processing/source-fences/resolve":
+					writeDaemonJSON(t, w, api.DocumentSourceFenceResolution{Fence: fence, FenceFingerprint: fingerprint, ObservedScopeCount: 1})
+				case "/api/v1/processing/profiles":
+					writeDaemonJSON(t, w, []api.ProcessingProfileSummary{{Name: "z", Fingerprint: strings.Repeat("b", 64)}})
+				case "/api/v1/search":
+					writeDaemonJSON(t, w, api.DocumentSearchReport{RequestedMode: "lexical", ActualMode: "lexical",
+						Coverage: api.DocumentSearchCoverage{State: "complete", ScopedDocuments: 1, CompleteDocuments: 1}})
+				case "/api/v1/coverage":
+					writeDaemonJSON(t, w, api.CoverageReport{VaultUID: testVaultID, PageCoverage: "partial",
+						PagesWithoutText: []api.PageTextGap{{ContentVersionID: testVersionID, Pages: []int{2, 3}}}})
+				case "/api/v1/miss-log":
+					var buf bytes.Buffer
+					_, _ = buf.ReadFrom(r.Body)
+					miss = buf.Bytes()
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected request: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer daemon.Close()
+
+			result, err := invokeReadTool(ctx, exportTestLease(t, daemon.URL), "answer_question", map[string]any{"question": "synthetic question"})
+			if !tc.wantMiss {
+				require.True(t, err != nil || result.IsError, "a failed answer must not succeed")
+				require.NotContains(t, requests, "/api/v1/miss-log")
+				return
+			}
+			require.NoError(t, err)
+			require.False(t, result.IsError, result)
+			output := structuredMap(t, result.StructuredContent)
+			require.Contains(t, output["coverage_reasons"], "pages_without_text")
+			// The receipt follows the page coverage it reports.
+			require.Equal(t, "/api/v1/miss-log", requests[len(requests)-1])
+			require.Contains(t, requests, "/api/v1/coverage")
+			var receipt map[string]any
+			require.NoError(t, json.Unmarshal(miss, &receipt))
+			coverage := schemaMap(t, receipt["coverage"])
+			require.Equal(t, float64(1), coverage["pdfs_without_text"])
+			require.Equal(t, float64(2), coverage["pages_without_text"])
+			require.Equal(t, true, coverage["page_coverage_partial"])
+			require.Equal(t, false, coverage["page_coverage_unavailable"])
+			require.NotContains(t, string(miss), testVersionID)
+		})
+	}
+}

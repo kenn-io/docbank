@@ -558,11 +558,15 @@ func TestSearchReadScopedEmptySearchSkipsVaultInfo(t *testing.T) {
 }
 
 func TestSearchReadEmptyResultRecordsMissWithoutDocumentResolution(t *testing.T) {
-	// Recording is best-effort: a daemon that rejects the receipt must still
-	// leave the caller with the same empty page and no tool error.
-	for _, missStatus := range []int{http.StatusNoContent, http.StatusServiceUnavailable} {
+	// Recording is best-effort: a daemon that rejects the receipt, or a caller
+	// that gives up while it is in flight, must still leave the caller with the
+	// same empty page and no tool error. Status 0 models the parent deadline
+	// expiring during the receipt POST.
+	for _, missStatus := range []int{http.StatusNoContent, http.StatusServiceUnavailable, 0} {
 		for _, tool := range []string{"search_documents", "find_conflicts"} {
 			t.Run(fmt.Sprintf("%s/miss_log_%d", tool, missStatus), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
 				resolveCalls := 0
 				missCalls := 0
 				var receipt map[string]any
@@ -581,6 +585,11 @@ func TestSearchReadEmptyResultRecordsMissWithoutDocumentResolution(t *testing.T)
 					case "/api/v1/miss-log":
 						missCalls++
 						assert.NoError(t, json.UnmarshalRead(request.Body, &receipt))
+						if missStatus == 0 {
+							cancel()
+							response.WriteHeader(http.StatusNoContent)
+							return
+						}
 						if missStatus != http.StatusNoContent {
 							response.Header().Set("Content-Type", "application/problem+json")
 							response.WriteHeader(missStatus)
@@ -604,7 +613,7 @@ func TestSearchReadEmptyResultRecordsMissWithoutDocumentResolution(t *testing.T)
 				if tool == "search_documents" {
 					args["mode"], args["limit"], args["binding_id"] = "lexical", 1, "synthetic-binding"
 				}
-				result, err := invokeReadTool(t.Context(), lease, tool, args)
+				result, err := invokeReadTool(ctx, lease, tool, args)
 				require.NoError(t, err)
 				require.False(t, result.IsError, result)
 				assert.Zero(t, resolveCalls)
