@@ -74,7 +74,7 @@ none_in_vault when the vault has no answer. Prints the stored label as JSON.`,
 	label.Example = "  docbank miss-log label <record-id> --verdict missing --expected 42\n  docbank miss-log label <record-id> --verdict none_in_vault"
 	remove.Example = "  docbank miss-log delete <record-id>"
 	purge.Example = "  docbank miss-log purge"
-	command.AddCommand(list, label, remove, purge)
+	command.AddCommand(list, label, remove, purge, newMissLogExportCmd())
 	return command
 }
 func init() { rootCmd.AddCommand(newMissLogCmd()) }

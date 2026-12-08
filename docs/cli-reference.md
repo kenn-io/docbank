@@ -2387,6 +2387,8 @@ Not in the latest release yet.
 docbank miss-log list --limit 20 --offset 0
 docbank miss-log label <record-id> --verdict missing --expected 42
 docbank miss-log label <record-id> --verdict none_in_vault
+docbank miss-log export eval ./reviewed-misses.csv
+docbank miss-log export cards ./card-intake.jsonl
 docbank miss-log delete <record-id>
 docbank miss-log purge
 ```
@@ -2395,7 +2397,9 @@ List prints JSON. Label records whether the vault held an answer: `missing`
 says it did, optionally naming the expected file's node ID, and
 `none_in_vault` says it did not. The daemon pins the expected file's current
 version, and a new label replaces the old one. Label prints the stored label as
-JSON. Management uses the master daemon credential and
+JSON. Export writes labeled misses to a new owner-only file on this computer
+and prints only counts; it never replaces an existing file. Management uses
+the master daemon credential and
 remains available with recording disabled. See the [configuration
 reference](configuration.md#private-search-miss-log) for retention, shared-daemon
 privacy, and backup exclusions.
