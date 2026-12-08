@@ -283,8 +283,9 @@ Docling (directly or through a separate
 enter locked PDF passwords in the browser processing dialog, and use
 [embedding runtimes](configuration.md#embedding-workers-and-credentials) or a
 shared embedding server that lists Docbank. You can configure backups,
-date-search time zone, photo defaults, watched folders, Search by meaning, and
-Protected folders from **Settings** in the web app. Installing a provider
+date-search time zone, photo defaults, watched folders, and Search by meaning
+from **Settings** in the web app, and inspect or verify **Protected folders**
+there (enrolling a scope stays a CLI or API action). Installing a provider
 package does not register it with the daemon or prepare imports for semantic
 search. Other processing runs on new imports only after you turn it on, for
 example with local text search, face suggestions, or a watch that routes files

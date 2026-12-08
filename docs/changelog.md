@@ -15,20 +15,20 @@ later are within the
 ### Upgrading
 
 - Opening a v0.17.0–v0.19.0 SQLite vault automatically upgrades storage schema
-  v48 to v49 through the deterministic JSONL cutover and keeps a
+  v48 to v50 through the deterministic JSONL cutover and keeps a
   `<database>.schema-v48.bak` recovery copy until you remove it while the daemon
-  is stopped. Older binaries refuse schema v49 vaults and refuse backups
-  containing `node_supersession` or `node_effective_window` records. The daemon
-  now binds its listener immediately and runs the cutover in
-  `maintenance:schema-upgrade`, returning HTTP 503 with `Retry-After` on vault
-  data routes until ready.
+  is stopped. Older binaries refuse schema v50 vaults and refuse backups
+  containing `node_supersession` or `node_effective_window` records. During an
+  upgrade, the daemon now publishes its runtime record immediately behind a
+  startup handler and runs the cutover in `maintenance:schema-upgrade`,
+  returning HTTP 503 with `Retry-After` on vault data routes until ready.
 - Upgrade a numbered embedded PostgreSQL catalog by closing the vault and
   running `SetupPostgres` and `GrantPostgresRuntime` as the schema owner before
   reopening. Migration `000005` adds two indexes on `embedding_jobs`, during
   which writes to that table wait; migrations `000006` and `000007` add document
   validity tables and watch-embedding admission provenance.
 - Release binaries from this release leave newer release daemons running and
-  exit with a message to update (returning `daemon_version_order` to MCP and API
+  exit with a message to update (returning `daemon_version_order` to MCP
   callers). Earlier binaries retain their old behavior, and
   `docbank daemon restart` still replaces any daemon.
 - The MCP bundled-guides tool is renamed from `docbank.skills` to
@@ -52,10 +52,11 @@ later are within the
   and [Open a hosted vault](usage/web.md#open-a-hosted-vault).
 - Configure backup folders, manual backups (**Back up now**), backup schedules,
   date-search time zone, photo display and Hidden unlock defaults, watched
-  folders (**Settings → Watched folders**), **Search by meaning**, and
-  **Protected folders** from the gear icon in the web app. **Restart Docbank**
-  restarts a local daemon and signs the browser back in after Search by meaning
-  or watched-folder changes. See [Change settings](usage/web.md#change-settings).
+  folders (**Settings → Watched folders**), and **Search by meaning** from the
+  gear icon in the web app, where **Protected folders** also moves for status
+  inspection and audit verification. **Restart Docbank** restarts a local daemon
+  and signs the browser back in after Search by meaning or watched-folder
+  changes. See [Change settings](usage/web.md#change-settings).
 - Declare that one document replaces another (`docbank document supersede`) and
   set inclusive effective date windows (`docbank document effective`), then
   check standing on any date with `docbank document validity`. Processing search
@@ -92,9 +93,11 @@ later are within the
   toggle when a separate visual preview exists. See
   [Web application](usage/web.md#download-verified-content).
 - Transcribe M4A voice memos with `docbank-docling-asr/v2` and opt-in MP4 sound
-  tracks (single AAC or ALAC audio track) with `docbank-docling-asr/v3`, and
-  search selected recording transcripts by meaning once embeddings are enabled
-  with `supplied_media_embedding_profile`.
+  tracks (single AAC or ALAC audio track) with `docbank-docling-asr/v3`.
+- Search selected recording transcripts by meaning (semantic and hybrid). Set
+  `supplied_media_embedding_profile` to enable embeddings for supplied
+  transcripts; generated ASR transcripts use embedding bindings configured and
+  processed under their own profile.
 - Let watched files whose profile publishes text or transcripts join similarity
   search automatically after granting separate watch-embedding consent with
   `docbank processing consent-watch-embeddings`. Missing or revoked consent
@@ -136,11 +139,13 @@ later are within the
   font-mapped ligatures (`ff`, `fi`, `fl`, `ffi`, `ffl`, `st`), and prepare
   LibreOffice PDFs whose page boxes carry extra decimal precision (such as
   LibreOffice A4 exports).
-- Bind listeners and publish the runtime record immediately during
-  `docbank daemon start` and `docbank daemon run` while schema upgrades,
-  non-hinted SQLite index builds, legacy plain-text migration, batched photo
-  metadata refresh, and external tool probes (`probe:email-pdf`,
-  `probe:page-runtime`) run in supervised background jobs.
+- Keep `docbank daemon start` and `docbank daemon run` responsive on large or
+  upgraded vaults: during a schema upgrade, the daemon binds its listener and
+  publishes its runtime record immediately behind a startup handler while
+  `maintenance:schema-upgrade` runs, and on every start, non-hinted SQLite
+  index builds, legacy plain-text migration, batched photo metadata refresh,
+  and external tool probes (`probe:email-pdf`, `probe:page-runtime`) run in
+  supervised background jobs after readiness.
 - Upgrade large vaults faster: indexing deferred photo references cuts a
   synthetic 300,000-file vault upgrade from 57 minutes to 11 minutes (5.0x
   faster), and avoiding duplicate email-generation validation trims a synthetic

@@ -93,10 +93,10 @@ In the [web app](usage/web.md), you can browse and search the vault (or switch
 to configured [hosted vaults](usage/providers.md#open-a-hosted-vault-in-the-web-application)),
 upload files, download current or earlier content, manage tags, and trash or
 restore documents across paged trash views. You can also configure backups,
-date-search time zone, photo defaults, watched folders, Search by meaning, and
-Protected folders in **Settings**, set up face suggestions in **Photos →
-People**, and inspect versions, source history, audit evidence, background jobs,
-backup recovery points, and storage health.
+date-search time zone, photo defaults, watched folders, and Search by meaning
+in **Settings**, inspect and verify **Protected folders** there, set up face
+suggestions in **Photos → People**, and inspect versions, source history, audit
+evidence, background jobs, backup recovery points, and storage health.
 
 The [terminal browser](usage/tui.md) gives you tree navigation, search,
 document and version details, a node audit timeline, and trash with restore.

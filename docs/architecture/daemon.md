@@ -32,20 +32,24 @@ no longer applies to standalone operation.
 
 1. Resolves `$DOCBANK_HOME` and creates only that root directory.
 2. Takes the vault lock **exclusively** for its entire run.
-3. Initializes the remaining layout, then loads and validates `config.toml`.
-4. Binds the API listener and publishes the runtime record right away. When the
-   vault needs a released-schema cutover or interrupted-upgrade recovery, a
-   lightweight startup handler serves `/api/ping`, `/api/daemon/challenge`,
-   `/health`, `/api/daemon/shutdown`, and `/api/v1/jobs` while returning HTTP
-   503 with `Retry-After` on vault data routes until
-   `maintenance:schema-upgrade` finishes and swaps in the full API atomically.
-5. Opens the store, removes stale files from `blobs/tmp/` (logging a warning
-   and retrying on the next start if a staging file cannot be removed), and
-   starts supervised background jobs for deferrable SQLite index builds
-   (`maintenance:indexes`), legacy plain-text migration, batched photo technical
-   metadata refresh, and external tool probes (`probe:email-pdf`,
-   `probe:page-runtime`), then serves requests until `SIGINT`, `SIGTERM`, or a
-   shutdown request arrives.
+3. Initializes the remaining layout, loads and validates `config.toml`, and binds
+   the API listener.
+4. Checks whether the SQLite database needs a released-schema cutover or
+   interrupted-upgrade recovery:
+   - **Ordinary startup:** opens the store and removes stale files from
+     `blobs/tmp/` (logging a warning and retrying on the next start if a
+     staging file cannot be removed), publishes the runtime record, starts
+     deferred background maintenance (`maintenance:indexes`, legacy plain-text
+     migration, batched photo technical metadata refresh) and external tool
+     probes (`probe:email-pdf`, `probe:page-runtime`), and serves the full API.
+   - **Schema upgrade:** mounts a lightweight startup handler serving
+     `/api/ping`, `/api/daemon/challenge`, `/health`, `/api/daemon/shutdown`,
+     and `/api/v1/jobs` (returning HTTP 503 with `Retry-After` on vault data
+     routes), starts `maintenance:schema-upgrade`, and publishes the runtime
+     record immediately so readiness and job checks answer while the cutover
+     runs. Once the cutover and store initialization succeed, the daemon swaps
+     in the full API handler atomically and starts deferred maintenance.
+5. Serves requests until `SIGINT`, `SIGTERM`, or a shutdown request arrives.
 
 The other lifecycle commands control that process:
 

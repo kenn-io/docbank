@@ -34,7 +34,7 @@ Choose a task:
 - [Inspect versions](#inspect-immutable-versions) and [source records](#understand-where-a-document-came-from).
 - [Read permanent history](#read-permanent-audited-history) or [verify its evidence](#verify-permanent-audit-evidence).
 - Inspect [background jobs](#inspect-background-work), [storage](#inspect-physical-storage), or [backup snapshots](#inspect-backup-snapshots).
-- [Change settings](#change-settings) for backups, date search, photos, watched folders, Search by meaning, and protected folders.
+- [Change settings](#change-settings) for backups, date search, photos, watched folders, and Search by meaning (and inspect or verify protected folders).
 - [Open a hosted vault](#open-a-hosted-vault) from a configured provider.
 
 The browser has limited permissions. See [Browser authentication](#browser-authentication)
