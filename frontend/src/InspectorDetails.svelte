@@ -4,11 +4,12 @@
     value: string | number | undefined | null;
     copy?: boolean;
     mono?: boolean;
+    wrap?: boolean;
   };
 </script>
 
 <script lang="ts">
-  import CopyValue from "./CopyValue.svelte";
+  import { CopyValue } from "@kenn-io/kit-ui";
   let { facts, label = "Details" }: { facts: InspectorFact[]; label?: string } = $props();
 </script>
 
@@ -21,6 +22,7 @@
             label={fact.label}
             value={String(fact.value)}
             mono={fact.mono ?? true}
+            wrap={fact.wrap ?? false}
           />{:else}{fact.value}{/if}
       </dd>
     </div>

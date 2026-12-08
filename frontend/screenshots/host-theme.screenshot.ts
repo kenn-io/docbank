@@ -62,7 +62,7 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     await page.goto(await fixture.run("web", "--no-browser"));
     await expect.poll(background).toBe("rgb(247, 248, 250)");
     await page.emulateMedia({ colorScheme: "dark" });
-    await expect.poll(background).toBe("rgb(12, 13, 16)");
+    await expect.poll(background).toBe("rgb(21, 22, 24)");
 
     // Live host choice: built-in workspace theme (manila).
     await page.evaluate(() => {

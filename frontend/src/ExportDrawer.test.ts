@@ -551,7 +551,9 @@ it("captures current album members on reopen while retaining settings retries an
   });
   await fireEvent.click(screen.getByRole("button", { name: "Download ZIP" }));
   await screen.findByRole("button", { name: "New export" });
-  expect(screen.getByTestId("export-member-hash").textContent).toBe("a".repeat(64));
+  expect(
+    screen.getByRole("button", { name: `Copy export member hash: ${"a".repeat(64)}` }),
+  ).toBeTruthy();
   expect(plans.at(-1).photo_render.quality).toBe(80);
   expect(sources.size).toBe(1);
   expect(jobs).toHaveLength(1);
@@ -561,14 +563,18 @@ it("captures current album members on reopen while retaining settings retries an
   albumMembers = [replacementPhoto];
   await view.rerender({ open: true, input: structuredClone(album) });
   await screen.findByRole("button", { name: "New export" });
-  expect(screen.getByTestId("export-member-hash").textContent).toBe("a".repeat(64));
+  expect(
+    screen.getByRole("button", { name: `Copy export member hash: ${"a".repeat(64)}` }),
+  ).toBeTruthy();
   expect(sources.size).toBe(1);
 
   await fireEvent.click(screen.getByRole("button", { name: "New export" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Download ZIP" }));
   await waitFor(() => expect(jobs).toHaveLength(2));
   await screen.findByRole("button", { name: "New export" });
-  expect(screen.getByTestId("export-member-hash").textContent).toBe("b".repeat(64));
+  expect(
+    screen.getByRole("button", { name: `Copy export member hash: ${"b".repeat(64)}` }),
+  ).toBeTruthy();
   expect(sources.size).toBe(2);
   expect(sources.get(plans.at(-1).source.id)!.members).toEqual([
     "44444444-4444-4444-8444-444444444444",

@@ -369,8 +369,8 @@
         value: plan.backup_consequence.replace(/^./, (char) => char.toUpperCase()),
       },
       { label: "Permission", value: permissionWord(plan.consent_state) },
-      { label: "Plan ID", value: plan.fingerprint, copy: true },
-      { label: "Profile ID", value: plan.profile_fingerprint, copy: true },
+      { label: "Plan ID", value: plan.fingerprint, copy: true, wrap: true },
+      { label: "Profile ID", value: plan.profile_fingerprint, copy: true, wrap: true },
       { label: "Version", value: node.current_version_id, copy: true },
       { label: "Job ID", value: job?.id, copy: true },
     );

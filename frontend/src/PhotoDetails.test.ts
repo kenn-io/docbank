@@ -37,13 +37,13 @@ it("copies the displayed photo version and IDs, including after moving to anothe
   });
   const first = photo(1);
   const view = render(PhotoDetails, { photo: first, session: "synthetic", onauthfailure: vi.fn() });
-  await fireEvent.click(screen.getByRole("button", { name: "Copy Version" }));
+  await fireEvent.click(screen.getByRole("button", { name: /^Copy Version:/ }));
   expect(writeText).toHaveBeenLastCalledWith(first.content_version_id);
-  await fireEvent.click(screen.getByRole("button", { name: "Copy ID" }));
+  await fireEvent.click(screen.getByRole("button", { name: /^Copy ID:/ }));
   expect(writeText).toHaveBeenLastCalledWith("1");
   const second = photo(2);
   await view.rerender({ photo: second, session: "synthetic", onauthfailure: vi.fn() });
-  await fireEvent.click(screen.getByRole("button", { name: "Copy File ID" }));
+  await fireEvent.click(screen.getByRole("button", { name: /^Copy File ID:/ }));
   expect(writeText).toHaveBeenLastCalledWith(second.display_file_id);
   expect(screen.getByRole("heading", { name: "Photo 2.jpg" })).toBeTruthy();
 });
@@ -72,9 +72,9 @@ it("copies the current file path and hash and discards a previous photo's late d
   const getNode = vi.spyOn(api, "getNode");
   const view = render(PhotoDetails, { photo: first, session: "synthetic", onauthfailure: vi.fn() });
   await view.rerender({ photo: second, session: "synthetic", onauthfailure: vi.fn() });
-  await fireEvent.click(await screen.findByRole("button", { name: "Copy Path" }));
+  await fireEvent.click(await screen.findByRole("button", { name: /^Copy Path:/ }));
   expect(writeText).toHaveBeenLastCalledWith("/photos/lake.jpg");
-  await fireEvent.click(screen.getByRole("button", { name: "Copy SHA-256" }));
+  await fireEvent.click(screen.getByRole("button", { name: /^Copy SHA-256:/ }));
   expect(writeText).toHaveBeenLastCalledWith("b".repeat(64));
   await act(async () => {
     release(
@@ -86,7 +86,7 @@ it("copies the current file path and hash and discards a previous photo's late d
     );
     await getNode.mock.results[0]!.value;
   });
-  expect(screen.getByRole("button", { name: "Copy Path" }).textContent).toContain(
+  expect(screen.getByRole("button", { name: /^Copy Path:/ }).textContent).toContain(
     "/photos/lake.jpg",
   );
 });
@@ -109,8 +109,8 @@ it("keeps a replaced file's details separate from the displayed photo version", 
   expect(
     await screen.findByText("This file changed. Reopen the photo to refresh its details."),
   ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Copy SHA-256" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Copy Version" }).textContent).toContain(
+  expect(screen.queryByRole("button", { name: /^Copy SHA-256:/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /^Copy Version:/ }).textContent).toContain(
     photo(1).content_version_id,
   );
 });

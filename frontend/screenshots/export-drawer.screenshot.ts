@@ -166,7 +166,10 @@ test("downloads the exact 1001-member frozen source through the real export work
     await drawer
       .getByRole("region", { name: "Export job" })
       .screenshot({ path: path.join(output!, "web-export-ready.png"), animations: "disabled" });
-    const shownHash = await drawer.getByTestId("export-archive-hash").innerText();
+    const shownHash = await drawer
+      .getByRole("button", { name: /^Copy archive hash:/ })
+      .getByText(/^[a-f0-9]{64}$/, { exact: true })
+      .innerText();
     const shownSize = Number(
       await drawer.getByTestId("export-archive-size").getAttribute("data-bytes"),
     );

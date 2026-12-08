@@ -97,7 +97,7 @@
       facts={[
         { label: "Type", value: photo.media_type.split(";")[0]?.trim(), mono: false },
         { label: "Version", value: photo.content_version_id, copy: true },
-        { label: "SHA-256", value: node?.blob_hash, copy: true },
+        { label: "SHA-256", value: node?.blob_hash, copy: true, wrap: true },
         { label: "ID", value: photo.node_id, copy: true },
         { label: "Photo ID", value: photo.asset_id, copy: true },
         { label: "File ID", value: photo.display_file_id, copy: true },

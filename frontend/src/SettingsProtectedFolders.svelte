@@ -3,7 +3,7 @@
   import { onMount } from "svelte";
   import { Disclosure, Button, Chip, SettingsSection, Spinner } from "@kenn-io/kit-ui";
   import InspectorDetails, { type InspectorFact } from "./InspectorDetails.svelte";
-  import CopyValue from "./CopyValue.svelte";
+  import { CopyCommand } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
   import { type AuditVerifyReport } from "./generated/docbank.js";
   import { formatBytes } from "./format.js";
@@ -52,7 +52,7 @@
       ? [
           { label: "Vault ID", value: evidence.vault_id, copy: true },
           { label: "Lineage ID", value: evidence.lineage_id, copy: true },
-          { label: "Allocation head", value: evidence.allocation_head, copy: true },
+          { label: "Allocation head", value: evidence.allocation_head, copy: true, wrap: true },
           { label: "Allocations", value: evidence.allocation_entry_count },
           { label: "Sequence", value: evidence.operation_sequence_high_water },
         ]
@@ -126,7 +126,7 @@
     {:else if protectionDisabled || (report && !report.enabled)}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <p class="empty">No folders are protected</p>
-      <CopyValue label="command" value="docbank audit enable /folder" mono />
+      <CopyCommand command="docbank audit enable /folder" />
     {:else if report && evidence}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="status" aria-live="polite">
@@ -152,7 +152,7 @@
                 facts={[
                   { label: "Scope", value: scope.id, copy: true },
                   { label: "Entries", value: scope.entry_count },
-                  { label: "Chain head", value: scope.chain_head, copy: true },
+                  { label: "Chain head", value: scope.chain_head, copy: true, wrap: true },
                 ]}
               />
             {/each}
