@@ -171,10 +171,64 @@ func TestMissLogBrowserMayRecordButCannotManage(t *testing.T) {
 	rows, err := listMisses(t, ts)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	for _, entry := range []struct{ method, path string }{{"GET", "/api/v1/miss-log"}, {"DELETE", "/api/v1/miss-log/" + rows[0].ID}, {"DELETE", "/api/v1/miss-log"}} {
-		resp, body = do(t, ts, entry.method, entry.path, browser, nil)
+	for _, entry := range []struct{ method, path string }{{"GET", "/api/v1/miss-log"}, {"DELETE", "/api/v1/miss-log/" + rows[0].ID}, {"DELETE", "/api/v1/miss-log"}, {"PUT", "/api/v1/miss-log/" + rows[0].ID + "/label"}} {
+		resp, body = do(t, ts, entry.method, entry.path, browser, api.MissLogLabelRequest{Verdict: misslog.VerdictNoneInVault})
 		require.Equal(t, http.StatusForbidden, resp.StatusCode, body)
 	}
+}
+
+func TestMissLogLabelPinsExpectedFile(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, func(d *api.Deps) { d.Cfg.MissLog.Enabled = true })
+	file, err := s.CreateFile(t.Context(), s.RootID(), "receipt.txt", testHash("receipt"), 7, "text/plain")
+	require.NoError(t, err)
+	trashed, err := s.CreateFile(t.Context(), s.RootID(), "old.txt", testHash("old"), 3, "text/plain")
+	require.NoError(t, err)
+	_, _, err = s.Trash(t.Context(), trashed.ID, trashed.Revision)
+	require.NoError(t, err)
+	folder, err := s.MkdirAll(t.Context(), "/folder")
+	require.NoError(t, err)
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/miss-log", nil, misslog.Request{Query: "synthetic receipt", RequestedMode: "lexical", ActualMode: "lexical"})
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, body)
+	rows, err := listMisses(t, ts)
+	require.NoError(t, err)
+	labelPath := "/api/v1/miss-log/" + rows[0].ID + "/label"
+
+	resp, body = do(t, ts, http.MethodPut, labelPath, nil, api.MissLogLabelRequest{Verdict: misslog.VerdictMissing, ExpectedNodeID: &file.ID})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	want := misslog.Label{Verdict: misslog.VerdictMissing, Expected: &misslog.ExpectedDocument{NodeID: file.ID, ContentVersionID: file.CurrentVersionID}}
+	var stored misslog.Label
+	require.NoError(t, json.Unmarshal([]byte(body), &stored))
+	require.Equal(t, want, stored)
+	rows, err = listMisses(t, ts)
+	require.NoError(t, err)
+	require.Equal(t, &want, rows[0].Label)
+
+	for name, tc := range map[string]struct {
+		request api.MissLogLabelRequest
+		status  int
+	}{
+		"expectation with none_in_vault": {api.MissLogLabelRequest{Verdict: misslog.VerdictNoneInVault, ExpectedNodeID: &file.ID}, http.StatusUnprocessableEntity},
+		"unknown verdict":                {api.MissLogLabelRequest{Verdict: "wrong"}, http.StatusUnprocessableEntity},
+		"trashed file":                   {api.MissLogLabelRequest{Verdict: misslog.VerdictMissing, ExpectedNodeID: &trashed.ID}, http.StatusUnprocessableEntity},
+		"folder":                         {api.MissLogLabelRequest{Verdict: misslog.VerdictMissing, ExpectedNodeID: &folder.ID}, http.StatusUnprocessableEntity},
+		"unknown node":                   {api.MissLogLabelRequest{Verdict: misslog.VerdictMissing, ExpectedNodeID: new(int64(999999))}, http.StatusUnprocessableEntity},
+	} {
+		resp, body := do(t, ts, http.MethodPut, labelPath, nil, tc.request)
+		require.Equal(t, tc.status, resp.StatusCode, "%s: %s", name, body)
+	}
+	resp, body = do(t, ts, http.MethodPut, "/api/v1/miss-log/missing/label", nil, api.MissLogLabelRequest{Verdict: misslog.VerdictNoneInVault})
+	require.Equal(t, http.StatusNotFound, resp.StatusCode, body)
+	rows, err = listMisses(t, ts)
+	require.NoError(t, err)
+	require.Equal(t, &want, rows[0].Label, "rejected labels leave the stored label")
+
+	// Relabeling replaces the whole label, dropping the expectation.
+	resp, body = do(t, ts, http.MethodPut, labelPath, nil, api.MissLogLabelRequest{Verdict: misslog.VerdictNoneInVault})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	rows, err = listMisses(t, ts)
+	require.NoError(t, err)
+	require.Equal(t, &misslog.Label{Verdict: misslog.VerdictNoneInVault}, rows[0].Label)
 }
 
 func TestMissLogRecordsRequestNearBodyLimit(t *testing.T) {
@@ -193,6 +247,13 @@ func TestMissLogRecordsRequestNearBodyLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, request.Query, rows[0].Query)
+	require.Equal(t, request.Filters, rows[0].Filters)
+	// The daemon's identity and a label still fit a maximum submission.
+	resp, body = do(t, ts, http.MethodPut, "/api/v1/miss-log/"+rows[0].ID+"/label", nil, api.MissLogLabelRequest{Verdict: misslog.VerdictNoneInVault})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	rows, err = listMisses(t, ts)
+	require.NoError(t, err)
+	require.Equal(t, &misslog.Label{Verdict: misslog.VerdictNoneInVault}, rows[0].Label)
 	require.Equal(t, request.Filters, rows[0].Filters)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/miss-log", nil, misslog.Request{
 		Query: "large", RequestedMode: "lexical", ActualMode: "lexical", Filters: map[string]any{"value": strings.Repeat("x", 64<<10)},

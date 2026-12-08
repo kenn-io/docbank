@@ -22,6 +22,13 @@ type MissLogPage struct {
 	Offset int               `json:"offset"`
 }
 
+// MissLogLabelRequest replaces a miss's label. The daemon pins the expected
+// file's current version.
+type MissLogLabelRequest struct {
+	Verdict        string `json:"verdict" enum:"missing,none_in_vault"`
+	ExpectedNodeID *int64 `json:"expected_node_id,omitempty" minimum:"1"`
+}
+
 func missLogFailure() error {
 	return NewError(http.StatusInternalServerError, "miss_log_unavailable", "miss log operation failed")
 }
@@ -71,6 +78,38 @@ func registerMissLogRoutes(api huma.API, d Deps) {
 			return nil, missLogFailure()
 		}
 		return &struct{}{}, nil
+	})
+	type labelOutput struct{ Body misslog.Label }
+	huma.Register(api, huma.Operation{OperationID: "labelMissLogRecord", Method: http.MethodPut, Path: "/api/v1/miss-log/{id}/label", Summary: "Replace the label of one private search miss (operator only)"}, func(ctx context.Context, in *struct {
+		ID   string `path:"id" maxLength:"128"`
+		Body MissLogLabelRequest
+	}) (*labelOutput, error) {
+		label := misslog.Label{Verdict: in.Body.Verdict}
+		if in.Body.ExpectedNodeID != nil {
+			if label.Verdict != misslog.VerdictMissing {
+				return nil, NewError(http.StatusUnprocessableEntity, "invalid_miss_label", "none_in_vault takes no expected document")
+			}
+			view, err := d.Store.NodeViewByID(ctx, *in.Body.ExpectedNodeID)
+			if errors.Is(err, store.ErrNotFound) || err == nil && (view.Path == "" || view.Node.IsDir() || view.Node.CurrentVersionID == "") {
+				return nil, NewError(http.StatusUnprocessableEntity, "expected_document_unavailable", "expected document must be a live file in this vault")
+			}
+			if err != nil {
+				return nil, FromStoreError(err)
+			}
+			label.Expected = &misslog.ExpectedDocument{NodeID: view.Node.ID, ContentVersionID: view.Node.CurrentVersionID}
+		}
+		labeled, err := d.MissLog.SetLabel(ctx, in.ID, label)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, NewError(http.StatusNotFound, "not_found", "miss log record not found")
+		case errors.Is(err, misslog.ErrUnsupportedVersion):
+			return nil, NewError(http.StatusConflict, "miss_log_unsupported_version", "miss log record was written by a newer Docbank")
+		case errors.Is(err, misslog.ErrInvalidLabel):
+			return nil, NewError(http.StatusUnprocessableEntity, "invalid_miss_label", "invalid miss log label")
+		case err != nil:
+			return nil, missLogFailure()
+		}
+		return &labelOutput{Body: *labeled.Label}, nil
 	})
 	huma.Register(api, huma.Operation{OperationID: "deleteMissLog", Method: http.MethodDelete, Path: "/api/v1/miss-log", Summary: "Purge private search misses (operator only)"}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
 		if err := d.MissLog.Purge(ctx); err != nil {

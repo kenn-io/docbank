@@ -47,6 +47,7 @@ type Receipt struct {
 	ID        string    `json:"id"`
 	CreatedAt time.Time `json:"created_at"`
 	VaultUID  string    `json:"vault_uid"`
+	Label     *Label    `json:"label,omitempty"`
 }
 
 // Service belongs to one vault owner and one daemon lifetime.
@@ -61,11 +62,13 @@ type Service struct {
 }
 
 const (
-	receiptVersion = 1
-	fileTimeLayout = "20060102T150405.000000000Z"
+	receiptVersion        = 1
+	labeledReceiptVersion = 2 // Version 1 plus an operator label.
+	fileTimeLayout        = "20060102T150405.000000000Z"
 )
 
-var errUnsupportedVersion = errors.New("unsupported miss log receipt version")
+// ErrUnsupportedVersion reports a receipt written by a newer Docbank.
+var ErrUnsupportedVersion = errors.New("unsupported miss log receipt version")
 
 // New loads the file index and prunes expired and excess receipts.
 func New(ctx context.Context, root, vaultUID string, cfg config.MissLogConfig, logger *slog.Logger) *Service {
@@ -211,12 +214,9 @@ func (s *Service) List(ctx context.Context, limit, offset int) ([]Receipt, error
 		if err != nil {
 			return nil, err
 		}
-		var receipt Receipt
-		if err := json.Unmarshal(data, &receipt); err != nil {
+		receipt, err := decodeReceipt(data)
+		if err != nil {
 			return nil, err
-		}
-		if receipt.Version > receiptVersion {
-			return nil, errUnsupportedVersion
 		}
 		items = append(items, receipt)
 	}
@@ -230,20 +230,33 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i, name := range s.files {
-		if !strings.HasSuffix(name, "-"+id+".json") {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		s.files = slices.Delete(s.files, i, i+1)
-		return nil
+	i := s.indexLocked(id)
+	if i < 0 {
+		return fs.ErrNotExist
 	}
-	return fs.ErrNotExist
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(s.dir, s.files[i])); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	s.files = slices.Delete(s.files, i, i+1)
+	return nil
+}
+
+// decodeReceipt reads a receipt of a known version. Version 1 is unlabeled.
+func decodeReceipt(data []byte) (Receipt, error) {
+	var receipt Receipt
+	if err := json.Unmarshal(data, &receipt); err != nil {
+		return Receipt{}, err
+	}
+	if receipt.Version > labeledReceiptVersion {
+		return Receipt{}, ErrUnsupportedVersion
+	}
+	if receipt.Version < labeledReceiptVersion {
+		receipt.Label = nil
+	}
+	return receipt, nil
 }
 
 func isReceiptFile(name string) bool {

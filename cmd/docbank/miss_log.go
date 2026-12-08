@@ -45,10 +45,36 @@ Management uses the master daemon credential even when recording is off.`}
 		_, err = c.API().DeleteMissLog(cmd.Context())
 		return err
 	}}
+	var verdict string
+	var expected int64
+	label := &cobra.Command{Use: "label <record-id>", Short: "Record whether a private miss had an answer in the vault", Args: cobra.ExactArgs(1),
+		Long: `Replace the label of one retained miss. Use --verdict missing when the vault
+holds a document the search should have found, optionally naming that file
+with --expected; the daemon pins its current version. Use --verdict
+none_in_vault when the vault has no answer. Prints the stored label as JSON.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			body := apiclient.MissLogLabelRequest{Verdict: apiclient.MissLogLabelRequestVerdict(verdict)}
+			if cmd.Flags().Changed("expected") {
+				body.ExpectedNodeID = &expected
+			}
+			c, err := daemonconn.Ensure(cmd.Context())
+			if err != nil {
+				return err
+			}
+			stored, err := c.API().LabelMissLogRecord(cmd.Context(), &apiclient.LabelMissLogRecordRequestOptions{PathParams: &apiclient.LabelMissLogRecordPath{ID: args[0]}, Body: &body})
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), stored)
+		}}
+	label.Flags().StringVar(&verdict, "verdict", "", "missing or none_in_vault")
+	label.Flags().Int64Var(&expected, "expected", 0, "node ID of the file the search should have found (missing only)")
+	_ = label.MarkFlagRequired("verdict")
 	list.Example = "  docbank miss-log list --limit 20"
+	label.Example = "  docbank miss-log label <record-id> --verdict missing --expected 42\n  docbank miss-log label <record-id> --verdict none_in_vault"
 	remove.Example = "  docbank miss-log delete <record-id>"
 	purge.Example = "  docbank miss-log purge"
-	command.AddCommand(list, remove, purge)
+	command.AddCommand(list, label, remove, purge)
 	return command
 }
 func init() { rootCmd.AddCommand(newMissLogCmd()) }
