@@ -1989,6 +1989,10 @@ retention_days = 90
 max_records = 5000
 ```
 
+The daemon reads `[miss_log]` only when it starts. After changing any of these
+settings, run `docbank daemon restart`: a running daemon keeps its earlier
+settings, so turning recording on records nothing until the restart.
+
 `retention_days` accepts 1–365 days, and `max_records` accepts 1–100000 records, whether recording is enabled or disabled. Zero selects the default of 90 days or 5000 records. Negative values and values above these limits are rejected.
 
 The CLI, web app, TUI, and daemon-backed MCP report submitted searches that show no results, including searches with no documents in scope and web searches with advanced syntax or filters. MCP reports empty `search_documents`, `find_conflicts`, and `answer_question` searches. The daemon stores receipts reported by the client that showed the empty result. Name and folder matches count as results. Errors, refreshes, Run again, re-freezes, reranking requests, and in-document finds create no record. Running a saved search or opening a photo smart set, with or without query text, records nothing. Hidden photo searches, bare search API calls, and embedded library calls create no record.

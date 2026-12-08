@@ -11,6 +11,8 @@ const missLogListCommand = "list"
 func newMissLogCmd() *cobra.Command {
 	command := &cobra.Command{Use: "miss-log", Short: "Manage private search misses through the daemon", GroupID: groupSearch,
 		Long: `Record empty searches only after opting in with [miss_log] enabled = true.
+The daemon reads [miss_log] at startup: run 'docbank daemon restart' after
+changing it, or a running daemon keeps its earlier setting.
 The log contains private query text.
 Management uses the master daemon credential even when recording is off.`}
 	var limit, offset int

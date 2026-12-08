@@ -2378,6 +2378,8 @@ background-spawned daemons, and `docbank mcp` diagnostics.
 Enable recording with `[miss_log] enabled = true` in the vault configuration. Submitted empty searches from the CLI, web app,
 TUI, and daemon-backed MCP can be recorded. The log is off by default and
 contains private query text. The daemon's operator can inspect and delete it.
+The daemon reads this setting only at startup, so run `docbank daemon restart`
+after changing it; until then, a running daemon keeps its earlier setting.
 
 Not in the latest release yet.
 
