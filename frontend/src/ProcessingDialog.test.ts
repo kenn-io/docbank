@@ -362,7 +362,7 @@ describe("processing dialog", () => {
     );
     expect(screen.getByText("Running in the background.")).toBeTruthy();
     await fireEvent.click(screen.getByText("Details"));
-    expect(screen.getByRole("button", { name: "Copy Job ID" }).textContent).toContain(job.id);
+    expect(screen.getByRole("button", { name: /^Copy Job ID:/ }).textContent).toContain(job.id);
   });
 
   it("ignores a run that finishes after the dialog closes", async () => {
@@ -390,7 +390,7 @@ describe("processing dialog", () => {
     setup({ text: plan("text") }, undefined, ["text"]);
     await fireEvent.click(await screen.findByText("Details"));
     expect(screen.getByText("Allowed")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy Plan ID" }).textContent).toContain(
+    expect(screen.getByRole("button", { name: /^Copy Plan ID:/ }).textContent).toContain(
       "f".repeat(64),
     );
     await fireEvent.click(

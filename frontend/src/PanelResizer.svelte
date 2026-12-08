@@ -40,6 +40,7 @@
 
 <div class="panel-resizer" bind:this={root}>
   <SplitResizeHandle
+    edge="end"
     ariaLabel={label}
     ariaValueMin={min}
     ariaValueMax={Math.max(min, limit())}
@@ -58,6 +59,7 @@
   .panel-resizer {
     display: flex;
     align-self: stretch;
+    margin-inline-start: calc(1px - var(--split-handle-size));
   }
 
   .panel-resizer :global(.kit-split-resize-handle) {

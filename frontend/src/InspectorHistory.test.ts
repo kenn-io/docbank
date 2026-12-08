@@ -150,7 +150,9 @@ it.each([false, true])(
         { limit: 5, offset: 0 },
         { session: "test-session", signal: expect.any(AbortSignal) },
       );
-      await fireEvent.click(within(entries[1]!).getByRole("button", { name: "Copy source path" }));
+      await fireEvent.click(
+        within(entries[1]!).getByRole("button", { name: /^Copy source path:/ }),
+      );
       expect(writeText).toHaveBeenCalledWith("reports/quarterly-report.txt");
       expect(screen.queryByRole("button", { name: "Added from command line" })).toBeNull();
     } else {

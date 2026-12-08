@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -20,7 +21,7 @@ var (
 	errStdioTransport    = errors.New("MCP stdio transport failed")
 )
 
-// ServeStdio runs one exact-version server over newline-delimited stdin and
+// ServeStdio runs one MCP server over newline-delimited stdin and
 // stdout. Diagnostics contain only stable error codes; request data never
 // crosses onto the diagnostics stream. The connection owns both streams;
 // closing them must interrupt pending reads and writes.
@@ -68,7 +69,7 @@ func (connection *stdioConnection) Connect(context.Context) (sdkmcp.Connection, 
 }
 
 func (*stdioConnection) SupportsProtocolVersion(version string) bool {
-	return version == ProtocolVersion
+	return slices.Contains(supportedProtocolVersions, version)
 }
 
 type stdioConnection struct {

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-01
+last_edited: 2026-12-07
 title: HTTP API
 description: The agent-first HTTP API, with filesystem-shaped endpoints, revision preconditions, and the daemon's error contract.
 ---
@@ -132,6 +132,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /nodes/{id}/versions` | list immutable content versions newest-first, paginated (`limit`/`offset`) | Implemented |
 | `GET /nodes/{id}/provenance` | inspect immutable ingest-origin facts newest-first, paginated (`limit`/`offset`) | Implemented |
 | `POST /nodes/{id}/provenance` | append an immutable origin fact under the node revision | Implemented |
+| `PUT\|DELETE /nodes/{id}/superseded-by/{successor_id}` · `PUT\|DELETE /nodes/{id}/effective-window` · `GET /nodes/{id}/validity` | declare or remove a document replacement, set or clear inclusive effective dates, or evaluate standing on an optional `as_of` date | Implemented |
 | `GET /photos/events` | stream committed photo changes as server-sent events | Implemented |
 | `GET /photos/assets/{asset_id}` · `GET /photos/nodes/{node_id}/asset` | inspect one bounded photo graph by asset or member node | Implemented |
 | `POST /photos/assets/flags` | read current display flags for up to 20,000 visible assets | Implemented |
@@ -178,7 +179,9 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `POST /audit/verify` | independently replay audit authority, optionally prove recorded evidence is an exact prefix, and re-hash every protected blob | Implemented |
 | `POST /nodes/{id}/verify` | re-hash one file, bound to an inspected node revision | Implemented |
 | `GET /search?q=&tag_id=&mime_type=&under_node_id=&under_path=&modified_since=&modified_before=&fuzzy=&limit=` | bounded name and extracted-content search (FTS5), optionally restricted by stable tag identity, current base media type, descendants of a live directory, and current node modification time, with match source and `truncated` status; `fuzzy=true` appends bounded one-typo filename/path discovery with a coverage receipt | Implemented |
+| `GET /search/highlights` | return bounded literal highlight terms for a plain-words query using the live search analyzer | Implemented |
 | `GET /processing/profiles` · `POST /processing/plans` | list executable profiles / preview one source version and its provider disclosures | Implemented |
+| `POST /processing/local/lanes` | report which text and media embedding lanes local setup would move or keep without changing the vault | Implemented |
 | `POST /processing/jobs` · `GET /processing/jobs/{id}` | run a reviewed plan with streamed job identity / read aggregate status | Implemented |
 | `POST /processing/consent/grants` · `POST /processing/consent/revocations` | grant reviewed profile consent / revoke this operator's processing consent | Implemented |
 | `GET /renditions/{attachment_id}` · `POST /renditions/select` | stream retained sanitized Markdown by attachment or source selector | Implemented |
@@ -208,6 +211,8 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /storage` · `POST /storage/pack` · `POST /storage/repack` | inspect usage / pack loose blobs / compact sparse packs | Implemented |
 | `GET /jobs` | inspect daemon-owned background tasks and terminal failures; a `running` job with `busy: false` is waiting for work or its next run, and clients show it as idle | Implemented |
 | `GET /watches` | inspect effective watched-inbox configuration and runner state | Implemented |
+| `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone), restart Docbank after settings changes, or manage saved watched folders (backup folder, watched folders, and restart are loopback-only) | Implemented |
+| `GET /providers` · `GET /providers/{name}/vaults` · `POST /providers/{name}/vaults/{vault_id}/cancel-upload` | list configured hosted vault providers, discover vaults on demand, or cancel a pending upload-widening approval | Implemented |
 | `GET\|PUT /backup/schedule` | inspect or override the scheduled interval and retention | Implemented |
 | `POST /backup/init` · `POST /backup/claim` · `POST /backup/snapshots` · `POST /backup/snapshots/stream` · `GET /backup/snapshots` | initialize or claim a repository / create with JSON or streamed progress / list snapshots | Implemented |
 
@@ -3229,12 +3234,14 @@ as the CLI, so the daemon stays the sole standalone owner of SQLite, blob,
 pack, rendition, processing, and lock authority. MCP has no direct-vault or
 remote-daemon mode.
 
-The MCP boundary implements exactly protocol `2026-07-28` through the official Go SDK
-v1.8.0. Stdio is newline framed, and its optional HTTP transport is stateless,
-POST-only, and separately authenticated, with loopback as the usual listen
-address. The MCP bearer resolves from a named credential binding and cannot
-equal the daemon's configured, ephemeral, or runtime-discovered API key; the
-daemon API key is never accepted as an inbound MCP credential.
+The MCP boundary supports protocol `2026-07-28` (`server/discover`) alongside
+the legacy `initialize` handshake (`2025-11-25`, `2025-06-18`, `2025-03-26`,
+and `2024-11-05`) through the official Go SDK v1.8.0. Stdio is newline framed,
+and its optional HTTP transport is stateless, POST-only, and separately
+authenticated, with loopback as the usual listen address. The MCP bearer
+resolves from a named credential binding and cannot equal the daemon's
+configured, ephemeral, or runtime-discovered API key; the daemon API key is
+never accepted as an inbound MCP credential.
 
 MCP exposes 43 bounded read tools, including photo inspection, plus opt-in
 write tools for processing enqueue, package and Bates work, photo mutation,

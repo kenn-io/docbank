@@ -719,7 +719,8 @@ one prepared term, that one name or text segment must contain every term.
 Automatic CLI search resolves current live versions for hybrid retrieval, while
 explicit processing search selects the profile and source versions you name.
 That explicit form requires a mode, a profile, and an authorized source set.
-For modes, coverage, and the consumer contract, see
+For modes, coverage, [searching by effective date](search.md#search-by-effective-date),
+and the consumer contract, see
 [Automatic and processing search](search.md).
 
 ## Find documents by their own date
@@ -742,9 +743,10 @@ last. A date error in the query text offers **Focus query error**, which
 selects the term at fault.
 
 Dates are compared in the query's time zone. When a query omits one, Docbank
-uses `[web] timeline_timezone`, which defaults to `UTC`. A saved search keeps
-the zone it was saved with. The browser skips dates that are marked sensitive
-or involve a person marked sensitive.
+uses `[web] timeline_timezone` (which you can also set in
+[**Settings → Date search**](web.md#change-settings)), defaulting to `UTC`. A
+saved search keeps the zone it was saved with. The browser skips dates that are
+marked sensitive or involve a person marked sensitive.
 
 Next, organize documents beyond paths with
 [Organizing and tagging](organizing.md), or see every search flag in the

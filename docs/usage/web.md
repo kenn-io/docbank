@@ -34,6 +34,7 @@ Choose a task:
 - [Inspect versions](#inspect-immutable-versions) and [source records](#understand-where-a-document-came-from).
 - [Read permanent history](#read-permanent-audited-history) or [verify its evidence](#verify-permanent-audit-evidence).
 - Inspect [background jobs](#inspect-background-work), [storage](#inspect-physical-storage), or [backup snapshots](#inspect-backup-snapshots).
+- [Change settings](#change-settings) for backups, date search, photos, watched folders, and Search by meaning (and inspect or verify protected folders).
 - [Open a hosted vault](#open-a-hosted-vault) from a configured provider.
 
 The browser has limited permissions. See [Browser authentication](#browser-authentication)
@@ -65,8 +66,14 @@ the root. Under **Export**, you can choose **Download files…** or
 **Backups** tabs, plus links to **Search by meaning** and **Protected folders**
 in Settings. On a narrow screen, choose **Open navigation** to reveal the same menu.
 
-Folder breadcrumbs let you jump straight to any parent folder. Each file shows
-an icon and a plain type name, so you do not need to recognize its media type.
+Folder breadcrumbs let you jump straight to any parent folder. When the vault
+root is empty, the workspace explains what Docbank stores and offers direct
+actions to **Upload files**, **Upload folder**, **Import mailbox**, or **Watch a
+folder** (which opens **Settings → Watched folders**), alongside a copyable
+terminal import command and coding-agent prompt. If you add documents from a
+terminal or an agent and return to the window, the empty-vault view reloads the
+file listing automatically. Each file shows an icon and a plain type name, so
+you do not need to recognize its media type.
 
 - Click a row once to inspect it. The authority card updates without opening
   or downloading the file.
@@ -387,7 +394,14 @@ repeat the mask and approved-text checks. See the
 for a full check with your review files. **Download PDF** returns only the
 retained PDF. For a completed numbered redaction, choose **Recipient ZIP** and
 supply your saved private preparation, masks, and review files to build and
-download a verified recipient ZIP with approved text and DAT/OPT load files.
+download a verified recipient ZIP with approved text and DAT/OPT load files. To
+bundle up to 16 completed numbered redactions (up to 64 pages total) into one
+ordered recipient ZIP, choose **Combine recipient ZIP** in **Productions**,
+order the deliveries, attach each delivery's private review files, and choose
+**Download recipient ZIP**. After a single or combined recipient ZIP download
+starts, choose **Save cover sheet** to download a matching recipient-safe
+Markdown cover sheet. See
+[Package completed numbered PDFs for a recipient](document-processing.md#package-completed-numbered-pdfs-for-a-recipient).
 
 ## Assign and remove tags
 
@@ -658,9 +672,10 @@ source.
 
 The folder picker keeps each file's relative path. The browser creates the
 matching subfolders under the destination, reusing any that already exist,
-before uploading the files inside them. Server-filesystem ingest, watched-inbox
-configuration, and replacing an existing document remain CLI or authenticated
-API workflows.
+before uploading the files inside them. Server-filesystem ingest and replacing
+an existing document remain CLI or authenticated API workflows; you can manage
+watched folders in **Settings → Watched folders** from a browser on Docbank's
+own computer.
 
 ## Import a mailbox
 
@@ -953,8 +968,11 @@ after the restart and covers existing documents and new imports. The
 search-results hint opens this section when search by meaning is off. A successful
 built-in Turn on records the choice for other tools on this computer that share
 the built-in server. If another tool recorded it, Docbank installs any missing
-shared files and starts indexing at its next launch. If setup fails, choose
-**Turn on** to try again. Configured providers keep their settings.
+shared files and starts indexing at its next launch. If another tool recorded a
+shared embedding server and listed Docbank, Docbank indexes through that server
+at its next launch instead and shows its address here. If setup fails, choose
+**Turn on** to try again. Configured providers keep their settings and take
+precedence over shared choices.
 
 To search, enter a word or phrase in the search box and press **Enter**.
 Results can match a live document name or verified extracted text. The results
@@ -1111,12 +1129,12 @@ rewrite eligible sparse packs and retire their old files.
 
 ## Change settings
 
-Choose **Settings → Watched folders** to add or edit local import folders. Restart Docbank after saving a change. Removing a folder leaves its archived documents in place. A reused watch name keeps adding versions to its archived documents, as [Watched inboxes](../configuration.md#watched-inboxes) explains.
-
 Choose the gear in the header to open **Settings**, or link to a section at
-`/settings#backups`, `/settings#date-search`, `/settings#photos`, or
-`/settings#watched-folders`. Each change saves when you make it. Watched folder
-changes take effect after restarting Docbank; other changes take effect immediately.
+`/settings#backups`, `/settings#date-search`, `/settings#photos`,
+`/settings#search-by-meaning`, `/settings#watched-folders`, or
+`/settings#protected-folders`. Each change saves when you make it. **Search by
+meaning** and **Watched folders** changes take effect after restarting Docbank;
+other changes take effect immediately.
 
 - **Backups.** Enter a folder and choose **Set up folder**. Docbank creates a
   backup repository there, or opens the one already there, and saves the
@@ -1133,11 +1151,17 @@ changes take effect after restarting Docbank; other changes take effect immediat
   RAW file or its processed image. **Automatic** uses the default, RAW first.
   A photo's own display choice still wins. **Hidden photos stay unlocked for** sets how long
   the next unlock of **Hidden** lasts.
+- **Watched folders.** Add, edit, or remove local import folders without editing
+  `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
+  the change. Removing a folder leaves its archived documents in place. A reused
+  watch name keeps adding versions to its archived documents, as
+  [Watched inboxes](../configuration.md#watched-inboxes) explains.
 
-Only a browser on Docbank's own computer can change the backup folder. Such a
-browser can create a backup repository at any path the Docbank process can
-write. A browser signed in from another computer sees the error instead. If
-another window changes the schedule or photo settings first, the section
+Only a browser on Docbank's own computer can change the backup folder, manage
+watched folders, or trigger **Restart Docbank**. Such a browser can create a
+backup repository at any path the Docbank process can write. A browser signed in
+from another computer sees an error for those actions instead. If another window
+changes the schedule, photo settings, or watched folders first, the section
 reloads and shows **Changed in another window.**
 
 ## Inspect backup snapshots
@@ -1375,7 +1399,9 @@ credential for these operations:
 | Read audit status and history | Does not enroll or change a permanent scope. |
 | Verify permanent audit history | Does not run general metadata/content verification or backup verification. |
 | Read background jobs and physical storage status | Can pause or resume supported lanes, set visual preview concurrency, and cancel individual storage operations. |
-| List backup snapshots | Uses only the repository already configured for this daemon. |
+| List backup snapshots and create a manual backup | Lists snapshots from the configured repository and starts manual snapshots through **Settings → Backups** (**Back up now**). |
+| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing watched folders, or restarting Docbank requires a loopback browser on Docbank's own computer. |
+| Browse, search, preview, verify, download, and upload in hosted vaults | Requires a local `docbank web` session on loopback; API-key browser sign-in sessions are refused with `hosted_browser_disabled`. |
 | List trash | Returns a bounded list of restorable roots. |
 | Prepare, preview, or cancel an exact-version download | Writes only a private temporary file, enforces preview MIME and size limits, and issues one expiring ticket for that file. |
 | Plan, preview, run, cancel, and download exports | Owns exact sources, frozen plans, jobs, and verified tickets within this browser session. Download naming cannot select a server destination. |
@@ -1406,9 +1432,10 @@ Folder uploads also create the subfolders they need through
 checks the caller-declared hash and size, as it does for other remote writers.
 
 These permissions do not allow emptying trash, document mutations other than
-the revision-checked tag workflows above, audit enrollment, backup creation,
-restore, maintenance, configuration changes, or access to general API
-endpoints. A browser session never receives the master API key. See the
+the revision-checked tag workflows above, audit enrollment, backup verification
+or restore, storage maintenance, arbitrary `config.toml` edits outside
+**Settings**, or access to general API endpoints. A browser session never
+receives the master API key. See the
 [HTTP API](../architecture/http-api.md) for the route and credential contracts.
 
 Choosing the lock button revokes the session in daemon memory and clears the

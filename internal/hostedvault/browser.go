@@ -237,7 +237,7 @@ func (f *Forwarder) EnsureAccess(
 	configRevision string,
 	upload bool,
 ) error {
-	_, _, _, err := f.accessChecked(ctx, openKey{provider: providerName, vault: vaultID}, configRevision, upload) //nolint:dogsled // EnsureAccess validates access without exposing credentials.
+	_, _, _, err := f.renewingAccess(ctx, openKey{provider: providerName, vault: vaultID}, configRevision, upload) //nolint:dogsled // EnsureAccess validates access without exposing credentials.
 	return f.normalizeAccessError(ctx, providerName, err)
 }
 
@@ -271,18 +271,32 @@ func (f *Forwarder) Do(ctx context.Context, req Request) (*http.Response, error)
 	if !strings.HasPrefix(req.Path, "/api/v1/") {
 		return nil, refuse(http.StatusBadRequest, "validation", "Hosted vault request path must start with /api/v1/")
 	}
-	open, openReq, access, err := f.accessChecked(
+	// A read carries no body, so one the vault refuses for its credential is
+	// sent once more with a renewed credential.
+	retry := req.Body == nil && (req.Method == http.MethodGet || req.Method == http.MethodHead)
+	response, vaultRefused, err := f.do(ctx, req)
+	if vaultRefused && retry {
+		response, _, err = f.do(ctx, req)
+	}
+	return response, err
+}
+
+// do sends req once. vaultRefused reports that the vault refused the
+// credential for the request itself; a refusal at first contact was already
+// tried again by renewingAccess and is not.
+func (f *Forwarder) do(ctx context.Context, req Request) (response *http.Response, vaultRefused bool, err error) {
+	open, openReq, access, err := f.renewingAccess(
 		ctx,
 		openKey{provider: req.Provider, vault: req.VaultID},
 		req.ConfigRevision,
 		req.Upload,
 	)
 	if err != nil {
-		return nil, f.normalizeAccessError(ctx, req.Provider, err)
+		return nil, false, f.normalizeAccessError(ctx, req.Provider, err)
 	}
 	target, err := url.Parse(access.Mount)
 	if err != nil {
-		return nil, refuse(http.StatusBadGateway, "provider_invalid", "Provider %s named an address Docbank cannot use", req.Provider)
+		return nil, false, refuse(http.StatusBadGateway, "provider_invalid", "Provider %s named an address Docbank cannot use", req.Provider)
 	}
 	outURL := &url.URL{
 		Scheme:   target.Scheme,
@@ -292,7 +306,7 @@ func (f *Forwarder) Do(ctx context.Context, req Request) (*http.Response, error)
 	}
 	outReq, err := http.NewRequestWithContext(ctx, req.Method, outURL.String(), req.Body)
 	if err != nil {
-		return nil, refuse(http.StatusBadGateway, "provider_invalid", "Provider %s named an address Docbank cannot use", req.Provider)
+		return nil, false, refuse(http.StatusBadGateway, "provider_invalid", "Provider %s named an address Docbank cannot use", req.Provider)
 	}
 	for k, values := range req.Headers {
 		for _, v := range values {
@@ -301,30 +315,30 @@ func (f *Forwarder) Do(ctx context.Context, req Request) (*http.Response, error)
 	}
 	outReq.Header.Set("Authorization", "Bearer "+access.Credential)
 
-	response, err := f.options.Client.Do(outReq)
+	response, err = f.options.Client.Do(outReq)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
+			return nil, false, err
 		}
 		f.options.Logger.ErrorContext(ctx, "hosted vault request failed", "provider", req.Provider, "error", err)
-		return nil, refuse(http.StatusBadGateway, "vault_unreachable", "Docbank could not reach the vault at provider %s", req.Provider)
+		return nil, false, refuse(http.StatusBadGateway, "vault_unreachable", "Docbank could not reach the vault at provider %s", req.Provider)
 	}
 	switch {
 	case response.StatusCode >= 300 && response.StatusCode < 400:
 		_ = response.Body.Close()
-		return nil, refuse(http.StatusBadGateway, "vault_redirect", "The vault answered with a redirect, which Docbank does not follow")
+		return nil, false, refuse(http.StatusBadGateway, "vault_redirect", "The vault answered with a redirect, which Docbank does not follow")
 	case response.StatusCode == http.StatusUnauthorized:
 		open.markStale(ctx, openReq, access.Generation)
 		_ = response.Body.Close()
-		return nil, refuse(http.StatusServiceUnavailable, "credential_refused", "The vault refused Docbank's credential; try again")
+		return nil, true, refuse(http.StatusServiceUnavailable, "credential_refused", "The vault refused Docbank's credential; try again")
 	case response.StatusCode == http.StatusForbidden:
 		if problemCode(response) == "access_ended" {
 			open.ended(ctx, openReq)
 			_ = response.Body.Close()
-			return nil, refuse(http.StatusForbidden, "access_ended", "Access to this vault has ended")
+			return nil, false, refuse(http.StatusForbidden, "access_ended", "Access to this vault has ended")
 		}
 	}
-	return response, nil
+	return response, false, nil
 }
 
 func (f *Forwarder) normalizeAccessError(ctx context.Context, providerName string, err error) error {

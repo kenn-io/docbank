@@ -137,7 +137,7 @@ it("keeps nested exact contexts separate and returns to the frozen source and fo
     expect.objectContaining({ versionID: child.version_id, blobHash: child.sha256 }),
     7,
   );
-  expect(screen.getByRole("button", { name: "Copy Version" }).textContent).toContain(
+  expect(screen.getByRole("button", { name: /^Copy Version:/ }).textContent).toContain(
     child.version_id,
   );
   expect(screen.queryByRole("button", { name: "Download" })).toBeNull();

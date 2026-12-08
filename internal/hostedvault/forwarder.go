@@ -211,7 +211,8 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, refuse(http.StatusNotFound, "not_found", "There is no hosted vault route at this address"))
 		return
 	}
-	open, request, access, err := f.accessChecked(r.Context(), openKey{name, vault}, "", NeedsUpload(r.Method, rest))
+	key := openKey{name, vault}
+	open, request, access, err := f.renewingAccess(r.Context(), key, "", NeedsUpload(r.Method, rest))
 	if err != nil {
 		refused, ok := errors.AsType[*RefusalError](err)
 		if !ok {
@@ -226,12 +227,34 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, refuse(http.StatusBadGateway, "provider_invalid", "Provider %s named an address Docbank cannot use", name))
 		return
 	}
+	base := f.options.Client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	// A read carries no body, so one the vault refuses for its credential is
+	// sent once more with a renewed credential.
+	retry := (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.ContentLength == 0
 	proxy := &httputil.ReverseProxy{
-		Transport: f.options.Client.Transport,
+		Transport: roundTripFunc(func(out *http.Request) (*http.Response, error) {
+			response, err := base.RoundTrip(out)
+			if err != nil || response.StatusCode != http.StatusUnauthorized || !retry {
+				return response, err
+			}
+			retry = false
+			_ = response.Body.Close()
+			open.markStale(out.Context(), request, access.Generation)
+			open, request, access, err = f.renewingAccess(out.Context(), key, "", false)
+			if err != nil {
+				return nil, err
+			}
+			if target, err = url.Parse(access.Mount); err != nil {
+				return nil, refuse(http.StatusBadGateway, "provider_invalid", "Provider %s named an address Docbank cannot use", name)
+			}
+			again := out.Clone(out.Context())
+			pointAt(again, target, rest, access.Credential)
+			return base.RoundTrip(again)
+		}),
 		Rewrite: func(out *httputil.ProxyRequest) {
-			out.Out.URL.Scheme, out.Out.URL.Host = target.Scheme, target.Host
-			out.Out.URL.Path, out.Out.URL.RawPath = target.Path+rest, ""
-			out.Out.Host = target.Host
 			// The service sees its own credential and nothing that
 			// identifies the caller to the daemon.
 			for _, header := range []string{"Authorization", "X-Api-Key", "Cookie", "Origin", "Referer"} {
@@ -242,7 +265,7 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					out.Out.Header.Del(header)
 				}
 			}
-			out.Out.Header.Set("Authorization", "Bearer "+access.Credential)
+			pointAt(out.Out, target, rest, access.Credential)
 		},
 		ModifyResponse: func(response *http.Response) error {
 			response.Header.Del("Set-Cookie")
@@ -277,6 +300,19 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+// pointAt addresses out to rest below the vault's mount, signed in with
+// credential.
+func pointAt(out *http.Request, mount *url.URL, rest, credential string) {
+	out.URL.Scheme, out.URL.Host = mount.Scheme, mount.Host
+	out.URL.Path, out.URL.RawPath = mount.Path+rest, ""
+	out.Host = mount.Host
+	out.Header.Set("Authorization", "Bearer "+credential)
 }
 
 // problemCode reads the code of a small problem response and leaves its body
@@ -353,6 +389,17 @@ func (f *Forwarder) accessChecked(ctx context.Context, key openKey, expectedRevi
 		return nil, nil, provider.Access{}, err
 	}
 	return open, open.request, access, nil
+}
+
+// renewingAccess is accessChecked, tried once more when the vault refused the
+// credential at first contact. That refusal marked the credential stale, so
+// the second try renews it. No request body has been sent at that point.
+func (f *Forwarder) renewingAccess(ctx context.Context, key openKey, expectedRevision string, upload bool) (*vaultOpen, *provider.Request, provider.Access, error) {
+	open, request, access, err := f.accessChecked(ctx, key, expectedRevision, upload)
+	if refused, ok := errors.AsType[*RefusalError](err); ok && refused.Code == "credential_refused" {
+		return f.accessChecked(ctx, key, expectedRevision, upload)
+	}
+	return open, request, access, err
 }
 
 // markStale has the next request replace the credential that request's open

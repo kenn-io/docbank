@@ -286,7 +286,7 @@
           facts={[
             { label: "Path", value: relatedSource.path, copy: true },
             { label: "Version", value: relatedSource.versionID, copy: true },
-            { label: "SHA-256", value: relatedSource.blobHash, copy: true },
+            { label: "SHA-256", value: relatedSource.blobHash, copy: true, wrap: true },
           ]}
         />
         <div class="related-actions">
@@ -304,7 +304,7 @@
           facts={[
             { label: "Path", value: duplicateSource.path, copy: true },
             { label: "Version", value: duplicateSource.versionID, copy: true },
-            { label: "SHA-256", value: duplicateSource.blobHash, copy: true },
+            { label: "SHA-256", value: duplicateSource.blobHash, copy: true, wrap: true },
           ]}
         />
         <Button size="sm" surface="soft" onclick={closeDuplicate}

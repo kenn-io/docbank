@@ -14,7 +14,7 @@
     Disclosure,
     Button,
     Chip,
-    CopyButton,
+    CopyValue,
     SelectDropdown,
     Spinner,
     TextInput,
@@ -530,10 +530,7 @@
       <div>
         <dt>PDF SHA-256</dt>
         <dd>
-          <code>{item.blob_sha256}</code><CopyButton
-            text={item.blob_sha256}
-            ariaLabel="Copy Bates PDF hash"
-          />
+          <CopyValue value={item.blob_sha256} wrap label="Bates PDF hash" />
         </dd>
       </div>
     </dl>
@@ -630,7 +627,12 @@
                           { label: "Documents", value: item.package.member_count },
                           { label: "Party", value: item.package.party_label },
                           { label: "Created", value: formatDate(item.package.created_at) },
-                          { label: "Fingerprint", value: item.package.manifest_sha256, copy: true },
+                          {
+                            label: "Fingerprint",
+                            value: item.package.manifest_sha256,
+                            copy: true,
+                            wrap: true,
+                          },
                         ]}
                       />
                     {/if}
@@ -897,10 +899,7 @@
             <div>
               <dt>Recipe SHA-256</dt>
               <dd>
-                <code>{allocation.recipe_sha256}</code><CopyButton
-                  text={allocation.recipe_sha256}
-                  ariaLabel="Copy Bates recipe hash"
-                />
+                <CopyValue value={allocation.recipe_sha256} wrap label="Bates recipe hash" />
               </dd>
             </div>
           </dl>

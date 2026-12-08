@@ -60,6 +60,7 @@ computer use the vault. It opens no documents.
 When `providers.toml` has at least one configured provider, `docbank web` shows
 a vault switcher under the Docbank header in the sidebar. Without configured
 providers, Docbank hides the switcher and leaves the web application unchanged.
+You can also [launch the web app directly onto a provider or vault](web.md#open-a-hosted-vault).
 
 Opening the switcher asks each configured provider's helper for your vaults on
 demand. Docbank runs no provider helpers at startup. Each provider section
@@ -181,7 +182,8 @@ Refusals from the daemon are JSON problem documents with `status`, `code`, and
 | `vault_response_invalid` | 502 | The hosted vault returned an unexpected, oversized, or unreadable response. |
 | `content_verification_failed` | 502 | The downloaded bytes did not match the declared SHA-256 digest or size. |
 | `provider_config_invalid` | 503 | Docbank could not read `providers.toml` or found invalid syntax. Fix the file and try again. |
-| `provider_unavailable`, `credential_refused`, `open_replaced` | 503 | Temporary problem. Send the request again. |
+| `provider_unavailable`, `open_replaced` | 503 | Temporary problem. Send the request again. |
+| `credential_refused` | 503 | The hosting service refused Docbank's credential. Docbank renews the credential and sends a read once more before it answers this, so the service refused the renewed credential too, or the request had a body, such as an upload, which Docbank does not send twice. Send the request again. |
 | `hosted_download_busy` | 503 | Four hosted downloads are already running. Wait a moment and try again. |
 | `hosted_staging_full` | 503 | Active hosted downloads fill the 2 GiB staging budget. Wait for them to finish and try again. |
 
@@ -441,7 +443,9 @@ under the connection's `mount_prefix`.
   serve it with `HTTPService` from `go.kenn.io/docbank/docbank`. See
   [Serve the HTTP API from your own server](../embedding.md#serve-the-http-api-from-your-own-server).
 - Answer 401 when the credential is missing, expired, or replaced. Docbank
-  renews the credential and the caller retries.
+  renews the credential and resends requests without a body (`GET`, `HEAD`, and
+  the vault handshake) once automatically; requests with a body, such as
+  uploads, return `credential_refused` so the caller can retry.
 - Answer 403 with a problem document whose `code` is `access_ended` when the
   person's access to the vault has ended. Docbank forgets the open and asks the
   provider again on the next request.

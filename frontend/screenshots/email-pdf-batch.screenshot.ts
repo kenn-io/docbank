@@ -235,7 +235,10 @@ test("real Takeout exports verified PDFs and explicit attachment occurrences thr
       await expect(drawer.getByText("Archive verified and ready", { exact: true })).toBeVisible({
         timeout: 180_000,
       });
-      const shownHash = await drawer.getByTestId("export-archive-hash").innerText();
+      const shownHash = await drawer
+        .getByRole("button", { name: /^Copy archive hash:/ })
+        .getByText(/^[a-f0-9]{64}$/, { exact: true })
+        .innerText();
       const downloading = page.waitForEvent("download");
       await drawer.getByRole("button", { name: "Download verified ZIP", exact: true }).click();
       const download = await downloading;

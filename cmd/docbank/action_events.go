@@ -17,6 +17,12 @@ func agentRun() bool {
 	return os.Getenv("CLAUDECODE") != "" || os.Getenv("CODEX_THREAD_ID") != ""
 }
 
+// actionReportContext limits one usage report to 100 ms, so a slow daemon cannot hold up the
+// command. It is a variable so a test can wait for the report without that limit.
+var actionReportContext = func(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, 100*time.Millisecond)
+}
+
 func reportAction(cmd *cobra.Command, c *daemonconn.Connection, event, searchType, kind string, agent bool) {
 	terminal := false
 	for _, stream := range []any{cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()} {
@@ -28,7 +34,7 @@ func reportAction(cmd *cobra.Command, c *daemonconn.Connection, event, searchTyp
 	if !actionReportingAllowed(terminal, agent) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), 100*time.Millisecond)
+	ctx, cancel := actionReportContext(cmd.Context())
 	defer cancel()
 	_ = postAction(ctx, c, event, "cli", searchType, kind)
 }

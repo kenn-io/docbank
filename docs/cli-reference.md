@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-13
+last_edited: 2026-12-07
 title: CLI reference
 description: Every docbank command, with its flags, output formats, and error behavior.
 ---
@@ -1674,10 +1674,24 @@ capability boundary.
 docbank web [--no-browser]
 ```
 
+Not in the latest release yet:
+
+```
+docbank web [--no-browser] [--provider <name> [--vault <id-or-name>]]
+```
+
 Open the embedded web application, starting or reconnecting to a compatible
 daemon for the selected vault. Use the application to browse, search, inspect,
 download verified documents, and upload files into the current folder. See the
 [web application guide](usage/web.md) for all available workflows.
+
+Pass `--provider <name>` to open a configured hosting provider directly, and
+optionally `--vault <id-or-name>` (a canonical vault UUID or exact display
+name) to open that hosted vault directly. Passing `--vault` requires
+`--provider`. When only `--provider` is passed, Docbank opens the vault
+directly if that provider has one vault, or opens the sidebar vault switcher on
+that provider when multiple vaults or sign-in are pending. See
+[Hosted vault providers](usage/providers.md#open-a-hosted-vault-in-the-web-application).
 
 The CLI passes a daemon-issued browser session through an owner-private launch
 file rather than a child-process argument. The master API key stays on the
@@ -1699,10 +1713,12 @@ docbank mcp [--transport stdio|http] [--listen <ip:port>] [--allowed-host <host[
             [--allow-photo-edits] [--allow-report-writes] [--allow-kata-writes]
 ```
 
-Run the selected vault's exact MCP `2026-07-28` server as another client of
-the local daemon. `--transport` defaults to `stdio`, which accepts one JSON-RPC
-message per line, reserves stdout for protocol frames, and writes only redacted
-diagnostics to stderr. `--listen` is invalid for stdio.
+Run the selected vault's MCP server as another client of the local daemon. It
+supports MCP `2026-07-28` (`server/discover`) and the `initialize` handshake
+for `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`. `--transport`
+defaults to `stdio`, which accepts one JSON-RPC message per line, reserves
+stdout for protocol frames, and writes only redacted diagnostics to stderr.
+`--listen` is invalid for stdio.
 
 HTTP mode requires `--transport http`, an explicit IPv4 or IPv6 `--listen`
 address, and a separate named credential binding from TOML or
@@ -1782,15 +1798,15 @@ secret unresolved; with no selected binding, printing uses the listener's
 conventional `DOCBANK_MCP_HTTP_TOKEN` variable. HTTP write flags belong on a
 standalone listener's startup command.
 
-Clients must support MCP `2026-07-28`. The Codex snippet reminds you to run
-`codex features enable mcp_2026_07_28` once to persist the client's MCP
-protocol support in `config.toml` for either transport, then launch with plain
-`codex`. Generated Codex stdio configuration also sets
-`CODEX_MCP_PROTOCOL_VERSION=2026-07-28` for Codex, which reads it to pick the
-protocol version and does not pass it to the server. After upgrading Docbank,
-rerun `docbank mcp config` and replace the saved configuration so its protocol
-selection matches the installed server. See the
-[MCP setup guide](usage/mcp.md#start-the-server).
+Docbank supports MCP `2026-07-28` and legacy `initialize` clients (`2025-11-25`
+through `2024-11-05`). The Codex snippet reminds you to run
+`codex features enable mcp_2026_07_28` once to opt Codex into MCP `2026-07-28`
+in `config.toml` for either transport, then launch with plain `codex`. Generated
+Codex stdio configuration also sets `CODEX_MCP_PROTOCOL_VERSION=2026-07-28` for
+Codex, which reads it to pick the protocol version and does not pass it to the
+server. After upgrading Docbank, rerun `docbank mcp config` and replace the
+saved configuration so its protocol selection matches the installed server. See
+the [MCP setup guide](usage/mcp.md#start-the-server).
 
 ## docbank provider
 
