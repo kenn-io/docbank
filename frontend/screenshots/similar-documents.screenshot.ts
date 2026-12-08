@@ -227,6 +227,20 @@ trust_boundary = "local_process"
       new URLSearchParams({ web_session: session, web_upload_secret: browser.upload_secret });
     await page.goto(webURL);
     await page.getByRole("button", { name: "Find documents similar to source.txt" }).waitFor();
+    const row = page.getByRole("row").filter({ hasText: "source.txt" });
+    const offsets = await row.evaluate((element) => {
+      const rowBounds = element.getBoundingClientRect();
+      const rowCenter = rowBounds.top + rowBounds.height / 2;
+      return [...element.querySelectorAll("td")].flatMap((cell) => {
+        const target = cell.querySelector(".kit-checkbox__box, .document-name, button");
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const bounds = target?.getBoundingClientRect() ?? range.getBoundingClientRect();
+        return bounds.height ? [bounds.top + bounds.height / 2 - rowCenter] : [];
+      });
+    });
+    expect(offsets.length).toBeGreaterThan(4);
+    for (const offset of offsets) expect(Math.abs(offset)).toBeLessThanOrEqual(2);
     baseURL = "http://127.0.0.1:" + new URL(browser.url).port;
     const sessionOptions = { session, headers: { Host: new URL(browser.url).host } };
     const children = await generated.listChildren(1, { limit: 1000, offset: 0 }, sessionOptions);

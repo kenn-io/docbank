@@ -487,6 +487,10 @@ body .app-shell .browser tbody td {
   font-size: var(--font-size-md);
 }
 
+body .app-shell .browser tbody tr > td {
+  vertical-align: middle;
+}
+
 body .app-shell .browser th:first-child,
 body .app-shell .browser td:first-child {
   padding-left: var(--space-7);
