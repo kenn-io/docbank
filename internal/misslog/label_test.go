@@ -201,15 +201,23 @@ func TestLabelDoesNotExtendRetention(t *testing.T) {
 		svc.Record(t.Context(), Request{Query: "synthetic miss"})
 		rows, err := svc.List(t.Context(), 1, 0)
 		require.NoError(t, err)
+		name := svc.files[0]
+		// Label well after recording, so a label that restarted the
+		// receipt's lifetime would keep it past the original expiry.
+		time.Sleep(10 * 24 * time.Hour)
 		_, err = svc.SetLabel(t.Context(), rows[0].ID, Label{Verdict: VerdictNoneInVault})
 		require.NoError(t, err)
-		path := filepath.Join(root, "miss-log", svc.files[0])
+		require.Equal(t, []string{name}, svc.files)
+		path := filepath.Join(root, "miss-log", name)
 		labeled, err := os.ReadFile(path)
 		require.NoError(t, err)
+		relisted, err := svc.List(t.Context(), 1, 0)
+		require.NoError(t, err)
+		require.Equal(t, rows[0].CreatedAt, relisted[0].CreatedAt)
 
-		// An idle daemon keeps the expired file until its next prune, but
-		// neither lists nor labels it.
-		time.Sleep(91 * 24 * time.Hour)
+		// 91 days after recording, an idle daemon keeps the expired file
+		// until its next prune, but neither lists nor labels it.
+		time.Sleep(81 * 24 * time.Hour)
 		_, err = svc.SetLabel(t.Context(), rows[0].ID, Label{Verdict: VerdictMissing})
 		require.ErrorIs(t, err, os.ErrNotExist)
 		unchanged, err := os.ReadFile(path)
