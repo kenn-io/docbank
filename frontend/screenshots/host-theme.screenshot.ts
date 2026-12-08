@@ -71,6 +71,7 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     const table = page.locator(".browser .kit-table-wrapper");
     const row = table.getByRole("row").nth(1);
     await expect(row).toBeVisible();
+    await row.click();
     await expect(table).toHaveCSS("border-top-width", "1px");
     await expect(table).toHaveCSS("border-left-width", "0px");
     await expect(table).toHaveCSS("border-right-width", "0px");
@@ -79,12 +80,20 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
       const bounds = handle.getBoundingClientRect();
       const line = getComputedStyle(handle, "::before");
       const panel = handle.parentElement!.nextElementSibling!.getBoundingClientRect();
+      const table = document.querySelector(".browser .kit-table-wrapper")!;
+      const tableRight = table.getBoundingClientRect().right;
+      const rowRight = table.querySelector("tbody tr")!.getBoundingClientRect().right;
       return {
         lineRight: bounds.left + parseFloat(line.left) + parseFloat(line.width),
+        lineLeft: bounds.left + parseFloat(line.left),
         panelLeft: panel.left,
+        tableRight,
+        rowRight,
       };
     });
     expect(placement.lineRight).toBe(placement.panelLeft);
+    expect(placement.tableRight).toBe(placement.lineLeft);
+    expect(placement.rowRight).toBe(placement.lineLeft);
 
     // Live host choice: built-in workspace theme (manila).
     await page.evaluate(() => {

@@ -314,6 +314,10 @@ body .app-shell .search-controls .kit-button--outline.kit-button--neutral {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.workspace > .panel-resizer {
+  margin-inline-start: calc(1px - var(--split-handle-size));
+}
+
 .browser {
   display: flex;
   flex-direction: column;
