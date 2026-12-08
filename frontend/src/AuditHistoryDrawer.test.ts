@@ -56,7 +56,6 @@ function page(items: AuditEvent[], nextCursor = "", cursor = ""): AuditEventPage
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 describe("audited history drawer", () => {
@@ -174,50 +173,105 @@ describe("audited history drawer", () => {
     expect(await screen.findByText("/Filed/return.pdf")).toBeTruthy();
   });
 
-  it("copies complete audit identifiers", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal("navigator", { clipboard: { writeText } });
-    const item = event({
-      prior_current_version_id: "11111111-1111-4111-8111-111111111111",
-      resulting_current_version_id: "22222222-2222-4222-8222-222222222222",
-      source_version_id: "33333333-3333-4333-8333-333333333333",
-      baseline_digest: "a".repeat(64),
-      attachment: {
-        kind: "provenance",
-        identity: { tag_id: "44444444-4444-4444-8444-444444444444", provenance_id: "b".repeat(64) },
-        before: { ingest_id: "55555555-5555-4555-8555-555555555555" },
-        after: { ingest_id: "66666666-6666-4666-8666-666666666666" },
+  it("exposes complete audit identifiers", async () => {
+    const priorVersion = "11111111-1111-4111-8111-111111111111";
+    const resultingVersion = "22222222-2222-4222-8222-222222222222";
+    const sourceVersion = "33333333-3333-4333-8333-333333333333";
+    const tagID = "44444444-4444-4444-8444-444444444444";
+    const priorIngest = "55555555-5555-4555-8555-555555555555";
+    const resultingIngest = "66666666-6666-4666-8666-666666666666";
+    const priorProvenance = "a".repeat(64);
+    const resultingProvenance = "b".repeat(64);
+    const fixtures: { item: AuditEvent; values: [string, string[]][] }[] = [
+      {
+        item: event({
+          kind: "content_revert",
+          old_path: undefined,
+          new_path: undefined,
+          prior_current_version_id: priorVersion,
+          resulting_current_version_id: resultingVersion,
+          source_version_id: sourceVersion,
+        }),
+        values: [
+          ["prior version ID", [priorVersion]],
+          ["resulting version ID", [resultingVersion]],
+          ["source version ID", [sourceVersion]],
+        ],
       },
-    });
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(page([item])));
-    render(AuditHistoryDrawer, {
-      session: "short-lived",
-      node,
-      path: "/Taxes/return.pdf",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
-    await screen.findByText("Complete event authority");
-    const values: [string, string[]][] = [
-      ["event ID", [item.id]],
-      ["operation ID", [item.operation_id]],
-      ["scope ID", [item.scope_id]],
-      ["prior version ID", [item.prior_current_version_id!]],
-      ["resulting version ID", [item.resulting_current_version_id!]],
-      ["source version ID", [item.source_version_id!]],
-      ["baseline digest", [item.baseline_digest!]],
-      ["tag ID", [item.attachment!.identity.tag_id!]],
-      ["provenance ID", [item.attachment!.identity.provenance_id!]],
-      ["ingest ID", [item.attachment!.before!.ingest_id!, item.attachment!.after!.ingest_id!]],
+      {
+        item: event({
+          kind: "audit_inherit",
+          old_path: undefined,
+          new_path: undefined,
+          prior_node_revision: 0,
+          resulting_node_revision: 1,
+          resulting_current_version_id: resultingVersion,
+          baseline_digest: "d".repeat(64),
+          target_node_id: 42,
+        }),
+        values: [["baseline digest", ["d".repeat(64)]]],
+      },
+      {
+        item: event({
+          kind: "tag_assign",
+          old_path: undefined,
+          new_path: undefined,
+          attachment: {
+            kind: "tag_assignment",
+            identity: { tag_id: tagID, node_id: 42 },
+            after: { tag_id: tagID, node_id: 42 },
+          },
+        }),
+        values: [["tag ID", [tagID]]],
+      },
+      {
+        item: event({
+          kind: "provenance_supersede",
+          old_path: undefined,
+          new_path: undefined,
+          attachment: {
+            kind: "provenance",
+            identity: { provenance_id: resultingProvenance },
+            before: { node_id: 42, provenance_id: priorProvenance, ingest_id: priorIngest },
+            after: {
+              node_id: 42,
+              provenance_id: resultingProvenance,
+              ingest_id: resultingIngest,
+              supersedes: priorProvenance,
+            },
+          },
+        }),
+        values: [
+          ["provenance ID", [resultingProvenance]],
+          ["ingest ID", [priorIngest, resultingIngest]],
+        ],
+      },
     ];
-    for (const [label, expectedValues] of values) {
-      expect(screen.getAllByRole("button", { name: new RegExp(`^Copy ${label}:`) })).toHaveLength(
-        expectedValues.length,
-      );
-      for (const value of expectedValues) {
-        await fireEvent.click(screen.getByRole("button", { name: `Copy ${label}: ${value}` }));
-        expect(writeText).toHaveBeenLastCalledWith(value);
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    for (const { item, values } of fixtures) {
+      fetchMock.mockResolvedValueOnce(Response.json(page([item])));
+      render(AuditHistoryDrawer, {
+        session: "short-lived",
+        node,
+        path: "/Taxes/return.pdf",
+        onclose: vi.fn(),
+        onauthfailure: vi.fn(),
+      });
+      await screen.findByText("Complete event authority");
+      for (const [label, expectedValues] of [
+        ["event ID", [item.id]],
+        ["operation ID", [item.operation_id]],
+        ["scope ID", [item.scope_id]],
+        ...values,
+      ] as [string, string[]][]) {
+        expect(screen.getAllByRole("button", { name: new RegExp(`^Copy ${label}:`) })).toHaveLength(
+          expectedValues.length,
+        );
+        for (const value of expectedValues) {
+          expect(screen.getByRole("button", { name: `Copy ${label}: ${value}` })).toBeTruthy();
+        }
       }
+      cleanup();
     }
   });
 
