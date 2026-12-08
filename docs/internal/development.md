@@ -2513,7 +2513,9 @@ docker rm --force docbank-pg-test
 The temporary-memory data directory matches CI and avoids filesystem-sync
 delays when tests repeatedly create and drop databases. Always remove the
 disposable server after the run, including after a failure.
-Use `postgres:18` in the first command to check the other CI version. The tests
+CI runs PostgreSQL 16 and 18 from the pgvector images pinned in
+`.github/workflows/ci.yml`. To match a CI job exactly, use that job's image in
+the first command instead of `postgres:16`. The tests
 create and drop a database per test and use separate real owner/runtime logins;
 the test administrator needs database, role and event-trigger creation for the
 rollback fixtures. These are test privileges, not runtime requirements.
