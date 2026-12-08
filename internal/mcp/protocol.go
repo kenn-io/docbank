@@ -179,6 +179,13 @@ func requestUsesCurrentProtocol(request sdkmcp.Request) bool {
 	return version >= ProtocolVersion
 }
 
+// DrainReceipts waits for miss receipts still in flight after their tool
+// responses. Each delivery is bounded, so the wait is too. Call it once the
+// transport accepts no more calls and before closing the daemon connection.
+func (s *Server) DrainReceipts() {
+	s.daemon.receipts.Wait()
+}
+
 // Run serves one MCP connection.
 func (s *Server) Run(ctx context.Context, transport sdkmcp.Transport) error {
 	if err := s.sdk.Run(ctx, transport); err != nil {

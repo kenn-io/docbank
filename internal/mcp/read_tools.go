@@ -534,7 +534,7 @@ func searchDocuments(
 		result.report.RequestedMode, result.profile = input.Mode, attempt.profile.Name
 		// Record the page the caller sees, after profile fallback and its guidance.
 		if daemon, ok := c.(daemonDocumentClient); ok && len(result.report.Results) == 0 {
-			daemon.RecordMiss(ctx, api.DocumentSearchMiss(input.Query, result.request.Profile, result.request, result.report))
+			daemon.recordMiss(ctx, api.DocumentSearchMiss(input.Query, result.request.Profile, result.request, result.report))
 		}
 		return result, nil
 	})

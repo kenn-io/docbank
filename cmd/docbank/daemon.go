@@ -334,6 +334,8 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		connection := daemonconn.New("http://"+addr, apiKey)
 		defer func() { _ = connection.Close() }()
 		mcpServer := docmcp.NewServerWithConnection(connection, docmcp.ServerOptions{Logger: logger})
+		// Runs after the MCP drain and before the connection closes.
+		defer mcpServer.DrainReceipts()
 		options := docmcp.HTTPOptions{
 			BearerToken: mcpToken, AllowedHosts: cfg.MCP.HTTP.AllowedHosts, PublicOrigin: cfg.MCP.HTTP.PublicOrigin, Logger: logger,
 		}

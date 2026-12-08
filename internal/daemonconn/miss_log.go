@@ -9,8 +9,8 @@ import (
 )
 
 // RecordMiss sends a best-effort receipt within its own one-second deadline.
-// Callers send it once the empty result is complete, so the caller's deadline
-// or cancellation must neither cut the receipt short nor be spent waiting on it.
+// Callers send it once the empty result is complete, possibly after their own
+// request has ended, so the caller's deadline or cancellation must not cut it short.
 func (c *Connection) RecordMiss(ctx context.Context, receipt misslog.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()

@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/misslog"
 )
 
 type documentClient interface {
@@ -24,7 +25,16 @@ type documentClient interface {
 	SearchDocuments(ctx context.Context, request api.DocumentSearchRequest) (api.DocumentSearchReport, error)
 }
 
-type daemonDocumentClient struct{ *daemonconn.Connection }
+type daemonDocumentClient struct {
+	*daemonconn.Connection
+
+	lease *daemonLease
+}
+
+// recordMiss sends an empty search's receipt after the tool responds.
+func (c daemonDocumentClient) recordMiss(ctx context.Context, receipt misslog.Request) {
+	c.lease.recordMiss(ctx, c.Connection, receipt)
+}
 
 func (c daemonDocumentClient) ListDocumentProcessingProfiles(ctx context.Context) ([]api.ProcessingProfileSummary, error) {
 	profiles, err := c.API().ListDocumentProcessingProfiles(ctx, &apiclient.ListDocumentProcessingProfilesRequestOptions{})
@@ -55,7 +65,9 @@ func (c daemonDocumentClient) VaultID(ctx context.Context) (string, error) {
 type documentReadSession func(context.Context, func(context.Context, documentClient) error) error
 
 func daemonDocumentSession(lease *daemonLease) documentReadSession {
-	return daemonClientSession(lease, func(c *daemonconn.Connection) documentClient { return daemonDocumentClient{c} })
+	return daemonClientSession(lease, func(c *daemonconn.Connection) documentClient {
+		return daemonDocumentClient{Connection: c, lease: lease}
+	})
 }
 
 func daemonClientSession[C documentClient](lease *daemonLease, client func(*daemonconn.Connection) C) func(context.Context, func(context.Context, C) error) error {

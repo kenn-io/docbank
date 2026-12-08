@@ -162,6 +162,7 @@ func exportTestLease(t *testing.T, url string) *daemonLease {
 		t.Cleanup(func() { require.NoError(t, connection.Close()) })
 		return connection, nil
 	}, func(c *daemonconn.Connection) error { return c.Close() })
+	t.Cleanup(lease.receipts.Wait) // Before the test's daemon closes.
 	return lease
 }
 

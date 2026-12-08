@@ -100,7 +100,7 @@ type answerClient interface {
 type answerReadSession func(context.Context, func(context.Context, answerClient) error) error
 
 func daemonAnswerSession(lease *daemonLease) answerReadSession {
-	return daemonClientSession(lease, func(c *daemonconn.Connection) answerClient { return daemonDocumentClient{c} })
+	return daemonClientSession(lease, func(c *daemonconn.Connection) answerClient { return daemonDocumentClient{Connection: c, lease: lease} })
 }
 
 func (c daemonDocumentClient) GetPDFPageCoverage(ctx context.Context, fence api.DocumentSourceFence) (api.CoverageReport, error) {
@@ -416,7 +416,7 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 					receipt.Coverage["page_coverage_unavailable"] = result.pageCoverage.PageCoverageUnavailable
 					receipt.Coverage["page_coverage_partial"] = result.pageCoverage.PageCoverage == "partial"
 				}
-				daemon.RecordMiss(ctx, receipt)
+				daemon.recordMiss(ctx, receipt)
 			}
 			return out, links, nil
 		}
