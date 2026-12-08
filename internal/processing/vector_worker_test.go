@@ -995,20 +995,38 @@ func TestIndexWorkerRebuildAndRestoreRecoverDamagedGenerationWithUnchangedMember
 	require.NoError(t, worker.scan(ctx))
 	assert.Zero(t, catalog.intactChecks, "idle scan must not run full vector integrity checks when head checksum matches")
 
+	// Routine refreshes and synchronous updates on single-document additions
+	// and removals must process only changed sets without scanning all indexed
+	// vectors via VectorIndexGenerationIntact.
+	firstMember := catalog.sources[space].Members[0]
+	secondMember := catalog.addMember(t, space, "incremental-member", [][]float64{{0, 1}})
+	catalog.setMembers(space, "source-manifest-add", []store.VectorIndexMember{firstMember, secondMember})
+	require.NoError(t, worker.scan(ctx))
+	assert.Zero(t, catalog.intactChecks, "routine refresh adding one document must not scan all indexed vectors")
+	assert.Equal(t, initial.ID, catalog.active[space].ID, "routine refresh must update in place")
+	assert.Equal(t, 2, catalog.readCalls, "routine refresh must read only the added vector set")
+
+	catalog.setMembers(space, "source-manifest-remove", []store.VectorIndexMember{firstMember})
+	synced, err := worker.sync(ctx, space)
+	require.NoError(t, err)
+	assert.Zero(t, catalog.intactChecks, "synchronous update removing one document must not scan all indexed vectors")
+	assert.Equal(t, initial.ID, synced.ID, "synchronous update must update in place")
+	assert.Equal(t, 2, catalog.readCalls, "removing one document must not reread healthy vector sets")
+
 	// Mark the published generation damaged while leaving membership unchanged.
 	catalog.damaged[initial.ID] = true
 	recovered, err := worker.Rebuild(ctx, space)
 	require.NoError(t, err)
 	assert.Equal(t, 1, catalog.intactChecks)
 	assert.NotEqual(t, initial.ID, recovered.ID, "explicit Rebuild must replace a damaged generation even when membership is unchanged")
-	assert.Equal(t, []bool{false, true}, catalog.prepared, "damaged generation recovery must request a fresh replacement generation")
-	assert.Equal(t, 2, catalog.readCalls, "recovery must reread retained canonical vectors")
+	assert.Equal(t, []bool{false, false, false, true}, catalog.prepared, "damaged generation recovery must request a fresh replacement generation")
+	assert.Equal(t, 3, catalog.readCalls, "recovery must reread retained canonical vectors")
 
 	// A healthy explicit Rebuild still short-circuits without rebuilding.
 	same, err := worker.Rebuild(ctx, space)
 	require.NoError(t, err)
 	assert.Equal(t, recovered.ID, same.ID)
-	assert.Equal(t, 2, catalog.readCalls, "healthy explicit Rebuild must not reread retained vectors")
+	assert.Equal(t, 3, catalog.readCalls, "healthy explicit Rebuild must not reread retained vectors")
 
 	// Restore also recovers a damaged generation with unchanged membership.
 	catalog.damaged[recovered.ID] = true
@@ -1016,5 +1034,5 @@ func TestIndexWorkerRebuildAndRestoreRecoverDamagedGenerationWithUnchangedMember
 	require.NoError(t, err)
 	require.Len(t, report.Rebuilt, 1)
 	assert.NotEqual(t, recovered.ID, report.Rebuilt[0].ID, "Restore must replace a damaged generation even when membership is unchanged")
-	assert.Equal(t, 3, catalog.readCalls)
+	assert.Equal(t, 4, catalog.readCalls)
 }

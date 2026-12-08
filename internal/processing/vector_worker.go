@@ -94,9 +94,10 @@ type IndexWorkerConfig struct {
 }
 
 type indexBuildCall struct {
-	done   chan struct{}
-	record store.VectorIndexGenerationRecord
-	err    error
+	done     chan struct{}
+	verified bool
+	record   store.VectorIndexGenerationRecord
+	err      error
 }
 
 type IndexWorker struct {
@@ -150,27 +151,47 @@ func NewIndexWorker(config IndexWorkerConfig) (*IndexWorker, error) {
 		inflight: make(map[string]*indexBuildCall), unsupportedSpaces: make(map[string]unsupportedSpaceMemo)}, nil
 }
 
+// Rebuild explicitly reconciles vectorSpaceID and verifies stored vector
+// coverage before trusting an existing published generation, recovering from
+// lost or damaged vector storage even when source membership is unchanged.
 func (worker *IndexWorker) Rebuild(ctx context.Context, vectorSpaceID string) (store.VectorIndexGenerationRecord, error) {
-	worker.mu.Lock()
-	if call := worker.inflight[vectorSpaceID]; call != nil {
-		worker.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return store.VectorIndexGenerationRecord{}, ctx.Err()
-		case <-call.done:
-			return call.record, call.err
-		}
-	}
-	call := &indexBuildCall{done: make(chan struct{})}
-	worker.inflight[vectorSpaceID] = call
-	worker.mu.Unlock()
+	return worker.runBuild(ctx, vectorSpaceID, true)
+}
 
-	call.record, call.err = worker.rebuild(ctx, vectorSpaceID)
-	worker.mu.Lock()
-	delete(worker.inflight, vectorSpaceID)
-	close(call.done)
-	worker.mu.Unlock()
-	return call.record, call.err
+// sync performs a routine incremental update for vectorSpaceID without
+// scanning every existing indexed vector set up front. If an in-place update
+// encounters damaged storage, rebuildAfter still recovers by building a
+// replacement generation.
+func (worker *IndexWorker) sync(ctx context.Context, vectorSpaceID string) (store.VectorIndexGenerationRecord, error) {
+	return worker.runBuild(ctx, vectorSpaceID, false)
+}
+
+func (worker *IndexWorker) runBuild(ctx context.Context, vectorSpaceID string, verifyIntact bool) (store.VectorIndexGenerationRecord, error) {
+	for {
+		worker.mu.Lock()
+		if call := worker.inflight[vectorSpaceID]; call != nil {
+			worker.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return store.VectorIndexGenerationRecord{}, ctx.Err()
+			case <-call.done:
+				if !verifyIntact || call.verified {
+					return call.record, call.err
+				}
+				continue
+			}
+		}
+		call := &indexBuildCall{done: make(chan struct{}), verified: verifyIntact}
+		worker.inflight[vectorSpaceID] = call
+		worker.mu.Unlock()
+
+		call.record, call.err = worker.rebuild(ctx, vectorSpaceID, verifyIntact)
+		worker.mu.Lock()
+		delete(worker.inflight, vectorSpaceID)
+		close(call.done)
+		worker.mu.Unlock()
+		return call.record, call.err
+	}
 }
 
 type unavailableVectorSourceError struct{ coverage UnavailableVectorCoverage }
@@ -180,7 +201,7 @@ func (err *unavailableVectorSourceError) Error() string {
 		err.coverage.VectorSpaceID, len(err.coverage.Missing))
 }
 
-func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string) (_ store.VectorIndexGenerationRecord, retErr error) {
+func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string, verifyIntact bool) (_ store.VectorIndexGenerationRecord, retErr error) {
 	source, err := worker.catalog.CaptureVectorIndexSource(ctx, vectorSpaceID)
 	if errors.Is(err, store.ErrNotFound) {
 		if err := worker.mutate(ctx, func() error {
@@ -200,16 +221,20 @@ func (worker *IndexWorker) rebuild(ctx context.Context, vectorSpaceID string) (_
 	forceRebuild := false
 	if active, activeErr := worker.catalog.ActiveVectorIndexGeneration(ctx, vectorSpaceID); activeErr == nil &&
 		active.SourceManifestChecksum != "" {
-		intact, checkErr := worker.catalog.VectorIndexGenerationIntact(ctx, active.ID)
-		if checkErr != nil {
-			return store.VectorIndexGenerationRecord{}, checkErr
-		}
-		if intact {
-			if active.SourceManifestChecksum == source.ManifestChecksum {
-				return active, nil
+		if verifyIntact {
+			intact, checkErr := worker.catalog.VectorIndexGenerationIntact(ctx, active.ID)
+			if checkErr != nil {
+				return store.VectorIndexGenerationRecord{}, checkErr
 			}
-		} else {
-			forceRebuild = true
+			if intact {
+				if active.SourceManifestChecksum == source.ManifestChecksum {
+					return active, nil
+				}
+			} else {
+				forceRebuild = true
+			}
+		} else if active.SourceManifestChecksum == source.ManifestChecksum {
+			return active, nil
 		}
 	}
 	var claim store.VectorIndexBuildClaim
@@ -631,7 +656,7 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 		}
 	}
 	jobs.ReportBusy(ctx, true)
-	_, rebuildErr := worker.Rebuild(ctx, space)
+	_, rebuildErr := worker.sync(ctx, space)
 	madeProgress := rebuildErr == nil || (headErr == nil && errors.Is(rebuildErr, store.ErrNotFound))
 	jobs.ReportIdle(ctx, madeProgress)
 	if rebuildErr == nil || errors.Is(rebuildErr, store.ErrNotFound) {

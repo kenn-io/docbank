@@ -413,7 +413,7 @@ func TestServiceRebuildVectorSpacesPreservesGenerationOnTransientFailure(t *test
 	require.NoError(t, err)
 
 	// Publish the initial generation for the first document.
-	initial, err := worker.Rebuild(ctx, space)
+	initial, err := worker.sync(ctx, space)
 	require.NoError(t, err)
 	firstSource, err := fixture.catalog.CaptureVectorIndexSource(ctx, space)
 	require.NoError(t, err)
@@ -448,16 +448,16 @@ func TestServiceRebuildVectorSpacesPreservesGenerationOnTransientFailure(t *test
 	require.NotEmpty(t, failSetID)
 
 	// A transient unavailable read must fail without triggering a replacement rebuild.
-	_, err = worker.Rebuild(ctx, space)
+	_, err = worker.sync(ctx, space)
 	require.ErrorIs(t, err, packstore.ErrStoreUnavailable)
 	active, err := fixture.catalog.ActiveVectorIndexGeneration(ctx, space)
 	require.NoError(t, err)
 	require.Equal(t, initial.ID, active.ID, "transient storage error must keep the existing generation")
 	require.Equal(t, 1, readCounts[firstSetID], "transient storage error must not reread healthy first member")
 
-	// Once storage recovers, Rebuild finishes in place using the same generation ID.
+	// Once storage recovers, sync finishes in place using the same generation ID.
 	failSetID = ""
-	recovered, err := worker.Rebuild(ctx, space)
+	recovered, err := worker.sync(ctx, space)
 	require.NoError(t, err)
 	require.Equal(t, initial.ID, recovered.ID, "recovery after transient failure must update the existing generation in place")
 	require.Equal(t, 1, readCounts[firstSetID], "in-place recovery must not reread the healthy first member")

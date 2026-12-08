@@ -2281,7 +2281,7 @@ func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []
 	}
 	for _, vectorSpace := range sortedUnique(vectorSpaces) {
 		for {
-			_, err := indexer.Rebuild(ctx, vectorSpace)
+			_, err := indexer.sync(ctx, vectorSpace)
 			if errors.Is(err, store.ErrVectorIndexBuildInProgress) || errors.Is(err, store.ErrVectorIndexBuildFenced) ||
 				errors.Is(err, store.ErrVectorIndexSourceStale) {
 				// Another request can publish embeddings while this index builds.
