@@ -298,15 +298,25 @@ func registerRenditionTextRoutes(api huma.API, d Deps) {
 		})
 }
 
-// pdfSearchTextCoverage supplies the built-in profile and retained evidence reader.
-func pdfSearchTextCoverage(d Deps) (string, func(context.Context, string) ([]int, error)) {
-	if d.Processing == nil {
-		return "", nil
-	}
-	for _, summary := range d.Processing.Profiles() {
-		if summary.Name == processing.PDFTextProfileName {
-			return summary.Fingerprint, d.Processing.PDFPagesWithoutText
+// searchTextCoverage counts files in the search scope that await searchable
+// text, with the built-in PDF text profile's evidence and automatic queue.
+func searchTextCoverage(ctx context.Context, d Deps, opts store.SearchOptions) (store.SearchTextCoverage, error) {
+	var profile string
+	var noTextLayer func(context.Context, string) ([]int, error)
+	if d.Processing != nil {
+		for _, summary := range d.Processing.Profiles() {
+			if summary.Name == processing.PDFTextProfileName {
+				profile, noTextLayer = summary.Fingerprint, d.Processing.PDFPagesWithoutText
+				break
+			}
 		}
 	}
-	return "", nil
+	var unqueuedPDF func(string, int64) bool
+	if d.PDFText != nil {
+		var err error
+		if unqueuedPDF, err = d.PDFText.UnqueuedPending(ctx); err != nil {
+			return store.SearchTextCoverage{}, err
+		}
+	}
+	return d.Store.SearchTextCoverage(ctx, opts, profile, noTextLayer, unqueuedPDF)
 }

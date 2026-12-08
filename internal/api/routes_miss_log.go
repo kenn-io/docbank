@@ -36,8 +36,7 @@ func registerMissLogRoutes(api huma.API, d Deps) {
 			// Web and TUI submissions lack the CLI's text coverage lookup.
 			// Other scopes retain only the coverage supplied by their caller.
 			// Keep enrichment best-effort, like receipt persistence itself.
-			profile, noTextLayer := pdfSearchTextCoverage(d)
-			if coverage, err := d.Store.SearchTextCoverage(ctx, store.SearchOptions{TagID: tagID}, profile, noTextLayer, nil); err == nil {
+			if coverage, err := searchTextCoverage(ctx, d, store.SearchOptions{TagID: tagID}); err == nil {
 				if in.Body.Coverage == nil {
 					in.Body.Coverage = make(map[string]any)
 				}

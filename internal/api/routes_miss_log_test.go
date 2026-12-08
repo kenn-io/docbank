@@ -135,6 +135,27 @@ func TestMissLogSubmittedLexicalTextCoverage(t *testing.T) {
 	}
 }
 
+func TestMissLogCountsUnqueuedPDFAsPending(t *testing.T) {
+	t.Parallel()
+	// With automatic PDF text on, an eligible PDF not yet queued is pending,
+	// exactly as GET /api/v1/search/text-coverage reports it to the CLI.
+	ts, s := newTestServer(t, func(d *api.Deps) {
+		d.Cfg.MissLog.Enabled = true
+		configureAutomaticPDFText(t, d)
+	})
+	_, err := s.CreateFile(t.Context(), s.RootID(), "contract.pdf", testHash("pdf"), 3, "application/pdf")
+	require.NoError(t, err)
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/miss-log", nil, misslog.Request{Query: "lease renewal", RequestedMode: "lexical", ActualMode: "lexical"})
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, body)
+	rows, err := listMisses(t, ts)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	text, ok := rows[0].Coverage["text"].(map[string]any)
+	require.True(t, ok, rows[0].Coverage)
+	assert.Equal(t, float64(1), text["pending"])
+	assert.Equal(t, float64(0), text["no_text"])
+}
+
 func TestMissLogBrowserMayRecordButCannotManage(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, func(d *api.Deps) { d.Cfg.MissLog.Enabled = true })
