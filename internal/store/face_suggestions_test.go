@@ -612,18 +612,21 @@ func (noopRenditionBlobReader) OpenStreamContext(context.Context, string) (packs
 	return nil, 0, os.ErrNotExist
 }
 
-// TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock verifies that
-// calling DecidePersonCandidate with a non-nil blob reader, locked hidden
-// photos, a named face candidate, and a published face index on a freshly
-// reopened SQLite store opens and reads the face index inside the write
-// transaction without deadlocking on s.writeDB.
-func TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock(t *testing.T) {
-	t.Parallel()
+type memoryRenditionBlobReader map[string][]byte
+
+func (m memoryRenditionBlobReader) OpenStreamContext(_ context.Context, hash string) (packstore.VerifiedReadCloser, int64, error) {
+	payload, ok := m[hash]
+	if !ok {
+		return nil, 0, os.ErrNotExist
+	}
+	return &visualPreviewVerifiedReader{Reader: bytes.NewReader(payload)}, int64(len(payload)), nil
+}
+
+func seedDecidePersonCandidateWithPublishedFaceIndex(t *testing.T, s *Store, reader RenditionBlobReader) (FaceCandidate, memoryRenditionBlobReader) {
+	t.Helper()
 	ctx := t.Context()
-	dbPath := filepath.Join(t.TempDir(), "vault.db")
-	s, err := Open(ctx, dbPath, DefaultSQLiteDriver())
-	require.NoError(t, err)
 	s, _, profile, _ := seedEmbeddingCatalog(t, s)
+	storedBlobs := memoryRenditionBlobReader{}
 
 	person, err := s.CreatePerson(ctx, "Ada", "operator")
 	require.NoError(t, err)
@@ -666,7 +669,7 @@ func TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock(t *testing.T) {
 	profile.EvidenceLexicalFingerprint = fingerprints.EvidenceLexical
 	profile.RetentionDisclosureFingerprint = fingerprints.RetentionDisclosure
 	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return ensureProcessingProfileTx(ctx, tx, profile, false)
+		return ensureProcessingProfileTx(ctx, tx, profile, s.postgresSchema != "")
 	}))
 
 	faceSpace := fingerprints.VectorSpace[faceBindingID]
@@ -707,6 +710,7 @@ func TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock(t *testing.T) {
 		payload, setID, err := document.EncodeVectorSetV1(vecSet)
 		require.NoError(t, err)
 		payloadHash := testSHA256(payload)
+		storedBlobs[payloadHash] = payload
 		require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 			return s.EnsureBlobTx(ctx, tx, payloadHash, int64(len(payload)))
 		}))
@@ -739,11 +743,29 @@ func TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock(t *testing.T) {
 	group, err := NewFaceCandidate([]FaceSuggestionFace{{PhotoFace: candFace}}, person.PersonID, person.DisplayName)
 	require.NoError(t, err)
 	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{group}))
-	page, total, err := s.FaceCandidates(ctx, noopRenditionBlobReader{}, 24, 0)
+	if reader == nil {
+		reader = storedBlobs
+	}
+	page, total, err := s.FaceCandidates(ctx, reader, 24, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
 	require.Len(t, page, 1)
 	require.Equal(t, person.PersonID, page[0].SuggestedPersonID)
+	return page[0], storedBlobs
+}
+
+// TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock verifies that
+// calling DecidePersonCandidate with a non-nil blob reader, locked hidden
+// photos, a named face candidate, and a published face index on a freshly
+// reopened SQLite store opens and reads the face index inside the write
+// transaction without deadlocking on s.writeDB.
+func TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "vault.db")
+	s, err := Open(ctx, dbPath, DefaultSQLiteDriver())
+	require.NoError(t, err)
+	candidate, _ := seedDecidePersonCandidateWithPublishedFaceIndex(t, s, noopRenditionBlobReader{})
 	require.NoError(t, s.Close())
 
 	// Reopen a cold Store and immediately decide the named candidate with a
@@ -757,8 +779,29 @@ func TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock(t *testing.T) {
 	decideCtx, cancel := context.WithTimeout(ctx, coldDecideTimeout)
 	defer cancel()
 	decided, err := reopened.DecidePersonCandidate(decideCtx, noopRenditionBlobReader{}, CandidateDecision{
-		CandidateID:      page[0].CandidateID,
-		ExpectedRevision: page[0].Revision,
+		CandidateID:      candidate.CandidateID,
+		ExpectedRevision: candidate.Revision,
+		Action:           "reject",
+		FaceOnly:         true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "rejected", decided.State)
+}
+
+// checkDecidePersonCandidatePublishedFaceIndexPostgres verifies that deciding
+// a named face candidate inside DecidePersonCandidate's PostgreSQL write
+// transaction with locked hidden photos and a published face index does not
+// self-deadlock on the advisory writer lock.
+func checkDecidePersonCandidatePublishedFaceIndexPostgres(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	s := newPostgresQueryStore(t)
+	candidate, blobs := seedDecidePersonCandidateWithPublishedFaceIndex(t, s, nil)
+	decideCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	decided, err := s.DecidePersonCandidate(decideCtx, blobs, CandidateDecision{
+		CandidateID:      candidate.CandidateID,
+		ExpectedRevision: candidate.Revision,
 		Action:           "reject",
 		FaceOnly:         true,
 	})

@@ -92,14 +92,31 @@ func (s *Store) openVectorReader(ctx context.Context, q metadataQuerier, heads m
 			return nil, err
 		}
 		if s.postgresSchema != "" && s.writeDB != nil {
-			leaseID, leased, err := s.acquirePhotoVectorReaderLease(ctx, generationID)
-			if err != nil {
-				return nil, err
+			if s.isStorageWriterTx(q) {
+				// q already holds the store's PostgreSQL advisory writer lock,
+				// which excludes ReclaimVectorIndexGenerations from starting a
+				// new reclaim. Verify only that reclamation did not already
+				// begin before q acquired the lock, and never open a nested
+				// bookkeeping transaction.
+				var live bool
+				if err := q.QueryRowContext(ctx, `SELECT EXISTS(
+					SELECT 1 FROM vector_index_generations
+					WHERE generation_id=$1 AND reclaiming=0)`, generationID).Scan(&live); err != nil {
+					return nil, err
+				}
+				if !live {
+					continue
+				}
+			} else {
+				leaseID, leased, err := s.acquirePhotoVectorReaderLease(ctx, generationID)
+				if err != nil {
+					return nil, err
+				}
+				if !leased {
+					continue
+				}
+				reader.leases = append(reader.leases, leaseID)
 			}
-			if !leased {
-				continue
-			}
-			reader.leases = append(reader.leases, leaseID)
 		}
 		reader.indexes = append(reader.indexes, view)
 	}

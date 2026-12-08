@@ -456,16 +456,11 @@ func openVaultWithCatalog(
 		Key:           func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
 		Process:       processingService.ContinueMediaProcessing,
 	}
-	var isSQLiteBusy func(error) bool
-	if driver := metadata.SQLiteDriver(); driver != nil {
-		isSQLiteBusy = driver.IsBusy
-	}
 	indexWorker, err := internalprocessing.NewIndexWorker(internalprocessing.IndexWorkerConfig{
 		Catalog: metadata, Mutate: embeddedMutationGate{vault: vault}.MutateContext,
 		Retryable: func(err error) bool {
 			return !errors.Is(err, packstore.ErrPhysicalCorrupt) && !errors.Is(err, packstore.ErrStoreFenced)
 		},
-		Transient: internalprocessing.VectorIndexTransientError(isSQLiteBusy),
 		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 			return metadata.ReadVectorIndexVectorSet(ctx, blobs, member)
 		},

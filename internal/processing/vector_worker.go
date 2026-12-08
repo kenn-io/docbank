@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vectorindex"
+	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -82,7 +83,8 @@ type IndexWorkerConfig struct {
 	// Transient reports errors that a later attempt fixes, such as a busy or
 	// unavailable store. Such an error stops a scan instead of being reported
 	// for one space, and does not replace a generation an in-place update
-	// failed on. nil treats no error as transient.
+	// failed on. When nil, NewIndexWorker defaults to VectorIndexTransientError
+	// using Catalog's SQLite driver busy check when available.
 	Transient     func(error) bool
 	ReadVectorSet func(context.Context, store.VectorIndexMember) ([]byte, error)
 	Catalog       VectorIndexCatalog
@@ -126,6 +128,10 @@ type unsupportedSpaceMemo struct {
 	err      error
 }
 
+type sqliteDriverCatalog interface {
+	SQLiteDriver() docsqlite.Driver
+}
+
 func NewIndexWorker(config IndexWorkerConfig) (*IndexWorker, error) {
 	if config.Mutate == nil {
 		return nil, errors.New("vector index mutation admission is required")
@@ -144,6 +150,15 @@ func NewIndexWorker(config IndexWorkerConfig) (*IndexWorker, error) {
 	}
 	if config.Clock == nil {
 		config.Clock = time.Now
+	}
+	if config.Transient == nil {
+		var isBusy func(error) bool
+		if provider, ok := config.Catalog.(sqliteDriverCatalog); ok {
+			if driver := provider.SQLiteDriver(); driver != nil {
+				isBusy = driver.IsBusy
+			}
+		}
+		config.Transient = VectorIndexTransientError(isBusy)
 	}
 	return &IndexWorker{mutate: config.Mutate, retryable: config.Retryable, transient: config.Transient, readVectorSet: config.ReadVectorSet, catalog: config.Catalog, owner: config.Owner,
 		buildLease: config.BuildLease, readerLease: config.ReaderLease,

@@ -50,6 +50,7 @@ type Store struct {
 	vectorSourceMu           sync.Mutex
 	vectorSourceMemos        map[string]vectorSourceMemo
 	vectorBackend            vectorStoreState
+	activeWriteTxs           sync.Map // *sql.Tx -> struct{}, active storageTx handles holding the single-writer lock.
 	photoHiddenNow           func() time.Time
 	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu    sync.Mutex
@@ -544,6 +545,19 @@ func (s *Store) withStorageTx(ctx context.Context, fn func(tx *sql.Tx) error) er
 	return s.storageTx(ctx, true, fn)
 }
 
+// isStorageWriterTx reports whether q is an active *sql.Tx created by
+// storageTx (which already holds the store's single-writer lock: s.writeDB on
+// SQLite or pg_advisory_xact_lock on PostgreSQL). Helpers inside such a
+// transaction must not open a nested storageTx/withBookkeepingTx.
+func (s *Store) isStorageWriterTx(q metadataQuerier) bool {
+	tx, ok := q.(*sql.Tx)
+	if !ok || tx == nil {
+		return false
+	}
+	_, held := s.activeWriteTxs.Load(tx)
+	return held
+}
+
 // withBookkeepingTx keeps search reader leases from waking embedding discovery.
 func (s *Store) withBookkeepingTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return s.storageTx(ctx, false, fn)
@@ -630,6 +644,8 @@ func (s *Store) storageTx(ctx context.Context, counts bool, fn func(tx *sql.Tx) 
 			return err
 		}
 	}
+	s.activeWriteTxs.Store(tx, struct{}{})
+	defer s.activeWriteTxs.Delete(tx)
 	if err := fn(tx); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
 			return fmt.Errorf("%w (rollback also failed: %w)", err, rbErr)

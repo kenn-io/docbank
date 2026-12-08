@@ -2261,13 +2261,8 @@ func kitMediaType(value string) bool {
 }
 
 func (service *Service) newVectorIndexWorker(readVectorSet func(context.Context, store.VectorIndexMember) ([]byte, error)) (*IndexWorker, error) {
-	var isSQLiteBusy func(error) bool
-	if driver := service.catalog.SQLiteDriver(); driver != nil {
-		isSQLiteBusy = driver.IsBusy
-	}
 	return NewIndexWorker(IndexWorkerConfig{Catalog: service.catalog,
 		ReadVectorSet: readVectorSet,
-		Transient:     VectorIndexTransientError(isSQLiteBusy),
 		Mutate:        service.gate.MutateContext, Owner: "embedded-index-worker", BuildLease: 5 * time.Minute,
 		ReaderLease: 5 * time.Minute, IdleDelay: time.Millisecond, Clock: service.clock})
 }

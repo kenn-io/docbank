@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -243,6 +244,23 @@ func checkPhotoReviewRetainedVectorsPostgres(t *testing.T) {
 	request.Decision = "current"
 	_, err = s.DecidePhotoStack(ctx, request)
 	require.NoError(t, err)
+
+	// Reopening readers inside decidePhotoStack's PostgreSQL write transaction
+	// after a concurrent image-index head replacement must not self-deadlock on
+	// the advisory writer lock.
+	staleReader, err := s.newPhotoStackVectorReader(ctx, s.db)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, staleReader.Close(ctx)) }()
+	replaced := publishVectorIndexForTest(t, s, index.space, time.Now().UTC().Add(500*time.Millisecond), vectorIndexPublish{
+		Owner: "photo-review-replacement", Rebuild: true, Vectors: vectors,
+	})
+	require.NotEqual(t, staleReader.heads[index.space], replaced.ID)
+	replaceReq := bestShotRequest(t, s, ids)
+	replaceReq.Decision = "all"
+	decideCtx, cancelDecide := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelDecide()
+	_, err = s.decidePhotoStack(decideCtx, replaceReq, staleReader)
+	require.NoError(t, err, "decidePhotoStack must reopen changed image heads inside its write transaction without deadlocking")
 	// An index that lost its vectors falls back to capture-time grouping,
 	// reports damaged integrity, and recovers vector grouping once rebuilt.
 	before, err := s.ActiveVectorIndexGeneration(ctx, index.space)
