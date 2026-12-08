@@ -567,10 +567,20 @@ func restoreBackupSnapshotWith(
 		restoreTargetCoordinator: coordinator,
 	}
 	defer func() {
-		if err := retainedCoordinator.Release(); err != nil {
-			retErr = errors.Join(retErr, NewError(http.StatusInternalServerError, "backup_failed",
-				fmt.Sprintf("releasing backup restore target coordination: %v", err)))
+		err := retainedCoordinator.Release()
+		if err == nil {
+			return
 		}
+		released := fmt.Errorf("releasing backup restore target coordination: %w", err)
+		problem := NewError(http.StatusInternalServerError, "backup_failed", released.Error())
+		if retErr != nil {
+			// One problem reaches the client, so it carries both failures.
+			restore := *backupProblem(retErr)
+			restore.Detail += "; " + released.Error()
+			problem = &restore
+		}
+		problem.cause = errors.Join(retErr, released)
+		retErr = problem
 	}()
 	result, err := run(ctx, repo, version.Version, backup.RestoreOptions{
 		SnapshotID: in.SnapshotID, TargetDir: target, Overwrite: true,

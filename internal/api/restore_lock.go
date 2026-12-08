@@ -91,5 +91,7 @@ func restoreTargetProblem(action string, err error) error {
 		errors.Is(err, backupapp.ErrRestoreTargetOverlap) {
 		return NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 	}
-	return NewError(http.StatusInternalServerError, "backup_failed", fmt.Sprintf("%s: %v", action, err))
+	problem := NewError(http.StatusInternalServerError, "backup_failed", fmt.Sprintf("%s: %v", action, err))
+	problem.cause = err
+	return problem
 }

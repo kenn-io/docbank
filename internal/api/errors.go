@@ -252,7 +252,9 @@ func FromStoreError(err error) error {
 			return NewError(m.status, m.code, err.Error())
 		}
 	}
-	return NewError(http.StatusInternalServerError, "internal", err.Error())
+	problem := NewError(http.StatusInternalServerError, "internal", err.Error())
+	problem.cause = err
+	return problem
 }
 
 // FromMaintenanceError preserves the commit boundary of a deferred physical

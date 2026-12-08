@@ -243,6 +243,14 @@ func (s PhotoCheckoutService) validateRootOverlap(ctx context.Context, destinati
 	return nil
 }
 
+// operationJobRuns reports whether the job of a durable operation runs after a
+// start attempt that returned err. Startup recovery can register the job of an
+// operation that a request has just stored. The job's name carries the
+// operation's ID, so that job is the request's own.
+func operationJobRuns(err error) bool {
+	return err == nil || errors.Is(err, jobs.ErrDuplicate)
+}
+
 func (s PhotoCheckoutService) Start(ctx context.Context, supervisor *jobs.Supervisor, c store.PhotoCheckout, root *os.Root) error {
 	err := s.start(supervisor, c, root, false)
 	if err != nil {
