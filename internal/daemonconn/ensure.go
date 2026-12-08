@@ -181,13 +181,17 @@ func newProvenClientForDial(
 	}
 	c := New("http://"+rec.Address, rec.Metadata[metaAPIKey])
 	c.hc = hc
-	c.pinned = &pinnedDaemon{record: rec}
+	c.pinned = &pinnedDaemon{record: rec, dial: dial}
 	ready = true
 	return c, nil
 }
 
-// pinnedDaemon is the runtime record whose ownership a connection proved.
-type pinnedDaemon struct{ record kitdaemon.RuntimeRecord }
+// pinnedDaemon is the runtime record whose ownership a connection proved, and
+// the dialer that reached it.
+type pinnedDaemon struct {
+	record kitdaemon.RuntimeRecord
+	dial   func(context.Context, string, string) (net.Conn, error)
+}
 
 // errTransferTransport reports a process whose default HTTP transport was replaced.
 var errTransferTransport = errors.New("default HTTP transport cannot be cloned")
@@ -199,7 +203,7 @@ var errTransferTransport = errors.New("default HTTP transport cannot be cloned")
 // close the result; the receiver is never reused or closed.
 func (c *Connection) TransferConnection(ctx context.Context) (*Connection, error) {
 	if c.pinned != nil {
-		return newProvenClientFor(ctx, c.pinned.record)
+		return newProvenClientForDial(ctx, c.pinned.record, c.pinned.dial)
 	}
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {

@@ -14,5 +14,17 @@ import (
 func (c *Connection) RecordMiss(ctx context.Context, receipt misslog.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	_, _ = c.API().RecordMiss(ctx, &apiclient.RecordMissRequestOptions{Body: &receipt})
+	receipts := c
+	if c.pinned != nil {
+		// A proven connection has one socket and never redials. A stalled
+		// receipt on it would hold up the caller's next request, and its
+		// deadline would close the socket for good, so it takes its own.
+		separate, err := c.TransferConnection(ctx)
+		if err != nil {
+			return
+		}
+		defer func() { _ = separate.Close() }()
+		receipts = separate
+	}
+	_, _ = receipts.API().RecordMiss(ctx, &apiclient.RecordMissRequestOptions{Body: &receipt})
 }
