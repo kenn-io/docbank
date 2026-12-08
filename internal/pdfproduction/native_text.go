@@ -750,12 +750,12 @@ func nativePageObjects(ctx context.Context, instance pdfium.Pdfium, page request
 				return nil, nil, nil, nil, boundsErr
 			}
 			if kind.Type == enums.FPDF_PAGEOBJ_PATH {
-				rule, ruleErr := nativeThinRule(instance, object.PageObject, quantized)
+				rule, ok, ruleErr := nativeThinRule(instance, object.PageObject, quantized)
 				if ruleErr != nil {
 					return nil, nil, nil, nil, ruleErr
 				}
-				if rule {
-					rules = append(rules, nativeRule{object: object.PageObject, bounds: quantized})
+				if ok {
+					rules = append(rules, rule)
 					continue
 				}
 			}
