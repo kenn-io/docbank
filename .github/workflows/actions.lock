@@ -12,16 +12,16 @@ workflows:
         - 'actions/setup-node@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'kenn-io/actions@main'
-        - 'kenn-io/kit@v0.63.0'
+        - 'kenn-io/kit@v0.66.0'
         - 'step-security/golangci-lint-action@v9.3.0'
     '.github/workflows/container.yml':
         - 'actions/checkout@v7.0.1'
         - 'kenn-io/actions@main'
-        - 'kenn-io/kit@v0.63.0'
+        - 'kenn-io/kit@v0.66.0'
     '.github/workflows/deploy-docs.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'
-        - 'kenn-io/kit@v0.63.0'
+        - 'kenn-io/kit@v0.66.0'
     '.github/workflows/render-pdf-image.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/render-pdf-pr.yml': []
@@ -30,13 +30,13 @@ workflows:
         - 'actions/setup-go@v7.0.0'
         - 'actions/setup-node@v7.1.0'
         - 'kenn-io/actions@main'
-        - 'kenn-io/kit@v0.63.0'
+        - 'kenn-io/kit@v0.66.0'
     '.github/workflows/sibling-pins.yml':
         - 'kenn-io/actions@main'
     '.github/workflows/workflow-validation.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
-        - 'kenn-io/kit@v0.63.0'
+        - 'kenn-io/kit@v0.66.0'
         - 'step-security/jactionlint@v2.2.0'
 dependencies:
     'actions/cache@v6.1.0':
@@ -78,9 +78,9 @@ dependencies:
             - 'actions/checkout@v7.0.1'
             - 'actions/setup-go@v7.0.0'
             - 'step-security/paths-filter@v4.0.3'
-    'kenn-io/kit@v0.63.0':
-        ref: 'v0.63.0'
-        commit: 'sha1-9052f573d748561c4a310a7c8c6a063ae4f6e7b9'
+    'kenn-io/kit@v0.66.0':
+        ref: 'v0.66.0'
+        commit: 'sha1-571221e461b57ab81dd34591201e818379418600'
         owner_id: 259885253
         repo_id: 1238000987
     'step-security/golangci-lint-action@v9.3.0':

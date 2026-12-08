@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/mcptoolname"
+	"go.kenn.io/kit/mcptoolschema"
 )
 
 func TestToolNames(t *testing.T) {
@@ -28,6 +29,14 @@ func TestToolNames(t *testing.T) {
 		AllowExportWrites: true, AllowReportWrites: true, AllowKataWrites: true,
 	})
 	require.NoError(t, mcptoolname.Check(t.Context(), server.sdk))
+}
+
+func TestToolSchemas(t *testing.T) {
+	server := NewServerWithOptions(ServerOptions{
+		AllowProcessing: true, AllowPackageWrites: true, AllowPhotoEdits: true,
+		AllowExportWrites: true, AllowReportWrites: true, AllowKataWrites: true,
+	})
+	require.NoError(t, mcptoolschema.Check(t.Context(), server.sdk))
 }
 
 const (

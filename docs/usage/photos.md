@@ -136,7 +136,7 @@ Rotation applies to the displayed photo in the grid, viewer, and album cover wit
 
 ## Browse in the web app
 
-To view your photos in the browser, run `docbank web` and choose **Photos** in the sidebar. **Library** opens at `/photos` with the newest captures first. In the sidebar, **System** opens **Disk use**, **Running now**, **Backups**, **Protected folders**, and **Search by meaning**.
+To view your photos in the browser, run `docbank web` and choose **Photos** in the sidebar. **Library** opens at `/photos` with the newest captures first. In the sidebar, **System** opens **Disk use**, **Running now**, and **Backups**, plus links to **Search by meaning** and **Protected folders** in **Settings** (opened from the gear icon in the header).
 
 If a photo has no readable capture date, Docbank places it in the month its file was last modified, provided Docbank recorded that time; the viewer then shows **File modified** and leaves **Captured** blank. Photos with neither date appear under **Undated**. On the right, the date rail lists years and months, including dates beyond the loaded grid, with no day choices. Hover over a year or month to see its photo count. As you scroll, Docbank loads more photos and reveals older years. When undated photos exist, the rail ends with "N undated", where N is the undated count. Choose **Load more** to continue from the same position when more results remain.
 

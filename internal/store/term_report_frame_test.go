@@ -137,6 +137,74 @@ func checkTermReportNativeTextProducesFrozenContentDate(t *testing.T, open func(
 	require.Equal(t, int64(1), result.Counts[0].Hits)
 }
 
+func checkTermReportUnconfiguredMatchesMigratedPlainText(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	text := "synthetic alpha. Document dated 2024-05-06."
+	plainHash := testSHA256([]byte(text))
+	plainNode, err := s.CreateFile(ctx, s.RootID(), "report.txt", plainHash, int64(len(text)), "text/plain")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+		BlobHash: plainHash, Extractor: legacyPlainTextExtractor,
+		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
+	}))
+	migration, err := s.MigrateLegacyPlainText(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, migration.LexicalGenerationID)
+
+	// Also publish an unrelated external-profile rendition in the same store to
+	// verify unconfigured reports match only migrated built-in plain text.
+	versions := seedRenditionCatalogVersions(t, s)
+	external := catalogProcessingProfile(t, false)
+	externalBuild := lexicalSearchBuild(s, external, testSHA256([]byte("external-alpha")), "alpha external")
+	require.NoError(t, s.StageRenditionBuild(ctx, externalBuild))
+	require.NoError(t, publishAttachmentForTest(t, s, RenditionAttachmentRecord{
+		ID: testSHA256([]byte("external-attachment")), VaultID: s.VaultID(),
+		ContentVersionID: versions[0], BuildID: externalBuild.ID, Profile: external,
+		AttachedAt: "2026-08-22T10:00:00.000000000Z",
+	}))
+
+	budget := report.NewBudget(8 << 20)
+	defer func() { _ = budget.Close() }()
+	svc := &ReportService{Source: s, Budget: budget}
+	frame, err := svc.Prepare(ctx, termFrameRequest())
+	require.NoError(t, err)
+	require.Equal(t, "rendition", frame.GenerationKind)
+	require.NotEmpty(t, frame.GenerationID)
+
+	byNode := make(map[int64]report.Member, len(frame.Members))
+	for _, member := range frame.Members {
+		byNode[member.Identity.NodeID] = member
+	}
+	plainMember, ok := byNode[plainNode.ID]
+	require.True(t, ok, "plain-text file missing from report frame")
+	require.Equal(t, []bool{true, false}, plainMember.RawMatches)
+	require.Equal(t, report.StateComplete, plainMember.Coverage.SearchState)
+	for nodeID, member := range byNode {
+		if nodeID == plainNode.ID {
+			continue
+		}
+		require.Equal(t, []bool{false, false}, member.RawMatches, "unconfigured report must not match external profile renditions")
+		require.Equal(t, "missing", member.Coverage.SearchState)
+	}
+
+	result, err := svc.Finalize(ctx, frame, nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), result.Counts[0].Hits)
+	require.Zero(t, result.Counts[1].Hits)
+	for _, member := range result.Frame.Members {
+		if member.Identity.NodeID == plainNode.ID {
+			require.Equal(t, "2024-05-06", member.Selection.Date)
+		}
+	}
+	packet, err := report.BuildBundle(ctx, budget, result)
+	require.NoError(t, err)
+	verification, err := report.VerifyBundle(ctx, budget, bytes.NewReader(packet), int64(len(packet)))
+	require.NoError(t, err)
+	require.True(t, verification.InternallyConsistent)
+}
+
 func TestTermReportPrepareReleasesNativeTextBudget(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

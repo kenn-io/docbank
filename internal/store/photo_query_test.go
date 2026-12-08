@@ -36,6 +36,48 @@ func browsePhotoPage(t *testing.T, s *Store, raw string) PhotoBrowsePage {
 	return page
 }
 
+func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	for _, camera := range []string{"Camera A", "Camera B"} {
+		node := browsePhotoNode(t, s, camera+".jpg", browseHash(camera), "image/jpeg")
+		browsePhotoMetadata(t, s, node, camera, photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)))
+	}
+	readDB := s.db
+	release := make(chan struct{})
+	close(release)
+	counts := 0
+	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
+		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
+			counts++
+		}
+	}})
+	defer func() {
+		require.NoError(t, s.db.Close())
+		s.db = readDB
+	}()
+	for _, tc := range []struct {
+		name, raw string
+		facets    []string
+		total     int64
+		counts    int
+	}{
+		{"matching facet", `{}`, []string{"camera"}, 2, 0},
+		{"zero matches", `{"text":"absent"}`, []string{"camera"}, 0, 0},
+		{"filtered facet", `{"filters":{"cameras":["Camera A"]}}`, []string{"camera"}, 1, 1},
+		{"another facet matches", `{"filters":{"cameras":["Camera A"]}}`, []string{"camera", "lens"}, 1, 0},
+		{"no facets", `{}`, nil, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			counts = 0
+			page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: tc.facets}, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.total, page.Total)
+			require.Equal(t, tc.counts, counts)
+		})
+	}
+}
+
 func TestPhotoBrowseReportsCompilerRelevanceAvailability(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
@@ -2070,6 +2112,13 @@ func checkPhotoFacetsCountSharedValuesOnce(t *testing.T, open func(*testing.T) *
 		want["lens"] = []SnapshotFacetValue{{Key: "Lens", Label: "Lens", Count: total}}
 		want["location"] = []SnapshotFacetValue{{Key: "Paris, Paris, France", Label: "Paris, Paris, France", Count: total - missingLocation}}
 		want["set"] = []SnapshotFacetValue{{Key: sets[0].ID, Label: "Live", Count: live}, {Key: sets[1].ID, Label: "Second", Count: 1}}
+		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}
+		for _, dimension := range []string{"camera", "set"} {
+			request.Facets = []string{dimension}
+			page, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err, dimension)
+			require.Equal(t, total, page.Total, dimension)
+		}
 		compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, raw))
 		dimensions := []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}
 		facets, err := materializePhotoFacets(t.Context(), s.db, compiled, "", CoverageSelection{}, dimensions, defaultSnapshotMaterializeOptions(), new(int64))

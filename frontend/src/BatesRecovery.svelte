@@ -192,7 +192,12 @@
                       label: "Bates range",
                       value: `${detail.receipt.pages[0]!.label}–${detail.receipt.pages.at(-1)!.label}`,
                     },
-                    { label: "PDF SHA-256", value: detail.receipt.blob_sha256, copy: true },
+                    {
+                      label: "PDF SHA-256",
+                      value: detail.receipt.blob_sha256,
+                      copy: true,
+                      wrap: true,
+                    },
                     { label: "Allocation", value: item.allocation_id, copy: true },
                   ]}
                 />

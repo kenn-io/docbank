@@ -4,7 +4,7 @@
   import { untrack } from "svelte";
   import { Disclosure, Button, Chip, Spinner } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
-  import CopyValue from "./CopyValue.svelte";
+  import { CopyValue } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
   import { readHistory, retryableHistoryError } from "./historyRead.js";
   import { type Node, type ProvenancePage } from "./generated/docbank.js";
@@ -129,15 +129,15 @@
                 {/if}
                 <div>
                   <dt>Import ID</dt>
-                  <dd><CopyValue value={fact.ingest_id} label="import ID" /></dd>
+                  <dd><CopyValue value={fact.ingest_id} label="import ID" wrap /></dd>
                 </div>
                 <div>
                   <dt>Record hash</dt>
-                  <dd><CopyValue value={fact.identity} label="record hash" /></dd>
+                  <dd><CopyValue value={fact.identity} wrap label="record hash" /></dd>
                 </div>
                 <div>
                   <dt>Document ID</dt>
-                  <dd><CopyValue value={String(fact.node_id)} label="document ID" /></dd>
+                  <dd><CopyValue value={String(fact.node_id)} label="document ID" wrap /></dd>
                 </div>
                 <div>
                   <dt>Source type</dt>
@@ -157,7 +157,7 @@
                   </div>{/if}
                 {#if fact.supersedes}<div>
                     <dt>Replaces</dt>
-                    <dd><CopyValue value={fact.supersedes} label="replaced record hash" /></dd>
+                    <dd><CopyValue value={fact.supersedes} wrap label="replaced record hash" /></dd>
                   </div>{/if}
               </dl>
             </Disclosure>

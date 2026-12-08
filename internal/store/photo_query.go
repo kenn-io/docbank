@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -246,7 +247,21 @@ func (s *Store) ListPhotoAssets(
 				return ErrInvalidPhotoCursor
 			}
 		}
-		if boundary == nil {
+		if boundary == nil && len(dimensions) > 0 {
+			page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, defaultSnapshotMaterializeOptions(), new(int64))
+			if err != nil {
+				return err
+			}
+		}
+		counted := false
+		for _, facet := range page.Facets {
+			if facet.Available && reflect.DeepEqual(compiled.Query.Filters, queryWithoutSnapshotFacet(compiled.Query, facet.Dimension).Filters) {
+				page.Total = *facet.Total
+				counted = true
+				break
+			}
+		}
+		if boundary == nil && !counted {
 			countScope := scope
 			if len(request.assetIDs) == 0 {
 				countCompiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: request.Hidden}).compile(ctx, request.Query, queryResolver{q: q, postgres: postgres})
@@ -266,14 +281,8 @@ func (s *Store) ListPhotoAssets(
 			if err := q.QueryRowContext(ctx, countSQL, countArgs...).Scan(&page.Total); err != nil {
 				return err
 			}
-		} else {
+		} else if boundary != nil {
 			page.Total = boundary.Total
-		}
-		if boundary == nil && len(dimensions) > 0 {
-			page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, defaultSnapshotMaterializeOptions(), new(int64))
-			if err != nil {
-				return err
-			}
 		}
 		if sortField == "relevance" {
 			page.Items, err = rankedPhotoRows(ctx, q, compiled, generation.ID, coverage, request.PageSize)

@@ -51,6 +51,7 @@ func actionTerminal(t *testing.T) *os.File {
 }
 
 func TestCLICompletedSearchAndContentActions(t *testing.T) {
+	withoutTimeLimit(t, &actionReportContext)
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv("CODEX_THREAD_ID", "")
 	terminal := actionTerminal(t)
@@ -306,6 +307,7 @@ func TestCLICompletedSearchAndContentActions(t *testing.T) {
 }
 
 func TestGetStagingFailureReportsOpen(t *testing.T) {
+	withoutTimeLimit(t, &actionReportContext)
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv("CODEX_THREAD_ID", "")
 	terminal := actionTerminal(t)
@@ -336,6 +338,7 @@ func TestGetStagingFailureReportsOpen(t *testing.T) {
 }
 
 func TestActionReportingStandardStreams(t *testing.T) {
+	withoutTimeLimit(t, &actionReportContext)
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv("CODEX_THREAD_ID", "")
 	terminal := actionTerminal(t)
@@ -405,6 +408,7 @@ func TestGetInvalidProgressDoesNotContactDaemon(t *testing.T) {
 }
 
 func TestFailureReportingIgnoresCancellation(t *testing.T) {
+	withoutTimeLimit(t, &actionReportContext)
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv("CODEX_THREAD_ID", "")
 	reports := make(chan string, 10)

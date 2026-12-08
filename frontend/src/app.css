@@ -261,9 +261,13 @@ body .app-shell .search-controls .kit-button--outline.kit-button--neutral {
 }
 
 .nav-item[aria-current="page"] {
-  background: var(--selected-list-bg);
+  background: var(--selected-list-bg, var(--bg-inset));
   color: var(--text-primary);
   font-weight: var(--font-weight-medium);
+}
+
+:root.dark .nav-item[aria-current="page"] {
+  background: var(--selected-list-bg, var(--bg-surface-hover));
 }
 
 .nav-item[aria-current="page"] svg {
@@ -470,7 +474,9 @@ body .app-shell .breadcrumbs .kit-menu__trigger:hover {
 }
 
 .browser .kit-table-wrapper {
+  border: 0;
   border-top: 1px solid var(--border-muted);
+  box-shadow: none;
 }
 
 body .app-shell .browser tbody td {

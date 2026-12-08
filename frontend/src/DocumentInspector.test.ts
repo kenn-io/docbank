@@ -78,7 +78,7 @@ it("opens folder protection from its actions and copies the command", async () =
   expect(menu.querySelectorAll('[role="menuitem"]')[1]?.textContent).toContain("Move to trash");
   await fireEvent.click(screen.getByRole("menuitem", { name: "Protect permanently…" }));
   expect(await screen.findByRole("dialog", { name: "Protect permanently" })).toBeTruthy();
-  await fireEvent.click(screen.getByRole("button", { name: "Copy protection command" }));
+  await fireEvent.click(screen.getByRole("button", { name: /^Copy protection command:/ }));
   expect(writeText).toHaveBeenCalledWith("docbank audit enable --node-id 42");
 });
 

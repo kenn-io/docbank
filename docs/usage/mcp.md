@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-13
+last_edited: 2026-12-07
 title: Model Context Protocol
 description: Connect a local MCP client to Docbank's read-mostly document tools through the daemon.
 ---
@@ -7,9 +7,11 @@ description: Connect a local MCP client to Docbank's read-mostly document tools 
 # Model Context Protocol
 
 Docbank provides a read-mostly Model Context Protocol (MCP) server for local
-agents. The server implements only MCP `2026-07-28` using the official Go SDK at
-`github.com/modelcontextprotocol/go-sdk` v1.8.0. It rejects older MCP versions
-and the legacy `initialize` flow; clients start with `server/discover`.
+agents, built on the official Go SDK at
+`github.com/modelcontextprotocol/go-sdk` v1.8.0. It supports MCP `2026-07-28`
+(`server/discover`) as well as the `initialize` handshake for `2025-11-25`,
+`2025-06-18`, `2025-03-26`, and `2024-11-05` clients (such as
+`@modelcontextprotocol/sdk` 1.x).
 
 Standalone MCP connects as a client to your selected vault's daemon. It
 discovers or starts that daemon the same way the CLI does and never opens
@@ -28,12 +30,12 @@ Unknown names return a tool error.
 ## Server identity
 
 Both stdio and HTTP clients receive Docbank's website and icon in
-`server/discover` metadata. The MCP icon depicts a document with a vault dial
-and is separate from the website favicon. Because it is an embedded 256×256 PNG
-data URI, clients can load it without an external request, though whether the
-icon appears depends on the client. Results from `tools/call` and
-`resources/read` repeat a compact server identity without embedding the image
-again.
+`server/discover` metadata and in `initialize` `serverInfo`. The MCP icon
+depicts a document with a vault dial and is separate from the website favicon.
+Because it is an embedded 256×256 PNG data URI, clients can load it without an
+external request, though whether the icon appears depends on the client. Under
+`2026-07-28`, results from `tools/call` and `resources/read` repeat a compact
+server identity without embedding the image again.
 
 Standalone and daemon-hosted MCP HTTP listeners also serve that PNG at
 `/icon.png` and `/favicon.ico`. Those public image routes accept GET and HEAD
@@ -81,11 +83,10 @@ The printed snippet uses Docbank's absolute launch path, preserving
 package-manager symlinks, along with your selected vault's canonical
 `DOCBANK_HOME`. All six `--allow-*` flags carry through to stdio arguments.
 Printing creates no vault, starts no daemon, and leaves client files untouched.
-Your client still needs support for MCP `2026-07-28` and `server/discover`;
-configuration alone cannot add protocol support.
 
-Tested clients are Claude Code 2.1.301 and Codex 0.164.0. The Codex snippet
-includes this command to persist MCP protocol support in `config.toml` for
+Tested clients include Claude Code 2.1.301, Codex 0.164.0, and
+`@modelcontextprotocol/sdk` 1.x clients using `2025-11-25`. The Codex snippet
+includes this command to opt Codex into MCP `2026-07-28` in `config.toml` for
 either transport:
 
 ```bash
@@ -239,9 +240,17 @@ authentication. The
 [container guide](containers.md#run-mcp-in-the-same-container) shows how to
 enable the daemon-hosted listener in the stock image.
 
-## Exact protocol contract
+## Protocol contract
 
-Every request carries these two metadata fields:
+Docbank supports MCP `2026-07-28` (preferred) and the legacy `initialize`
+protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`.
+Every version serves the same fixed tool and resource catalog over stdio and
+over the same stateless, POST-only HTTP endpoint.
+
+### MCP `2026-07-28`
+
+Clients start with `server/discover`, which lists all supported versions newest
+first, and send these two metadata fields on every call:
 
 ```json
 {
@@ -252,7 +261,7 @@ Every request carries these two metadata fields:
 }
 ```
 
-Every HTTP request also carries:
+Every `2026-07-28` HTTP request also carries:
 
 - `Content-Type: application/json`
 - An `Accept` value that permits both `application/json` and `text/event-stream`
@@ -263,18 +272,29 @@ Every HTTP request also carries:
 
 Missing or mismatched protocol headers return HTTP 400 with `HeaderMismatch`,
 and an unknown JSON-RPC method over HTTP returns HTTP 404 with JSON-RPC
-`-32601`. `initialize`, missing protocol metadata, and every other protocol
-version return the supported-version error and identify only `2026-07-28`.
-Successful results include Docbank server information.
+`-32601`. An unsupported `>= 2026-07-28` version returns the supported-version
+error (`-32022`) listing Docbank's supported versions. Successful results
+include Docbank server information.
 
-`server/discover` advertises only the tools and resources capabilities. The
-catalog is fixed when the process starts, so there are no list-change
-notifications, and these operations do not emit progress tokens. Cancellation
-still works even though `server/discover` does not advertise it: stdio uses
-`notifications/cancelled`, and for ordinary HTTP request/response calls,
-aborting or closing the request cancels its in-flight handler work while normal
-responses return JSON. Notification-only requests can instead return HTTP 202
-with no body. `subscriptions/listen` uses SSE, though Docbank advertises no
+### Legacy `initialize` clients (`2025-11-25` and earlier)
+
+Clients using `initialize` (including `@modelcontextprotocol/sdk` 1.x) negotiate
+their requested version when supported, or fall back to `2025-11-25` per the MCP
+lifecycle specification, then send `notifications/initialized` before listing or
+calling tools. Over HTTP, each POST carries `Content-Type: application/json` and
+an `Accept` header permitting both `application/json` and `text/event-stream`,
+and post-initialize requests carry `Mcp-Protocol-Version` (for example,
+`2025-11-25`) without `Mcp-Method`, `Mcp-Name`, or session headers. Unsupported
+legacy `Mcp-Protocol-Version` headers return HTTP 400.
+
+Both `server/discover` and `initialize` advertise only the tools and resources
+capabilities. The catalog is fixed when the process starts, so there are no
+list-change notifications, and these operations do not emit progress tokens.
+Cancellation still works even though discovery does not advertise it: stdio uses
+`notifications/cancelled`, and for ordinary `2026-07-28` HTTP request/response
+calls, aborting or closing the request cancels its in-flight handler work while
+normal responses return JSON. Notification-only requests can instead return HTTP
+202 with no body. `subscriptions/listen` uses SSE, though Docbank advertises no
 subscriptions; a call with an empty notification selection acknowledges the
 request and completes immediately.
 
