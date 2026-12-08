@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -51,11 +54,14 @@ are deleted. The command prints only counts.`}
 // exportMissLog pages through retained receipts, writes the reviewed ones to
 // a private stage, and publishes it only after every page succeeds.
 func exportMissLog(cmd *cobra.Command, raw string, begin func(io.Writer) (func([]misslog.ReviewedExample) error, error)) (retErr error) {
+	// An interrupt cancels the export and still removes the private stage.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	destination, err := prepareNewDestination("miss log export destination", raw)
 	if err != nil {
 		return err
 	}
-	c, err := daemonconn.Ensure(cmd.Context())
+	c, err := daemonconn.Ensure(ctx)
 	if err != nil {
 		return err
 	}
@@ -68,11 +74,11 @@ func exportMissLog(cmd *cobra.Command, raw string, begin func(io.Writer) (func([
 	if err != nil {
 		return err
 	}
-	exported, skipped, err := writeReviewedMisses(cmd.Context(), c, write)
+	exported, skipped, err := writeReviewedMisses(ctx, c, write)
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(stage.File.Sync(), stage.File.Close()); err != nil {
+	if err := errors.Join(stage.File.Sync(), stage.File.Close(), ctx.Err()); err != nil {
 		return err
 	}
 	if _, err := filepublish.Publish(stage.Path(), destination, false); err != nil {
@@ -86,25 +92,22 @@ func exportMissLog(cmd *cobra.Command, raw string, begin func(io.Writer) (func([
 	return nil
 }
 
-// writeReviewedMisses follows list pages to the end. A receipt that appears
-// twice because a new miss shifted the pages is written once.
+// writeReviewedMisses follows list pages to the end. Each page continues from
+// the previous page's cursor, so deletions during the export never shift a
+// later receipt out of view.
 func writeReviewedMisses(ctx context.Context, c *daemonconn.Connection, write func([]misslog.ReviewedExample) error) (int, map[string]int, error) {
 	skipped := map[string]int{}
-	seen := map[string]bool{}
 	targets := map[int64]string{} // Node ID to current version, or "" when unavailable.
 	exported := 0
-	for offset := 0; ; offset += missLogExportPageSize {
+	before := ""
+	for {
 		page, err := c.API().ListMissLog(ctx, &apiclient.ListMissLogRequestOptions{Query: &apiclient.ListMissLogQuery{
-			Limit: new(int64(missLogExportPageSize)), Offset: new(int64(offset))}})
+			Limit: new(int64(missLogExportPageSize)), Before: &before}})
 		if err != nil {
 			return 0, nil, err
 		}
 		examples := []misslog.ReviewedExample{}
 		for _, receipt := range page.Items {
-			if seen[receipt.ID] {
-				continue
-			}
-			seen[receipt.ID] = true
 			example, reason := misslog.ReviewedExampleFor(receipt)
 			if reason == "" && example.Expected != nil {
 				reason, err = expectedTargetSkip(ctx, c, targets, *example.Expected)
@@ -122,9 +125,10 @@ func writeReviewedMisses(ctx context.Context, c *daemonconn.Connection, write fu
 			return 0, nil, err
 		}
 		exported += len(examples)
-		if len(page.Items) < missLogExportPageSize {
+		if page.NextBefore == "" {
 			return exported, skipped, nil
 		}
+		before = page.NextBefore
 	}
 }
 

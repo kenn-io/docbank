@@ -321,3 +321,29 @@ func TestZeroBoundsUseDefaults(t *testing.T) {
 		require.Empty(t, rows)
 	})
 }
+
+func TestListBeforeContinuesAfterDeletion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		cfg := config.Default().MissLog
+		cfg.Enabled = true
+		svc := New(t.Context(), root, "synthetic-vault", cfg, nil)
+		for _, query := range []string{"first", "second", "third", "fourth"} {
+			svc.Record(t.Context(), Request{Query: query})
+			time.Sleep(time.Second)
+		}
+		page, next, err := svc.ListBefore(t.Context(), 2, 0, "")
+		require.NoError(t, err)
+		require.Equal(t, []string{"fourth", "third"}, []string{page[0].Query, page[1].Query})
+		require.NotEmpty(t, next)
+		// Deleting a receipt already read leaves the next page unchanged.
+		require.NoError(t, svc.Delete(t.Context(), page[0].ID))
+		page, next, err = svc.ListBefore(t.Context(), 2, 0, next)
+		require.NoError(t, err)
+		require.Equal(t, []string{"second", "first"}, []string{page[0].Query, page[1].Query})
+		page, next, err = svc.ListBefore(t.Context(), 2, 0, next)
+		require.NoError(t, err)
+		require.Empty(t, page)
+		require.Empty(t, next)
+	})
+}

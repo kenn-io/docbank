@@ -188,19 +188,32 @@ func (s *Service) prune(ctx context.Context, now time.Time) error {
 
 // List returns visible receipts newest first, including retained records when disabled.
 func (s *Service) List(ctx context.Context, limit, offset int) ([]Receipt, error) {
+	items, _, err := s.ListBefore(ctx, limit, offset, "")
+	return items, err
+}
+
+// ListBefore is List starting after the cursor of an earlier page, so
+// deleting a receipt already read never shifts a later one out of the page.
+// The returned cursor is empty once the page was the last.
+func (s *Service) ListBefore(ctx context.Context, limit, offset int, before string) ([]Receipt, string, error) {
 	items := []Receipt{}
 	if s == nil {
-		return items, nil
+		return items, "", nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cutoff := time.Now().UTC().AddDate(0, 0, -s.config.RetentionDays).Format(fileTimeLayout)
+	last := ""
 	for i := len(s.files) - 1; i >= 0 && len(items) < limit; i-- {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if s.files[i] < cutoff {
 			break
+		}
+		cursor := strings.TrimSuffix(s.files[i], ".json")
+		if before != "" && cursor >= before {
+			continue
 		}
 		if offset > 0 {
 			offset--
@@ -212,15 +225,19 @@ func (s *Service) List(ctx context.Context, limit, offset int) ([]Receipt, error
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		receipt, err := decodeReceipt(data)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		items = append(items, receipt)
+		last = cursor
 	}
-	return items, nil
+	if len(items) < limit {
+		last = ""
+	}
+	return items, last, nil
 }
 
 // Delete removes the receipt whose ID matches the request.

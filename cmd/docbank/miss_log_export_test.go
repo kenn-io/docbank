@@ -49,27 +49,42 @@ func exportFixture() []misslog.Receipt {
 	)
 }
 
-// serveExportFixture serves receipts in pages. beforePage runs before each
-// page and fails it by returning false.
-func serveExportFixture(t *testing.T, receipts []misslog.Receipt, beforePage func(offset int) bool) {
+// serveExportFixture serves receipts in pages, continuing from a cursor as
+// the daemon does. beforePage runs before each numbered page, can change the
+// stored receipts, and fails the page by returning false.
+func serveExportFixture(t *testing.T, receipts []misslog.Receipt, beforePage func(page int, receipts *[]misslog.Receipt) bool) {
 	t.Helper()
 	nodes := map[string]api.Node{
 		"7":  {ID: 7, Kind: "file", CurrentVersionID: exportVersionOne, Path: "/synthetic/positive.txt"},
 		"8":  {ID: 8, Kind: "file", CurrentVersionID: exportVersionTwo, Path: "/synthetic/changed.txt"},
 		"10": {ID: 10, Kind: "file", CurrentVersionID: exportVersionOne, TrashedAt: "2026-01-01T00:00:00Z"},
 	}
+	cursors := map[string]string{} // Receipt ID to a cursor that sorts newest last.
+	for i, receipt := range receipts {
+		cursors[receipt.ID] = fmt.Sprintf("%06d", len(receipts)-i)
+	}
+	pages := 0
 	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/miss-log":
 			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-			if beforePage != nil && !beforePage(offset) {
+			before := r.URL.Query().Get("before")
+			if beforePage != nil && !beforePage(pages, &receipts) {
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = w.Write([]byte(`{"status":500,"code":"miss_log_unavailable","detail":"miss log operation failed"}`))
 				return
 			}
-			page := api.MissLogPage{Items: receipts[min(offset, len(receipts)):min(offset+limit, len(receipts))], Limit: limit, Offset: offset}
+			pages++
+			page := api.MissLogPage{Items: []misslog.Receipt{}, Limit: limit}
+			for _, receipt := range receipts {
+				if len(page.Items) < limit && (before == "" || cursors[receipt.ID] < before) {
+					page.Items = append(page.Items, receipt)
+				}
+			}
+			if len(page.Items) == limit {
+				page.NextBefore = cursors[page.Items[limit-1].ID]
+			}
 			assert.NoError(t, json.MarshalWrite(w, page))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/nodes/"):
 			node, ok := nodes[strings.TrimPrefix(r.URL.Path, "/api/v1/nodes/")]
@@ -95,7 +110,13 @@ skipped unlabeled: 120
 `
 
 func TestMissLogExportEvalCSV(t *testing.T) {
-	serveExportFixture(t, exportFixture(), nil)
+	// Deleting a receipt the export already read hides no later receipt.
+	serveExportFixture(t, exportFixture(), func(page int, receipts *[]misslog.Receipt) bool {
+		if page == 1 {
+			*receipts = (*receipts)[1:]
+		}
+		return true
+	})
 	target := filepath.Join(t.TempDir(), "reviewed.csv")
 	out, err := runCLI(t, "miss-log", "export", "eval", target)
 	require.NoError(t, err, out)
@@ -157,7 +178,7 @@ func TestMissLogExportNeverLeavesPartialFiles(t *testing.T) {
 	directory := t.TempDir()
 	target := filepath.Join(directory, "reviewed.csv")
 	existing := []byte("synthetic existing file")
-	serveExportFixture(t, exportFixture(), func(offset int) bool { return offset != 100 })
+	serveExportFixture(t, exportFixture(), func(page int, _ *[]misslog.Receipt) bool { return page != 1 })
 	out, err := runCLI(t, "miss-log", "export", "eval", target)
 	require.Error(t, err, out)
 	require.NotContains(t, out, "synthetic")
@@ -166,8 +187,8 @@ func TestMissLogExportNeverLeavesPartialFiles(t *testing.T) {
 	require.Empty(t, entries, "a later-page failure publishes nothing and removes its stage")
 
 	race := filepath.Join(directory, "raced.csv")
-	serveExportFixture(t, exportFixture(), func(offset int) bool {
-		if offset == 100 {
+	serveExportFixture(t, exportFixture(), func(page int, _ *[]misslog.Receipt) bool {
+		if page == 1 {
 			assert.NoError(t, os.WriteFile(race, existing, 0o600))
 		}
 		return true

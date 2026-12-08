@@ -20,6 +20,8 @@ type MissLogPage struct {
 	Items  []misslog.Receipt `json:"items"`
 	Limit  int               `json:"limit"`
 	Offset int               `json:"offset"`
+	// NextBefore continues after this page; empty after the last page.
+	NextBefore string `json:"next_before,omitempty" maxLength:"128"`
 }
 
 // MissLogLabelRequest replaces a miss's label. The daemon pins the expected
@@ -58,14 +60,15 @@ func registerMissLogRoutes(api huma.API, d Deps) {
 		Body         MissLogPage
 	}
 	huma.Register(api, huma.Operation{OperationID: "listMissLog", Method: http.MethodGet, Path: "/api/v1/miss-log", Summary: "List private search misses (operator only)"}, func(ctx context.Context, in *struct {
-		Limit  int `query:"limit" default:"20" minimum:"1" maximum:"100"`
-		Offset int `query:"offset" default:"0" minimum:"0"`
+		Limit  int    `query:"limit" default:"20" minimum:"1" maximum:"100"`
+		Offset int    `query:"offset" default:"0" minimum:"0"`
+		Before string `query:"before" maxLength:"128" doc:"next_before from the previous page"`
 	}) (*pageOutput, error) {
-		items, err := d.MissLog.List(ctx, in.Limit, in.Offset)
+		items, next, err := d.MissLog.ListBefore(ctx, in.Limit, in.Offset, in.Before)
 		if err != nil {
 			return nil, missLogFailure()
 		}
-		page := MissLogPage{Items: items, Limit: in.Limit, Offset: in.Offset}
+		page := MissLogPage{Items: items, Limit: in.Limit, Offset: in.Offset, NextBefore: next}
 		return &pageOutput{CacheControl: missLogCacheControlNoStore, Body: page}, nil
 	})
 	huma.Register(api, huma.Operation{OperationID: "deleteMissLogRecord", Method: http.MethodDelete, Path: "/api/v1/miss-log/{id}", Summary: "Delete one private search miss (operator only)"}, func(ctx context.Context, in *struct {
