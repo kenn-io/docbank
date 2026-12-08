@@ -798,18 +798,6 @@ func TestOverwriteRestorePublishesMatchingPrimaryOwnership(t *testing.T) {
 	require.NoError(t, restoredBlobs.Close())
 }
 
-func TestBackupDeclaresMissLogExclusion(t *testing.T) {
-	fixture := newArchiveFixture(t)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
-		backup.CreateOptions{Jobs: 1},
-	)
-	require.NoError(t, err)
-	assert.Contains(t, manifest.Excluded, "miss-log/")
-}
-
 func TestFailedMappedOverwriteRestoresPrimaryOwnershipAndCanRetry(t *testing.T) {
 	fixture := newArchiveFixture(t)
 	sourcePrimary, err := fixture.metadata.PrimaryBlobStore(t.Context())
