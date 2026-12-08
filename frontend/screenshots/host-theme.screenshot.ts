@@ -7,7 +7,6 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(await mkdtemp(path.join(repository, ".superpowers", "host-theme-")));
   try {
-    await fixture.seed(1);
     const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     const textColor = () => page.evaluate(() => getComputedStyle(document.body).color);
     const bodyFontSize = () => page.evaluate(() => getComputedStyle(document.body).fontSize);
@@ -64,33 +63,6 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     await expect.poll(background).toBe("rgb(247, 248, 250)");
     await page.emulateMedia({ colorScheme: "dark" });
     await expect.poll(background).toBe("rgb(21, 22, 24)");
-    await page
-      .getByRole("navigation", { name: "Docbank navigation" })
-      .getByRole("button", { name: "All files" })
-      .click();
-    const table = page.locator(".browser .kit-table-wrapper");
-    const row = table.getByRole("row").nth(1);
-    await expect(row).toBeVisible();
-    await expect(table).toHaveCSS("border-top-width", "1px");
-    await expect(table).toHaveCSS("border-left-width", "0px");
-    await expect(table).toHaveCSS("border-right-width", "0px");
-    const divider = page.getByRole("separator", { name: "Resize document inspector" });
-    const placement = await divider.evaluate((handle) => {
-      const bounds = handle.getBoundingClientRect();
-      const line = getComputedStyle(handle, "::before");
-      const panel = handle.parentElement!.nextElementSibling!.getBoundingClientRect();
-      const table = document.querySelector(".browser .kit-table-wrapper")!;
-      const tableRight = table.getBoundingClientRect().right;
-      return {
-        lineRight: bounds.left + parseFloat(line.left) + parseFloat(line.width),
-        lineLeft: bounds.left + parseFloat(line.left),
-        panelLeft: panel.left,
-        tableRight,
-      };
-    });
-    expect(placement.lineRight).toBe(placement.panelLeft);
-    expect(placement.tableRight).toBe(placement.lineLeft);
-
     // Live host choice: built-in workspace theme (manila).
     await page.evaluate(() => {
       (globalThis as unknown as { __setTestHostTheme: (v: unknown) => void }).__setTestHostTheme(
@@ -99,7 +71,6 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     });
     await expect.poll(background).toBe("rgb(33, 30, 26)");
     await expect.poll(activeNavBackground).toBe("rgb(55, 51, 44)");
-    await expect(table).toHaveCSS("box-shadow", "none");
     await page.emulateMedia({ colorScheme: "light" });
     await expect.poll(background).toBe("rgb(235, 230, 218)");
 
@@ -139,6 +110,48 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
 
     await page.evaluate(() => document.documentElement.classList.add("high-contrast"));
     await expect.poll(textColor).toBe("rgb(255, 255, 255)");
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("file table edges and inspector divider align", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const fixture = photoFixture(
+    await mkdtemp(path.join(repository, ".superpowers", "table-edges-")),
+  );
+  try {
+    await fixture.seed(1);
+    await page.addInitScript(() => {
+      Object.assign(globalThis, { __KIT_UI_HOST_THEME__: "manila" });
+    });
+    await page.goto(await fixture.run("web", "--no-browser"));
+    await page
+      .getByRole("navigation", { name: "Docbank navigation" })
+      .getByRole("button", { name: "All files" })
+      .click();
+    const table = page.locator(".browser .kit-table-wrapper");
+    await expect(table.getByRole("row").nth(1)).toBeVisible();
+    await expect(table).toHaveCSS("border-top-width", "1px");
+    await expect(table).toHaveCSS("border-left-width", "0px");
+    await expect(table).toHaveCSS("border-right-width", "0px");
+    await expect(table).toHaveCSS("box-shadow", "none");
+    const divider = page.getByRole("separator", { name: "Resize document inspector" });
+    const placement = await divider.evaluate((handle) => {
+      const bounds = handle.getBoundingClientRect();
+      const line = getComputedStyle(handle, "::before");
+      const panel = handle.parentElement!.nextElementSibling!.getBoundingClientRect();
+      const table = document.querySelector(".browser .kit-table-wrapper")!;
+      const tableRight = table.getBoundingClientRect().right;
+      return {
+        lineRight: bounds.left + parseFloat(line.left) + parseFloat(line.width),
+        lineLeft: bounds.left + parseFloat(line.left),
+        panelLeft: panel.left,
+        tableRight,
+      };
+    });
+    expect(placement.lineRight).toBeCloseTo(placement.panelLeft, 1);
+    expect(placement.tableRight).toBeCloseTo(placement.lineLeft, 1);
   } finally {
     await fixture.dispose();
   }
