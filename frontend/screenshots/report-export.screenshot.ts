@@ -189,12 +189,6 @@ test("qualifies selected reports and original exports under a mount", async ({ p
             "blank line above document ID",
           ).toBeLessThanOrEqual(4);
         }
-        if (width === 320 && process.env.DOCBANK_LONG_PATH_CAPTURE) {
-          await entry.screenshot({
-            path: process.env.DOCBANK_LONG_PATH_CAPTURE,
-            animations: "disabled",
-          });
-        }
       }
       await provenance.getByRole("button", { name: "Close provenance" }).click();
       await page.setViewportSize({ width: 1440, height: 960 });
