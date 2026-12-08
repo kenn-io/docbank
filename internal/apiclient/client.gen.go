@@ -6379,6 +6379,53 @@ func (c *Client) DeleteMissLogRecord(ctx context.Context, options *DeleteMissLog
 	return responseParser(ctx, resp)
 }
 
+// LabelMissLogRecord Replace the label of one private search miss (operator only)
+func (c *Client) LabelMissLogRecord(ctx context.Context, options *LabelMissLogRecordRequestOptions, reqEditors ...runtime.RequestEditorFn) (*LabelMissLogRecordResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/miss-log/{id}/label",
+		Method:      "PUT",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*LabelMissLogRecordResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(LabelMissLogRecordResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "LabelMissLogRecordResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[LabelMissLogRecordErrorResponse](resp, "LabelMissLogRecordErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/miss-log/{id}/label")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // CreateNode Create a directory
 func (c *Client) CreateNode(ctx context.Context, options *CreateNodeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateNodeResponse, error) {
 	var err error
@@ -21722,6 +21769,41 @@ func (o *DeleteMissLogRecordRequestOptions) GetHeader() (map[string]string, erro
 	return nil, nil
 }
 
+// LabelMissLogRecordRequestOptions is the options needed to make a request to LabelMissLogRecord.
+type LabelMissLogRecordRequestOptions struct {
+	PathParams *LabelMissLogRecordPath
+	Body       *LabelMissLogRecordBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *LabelMissLogRecordRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *LabelMissLogRecordRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *LabelMissLogRecordRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *LabelMissLogRecordRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // CreateNodeRequestOptions is the options needed to make a request to CreateNode.
 type CreateNodeRequestOptions struct {
 	Body *CreateNodeBody
@@ -29714,6 +29796,10 @@ type DeleteMissLogRecordPath struct {
 	ID string `json:"id"`
 }
 
+type LabelMissLogRecordPath struct {
+	ID string `json:"id"`
+}
+
 type GetNodePath struct {
 	ID int64 `json:"id"`
 }
@@ -30344,6 +30430,8 @@ type ImportMediaArtifactBody struct {
 type RetryMediaSourceBody = MediaRetryBody
 
 type RecordMissBody = MissLogRequest
+
+type LabelMissLogRecordBody = MissLogLabelRequest
 
 type CreateNodeBody = CreateNodeRequest
 
@@ -31628,6 +31716,10 @@ type ListMissLogErrorResponse = Error
 type RecordMissErrorResponse = Error
 
 type DeleteMissLogRecordErrorResponse = Error
+
+type LabelMissLogRecordResponse = misslog.Label
+
+type LabelMissLogRecordErrorResponse = Error
 
 type CreateNodeResponse = api.Node
 
@@ -33547,6 +33639,12 @@ type Member = bundle.Member
 type MergePersonRequest = api.MergePersonRequest
 
 type Message = mailbox.Message
+
+type MissLogExpectedDocument = misslog.ExpectedDocument
+
+type MissLogLabel = misslog.Label
+
+type MissLogLabelRequest = api.MissLogLabelRequest
 
 type MissLogPage = api.MissLogPage
 

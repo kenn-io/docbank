@@ -4535,6 +4535,43 @@ export interface Message {
   start: number;
 }
 
+export interface MissLogExpectedDocument {
+  content_version_id: string;
+  /** @minimum 1 */
+  node_id: number;
+}
+
+export type MissLogLabelVerdict = typeof MissLogLabelVerdict[keyof typeof MissLogLabelVerdict];
+
+
+export const MissLogLabelVerdict = {
+  missing: 'missing',
+  none_in_vault: 'none_in_vault',
+} as const;
+
+export interface MissLogLabel {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  expected?: MissLogExpectedDocument;
+  verdict: MissLogLabelVerdict;
+}
+
+export type MissLogLabelRequestVerdict = typeof MissLogLabelRequestVerdict[keyof typeof MissLogLabelRequestVerdict];
+
+
+export const MissLogLabelRequestVerdict = {
+  missing: 'missing',
+  none_in_vault: 'none_in_vault',
+} as const;
+
+export interface MissLogLabelRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @minimum 1 */
+  expected_node_id?: number;
+  verdict: MissLogLabelRequestVerdict;
+}
+
 export type MissLogReceiptActualMode = typeof MissLogReceiptActualMode[keyof typeof MissLogReceiptActualMode];
 
 
@@ -4577,6 +4614,7 @@ export interface MissLogReceipt {
   fence_fingerprint?: string;
   filters?: MissLogReceiptFilters;
   id: string;
+  label?: MissLogLabel;
   /** @maxLength 128 */
   profile?: string;
   /** @maxLength 32768 */
@@ -15762,6 +15800,45 @@ export const deleteMissLogRecord = async (id: string, options?: Parameters<typeo
     method: 'DELETE'
 
 
+  }
+);}
+
+
+
+export const getLabelMissLogRecordUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/miss-log/${encodeURIComponent(String(id))}/label`
+}
+
+/**
+ * @summary Replace the label of one private search miss (operator only)
+ */
+export const labelMissLogRecord = async (id: string,
+    missLogLabelRequest: MissLogLabelRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<MissLogLabel> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<MissLogLabel>(getLabelMissLogRecordUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(missLogLabelRequest)
   }
 );}
 
