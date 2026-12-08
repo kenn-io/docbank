@@ -60,6 +60,42 @@ func TestVaultCloseNamesAWorkerThatOutlivesItsDeadlineAndKeepsTheVault(t *testin
 	})
 }
 
+// A host may drop a vault whose Close ran out of time. The garbage collector
+// closes files that nothing refers to, and that must not release the vault's
+// locks while the worker that outlived the deadline still runs.
+func TestVaultDroppedAfterAnUnfinishedCloseKeepsItsLocks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("an unfinished close keeps the vault's files open until the process exits, so the test directory cannot be removed")
+	}
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		vault, err := New(t.Context(), Config{Root: root})
+		require.NoError(t, err)
+		release := make(chan struct{})
+		vault.startProcessingWorker(t.Context(), "synthetic.stuck", func(context.Context) error {
+			// The worker ignores its canceled context.
+			<-release
+			return nil
+		})
+		require.ErrorIs(t, vault.Close(), ErrCloseIncomplete)
+		catalog := vault.metadata
+		vault = nil //nolint:wastedassign // drops the host's last reference to the vault
+
+		for range 20 {
+			runtime.GC()
+			runtime.Gosched()
+			_, err := New(t.Context(), Config{Root: root})
+			require.ErrorIs(t, err, ErrVaultLocked, "another owner took the vault while a worker was still running")
+		}
+
+		// The process would exit here. Let the worker return and close the
+		// catalog the unfinished close left open, so the bubble can end.
+		close(release)
+		require.NoError(t, catalog.Close())
+	})
+}
+
 func TestVaultCloseReportsAWorkerPanicWithItsStack(t *testing.T) {
 	t.Parallel()
 	vault, err := New(t.Context(), Config{Root: t.TempDir()})

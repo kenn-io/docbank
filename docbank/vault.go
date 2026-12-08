@@ -323,8 +323,26 @@ func (v *Vault) Close() error {
 	// alone does not say: a stop that ran past it can have finished every step.
 	if _, err := v.root.Stat("."); !errors.Is(err, os.ErrClosed) {
 		v.closeErr = fmt.Errorf("%w: %w", ErrCloseIncomplete, v.closeErr)
+		unfinishedCloses.keep(v)
 	}
 	return v.closeErr
+}
+
+// unfinishedCloses keeps every vault whose Close ran out of time reachable
+// until the process exits. The garbage collector closes a file that nothing
+// refers to, and the hierarchy lock is such a file: a host that dropped the
+// vault would otherwise release its locks under the work that is still running.
+var unfinishedCloses unfinishedVaults
+
+type unfinishedVaults struct {
+	mu     sync.Mutex
+	vaults []*Vault
+}
+
+func (u *unfinishedVaults) keep(v *Vault) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.vaults = append(u.vaults, v)
 }
 
 // SQLiteDriver reports the adapter selected for this vault. PostgreSQL vaults
