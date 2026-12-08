@@ -240,6 +240,9 @@ are accepted when the font's own text for the glyph spells the same letters.
 Font-mapped ligatures (`ff`, `fi`, `fl`, `ffi`, `ffl`, `st`) in LaTeX and
 LibreOffice PDFs are also accepted without `/ActualText`, and page boxes with
 extra decimal precision (such as LibreOffice A4 exports) pass admission.
+Table borders and horizontal rules drawn as thin horizontal or vertical lines
+no longer need a whole-page mask, so you can mask single words in LibreOffice
+and LaTeX documents that contain tables.
 
 The entire PDF must fit within 64 MiB and 16 pages. Retained evidence is capped
 at 8 MiB and the full result at 15 MiB. Preparation work has a 60-second request
