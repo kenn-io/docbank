@@ -142,10 +142,11 @@ later are within the
 - Keep `docbank daemon start` and `docbank daemon run` responsive on large or
   upgraded vaults: during a schema upgrade, the daemon binds its listener and
   publishes its runtime record immediately behind a startup handler while
-  `maintenance:schema-upgrade` runs, and on every start, non-hinted SQLite
-  index builds, legacy plain-text migration, batched photo metadata refresh,
-  and external tool probes (`probe:email-pdf`, `probe:page-runtime`) run in
-  supervised background jobs after readiness.
+  `maintenance:schema-upgrade` runs. On every start, optional external tool
+  probes (`probe:email-pdf`, `probe:page-runtime`) launch asynchronously during
+  vault initialization without blocking readiness, and non-hinted SQLite index
+  builds, legacy plain-text migration, and batched photo metadata refresh start
+  as supervised background jobs after runtime-record publication.
 - Upgrade large vaults faster: indexing deferred photo references cuts a
   synthetic 300,000-file vault upgrade from 57 minutes to 11 minutes (5.0x
   faster), and avoiding duplicate email-generation validation trims a synthetic

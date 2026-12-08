@@ -36,12 +36,14 @@ no longer applies to standalone operation.
    the API listener.
 4. Checks whether the SQLite database needs a released-schema cutover or
    interrupted-upgrade recovery:
-   - **Ordinary startup:** opens the store and removes stale files from
+   - **Ordinary startup:** opens the store, removes stale files from
      `blobs/tmp/` (logging a warning and retrying on the next start if a
-     staging file cannot be removed), publishes the runtime record, starts
-     deferred background maintenance (`maintenance:indexes`, legacy plain-text
-     migration, batched photo technical metadata refresh) and external tool
-     probes (`probe:email-pdf`, `probe:page-runtime`), and serves the full API.
+     staging file cannot be removed), and launches any configured external tool
+     probes (`probe:email-pdf`, `probe:page-runtime`) asynchronously during
+     vault initialization so they do not block readiness. It then publishes the
+     runtime record, starts deferred store maintenance (`maintenance:indexes`,
+     legacy plain-text migration, batched photo technical metadata refresh),
+     and serves the full API.
    - **Schema upgrade:** mounts a lightweight startup handler serving
      `/api/ping`, `/api/daemon/challenge`, `/health`, `/api/daemon/shutdown`,
      and `/api/v1/jobs` (returning HTTP 503 with `Retry-After` on vault data
