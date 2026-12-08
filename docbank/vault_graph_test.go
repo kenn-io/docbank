@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
 	"runtime"
 	"sync"
 	"testing"
@@ -13,6 +14,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/lifecycle"
+	"go.uber.org/fx"
+
+	"go.kenn.io/docbank/internal/store"
 )
 
 func TestVaultCloseNamesAWorkerThatOutlivesItsDeadlineAndKeepsTheVault(t *testing.T) {
@@ -166,6 +170,34 @@ func TestVaultLogsAWorkerFailureWhileItIsOpen(t *testing.T) {
 			require.ErrorContains(t, vault.Close(), tt.closed)
 		})
 	}
+}
+
+// Every release step can finish after the deadline has passed, because a step
+// that is running is waited for. The vault is released then, and a host must
+// not be told to restart.
+func TestVaultCloseThatFinishesPastItsDeadlineIsNotIncomplete(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root, err := os.OpenRoot(t.TempDir())
+		require.NoError(t, err)
+		app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) {
+			// Stop hooks run newest first: the worker's failure is reported,
+			// then the last release step outlasts the deadline and finishes.
+			lc.Append(fx.StopHook(func() error {
+				time.Sleep(closeTimeout + time.Second)
+				return root.Close()
+			}))
+			lc.Append(fx.StopHook(func() error { return assert.AnError }))
+		}))
+		require.NoError(t, err)
+		require.NoError(t, app.Start(t.Context()))
+		vault := &Vault{app: app, root: root, lifecycle: store.NewWaitRWMutex()}
+
+		closeErr := vault.Close()
+
+		require.ErrorIs(t, closeErr, assert.AnError)
+		require.NotErrorIs(t, closeErr, ErrCloseIncomplete)
+	})
 }
 
 func TestVaultCloseReportsAWorkerFailure(t *testing.T) {
