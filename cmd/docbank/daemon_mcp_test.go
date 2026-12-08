@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -397,6 +398,62 @@ func TestDaemonMCPHTTPDrainKeepsAPIAvailable(t *testing.T) {
 		releaseRead()
 		assert.Equal(t, "synthetic-vault", <-result)
 		require.NoError(t, <-done)
+	})
+}
+
+func TestDaemonMCPHTTPDrainDeliversReceiptsBeforeAPIShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		apiListener, mcpListener := newMemListener(), newMemListener()
+		apiClient := apiListener.client()
+		entered, release := make(chan struct{}), make(chan struct{})
+		releaseReceipt := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseReceipt)
+		apiHTTP := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			close(entered)
+			<-release
+			w.WriteHeader(http.StatusNoContent)
+		})}
+		mcpHTTP := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.NotFoundHandler()}
+		t.Cleanup(func() {
+			_ = mcpHTTP.Close()
+			_ = apiHTTP.Close()
+			apiClient.CloseIdleConnections()
+		})
+		// A miss receipt still in flight once the MCP drain has stopped tool calls.
+		var delivered, deliveredFirst atomic.Bool
+		receipts := func() {
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://api/api/v1/miss-log", nil)
+			if err != nil {
+				return
+			}
+			response, err := apiClient.Do(request)
+			if err != nil {
+				return
+			}
+			_ = response.Body.Close()
+			delivered.Store(response.StatusCode == http.StatusNoContent)
+		}
+		stop, done := make(chan struct{}), make(chan error, 1)
+		go func() {
+			done <- serveDaemonHTTP(t.Context(), stop, []servingHTTP{
+				{name: "API", server: apiHTTP, listener: apiListener},
+				{name: "MCP HTTP", server: mcpHTTP, listener: mcpListener, drainedFirst: true},
+			}, thenDrainReceipts(drainHTTPServer(mcpHTTP), receipts), func() {},
+				func(context.Context) error { deliveredFirst.Store(delivered.Load()); return nil })
+		}()
+		close(stop)
+		select {
+		case <-entered:
+		case err := <-done:
+			t.Fatalf("shutdown finished without draining the receipt: %v", err)
+		}
+		synctest.Wait()
+		require.True(t, mcpListener.isClosed(), "the MCP drain stops tool calls first")
+		require.False(t, apiListener.isClosed(), "the API stays open while receipts drain")
+		releaseReceipt()
+		require.NoError(t, <-done)
+		assert.True(t, deliveredFirst.Load(), "the receipt is delivered before the API shuts down")
+		assert.True(t, apiListener.isClosed())
 	})
 }
 
