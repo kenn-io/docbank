@@ -564,13 +564,21 @@ func (m Model) connect() tea.Cmd {
 	return func() tea.Msg { return connectedMsg{err: backend.Connect(ctx)} }
 }
 
+// ConnectErr is the connection failure on screen. It is nil once the daemon
+// has answered and while a retry the user asked for is still running.
+func (m Model) ConnectErr() error { return m.connectErr }
+
 // applyConnected starts the initial bounded root listing once the daemon answers.
 func (m Model) applyConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	if !m.connecting {
 		return m, nil
 	}
 	if msg.err != nil {
-		m.connectErr = msg.err
+		// A connect that the end of the program interrupted is not a failure
+		// the user saw.
+		if m.ctx.Err() == nil {
+			m.connectErr = msg.err
+		}
 		return m, nil
 	}
 	m.connecting = false

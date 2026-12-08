@@ -86,14 +86,19 @@ func runTUI(ctx context.Context, out io.Writer, ensure tuiClientFactory) error {
 		defer close(quit)
 		program.Quit()
 	})
-	_, err = program.Run()
+	final, err := program.Run()
 	if !stopQuit() {
 		<-quit
 	}
 	cancel()
 	// A close error here comes from a stream or connection the quit already ended.
 	_ = backend.Close()
-	failure := backend.connectFailure()
+	// The failure is what the last screen showed. A retry the user started
+	// took it off the screen, whether or not the retry had begun to connect.
+	var failure error
+	if last, ok := final.(doctui.Model); ok {
+		failure = last.ConnectErr()
+	}
 	if tuiProgramRan(err) && failure == nil {
 		reportTUISessionEnded(ctx, &backend.telemetry, time.Since(started))
 	}
@@ -205,8 +210,6 @@ type tuiDaemonBackend struct {
 	mu      sync.Mutex
 	ensure  tuiClientFactory
 	initial *daemonconn.Connection
-	// connectErr is the failure the last finished Connect showed. A new Connect clears it.
-	connectErr error
 	// requests counts the calls Close waits for; closed admits no more.
 	requests sync.WaitGroup
 	closed   bool
@@ -223,32 +226,16 @@ func (b *tuiDaemonBackend) Connect(ctx context.Context) error {
 		return err
 	}
 	defer done()
-	// A retry replaces the failure it retries: quitting while it runs leaves
-	// the user with no failure on screen.
-	b.mu.Lock()
-	b.connectErr = nil
-	b.mu.Unlock()
 	c, err := b.ensure(ctx)
 	if retryAcquisition(err) {
 		c, err = b.ensure(ctx)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	switch {
-	case err == nil:
+	if err == nil {
+		b.mu.Lock()
 		b.initial = c
-	case ctx.Err() == nil:
-		// A connect the quit interrupted is not a failure the user saw.
-		b.connectErr = err
+		b.mu.Unlock()
 	}
 	return err
-}
-
-// connectFailure is the failure the user was left with when the daemon never answered.
-func (b *tuiDaemonBackend) connectFailure() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.connectErr
 }
 
 // retryAcquisition reports whether a failed daemon acquisition earns one more attempt.

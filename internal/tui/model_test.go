@@ -2822,6 +2822,38 @@ func TestFailedConnectionMarksAnErrorCutOffByTheWindow(t *testing.T) {
 	assert.NotContains(t, strings.Join(lines, "\n"), "synthetic root cause")
 }
 
+// The command's exit status is the failure on screen. A retry takes it off the
+// screen when the key is pressed, before the retry has begun to connect, so a
+// quit right after it is not a failed connection.
+func TestRetryClearsTheConnectionFailureBeforeItConnects(t *testing.T) {
+	backend := newFakeBackend()
+	backend.connectErr = errors.New("synthetic daemon start failure")
+	model, err := New(t.Context(), backend)
+	require.NoError(t, err)
+	model, _ = updateModel(t, model, model.connect()())
+	require.ErrorIs(t, model.ConnectErr(), backend.connectErr)
+
+	// The returned command is the retry. It is not run.
+	model, cmd := updateModel(t, model, runeKey('r'))
+
+	require.NotNil(t, cmd)
+	require.NoError(t, model.ConnectErr())
+	assert.Equal(t, 1, backend.connects, "the retry must not have connected yet")
+}
+
+// Ending the program cancels a connect that is still running. Its error is
+// not a failure the user saw, so the command must not exit with it.
+func TestConnectInterruptedByTheEndOfTheProgramIsNotAFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	model, err := New(ctx, newFakeBackend())
+	require.NoError(t, err)
+	cancel()
+
+	model, _ = updateModel(t, model, connectedMsg{err: context.Canceled})
+
+	require.NoError(t, model.ConnectErr())
+}
+
 func TestFailedConnectionQuits(t *testing.T) {
 	backend := newFakeBackend()
 	backend.connectErr = errors.New("synthetic daemon start failure")
