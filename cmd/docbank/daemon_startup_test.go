@@ -746,20 +746,41 @@ func endedSessionExport(t *testing.T) (layout home.Layout, owner, jobID string) 
 }
 
 // A browser session ends with its daemon, so nothing can collect an export it
-// left behind. The next daemon cancels it before it takes a request, while no
-// new session's export can be mistaken for it.
-func TestDaemonStartCancelsTheExportsOfEndedBrowserSessions(t *testing.T) {
+// left behind. The next daemon cancels it while it opens the vault, before it
+// takes a request, while no new session's export can be mistaken for it.
+func TestOpeningTheVaultCancelsTheExportsOfEndedBrowserSessions(t *testing.T) {
 	layout, owner, jobID := endedSessionExport(t)
+	logger := slog.New(slog.DiscardHandler)
+	supervisor := jobs.New(t.Context(), logger)
+	reporter := telemetry.New(telemetry.Options{Dir: layout.Root, Logger: logger})
+	t.Cleanup(func() { require.NoError(t, reporter.Close()) })
+	cfg := config.Default()
+	cfg.Server.APIKey = "synthetic-api-key"
 
-	stop := startServe(t)
-	stop()
-
-	s, err := store.Open(t.Context(), layout.DBPath())
+	// The vault is built and never started: no request is served and no job
+	// runs, the export worker included.
+	// fx builds only what is asked for, so the test asks for the whole vault,
+	// as the daemon does.
+	var catalog *store.Store
+	var vault *daemonVault
+	app, err := lifecycle.New(t.Context(), nil,
+		fx.Supply(
+			&components.Lifetime{Build: t.Context(), Run: t.Context(), Cancel: func() {}},
+			daemonVaultDir{layout}, components.Root{}, daemonLoadedConfig{cfg}, logger, reporter,
+			components.Spool{Directory: layout.BlobTmpDir(), EmailParent: layout.BlobTmpDir()},
+			supervisor, api.NewActivityTracker(),
+			daemonServing{startedAt: time.Now(), shutdownToken: "test-token", stop: func() {}, apiAddress: "127.0.0.1:0"},
+		),
+		daemonVaultComponents,
+		fx.Populate(&catalog, &vault),
+	)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	stored, err := s.ExportJob(t.Context(), owner, jobID)
+	t.Cleanup(func() { require.NoError(t, app.Stop(context.WithoutCancel(t.Context()))) })
+
+	stored, err := catalog.ExportJob(t.Context(), owner, jobID)
 	require.NoError(t, err)
 	assert.Equal(t, "canceled", stored.State)
+	assert.Empty(t, supervisor.Snapshot(), "no job may have run")
 }
 
 // One export record that cannot be read must not cost the user every

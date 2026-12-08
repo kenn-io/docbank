@@ -187,7 +187,7 @@ func registerOpsRoutes(shutdown context.Context, api huma.API, d Deps, g *gate) 
 				return
 			}
 			if scanErr != nil {
-				stream.send(IngestEvent{Type: "error", Error: stoppedOr(shutdown, ingestProblem(scanErr))})
+				stream.send(IngestEvent{Type: "error", Error: stoppedOr(shutdown, scanErr, ingestProblem(scanErr))})
 				return
 			}
 			stream.send(IngestEvent{Type: "progress", Progress: &IngestProgress{
@@ -213,7 +213,7 @@ func registerOpsRoutes(shutdown context.Context, api huma.API, d Deps, g *gate) 
 				return
 			}
 			if ingestErr != nil {
-				stream.send(IngestEvent{Type: "error", Error: stoppedOr(shutdown, ingestProblem(ingestErr))})
+				stream.send(IngestEvent{Type: "error", Error: stoppedOr(shutdown, ingestErr, ingestProblem(ingestErr))})
 				return
 			}
 			stream.send(IngestEvent{Type: "result", Report: &report})

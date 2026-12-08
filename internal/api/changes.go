@@ -70,7 +70,7 @@ func registerChanges(shutdown context.Context, mux *http.ServeMux, api huma.API,
 		after := query.Get("after")
 		changes, head, err := d.Store.VaultChanges(ctx, after, max(limit, 1))
 		if err != nil {
-			writeError(w, stoppedOr(shutdown, changeProblem(err, head)))
+			writeError(w, stoppedOr(shutdown, err, changeProblem(err, head)))
 			return
 		}
 		if limit == 0 {

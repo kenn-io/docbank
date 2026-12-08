@@ -37,6 +37,10 @@ type Error struct {
 	HiddenFaceConflict        bool                `json:"hidden_face_conflict,omitzero"`
 	Position                  *ErrorPosition      `json:"position,omitempty"`
 	DownloadBytes             *int64              `json:"download_bytes,omitempty"`
+
+	// cause is the failure a generic problem was made from. It stays out of
+	// the response.
+	cause error
 }
 
 // ErrorPosition is a half-open UTF-8 byte span in the submitted query text.
@@ -47,6 +51,9 @@ type ErrorPosition struct {
 
 func (e *Error) Error() string  { return e.Detail }
 func (e *Error) GetStatus() int { return e.Status }
+
+// Unwrap is the failure a generic problem was made from, when it was kept.
+func (e *Error) Unwrap() error { return e.cause }
 
 // ContentType keeps huma emitting problem+json for our envelope.
 func (e *Error) ContentType(ct string) string {

@@ -163,7 +163,7 @@ func registerBackupRoutes(shutdown context.Context, api huma.API, d Deps, g *gat
 				return
 			}
 			if createErr != nil {
-				stream.send(BackupCreateEvent{Type: "error", Error: stoppedOr(shutdown, backupProblem(createErr))})
+				stream.send(BackupCreateEvent{Type: "error", Error: stoppedOr(shutdown, createErr, backupProblem(createErr))})
 				return
 			}
 			stream.send(BackupCreateEvent{Type: "result", Snapshot: &snapshot})
@@ -263,7 +263,7 @@ func registerBackupRoutes(shutdown context.Context, api huma.API, d Deps, g *gat
 				return
 			}
 			if verifyErr != nil {
-				stream.send(BackupVerifyEvent{Type: "error", Error: stoppedOr(shutdown, backupProblem(verifyErr))})
+				stream.send(BackupVerifyEvent{Type: "error", Error: stoppedOr(shutdown, verifyErr, backupProblem(verifyErr))})
 				return
 			}
 			stream.send(BackupVerifyEvent{Type: "result", Report: &report})
@@ -335,7 +335,7 @@ func registerBackupRoutes(shutdown context.Context, api huma.API, d Deps, g *gat
 				return
 			}
 			if restoreErr != nil {
-				stream.send(BackupRestoreEvent{Type: "error", Error: stoppedOr(shutdown, backupProblem(restoreErr))})
+				stream.send(BackupRestoreEvent{Type: "error", Error: stoppedOr(shutdown, restoreErr, backupProblem(restoreErr))})
 				return
 			}
 			stream.send(BackupRestoreEvent{Type: "result", Report: &report})
@@ -757,15 +757,34 @@ func streamContext(request, shutdown context.Context) (context.Context, context.
 	}
 }
 
-// stoppedOr is the terminal error of a stream. Work that the server's
-// shutdown canceled is reported as that, so a client can tell a daemon that
-// stopped from one that failed.
-func stoppedOr(shutdown context.Context, problem *Error) *Error {
-	if shutdown.Err() != nil {
+// stoppedOr is the terminal error of a stream that failed with err, which
+// problem describes. Work that the server's shutdown canceled is reported as
+// that, so a client can tell a daemon that stopped from one that failed. A
+// failure of the work's own keeps its problem even while the daemon stops:
+// running the request again would not clear it.
+func stoppedOr(shutdown context.Context, err error, problem *Error) *Error {
+	if shutdown.Err() != nil && onlyCanceled(err) {
 		return NewError(http.StatusServiceUnavailable, "unavailable",
 			"the daemon stopped before the request finished; run it again")
 	}
 	return problem
+}
+
+// onlyCanceled reports whether err is a cancellation and nothing else. Every
+// part of a joined error has to be one.
+func onlyCanceled(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, part := range joined.Unwrap() {
+			if !onlyCanceled(part) {
+				return false
+			}
+		}
+		return len(joined.Unwrap()) > 0
+	}
+	if inner := errors.Unwrap(err); inner != nil {
+		return onlyCanceled(inner)
+	}
+	return errors.Is(err, context.Canceled)
 }
 
 func newEventStreamWriter[T any](w io.Writer, cancel context.CancelFunc) *eventStreamWriter[T] {
@@ -888,5 +907,7 @@ func backupProblem(err error) *Error {
 	if errors.Is(err, backupapp.ErrRepositoryClaimChanged) {
 		return NewError(http.StatusConflict, "backup_claim_changed", err.Error())
 	}
-	return NewError(http.StatusInternalServerError, "backup_failed", err.Error())
+	problem := NewError(http.StatusInternalServerError, "backup_failed", err.Error())
+	problem.cause = err
+	return problem
 }

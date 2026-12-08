@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -215,4 +217,39 @@ func TestStreamThatStartsAfterShutdownBeganIsCanceledAtOnce(t *testing.T) {
 		// No other goroutine has run since streamContext returned.
 		require.ErrorIs(t, ctx.Err(), context.Canceled)
 	})
+}
+
+// A stream that the shutdown canceled says so, and the client runs it again.
+// A failure of the work's own must keep its message even while the daemon
+// stops, because running the request again would not clear it.
+func TestStreamErrorDuringShutdownKeepsAFailureOfItsOwn(t *testing.T) {
+	t.Parallel()
+	running := t.Context()
+	stopping, begin := context.WithCancel(t.Context())
+	begin()
+	canceled := fmt.Errorf("restoring snapshot: %w", context.Canceled)
+	for _, tt := range []struct {
+		name     string
+		shutdown context.Context
+		err      error
+		code     string
+		detail   string
+	}{
+		{name: "canceled_by_the_shutdown", shutdown: stopping, err: canceled, code: "unavailable", detail: "the daemon stopped before the request finished; run it again"},
+		{name: "canceled_backup_problem", shutdown: stopping, err: backupProblem(canceled), code: "unavailable", detail: "the daemon stopped before the request finished; run it again"},
+		{name: "canceled_by_the_client", shutdown: running, err: canceled, code: "backup_failed", detail: "restoring snapshot: context canceled"},
+		{name: "failure_during_the_shutdown", shutdown: stopping, err: errors.New("synthetic restore failure"), code: "backup_failed", detail: "synthetic restore failure"},
+		{
+			name: "canceled_and_cleanup_failed", shutdown: stopping,
+			err:  errors.Join(canceled, errors.New("synthetic cleanup failure")),
+			code: "backup_failed", detail: "restoring snapshot: context canceled\nsynthetic cleanup failure",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			problem := stoppedOr(tt.shutdown, tt.err, backupProblem(tt.err))
+			assert.Equal(t, tt.code, problem.Code)
+			assert.Equal(t, tt.detail, problem.Detail)
+		})
+	}
 }
