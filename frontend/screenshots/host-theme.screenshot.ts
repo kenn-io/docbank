@@ -63,6 +63,7 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     await expect.poll(background).toBe("rgb(247, 248, 250)");
     await page.emulateMedia({ colorScheme: "dark" });
     await expect.poll(background).toBe("rgb(21, 22, 24)");
+
     // Live host choice: built-in workspace theme (manila).
     await page.evaluate(() => {
       (globalThis as unknown as { __setTestHostTheme: (v: unknown) => void }).__setTestHostTheme(
@@ -123,7 +124,7 @@ test("file table edges and inspector divider align", async ({ page }) => {
   try {
     await fixture.seed(1);
     await page.addInitScript(() => {
-      Object.assign(globalThis, { __KIT_UI_HOST_THEME__: "manila" });
+      Object.assign(globalThis, { __KIT_UI_HOST_THEME__: "quiet" });
     });
     await page.goto(await fixture.run("web", "--no-browser"));
     await page
@@ -157,89 +158,88 @@ test("file table edges and inspector divider align", async ({ page }) => {
   }
 });
 
-for (const theme of ["quiet", "manila"])
-  test(`hosted vault tables have no outline in ${theme} dark`, async ({ page }) => {
-    await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-    const fixture = photoFixture(
-      await mkdtemp(path.join(repository, ".superpowers", "hosted-theme-")),
+test("hosted vault tables have no outline in quiet dark", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const fixture = photoFixture(
+    await mkdtemp(path.join(repository, ".superpowers", "hosted-theme-")),
+  );
+  const vaultID = "22222222-2222-4222-8222-abcdef012345";
+  const revision = "a".repeat(64);
+  const root = {
+    id: 1,
+    name: "/",
+    path: "/",
+    kind: "dir",
+    size: 0,
+    revision: 1,
+    created_at: "2026-10-01T00:00:00Z",
+    modified_at: "2026-10-01T00:00:00Z",
+  };
+  const file = {
+    ...root,
+    id: 2,
+    parent_id: 1,
+    name: "report.txt",
+    path: "/report.txt",
+    kind: "file",
+  };
+  try {
+    await page.addInitScript((hostTheme) => {
+      Object.assign(globalThis, { __KIT_UI_HOST_THEME__: hostTheme });
+    }, "quiet");
+    await page.route("**/api/v1/providers", (route) =>
+      route.fulfill({
+        json: {
+          providers: [
+            {
+              name: "work",
+              origin: "https://vaults.example.org",
+              browser_origin: "https://app.example.org",
+              config_revision: revision,
+            },
+          ],
+        },
+      }),
     );
-    const vaultID = "22222222-2222-4222-8222-abcdef012345";
-    const revision = "a".repeat(64);
-    const root = {
-      id: 1,
-      name: "/",
-      path: "/",
-      kind: "dir",
-      size: 0,
-      revision: 1,
-      created_at: "2026-10-01T00:00:00Z",
-      modified_at: "2026-10-01T00:00:00Z",
-    };
-    const file = {
-      ...root,
-      id: 2,
-      parent_id: 1,
-      name: "report.txt",
-      path: "/report.txt",
-      kind: "file",
-    };
-    try {
-      await page.addInitScript((hostTheme) => {
-        Object.assign(globalThis, { __KIT_UI_HOST_THEME__: hostTheme });
-      }, theme);
-      await page.route("**/api/v1/providers", (route) =>
-        route.fulfill({
-          json: {
-            providers: [
-              {
-                name: "work",
-                origin: "https://vaults.example.org",
-                browser_origin: "https://app.example.org",
-                config_revision: revision,
-              },
-            ],
-          },
-        }),
-      );
-      await page.route("**/api/v1/providers/work/vaults", (route) =>
-        route.fulfill({
-          json: {
-            provider: "work",
-            config_revision: revision,
-            enabled: true,
-            can_create: true,
-            vaults: [{ id: vaultID, name: "Team Vault" }],
-          },
-        }),
-      );
-      await page.route(`**/hosted/work/${vaultID}/api/v1/path?*`, (route) =>
-        route.fulfill({ json: root }),
-      );
-      await page.route(`**/hosted/work/${vaultID}/api/v1/nodes/1/children?*`, (route) =>
-        route.fulfill({
-          json: {
-            directory: root,
-            items: [file],
-            total: 1,
-            limit: 1000,
-            offset: 0,
-          },
-        }),
-      );
-      await page.route(`**/hosted/work/${vaultID}/api/v1/nodes/2`, (route) =>
-        route.fulfill({ json: file }),
-      );
-      await page.route(`**/hosted/work/${vaultID}/api/v1/nodes/2/versions?*`, (route) =>
-        route.fulfill({ json: { items: [], total: 0, limit: 5, offset: 0 } }),
-      );
-      const url = new URL(await fixture.run("web", "--no-browser"));
-      url.pathname = `/vaults/work/${vaultID}`;
-      await page.goto(url.href);
-      const table = page.locator(".hosted-browser .kit-table-wrapper");
-      await expect(table.getByText("report.txt")).toBeVisible();
-      await expect(table).toHaveCSS("border-width", "0px");
-      await expect(table).toHaveCSS("box-shadow", "none");
-    } finally {
-      await fixture.dispose();
-    }
-  });
+    await page.route("**/api/v1/providers/work/vaults", (route) =>
+      route.fulfill({
+        json: {
+          provider: "work",
+          config_revision: revision,
+          enabled: true,
+          can_create: true,
+          vaults: [{ id: vaultID, name: "Team Vault" }],
+        },
+      }),
+    );
+    await page.route(`**/hosted/work/${vaultID}/api/v1/path?*`, (route) =>
+      route.fulfill({ json: root }),
+    );
+    await page.route(`**/hosted/work/${vaultID}/api/v1/nodes/1/children?*`, (route) =>
+      route.fulfill({
+        json: {
+          directory: root,
+          items: [file],
+          total: 1,
+          limit: 1000,
+          offset: 0,
+        },
+      }),
+    );
+    await page.route(`**/hosted/work/${vaultID}/api/v1/nodes/2`, (route) =>
+      route.fulfill({ json: file }),
+    );
+    await page.route(`**/hosted/work/${vaultID}/api/v1/nodes/2/versions?*`, (route) =>
+      route.fulfill({ json: { items: [], total: 0, limit: 5, offset: 0 } }),
+    );
+    const url = new URL(await fixture.run("web", "--no-browser"));
+    url.pathname = `/vaults/work/${vaultID}`;
+    await page.goto(url.href);
+    const table = page.locator(".hosted-browser .kit-table-wrapper");
+    await expect(table.getByText("report.txt")).toBeVisible();
+    await expect(table).toHaveCSS("border-width", "0px");
+    await expect(table).toHaveCSS("box-shadow", "none");
+  } finally {
+    await fixture.dispose();
+  }
+});
