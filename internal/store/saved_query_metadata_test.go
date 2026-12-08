@@ -349,7 +349,7 @@ func TestSavedQuerySchemaRejectsPriorUnreleasedLayout(t *testing.T) {
 				if reopened != nil {
 					require.NoError(t, reopened.Close())
 				}
-				require.ErrorContains(t, err, fmt.Sprintf("schema version %d has no supported JSONL cutover", version))
+				require.ErrorContains(t, err, fmt.Sprintf("schema version %d was never released", version))
 			})
 		}
 	}

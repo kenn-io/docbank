@@ -289,7 +289,7 @@ func TestOpenRejectsUnreleasedSchemaWithoutCutover(t *testing.T) {
 				require.NoError(t, reopened.Close())
 			}
 			require.ErrorIs(t, err, ErrUnsupportedDevelopmentSchema)
-			require.ErrorContains(t, err, fmt.Sprintf("development schema version %d has no supported JSONL cutover", unreleased))
+			require.ErrorContains(t, err, fmt.Sprintf("development schema version %d was never released", unreleased))
 		})
 	}
 }
@@ -1493,7 +1493,7 @@ func TestVectorIndexSchemaHasDistinctVersion(t *testing.T) {
 			if reopened != nil {
 				require.NoError(t, reopened.Close())
 			}
-			require.ErrorContains(t, err, "no supported JSONL cutover")
+			require.ErrorContains(t, err, "was never released")
 		})
 	}
 }

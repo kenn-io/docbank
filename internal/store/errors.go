@@ -4,7 +4,7 @@ import "errors"
 
 var (
 	// ErrUnsupportedDevelopmentSchema identifies a schema no release can upgrade.
-	ErrUnsupportedDevelopmentSchema = errors.New("has no supported JSONL cutover")
+	ErrUnsupportedDevelopmentSchema = errors.New("was never released")
 	// ErrNeedsOwner means the vault needs initialization or recovery by an owner.
 	ErrNeedsOwner = errors.New("vault needs an owner")
 	// ErrInvalidDocumentQuery marks unsupported catalog filters or bounds.

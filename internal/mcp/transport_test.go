@@ -912,7 +912,7 @@ func TestInvalidConfigDiagnosticAtStartupAndToolCall(t *testing.T) {
 }
 
 func TestDevelopmentSchemaDiagnosticAtStartupAndToolCall(t *testing.T) {
-	diagnostic := fmt.Errorf("development schema version 40 %w; move the vault folder /example/vault aside, then start Docbank again", store.ErrUnsupportedDevelopmentSchema)
+	diagnostic := fmt.Errorf("development schema version 40 %w; move the vault folder \"/example/vault\" aside, then start Docbank again", store.ErrUnsupportedDevelopmentSchema)
 	newLease := func() *daemonLease {
 		return newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 			return nil, diagnostic

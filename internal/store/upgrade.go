@@ -248,7 +248,7 @@ func InspectReleasedSchemaUpgrade(
 	kind, classifyErr := classifyDatabaseSchema(ctx, driver, db, "")
 	closeErr := db.Close()
 	if errors.Is(classifyErr, ErrUnsupportedDevelopmentSchema) {
-		classifyErr = fmt.Errorf("%w; move the vault folder %s aside, then start Docbank again", classifyErr, filepath.Dir(path))
+		classifyErr = fmt.Errorf("%w; move the vault folder \"%s\" aside, then start Docbank again", classifyErr, filepath.Dir(path))
 	}
 	if classifyErr != nil || closeErr != nil {
 		return ReleasedSchemaUpgradeStatus{}, errors.Join(classifyErr, closeErr)
