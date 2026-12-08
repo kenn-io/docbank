@@ -343,7 +343,9 @@ function installHarness(options: HarnessOptions) {
       }
       baseCalls += 1;
       if (options.basePending && baseCalls === 1) return basePending;
-      return json(baseCalls > 1 && options.refreshReport ? options.refreshReport : options.baseReport);
+      return json(
+        baseCalls > 1 && options.refreshReport ? options.refreshReport : options.baseReport,
+      );
     }
     if (url.startsWith("/api/v1/search?") && method === "GET") {
       legacyCalls += 1;
