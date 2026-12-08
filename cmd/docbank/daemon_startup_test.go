@@ -724,7 +724,10 @@ func TestVaultResumesDurableWorkBeforeItsDeclaredJobsStart(t *testing.T) {
 // queued export of a browser session that ended with its daemon.
 func endedSessionExport(t *testing.T) (layout home.Layout, owner, jobID string) {
 	t.Helper()
-	dir := t.TempDir()
+	// The upload directory refuses a path through a symbolic link, and the
+	// macOS temporary directory is one.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	t.Setenv("DOCBANK_HOME", dir)
 	layout = home.Layout{Root: dir}
 	require.NoError(t, layout.Ensure())
