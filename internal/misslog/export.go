@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Reasons an export leaves a receipt out.
@@ -64,7 +65,10 @@ func WriteEvalCSV(w *csv.Writer, examples []ReviewedExample) error {
 // formula by prefixing an apostrophe to text that starts like one. Browser
 // sessions can submit receipts, so their text is not trusted.
 func spreadsheetText(value string) string {
-	if value != "" && strings.ContainsRune("=+-@\t\r", rune(value[0])) {
+	// Spreadsheets can trim leading spaces and controls before parsing.
+	trimmed := strings.TrimLeftFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
+	if strings.HasPrefix(value, "\t") || strings.HasPrefix(value, "\r") ||
+		trimmed != "" && strings.ContainsRune("=+-@", rune(trimmed[0])) {
 		return "'" + value
 	}
 	return value
