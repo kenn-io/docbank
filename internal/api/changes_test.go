@@ -71,6 +71,21 @@ func TestVaultChangesDisconnectResume(t *testing.T) {
 	})
 }
 
+// The API can still take a request after the daemon began to stop. The change
+// feed then answers as the other streams do, so the client knows to retry.
+func TestVaultChangesReportAStoppedDaemon(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	s.Server.StopStreams()
+
+	resp, body := get(t, ts, "/api/v1/changes", nil)
+
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, body)
+	var problem api.Error
+	require.NoError(t, json.Unmarshal([]byte(body), &problem))
+	require.Equal(t, "unavailable", problem.Code)
+}
+
 func TestVaultChangesProblems(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)

@@ -447,13 +447,14 @@ func daemonRenditionOwner(index int) string {
 // catalog cannot tell such an export from one a new session has just queued.
 //
 // An export record that cannot be canceled does not keep the vault closed: the
-// daemon still serves documents, and the export stays until it expires.
+// daemon still serves documents. The export worker stops on a record it cannot
+// read, so exports may not run until that record is gone.
 func provideVaultExports(life *components.Lifetime, catalog *store.Store, blobs *blob.Store, dir daemonVaultDir, gate *api.OperationGate, logger *slog.Logger) (*processing.ExportWorker, error) {
 	if err := catalog.RevokeAbandonedExportSessions(life.Build); err != nil {
 		if life.Build.Err() != nil {
 			return nil, fmt.Errorf("canceling the exports of ended browser sessions: %w", err)
 		}
-		logger.Warn("an export of an ended browser session was not canceled; it stays until it expires", "error", err)
+		logger.Warn("could not cancel the exports of ended browser sessions; new exports may not run", "error", err)
 	}
 	return processing.NewExportWorker(catalog, blobs, dir.Root, gate)
 }
