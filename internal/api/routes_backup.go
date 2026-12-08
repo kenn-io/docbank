@@ -745,6 +745,11 @@ type eventStreamWriter[T any] struct {
 // and then be canceled anyway.
 func streamContext(request, shutdown context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(request)
+	if shutdown.Err() != nil {
+		// AfterFunc cancels in a goroutine of its own. A stream that starts
+		// after the shutdown began must not do any work before that runs.
+		cancel()
+	}
 	stop := context.AfterFunc(shutdown, cancel)
 	return ctx, func() {
 		stop()

@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -196,4 +198,21 @@ func assertRestoreTargetActive(t *testing.T, err error) {
 	var problem *Error
 	require.ErrorAs(t, err, &problem)
 	assert.Equal(t, "backup_restore_target_active", problem.Code)
+}
+
+// A backup or restore stream that starts after the shutdown began must not do
+// any work. context.AfterFunc cancels in a goroutine of its own, which can run
+// after the work has finished.
+func TestStreamThatStartsAfterShutdownBeganIsCanceledAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		shutdown, begin := context.WithCancel(t.Context())
+		begin()
+
+		ctx, cancel := streamContext(t.Context(), shutdown)
+		defer cancel()
+
+		// No other goroutine has run since streamContext returned.
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+	})
 }

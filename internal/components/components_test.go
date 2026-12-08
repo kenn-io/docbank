@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -71,6 +72,16 @@ func hostGraph(t *testing.T, layout home.Layout, profiles func(*store.Store, *bl
 	)
 }
 
+// vaultRoot is a fresh vault root with its symbolic links resolved. The
+// upload directory refuses a path through a link, and the macOS temporary
+// directory is one.
+func vaultRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	return root
+}
+
 func declaredJobNames(t *testing.T, graph fx.Option) []string {
 	t.Helper()
 	var declared components.Jobs
@@ -88,7 +99,7 @@ func declaredJobNames(t *testing.T, graph fx.Option) []string {
 
 func TestProcessingJobsDeclareOnlyWorkThatCanRun(t *testing.T) {
 	t.Run("no provider bound", func(t *testing.T) {
-		layout := home.Layout{Root: t.TempDir()}
+		layout := home.Layout{Root: vaultRoot(t)}
 		names := declaredJobNames(t, hostGraph(t, layout, func(*store.Store, *blob.Store) map[string]processing.ProfileConfig {
 			return nil
 		}))
@@ -97,7 +108,7 @@ func TestProcessingJobsDeclareOnlyWorkThatCanRun(t *testing.T) {
 		}, names)
 	})
 	t.Run("rendition provider bound", func(t *testing.T) {
-		layout := home.Layout{Root: t.TempDir()}
+		layout := home.Layout{Root: vaultRoot(t)}
 		names := declaredJobNames(t, hostGraph(t, layout, func(catalog *store.Store, blobs *blob.Store) map[string]processing.ProfileConfig {
 			name, profile, err := processing.NewSuppliedMediaProfile(catalog, blobs, "test:operator")
 			require.NoError(t, err)
@@ -111,7 +122,7 @@ func TestProcessingJobsDeclareOnlyWorkThatCanRun(t *testing.T) {
 }
 
 func TestHostHoldsTheVaultUntilItStops(t *testing.T) {
-	layout := home.Layout{Root: t.TempDir()}
+	layout := home.Layout{Root: vaultRoot(t)}
 	graph := hostGraph(t, layout, func(*store.Store, *blob.Store) map[string]processing.ProfileConfig { return nil })
 	var catalog *store.Store
 	var declared components.Jobs
@@ -135,7 +146,7 @@ func TestHostHoldsTheVaultUntilItStops(t *testing.T) {
 }
 
 func TestFailedBuildReleasesWhatItTook(t *testing.T) {
-	layout := home.Layout{Root: t.TempDir()}
+	layout := home.Layout{Root: vaultRoot(t)}
 	failure := errors.New("synthetic profile failure")
 	graph := fx.Options(
 		hostGraph(t, layout, func(*store.Store, *blob.Store) map[string]processing.ProfileConfig { return nil }),
@@ -151,7 +162,7 @@ func TestFailedBuildReleasesWhatItTook(t *testing.T) {
 }
 
 func TestRecoverSpoolRemovesWhatACrashedProcessStaged(t *testing.T) {
-	layout := home.Layout{Root: t.TempDir()}
+	layout := home.Layout{Root: vaultRoot(t)}
 	require.NoError(t, layout.Ensure())
 	abandoned := layout.BlobTmpDir() + "/native-pdf-abandoned"
 	require.NoError(t, os.Mkdir(abandoned, 0o700))
