@@ -495,9 +495,11 @@ For a folder on another machine, use [folder push](pushing.md), which reads the
 folder on the client and uploads verified bytes to the daemon.
 
 For local directories that receive files over time, configure a daemon-owned
-`[[watch]]` entry instead of repeatedly running `docbank document add`. First
-run `docbank tag create agent-sessions`, then add the watch to your
-configuration:
+`[[watch]]` entry instead of repeatedly running `docbank document add`. On the
+computer running Docbank, you can also add, edit, or remove watched folders in
+the web app under [**Settings → Watched folders**](web.md#change-settings) and
+restart Docbank from Settings. To configure one in `config.toml`, first run
+`docbank tag create agent-sessions`, then add the watch to your configuration:
 
 ```toml
 [[watch]]

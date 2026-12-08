@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-02
+last_edited: 2026-12-08
 title: Roadmap
 description: What Docbank does today, what it does not do yet, and what is planned.
 ---
@@ -24,10 +24,10 @@ review, and the next scope decisions.
 | --- | --- | --- |
 | Collect documents | Import files and trees, select files with glob patterns, replace existing content on request, and watch local inbox folders | [Importing](usage/importing.md) |
 | Organize documents | Stable IDs, folders, tags, and atomic batch moves. The web app groups and colors tags | [Organizing](usage/organizing.md) |
-| Find documents | Ranked name and text search, filtering without a query, and saved queries and highlight sets in the web app and API | [Searching](usage/searching.md) |
+| Find documents | Ranked name and text search, highlighted match context in web preview, filtering without a query, document supersession and `--as-of` effective-date ranking, and saved queries and highlight sets in the web app and API | [Searching](usage/searching.md) and [effective dates](usage/search.md#search-by-effective-date) |
 | Review and export | Frozen queries, verified ZIP bundles, dated search reports, load-file packages, and Bates-stamped selected pages | [Web application](usage/web.md) and [export bundles](usage/export-bundles.md) |
-| Redact and number one PDF | Review explicit masks, save or load mask JSON, render and verify a redacted PDF, retain a numbered delivery for recovery, and build verified recipient ZIPs through the browser, CLI, HTTP API, and MCP | [Native PDF review and delivery](usage/document-processing.md#review-and-render-a-native-pdf) |
-| Read email and recordings | Mailbox import, navigation between messages and their attachments, stored email PDFs, imported recordings, and timed transcripts | [Web application](usage/web.md#read-archived-email) and [processing](usage/document-processing.md) |
+| Redact and number PDFs | Review explicit masks, save or load mask JSON, render and verify a redacted PDF, retain numbered deliveries for recovery, combine up to 16 numbered redactions into one verified recipient ZIP with an optional delivery cover sheet, and verify saved recipient ZIPs offline | [Native PDF review and delivery](usage/document-processing.md#review-and-render-a-native-pdf) |
+| Read email and recordings | Mailbox import, navigation between messages and their attachments, stored email PDFs, imported recordings, timed transcripts for WAV/MP3/M4A and opt-in MP4 sound tracks, and semantic search over selected transcripts | [Web application](usage/web.md#read-archived-email) and [processing](usage/document-processing.md) |
 | Organize photos | RAW/JPEG/XMP grouping, a web grid grouped by month or capture session, albums in the web app, CLI, or HTTP API, and metadata and album filters | [Photo assets](usage/photos.md) |
 | Keep earlier content | Immutable versions, revision checks, reversion, and history pruning on request | [Editing and versions](architecture/editing-and-versions.md) |
 | Record origin and evidence | Append-only provenance and permanent audited directory scopes | [Importing](usage/importing.md) and [audited history](usage/audited-history.md) |
@@ -89,10 +89,14 @@ semantic and hybrid search.
 
 ## Web app and terminal browser
 
-In the [web app](usage/web.md), you can browse and search the vault, upload
-files, download current or earlier content, manage tags, and trash or restore
-documents. You can also inspect versions, source history, audit evidence,
-background jobs, backup recovery points, and storage health.
+In the [web app](usage/web.md), you can browse and search the vault (or switch
+to configured [hosted vaults](usage/providers.md#open-a-hosted-vault-in-the-web-application)),
+upload files, download current or earlier content, manage tags, and trash or
+restore documents across paged trash views. You can also configure backups,
+date-search time zone, photo defaults, watched folders, Search by meaning, and
+Protected folders in **Settings**, set up face suggestions in **Photos →
+People**, and inspect versions, source history, audit evidence, background jobs,
+backup recovery points, and storage health.
 
 The [terminal browser](usage/tui.md) gives you tree navigation, search,
 document and version details, a node audit timeline, and trash with restore.

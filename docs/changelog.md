@@ -12,6 +12,149 @@ later are within the
 
 ## Unreleased
 
+### Upgrading
+
+- Opening a v0.17.0–v0.19.0 SQLite vault automatically upgrades storage schema
+  v48 to v49 through the deterministic JSONL cutover and keeps a
+  `<database>.schema-v48.bak` recovery copy until you remove it while the daemon
+  is stopped. Older binaries refuse schema v49 vaults and refuse backups
+  containing `node_supersession` or `node_effective_window` records. The daemon
+  now binds its listener immediately and runs the cutover in
+  `maintenance:schema-upgrade`, returning HTTP 503 with `Retry-After` on vault
+  data routes until ready.
+- Upgrade a numbered embedded PostgreSQL catalog by closing the vault and
+  running `SetupPostgres` and `GrantPostgresRuntime` as the schema owner before
+  reopening. Migration `000005` adds two indexes on `embedding_jobs`, during
+  which writes to that table wait; migrations `000006` and `000007` add document
+  validity tables and watch-embedding admission provenance.
+- Release binaries from this release leave newer release daemons running and
+  exit with a message to update (returning `daemon_version_order` to MCP and API
+  callers). Earlier binaries retain their old behavior, and
+  `docbank daemon restart` still replaces any daemon.
+- The MCP bundled-guides tool is renamed from `docbank.skills` to
+  `docbank_skills` for broader MCP client compatibility. Update clients or
+  prompts that call `docbank.skills` directly.
+- Voice memo transcript read responses now require `contract_version` and add
+  source hashes, checksums, and `speech_state`. M4A transcription uses
+  `docbank-docling-asr/v2` and opt-in MP4 sound-track transcription uses
+  `docbank-docling-asr/v3`; existing v1 consent grants never cover M4A or MP4
+  and require a reviewed plan and fresh consent after switching.
+
+### New features
+
+- Browse, search, preview, verify, download, and upload documents in configured
+  hosted vaults from a local `docbank web` session using the sidebar vault
+  switcher, or open a provider or vault directly with
+  `docbank web --provider <name> [--vault <id-or-name>]`. Approval links are
+  validated against `browser_origin`, and the first upload requests upload
+  approval while keeping queued files in place. See
+  [Open a hosted vault in the web application](usage/providers.md#open-a-hosted-vault-in-the-web-application)
+  and [Open a hosted vault](usage/web.md#open-a-hosted-vault).
+- Configure backup folders, manual backups (**Back up now**), backup schedules,
+  date-search time zone, photo display and Hidden unlock defaults, watched
+  folders (**Settings → Watched folders**), **Search by meaning**, and
+  **Protected folders** from the gear icon in the web app. **Restart Docbank**
+  restarts a local daemon and signs the browser back in after Search by meaning
+  or watched-folder changes. See [Change settings](usage/web.md#change-settings).
+- Declare that one document replaces another (`docbank document supersede`) and
+  set inclusive effective date windows (`docbank document effective`), then
+  check standing on any date with `docbank document validity`. Processing search
+  and MCP `search_documents` now rank in-force documents ahead of superseded,
+  expired, and future documents, name current successors, and evaluate standing
+  on a chosen date with `--as-of YYYY-MM-DD` (or `as_of` in HTTP and MCP).
+  Audited vaults reject validity declarations. See
+  [Document validity](usage/organizing.md#document-validity) and
+  [Search by effective date](usage/search.md#search-by-effective-date).
+- Read a document version's derived dates, primary date, people links,
+  assertions, and unresolved names through `docbank document dates`,
+  `docbank document people`, `GET /api/v1/versions/{version_id}/dates` and
+  `/people`, and MCP `get_document_dates` and `get_document_people`. Safe
+  disclosure is the default; only API-key callers can request full disclosure
+  (`--full` / `disclosure=full`). See
+  [Read a document's people](usage/people.md#read-a-documents-people) and
+  [MCP setup](usage/mcp.md).
+- Combine up to 16 completed numbered redactions (up to 64 pages total) into one
+  ordered, verified recipient ZIP directly from **Productions → Combine
+  recipient ZIP** in the web app.
+- Save a deterministic, recipient-safe Markdown delivery cover sheet listing
+  archive, receipt, load-file, mapping, and per-document hashes alongside a
+  recipient ZIP via `--cover-sheet` on `docbank redaction package`,
+  `cover_sheet_path` on MCP `export_recipient_package`, or **Save cover sheet**
+  in the web app.
+- Verify saved recipient ZIPs offline without a daemon or vault access with
+  `docbank redaction package verify <recipient.zip>` (structural and hash
+  checks, or full PDF mask, reviewed text, and Bates footer checks with
+  `--selection`). See
+  [Package completed numbered PDFs for a recipient](usage/document-processing.md#package-completed-numbered-pdfs-for-a-recipient).
+- Open text search results in the web app directly into verified text in
+  **Preview**, centered on and highlighting the first literal match, with match
+  steppers, on-demand **Find in document**, and an **Original** or **Email**
+  toggle when a separate visual preview exists. See
+  [Web application](usage/web.md#download-verified-content).
+- Transcribe M4A voice memos with `docbank-docling-asr/v2` and opt-in MP4 sound
+  tracks (single AAC or ALAC audio track) with `docbank-docling-asr/v3`, and
+  search selected recording transcripts by meaning once embeddings are enabled
+  with `supplied_media_embedding_profile`.
+- Let watched files whose profile publishes text or transcripts join similarity
+  search automatically after granting separate watch-embedding consent with
+  `docbank processing consent-watch-embeddings`. Missing or revoked consent
+  keeps renditions available without sending chunks for embedding. See
+  [Watched inboxes](configuration.md#watched-inboxes).
+- Preview which text and media embedding lanes local setup would move or keep
+  before changing the vault with `docbank processing local --dry-run --json` or
+  `POST /api/v1/processing/local/lanes`. See
+  [Set up local text search](usage/document-processing.md#set-up-local-text-search).
+- Follow a shared embedding server recorded by another tool on the same computer
+  that lists Docbank, indexing through it at the next daemon start and showing
+  its address in **Settings → Search by meaning**. Configured Docbank providers
+  still take precedence.
+- Route opted-in document jobs and WAV/MP3 recordings up to one hour to a
+  separate durable conversion worker using `docbank-worker-document/v1` or
+  `docbank-worker-asr/v1` (`trust_boundary = "operator_network"`), with
+  request-key recovery after lost replies or restarts. See
+  [Run a bounded conversion worker](usage/conversion-worker.md).
+- Turn on local face suggestions from **Photos → People** in the browser after
+  reviewing the remaining model download size and processing scope, including
+  Hidden photos. See [Face suggestions](usage/people.md#face-suggestions).
+- Enter a locked PDF's password directly in the browser processing dialog, even
+  when a password file cannot be read; updating a configured password file also
+  retries PDFs that automatic extraction skipped. See
+  [Process a version and read its text](usage/web.md#process-a-version-and-read-its-text).
+- On an empty vault, the web app explains what Docbank keeps, offers direct
+  actions to upload files, upload a folder, **Watch a folder**, or import a
+  mailbox alongside a copyable terminal command and coding-agent prompt, and
+  loads the listing automatically when you return to the window after a terminal
+  or agent import. An empty **Imports** page now guides you to **All files**.
+- Page through recoverable items in **Trash** 100 per page with **Previous** and
+  **Next**, keeping your place when restoring items; the Trash HTTP API
+  paginates the same way.
+
+### Improvements
+
+- Mask individual words in browser-printed PDFs without space-edge gaps, accept
+  verified browser `/ActualText` ligatures as well as LaTeX and LibreOffice
+  font-mapped ligatures (`ff`, `fi`, `fl`, `ffi`, `ffl`, `st`), and prepare
+  LibreOffice PDFs whose page boxes carry extra decimal precision (such as
+  LibreOffice A4 exports).
+- Bind listeners and publish the runtime record immediately during
+  `docbank daemon start` and `docbank daemon run` while schema upgrades,
+  non-hinted SQLite index builds, legacy plain-text migration, batched photo
+  metadata refresh, and external tool probes (`probe:email-pdf`,
+  `probe:page-runtime`) run in supervised background jobs.
+- Upgrade large vaults faster: indexing deferred photo references cuts a
+  synthetic 300,000-file vault upgrade from 57 minutes to 11 minutes (5.0x
+  faster), and avoiding duplicate email-generation validation trims a synthetic
+  300,000-file mixed-vault open from 8m55 to 7m48 (1.1x faster).
+- Reuse photo facet totals instead of recounting matches on the first page of a
+  filtered photo search, cutting a 100,000-photo search with five filters open
+  from 8.2 s to 6.6 s (1.2x faster).
+- Retry transient scan or job-claim failures in `extract:plain-text` and
+  `process:renditions` (such as a full disk that clears) with backoff up to two
+  minutes instead of stopping until a daemon restart, keep embedding indexing
+  retrying through brief storage outages (up to 30 seconds between tries,
+  showing `Degraded` in Jobs), and read past targets waiting out a retry so
+  newly imported items start within seconds.
+
 ### Bug fixes
 
 - Keep automatically started daemons running while mailbox imports and other background jobs are working.
@@ -30,6 +173,35 @@ later are within the
   hosting service refuses the credential, instead of answering
   `credential_refused` at once. Reads and the first contact with the vault are
   sent again; requests with a body, such as uploads, are not.
+- Defer scheduled packing (`storage:pack`) immediately when Kit's storage
+  maintenance lease is busy so uploads, edits, and other writes no longer fail
+  with `503 maintenance_busy`.
+- Detect media types from the first 512 bytes when browser or Go uploaders omit
+  or mislabel them (such as `README`, `.md`, `.yaml`, `.jsonl`, `.xml`, or
+  `.csv`), and allow XML text extraction and browser text preview for those
+  formats.
+- Refuse PDF text objects that paint glyphs without characters of their own
+  (such as later objects inside a multi-object `/ActualText` span) as unordered
+  gaps requiring a whole-page mask, preventing unreviewed text from surviving
+  redaction.
+- Count matches and extract content dates for migrated plain-text files in
+  unconfigured search exports (`docbank report create`) after startup migration
+  or a daemon restart.
+- Upload a pending watched file in `docbank push --watch` automatically once its
+  trashed document is restored, instead of waiting for another edit or restart.
+- Ignore transient vault files (such as temporary runtime records) when checking
+  vault directories at watch startup so watched inboxes no longer stop with
+  `no such file or directory`.
+- Continue daemon startup past leftover blob staging files that cannot be
+  removed, logging one warning and retrying cleanup on the next start.
+- Wait for canceled SQLite read transactions to finish rolling back before
+  `Vault.Close` releases the vault lock, preventing `database sidecar -wal
+  exists` failures on immediate `OpenContentReader` calls.
+- Stop suggesting a nonexistent `--overwrite` flag when
+  `docbank redaction package` refuses an existing recipient ZIP or
+  `--cover-sheet` path.
+- Load kit-ui's named theme stylesheet so embedded Docbank pages honor a host
+  page's requested theme (such as `quiet`) in dark and light mode.
 
 ## [v0.19.0](https://github.com/kenn-io/docbank/releases/tag/v0.19.0) — 2026-12-02
 
@@ -195,8 +367,6 @@ See the [full contribution history](https://github.com/kenn-io/docbank/compare/v
 
 ### Upgrading
 
-- Release binaries from this release leave newer release daemons running.
-  Earlier binaries retain their old behavior.
 - Watches now skip Syncthing partial files, Syncthing conflict copies
   (`*.sync-conflict-*`), and incomplete Chrome downloads (`*.crdownload`).
   Conflict copies are finished files, so existing watches capture fewer files.
@@ -250,9 +420,8 @@ See the [full contribution history](https://github.com/kenn-io/docbank/compare/v
   [Find documents by person and role](usage/searching.md#find-documents-by-person-and-role).
 - Name a person in one photo and get name suggestions for unnamed faces on their
   other photos. Confirm a group of matches together, or use the People picker to
-  see similar people first. In **Photos → People**, turn on local suggestions
-  after reviewing the download size, or run `docbank processing faces`. Unlock
-  Hidden to see matches found only in Hidden photos. See
+  see similar people first. Run `docbank processing faces` to see the download
+  size, and unlock Hidden to see matches found only in Hidden photos. See
   [Face suggestions](usage/people.md#face-suggestions).
 - Find images and memes by their visible words or possible meaning through an
   opt-in image-understanding profile. It sends original JPEG, PNG, or WebP images

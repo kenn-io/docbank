@@ -60,6 +60,7 @@ computer use the vault. It opens no documents.
 When `providers.toml` has at least one configured provider, `docbank web` shows
 a vault switcher under the Docbank header in the sidebar. Without configured
 providers, Docbank hides the switcher and leaves the web application unchanged.
+You can also [launch the web app directly onto a provider or vault](web.md#open-a-hosted-vault).
 
 Opening the switcher asks each configured provider's helper for your vaults on
 demand. Docbank runs no provider helpers at startup. Each provider section
@@ -442,7 +443,9 @@ under the connection's `mount_prefix`.
   serve it with `HTTPService` from `go.kenn.io/docbank/docbank`. See
   [Serve the HTTP API from your own server](../embedding.md#serve-the-http-api-from-your-own-server).
 - Answer 401 when the credential is missing, expired, or replaced. Docbank
-  renews the credential and the caller retries.
+  renews the credential and resends requests without a body (`GET`, `HEAD`, and
+  the vault handshake) once automatically; requests with a body, such as
+  uploads, return `credential_refused` so the caller can retry.
 - Answer 403 with a problem document whose `code` is `access_ended` when the
   person's access to the vault has ended. Docbank forgets the open and asks the
   provider again on the next request.
