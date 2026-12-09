@@ -222,25 +222,26 @@ func (s *Store) materializeQuerySnapshot(
 	if err != nil {
 		return SnapshotProjection{}, err
 	}
-	return s.materializeNormalizedQuerySnapshot(ctx, normalized, options)
+	projection, _, _, err := s.materializeNormalizedQuerySnapshot(ctx, normalized, options, false)
+	return projection, err
 }
 
 func (s *Store) materializeNormalizedQuerySnapshot(
-	ctx context.Context, request SnapshotRequest, options snapshotMaterializeOptions,
-) (SnapshotProjection, error) {
+	ctx context.Context, request SnapshotRequest, options snapshotMaterializeOptions, retainLease bool,
+) (SnapshotProjection, *LexicalGenerationLease, bool, error) {
 	postgres := s.postgresSchema != ""
 	options = options.withDefaults()
 	options.PhotoRanking = request.PhotoRanking
 	pageSize, facets := request.PageSize, request.Facets
 	coverage, err := normalizeCoverageSelection(request.Coverage)
 	if err != nil {
-		return SnapshotProjection{}, err
+		return SnapshotProjection{}, nil, false, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, options.BuildTimeout)
 	defer cancel()
 
 	var projection SnapshotProjection
-	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) error {
+	lease, needsConfirm, err := s.withLexicalGenerationReadLease(ctx, retainLease, func(q metadataQuerier, generation LexicalGeneration) error {
 		if postgres && request.PhotoRanking != nil {
 			return fmt.Errorf("%w: ranked photo snapshots require SQLite", ErrInvalidPhotoQuery)
 		}
@@ -336,9 +337,9 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 		return nil
 	})
 	if err != nil {
-		return SnapshotProjection{}, err
+		return SnapshotProjection{}, nil, false, err
 	}
-	return projection, nil
+	return projection, lease, needsConfirm, nil
 }
 
 // normalizeQuerySnapshotRequest applies the default page size and validates the

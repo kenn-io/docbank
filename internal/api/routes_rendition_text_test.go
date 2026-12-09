@@ -106,9 +106,9 @@ func publishRenditionTextSourceFixture(
 			Order: segment.Order, CharStart: segment.CharStart, CharEnd: segment.CharEnd,
 			Checksum: segment.Checksum, Text: segment.Text}
 	}
-	buildID := testHash("rendition-build")
-	attachmentID := testHash("rendition-attachment")
-	artifactID := "artifact_" + testHash("markdown-artifact")
+	buildID := testHash("rendition-build:" + node.CurrentVersionID)
+	attachmentID := testHash("rendition-attachment:" + node.CurrentVersionID)
+	artifactID := "artifact_" + testHash("markdown-artifact:"+node.CurrentVersionID)
 	providerReceipt, err := json.Marshal(document.RenditionReceipt{ProviderID: document.PDFTextProviderID, DescriptorFingerprint: testHash("descriptor"), PolicyFingerprint: testHash("policy"), RenditionRequestFingerprint: profile.RenditionRequestFingerprint, AuthorizationFingerprint: testHash("publication-authorization"), SourceSHA256: node.BlobHash, OperationID: "synthetic-pdf-operation", StartedAt: "2026-09-11T12:00:00.000000000Z", CompletedAt: "2026-09-11T12:00:00.000000000Z", Usage: document.RenditionUsage{Requests: 1, InputBytes: node.Size, Units: 1}})
 	require.NoError(t, err)
 	build := store.RenditionBuildRecord{
@@ -497,6 +497,86 @@ func TestRenditionTextHTTPReportsFailedLiveProcessing(t *testing.T) {
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	require.Contains(t, body, `"state":"unprocessed"`, "a frozen observation must not become a live failure")
+}
+
+func TestRenditionTextHTTPPreservesActiveSnapshotGenerationAcrossNewPublications(t *testing.T) {
+	t.Parallel()
+	var cfg config.Config
+	ts, s := newTestServer(t, func(d *api.Deps) { renditionTextConfig(d); cfg = d.Cfg })
+
+	firstHash, firstSize, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("%PDF-1.7 first synthetic source"))
+	require.NoError(t, err)
+	firstNode, err := s.CreateFile(t.Context(), s.RootID(), "Sample.pdf", firstHash, firstSize, "application/pdf")
+	require.NoError(t, err)
+	secondHash, secondSize, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("%PDF-1.7 second synthetic source"))
+	require.NoError(t, err)
+	secondNode, err := s.CreateFile(t.Context(), s.RootID(), "Links.pdf", secondHash, secondSize, "application/pdf")
+	require.NoError(t, err)
+
+	first := publishRenditionTextSourceFixture(t, s, cfg, firstNode, "Synthetic PDF preview")
+
+	// Open a workspace query snapshot observing the first lexical generation.
+	resp, encoded := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", nil, map[string]any{
+		"query":     map[string]any{"v": 1, "mode": "lexical", "syntax": "advanced", "text": "Sample"},
+		"page_size": 100,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, encoded)
+	var page api.WorkspaceQueryResponse
+	require.NoError(t, json.Unmarshal([]byte(encoded), &page))
+	require.Equal(t, "rendition", page.Generation.Kind)
+	require.Equal(t, first.generation, page.Generation.GenerationID)
+	require.Len(t, page.Rows, 1)
+	row := page.Rows[0]
+	require.Equal(t, firstNode.ID, row.NodeID)
+	require.Equal(t, first.attachment, row.CoverageAttachmentID)
+	require.Equal(t, first.build, row.CoverageBuildID)
+
+	// Publishing an unrelated rendition advances the lexical head and collects
+	// unpinned superseded generations; the live snapshot must keep its pinned generation readable.
+	second := publishRenditionTextSourceFixture(t, s, cfg, secondNode, "Second synthetic PDF")
+	require.NotEqual(t, first.generation, second.generation)
+
+	resp, encoded = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{
+		"node_id":    row.NodeID,
+		"revision":   row.Revision,
+		"version_id": row.ContentVersionID,
+		"blob_hash":  row.BlobHash,
+		"size":       row.Size,
+		"observed": map[string]any{
+			"configuration":       page.Coverage.Configuration,
+			"profile_fingerprint": page.Coverage.ProfileFingerprint,
+			"generation_id":       page.Generation.GenerationID,
+			"coverage_state":      row.CoverageState,
+			"attachment_id":       row.CoverageAttachmentID,
+			"build_id":            row.CoverageBuildID,
+		},
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, encoded)
+	var receipt struct {
+		State    string `json:"state"`
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(encoded), &receipt))
+	require.Equal(t, "ready", receipt.State)
+	require.Equal(t, first.artifact, receipt.Artifact.ID)
+
+	params := url.Values{
+		"node_id":             {strconv.FormatInt(row.NodeID, 10)},
+		"revision":            {strconv.FormatInt(row.Revision, 10)},
+		"version_id":          {row.ContentVersionID},
+		"blob_hash":           {row.BlobHash},
+		"size":                {strconv.FormatInt(row.Size, 10)},
+		"profile_fingerprint": {page.Coverage.ProfileFingerprint},
+		"generation_id":       {page.Generation.GenerationID},
+		"attachment_id":       {row.CoverageAttachmentID},
+		"build_id":            {row.CoverageBuildID},
+		"artifact_id":         {receipt.Artifact.ID},
+	}
+	contentResp, content := get(t, ts, "/api/v1/renditions/text/content?"+params.Encode(), nil)
+	require.Equal(t, http.StatusOK, contentResp.StatusCode, content)
+	require.Equal(t, first.markdown, []byte(content))
 }
 
 func configureAutomaticPDFText(t *testing.T, d *api.Deps) *processing.PDFTextRunner {
