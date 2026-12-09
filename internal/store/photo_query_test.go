@@ -78,6 +78,77 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	}
 }
 
+func TestPhotoFacetsShareOneMatch(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	var ids []string
+	for i, camera := range []string{"Canon", "Canon", "Nikon", "Nikon"} {
+		node := browsePhotoNode(t, s, fmt.Sprintf("shared-%d.jpg", i), browseHash(fmt.Sprint("shared", i)), "image/jpeg")
+		date := []string{"2023-01-01", "2024-01-01", "2024-01-01", "2024-01-01"}[i]
+		fields := []document.SourceMetadataFieldV1{
+			photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)),
+			photoMetadataField("image.exif.lens_model", "image.exif", "LensModel", photoString([]string{"35mm", "35mm", "50mm", "50mm"}[i])),
+			photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(date, date, document.SourceMetadataPrecisionDate, document.SourceMetadataTimezoneOmitted, "")),
+		}
+		if i < 2 {
+			fields = append(fields,
+				photoMetadataField("image.exif.gps_latitude", "image.exif", "GPSLatitude", photoString("48.8566")),
+				photoMetadataField("image.exif.gps_longitude", "image.exif", "GPSLongitude", photoString("2.3522")))
+		}
+		browsePhotoMetadata(t, s, node, fmt.Sprint("shared", i), fields...)
+		asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
+		require.NoError(t, err)
+		ids = append(ids, asset.ID)
+	}
+	live, err := s.CreatePhotoSet(t.Context(), "Live")
+	require.NoError(t, err)
+	_, err = s.ChangePhotoSetMembers(t.Context(), live.ID, live.Revision, true, PhotoSetSelection{AssetIDs: ids[:2]})
+	require.NoError(t, err)
+	gone, err := s.CreatePhotoSet(t.Context(), "Gone")
+	require.NoError(t, err)
+	gone, err = s.ChangePhotoSetMembers(t.Context(), gone.ID, gone.Revision, true, PhotoSetSelection{AssetIDs: ids[1:3]})
+	require.NoError(t, err)
+	_, err = s.DeletePhotoSet(t.Context(), gone.ID, gone.Revision)
+	require.NoError(t, err)
+	readDB := s.db
+	release := make(chan struct{})
+	close(release)
+	matches := 0
+	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
+		if strings.HasPrefix(statement, "WITH m AS MATERIALIZED") {
+			matches++
+		}
+	}})
+	defer func() {
+		require.NoError(t, s.db.Close())
+		s.db = readDB
+	}()
+	all := []string{"camera", "lens", "year", "location", "set"}
+	for _, tc := range []struct {
+		name, raw string
+		matches   int
+	}{
+		{"unselected facets", `{"text":"shared"}`, 1},
+		{"selected camera", `{"text":"shared","filters":{"cameras":["Canon"]}}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all}
+			matches = 0
+			together, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.matches, matches)
+			require.Len(t, together.Facets, len(all))
+			for i, dimension := range all {
+				request.Facets = []string{dimension}
+				alone, err := s.ListPhotoAssets(t.Context(), request, nil)
+				require.NoError(t, err)
+				require.Equal(t, together.Facets[i], alone.Facets[0], dimension)
+				require.True(t, alone.Facets[0].Available, dimension)
+			}
+		})
+	}
+}
+
 func TestPhotoBrowseReportsCompilerRelevanceAvailability(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

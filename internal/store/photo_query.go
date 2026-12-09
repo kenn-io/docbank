@@ -247,6 +247,9 @@ func (s *Store) ListPhotoAssets(
 				return ErrInvalidPhotoCursor
 			}
 		}
+		if boundary == nil {
+			defer raisePhotoScanPageCache(ctx, q, postgres)()
+		}
 		if boundary == nil && len(dimensions) > 0 {
 			page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, defaultSnapshotMaterializeOptions(), new(int64))
 			if err != nil {

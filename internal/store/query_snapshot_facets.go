@@ -599,6 +599,30 @@ func finalizeSnapshotFacetValues(
 	return values, other
 }
 
+// photoScanPageCacheKiB is the SQLite page cache a first photo page may use.
+// Its count, facets, and page revisit the same rows of a 100,000-photo vault
+// many times, and the 2 MiB default cache rereads them from the file system on
+// every pass.
+const photoScanPageCacheKiB = 64 << 10
+
+// raisePhotoScanPageCache lifts the page cache of the connection running
+// the first page and returns the function that restores it. A cache the
+// operator already sized larger, and PostgreSQL, stay as they are.
+func raisePhotoScanPageCache(ctx context.Context, q metadataQuerier, postgres bool) func() {
+	if postgres {
+		return func() {}
+	}
+	var previous, applied int64
+	if err := q.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&previous); err != nil || previous >= 0 || -previous >= photoScanPageCacheKiB {
+		return func() {}
+	}
+	// Assigning the pragma returns no row, so the scan's error carries nothing.
+	_ = q.QueryRowContext(ctx, `PRAGMA cache_size=-`+strconv.Itoa(photoScanPageCacheKiB)).Scan(&applied)
+	return func() {
+		_ = q.QueryRowContext(context.WithoutCancel(ctx), `PRAGMA cache_size=`+strconv.FormatInt(previous, 10)).Scan(&applied)
+	}
+}
+
 func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions, used *int64) ([]SnapshotFacet, error) {
 	options.FacetTimeout = options.BuildTimeout
 	results := make(map[string]SnapshotFacet)
@@ -609,7 +633,7 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 		filters := queryWithoutSnapshotFacet(compiled.Query, dimension).Filters
 		var shared []string
 		for _, candidate := range dimensions {
-			if slices.Contains(photoFacetDimensions, candidate) && (candidate == compiledSetField) == (dimension == compiledSetField) && reflect.DeepEqual(filters, queryWithoutSnapshotFacet(compiled.Query, candidate).Filters) {
+			if slices.Contains(photoFacetDimensions, candidate) && reflect.DeepEqual(filters, queryWithoutSnapshotFacet(compiled.Query, candidate).Filters) {
 				shared = append(shared, candidate)
 			}
 		}
@@ -649,17 +673,26 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	where := ` WHERE ` + photoBrowseLiveDisplay + ` AND ` + photoVisibilityPredicate(compiled.photoHidden)
 	prefix := ""
 	var args []any
+	// Every leg reads the matched assets once from m and joins only what it adds.
+	asset := `a.asset_id`
 	if value.Text != "" || !reflect.DeepEqual(value.Filters, query.Filters{}) {
 		matched, bound, err := bindQueryPopulationForBackend(compiledQueryFragment{
-			sql:  `SELECT a.asset_id FROM ` + from + where + ` AND ` + match.sql,
+			sql:  `SELECT a.asset_id,a.display_file_id AS file_id,n.current_version_id AS version_id FROM ` + from + where + ` AND ` + match.sql,
 			args: match.args, relations: match.relations,
 		}, coverage, generation, compiled.postgres)
 		if err != nil {
 			return nil, err
 		}
 		prefix, args = `WITH m AS MATERIALIZED (`+matched+`) `, bound
-		from = `m CROSS JOIN ` + from
-		where = ` WHERE a.asset_id=m.asset_id`
+		asset = `m.asset_id`
+	}
+	// source returns the relations of one leg: the scope when nothing matched
+	// narrows it, else m plus the joins the leg reads.
+	source := func(scope, joins string) string {
+		if prefix == "" {
+			return from + photoJoins(scope, compiled.postgres) + where
+		}
+		return `m` + photoJoins(joins, compiled.postgres)
 	}
 	// Each leg groups only the requested values over its own one-to-one joins.
 	// Keep raw strings distinct here; the accumulator folds and deduplicates them.
@@ -689,13 +722,17 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	flag := project(snapshotFacetFlag, `f.flag`)
 	label := project(snapshotFacetLabel, `f.label`)
 	if len(grouped) > 0 {
-		legFrom := from
+		scope, joins := "", ""
 		if observations[snapshotFacetYear] != nil {
-			legFrom += ` LEFT JOIN photo_timeline pl ON pl.file_id=f.file_id`
+			scope = ` LEFT JOIN photo_timeline pl ON pl.file_id=f.file_id`
+			joins = ` LEFT JOIN photo_timeline pl ON pl.file_id=m.file_id`
+		}
+		if observations[snapshotFacetRating] != nil || observations[snapshotFacetFlag] != nil || observations[snapshotFacetLabel] != nil {
+			joins = ` CROSS JOIN photo_files f ON f.file_id=m.file_id` + joins
 		}
 		legs = append(legs, `SELECT 'decision' AS leg,`+year+` AS year,`+rating+` AS rating,`+flag+` AS flag,`+label+` AS label,
  `+blankMetadata+`,'' AS set_id,'' AS set_name,
- 0 AS missing,COUNT(*) AS members FROM `+legFrom+where+` GROUP BY `+strings.Join(grouped, ","))
+ 0 AS missing,COUNT(*) AS members FROM `+source(scope, joins)+` GROUP BY `+strings.Join(grouped, ","))
 	}
 	grouped = nil
 	cameraMake := project(compiledCameraField, `COALESCE(p.camera_make,'')`)
@@ -704,27 +741,28 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	lensModel := project(compiledLensField, `COALESCE(p.lens_model,'')`)
 	location := project(compiledLocationField, `COALESCE(p.location_label,'')`)
 	if len(grouped) > 0 {
-		legFrom := from + photoJoins(` CROSS JOIN content_versions v ON v.version_id=n.current_version_id
- LEFT JOIN source_metadata_heads h ON h.source_sha256=v.blob_hash
- LEFT JOIN photo_technical_metadata p ON p.generation_id=h.generation_id`, compiled.postgres)
+		metadata := ` LEFT JOIN source_metadata_heads h ON h.source_sha256=v.blob_hash
+ LEFT JOIN photo_technical_metadata p ON p.generation_id=h.generation_id`
 		legs = append(legs, `SELECT 'metadata','','','','',`+cameraMake+` AS camera_make,`+cameraModel+` AS camera_model,
  `+lensMake+` AS lens_make,`+lensModel+` AS lens_model,`+location+` AS location,'','',0,COUNT(*)
- FROM `+legFrom+where+` GROUP BY `+strings.Join(grouped, ","))
+ FROM `+source(` CROSS JOIN content_versions v ON v.version_id=n.current_version_id`+metadata, ` CROSS JOIN content_versions v ON v.version_id=m.version_id`+metadata)+` GROUP BY `+strings.Join(grouped, ","))
 	}
 	if observations[compiledSetField] != nil {
-		const live = `EXISTS (SELECT 1 FROM photo_set_members sm JOIN photo_sets ps ON ps.set_id=sm.set_id AND ps.deleted_at IS NULL WHERE sm.asset_id=a.asset_id)`
+		live := `EXISTS (SELECT 1 FROM photo_set_members sm JOIN photo_sets ps ON ps.set_id=sm.set_id AND ps.deleted_at IS NULL WHERE sm.asset_id=` + asset + `)`
+		members := ` CROSS JOIN photo_set_members sm ON sm.asset_id=` + asset + `
+ CROSS JOIN photo_sets ps ON ps.set_id=sm.set_id AND ps.deleted_at IS NULL`
 		legs = append(legs, `SELECT 'totals','','','','',`+blankMetadata+`,'','',
- COALESCE(SUM(CASE WHEN `+live+` THEN 0 ELSE 1 END),0) AS missing,COUNT(*) FROM `+from+where,
-			`SELECT 'set','','','','',`+blankMetadata+`,ps.set_id,ps.name,0,COUNT(*) FROM `+from+photoJoins(`
- CROSS JOIN photo_set_members sm ON sm.asset_id=a.asset_id
- CROSS JOIN photo_sets ps ON ps.set_id=sm.set_id AND ps.deleted_at IS NULL`, compiled.postgres)+where+` GROUP BY ps.set_id,ps.name`)
+ COALESCE(SUM(CASE WHEN `+live+` THEN 0 ELSE 1 END),0) AS missing,COUNT(*) FROM `+source("", ""),
+			`SELECT 'set','','','','',`+blankMetadata+`,ps.set_id,ps.name,0,COUNT(*) FROM `+source(members, members)+` GROUP BY ps.set_id,ps.name`)
 	}
 	rows, err := q.QueryContext(ctx, bindCompiledRead(prefix+strings.Join(legs, ` UNION ALL `), compiled.postgres), args...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var bytes, projected int64
+	// The set legs and the others spend separate budgets, so an over-budget set
+	// leaves the other facets available.
+	var bytes, setBytes, projected, setProjected int64
 	var group int64
 	for rows.Next() {
 		group++
@@ -773,14 +811,14 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		case "totals":
 			set := observations[compiledSetField]
 			set.total, set.missing = count, missing
-			projected += missing
-			bytes += 36 * missing
+			setProjected += missing
+			setBytes += 36 * missing
 		case "set":
 			set := observations[compiledSetField]
 			set.counts[setID] += count
 			set.preferLabel(compiledSetField, setID, setName)
-			projected += count
-			bytes += count * int64(36+len(setID)+len(setName))
+			setProjected += count
+			setBytes += count * int64(36+len(setID)+len(setName))
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -789,22 +827,25 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	if !slices.Contains(dimensions, compiledSetField) {
-		// Charge the asset ID once, even when two legs read the same assets.
-		var assets int64
-		for _, observation := range observations {
+	// Charge the asset ID once, even when two legs read the same assets.
+	var assets int64
+	for dimension, observation := range observations {
+		if dimension != compiledSetField {
 			assets = max(assets, observation.total)
 		}
-		bytes += 36 * assets
-		projected = assets
 	}
-	exceeded := projected > options.FacetMemberLimit || bytes > options.MaxSerializedBytes
+	bytes += 36 * assets
+	projected = assets
 	result := make([]SnapshotFacet, 0, len(dimensions))
 	for _, dimension := range dimensions {
 		observation := observations[dimension]
-		if exceeded || observation.limited {
+		spent, memberCount := bytes, projected
+		if dimension == compiledSetField {
+			spent, memberCount = setBytes, setProjected
+		}
+		if memberCount > options.FacetMemberLimit || spent > options.MaxSerializedBytes || observation.limited {
 			reason := "member_budget_exceeded"
-			if bytes > options.MaxSerializedBytes {
+			if spent > options.MaxSerializedBytes {
 				reason = "byte_budget_exceeded"
 			}
 			result = append(result, unavailableSnapshotFacet(dimension, reason))
