@@ -142,12 +142,13 @@ func TestUpdateInstallsFromFakeRelease(t *testing.T) {
 func TestUpdateCoordinatesDaemonUnderLaunchLock(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		for _, installFails := range []bool{false, true} {
-			t.Run(fmt.Sprintf("explicit=%t/installFails=%t", explicit, installFails), func(t *testing.T) { coordinateDaemonUpdate(t, explicit, installFails) })
+			t.Run(fmt.Sprintf("explicit=%t/installFails=%t", explicit, installFails), func(t *testing.T) { coordinateDaemonUpdate(t, explicit, installFails, false) })
 		}
 	}
+	t.Run("restart fails on development schema", func(t *testing.T) { coordinateDaemonUpdate(t, false, false, true) })
 }
 
-func coordinateDaemonUpdate(t *testing.T, explicit, installFails bool) {
+func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails bool) {
 	t.Helper()
 	ts, _ := fakeReleaseServer(t, "9.9.9")
 	c := newFakeClient(t, ts, "0.0.1")
@@ -189,37 +190,23 @@ func coordinateDaemonUpdate(t *testing.T, explicit, installFails bool) {
 				require.Contains(t, string(got), "9.9.9", "restart should happen after install")
 			}
 			order = append(order, "start")
+			if restartFails {
+				return fmt.Errorf("move vault aside: %w", store.ErrUnsupportedDevelopmentSchema)
+			}
 			return nil
 		},
 	})
 	if installFails {
 		require.ErrorContains(t, err, "installing")
 		assert.Contains(t, out.String(), "install failed; restarted previous daemon")
+	} else if restartFails {
+		require.ErrorIs(t, err, store.ErrUnsupportedDevelopmentSchema)
+		assert.NotContains(t, err.Error(), "docbank daemon start")
 	} else {
 		require.NoError(t, err, out.String())
 		assert.Contains(t, out.String(), "daemon restarted")
 	}
 	assert.Equal(t, []string{"lock", "stop", "start", "unlock"}, order)
-}
-
-func TestUpdateReportsUnsupportedDevelopmentSchema(t *testing.T) {
-	ts, _ := fakeReleaseServer(t, "9.9.9")
-	c := newFakeClient(t, ts, "0.0.1")
-	dest := filepath.Join(t.TempDir(), "docbank")
-	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
-	var out strings.Builder
-	err := runUpdate(t.Context(), &out, updateOptions{
-		Yes: true, Client: &c, Root: t.TempDir(), Destination: dest,
-		WithLaunchLock: func(_ context.Context, _ string, fn func() error) error { return fn() },
-		Stop: func(context.Context, string) (*kitdaemon.RuntimeRecord, error) {
-			return &kitdaemon.RuntimeRecord{}, nil
-		},
-		Start: func(context.Context, string, bool) error {
-			return fmt.Errorf("move vault aside: %w", store.ErrUnsupportedDevelopmentSchema)
-		},
-	})
-	require.ErrorIs(t, err, store.ErrUnsupportedDevelopmentSchema)
-	assert.NotContains(t, err.Error(), "docbank daemon start")
 }
 
 func TestUpdateCheckOnly(t *testing.T) {

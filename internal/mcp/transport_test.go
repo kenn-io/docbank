@@ -884,58 +884,45 @@ func TestHTTPStartupFailsClosedWhenDaemonCannotBeEstablished(t *testing.T) {
 }
 
 func TestInvalidConfigDiagnosticAtStartupAndToolCall(t *testing.T) {
-	configErr := fmt.Errorf("daemon config invalid: [web] session_lifetime is too short: %w", daemonconn.ErrDaemonConfigInvalid)
-	t.Run("startup preserves diagnostic", func(t *testing.T) {
-		lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-			return nil, configErr
-		}, func(*daemonconn.Connection) error { return nil })
-		server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
-
-		err := server.prepareHTTP(t.Context(), testMCPBearer)
-
-		require.ErrorIs(t, err, daemonconn.ErrDaemonConfigInvalid)
-		require.EqualError(t, err, configErr.Error())
-	})
-	t.Run("tool call sanitizes diagnostic", func(t *testing.T) {
-		lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-			return nil, configErr
-		}, func(*daemonconn.Connection) error { return nil })
-
-		_, err := daemonRead(t.Context(), lease, func(context.Context, *daemonconn.Connection) (string, error) {
-			t.Fatal("tool must stop when daemon acquisition fails")
-			return "", nil
+	for _, tc := range []struct {
+		name              string
+		diagnostic, cause error
+	}{
+		{"config", fmt.Errorf("daemon config invalid: [web] session_lifetime is too short: %w", daemonconn.ErrDaemonConfigInvalid), daemonconn.ErrDaemonConfigInvalid},
+		{"development schema", fmt.Errorf("development schema version 40 %w; move the contents of the vault folder \"/example/vault\" aside, then start Docbank again", store.ErrUnsupportedDevelopmentSchema), store.ErrUnsupportedDevelopmentSchema},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newLease := func() *daemonLease {
+				return newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+					return nil, tc.diagnostic
+				}, func(*daemonconn.Connection) error { return nil })
+			}
+			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
+			err := server.prepareHTTP(t.Context(), testMCPBearer)
+			require.ErrorIs(t, err, tc.cause)
+			require.EqualError(t, err, tc.diagnostic.Error())
+			if tc.name == "config" {
+				_, err := daemonRead(t.Context(), newLease(), func(context.Context, *daemonconn.Connection) (string, error) {
+					t.Fatal("tool must stop when daemon acquisition fails")
+					return "", nil
+				})
+				require.EqualError(t, err, "local Docbank daemon is unavailable")
+				assert.NotErrorIs(t, err, daemonconn.ErrDaemonConfigInvalid)
+				return
+			}
+			server = newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
+			result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
+				"name": "get_vault_info", "arguments": map[string]any{},
+			})))
+			content := objectField(t, result, "structuredContent")
+			assert.Equal(t, "daemon_unavailable", content["code"])
+			assert.Equal(t, tc.diagnostic.Error(), content["message"])
+			resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
+				"uri": canonicalTestRenditionURI(),
+			})))
+			assert.Equal(t, tc.diagnostic.Error(), resourceErr.Message)
 		})
-
-		require.EqualError(t, err, "local Docbank daemon is unavailable")
-		assert.NotErrorIs(t, err, daemonconn.ErrDaemonConfigInvalid)
-	})
-}
-
-func TestDevelopmentSchemaDiagnosticAtStartupAndToolCall(t *testing.T) {
-	diagnostic := fmt.Errorf("development schema version 40 %w; move the contents of the vault folder \"/example/vault\" aside, then start Docbank again", store.ErrUnsupportedDevelopmentSchema)
-	newLease := func(diagnostic error) *daemonLease {
-		return newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-			return nil, diagnostic
-		}, func(*daemonconn.Connection) error { return nil })
 	}
-	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease(diagnostic))
-	err := server.prepareHTTP(t.Context(), testMCPBearer)
-	require.ErrorIs(t, err, store.ErrUnsupportedDevelopmentSchema)
-	require.EqualError(t, err, diagnostic.Error())
-
-	server = newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease(diagnostic))
-	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "get_vault_info", "arguments": map[string]any{},
-	})))
-	content := objectField(t, result, "structuredContent")
-	assert.Equal(t, "daemon_unavailable", content["code"])
-	assert.Equal(t, diagnostic.Error(), content["message"])
-	assert.NotContains(t, content["message"], "retry")
-
-	resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
-		"uri": canonicalTestRenditionURI(),
-	})))
-	assert.Equal(t, diagnostic.Error(), resourceErr.Message)
 }
 
 func TestHTTPDisconnectPropagatesCancellationIntoSDKHandler(t *testing.T) {

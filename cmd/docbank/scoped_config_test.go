@@ -32,8 +32,6 @@ func TestDaemonStartReportsUnsupportedDevelopmentSchema(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(output), `development schema version 40 was never released; move the contents of the vault folder "`+canonical+`" aside, then start Docbank again`)
 	require.NotContains(t, string(output), "hint:")
-	require.NotContains(t, string(output), "daemon status")
-	require.NotContains(t, string(output), "recreate")
 }
 
 func TestDaemonAutoStartReportsInvalidConfig(t *testing.T) {

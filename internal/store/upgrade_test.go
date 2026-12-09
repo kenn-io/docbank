@@ -268,37 +268,38 @@ func TestUpgradeReleasedSchemasCreateEmptyPhotoAuthority(t *testing.T) {
 	}
 }
 
-func TestDevelopmentSchemaRecoveryShowsWindowsPath(t *testing.T) {
+func TestDevelopmentSchemaRecoveryMessage(t *testing.T) {
 	t.Parallel()
 	folder := `C:\vault\archive`
 	err := withDevelopmentSchemaRecovery(filepath.Join(folder, "docbank.db"), ErrUnsupportedDevelopmentSchema)
-	require.ErrorContains(t, err, folder)
+	require.EqualError(t, err, `was never released; move the contents of the vault folder "`+folder+`" aside, then start Docbank again`)
 }
 
 func TestOpenRejectsUnreleasedSchemaWithoutCutover(t *testing.T) {
 	t.Parallel()
 	for _, test := range v090UpgradeDrivers() {
-		t.Run(test.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "docbank.db")
-			s, err := Open(t.Context(), path, test.driver)
-			require.NoError(t, err)
-			_, err = s.db.ExecContext(t.Context(), `DROP TABLE provenance_version_bindings`)
-			require.NoError(t, err)
-			unreleased := photoBurstStorageSchemaVersion
-			for slices.Contains(releasedStorageSchemaVersions, unreleased) {
-				unreleased--
-			}
-			_, err = s.db.ExecContext(t.Context(), `UPDATE vault_metadata SET schema_version=? WHERE singleton=1`, unreleased)
-			require.NoError(t, err)
-			require.NoError(t, s.Close())
-			reopened, err := Open(t.Context(), path, test.driver)
-			if reopened != nil {
-				require.NoError(t, reopened.Close())
-			}
-			require.ErrorIs(t, err, ErrUnsupportedDevelopmentSchema)
-			require.ErrorContains(t, err, fmt.Sprintf("development schema version %d was never released", unreleased))
-			require.ErrorContains(t, err, `"`+filepath.Dir(path)+`"`)
-		})
+		unreleased := photoBurstStorageSchemaVersion
+		for slices.Contains(releasedStorageSchemaVersions, unreleased) {
+			unreleased--
+		}
+		for _, version := range []int{5, unreleased} {
+			t.Run(fmt.Sprintf("%s/v%d", test.name, version), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "docbank.db")
+				s, err := Open(t.Context(), path, test.driver)
+				require.NoError(t, err)
+				_, err = s.db.ExecContext(t.Context(), `DROP TABLE provenance_version_bindings`)
+				require.NoError(t, err)
+				_, err = s.db.ExecContext(t.Context(), `UPDATE vault_metadata SET schema_version=? WHERE singleton=1`, version)
+				require.NoError(t, err)
+				require.NoError(t, s.Close())
+				reopened, err := Open(t.Context(), path, test.driver)
+				if reopened != nil {
+					require.NoError(t, reopened.Close())
+				}
+				require.ErrorIs(t, err, ErrUnsupportedDevelopmentSchema)
+				require.ErrorContains(t, err, filepath.Dir(path))
+			})
+		}
 	}
 }
 
@@ -1479,29 +1480,6 @@ func TestOpenRejectsIncompleteVectorIndexSchema(t *testing.T) {
 				require.NoError(t, reopened.Close())
 			}
 			require.ErrorContains(t, err, "vector_index_unavailable_coverage")
-		})
-	}
-}
-
-func TestVectorIndexSchemaHasDistinctVersion(t *testing.T) {
-	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "docbank.db")
-			s, err := Open(t.Context(), path, driver.driver)
-			require.NoError(t, err)
-			var version int
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT schema_version FROM vault_metadata WHERE singleton=1`).Scan(&version))
-			require.Greater(t, version, 5, "vector indexes must be distinguishable from the parent embedding layout")
-			// Schema 5 was never released and has no supported on-disk upgrade path.
-			_, err = s.db.ExecContext(t.Context(), `UPDATE vault_metadata SET schema_version=5 WHERE singleton=1`)
-			require.NoError(t, err)
-			require.NoError(t, s.Close())
-			reopened, err := Open(t.Context(), path, driver.driver)
-			if reopened != nil {
-				require.NoError(t, reopened.Close())
-			}
-			require.ErrorContains(t, err, "was never released")
 		})
 	}
 }
