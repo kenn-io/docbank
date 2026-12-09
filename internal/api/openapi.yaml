@@ -10415,6 +10415,17 @@ components:
         mime_type:
           maxLength: 128
           type: string
+        modified_before:
+          maxLength: 64
+          type: string
+        modified_since:
+          maxLength: 64
+          type: string
+        pdf_filter:
+          maxLength: 256
+          type: string
+        source_present:
+          type: boolean
         syntax:
           maxLength: 32
           type: string

@@ -68,6 +68,20 @@ func TestMissLogRecordingOptInAndPersistence(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, &MissLogFilters{TagID: "taxes"}, rows[0].Filters)
+
+	for _, filters := range []*MissLogFilters{
+		{ModifiedSince: "2026-01-01T00:00:00.000000000Z"},
+		{ModifiedBefore: "2026-02-01T00:00:00.000000000Z"},
+		{PDFFilter: "pdf_encrypted:true"},
+		{SourcePresent: true},
+	} {
+		require.NoError(t, reopened.Purge(t.Context()))
+		reopened.Record(t.Context(), MissLogRequest{RequestedMode: "lexical", ActualMode: "lexical", Filters: filters})
+		rows, _, err = reopened.List(t.Context(), 10, "")
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, filters, rows[0].Filters)
+	}
 }
 
 func TestMissLogRetentionCursorAndLabelExemptionFromCountPrune(t *testing.T) {
@@ -114,10 +128,72 @@ func TestMissLogRetentionCursorAndLabelExemptionFromCountPrune(t *testing.T) {
 		rows, _, err = reopened.List(t.Context(), 10, "")
 		require.NoError(t, err)
 		require.Empty(t, rows)
-		NewMissLogService(t.Context(), root, cfg, nil)
 		entries, err := os.ReadDir(filepath.Join(root, "miss-log"))
 		require.NoError(t, err)
 		require.Empty(t, entries)
+	})
+}
+
+func TestMissLogCountPrunePreservesUnlabeledQuotaWithNewerLabel(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		cfg := config.Default().MissLog
+		cfg.Enabled, cfg.MaxRecords = true, 2
+		svc := NewMissLogService(t.Context(), root, cfg, nil)
+
+		svc.Record(t.Context(), MissLogRequest{Query: "A", RequestedMode: "lexical", ActualMode: "lexical"})
+		time.Sleep(time.Second)
+		svc.Record(t.Context(), MissLogRequest{Query: "B", RequestedMode: "lexical", ActualMode: "lexical"})
+		rows, _, err := svc.List(t.Context(), 10, "")
+		require.NoError(t, err)
+		require.Equal(t, "B", rows[0].Query)
+		_, err = svc.SetLabel(t.Context(), rows[0].ID, MissLogLabel{Verdict: MissLogVerdictNoneInVault})
+		require.NoError(t, err)
+
+		// Recording C leaves 2 unreviewed (A, C) plus labeled B: A must not be pruned.
+		time.Sleep(time.Second)
+		svc.Record(t.Context(), MissLogRequest{Query: "C", RequestedMode: "lexical", ActualMode: "lexical"})
+		rows, _, err = svc.List(t.Context(), 10, "")
+		require.NoError(t, err)
+		require.Equal(t, []string{"C", "B", "A"}, []string{rows[0].Query, rows[1].Query, rows[2].Query})
+
+		// Recording D pushes unreviewed count to 3: oldest unreviewed A is pruned, B stays.
+		time.Sleep(time.Second)
+		svc.Record(t.Context(), MissLogRequest{Query: "D", RequestedMode: "lexical", ActualMode: "lexical"})
+		rows, _, err = svc.List(t.Context(), 10, "")
+		require.NoError(t, err)
+		require.Equal(t, []string{"D", "C", "B"}, []string{rows[0].Query, rows[1].Query, rows[2].Query})
+	})
+}
+
+func TestMissLogIdleDaemonPrunesExpiredFilesWhenDisabled(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		svc := newTestMissLogService(t, root, true)
+		svc.Record(t.Context(), MissLogRequest{Query: "private expired query", RequestedMode: "lexical", ActualMode: "lexical"})
+		dir := filepath.Join(root, "miss-log")
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		path := filepath.Join(dir, entries[0].Name())
+
+		// Reopen with recording disabled and run the server's background pruner.
+		cfg := config.Default()
+		cfg.Server.APIKey = "synthetic-test-key"
+		cfg.MissLog.Enabled = false
+		srv := NewServer(Deps{
+			Cfg:       cfg,
+			VaultRoot: root,
+			MissLog:   NewMissLogService(t.Context(), root, cfg.MissLog, nil),
+		})
+		defer srv.Close()
+
+		// Advance past retention without recording, listing, or restarting.
+		time.Sleep(90*24*time.Hour + missLogPruneInterval)
+		synctest.Wait()
+		require.NoFileExists(t, path)
 	})
 }
 

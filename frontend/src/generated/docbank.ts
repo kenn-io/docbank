@@ -4547,6 +4547,13 @@ export interface MissLogFilters {
   corpus?: string;
   /** @maxLength 128 */
   mime_type?: string;
+  /** @maxLength 64 */
+  modified_before?: string;
+  /** @maxLength 64 */
+  modified_since?: string;
+  /** @maxLength 256 */
+  pdf_filter?: string;
+  source_present?: boolean;
   /** @maxLength 32 */
   syntax?: string;
   /** @maxLength 128 */

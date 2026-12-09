@@ -242,10 +242,14 @@ var searchCmd = &cobra.Command{
 						RequestedMode: "lexical",
 						ActualMode:    "lexical",
 						Filters: &api.MissLogFilters{
-							TagID:       rep.TagID,
-							MIMEType:    rep.MIMEType,
-							UnderPath:   rep.UnderPath,
-							UnderNodeID: rep.UnderNodeID,
+							TagID:          rep.TagID,
+							MIMEType:       rep.MIMEType,
+							UnderPath:      rep.UnderPath,
+							UnderNodeID:    rep.UnderNodeID,
+							ModifiedSince:  rep.ModifiedSince,
+							ModifiedBefore: rep.ModifiedBefore,
+							PDFFilter:      rep.PDFFilter,
+							SourcePresent:  rep.SourcePresent,
 						},
 					}
 					if rep.Fuzzy != nil {

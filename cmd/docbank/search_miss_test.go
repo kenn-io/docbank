@@ -21,6 +21,7 @@ func TestSubmittedSearchMissRecording(t *testing.T) {
 		{name: "lexical/empty", mode: "lexical"},
 		{name: "lexical/name", mode: "lexical", nameMatch: true},
 		{name: "fuzzy/empty", mode: "fuzzy"},
+		{name: "filter-only/empty", mode: "filter-only"},
 		{name: "fallback/empty", mode: "fallback"},
 		{name: "explicit/empty", mode: "explicit"},
 	} {
@@ -47,6 +48,12 @@ func TestSubmittedSearchMissRecording(t *testing.T) {
 						if tc.mode == "fuzzy" {
 							report.MIMEType = "application/pdf"
 							report.Fuzzy = &api.FuzzyReceipt{Status: "complete", Reasons: []string{}}
+						}
+						if tc.mode == "filter-only" {
+							report.ModifiedSince = "2026-01-01T00:00:00.000000000Z"
+							report.ModifiedBefore = "2026-02-01T00:00:00.000000000Z"
+							report.PDFFilter = "pdf_encrypted:true"
+							report.SourcePresent = true
 						}
 						if tc.nameMatch {
 							report.Hits = []api.SearchHit{{Node: api.Node{ID: 7, Kind: "dir"}, Path: "/match", Match: "name"}}
@@ -77,6 +84,15 @@ func TestSubmittedSearchMissRecording(t *testing.T) {
 				args = append(args, "--mode", "lexical")
 			case "fuzzy":
 				args = append(args, "--fuzzy", "--mime-type", "Application/PDF")
+			case "filter-only":
+				args = []string{
+					"search",
+					"--modified-since", "2026-01-01T00:00:00Z",
+					"--modified-before", "2026-02-01T00:00:00Z",
+					"--pdf-filter", "pdf_encrypted:true",
+					"--source-present",
+					"--json",
+				}
 			}
 			rootCmd.SetArgs(args)
 			require.NoError(t, rootCmd.ExecuteContext(context.Background()))
@@ -85,6 +101,16 @@ func TestSubmittedSearchMissRecording(t *testing.T) {
 				return
 			}
 			require.Len(t, misses, 1)
+			if tc.mode == "filter-only" {
+				require.Empty(t, misses[0].Query)
+				require.Equal(t, &api.MissLogFilters{
+					ModifiedSince:  "2026-01-01T00:00:00.000000000Z",
+					ModifiedBefore: "2026-02-01T00:00:00.000000000Z",
+					PDFFilter:      "pdf_encrypted:true",
+					SourcePresent:  true,
+				}, misses[0].Filters)
+				return
+			}
 			require.Equal(t, "missing", misses[0].Query)
 			switch tc.mode {
 			case "fuzzy":

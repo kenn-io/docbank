@@ -158,6 +158,7 @@ type Server struct {
 	masterOwner   string
 
 	stopPhotoEvents context.CancelFunc
+	stopMissLog     func()
 }
 
 // newHumaConfig returns the Huma settings every Docbank API shares: its schema
@@ -235,6 +236,10 @@ func NewServer(d Deps) *Server {
 		snapshots: snapshots, masterOwner: masterOwner,
 		webDownloads:  newWebDownloadRegistry(d.VaultRoot),
 		hostedStaging: newHostedDownloadStaging(d.HostedStagingDir, hostedDownloadMaxConcurrent, d.HostedStagingMaxBytes),
+	}
+	if d.MissLog != nil {
+		// Periodic retention cleanup belongs to the server lifetime, not a request.
+		s.stopMissLog = d.MissLog.StartPruner(context.Background(), missLogPruneInterval)
 	}
 	if d.Store != nil {
 		s.reportBudget = report.NewBudget(report.DefaultBudgetBytes)
@@ -437,6 +442,9 @@ func (s *Server) Close() {
 // Shutdown revokes browser credentials, closes every accepted upload
 // connection, cancels processing, and waits for their executions to return.
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.stopMissLog != nil {
+		s.stopMissLog()
+	}
 	if s.stopPhotoEvents != nil {
 		s.stopPhotoEvents()
 	}

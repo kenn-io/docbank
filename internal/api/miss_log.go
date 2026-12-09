@@ -25,24 +25,33 @@ const (
 	MissLogVerdictNoneInVault = "none_in_vault"
 )
 
-const missLogFileTimeLayout = "20060102T150405.000000000Z"
+const (
+	missLogFileTimeLayout = "20060102T150405.000000000Z"
+	missLogPruneInterval  = time.Hour
+)
 
 // ErrInvalidMissLogLabel reports a verdict and expectation that cannot go together.
 var ErrInvalidMissLogLabel = errors.New("invalid miss log label")
 
 // MissLogFilters holds compact typed filter context for a recorded miss.
 type MissLogFilters struct {
-	TagID       string `json:"tag_id,omitempty" maxLength:"128"`
-	MIMEType    string `json:"mime_type,omitempty" maxLength:"128"`
-	UnderPath   string `json:"under_path,omitempty" maxLength:"512"`
-	UnderNodeID int64  `json:"under_node_id,omitempty" minimum:"0"`
-	Corpus      string `json:"corpus,omitempty" maxLength:"32"`
-	Syntax      string `json:"syntax,omitempty" maxLength:"32"`
+	TagID          string `json:"tag_id,omitempty" maxLength:"128"`
+	MIMEType       string `json:"mime_type,omitempty" maxLength:"128"`
+	UnderPath      string `json:"under_path,omitempty" maxLength:"512"`
+	UnderNodeID    int64  `json:"under_node_id,omitempty" minimum:"0"`
+	ModifiedSince  string `json:"modified_since,omitempty" maxLength:"64"`
+	ModifiedBefore string `json:"modified_before,omitempty" maxLength:"64"`
+	PDFFilter      string `json:"pdf_filter,omitempty" maxLength:"256"`
+	SourcePresent  bool   `json:"source_present,omitempty"`
+	Corpus         string `json:"corpus,omitempty" maxLength:"32"`
+	Syntax         string `json:"syntax,omitempty" maxLength:"32"`
 }
 
 func (f *MissLogFilters) isEmpty() bool {
 	return f == nil ||
-		f.TagID == "" && f.MIMEType == "" && f.UnderPath == "" && f.UnderNodeID == 0 && f.Corpus == "" && f.Syntax == ""
+		f.TagID == "" && f.MIMEType == "" && f.UnderPath == "" && f.UnderNodeID == 0 &&
+			f.ModifiedSince == "" && f.ModifiedBefore == "" && f.PDFFilter == "" && !f.SourcePresent &&
+			f.Corpus == "" && f.Syntax == ""
 }
 
 // MissLogRequest describes the empty result accepted by a submitting client.
@@ -207,14 +216,13 @@ func (s *MissLogService) List(ctx context.Context, limit int, before string) ([]
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cutoff := time.Now().UTC().AddDate(0, 0, -s.config.RetentionDays).Format(missLogFileTimeLayout)
+	if err := s.pruneExpiredLocked(ctx, time.Now().UTC()); err != nil {
+		return nil, "", err
+	}
 	last := ""
 	for i := len(s.files) - 1; i >= 0 && len(items) < limit; i-- {
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
-		}
-		if s.files[i] < cutoff {
-			break
 		}
 		cursor := strings.TrimSuffix(s.files[i], ".json")
 		if before != "" && cursor >= before {
@@ -256,12 +264,11 @@ func (s *MissLogService) SetLabel(ctx context.Context, id string, label MissLogL
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := ctx.Err(); err != nil {
+	if err := s.pruneExpiredLocked(ctx, time.Now().UTC()); err != nil {
 		return MissLogReceipt{}, err
 	}
 	index := s.indexLocked(id)
-	cutoff := time.Now().UTC().AddDate(0, 0, -s.config.RetentionDays).Format(missLogFileTimeLayout)
-	if index < 0 || s.files[index] < cutoff {
+	if index < 0 {
 		return MissLogReceipt{}, fs.ErrNotExist
 	}
 	name := s.files[index]
@@ -352,10 +359,47 @@ func (s *MissLogService) indexLocked(id string) int {
 	return slices.IndexFunc(s.files, func(name string) bool { return strings.HasSuffix(name, suffix) })
 }
 
-// pruneLocked removes receipts past RetentionDays and trims excess unlabeled
-// receipts above MaxRecords. Operator-labeled receipts are exempt from count
-// pruning so high search volume cannot evict reviewed labels.
-func (s *MissLogService) pruneLocked(ctx context.Context, now time.Time) error {
+// PruneExpired physically removes receipts past RetentionDays, even when
+// recording is disabled.
+func (s *MissLogService) PruneExpired(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pruneExpiredLocked(ctx, time.Now().UTC())
+}
+
+// StartPruner periodically deletes expired receipts on a running daemon, even
+// while recording is disabled or idle. The returned stop function cancels the
+// loop and waits for it to exit.
+func (s *MissLogService) StartPruner(ctx context.Context, interval time.Duration) func() {
+	if s == nil || interval <= 0 {
+		return func() {}
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				if err := s.PruneExpired(runCtx); err != nil && runCtx.Err() == nil {
+					s.logger.Warn("miss_log_prune_failed")
+				}
+			}
+		}
+	})
+	return func() {
+		cancel()
+		wg.Wait()
+	}
+}
+
+func (s *MissLogService) pruneExpiredLocked(ctx context.Context, now time.Time) error {
 	cutoff := now.AddDate(0, 0, -s.config.RetentionDays).Format(missLogFileTimeLayout)
 	for len(s.files) > 0 && s.files[0] < cutoff {
 		if err := ctx.Err(); err != nil {
@@ -368,14 +412,32 @@ func (s *MissLogService) pruneLocked(ctx context.Context, now time.Time) error {
 		delete(s.labeled, name)
 		s.files = s.files[1:]
 	}
-	skippedLabeled := 0
-	for i := 0; i < len(s.files) && len(s.files)-skippedLabeled > s.config.MaxRecords; {
+	return nil
+}
+
+// pruneLocked removes receipts past RetentionDays and trims excess unlabeled
+// receipts above MaxRecords. Operator-labeled receipts are exempt from count
+// pruning so high search volume cannot evict reviewed labels.
+func (s *MissLogService) pruneLocked(ctx context.Context, now time.Time) error {
+	if err := s.pruneExpiredLocked(ctx, now); err != nil {
+		return err
+	}
+	if len(s.files) <= s.config.MaxRecords {
+		return nil
+	}
+	unlabeled := 0
+	for _, name := range s.files {
+		if !s.isLabeledLocked(name) {
+			unlabeled++
+		}
+	}
+	excess := unlabeled - s.config.MaxRecords
+	for i := 0; i < len(s.files) && excess > 0; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		name := s.files[i]
 		if s.isLabeledLocked(name) {
-			skippedLabeled++
 			i++
 			continue
 		}
@@ -384,6 +446,7 @@ func (s *MissLogService) pruneLocked(ctx context.Context, now time.Time) error {
 		}
 		delete(s.labeled, name)
 		s.files = slices.Delete(s.files, i, i+1)
+		excess--
 	}
 	return nil
 }
