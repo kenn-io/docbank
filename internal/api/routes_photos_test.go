@@ -203,6 +203,7 @@ func TestPhotoStackGroupRouteBoundsExplicitIDs(t *testing.T) {
 	schema := api.NewOfflineServer().API().OpenAPI().Components.Schemas.Map()["GroupPhotoStacksRequest"]
 	require.NotNil(t, schema)
 	maxIDs := *schema.Properties["asset_ids"].MaxItems
+	require.Equal(t, store.MaxPhotoStackGroupIDs, maxIDs)
 	ids := func(n int) []string {
 		out := make([]string, n)
 		for i := range out {
