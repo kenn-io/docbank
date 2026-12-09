@@ -157,6 +157,31 @@ it("shows a retained run instead of enumerating results for a new Tag all", asyn
   expect((await ActionJournal.peek(vaultID))?.action_id).toBe(actionID);
 });
 
+it("returns the search receipt with query filters and coverage", async () => {
+  const workspace = new SnapshotWorkspace(() => "session", vi.fn(), vi.fn());
+  const query = parseQuery(JSON.stringify({ text: "report", filters: { size_min: 20 } }));
+  vi.mocked(fetch).mockImplementation(async (input) =>
+    String(input) === "/api/v1/workspace/queries"
+      ? Response.json(await snapshotEnvelope(query, [], { page_size: 100 }))
+      : Response.json({ vault_id: vaultID }),
+  );
+
+  const outcome = await workspace.run(query, { page_size: 100 });
+
+  expect(outcome).toMatchObject({
+    type: "text",
+    empty: true,
+    receipt: {
+      query: "report",
+      requested_mode: "lexical",
+      actual_mode: "lexical",
+      filters: { filters: { size_min: 20 } },
+      coverage: { configuration: "unconfigured" },
+      truncated: false,
+    },
+  });
+});
+
 it("opens an imported run in place of a finished one", async () => {
   await retainSendingAction();
   const journal = await ActionJournal.open(vaultID);

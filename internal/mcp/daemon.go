@@ -48,6 +48,16 @@ type daemonLease struct {
 
 	// suppliedConnection belongs to the caller, never to an individual relay.
 	suppliedConnection *daemonconn.Connection
+
+	// receipts tracks miss receipts still in flight after their tool responses.
+	receipts sync.WaitGroup
+}
+
+// recordMiss delivers a miss receipt in the background, so a stalled receipt
+// never spends the tool response's deadline. RecordMiss bounds each delivery,
+// and the server drains them on shutdown before closing the connection.
+func (lease *daemonLease) recordMiss(ctx context.Context, c *daemonconn.Connection, receipt api.MissLogRequest) {
+	lease.receipts.Go(func() { c.RecordMiss(ctx, receipt) })
 }
 
 type leasedDaemonClient struct {

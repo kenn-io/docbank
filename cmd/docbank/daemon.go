@@ -355,6 +355,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			drainMCP = drainHTTPServer(mcpHTTP)
 			mcpURL = "http://" + mcpListener.Addr().String() + mcpHTTPPath
 		}
+		drainMCP = thenDrainReceipts(drainMCP, mcpServer.DrainReceipts)
 	}
 
 	tracker := api.NewActivityTracker()
@@ -607,6 +608,17 @@ func withMCPRoute(api, mcp http.Handler) http.Handler {
 		}
 		api.ServeHTTP(w, r)
 	})
+}
+
+// thenDrainReceipts waits for MCP miss receipts once drain has stopped new
+// tool calls. The receipts post to the API, so they must finish before it shuts
+// down; each is bounded, so the wait is too.
+func thenDrainReceipts(drain func(context.Context) error, receipts func()) func(context.Context) error {
+	return func(ctx context.Context) error {
+		err := drain(ctx)
+		receipts()
+		return err
+	}
 }
 
 // mcpDrainTimeout caps the MCP drain so API shutdown keeps the rest of the

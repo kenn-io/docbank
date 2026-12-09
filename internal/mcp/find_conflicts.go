@@ -47,9 +47,14 @@ func findConflicts(ctx context.Context, lease *daemonLease, raw []byte) (findCon
 	input.Mode = "lexical"
 	var sources []Source
 	result, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (documentSearchResponse, error) {
-		result, err := runDocumentSearch(ctx, daemonDocumentClient{c}, input, true, nil)
+		result, err := runDocumentSearch(ctx, daemonDocumentClient{Connection: c, lease: lease}, input, true, nil)
 		if err != nil {
 			return result, err
+		}
+		if len(result.report.Results) == 0 {
+			// The empty page is complete; the receipt cannot undo it.
+			lease.recordMiss(ctx, c, api.DocumentSearchMiss(input.Query, result.request.Profile, result.request, result.report))
+			return result, nil
 		}
 		sources = make([]Source, len(result.report.Results))
 		for i, hit := range result.report.Results {

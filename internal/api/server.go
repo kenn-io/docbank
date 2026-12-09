@@ -62,6 +62,7 @@ type Deps struct {
 	LocalText             *processing.LocalTextSetup
 	Faces                 *processing.FaceSetup
 	FaceDownloadBytes     func(context.Context) (int64, error)
+	MissLog               *MissLogService
 	Store                 *store.Store
 	Blobs                 *blob.Store
 	VaultRoot             string // live vault root; backup restore must remain disjoint
@@ -204,6 +205,10 @@ func NewServer(d Deps) *Server {
 	if d.StartedAt.IsZero() {
 		d.StartedAt = time.Now()
 	}
+	if d.MissLog == nil && d.Store != nil {
+		// The miss log belongs to the server lifetime rather than a request.
+		d.MissLog = NewMissLogService(context.Background(), d.VaultRoot, d.Store.VaultID(), d.Cfg.MissLog, d.Logger)
+	}
 	mux := http.NewServeMux()
 	cfg := newHumaConfig()
 	// Every /api/v1 operation sits behind authMiddleware; the document-level
@@ -271,6 +276,7 @@ func NewServer(d Deps) *Server {
 
 	s.webSessions.login = newWebLoginPolicy(d)
 
+	registerMissLogRoutes(humaAPI, d)
 	registerReadRoutes(humaAPI, d) // Task 5 (stat-by-id lands in this task)
 	registerCollectionRoutes(humaAPI, d, g)
 	registerPeopleRebuildRoutes(humaAPI, d, g)

@@ -90,6 +90,8 @@ func TestSearchDocumentsProfileCandidates(t *testing.T) {
 						return
 					}
 					writeDaemonJSON(t, w, api.DocumentSearchReport{RequestedMode: request.Mode, ActualMode: request.Mode, Coverage: api.DocumentSearchCoverage{State: "complete"}, Degradations: []string{}, Results: []api.DocumentSearchResult{}})
+				case "/api/v1/miss-log":
+					w.WriteHeader(http.StatusNoContent)
 				default:
 					t.Errorf("unexpected request %s", r.URL.Path)
 					http.NotFound(w, r)
@@ -205,6 +207,8 @@ func TestSearchDocumentsRerankingGuidance(t *testing.T) {
 							return
 						}
 						writeDaemonJSON(t, w, api.DocumentSearchReport{RequestedMode: request.Mode, ActualMode: request.Mode, Coverage: api.DocumentSearchCoverage{State: "complete"}, Reranking: &api.DocumentSearchRerankingReceipt{Outcome: "skipped"}})
+					case "/api/v1/miss-log":
+						w.WriteHeader(http.StatusNoContent)
 					default:
 						t.Errorf("unexpected request %s", r.URL.Path)
 						http.NotFound(w, r)

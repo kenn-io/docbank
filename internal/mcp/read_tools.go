@@ -535,6 +535,10 @@ func searchDocuments(
 			}
 		}
 		result.report.RequestedMode, result.profile = input.Mode, attempt.profile.Name
+		// Record the page the caller sees, after profile fallback and its guidance.
+		if daemon, ok := c.(daemonDocumentClient); ok && len(result.report.Results) == 0 {
+			daemon.recordMiss(ctx, api.DocumentSearchMiss(input.Query, result.request.Profile, result.request, result.report))
+		}
 		return result, nil
 	})
 	if err != nil {
@@ -573,6 +577,7 @@ func searchDocuments(
 type documentSearchResponse struct {
 	problem    *searchProfileError
 	profile    string
+	request    api.DocumentSearchRequest
 	resolution api.DocumentSourceFenceResolution
 	vaultID    string
 	report     api.DocumentSearchReport
@@ -604,13 +609,13 @@ func runDocumentSearch(ctx context.Context, c documentClient, input searchDocume
 		return documentSearchResponse{}, callErr
 	}
 	if len(report.Results) == 0 {
-		return documentSearchResponse{resolution: resolution, vaultID: resolution.Fence.VaultUID, report: report, documents: []api.DocumentSummary{}}, nil
+		return documentSearchResponse{request: request, resolution: resolution, vaultID: resolution.Fence.VaultUID, report: report, documents: []api.DocumentSummary{}}, nil
 	}
 	documents, callErr := resolveSearchSummaries(ctx, c, report.Results)
 	if callErr != nil {
 		return documentSearchResponse{}, callErr
 	}
-	return documentSearchResponse{resolution: resolution, vaultID: report.Results[0].VaultUID, report: report, documents: documents}, nil
+	return documentSearchResponse{request: request, resolution: resolution, vaultID: report.Results[0].VaultUID, report: report, documents: documents}, nil
 }
 
 func encodeSearchEvidenceIDs(evidence []api.DocumentEvidenceReference) ([]string, error) {

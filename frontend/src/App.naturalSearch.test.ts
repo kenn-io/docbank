@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import App from "./App.svelte";
 import { snapshotEnvelope } from "./snapshot-test-fixtures.js";
-import { parseQuery } from "./query.js";
+import { canonicalQuery, parseQuery } from "./query.js";
 import * as rendition from "./renditionText.js";
 import type { SnapshotRow } from "./snapshots.js";
 import type { Node } from "./generated/docbank.js";
@@ -129,6 +129,8 @@ interface HarnessOptions {
   profilesPending?: boolean;
   files: (ReturnType<typeof node> | Node)[];
   baseReport: unknown;
+  // Answers later base searches, so a refreshed page is distinguishable.
+  refreshReport?: unknown;
   baseSearchStatus?: number;
   legacySearchStatus?: number;
   legacyFailureAfter?: number;
@@ -137,6 +139,7 @@ interface HarnessOptions {
   legacyPending?: boolean;
   childrenPending?: boolean;
   rerankReport?: unknown;
+  rerankStatus?: number;
   rerankPending?: boolean;
   // A pending rerank rejects on abort, as fetch does, instead of resolving later.
   rerankAbortable?: boolean;
@@ -145,6 +148,15 @@ interface HarnessOptions {
   tagSearch?: unknown;
   snapshotRows?: SnapshotRow[];
   localText?: { status: () => unknown; apply: () => Promise<Response> };
+}
+
+const refreshedNote = "synthetic refreshed page";
+
+async function expectRefreshRecordsNothing(harness: { misses: unknown[]; postBodies: unknown[] }) {
+  await screen.findByText(`Search note: ${refreshedNote}`);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(harness.postBodies).toHaveLength(2);
+  expect(harness.misses).toHaveLength(1);
 }
 
 function installHarness(options: HarnessOptions) {
@@ -174,6 +186,7 @@ function installHarness(options: HarnessOptions) {
   const postBodies: Record<string, unknown>[] = [];
   const highlightQueries: Record<string, unknown>[] = [];
   const searchHighlightQueries: string[] = [];
+  const misses: Record<string, unknown>[] = [];
   let rerankResolve: ((response: Response) => void) | undefined;
   let baseResolve: ((response: Response) => void) | undefined;
   let profilesResolve: ((response: Response) => void) | undefined;
@@ -205,6 +218,10 @@ function installHarness(options: HarnessOptions) {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     const method = init?.method ?? "GET";
+    if (url === "/api/v1/miss-log" && method === "POST") {
+      misses.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    }
     if (url === "/api/v1/path?path=%2F") return json(root);
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0") {
       return json({
@@ -246,7 +263,7 @@ function installHarness(options: HarnessOptions) {
       const body = JSON.parse(String(init?.body));
       return json(
         await snapshotEnvelope(parseQuery(JSON.stringify(body.query)), options.snapshotRows ?? [], {
-          page_size: body.page_size,
+          page_size: body.page_size ?? 100,
           facets: (body.facets ?? []).map((dimension: string) => ({
             dimension,
             available: true,
@@ -308,6 +325,11 @@ function installHarness(options: HarnessOptions) {
       if (options.baseSearchStatus)
         return new Response("search failure", { status: options.baseSearchStatus });
       if (body.rerank) {
+        if (options.rerankStatus)
+          return Response.json(
+            { detail: "synthetic rerank failure" },
+            { status: options.rerankStatus },
+          );
         if (options.rerankPending && options.rerankAbortable)
           return new Promise<Response>((_, reject) =>
             init?.signal?.addEventListener("abort", () =>
@@ -319,7 +341,9 @@ function installHarness(options: HarnessOptions) {
       }
       baseCalls += 1;
       if (options.basePending && baseCalls === 1) return basePending;
-      return json(options.baseReport);
+      return json(
+        baseCalls > 1 && options.refreshReport ? options.refreshReport : options.baseReport,
+      );
     }
     if (url.startsWith("/api/v1/search?") && method === "GET") {
       legacyCalls += 1;
@@ -355,6 +379,7 @@ function installHarness(options: HarnessOptions) {
   });
   return {
     fetchMock,
+    misses,
     postBodies,
     highlightQueries,
     searchHighlightQueries,
@@ -495,6 +520,98 @@ it.each([
   expect(previewSelected()).toBe("true");
   expect(await screen.findByText("Match 1 of 2")).toBeTruthy();
 });
+
+it.each([
+  { name: "base name truncation", rerank: false, truncated: true, state: "complete", scoped: 2 },
+  { name: "reranked name truncation", rerank: true, truncated: true, state: "complete", scoped: 2 },
+  { name: "complete reranked scope", rerank: true, truncated: false, state: "complete", scoped: 1 },
+  {
+    name: "incomplete reranked scope",
+    rerank: true,
+    truncated: false,
+    state: "incomplete",
+    scoped: 2,
+  },
+  {
+    name: "failed reranking with stale base results",
+    rerank: true,
+    rerankStatus: 500,
+    truncated: false,
+    state: "complete",
+    scoped: 2,
+  },
+])(
+  "records the accepted empty natural search receipt: $name",
+  async ({ rerank, rerankStatus, truncated, state, scoped }) => {
+    const baseCandidate = node(4, "stale-base.txt", baseVersion);
+    const rerankedCandidate = node(5, "stale-reranked.txt", rerankedVersion);
+    const harness = installHarness({
+      profiles: [
+        {
+          name: "private",
+          fingerprint: "a".repeat(64),
+          rendition: true,
+          embedding_bindings: ["embed"],
+          reranking_available: true,
+        },
+      ],
+      files: [node(2, "existing.txt", baseVersion)],
+      baseReport: report("hybrid", rerank ? [result(baseCandidate, 1, "stale base excerpt")] : []),
+      refreshReport: { ...report("hybrid", []), degradations: [refreshedNote] },
+      rerankStatus,
+      rerankReport: {
+        ...report("hybrid", [result(rerankedCandidate, 1, "stale reranked excerpt")], {
+          outcome: "applied",
+          candidate_count: 1,
+        }),
+        coverage: {
+          binding_required: true,
+          scoped_documents: scoped,
+          complete_documents: state === "complete" ? scoped : 0,
+          state,
+        },
+      },
+      tagSearch: {
+        hits: truncated
+          ? Array.from({ length: 10 }, (_, index) => {
+              const file = node(index + 6, `content-${index}.txt`, baseVersion);
+              return { node: file, path: file.path, match: "content" };
+            })
+          : [],
+        limit: 1000,
+        truncated,
+      },
+    });
+    render(App);
+    await screen.findAllByText("existing.txt");
+    if (rerank)
+      await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+    await submitSearch("missing");
+    await waitFor(() => expect(harness.misses).toHaveLength(1));
+    expect(screen.getByText(truncated ? "0+ results" : "0 results")).toBeTruthy();
+    expect(harness.misses[0]).toMatchObject({
+      query: "missing",
+      truncated,
+      coverage: { scoped_documents: scoped, state },
+      document_count: scoped,
+      binding_id: "embed",
+      ...(rerankStatus
+        ? {
+            reranking: {
+              outcome: "failed",
+              cause: expect.stringContaining("synthetic rerank failure"),
+            },
+          }
+        : rerank
+          ? { reranking: { outcome: "applied" } }
+          : {}),
+    });
+    if (!rerank) {
+      await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+      await expectRefreshRecordsNothing(harness);
+    }
+  },
+);
 
 it.each([
   [true, false],
@@ -2332,3 +2449,102 @@ it.each([
     expect(row.querySelector(".validity-reason")).toBeNull();
   }
 });
+
+it.each(["tag-filtered", "fallback", "filtered", "saved"])(
+  "records an empty %s submission once",
+  async (kind) => {
+    const harness = installHarness({
+      profiles: [
+        {
+          name: "private",
+          fingerprint: "a".repeat(64),
+          rendition: true,
+          embedding_bindings: ["embed"],
+        },
+      ],
+      files: [node(2, "existing.txt", baseVersion)],
+      baseReport: report("hybrid", []),
+      refreshReport: { ...report("hybrid", []), degradations: [refreshedNote] },
+      ...(kind === "fallback"
+        ? { baseSearchStatus: 500, tagSearch: { hits: [], limit: 1000, truncated: false } }
+        : {}),
+      ...(kind === "tag-filtered"
+        ? { tagSearch: { hits: [], limit: 1000, truncated: false, tag_id: tagID } }
+        : {}),
+    });
+    const reportSearch = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
+    if (kind === "saved") {
+      const payload = parseQuery(JSON.stringify({ text: "missing", filters: { size_min: 20 } }));
+      const saved = {
+        id: "11111111-1111-4111-8111-111111111111",
+        name: "Missing documents",
+        description: "",
+        kind: "query",
+        payload,
+        revision: 1,
+        fingerprint: `sha256:${createHash("sha256").update(canonicalQuery(payload)).digest("hex")}`,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      };
+      const fetch = harness.fetchMock.getMockImplementation()!;
+      harness.fetchMock.mockImplementation(async (input, init) =>
+        String(input).includes("saved-queries")
+          ? Response.json({ items: [saved], total: 1, limit: 100, offset: 0 })
+          : fetch(input, init),
+      );
+    }
+    render(App);
+    await screen.findAllByText("existing.txt");
+    if (kind === "saved") {
+      await fireEvent.click(screen.getByRole("button", { name: "Searches" }));
+      await fireEvent.click(await screen.findByRole("button", { name: "Run Missing documents" }));
+      await screen.findByText("No matching documents");
+      await waitFor(() => expect(reportSearch).toHaveBeenCalledWith("short-lived", "text", true));
+      expect(harness.misses).toHaveLength(0);
+    }
+    if (kind === "tag-filtered") {
+      await fireEvent.click(
+        await screen.findByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+      );
+      await fireEvent.click(screen.getByRole("option", { name: "reviewed (1)" }));
+    }
+    if (kind === "filtered") {
+      await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
+        target: { value: "missing" },
+      });
+      await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+      await fireEvent.input(screen.getByLabelText("Filters JSON"), {
+        target: { value: '{"size_min":20}' },
+      });
+      await screen.findByRole("status", { name: "Query valid" });
+      await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    } else {
+      await submitSearch("missing");
+    }
+    await waitFor(() => expect(harness.misses).toHaveLength(1));
+    if (kind !== "filtered" && kind !== "saved") {
+      expect(harness.misses[0]).toMatchObject({
+        query: "missing",
+        ...(kind === "fallback"
+          ? {
+              requested_mode: "hybrid",
+              actual_mode: "lexical",
+              profile: "private",
+              binding_id: "embed",
+              degradations: [screen.getByText(/Natural-language search unavailable/).textContent],
+            }
+          : { binding_id: "embed", actual_mode: "hybrid", document_count: 2 }),
+      });
+    }
+    if (kind === "tag-filtered") {
+      expect(harness.postBodies[0]?.scope).toEqual({
+        kind: "all_live",
+        filters: { tag_id: tagID },
+      });
+      expect(harness.misses[0]).toMatchObject({ filters: { tag_id: tagID } });
+    }
+    if (kind === "fallback" || kind === "filtered" || kind === "saved") return;
+    await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+    await expectRefreshRecordsNothing(harness);
+  },
+);
