@@ -16,17 +16,15 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/lifecycle"
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/document/upload"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
 	internalconfig "go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/mailbox"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -35,6 +33,11 @@ import (
 var (
 	// ErrClosed means an operation targeted a closed embedded vault.
 	ErrClosed = errors.New("docbank vault is closed")
+	// ErrCloseIncomplete means Close ran out of time. Storage and the locks
+	// stay held until the process exits, so the vault cannot be opened or
+	// reset again in this process. Any other error from Close reports a vault
+	// that was released.
+	ErrCloseIncomplete = errors.New("docbank vault is not closed: storage and locks stay held until this process exits")
 	// ErrProcessingSpoolLocked means another open vault owns the upload directory.
 	ErrProcessingSpoolLocked = home.ErrProcessingSpoolLocked
 	// ErrContentUnavailable means catalog-authorized content could not be
@@ -133,23 +136,22 @@ type StoreBinding struct {
 type Vault struct {
 	vaultRoot         string
 	root              *os.Root
-	lock              *home.Lock
-	spoolLock         *home.Lock
 	metadata          *store.Store
 	blobs             *blob.Store
 	documentReads     *api.DocumentReader
 	documentReadsOnce sync.Once
 	processing        *internalprocessing.Service
 	processingCancel  context.CancelFunc
-	processingWG      sync.WaitGroup
-	processingErrMu   sync.Mutex
-	processingErr     error
+	workers           *lifecycle.Workers
 	emailSpoolParent  string
+	// app releases what the vault holds, in reverse dependency order.
+	app *lifecycle.App
 
 	lifecycle    store.WaitRWMutex
 	mutation     store.WaitRWMutex
 	preservation store.WaitRWMutex
 	closed       bool
+	closeErr     error
 
 	// testAfterRepairPublication exercises the non-cancelable authority handoff
 	// after durable physical publication. Production constructors leave it nil.
@@ -249,264 +251,27 @@ func openVaultWithRootOpener(
 	})
 }
 
-// The catalog opener runs while the root lock is held. After it succeeds, the
-// Vault owns the catalog, blob storage, upload directory, and workers.
-func openVaultWithCatalog(
-	ctx context.Context,
-	config Config,
-	blobOptions blob.Options,
-	layout home.Layout,
-	openRoot func() (*os.Root, *home.Lock, error),
-	openCatalog func(context.Context) (*store.Store, error),
-) (_ *Vault, retErr error) {
-	root, lock, err := openRoot()
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if retErr != nil {
-			retErr = errors.Join(retErr, lock.Release(), root.Close())
-		}
-	}()
-	metadata, err := openCatalog(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if retErr != nil {
-			retErr = errors.Join(retErr, metadata.Close())
-		}
-	}()
-	catalogStores, err := metadata.BlobStores(ctx)
-	if err != nil {
-		return nil, err
-	}
-	specs := make([]blob.StoreSpec, 0, len(catalogStores)-1)
-	for _, item := range catalogStores {
-		if item.Role != "primary" {
-			specs = append(specs, blob.StoreSpec{
-				ID: item.ID, Kind: item.Kind, Role: item.Role, Lifecycle: item.Lifecycle,
-				Binding: item.Binding, OwnershipEpoch: item.OwnershipEpoch,
-			})
-		}
-	}
-	bindings := make(map[string]internalconfig.StoreBindingConfig, len(config.StoreBindings))
-	for name, binding := range config.StoreBindings {
-		bindings[name] = internalconfig.StoreBindingConfig{
-			Kind: binding.Kind, Path: binding.Path, Endpoint: binding.Endpoint,
-			Region: binding.Region, Bucket: binding.Bucket, Prefix: binding.Prefix,
-			CredentialProfile: binding.CredentialProfile, Priority: binding.Priority,
-			ForcePathStyle: binding.ForcePathStyle,
-		}
-	}
-	blobOptions.Registry = blob.NewRegistry(ctx, metadata.VaultID(), bindings, specs)
-	packCatalog := store.NewPackCatalog(metadata)
-	var blobs *blob.Store
-	if metadata.SQLiteDriver() == nil {
-		blobs, err = blob.NewExistingWithOptions(packCatalog, layout.BlobsDir(), blobOptions)
-	} else {
-		blobs, err = blob.NewWithOptions(packCatalog, layout.BlobsDir(), blobOptions)
-	}
-	if err != nil {
-		_ = blobOptions.Registry.Close()
-		return nil, err
-	}
-	defer func() {
-		if retErr != nil {
-			retErr = errors.Join(retErr, blobs.Close())
-		}
-	}()
-	spoolDirectory := config.Processing.SpoolDirectory
-	if spoolDirectory == "" {
-		spoolDirectory = layout.BlobTmpDir()
-	}
-	spoolLock, err := home.TryLockProcessingSpool(spoolDirectory)
-	if err != nil {
-		return nil, fmt.Errorf("owning processing upload directory: %w", err)
-	}
-	defer func() {
-		if retErr != nil {
-			retErr = errors.Join(retErr, spoolLock.Release())
-		}
-	}()
-	if _, err := upload.RecoverStale(ctx, spoolDirectory); err != nil {
-		return nil, fmt.Errorf("recovering processing uploads: %w", err)
-	}
-	if err := internalprocessing.RecoverNativePDFSpool(ctx, spoolDirectory); err != nil {
-		return nil, fmt.Errorf("recovering native PDF staging: %w", err)
-	}
-	if _, err := emailmime.RecoverStale(ctx, layout.BlobTmpDir()); err != nil {
-		return nil, err
-	}
-	retained, cleanErr := blobs.CleanTmp()
-	if err := errors.Join(cleanErr, retained); err != nil {
-		return nil, err
-	}
-	vault := &Vault{
-		vaultRoot: config.Root, root: root, lock: lock, spoolLock: spoolLock, metadata: metadata, blobs: blobs,
-		emailSpoolParent: layout.BlobTmpDir(),
-		lifecycle:        store.NewWaitRWMutex(), mutation: store.NewWaitRWMutex(), preservation: store.NewWaitRWMutex(),
-	}
-	profiles := make(map[string]internalprocessing.ProfileConfig, len(config.Processing.Profiles))
-	for name, profile := range config.Processing.Profiles {
-		if profile.Profile.Rendition != nil && profile.Profile.Rendition.AdapterContract == document.VisionAdapterContract {
-			return nil, fmt.Errorf("processing profile %q: photo vision work needs the daemon, which owns photo results", name)
-		}
-		classifiers := make(map[string]func(error) (internalprocessing.EmbeddingProviderFailure, time.Duration),
-			len(profile.EmbeddingClassifiers))
-		for binding, classifier := range profile.EmbeddingClassifiers {
-			if classifier == nil {
-				continue
-			}
-			classifiers[binding] = func(err error) (internalprocessing.EmbeddingProviderFailure, time.Duration) {
-				class, delay := classifier(err)
-				return internalprocessing.EmbeddingProviderFailure(class), delay
-			}
-		}
-		profiles[name] = internalprocessing.ProfileConfig{Profile: profile.Profile,
-			RenditionProvider:    profile.RenditionProvider,
-			RenditionDisclosure:  toInternalRuntimeDisclosure(profile.RenditionDisclosure),
-			EmbeddingProviders:   profile.EmbeddingProviders,
-			EmbeddingDisclosures: toInternalRuntimeDisclosures(profile.EmbeddingDisclosures),
-			EmbeddingClassifiers: classifiers,
-			Tokenizers:           profile.Tokenizers}
-	}
-	suppliedName, suppliedProfile, err := internalprocessing.NewSuppliedMediaProfile(
-		metadata, blobs, "embedded:operator")
-	if err != nil {
-		return nil, err
-	}
-	suppliedProfile, err = internalprocessing.ComposeSuppliedMediaEmbeddings(suppliedProfile, profiles, config.Processing.SuppliedMediaEmbeddingProfile)
-	if err != nil {
-		return nil, fmt.Errorf("configuring supplied media embeddings: %w", err)
-	}
-	if _, exists := profiles[suppliedName]; exists {
-		return nil, fmt.Errorf("configured processing profile %q conflicts with the built-in media profile", suppliedName)
-	}
-	profiles[suppliedName] = suppliedProfile
-	captionName, captionProfile, err := internalprocessing.NewSuppliedCaptionProfile(
-		metadata, blobs, "embedded:operator")
-	if err != nil {
-		return nil, err
-	}
-	if _, exists := profiles[captionName]; exists {
-		return nil, fmt.Errorf("configured processing profile %q conflicts with the built-in media profile", captionName)
-	}
-	profiles[captionName] = captionProfile
-	processingService, err := internalprocessing.NewService(ctx, internalprocessing.ServiceConfig{
-		Catalog: metadata, Blobs: blobs, Gate: embeddedMutationGate{vault: vault},
-		Profiles: profiles, SpoolDirectory: spoolDirectory, MediaMaxBytes: config.Processing.MediaMaxBytes,
-	})
-	if err != nil {
-		return nil, err
-	}
-	vault.processing = processingService
-	worker, err := internalprocessing.NewRenditionWorker(internalprocessing.RenditionWorkerConfig{
-		Catalog: metadata, Blobs: blobs, Runtime: processingService.RenditionRuntimes(),
-		Gate: embeddedMutationGate{vault: vault}, Owner: "embedded-rendition-" + metadata.VaultID(),
-		LeaseDuration: 5 * time.Minute, IdleDelay: 25 * time.Millisecond,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var embeddingWorker *internalprocessing.EmbeddingWorker
-	embeddingRuntimes := processingService.EmbeddingRuntimes()
-	if embeddingRuntimes.Ready() {
-		embeddingWorker, err = internalprocessing.NewEmbeddingWorker(
-			internalprocessing.EmbeddingWorkerConfig{
-				Catalog: metadata, Authority: metadata, Blobs: blobs, GenerationBlobs: blobs,
-				Runtime: embeddingRuntimes, Gate: embeddedMutationGate{vault: vault},
-				Owner: "embedded-embedding-" + metadata.VaultID(), LeaseDuration: 5 * time.Minute,
-				IdleDelay: 25 * time.Millisecond, RetryLimit: 3, RetryBaseDelay: time.Second,
-				MaxRetryDelay: 30 * time.Second, AttemptLifetime: 30 * time.Minute,
-				MaxRows: 100_000, MaxDimensions: 1_048_576, MaxVectorBlobBytes: 64 << 20,
-				DescriptorFingerprints: embeddingRuntimes.Fingerprints(),
-			})
-		if err != nil {
-			return nil, err
-		}
-	}
-	// Workers belong to the vault and run until Close, after New returns.
-	workerContext, cancelWorkers := context.WithCancel(context.Background())
-	vault.processingCancel = cancelWorkers
-	packageMailbox := mailbox.Service{Store: metadata, Blobs: blobs}
-	packageWorker, err := internalprocessing.NewPackageImportWorker(internalprocessing.PackageImportConfig{
-		Catalog: metadata, Blobs: blobs, Mutate: embeddedMutationGate{vault: vault}.MutateContext,
-		Owner: "embedded-package-import-worker-" + metadata.VaultID(), LeaseDuration: 5 * time.Minute,
-		IdleDelay: 25 * time.Millisecond,
-		OpenContainer: func(ctx context.Context, owner, id string) (io.ReaderAt, int64, error) {
-			container, err := metadata.MailboxContainer(ctx, owner, id)
-			if err != nil {
-				return nil, 0, err
-			}
-			if container.Format != "zip" || container.State != "sealed" {
-				return nil, 0, store.ErrMailboxConflict
-			}
-			reader, err := packageMailbox.ReaderAt(ctx, container)
-			return reader, container.Size, err
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	mediaContinuations := &internalprocessing.Backfill[store.MediaPublicationReceipt]{
-		Name: "media-continuations", Page: 50, IdleDelay: 25 * time.Millisecond,
-		WriteRevision: metadata.WriteRevision,
-		List:          processingService.MediaProcessingTargets,
-		Key:           func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
-		Process:       processingService.ContinueMediaProcessing,
-	}
-	indexWorker, err := internalprocessing.NewIndexWorker(internalprocessing.IndexWorkerConfig{
-		Catalog: metadata, Mutate: embeddedMutationGate{vault: vault}.MutateContext,
-		Retryable: func(err error) bool {
-			return !errors.Is(err, packstore.ErrPhysicalCorrupt) && !errors.Is(err, packstore.ErrStoreFenced)
-		},
-		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
-			return metadata.ReadVectorIndexVectorSet(ctx, blobs, member)
-		},
-		Owner: "embedded-vector-index-" + metadata.VaultID(), BuildLease: 30 * time.Minute,
-		ReaderLease: 5 * time.Minute, IdleDelay: time.Second,
-	})
-	if err != nil {
-		return nil, err
-	}
-	// Plain text becomes searchable without a processing profile.
-	textWorker, err := internalprocessing.NewTextExtractWorker(
-		metadata, blobs, embeddedMutationGate{vault: vault}.MutateContext)
-	if err != nil {
-		return nil, err
-	}
-	vault.startProcessingWorker(workerContext, textWorker.Run)
-	vault.startProcessingWorker(workerContext, packageWorker.Run)
-	vault.startProcessingWorker(workerContext, worker.Run)
-	vault.startProcessingWorker(workerContext, mediaContinuations.Run)
-	vault.startProcessingWorker(workerContext, indexWorker.Run)
-	if embeddingWorker != nil {
-		vault.startProcessingWorker(workerContext, embeddingWorker.Run)
-	}
-	return vault, nil
+// embeddedMutationGate admits one catalog mutation at a time, whether a
+// worker or the host application's own call makes it.
+type embeddedMutationGate struct{ mutation store.WaitRWMutex }
+
+func newEmbeddedMutationGate() embeddedMutationGate {
+	return embeddedMutationGate{mutation: store.NewWaitRWMutex()}
 }
 
-func (v *Vault) startProcessingWorker(ctx context.Context, run func(context.Context) error) {
-	v.processingWG.Go(func() {
-		if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			v.processingErrMu.Lock()
-			v.processingErr = errors.Join(v.processingErr, err)
-			v.processingErrMu.Unlock()
-		}
-	})
+// mutationGate is the gate this vault's workers share.
+func (v *Vault) mutationGate() embeddedMutationGate {
+	return embeddedMutationGate{mutation: v.mutation}
 }
-
-type embeddedMutationGate struct{ vault *Vault }
 
 func (gate embeddedMutationGate) MutateContext(ctx context.Context, fn func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := gate.vault.mutation.Lock(ctx); err != nil {
+	if err := gate.mutation.Lock(ctx); err != nil {
 		return err
 	}
-	defer gate.vault.mutation.Unlock()
+	defer gate.mutation.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -523,6 +288,14 @@ func (gate embeddedMutationGate) CaptureContext(ctx context.Context, fn func() e
 
 // Close waits for active operations and readers, then releases storage and
 // the upload directory and vault hierarchy locks. It is safe to call more than once.
+//
+// The wait for the caller's own operations and readers has no limit. After
+// it, Close has 30 seconds to join the vault's workers and release what the
+// vault holds. A worker still running then is named in the error, which is
+// ErrCloseIncomplete, and the storage and locks it may be using stay held
+// until the process exits. Any other error reports a vault that was released,
+// such as a worker that failed while the vault was open. Every later call
+// returns the first call's error.
 func (v *Vault) Close() error {
 	if v == nil {
 		return nil
@@ -535,22 +308,41 @@ func (v *Vault) Close() error {
 	}
 	defer v.lifecycle.Unlock()
 	if v.closed {
-		return nil
+		return v.closeErr
 	}
 	v.closed = true
-	if v.processingCancel != nil {
-		// Finish admitted mutations before canceling their transaction contexts.
-		if err := v.mutation.Lock(ctx); err != nil {
-			return err
-		}
-		v.processingCancel()
-		v.mutation.Unlock()
+	stopCtx, cancel := context.WithTimeout(ctx, closeTimeout)
+	defer cancel()
+	v.closeErr = v.app.Stop(stopCtx)
+	if v.closeErr == nil {
+		return nil
 	}
-	v.processingWG.Wait()
-	v.processingErrMu.Lock()
-	workerErr := v.processingErr
-	v.processingErrMu.Unlock()
-	return errors.Join(workerErr, v.blobs.Close(), v.metadata.Close(), v.spoolLock.Release(), v.lock.Release(), v.root.Close())
+	// The last release step closes the vault root, after storage is closed and
+	// the hierarchy lock is released. A root that is still open means a step
+	// did not run, so what was still running kept what it uses. The deadline
+	// alone does not say: a stop that ran past it can have finished every step.
+	if _, err := v.root.Stat("."); !errors.Is(err, os.ErrClosed) {
+		v.closeErr = fmt.Errorf("%w: %w", ErrCloseIncomplete, v.closeErr)
+		unfinishedCloses.keep(v)
+	}
+	return v.closeErr
+}
+
+// unfinishedCloses keeps every vault whose Close ran out of time reachable
+// until the process exits. The garbage collector closes a file that nothing
+// refers to, and the hierarchy lock is such a file: a host that dropped the
+// vault would otherwise release its locks under the work that is still running.
+var unfinishedCloses unfinishedVaults
+
+type unfinishedVaults struct {
+	mu     sync.Mutex
+	vaults []*Vault
+}
+
+func (u *unfinishedVaults) keep(v *Vault) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.vaults = append(u.vaults, v)
 }
 
 // SQLiteDriver reports the adapter selected for this vault. PostgreSQL vaults

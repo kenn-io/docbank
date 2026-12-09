@@ -19,7 +19,10 @@ var syncResetParentDirectory = pack.SyncDir
 // overlapping hierarchy-owner acquisition and validates both paths, but before
 // it takes ordinary ownership of the source directory. Embedded applications
 // use it to hand an already-open vault and any surrounding lifecycle state to
-// reset without an ownership gap.
+// reset without an ownership gap. A callback that closes a Vault should return
+// Close's error only when it matches ErrCloseIncomplete. Any other error from
+// Close reports a vault that was released, so the callback logs it and
+// returns nil.
 type ResetOptions struct {
 	DiagnosticRoot string
 	ReleaseCurrent func() error

@@ -176,7 +176,7 @@ func (v *Vault) PreflightPackage(ctx context.Context, request PackagePreflightRe
 		return PackagePreflight{}, ErrClosed
 	}
 	return api.PreflightPackage(ctx, api.Deps{Store: v.metadata, Blobs: v.blobs, VaultRoot: v.vaultRoot},
-		embeddedMutationGate{vault: v}, v.packageOwner(), request)
+		v.mutationGate(), v.packageOwner(), request)
 }
 
 // PackagePreflight reads one retained preflight owned by this vault.
@@ -202,7 +202,7 @@ func (v *Vault) ImportPackage(ctx context.Context, request PackageImportRequest)
 		return PackageImportJob{}, ErrClosed
 	}
 	return api.AdmitPackageImport(ctx, api.Deps{Store: v.metadata, Blobs: v.blobs, VaultRoot: v.vaultRoot},
-		embeddedMutationGate{vault: v}, v.packageOwner(), request)
+		v.mutationGate(), v.packageOwner(), request)
 }
 
 // PackageImportStatus reports progress for one admitted operation.

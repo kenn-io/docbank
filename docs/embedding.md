@@ -1092,6 +1092,26 @@ Always call `Walker.Close`, even after `io.EOF`. Repeated calls are safe, and
 closing releases the read transaction, dedicated connection, and vault lease.
 `Vault.Close` waits for all walkers and content readers to close.
 
+That wait has no limit, because your application ends those operations. Once
+they have finished, `Vault.Close` has 30 seconds to stop the vault's own
+background workers and release storage and the locks. If a worker is still
+running then, `Close` returns an error that names it and leaves storage and
+the locks held until the process exits, because the worker may still use
+them. If a worker's change to the vault is still in progress then, `Close`
+tells the workers to stop, says so in its error, and leaves storage and the
+locks held in the same way. Both errors match `docbank.ErrCloseIncomplete`
+with `errors.Is`: the vault cannot be opened or reset again in this process.
+Any other error from `Close` reports a vault that was released. Every later
+`Close` returns the first call's error, so a `ResetOptions.ReleaseCurrent`
+callback that closes the vault should fail only on `ErrCloseIncomplete`.
+
+A background worker that fails or panics does not stop your application. The
+vault logs the failure to `slog.Default` when it happens, with the worker's
+name and, for a panic, the stack. The vault does not restart a failed worker.
+Close the vault and open it again to resume that work. When `Close` finishes
+in time, it also returns the failure. Set the default logger before you open
+the vault if you want these records somewhere other than standard error.
+
 `MkdirPath` creates one directory beneath an existing parent and returns it
 with its canonical path, matching the daemon's `POST /api/v1/path/mkdir`. An
 existing node at that path returns `ErrExists`.

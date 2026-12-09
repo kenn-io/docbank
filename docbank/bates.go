@@ -57,7 +57,7 @@ func (v *Vault) EnsureBatesNamespace(ctx context.Context, request BatesNamespace
 		return BatesNamespace{}, ErrClosed
 	}
 	var namespace store.BatesNamespace
-	err := embeddedMutationGate{vault: v}.MutateContext(ctx, func() error {
+	err := v.mutationGate().MutateContext(ctx, func() error {
 		var err error
 		namespace, err = v.metadata.EnsureBatesNamespace(ctx, request.Prefix, request.Suffix, request.Padding)
 		return err
@@ -131,7 +131,7 @@ func (v *Vault) ReserveBatesRange(ctx context.Context, request BatesReserveReque
 		return BatesAllocation{}, err
 	}
 	var allocation store.BatesAllocation
-	err = embeddedMutationGate{vault: v}.MutateContext(ctx, func() error {
+	err = v.mutationGate().MutateContext(ctx, func() error {
 		var err error
 		allocation, err = v.metadata.ReserveBatesRange(ctx, bound)
 		return err
@@ -164,7 +164,7 @@ func (v *Vault) PublishBatesExport(ctx context.Context, allocationID string, rec
 		return BatesExport{}, ErrClosed
 	}
 	var artifact store.BatesArtifact
-	err := embeddedMutationGate{vault: v}.MutateContext(ctx, func() error {
+	err := v.mutationGate().MutateContext(ctx, func() error {
 		var err error
 		artifact, err = internalprocessing.PublishBatesExport(ctx, v.metadata, v.blobs, allocationID, recipe)
 		return err
