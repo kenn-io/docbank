@@ -1002,11 +1002,12 @@ var credentialReferencePattern = regexp.MustCompile(`^credential:[a-z][a-z0-9_-]
 var environmentVariablePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 const (
-	MistralOCRAdapterContract      = mistral.DocumentAdapterContract
-	DoclingASRAdapterContract      = docling.ASRAdapterContract
-	DoclingASRM4AAdapterContract   = docling.ASRM4AAdapterContract
-	DoclingASRVideoAdapterContract = docling.ASRVideoAdapterContract
-	DoclingDocumentAdapterContract = docling.DocumentAdapterContract
+	MistralOCRAdapterContract          = mistral.DocumentAdapterContract
+	DoclingASRAdapterContract          = docling.ASRAdapterContract
+	DoclingASRM4AAdapterContract       = docling.ASRM4AAdapterContract
+	DoclingASRVideoAdapterContract     = docling.ASRVideoAdapterContract
+	DoclingASRQuickTimeAdapterContract = docling.ASRQuickTimeAdapterContract
+	DoclingDocumentAdapterContract     = docling.DocumentAdapterContract
 )
 
 func validateCredentialBinding(name string, binding CredentialBindingConfig) error {
@@ -1183,7 +1184,7 @@ func validateRenditionProfileConfig(profile RenditionProfileConfig, prefix strin
 	if profile.MaxResponseBytes <= 0 || profile.MaxResponseBytes > 1<<30 {
 		return fmt.Errorf("%s max response bytes must be between 1 and %d", prefix, int64(1<<30))
 	}
-	if profile.AdapterContract == DoclingASRAdapterContract || profile.AdapterContract == DoclingASRM4AAdapterContract || profile.AdapterContract == DoclingASRVideoAdapterContract || profile.AdapterContract == document.WorkerASRAdapter {
+	if profile.AdapterContract == DoclingASRAdapterContract || profile.AdapterContract == DoclingASRM4AAdapterContract || profile.AdapterContract == DoclingASRVideoAdapterContract || profile.AdapterContract == DoclingASRQuickTimeAdapterContract || profile.AdapterContract == document.WorkerASRAdapter {
 		if _, err := document.NewEvidencePolicy(profile.MaxTranscriptChars); err != nil {
 			return fmt.Errorf("%s max_transcript_chars is invalid: %w", prefix, err)
 		}
@@ -1227,8 +1228,8 @@ func validateRenditionProfileConfig(profile RenditionProfileConfig, prefix strin
 
 func validateRenditionRuntimeConfig(profile RenditionProfileConfig, prefix string) error {
 	runtime := profile.Runtime
-	if profile.AdapterContract != DoclingASRAdapterContract && profile.AdapterContract != DoclingASRM4AAdapterContract && profile.AdapterContract != DoclingASRVideoAdapterContract && profile.AdapterContract != DoclingDocumentAdapterContract && profile.AdapterContract != MistralOCRAdapterContract && profile.AdapterContract != vision.AdapterContract && profile.AdapterContract != vision.UnderstandingAdapterContract && profile.AdapterContract != document.WorkerDocumentAdapter && profile.AdapterContract != document.WorkerASRAdapter {
-		return fmt.Errorf("%s runtime is supported only for %s, %s, %s, %s, %s, %s, %s, %s, or %s", prefix, DoclingASRAdapterContract, DoclingASRM4AAdapterContract, DoclingASRVideoAdapterContract, DoclingDocumentAdapterContract, MistralOCRAdapterContract, vision.AdapterContract, vision.UnderstandingAdapterContract, document.WorkerDocumentAdapter, document.WorkerASRAdapter)
+	if profile.AdapterContract != DoclingASRAdapterContract && profile.AdapterContract != DoclingASRM4AAdapterContract && profile.AdapterContract != DoclingASRVideoAdapterContract && profile.AdapterContract != DoclingASRQuickTimeAdapterContract && profile.AdapterContract != DoclingDocumentAdapterContract && profile.AdapterContract != MistralOCRAdapterContract && profile.AdapterContract != vision.AdapterContract && profile.AdapterContract != vision.UnderstandingAdapterContract && profile.AdapterContract != document.WorkerDocumentAdapter && profile.AdapterContract != document.WorkerASRAdapter {
+		return fmt.Errorf("%s runtime is supported only for %s, %s, %s, %s, %s, %s, %s, %s, %s, or %s", prefix, DoclingASRAdapterContract, DoclingASRM4AAdapterContract, DoclingASRVideoAdapterContract, DoclingASRQuickTimeAdapterContract, DoclingDocumentAdapterContract, MistralOCRAdapterContract, vision.AdapterContract, vision.UnderstandingAdapterContract, document.WorkerDocumentAdapter, document.WorkerASRAdapter)
 	}
 	if profile.AdapterContract == MistralOCRAdapterContract {
 		return validateMistralRuntime(profile, prefix)
@@ -1254,7 +1255,7 @@ func validateRenditionRuntimeConfig(profile RenditionProfileConfig, prefix strin
 		if profile.DiscloseFilename || len(profile.RequestedArtifacts) != 1 || profile.RequestedArtifacts[0] != string(document.EvidenceArtifactStructured) || profile.MaxResponseBytes > vision.MaxResponseBytes {
 			return fmt.Errorf("%s vision requires a withheld filename, structured evidence, and at most 1 MiB response", prefix)
 		}
-	case DoclingASRAdapterContract, DoclingASRM4AAdapterContract, DoclingASRVideoAdapterContract, document.WorkerASRAdapter:
+	case DoclingASRAdapterContract, DoclingASRM4AAdapterContract, DoclingASRVideoAdapterContract, DoclingASRQuickTimeAdapterContract, document.WorkerASRAdapter:
 		if len(profile.RequestedArtifacts) != 1 || profile.RequestedArtifacts[0] != string(document.EvidenceArtifactTranscript) {
 			return fmt.Errorf("%s runtime requires exactly the transcript artifact role", prefix)
 		}
