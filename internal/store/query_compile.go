@@ -83,6 +83,9 @@ type queryCompiler struct {
 	postgres             bool
 	photoDisplayMetadata bool
 	photoMetadataSet     bool
+	// photoMetadataMatch names a CTE of content version row IDs that stands in
+	// for the metadata text match, so a caller that built it reads it once.
+	photoMetadataMatch   string
 	photoMetadataDensity func(string) (bool, error)
 	pdfOnly              bool
 	photoHidden          bool
@@ -761,13 +764,21 @@ func (c queryCompiler) compileLexicalPredicate(fts string, includeContent bool) 
 		return name
 	}
 	content := compileDocumentContentPredicate(fts)
-	metadata := compiledQueryFragment{sql: `cv.rowid IN (SELECT v.rowid FROM photo_metadata_fts JOIN source_metadata_heads h ON h.generation_id=photo_metadata_fts.generation_id JOIN content_versions v ON v.blob_hash=h.source_sha256 WHERE photo_metadata_fts MATCH ?)`, args: []any{"text : (" + fts + ")"}}
+	metadata := compiledQueryFragment{sql: `cv.rowid IN (SELECT v.rowid ` + photoMetadataMatchFrom + `)`, args: []any{"text : (" + fts + ")"}}
+	if c.photoMetadataMatch != "" {
+		metadata = compiledQueryFragment{sql: `cv.rowid IN (SELECT r FROM ` + c.photoMetadataMatch + `)`}
+	}
 	parts := []compiledQueryFragment{name, content}
 	if c.photoDisplayMetadata {
 		parts = append(parts, metadata, photoAssetTextPredicate(fts))
 	}
 	return joinCompiledFragments(parts, ` OR `)
 }
+
+// photoMetadataMatchFrom lists the content versions whose source metadata text
+// matches its one argument. Callers select the row ID, which keeps the set to
+// integers.
+const photoMetadataMatchFrom = `FROM photo_metadata_fts JOIN source_metadata_heads h ON h.generation_id=photo_metadata_fts.generation_id JOIN content_versions v ON v.blob_hash=h.source_sha256 WHERE photo_metadata_fts MATCH ?`
 
 func compileDocumentContentPredicate(fts string) compiledQueryFragment {
 	marker := compiledGenerationArgument{}

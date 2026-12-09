@@ -676,6 +676,17 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	// Every leg reads the matched assets once from m and joins only what it adds.
 	asset := `a.asset_id`
 	if value.Text != "" || !reflect.DeepEqual(value.Filters, query.Filters{}) {
+		if !compiled.postgres {
+			cte, statement, bound, ok, err := photoTextMatchPopulation(ctx, q, resolved, value, compiled.photoHidden, generation, coverage, from, where)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				prefix, args = `WITH `+cte+`,m AS MATERIALIZED (`+statement+`) `, bound
+			}
+		}
+	}
+	if prefix == "" && (value.Text != "" || !reflect.DeepEqual(value.Filters, query.Filters{})) {
 		matched, bound, err := bindQueryPopulationForBackend(compiledQueryFragment{
 			sql:  `SELECT a.asset_id,a.display_file_id AS file_id,n.current_version_id AS version_id FROM ` + from + where + ` AND ` + match.sql,
 			args: match.args, relations: match.relations,
@@ -684,6 +695,8 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 			return nil, err
 		}
 		prefix, args = `WITH m AS MATERIALIZED (`+matched+`) `, bound
+	}
+	if prefix != "" {
 		asset = `m.asset_id`
 	}
 	// source returns the relations of one leg: the scope when nothing matched
