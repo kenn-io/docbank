@@ -71,15 +71,6 @@ body .kit-copy-command.kit-copy-command {
   font-family: var(--font-mono);
 }
 
-body .kit-copy-command .kit-copy-command__text {
-  padding-left: 2ch;
-  text-indent: -2ch;
-}
-
-body .kit-copy-command .kit-copy-command__text span {
-  text-indent: 0;
-}
-
 /* Chips match the height of the small controls beside them. Drawers render
  * outside .app-shell, so this can't hang off it. */
 body .kit-chip.kit-chip--xs {

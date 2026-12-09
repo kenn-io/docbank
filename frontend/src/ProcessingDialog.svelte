@@ -524,11 +524,19 @@
     >
   {/if}
   {#if plan}
-    <Button size="sm" tone="info" surface="solid" disabled={!canRun} onclick={() => void execute()}>
-      {#if running}<Spinner size={14} /> {labels.running}{:else}{title}{/if}
-    </Button>
+    <Button
+      size="sm"
+      tone="info"
+      surface="solid"
+      disabled={!canRun}
+      label={running ? labels.running : title}
+      children={running ? spinner : undefined}
+      onclick={() => void execute()}
+    />
   {/if}
 {/snippet}
+
+{#snippet spinner()}<Spinner size={14} />{/snippet}
 
 <style>
   .processing {
