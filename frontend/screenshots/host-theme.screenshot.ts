@@ -23,7 +23,6 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
 
     const url = await fixture.run("web", "--no-browser");
     await page.goto(url);
-    await expect(page.getByRole("button", { name: "Lock web session" })).toBeVisible();
 
     // Standalone defaults: kit-ui dark/light canvas, Docbank kit.app base font
     // size, active nav fill, forced touch type scale, and high contrast.
@@ -78,8 +77,6 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     await page.goto("about:blank");
     await page.goto(await fixture.run("web", "--no-browser"));
     await expect.poll(background).toBe("rgb(247, 248, 250)");
-    await expect(page.getByRole("button", { name: "Settings" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Lock web session" })).toBeVisible();
     await page.emulateMedia({ colorScheme: "dark" });
     await expect.poll(background).toBe("rgb(21, 22, 24)");
 

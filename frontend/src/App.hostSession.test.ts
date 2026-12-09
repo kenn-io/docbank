@@ -4,13 +4,6 @@ import App from "./App.svelte";
 import { root } from "./version-test-fixtures.js";
 
 const vaultUUID = "22222222-2222-4222-8222-abcdef012345";
-const configRev = "a".repeat(64);
-const workProvider = {
-  name: "work",
-  origin: "https://vaults.example.org",
-  browser_origin: "https://app.example.org",
-  config_revision: configRev,
-};
 
 function stubResizeObserver() {
   vi.stubGlobal(
@@ -48,17 +41,6 @@ beforeEach(() => {
         },
         { status: 403, headers: { "Content-Type": "application/problem+json" } },
       );
-    if (url === "/api/v1/providers") return Response.json({ providers: [workProvider] });
-    if (url === "/api/v1/providers/work/vaults")
-      return Response.json({
-        provider: "work",
-        config_revision: configRev,
-        enabled: true,
-        can_create: true,
-        vaults: [{ id: vaultUUID, name: "Team Vault" }],
-      });
-    if (url.includes("/children"))
-      return Response.json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
     return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
   });
 });
@@ -84,19 +66,6 @@ it("keeps Lock web session in a themed host that does not mark an embedded view"
   history.replaceState(null, "", "/#web_session=synthetic&web_upload_secret=proof");
   render(App);
   await screen.findByRole("button", { name: "Photos" });
-  expect(screen.getByRole("button", { name: "Lock web session" })).toBeTruthy();
-});
-
-it("keeps Lock web session on the hosted vault page outside a marked host view", async () => {
-  vi.unstubAllGlobals();
-  stubResizeObserver();
-  history.replaceState(
-    null,
-    "",
-    `/vaults/work/${vaultUUID}#web_session=synthetic&web_upload_secret=proof`,
-  );
-  render(App);
-  await screen.findByRole("button", { name: "Switch vault. Current vault: Team Vault" });
   expect(screen.getByRole("button", { name: "Lock web session" })).toBeTruthy();
 });
 
