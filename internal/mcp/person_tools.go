@@ -56,6 +56,23 @@ func getPerson(ctx context.Context, lease *daemonLease, raw []byte, envelopeBudg
 	}
 }
 
+func fitToolPage(output any, count func() int, shrink func(int)) error {
+	for {
+		envelope, err := toolEnvelopeBytes(output, nil)
+		if err != nil {
+			return err
+		}
+		if envelope <= personEnvelopeBudget {
+			return nil
+		}
+		if count() <= 1 {
+			return errToolResultTooLarge
+		}
+		end := max(1, min(count()-1, count()*personEnvelopeBudget/envelope))
+		shrink(end)
+	}
+}
+
 // toolEnvelopeBytes measures the complete MCP result a read response
 // produces once wrapped, matching the shape boundedToolSuccess builds: the
 // structured content plus its duplicate escaped-text copy and resource links.

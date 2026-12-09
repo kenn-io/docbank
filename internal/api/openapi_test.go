@@ -903,3 +903,20 @@ func TestOpenAPIKeepsDocbankArraysNonNullableWithoutMutatingHumaDefaults(t *test
 	require.NotNil(t, output)
 	assert.True(t, output.Properties["names"].Nullable)
 }
+
+func TestOpenAPIContentReferenceFilters(t *testing.T) {
+	t.Parallel()
+	op := api.NewOfflineServer().API().OpenAPI().Paths["/api/v1/content-references"].Get
+	parameters := map[string]*huma.Param{}
+	for _, parameter := range op.Parameters {
+		parameters[parameter.Name] = parameter
+	}
+	require.Contains(t, parameters, "live_current")
+	assert.Equal(t, "boolean", parameters["live_current"].Schema.Type)
+	assert.False(t, parameters["live_current"].Required)
+	require.Contains(t, parameters, "size")
+	assert.Equal(t, "integer", parameters["size"].Schema.Type)
+	require.NotNil(t, parameters["size"].Schema.Minimum)
+	assert.Zero(t, *parameters["size"].Schema.Minimum)
+	assert.False(t, parameters["size"].Required)
+}

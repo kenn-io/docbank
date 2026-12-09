@@ -124,10 +124,10 @@ func packageImportOutputSchema() schema {
 	return rootObjectSchema(withPrivateCache(schema{
 		"operation_id": uuidSchema(), schemaJobIDField: uuidSchema(), packageIDField: uuidSchema(),
 		"preflight_id": uuidSchema(), schemaStateField: enumSchema("queued", "running", "complete", "partial", "failed", "cancelled"),
-		"committed": integerSchema(0, 100_000), "total": integerSchema(1, 100_000),
+		"committed": integerSchema(0, 100_000), schemaTotalField: integerSchema(1, 100_000),
 		"gap_count": integerSchema(0, 100_000), "gaps": arraySchema(stringSchema(4096), 100),
 		schemaCreatedAtField: dateTimeSchema(), "updated_at": dateTimeSchema(),
-	}), cacheRequired("operation_id", schemaJobIDField, packageIDField, "preflight_id", schemaStateField, "committed", "total", "gap_count", schemaCreatedAtField, "updated_at")...)
+	}), cacheRequired("operation_id", schemaJobIDField, packageIDField, "preflight_id", schemaStateField, "committed", schemaTotalField, "gap_count", schemaCreatedAtField, "updated_at")...)
 }
 
 func getPackageImportSchemas() (schema, schema) {
@@ -447,7 +447,7 @@ func batesExportProperties() schema {
 	return schema{
 		"recipe": schema{"type": "object"}, "allocation": allocation, "namespace": batesNamespaceSchema(),
 		"artifact_id": uuidSchema(), allocationIDField: uuidSchema(), "blob_sha256": sha256Schema(),
-		"size": integerSchema(1, 0), "media_type": schema{"type": "string", jsonSchemaConst: batesExportMediaType},
+		schemaSizeField: integerSchema(1, 0), "media_type": schema{"type": "string", jsonSchemaConst: batesExportMediaType},
 		"page_count": integerSchema(1, maxBatesLabels), "recipe_sha256": sha256Schema(),
 		"manifest_sha256": sha256Schema(), schemaStateField: schema{"type": "string", jsonSchemaConst: "verified"},
 		schemaCreatedAtField: dateTimeSchema(), "pages": arraySchema(batesExportPageReceiptSchema(), maxBatesLabels),
@@ -516,11 +516,11 @@ func findBatesExportsSchemas() (schema, schema) {
 	}, "kind", "occurrence_id")
 	candidate := objectSchema(schema{
 		"artifact_id": uuidSchema(), allocationIDField: uuidSchema(), "snapshot_id": uuidSchema(),
-		"blob_sha256": sha256Schema(), "size": integerSchema(1, 0), "media_type": schema{"type": "string", jsonSchemaConst: batesExportMediaType},
+		"blob_sha256": sha256Schema(), schemaSizeField: integerSchema(1, 0), "media_type": schema{"type": "string", jsonSchemaConst: batesExportMediaType},
 		"page_count": integerSchema(1, 1_000_000), "manifest_sha256": sha256Schema(), schemaStateField: enumSchema("verified"),
 		schemaCreatedAtField: dateTimeSchema(), "evidence": arraySchema(evidence, maxBatesCandidateEvidence),
 		"evidence_truncated": booleanSchema(), "evidence_cursor": stringSchema(maxCursorCharacters),
-	}, "artifact_id", allocationIDField, "snapshot_id", "blob_sha256", "size", "media_type", "page_count", "manifest_sha256", schemaStateField, schemaCreatedAtField, "evidence", "evidence_truncated")
+	}, "artifact_id", allocationIDField, "snapshot_id", "blob_sha256", schemaSizeField, "media_type", "page_count", "manifest_sha256", schemaStateField, schemaCreatedAtField, "evidence", "evidence_truncated")
 	return input, rootObjectSchema(withPrivateCache(schema{
 		"items": arraySchema(candidate, 250), "next_cursor": stringSchema(maxCursorCharacters),
 	}), cacheRequired("items")...)
@@ -543,9 +543,9 @@ func exportBatesFileSchemas() (schema, schema) {
 			"review_path":      schema{"type": "string", "minLength": 1, "maxLength": maxPathCharacters},
 		}, allocationIDField, "destination_path", "overwrite"), rootObjectSchema(withPrivateCache(schema{
 			allocationIDField: uuidSchema(), "artifact_id": uuidSchema(), "destination_path": stringSchema(maxPathCharacters),
-			"blob_sha256": sha256Schema(), "manifest_sha256": sha256Schema(), "size": integerSchema(1, 512<<20), "verification": enumSchema("recorded_bytes_and_numbers", "masks_text_and_numbers", "stamped_labels"),
+			"blob_sha256": sha256Schema(), "manifest_sha256": sha256Schema(), schemaSizeField: integerSchema(1, 512<<20), "verification": enumSchema("recorded_bytes_and_numbers", "masks_text_and_numbers", "stamped_labels"),
 			schemaStateField: enumSchema("published", "published_durability_unknown"),
-		}), cacheRequired(allocationIDField, "artifact_id", "destination_path", "blob_sha256", "manifest_sha256", "size", "verification", schemaStateField)...)
+		}), cacheRequired(allocationIDField, "artifact_id", "destination_path", "blob_sha256", "manifest_sha256", schemaSizeField, "verification", schemaStateField)...)
 }
 
 func exportLoadFilePackageSchemas() (schema, schema) {
@@ -558,10 +558,10 @@ func exportLoadFilePackageSchemas() (schema, schema) {
 			"snapshot_id": uuidSchema(), "source_package_id": uuidSchema(), "bates_allocation_id": uuidSchema(),
 			"profile_id": stringSchema(128), "destination_path": stringSchema(maxPathCharacters),
 			"archive_sha256": sha256Schema(), "manifest_sha256": sha256Schema(), "crosswalk_sha256": sha256Schema(),
-			"size": integerSchema(1, 512<<20), "records": integerSchema(1, 100_000), "pages": integerSchema(0, 1_000_000),
+			schemaSizeField: integerSchema(1, 512<<20), "records": integerSchema(1, 100_000), "pages": integerSchema(0, 1_000_000),
 			schemaStateField: enumSchema("published", "published_durability_unknown"),
 		}), cacheRequired("snapshot_id", "profile_id", "destination_path", "archive_sha256", "manifest_sha256",
-			"crosswalk_sha256", "size", "records", "pages", schemaStateField)...)
+			"crosswalk_sha256", schemaSizeField, "records", "pages", schemaStateField)...)
 }
 
 func privateCacheProperties() schema {
@@ -1097,6 +1097,25 @@ func promotePhotoNodeSchemas() (schema, schema) {
 
 func fenceFingerprintSchema() schema {
 	return schema{"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "maxLength": 71}
+}
+
+func findDocumentsByHashSchemas() (schema, schema) {
+	input := rootObjectSchema(schema{
+		schemaSHA256Field: sha256Schema(), schemaSizeField: integerSchema(0, 0),
+		schemaLimitField:  schema{"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+		schemaOffsetField: integerSchema(0, 1<<31-1),
+	}, schemaSHA256Field)
+	item := objectSchema(schema{
+		"node_id": integerSchema(1, 0), "content_version_id": uuidSchema(),
+		"path": stringSchema(0), schemaSizeField: integerSchema(0, 0),
+		"media_type": stringSchema(0), "blob_hash": sha256Schema(), "metadata_truncated": booleanSchema(),
+	}, "node_id", "content_version_id", "path", schemaSizeField, "media_type", "blob_hash")
+	output := rootObjectSchema(withPrivateCache(schema{
+		"items": arraySchema(item, 100), schemaTotalField: integerSchema(0, 0),
+		"next_offset":    integerSchema(1, 0),
+		schemaLimitField: integerSchema(1, 100), schemaOffsetField: integerSchema(0, 0),
+	}), cacheRequired("items", schemaTotalField, schemaLimitField, schemaOffsetField)...)
+	return input, output
 }
 
 func publishNumberedPDFSchemas() (schema, schema) {

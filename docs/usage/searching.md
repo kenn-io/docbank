@@ -383,7 +383,9 @@ Historical versions and trash do not inflate live duplicate groups. To inspect
 all retained references for one hash, call `GET /api/v1/content-references` with
 `sha256`, `limit`, and `offset`. The lookup distinguishes current versions, live
 history, and trash. Duplicate discovery is a separate HTTP read and does not
-change text-search results or automatically collapse them.
+change text-search results or automatically collapse them. To find any live
+current file by hash, including a single copy, add `live_current=true`, or use
+the MCP tool `find_documents_by_hash`.
 
 ## Export search counts
 

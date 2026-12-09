@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"uuid"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -74,6 +75,8 @@ func executeReadTool(
 		output, links, err = findConflicts(ctx, lease, raw)
 	case "get_document":
 		output, links, err = getDocument(ctx, lease, raw)
+	case "find_documents_by_hash":
+		output, err = findDocumentsByHash(ctx, lease, raw)
 	case "list_document_versions":
 		output, err = listDocumentVersions(ctx, lease, raw)
 	case "read_rendition_text":
@@ -1091,4 +1094,85 @@ func availableProfilesError(profiles []api.ProcessingProfileSummary) *searchProf
 		problem.message = message
 	}
 	return problem
+}
+
+type findDocumentsByHashInput struct {
+	SHA256 string `json:"sha256"`
+	Size   *int64 `json:"size"`
+	Limit  int    `json:"limit"`
+	Offset int    `json:"offset"`
+}
+
+type documentByHashOutput struct {
+	NodeID            int64  `json:"node_id"`
+	ContentVersionID  string `json:"content_version_id"`
+	Path              string `json:"path"`
+	Size              int64  `json:"size"`
+	MediaType         string `json:"media_type"`
+	BlobHash          string `json:"blob_hash"`
+	MetadataTruncated bool   `json:"metadata_truncated,omitzero"`
+}
+
+type findDocumentsByHashOutput struct {
+	privateCache
+
+	Items      []documentByHashOutput `json:"items"`
+	Total      int                    `json:"total"`
+	Limit      int                    `json:"limit"`
+	Offset     int                    `json:"offset"`
+	NextOffset *int                   `json:"next_offset,omitzero"`
+}
+
+func findDocumentsByHash(ctx context.Context, lease *daemonLease, raw []byte) (findDocumentsByHashOutput, error) {
+	var input findDocumentsByHashInput
+	if err := decodeReadArguments(raw, &input); err != nil {
+		return findDocumentsByHashOutput{}, err
+	}
+	if input.Limit == 0 {
+		input.Limit = 50
+	}
+	page, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (api.ContentReferencePage, error) {
+		return c.ContentReferences(ctx, input.SHA256, input.Limit, input.Offset,
+			store.ContentReferenceOptions{LiveCurrent: true, Size: input.Size})
+	})
+	if err != nil {
+		return findDocumentsByHashOutput{}, err
+	}
+	out := findDocumentsByHashOutput{privateCache: newPrivateCache(),
+		Items: make([]documentByHashOutput, len(page.Items)), Total: page.Total, Limit: page.Limit, Offset: page.Offset}
+	for i, ref := range page.Items {
+		out.Items[i] = documentByHashOutput{NodeID: ref.Node.ID, ContentVersionID: ref.Version.ID,
+			Path: ref.Path, Size: ref.Version.Size, MediaType: ref.Version.MimeType, BlobHash: ref.Version.BlobHash}
+	}
+	updateNext := func() {
+		out.NextOffset = nil
+		if next := out.Offset + len(out.Items); next < out.Total {
+			out.NextOffset = &next
+		}
+	}
+	updateNext()
+	err = fitToolPage(&out, func() int { return len(out.Items) }, func(end int) {
+		out.Items = out.Items[:end]
+		updateNext()
+	})
+	if errors.Is(err, errToolResultTooLarge) && len(out.Items) == 1 {
+		item := &out.Items[0]
+		bareType := strings.TrimSpace(strings.SplitN(item.MediaType, ";", 2)[0])
+		item.MetadataTruncated = true
+		for _, apply := range []func(){
+			func() { item.MediaType = bareType },
+			func() { item.MediaType = "" },
+			func() { item.MediaType = bareType; item.Path = "" },
+			func() { item.MediaType = "" },
+		} {
+			apply()
+			var envelope int
+			envelope, err = toolEnvelopeBytes(&out, nil)
+			if err != nil || envelope <= personEnvelopeBudget {
+				break
+			}
+			err = errToolResultTooLarge
+		}
+	}
+	return out, err
 }
