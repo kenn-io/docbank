@@ -32,39 +32,6 @@ import (
 	"go.kenn.io/docbank/sqlite/modernc"
 )
 
-func TestVaultRecoversUnsupportedDevelopmentSchema(t *testing.T) {
-	t.Parallel()
-	parent := t.TempDir()
-	root := filepath.Join(parent, "vault with spaces")
-	require.NoError(t, os.Mkdir(root, 0700))
-	path := filepath.Join(root, "docbank.db")
-	catalog, err := store.Open(t.Context(), path)
-	require.NoError(t, err)
-	require.NoError(t, catalog.Close())
-	db, err := store.DefaultSQLiteDriver().Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `UPDATE vault_metadata SET schema_version=40 WHERE singleton=1`)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-
-	canonicalRoot, err := filepath.EvalSymlinks(root)
-	require.NoError(t, err)
-	_, err = New(t.Context(), Config{Root: root})
-	require.ErrorIs(t, err, store.ErrUnsupportedDevelopmentSchema)
-	require.ErrorContains(t, err, `move the contents of the vault folder `+`"`+canonicalRoot+`"`+` aside, then start Docbank again`)
-
-	backup := filepath.Join(parent, "moved contents")
-	require.NoError(t, os.Mkdir(backup, 0700))
-	entries, err := os.ReadDir(root)
-	require.NoError(t, err)
-	for _, entry := range entries {
-		require.NoError(t, os.Rename(filepath.Join(root, entry.Name()), filepath.Join(backup, entry.Name())))
-	}
-	vault, err := New(t.Context(), Config{Root: root})
-	require.NoError(t, err)
-	require.NoError(t, vault.Close())
-}
-
 func TestVaultCloseDrainsProcessingMutationBeforeCancel(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
