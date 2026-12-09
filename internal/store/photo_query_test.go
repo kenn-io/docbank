@@ -198,6 +198,33 @@ func TestPhotoFacetDeadlineCannotInterruptKeptMatch(t *testing.T) {
 	require.Equal(t, []bool{false, false}, writes)
 }
 
+func TestPhotoFacetMatchKeptOnlyForSortedPages(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
+	readDB := s.db
+	release := make(chan struct{})
+	close(release)
+	kept := 0
+	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
+		if strings.HasPrefix(statement, "INSERT INTO "+photoFacetMatchTable) {
+			kept++
+		}
+	}})
+	defer func() {
+		require.NoError(t, s.db.Close())
+		s.db = readDB
+	}()
+	for sort, want := range map[string]int{"name": 1, "relevance": 0} {
+		kept = 0
+		raw := fmt.Sprintf(`{"text":"shared","sort":{"field":%q}}`, sort)
+		page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, raw), Facets: []string{"camera"}}, nil)
+		require.NoError(t, err, sort)
+		require.Len(t, page.Items, 1, sort)
+		require.Equal(t, want, kept, sort)
+	}
+}
+
 func TestPhotoFacetMatchLeavesConnectionClean(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

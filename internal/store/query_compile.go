@@ -126,7 +126,7 @@ func (c queryCompiler) compile(
 	if err != nil {
 		return CompiledQuery{}, err
 	}
-	if c.postgres && c.photoDisplayMetadata && (resolved.Query.Sort.Field == "relevance" || len(predicate.lexical) != 0) {
+	if c.postgres && c.photoDisplayMetadata && (resolved.Query.Sort.Field == sortRelevance || len(predicate.lexical) != 0) {
 		return CompiledQuery{}, fmt.Errorf("%w: lexical photo queries require SQLite", ErrInvalidPhotoQuery)
 	}
 	compiled := CompiledQuery{
@@ -165,7 +165,7 @@ func (c queryCompiler) compileResolvedQuery(resolved query.ResolvedQuery) (compi
 		c.dateZone = *resolved.Query.Timezone
 	}
 	c.fullDisclosure = !c.safeDates
-	if resolved.Query.Sort.Field == "relevance" && !c.photoDisplayMetadata {
+	if resolved.Query.Sort.Field == sortRelevance && !c.photoDisplayMetadata {
 		return compiledQueryFragment{},
 			compileExpressionError(0, len(resolved.Query.Text), "relevance sort is not supported by bound queries")
 	}

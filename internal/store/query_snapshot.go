@@ -311,7 +311,7 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 			}
 			execution := compiled
 			if options.PhotoRanking != nil {
-				execution.Query.Sort = query.Sort{Field: "relevance", Direction: "desc"}
+				execution.Query.Sort = query.Sort{Field: sortRelevance, Direction: "desc"}
 			}
 			if options.Photos && execution.Query.Sort.Field == "path" {
 				execution.Query.Sort.Field = "name"
