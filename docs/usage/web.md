@@ -963,7 +963,8 @@ external-content pinning are not browser workflows.
 
 To enable text search by meaning, open **Settings → Search by meaning**, review
 the download size, and choose **Turn on** to approve setup. Choose **Restart Docbank**
-when prompted. A new window opens while Docbank restarts and signs you in. Indexing starts
+when prompted. A new window opens while Docbank restarts and signs you in. In a host
+app that embeds Docbank, no window opens, and the host brings its Docbank view back. Indexing starts
 after the restart and covers existing documents and new imports. The
 search-results hint opens this section when search by meaning is off. A successful
 built-in Turn on records the choice for other tools on this computer that share
@@ -1153,7 +1154,8 @@ other changes take effect immediately.
   the next unlock of **Hidden** lasts.
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
-  the change. Removing a folder leaves its archived documents in place. A reused
+  the change. As with search by meaning, a host app that embeds Docbank brings
+  its view back after the restart instead of opening a new window. Removing a folder leaves its archived documents in place. A reused
   watch name keeps adding versions to its archived documents, as
   [Watched inboxes](../configuration.md#watched-inboxes) explains.
 

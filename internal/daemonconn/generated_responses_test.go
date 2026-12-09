@@ -117,7 +117,7 @@ func TestEmptyAcceptedResponseRequiresBodyExceptShutdownAndSettingsRestart(t *te
 	require.True(t, IsResponseDecodeError(err))
 	_, err = c.API().ShutdownDaemon(t.Context(), &apiclient.ShutdownDaemonRequestOptions{})
 	require.NoError(t, err)
-	_, err = c.API().RestartForSettings(t.Context())
+	_, err = c.API().RestartForSettings(t.Context(), &apiclient.RestartForSettingsRequestOptions{})
 	require.NoError(t, err)
 }
 

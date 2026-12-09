@@ -34,7 +34,7 @@ func TestBrowserRestart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			ts, _ := newTestServer(t, func(d *api.Deps) {
-				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
+				d.RestartForSettings = func(context.Context, bool) (string, error) { called = true; return "", nil }
 				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
 					return api.LocalTextStatus{RestartRequired: tc.localText}, nil
 				}
@@ -54,6 +54,36 @@ func TestBrowserRestart(t *testing.T) {
 			require.Equal(t, tc.localText || tc.watch, called)
 		})
 	}
+	t.Run("open window", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body any
+			want bool
+		}{
+			{"no body", nil, true},
+			{"no field", map[string]any{}, true},
+			{"window", map[string]any{"open_window": true}, true},
+			{"host view", map[string]any{"open_window": false}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var got []bool
+				ts, _ := newTestServer(t, func(d *api.Deps) {
+					d.RestartForSettings = func(_ context.Context, openWindow bool) (string, error) {
+						got = append(got, openWindow)
+						return "", nil
+					}
+					d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+						return api.LocalTextStatus{RestartRequired: true}, nil
+					}
+				})
+				// A scoped web session, as the page sends, still reaches the route with a body.
+				headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+				res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, tc.body)
+				require.Equal(t, http.StatusAccepted, res.StatusCode, body)
+				require.Equal(t, []bool{tc.want}, got)
+			})
+		}
+	})
 	t.Run("remote", func(t *testing.T) {
 		ts, live := newTestServer(t, nil)
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/settings/restart", nil)

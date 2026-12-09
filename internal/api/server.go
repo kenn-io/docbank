@@ -58,7 +58,7 @@ type PublishEmailDocumentsFunc func(context.Context, *store.Store, *blob.Store, 
 type Deps struct {
 	Settings              *LiveSettings
 	LocalTextStatus       func(context.Context) (LocalTextStatus, error)
-	RestartForSettings    func(context.Context) (string, error)
+	RestartForSettings    func(ctx context.Context, openWindow bool) (string, error)
 	LocalText             *processing.LocalTextSetup
 	Faces                 *processing.FaceSetup
 	FaceDownloadBytes     func(context.Context) (int64, error)
