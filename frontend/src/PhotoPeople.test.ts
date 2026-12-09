@@ -295,7 +295,11 @@ it("keeps retired labels and correction controls without Library links", async (
   const faces = new PhotoFaces("session", vi.fn());
   await faces.load("version-a");
   render(PhotoPeople, { faces, session: "session", onperson: vi.fn() });
-  expect(screen.getAllByText("Ada", { selector: "span" })).toHaveLength(2);
+  expect(screen.getByRole("button", { name: "Find or create a person: Ada" })).toBeTruthy();
+  const wholePhotoRow = screen.getByRole("button", {
+    name: "Clear whole-photo mark",
+  }).parentElement!;
+  expect(within(wholePhotoRow).getByText("Ada")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Ada" })).toBeNull();
   expect(screen.getByRole("button", { name: "Remove face" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Clear whole-photo mark" })).toBeTruthy();
