@@ -5,22 +5,10 @@ import { root } from "./version-test-fixtures.js";
 
 const vaultUUID = "22222222-2222-4222-8222-abcdef012345";
 
-function stubResizeObserver() {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-}
-
 let hostedRefused = false;
 
 beforeEach(() => {
   hostedRefused = false;
-  stubResizeObserver();
   vi.stubGlobal("__KENN_EMBEDDED_KENN_LINKS__", true);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = input instanceof Request ? input.url : String(input);
