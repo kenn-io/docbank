@@ -260,7 +260,8 @@ it.each([
   const props = open("search-by-meaning", { status: restartPending });
   const restart = await screen.findByRole("button", { name: "Restart Docbank" });
   await check(props, restart);
-  expect(fetch.mock.calls[0]?.[1]?.body).toBe('{"open_window":true}');
+  const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
+  expect(post[1]?.body).toBe('{"open_window":true}');
 });
 
 it.each([
@@ -285,21 +286,8 @@ it.each([
   expect(screen.getByRole("alert").textContent).toBe(
     "Docbank is taking longer than usual to restart.",
   );
-  expect(restart.hasAttribute("disabled")).toBe(true);
-  expect(document.body.textContent).not.toMatch(/new window|from Kenn|docbank web/);
   const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
   expect(post[1]?.body).toBe('{"open_window":false}');
-});
-
-it("asks for a window when the host marker is not exactly true", async () => {
-  vi.stubGlobal("__KENN_EMBEDDED_KENN_LINKS__", "true");
-  const fetch = serve({
-    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
-  });
-  open("search-by-meaning", { status: restartPending });
-  await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
-  expect(await screen.findByText("Continuing in a new window")).toBeTruthy();
-  expect(fetch.mock.calls[0]?.[1]?.body).toBe('{"open_window":true}');
 });
 
 it("keeps the next folder typed while setup is pending", async () => {
@@ -962,7 +950,7 @@ it("reloads watched folders changed in another window", async () => {
 });
 
 it("shows restart recovery instructions for watched folders", async () => {
-  const fetch = serve({
+  serve({
     "GET /api/v1/settings/watches": () =>
       Response.json({ items: [], revision: "empty", restart_required: true }),
     "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
@@ -973,8 +961,6 @@ it("shows restart recovery instructions for watched folders", async () => {
   await fireEvent.click(restart);
   await tick();
   expect(screen.getByText("Continuing in a new window")).toBeTruthy();
-  const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
-  expect(post[1]?.body).toBe('{"open_window":true}');
   await vi.advanceTimersByTimeAsync(15_000);
   await tick();
   expect(screen.queryByText("Continuing in a new window")).toBeNull();

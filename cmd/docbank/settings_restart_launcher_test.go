@@ -33,7 +33,6 @@ func TestSettingsRestartStartsOnlyOneChild(t *testing.T) {
 	}
 
 	calls := 0
-
 	launch := settingsRestartLauncher("synthetic-root", func(_ context.Context, _ kitdaemon.StartDetachedOptions) error {
 		calls++
 		if calls == 1 {
