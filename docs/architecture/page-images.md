@@ -738,21 +738,25 @@ matrix and bounds, so objects sharing a key cannot show which one owns the
 observed characters, and each of them also needs a whole-page mask.
 
 Images, shadings, forms, and drawn paths are unordered gaps too, with one
-exception for the table borders and horizontal rules that office and LaTeX
-documents draw. A rule is a path made of exactly one unclosed straight segment
-that is horizontal or vertical on the page. It is stroked without fill or dash
-pattern, and its PDFium bounds are at most two points across. Those bounds
+exception for thin table borders, underlines and horizontal rules. A rule is a
+path whose PDFium bounds are at most two points across and that takes one of two
+shapes. Office and LaTeX documents stroke one unclosed straight segment that is
+horizontal or vertical on the page, with no fill or dash pattern. Those bounds
 include the stroke width on both sides, so this admits strokes up to one point
-wide. Inspection hides every rule on the page and renders it once more. The
-page's rules are accepted only if every changed pixel lies inside some rule's
-one-pixel-bordered box. Otherwise every rule on that page stays an unordered
-gap. A diagonal, curve, dot, corner, filled bar, or thicker line still needs a
+wide. Browsers, including Docbank's own email PDFs, fill a rectangle with no
+stroke: four straight edges that alternate between horizontal and vertical on
+the page, so bars up to two points thick qualify. Inspection hides every rule on
+the page and renders it once more. The page's rules are accepted only if every
+changed pixel lies inside some rule's one-pixel-bordered box. Otherwise every
+rule on that page stays an unordered gap. A diagonal, curve, dot, corner, other
+polygon, path that is both filled and stroked, or thicker line still needs a
 whole-page mask.
 
-One rule cannot form a letter, but several horizontal and vertical rules could
-be arranged to look like letters such as E, H, L, or T, or could change how a
-nearby letter looks, as a bar added to F makes it look like E. Such lines are not
-mapped text, so text review does not find them. They stay visible on the
+A rule on its own can read as a hyphen, a minus sign, a vertical bar, or the
+letter l or I, and several horizontal and vertical rules could be arranged to
+look like letters such as E, H, L, or T, or could change how a nearby letter
+looks, as a bar added to F makes it look like E. Such lines are not mapped text,
+so text review does not find them. They stay visible on the
 rendered page and in its preview.
 
 The pixel path samples the outward-rounded whitespace box without an extra

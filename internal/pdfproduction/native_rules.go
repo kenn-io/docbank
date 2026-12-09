@@ -15,80 +15,140 @@ import (
 )
 
 // maxNativeRuleBreadth is the widest box, in point/10000, that a rule may
-// occupy across its length. PDFium's path bounds extend by the stroke width on
-// both sides, so this admits strokes up to one point wide.
+// occupy across its length. PDFium's bounds for a stroked line extend by the
+// stroke width on both sides, so this admits strokes up to one point wide and
+// filled bars up to two points thick.
 const maxNativeRuleBreadth = 20000
 
 // nativeRule is a path that draws one thin horizontal or vertical line, such
-// as a table border or a horizontal rule.
+// as a table border, an underline or a horizontal rule. Fill and stroke record
+// how the path was painted so the visibility proof can restore it.
 type nativeRule struct {
 	object references.FPDF_PAGEOBJECT
 	bounds [4]int64
+	fill   enums.FPDF_FILLMODE
+	stroke bool
 }
 
-// nativeThinRule reports whether a path object draws exactly one straight,
-// unclosed, undashed horizontal or vertical stroke with no fill, inside a box
-// at most maxNativeRuleBreadth across. Such a line cannot form a letter on its
-// own. Several of them can, so callers still have to prove that the rendered
-// ink stays inside each rule's box.
-func nativeThinRule(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, bounds [4]int64) (bool, error) {
+// nativeThinRule reports whether a path object paints one thin horizontal or
+// vertical line inside a box at most maxNativeRuleBreadth across. Two shapes
+// qualify: a straight, unclosed, undashed stroke with no fill, as LibreOffice
+// and LaTeX draw borders; and a filled rectangle with no stroke, as browsers
+// and word processors draw them. Such a line cannot form a letter on its own.
+// Several of them can, so callers still have to prove that the rendered ink
+// stays inside each rule's box.
+func nativeThinRule(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, bounds [4]int64) (nativeRule, bool, error) {
+	rule := nativeRule{object: object, bounds: bounds}
 	if min(bounds[2]-bounds[0], bounds[3]-bounds[1]) > maxNativeRuleBreadth {
-		return false, nil
+		return rule, false, nil
 	}
 	mode, err := instance.FPDFPath_GetDrawMode(&requests.FPDFPath_GetDrawMode{PageObject: object})
 	if err != nil {
-		return false, fmt.Errorf("read native path draw mode: %w", err)
+		return rule, false, fmt.Errorf("read native path draw mode: %w", err)
 	}
-	if mode.FillMode != enums.FPDF_FILLMODE_NONE || !mode.Stroke {
-		return false, nil
+	rule.fill, rule.stroke = mode.FillMode, mode.Stroke
+	stroked := mode.FillMode == enums.FPDF_FILLMODE_NONE && mode.Stroke
+	filled := mode.FillMode != enums.FPDF_FILLMODE_NONE && !mode.Stroke
+	if !stroked && !filled {
+		return rule, false, nil
 	}
-	dashes, err := instance.FPDFPageObj_GetDashCount(&requests.FPDFPageObj_GetDashCount{PageObject: object})
-	if err != nil {
-		return false, fmt.Errorf("read native path dashes: %w", err)
-	}
-	if dashes.DashCount != 0 {
-		return false, nil
-	}
-	segments, err := instance.FPDFPath_CountSegments(&requests.FPDFPath_CountSegments{PageObject: object})
-	if err != nil {
-		return false, fmt.Errorf("count native path segments: %w", err)
-	}
-	if segments.Count != 2 {
-		return false, nil
-	}
-	var points [2][2]float32
-	for index, want := range []enums.FPDF_SEGMENT{enums.FPDF_SEGMENT_MOVETO, enums.FPDF_SEGMENT_LINETO} {
-		segment, err := instance.FPDFPath_GetPathSegment(&requests.FPDFPath_GetPathSegment{PageObject: object, Index: index})
+	if stroked {
+		dashes, err := instance.FPDFPageObj_GetDashCount(&requests.FPDFPageObj_GetDashCount{PageObject: object})
 		if err != nil {
-			return false, fmt.Errorf("read native path segment: %w", err)
+			return rule, false, fmt.Errorf("read native path dashes: %w", err)
 		}
-		kind, err := instance.FPDFPathSegment_GetType(&requests.FPDFPathSegment_GetType{PathSegment: segment.PathSegment})
-		if err != nil {
-			return false, fmt.Errorf("read native path segment type: %w", err)
+		if dashes.DashCount != 0 {
+			return rule, false, nil
 		}
-		closed, err := instance.FPDFPathSegment_GetClose(&requests.FPDFPathSegment_GetClose{PathSegment: segment.PathSegment})
-		if err != nil {
-			return false, fmt.Errorf("read native path segment close: %w", err)
-		}
-		if kind.Type != want || closed.IsClose {
-			return false, nil
-		}
-		point, err := instance.FPDFPathSegment_GetPoint(&requests.FPDFPathSegment_GetPoint{PathSegment: segment.PathSegment})
-		if err != nil {
-			return false, fmt.Errorf("read native path point: %w", err)
-		}
-		points[index] = [2]float32{point.X, point.Y}
+	}
+	points, ok, err := nativePolyline(instance, object, stroked)
+	if err != nil || !ok {
+		return rule, false, err
 	}
 	matrix, err := instance.FPDFPageObj_GetMatrix(&requests.FPDFPageObj_GetMatrix{PageObject: object})
 	if err != nil {
-		return false, fmt.Errorf("read native path matrix: %w", err)
+		return rule, false, fmt.Errorf("read native path matrix: %w", err)
 	}
-	m := matrix.Matrix
-	dx, dy := float64(points[1][0]-points[0][0]), float64(points[1][1]-points[0][1])
-	pageX := float64(m.A)*dx + float64(m.C)*dy
-	pageY := float64(m.B)*dx + float64(m.D)*dy
-	// Exactly one page axis may change: a point or a diagonal is not a rule.
-	return (pageX == 0) != (pageY == 0), nil
+	// axis reports which page axis the edge from a to b runs along: 0 for
+	// horizontal, 1 for vertical, and -1 for a point or a slant.
+	axis := func(a, b [2]float32) int {
+		m := matrix.Matrix
+		dx, dy := float64(b[0]-a[0]), float64(b[1]-a[1])
+		pageX := float64(m.A)*dx + float64(m.C)*dy
+		pageY := float64(m.B)*dx + float64(m.D)*dy
+		switch {
+		case pageX != 0 && pageY == 0:
+			return 0
+		case pageX == 0 && pageY != 0:
+			return 1
+		}
+		return -1
+	}
+	if stroked {
+		return rule, len(points) == 2 && axis(points[0], points[1]) >= 0, nil
+	}
+	// A filled rectangle: four edges that alternate between the two page axes.
+	// A path that returns to its start repeats the first point.
+	if len(points) == 5 && points[4] == points[0] {
+		points = points[:4]
+	}
+	if len(points) != 4 {
+		return rule, false, nil
+	}
+	previous := axis(points[3], points[0])
+	for index := range points {
+		current := axis(points[index], points[(index+1)%4])
+		if current < 0 || current == previous {
+			return rule, false, nil
+		}
+		previous = current
+	}
+	return rule, true, nil
+}
+
+// nativePolyline returns the points of a path made of one move followed by at
+// most four straight lines. Unclosed rejects a path that closes itself.
+func nativePolyline(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, unclosed bool) ([][2]float32, bool, error) {
+	count, err := instance.FPDFPath_CountSegments(&requests.FPDFPath_CountSegments{PageObject: object})
+	if err != nil {
+		return nil, false, fmt.Errorf("count native path segments: %w", err)
+	}
+	if count.Count < 2 || count.Count > 5 {
+		return nil, false, nil
+	}
+	points := make([][2]float32, 0, count.Count)
+	for index := range count.Count {
+		segment, err := instance.FPDFPath_GetPathSegment(&requests.FPDFPath_GetPathSegment{PageObject: object, Index: index})
+		if err != nil {
+			return nil, false, fmt.Errorf("read native path segment: %w", err)
+		}
+		kind, err := instance.FPDFPathSegment_GetType(&requests.FPDFPathSegment_GetType{PathSegment: segment.PathSegment})
+		if err != nil {
+			return nil, false, fmt.Errorf("read native path segment type: %w", err)
+		}
+		want := enums.FPDF_SEGMENT_LINETO
+		if index == 0 {
+			want = enums.FPDF_SEGMENT_MOVETO
+		}
+		if kind.Type != want {
+			return nil, false, nil
+		}
+		if unclosed {
+			closed, err := instance.FPDFPathSegment_GetClose(&requests.FPDFPathSegment_GetClose{PathSegment: segment.PathSegment})
+			if err != nil {
+				return nil, false, fmt.Errorf("read native path segment close: %w", err)
+			}
+			if closed.IsClose {
+				return nil, false, nil
+			}
+		}
+		point, err := instance.FPDFPathSegment_GetPoint(&requests.FPDFPathSegment_GetPoint{PathSegment: segment.PathSegment})
+		if err != nil {
+			return nil, false, fmt.Errorf("read native path point: %w", err)
+		}
+		points = append(points, [2]float32{point.X, point.Y})
+	}
+	return points, true, nil
 }
 
 // acceptNativeRules hides every candidate rule, renders the page, and restores
@@ -115,7 +175,7 @@ func acceptNativeRules(ctx context.Context, instance pdfium.Pdfium, documentRef 
 	hidden := 0
 	defer func() {
 		for _, rule := range rules[:hidden] {
-			_, err := instance.FPDFPath_SetDrawMode(&requests.FPDFPath_SetDrawMode{PageObject: rule.object, FillMode: enums.FPDF_FILLMODE_NONE, Stroke: true})
+			_, err := instance.FPDFPath_SetDrawMode(&requests.FPDFPath_SetDrawMode{PageObject: rule.object, FillMode: rule.fill, Stroke: rule.stroke})
 			if err != nil {
 				resultErr = errors.Join(resultErr, fmt.Errorf("restore native rule: %w", err))
 			}

@@ -18,38 +18,52 @@ import (
 const rulesFont = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
 
 func TestAlignThinRulesAllowWordMasks(t *testing.T) {
-	// A table: one-point and hairline borders, one drawn under a translation.
-	content := "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET " +
-		"1 w 72 750 m 300 750 l S 0.4 w 72 710 m 300 710 l S 72 710 m 72 750 l S 300 710 m 300 750 l S " +
-		"q 1 0 0 1 150 0 cm 0.1 w 0 710 m 0 750 l S Q"
-	m := alignNativeFixture(t, redactiontest.FontPDF(content, rulesFont, ""), "SECRET KEEP")
-	require.Empty(t, m.Gaps)
-	secret := strings.Index(m.Text, "SECRET")
-	require.GreaterOrEqual(t, secret, 0)
-	var boxes []redaction.Box
-	for _, atom := range m.Atoms {
-		if atom.Span.Start >= int64(secret) && atom.Span.End <= int64(secret+len("SECRET")) {
-			boxes = append(boxes, atom.Boxes...)
-		}
+	for name, rules := range map[string]string{
+		// One-point and hairline borders, one drawn under a translation.
+		"stroked": "1 w 72 750 m 300 750 l S 0.4 w 72 710 m 300 710 l S 72 710 m 72 750 l S 300 710 m 300 750 l S " +
+			"q 1 0 0 1 150 0 cm 0.1 w 0 710 m 0 750 l S Q",
+		// Borders as browsers draw them: closed rectangles in a flipped
+		// pixel space, plus an underline and a two-point bar.
+		"filled": "q 0.75 0 0 -0.75 72 760 cm 0 0 m 304 0 l 304 1 l 0 1 l 0 0 l h f 0 0 m 1 0 l 1 60 l 0 60 l h f Q " +
+			"80 715 90 0.75 re f 72 705 228 2 re f",
+	} {
+		t.Run(name, func(t *testing.T) {
+			content := "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET " + rules
+			m := alignNativeFixture(t, redactiontest.FontPDF(content, rulesFont, ""), "SECRET KEEP")
+			require.Empty(t, m.Gaps)
+			secret := strings.Index(m.Text, "SECRET")
+			require.GreaterOrEqual(t, secret, 0)
+			var boxes []redaction.Box
+			for _, atom := range m.Atoms {
+				if atom.Span.Start >= int64(secret) && atom.Span.End <= int64(secret+len("SECRET")) {
+					boxes = append(boxes, atom.Boxes...)
+				}
+			}
+			decision := redaction.Decision{
+				ID:       "00000000-0000-4000-8000-000000000002",
+				MemberID: "00000000-0000-4000-8000-000000000003",
+				Action:   "redact",
+				Selector: redaction.Selector{Kind: "rectangle", MapSHA256: m.SHA256, Boxes: boxes},
+			}
+			resolved, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{decision}, QualifiedRecipe())
+			require.NoError(t, err)
+			keep := int64(strings.Index(m.Text, "KEEP"))
+			require.Len(t, resolved.Removed, 1)
+			require.LessOrEqual(t, resolved.Removed[0].Start, int64(secret))
+			require.GreaterOrEqual(t, resolved.Removed[0].End, int64(secret+len("SECRET")))
+			require.LessOrEqual(t, resolved.Removed[0].End, keep, "KEEP stays readable")
+		})
 	}
-	decision := redaction.Decision{
-		ID:       "00000000-0000-4000-8000-000000000002",
-		MemberID: "00000000-0000-4000-8000-000000000003",
-		Action:   "redact",
-		Selector: redaction.Selector{Kind: "rectangle", MapSHA256: m.SHA256, Boxes: boxes},
-	}
-	resolved, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{decision}, QualifiedRecipe())
-	require.NoError(t, err)
-	keep := int64(strings.Index(m.Text, "KEEP"))
-	require.Len(t, resolved.Removed, 1)
-	require.LessOrEqual(t, resolved.Removed[0].Start, int64(secret))
-	require.GreaterOrEqual(t, resolved.Removed[0].End, int64(secret+len("SECRET")))
-	require.LessOrEqual(t, resolved.Removed[0].End, keep, "KEEP stays readable")
 }
 
 func TestAlignOtherPathsStillNeedPageMask(t *testing.T) {
 	for name, path := range map[string]string{
-		"filled bar":          "72 700 228 1 re f",
+		"thick filled bar":    "72 700 228 2.5 re f",
+		"filled and stroked":  "0.5 w 72 700 228 1 re B",
+		"filled bevel":        "72 700 m 73 700 l 73 702 l 72 701 l f",
+		"filled triangle":     "72 700 m 300 700 l 300 701 l f",
+		"filled slant":        "72 700 m 300 700.5 l 300 701.5 l 72 701 l f",
+		"filled zigzag":       "72 700 m 300 700 l 300 701 l 300 702 l f",
 		"stroke and fill":     "0.5 w 72 700 m 300 700 l B",
 		"thick line":          "3 w 72 700 m 300 700 l S",
 		"diagonal":            "0.2 w 72 700 m 300 700.5 l S",
@@ -76,7 +90,7 @@ func TestAlignOtherPathsStillNeedPageMask(t *testing.T) {
 }
 
 func TestNativeRulesFallBackTogetherWhenInkEscapesTheirBoxes(t *testing.T) {
-	data := redactiontest.FontPDF("0.4 w 72 750 m 300 750 l S 0.4 w 72 650 m 300 650 l S", rulesFont, "")
+	data := redactiontest.FontPDF("0.4 w 72 750 m 300 750 l S 72 650 228 0.75 re f", rulesFont, "")
 	frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
 		SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
 	require.NoError(t, err)
@@ -110,7 +124,7 @@ func TestNativeRulesFallBackTogetherWhenInkEscapesTheirBoxes(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, refused)
 
-		// A box that misses half of the second line's ink proves nothing
+		// A box that misses half of the second rule's ink proves nothing
 		// about either rule.
 		short := slices.Clone(rules)
 		short[1].bounds[2] = short[1].bounds[0] + 1000000
