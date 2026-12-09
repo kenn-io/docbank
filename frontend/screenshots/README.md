@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-28
+last_edited: 2026-12-09
 ---
 
 # Documentation screenshots
@@ -52,15 +52,17 @@ before replacing `.superpowers/screenshots/`. Missing captures leave the prior
 set intact. Extra proof receipts, downloaded bundles, and viewport variants
 never enter the published set.
 
-1. Run `make docs-screenshots` and inspect **every** final image at its original
-   resolution, including its filename and embedded metadata.
-2. Publish the complete reviewed set as one orphan `docs-assets` commit. Its
-   tree must contain exactly the PNG files in the manifest.
-3. Pin that exact commit in `scripts/docs-assets.ref`.
-4. Run `make docs-assets-sync` and `make docs-build` after the final edit.
+Publish through Kennel's managed captures, as described in
+[Publish a new set](../../docs/README.md#publish-a-new-set):
 
-Generated images do not belong on a source branch. Documentation builds consume
-the immutable pin and never generate screenshots or follow a branch head.
+1. Queue the capture, then inspect **every** image at its original resolution,
+   including its filename and embedded metadata.
+2. Accept the reviewed attempt. Kennel publishes exactly that set as one orphan
+   `docs-assets` commit whose tree contains the PNG files in the manifest.
+3. Deploy the documentation. Builds read the current `docs-assets` tip.
+
+Generated images do not belong on a source branch. Documentation builds never
+generate screenshots.
 
 ## Work on one capture
 

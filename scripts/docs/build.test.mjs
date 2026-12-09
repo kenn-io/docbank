@@ -44,7 +44,6 @@ async function repositoryFixture(t) {
   await write(repoRoot, "scripts/install.sh", "#!/bin/sh\n");
   await write(repoRoot, "scripts/install.ps1", "# installer\n");
   await write(repoRoot, "scripts/docs-assets.txt", "capture.png\n");
-  await write(repoRoot, "scripts/docs-assets.ref", `${"a".repeat(40)}\n`);
   await write(repoRoot, "docs/index.md", "# Docs\n");
   await write(repoRoot, "docs/setup.md", "# Setup\n");
   await write(
@@ -64,7 +63,9 @@ async function repositoryFixture(t) {
 
 
 async function syncAssetsFixture({ repoRoot }) {
-  await write(repoRoot, `.cache/docs-assets/${"a".repeat(40)}/capture.png`, "png fixture");
+  const directory = path.join(repoRoot, ".cache/docs-assets", "a".repeat(40));
+  await write(directory, "capture.png", "png fixture");
+  return directory;
 }
 
 
@@ -117,12 +118,13 @@ test("assembles all tiers and public assets into one site root", async (t) => {
 });
 
 
-test("fails before assembling when the pinned assets are not synced", async (t) => {
+test("fails before assembling when the docs assets are not synced", async (t) => {
   const repoRoot = await repositoryFixture(t);
   const output = path.join(repoRoot, "site");
+  const unsynced = async () => path.join(repoRoot, ".cache/docs-assets", "a".repeat(40));
 
   await assert.rejects(
-    () => buildSite({ repoRoot, output, buildDocs: buildDocsFixture, syncAssets: async () => {} }),
+    () => buildSite({ repoRoot, output, buildDocs: buildDocsFixture, syncAssets: unsynced }),
     { code: "ENOENT" },
   );
   await assert.rejects(access(output));
