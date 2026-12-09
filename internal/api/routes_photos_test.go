@@ -213,9 +213,11 @@ func TestPhotoStackGroupRouteBoundsExplicitIDs(t *testing.T) {
 	sample, err := json.Marshal(ids(1000))
 	require.NoError(t, err)
 	perID := int64(len(sample)) / 1000
-	// The flat response repeats each ID once, beside a little fixed framing.
+	// The response repeats each ID once, beside fixed framing and, in the worst
+	// case of all pairs, three bytes of brackets and comma per group.
 	const framing = 256
-	require.LessOrEqual(t, int64(maxIDs)*perID+framing, int64(api.PhotoStackGroupBodyBytes))
+	worstResponse := int64(maxIDs)*perID + int64(maxIDs/2)*3 + framing
+	require.LessOrEqual(t, worstResponse, int64(api.PhotoStackGroupBodyBytes))
 
 	// The route enforces its body bound at that price: 50 IDs fit a bound sized
 	// for 50, and a 51st does not.
