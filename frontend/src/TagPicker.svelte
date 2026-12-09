@@ -476,9 +476,9 @@
     align-items: center;
     gap: 6px;
     width: 100%;
-    height: 26px;
+    height: var(--kit-control-height, var(--control-height));
     padding: 0 8px;
-    border: var(--border-width) solid var(--border-muted);
+    border: var(--border-width) solid var(--edge-field, var(--border-control));
     border-radius: var(--radius-sm);
     background: var(--bg-inset);
     color: var(--text-secondary);

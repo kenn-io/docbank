@@ -13,6 +13,23 @@ test("keeps tag errors readable in both themes", async ({ page }) => {
     await writeFile(source, "Synthetic document\n");
     await fixture.run("add", source, "--dest", "/");
     await page.goto(await fixture.run("web", "--no-browser"));
+    const trigger = page.getByRole("combobox", { name: /^Browse or filter by tag:/ });
+    const geometry = await trigger.evaluate((element) => {
+      const probe = document.createElement("div");
+      probe.style.cssText =
+        "position:absolute;visibility:hidden;height:var(--kit-control-height, var(--control-height));border:var(--border-width) solid var(--edge-field, var(--border-control))";
+      element.parentElement?.append(probe);
+      const expected = getComputedStyle(probe);
+      const actual = getComputedStyle(element);
+      const result = {
+        height: [actual.height, expected.height],
+        border: [actual.borderTopColor, expected.borderTopColor],
+      };
+      probe.remove();
+      return result;
+    });
+    expect(geometry.height[0]).toBe(geometry.height[1]);
+    expect(geometry.border[0]).toBe(geometry.border[1]);
     await page.getByRole("combobox", { name: /^Browse or filter by tag:/ }).click();
     await page.getByRole("button", { name: "Manage tags", exact: true }).click();
     const catalog = page.getByRole("dialog", { name: "Manage tag definitions" });
