@@ -31,7 +31,7 @@ type optionalContentSize struct {
 }
 
 func (*optionalContentSize) Schema(_ huma.Registry) *huma.Schema {
-	return &huma.Schema{Type: "integer", Format: mailboxInt64Format}
+	return &huma.Schema{Type: mailboxIntegerType, Format: mailboxInt64Format}
 }
 
 func (size *optionalContentSize) Receiver() reflect.Value {

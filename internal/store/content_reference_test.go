@@ -94,15 +94,21 @@ func TestContentReferencesByHashIncludesCurrentHistoricalAndTrash(t *testing.T) 
 		require.True(t, refs[0].IsCurrent)
 		require.Nil(t, refs[0].Node.TrashedAt)
 	}
-	for _, size := range []int64{0, 10} {
-		refs, total, lookupErr := s.ContentReferencesByHash(ctx, wanted, 10, 0, ContentReferenceOptions{LiveCurrent: true, Size: &size})
-		require.NoError(t, lookupErr)
-		if size == 10 {
-			require.Equal(t, 3, total)
-			require.Len(t, refs, 3)
-		} else {
-			require.Zero(t, total)
-			require.Empty(t, refs)
+	for _, liveOnly := range []bool{false, true} {
+		wantCount := 5
+		if liveOnly {
+			wantCount = 3
+		}
+		for _, size := range []int64{0, 10} {
+			refs, total, lookupErr := s.ContentReferencesByHash(ctx, wanted, 10, 0, ContentReferenceOptions{LiveCurrent: liveOnly, Size: &size})
+			require.NoError(t, lookupErr)
+			if size == 10 {
+				require.Equal(t, wantCount, total)
+				require.Len(t, refs, wantCount)
+			} else {
+				require.Zero(t, total)
+				require.Empty(t, refs)
+			}
 		}
 	}
 	refs, total, err = s.ContentReferencesByHash(ctx, fakeHash("c3"), 10, 0, ContentReferenceOptions{LiveCurrent: true})

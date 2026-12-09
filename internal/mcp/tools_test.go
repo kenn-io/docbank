@@ -39,9 +39,8 @@ func TestToolSchemas(t *testing.T) {
 	require.NoError(t, mcptoolschema.Check(t.Context(), server.sdk))
 }
 
-// Budgets fit the current catalog exactly. find_documents_by_hash added 1,833
-// bytes after trimming its description and output schema; a new tool needs a
-// reviewed raise like this one.
+// Budgets fit the current catalog exactly; a larger catalog needs a reviewed
+// raise.
 const (
 	defaultToolCatalogBudget  = 154_609
 	allWriteToolCatalogBudget = 252_692

@@ -57,19 +57,18 @@ func getPerson(ctx context.Context, lease *daemonLease, raw []byte, envelopeBudg
 }
 
 func fitToolPage(output any, count func() int, shrink func(int)) error {
-	const envelopeBudget = maxToolResponseBytes - 8<<10
 	for {
 		envelope, err := toolEnvelopeBytes(output, nil)
 		if err != nil {
 			return err
 		}
-		if envelope <= envelopeBudget {
+		if envelope <= personEnvelopeBudget {
 			return nil
 		}
 		if count() <= 1 {
 			return errToolResultTooLarge
 		}
-		end := max(1, min(count()-1, count()*envelopeBudget/envelope))
+		end := max(1, min(count()-1, count()*personEnvelopeBudget/envelope))
 		shrink(end)
 	}
 }

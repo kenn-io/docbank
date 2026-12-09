@@ -1157,22 +1157,21 @@ func findDocumentsByHash(ctx context.Context, lease *daemonLease, raw []byte) (f
 	})
 	if errors.Is(err, errToolResultTooLarge) && len(out.Items) == 1 {
 		item := &out.Items[0]
+		bareType := strings.TrimSpace(strings.SplitN(item.MediaType, ";", 2)[0])
 		item.MetadataTruncated = true
-		item.MediaType = strings.TrimSpace(strings.SplitN(item.MediaType, ";", 2)[0])
-		err = fitToolPage(&out, func() int { return len(out.Items) }, func(int) {})
-		if errors.Is(err, errToolResultTooLarge) {
-			bareType := item.MediaType
-			item.MediaType = ""
-			err = fitToolPage(&out, func() int { return len(out.Items) }, func(int) {})
-			if errors.Is(err, errToolResultTooLarge) {
-				item.MediaType = bareType
-				item.Path = ""
-				err = fitToolPage(&out, func() int { return len(out.Items) }, func(int) {})
-				if errors.Is(err, errToolResultTooLarge) {
-					item.MediaType = ""
-					err = fitToolPage(&out, func() int { return len(out.Items) }, func(int) {})
-				}
+		for _, apply := range []func(){
+			func() { item.MediaType = bareType },
+			func() { item.MediaType = "" },
+			func() { item.MediaType = bareType; item.Path = "" },
+			func() { item.MediaType = "" },
+		} {
+			apply()
+			var envelope int
+			envelope, err = toolEnvelopeBytes(&out, nil)
+			if err != nil || envelope <= personEnvelopeBudget {
+				break
 			}
+			err = errToolResultTooLarge
 		}
 	}
 	return out, err
