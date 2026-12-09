@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -160,6 +161,53 @@ func TestPhotoFacetsShareOneMatch(t *testing.T) {
 				require.True(t, alone.Facets[0].Available, dimension)
 			}
 		})
+	}
+}
+
+// photoMatchDeadlines records whether each write of the kept match ran under a
+// deadline.
+type photoMatchDeadlines struct {
+	metadataQuerier
+
+	writes *[]bool
+}
+
+func (q photoMatchDeadlines) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
+	if strings.HasPrefix(statement, "CREATE TEMP TABLE ") || strings.HasPrefix(statement, "INSERT INTO "+photoFacetMatchTable) {
+		_, deadline := ctx.Deadline()
+		*q.writes = append(*q.writes, deadline)
+	}
+	return q.metadataQuerier.QueryContext(ctx, statement, args...)
+}
+
+// SQLite rolls back the whole read transaction when a deadline interrupts a
+// write, so the page would fail along with its facets.
+func TestPhotoFacetDeadlineCannotInterruptKeptMatch(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
+	compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, `{"text":"shared"}`))
+	var writes []bool
+	require.NoError(t, s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, generation LexicalGeneration) error {
+		options := defaultSnapshotMaterializeOptions()
+		options.KeepPhotoMatch = new(photoKeptMatch)
+		_, err := materializePhotoFacets(t.Context(), photoMatchDeadlines{q, &writes}, compiled, generation.ID, CoverageSelection{}, []string{"camera"}, options, new(int64))
+		require.NoError(t, err)
+		return execPhotoStatement(t.Context(), q, `DROP TABLE `+photoFacetMatchTable)
+	}))
+	require.Equal(t, []bool{false, false}, writes)
+}
+
+func TestPhotoFacetMatchLeavesConnectionClean(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
+	// One connection, so each request reuses the one the last request wrote on.
+	s.db.SetMaxOpenConns(1)
+	for range 2 {
+		page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"shared"}`), Facets: []string{"camera"}}, nil)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
 	}
 }
 
@@ -2129,6 +2177,26 @@ func TestPhotoSourceClaimsFollowCurrentBytesAndRestore(t *testing.T) {
 	require.Equal(t, datedFolder, read(s, dated.ID).Folder)
 	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT folder_key FROM photo_timeline t JOIN photo_files f ON f.file_id=t.file_id WHERE f.node_id=?`, dated.ID).Scan(&folder))
 	require.Equal(t, "z"+datedFolder, folder)
+}
+
+// A filtered facet request matches its photos before counting them, which
+// both backends must be able to do.
+func checkPhotoFilteredFacets(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	for i, camera := range []string{"Canon", "Canon", "Nikon"} {
+		node := browsePhotoNode(t, s, fmt.Sprintf("filtered-%d.jpg", i), browseHash(fmt.Sprint("filtered", i)), "image/jpeg")
+		browsePhotoMetadata(t, s, node, fmt.Sprint("filtered", i), photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)))
+	}
+	page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":{"cameras":["Canon"]}}`), Facets: []string{"camera", "lens", "year", "location", "set"}}, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, page.Total)
+	require.Len(t, page.Items, 2)
+	require.Len(t, page.Facets, 5)
+	require.EqualValues(t, 3, *page.Facets[0].Total)
+	for _, facet := range page.Facets[1:] {
+		require.EqualValues(t, 2, *facet.Total, facet.Dimension)
+	}
 }
 
 func checkPhotoFacetsCountSharedValuesOnce(t *testing.T, open func(*testing.T) *Store) {

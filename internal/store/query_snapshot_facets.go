@@ -625,6 +625,14 @@ func raisePhotoScanPageCache(ctx context.Context, q metadataQuerier, postgres bo
 
 func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions, used *int64) ([]SnapshotFacet, error) {
 	options.FacetTimeout = options.BuildTimeout
+	if options.KeepPhotoMatch != nil {
+		// SQLite rolls back the whole read transaction when a write is
+		// interrupted, so the kept match is written under the request's
+		// context. The facet deadline takes effect at the next read.
+		options.KeepPhotoMatch.write = func(statement string, args ...any) error {
+			return execPhotoStatement(ctx, q, statement, args...)
+		}
+	}
 	results := make(map[string]SnapshotFacet)
 	options.MaterializeFacet = func(ctx context.Context, dimension string) (SnapshotFacet, error) {
 		if facet, ok := results[dimension]; ok {
@@ -654,14 +662,15 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 const photoFacetMatchTable = "temp.photo_facet_match"
 
 // execPhotoStatement runs a statement that returns no rows on a read connection.
-func execPhotoStatement(ctx context.Context, q metadataQuerier, statement string, args ...any) error {
+func execPhotoStatement(ctx context.Context, q metadataQuerier, statement string, args ...any) (err error) {
 	rows, err := q.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
 	}
-	return errors.Join(rows.Err(), rows.Close())
+	return rows.Err()
 }
 
 func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions) ([]SnapshotFacet, error) {
@@ -691,8 +700,13 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	// Every leg reads the matched assets once from m and joins only what it adds.
 	asset, matchedFrom := `a.asset_id`, ""
 	if value.Text != "" || !reflect.DeepEqual(value.Filters, query.Filters{}) {
+		// Only the kept match is keyed by row ID, which PostgreSQL tables lack.
+		columns := ""
+		if !compiled.postgres {
+			columns = `a.rowid AS arowid,`
+		}
 		matched, bound, err := bindQueryPopulationForBackend(compiledQueryFragment{
-			sql:  `SELECT a.rowid AS arowid,a.asset_id,a.display_file_id AS file_id,n.current_version_id AS version_id FROM ` + from + where + ` AND ` + match.sql,
+			sql:  `SELECT ` + columns + `a.asset_id,a.display_file_id AS file_id,n.current_version_id AS version_id FROM ` + from + where + ` AND ` + match.sql,
 			args: match.args, relations: match.relations,
 		}, coverage, generation, compiled.postgres)
 		if err != nil {
@@ -701,16 +715,11 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		asset, matchedFrom = `m.asset_id`, `m`
 		if options.KeepPhotoMatch != nil && !compiled.postgres && reflect.DeepEqual(value.Filters, compiled.Query.Filters) {
 			// The first page matches these same photos: keep them for its query.
-			for _, statement := range []string{
-				`DROP TABLE IF EXISTS ` + photoFacetMatchTable,
-				`CREATE TEMP TABLE ` + photoFacetMatchTable + `(arowid INTEGER PRIMARY KEY,asset_id TEXT NOT NULL,file_id TEXT,version_id TEXT)`,
-			} {
-				if err := execPhotoStatement(ctx, q, statement); err != nil {
-					return nil, err
-				}
-			}
-			if err := execPhotoStatement(ctx, q, `INSERT INTO `+photoFacetMatchTable+` `+matched, bound...); err != nil {
+			if err := options.KeepPhotoMatch.write(`CREATE TEMP TABLE ` + photoFacetMatchTable + `(arowid INTEGER PRIMARY KEY,asset_id TEXT NOT NULL,file_id TEXT,version_id TEXT)`); err != nil {
 				return nil, err
+			}
+			if err := options.KeepPhotoMatch.write(`INSERT INTO `+photoFacetMatchTable+` `+matched, bound...); err != nil {
+				return nil, errors.Join(err, options.KeepPhotoMatch.write(`DROP TABLE `+photoFacetMatchTable))
 			}
 			options.KeepPhotoMatch.Kept = true
 			matchedFrom = photoFacetMatchTable + ` m`

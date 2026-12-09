@@ -165,7 +165,11 @@ type snapshotMaterializeOptions struct {
 
 // photoKeptMatch records that photoFacetMatchTable holds the photos the first
 // page matches.
-type photoKeptMatch struct{ Kept bool }
+type photoKeptMatch struct {
+	Kept bool
+	// write runs a statement that changes the table; the facet pass sets it.
+	write func(statement string, args ...any) error
+}
 
 type savedQuerySnapshotInput struct {
 	ID               string
