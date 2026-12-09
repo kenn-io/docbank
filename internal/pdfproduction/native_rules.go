@@ -20,9 +20,10 @@ import (
 // filled bars up to two points thick.
 const maxNativeRuleBreadth = 20000
 
-// nativeRule is a path that draws one thin horizontal or vertical line, such
-// as a table border, an underline or a horizontal rule. Fill and stroke record
-// how the path was painted so the visibility proof can restore it.
+// nativeRule is a path candidate whose visibility can be checked independently:
+// either a thin horizontal or vertical rule (table border, underline, or
+// horizontal rule) or an opaque-white filled background rectangle. Fill and
+// stroke record how the path was painted so the visibility proof can restore it.
 type nativeRule struct {
 	object references.FPDF_PAGEOBJECT
 	bounds [4]int64
@@ -30,44 +31,58 @@ type nativeRule struct {
 	stroke bool
 }
 
-// nativeThinRule reports whether a path object paints one thin horizontal or
-// vertical line inside a box at most maxNativeRuleBreadth across. Two shapes
-// qualify: a straight, unclosed, undashed stroke with no fill, as LibreOffice
-// and LaTeX draw borders; and a filled rectangle with no stroke, as browsers
-// and word processors draw them. Such a line cannot form a letter on its own.
-// Several of them can, so callers still have to prove that the rendered ink
-// stays inside each rule's box.
-func nativeThinRule(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, bounds [4]int64) (nativeRule, bool, error) {
+type nativePathKind uint8
+
+const (
+	nativePathOther nativePathKind = iota
+	nativePathRule
+	nativePathInvisible
+)
+
+// classifyNativePath checks whether a path object qualifies for one of the two
+// bounded path proofs:
+//
+//   - nativePathRule: one thin horizontal or vertical line inside a box at most
+//     maxNativeRuleBreadth across, either an unclosed undashed stroke with no
+//     fill (as LibreOffice and LaTeX draw borders) or a filled axis-aligned
+//     rectangle with no stroke (as browsers and word processors draw them).
+//   - nativePathInvisible: a thicker filled axis-aligned rectangle with no
+//     stroke, no transparency or non-normal blend mode, and opaque-white fill
+//     (as browsers emit behind shaded cells with printBackground off, or PDF
+//     writers emit for page backgrounds). Callers still prove hiding every
+//     candidate changes zero pixels on the rendered page.
+func classifyNativePath(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, bounds [4]int64) (nativeRule, nativePathKind, error) {
 	rule := nativeRule{object: object, bounds: bounds}
-	if min(bounds[2]-bounds[0], bounds[3]-bounds[1]) > maxNativeRuleBreadth {
-		return rule, false, nil
-	}
 	mode, err := instance.FPDFPath_GetDrawMode(&requests.FPDFPath_GetDrawMode{PageObject: object})
 	if err != nil {
-		return rule, false, fmt.Errorf("read native path draw mode: %w", err)
+		return rule, nativePathOther, fmt.Errorf("read native path draw mode: %w", err)
 	}
 	rule.fill, rule.stroke = mode.FillMode, mode.Stroke
 	stroked := mode.FillMode == enums.FPDF_FILLMODE_NONE && mode.Stroke
 	filled := mode.FillMode != enums.FPDF_FILLMODE_NONE && !mode.Stroke
 	if !stroked && !filled {
-		return rule, false, nil
+		return rule, nativePathOther, nil
 	}
+	thin := min(bounds[2]-bounds[0], bounds[3]-bounds[1]) <= maxNativeRuleBreadth
 	if stroked {
+		if !thin {
+			return rule, nativePathOther, nil
+		}
 		dashes, err := instance.FPDFPageObj_GetDashCount(&requests.FPDFPageObj_GetDashCount{PageObject: object})
 		if err != nil {
-			return rule, false, fmt.Errorf("read native path dashes: %w", err)
+			return rule, nativePathOther, fmt.Errorf("read native path dashes: %w", err)
 		}
 		if dashes.DashCount != 0 {
-			return rule, false, nil
+			return rule, nativePathOther, nil
 		}
 	}
 	points, ok, err := nativePolyline(instance, object, stroked)
 	if err != nil || !ok {
-		return rule, false, err
+		return rule, nativePathOther, err
 	}
 	matrix, err := instance.FPDFPageObj_GetMatrix(&requests.FPDFPageObj_GetMatrix{PageObject: object})
 	if err != nil {
-		return rule, false, fmt.Errorf("read native path matrix: %w", err)
+		return rule, nativePathOther, fmt.Errorf("read native path matrix: %w", err)
 	}
 	// axis reports which page axis the edge from a to b runs along: 0 for
 	// horizontal, 1 for vertical, and -1 for a point or a slant.
@@ -85,7 +100,10 @@ func nativeThinRule(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, b
 		return -1
 	}
 	if stroked {
-		return rule, len(points) == 2 && axis(points[0], points[1]) >= 0, nil
+		if len(points) == 2 && axis(points[0], points[1]) >= 0 {
+			return rule, nativePathRule, nil
+		}
+		return rule, nativePathOther, nil
 	}
 	// A filled rectangle: four edges that alternate between the two page axes.
 	// A path that returns to its start repeats the first point.
@@ -93,17 +111,36 @@ func nativeThinRule(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, b
 		points = points[:4]
 	}
 	if len(points) != 4 {
-		return rule, false, nil
+		return rule, nativePathOther, nil
 	}
 	previous := axis(points[3], points[0])
 	for index := range points {
 		current := axis(points[index], points[(index+1)%4])
 		if current < 0 || current == previous {
-			return rule, false, nil
+			return rule, nativePathOther, nil
 		}
 		previous = current
 	}
-	return rule, true, nil
+	if thin {
+		return rule, nativePathRule, nil
+	}
+	transparent, err := instance.FPDFPageObj_HasTransparency(&requests.FPDFPageObj_HasTransparency{PageObject: object})
+	if err != nil {
+		return rule, nativePathOther, fmt.Errorf("read native path transparency: %w", err)
+	}
+	if transparent.HasTransparency {
+		return rule, nativePathOther, nil
+	}
+	// Pattern and other non-solid fills return an error from GetFillColor; treat
+	// them as ordinary non-text gaps rather than failing preparation.
+	fill, fillErr := instance.FPDFPageObj_GetFillColor(&requests.FPDFPageObj_GetFillColor{PageObject: object})
+	if fillErr != nil {
+		return rule, nativePathOther, nil //nolint:nilerr // Non-solid fills fail GetFillColor; keep them as ordinary gaps.
+	}
+	if fill.FillColor.R == 255 && fill.FillColor.G == 255 && fill.FillColor.B == 255 && fill.FillColor.A == 255 {
+		return rule, nativePathInvisible, nil
+	}
+	return rule, nativePathOther, nil
 }
 
 // nativePolyline returns the points of a path made of one move followed by at
@@ -133,7 +170,7 @@ func nativePolyline(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, u
 		if kind.Type != want {
 			return nil, false, nil
 		}
-		if unclosed {
+		if unclosed || index < count.Count-1 {
 			closed, err := instance.FPDFPathSegment_GetClose(&requests.FPDFPathSegment_GetClose{PathSegment: segment.PathSegment})
 			if err != nil {
 				return nil, false, fmt.Errorf("read native path segment close: %w", err)
@@ -208,6 +245,50 @@ func acceptNativeRules(ctx context.Context, instance pdfium.Pdfium, documentRef 
 				return refused, nil
 			}
 		}
+	}
+	return nil, nil
+}
+
+// acceptNativeInvisibleRects hides every candidate opaque-white filled
+// rectangle, renders the page, and restores them. They are accepted only when
+// the rendered page is pixel-for-pixel identical to baseline, proving they
+// painted no visible pixels and covered no visible content. Otherwise every
+// candidate stays an unordered gap.
+func acceptNativeInvisibleRects(ctx context.Context, instance pdfium.Pdfium, documentRef references.FPDF_DOCUMENT, page requests.Page,
+	frame document.PageFrameV1, baseline image.Image, rects []nativeRule) (_ [][4]int64, resultErr error) {
+	if len(rects) == 0 {
+		return nil, nil
+	}
+	refused := make([][4]int64, 0, len(rects))
+	for _, rect := range rects {
+		refused = append(refused, rect.bounds)
+	}
+	hidden := 0
+	defer func() {
+		for _, rect := range rects[:hidden] {
+			_, err := instance.FPDFPath_SetDrawMode(&requests.FPDFPath_SetDrawMode{PageObject: rect.object, FillMode: rect.fill, Stroke: rect.stroke})
+			if err != nil {
+				resultErr = errors.Join(resultErr, fmt.Errorf("restore invisible background rectangle: %w", err))
+			}
+		}
+	}()
+	for _, rect := range rects {
+		if _, err := instance.FPDFPath_SetDrawMode(&requests.FPDFPath_SetDrawMode{PageObject: rect.object, FillMode: enums.FPDF_FILLMODE_NONE, Stroke: false}); err != nil {
+			return nil, fmt.Errorf("hide invisible background rectangle for visibility proof: %w", err)
+		}
+		hidden++
+	}
+	without, cleanup, err := renderNativePage(instance, documentRef, page, frame)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	equal, err := nativeImagesEqual(ctx, baseline, without)
+	if err != nil {
+		return nil, err
+	}
+	if !equal {
+		return refused, nil
 	}
 	return nil, nil
 }
