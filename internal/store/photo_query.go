@@ -135,6 +135,9 @@ const (
 	MaxPhotoSortKeyBytes = 4 * MaxPhotoSortKeyCharacters
 )
 
+// sortRelevance orders matches by text score instead of a stored sort key.
+const sortRelevance = "relevance"
+
 // ListPhotoAssets projects complete matching members into one row per included asset.
 // The first page counts matching assets; continuations retain that total while
 // reading current rows in live order.
@@ -180,11 +183,11 @@ func (s *Store) ListPhotoAssets(
 		if err := validatePhotoQuerySort(compiled.Query); err != nil {
 			return err
 		}
-		if sortField == "relevance" && boundary != nil {
+		if sortField == sortRelevance && boundary != nil {
 			return ErrInvalidPhotoCursor
 		}
 		from, sortKey, ok := photoBrowseOrderForBackend(sortField, postgres)
-		if !ok && sortField != "relevance" {
+		if !ok && sortField != sortRelevance {
 			return fmt.Errorf("%w: unsupported sort", ErrInvalidPhotoQuery)
 		}
 		if len(request.assetIDs) > 0 {
@@ -251,7 +254,20 @@ func (s *Store) ListPhotoAssets(
 			defer raisePhotoScanPageCache(ctx, q, postgres)()
 		}
 		if boundary == nil && len(dimensions) > 0 {
-			page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, defaultSnapshotMaterializeOptions(), new(int64))
+			options := defaultSnapshotMaterializeOptions()
+			kept := new(photoKeptMatch)
+			// Relevance ranking matches on its own and never reads a kept match.
+			if sortField != sortRelevance && len(request.assetIDs) == 0 && !photoXMPQueueRestricted(compiled.Query) {
+				options.KeepPhotoMatch = kept
+			}
+			page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, options, new(int64))
+			if kept.Kept {
+				defer func() {
+					_ = execPhotoStatement(context.WithoutCancel(ctx), q, `DROP TABLE IF EXISTS `+photoFacetMatchTable)
+				}()
+				// The facet pass already matched the page's photos: read them back.
+				scope.match = compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM ` + photoFacetMatchTable + ` kept WHERE kept.arowid=a.rowid)`}
+			}
 			if err != nil {
 				return err
 			}
@@ -287,7 +303,7 @@ func (s *Store) ListPhotoAssets(
 		} else if boundary != nil {
 			page.Total = boundary.Total
 		}
-		if sortField == "relevance" {
+		if sortField == sortRelevance {
 			page.Items, err = rankedPhotoRows(ctx, q, compiled, generation.ID, coverage, request.PageSize)
 			if err != nil {
 				return err

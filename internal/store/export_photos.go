@@ -84,7 +84,7 @@ func (s *Store) ResolvePhotoExportMembers(ctx context.Context, selection bundle.
 	}
 	// Membership ignores order, and relevance ranking skips the selected-asset
 	// restriction, so a search selection resolves in capture order.
-	if selection.Query.Sort.Field == "relevance" {
+	if selection.Query.Sort.Field == sortRelevance {
 		selection.Query.Sort = query.Sort{Field: "capture_time", Direction: "desc"}
 	}
 	var out []bundle.Member

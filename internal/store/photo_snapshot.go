@@ -13,7 +13,7 @@ func photoSnapshotPopulation(compiled CompiledQuery, generation string, coverage
 	if err := validatePhotoQuerySort(compiled.Query); err != nil {
 		return compiledQueryFragment{}, err
 	}
-	if compiled.Query.Sort.Field == "relevance" {
+	if compiled.Query.Sort.Field == sortRelevance {
 		statement, args, err := rankedPhotoStatement(compiled, generation, coverage, int(limit+1), true, suggestions)
 		return compiledQueryFragment{sql: statement, args: args}, err
 	}
