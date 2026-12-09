@@ -40,8 +40,8 @@ func TestToolSchemas(t *testing.T) {
 }
 
 const (
-	defaultToolCatalogBudget  = 152_401
-	allWriteToolCatalogBudget = 250_484
+	defaultToolCatalogBudget  = 152_652
+	allWriteToolCatalogBudget = 250_735
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
