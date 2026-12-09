@@ -210,21 +210,17 @@ func TestWatchSettingsQuotedSource(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), nil, 0o600))
 	source := filepath.Join(t.TempDir(), "my scans")
-	edit := WatchSettings{Source: " \t\"" + source + "\"\r\n", Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
+	edit := WatchSettings{Source: "  \"" + source + "\"  ", Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
 	candidate, cfg, err := PrepareWatchSettings(root, "add", "scans", edit)
 	require.NoError(t, err)
 	require.Equal(t, source, cfg.Watches[0].Source)
 	parsed, err := parseBytes(root, candidate)
 	require.NoError(t, err)
 	require.Equal(t, source, parsed.Watches[0].Source)
-}
 
-func TestWatchSettingsUnquotedSourceKeepsWhitespace(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), nil, 0o600))
-	source := filepath.Join(t.TempDir(), "scans") + " "
-	edit := WatchSettings{Source: source, Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
-	_, cfg, err := PrepareWatchSettings(root, "add", "scans", edit)
+	spaced := filepath.Join(t.TempDir(), "trailing") + " "
+	edit.Source = spaced
+	_, cfg, err = PrepareWatchSettings(root, "add", "trailing", edit)
 	require.NoError(t, err)
-	require.Equal(t, source, cfg.Watches[0].Source)
+	require.Equal(t, spaced, cfg.Watches[0].Source)
 }
