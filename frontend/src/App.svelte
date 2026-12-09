@@ -4709,7 +4709,7 @@
               onauthfailure={handleFailure}
               onbacktolocal={selectLocalVault}
               onrefreshvaults={() => void refreshHostedVaults()}
-              onlock={hostSignsIn ? undefined : () => void lock()}
+              onlock={keySession || !hostSignsIn ? () => void lock() : undefined}
             />
           {/key}
         {/if}

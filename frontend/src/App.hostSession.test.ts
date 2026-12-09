@@ -3,6 +3,15 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import App from "./App.svelte";
 import { root } from "./version-test-fixtures.js";
 
+const vaultUUID = "22222222-2222-4222-8222-abcdef012345";
+const configRev = "a".repeat(64);
+const workProvider = {
+  name: "work",
+  origin: "https://vaults.example.org",
+  browser_origin: "https://app.example.org",
+  config_revision: configRev,
+};
+
 beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -21,7 +30,16 @@ beforeEach(() => {
         enabled: true,
         session: { token: "signed-in", upload_secret: "proof" },
       });
-    if (url === "/api/v1/path?path=%2F") return Response.json(root);
+    if (url.endsWith("/api/v1/path?path=%2F")) return Response.json(root);
+    if (url === "/api/v1/providers") return Response.json({ providers: [workProvider] });
+    if (url === "/api/v1/providers/work/vaults")
+      return Response.json({
+        provider: "work",
+        config_revision: configRev,
+        enabled: true,
+        can_create: true,
+        vaults: [{ id: vaultUUID, name: "Team Vault" }],
+      });
     if (url.includes("/children"))
       return Response.json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
     return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
@@ -49,5 +67,17 @@ it("keeps Sign out for a key sign-in in a host-embedded tab", async () => {
   });
   await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+  expect(await screen.findByLabelText("API key")).toBeTruthy();
+});
+
+it("keeps the hosted vault page's session action for a key sign-in in a host-embedded tab", async () => {
+  history.replaceState(null, "", `/vaults/work/${vaultUUID}`);
+  render(App);
+  await fireEvent.input(await screen.findByLabelText("API key"), {
+    target: { value: "synthetic-key" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  await screen.findByRole("button", { name: "Switch vault. Current vault: Team Vault" });
+  await fireEvent.click(await screen.findByRole("button", { name: "Lock web session" }));
   expect(await screen.findByLabelText("API key")).toBeTruthy();
 });

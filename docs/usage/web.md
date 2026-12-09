@@ -718,8 +718,8 @@ and compact Map-projection rows include latitude and longitude when map tiles
 are configured. Member lists and raw timeline inputs require the daemon API
 key.
 
-Closing the drawer stops its progress updates. **Lock web session** revokes the
-session and cancels unfinished imports it owns. Cancellation keeps committed
+Closing the drawer stops its progress updates. In a tab `docbank web` opens,
+**Lock web session** revokes the session and cancels unfinished imports it owns. Cancellation keeps committed
 records and removes unfinished document entries as described in the
 [package command reference](../cli-reference.md#docbank-package).
 
