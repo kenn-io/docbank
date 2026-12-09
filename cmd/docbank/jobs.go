@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -30,25 +31,21 @@ operation_id in jobs --json (text output names it storage:<uuid>).`,
 	Use:     "jobs",
 	Short:   "List daemon background workers and storage operations",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		items, err := c.API().ListJobs(cmd.Context())
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		items, err := c.API().ListJobs(ctx)
 
 		if err != nil {
 			return err
 		}
 		if jobsJSON {
-			return writeJobsJSON(cmd.OutOrStdout(), items)
+			return writeJobsJSON(c.cmd.OutOrStdout(), items)
 		}
 		if items.LaneControlsError != "" {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+			_, _ = fmt.Fprintf(c.cmd.ErrOrStderr(),
 				"warning: lane controls unavailable: %s\n", items.LaneControlsError)
 		}
-		return writeJobs(cmd.OutOrStdout(), items.Items)
-	},
+		return writeJobs(c.cmd.OutOrStdout(), items.Items)
+	}),
 }
 
 var jobsShowJSON bool
@@ -62,30 +59,28 @@ var jobsShowCmd = &cobra.Command{
 		if !daemonconn.IsCanonicalUUIDv4(args[0]) {
 			return usageError(errors.New("operation ID must be a canonical UUIDv4"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		operation, err := c.API().GetStorageOperation(cmd.Context(), &apiclient.GetStorageOperationRequestOptions{PathParams: &apiclient.GetStorageOperationPath{OperationID: args[0]}})
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			operation, err := c.API().GetStorageOperation(ctx, &apiclient.GetStorageOperationRequestOptions{PathParams: &apiclient.GetStorageOperationPath{OperationID: args[0]}})
 
-		if err != nil {
-			return err
-		}
-		if jobsShowJSON {
-			encoder := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
-			if err := json.MarshalEncode(encoder, operation); err != nil {
-				return fmt.Errorf("writing storage operation JSON: %w", err)
+			if err != nil {
+				return err
+			}
+			if jobsShowJSON {
+				encoder := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
+				if err := json.MarshalEncode(encoder, operation); err != nil {
+					return fmt.Errorf("writing storage operation JSON: %w", err)
+				}
+				return nil
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+				"%s %s: %d/%d object(s), %d byte(s) copied\n",
+				operation.Kind, operation.State, operation.CompletedObjects,
+				operation.TotalObjects, operation.CopiedBytes)
+			if operation.Error != "" {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "error: %s\n", operation.Error)
 			}
 			return nil
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"%s %s: %d/%d object(s), %d byte(s) copied\n",
-			operation.Kind, operation.State, operation.CompletedObjects,
-			operation.TotalObjects, operation.CopiedBytes)
-		if operation.Error != "" {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "error: %s\n", operation.Error)
-		}
-		return nil
+		})(cmd, args)
 	},
 }
 
@@ -98,18 +93,16 @@ var jobsCancelCmd = &cobra.Command{
 		if !daemonconn.IsCanonicalUUIDv4(args[0]) {
 			return usageError(errors.New("operation ID must be a canonical UUIDv4"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		operation, err := c.API().CancelStorageOperation(cmd.Context(), &apiclient.CancelStorageOperationRequestOptions{PathParams: &apiclient.CancelStorageOperationPath{OperationID: args[0]}})
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			operation, err := c.API().CancelStorageOperation(ctx, &apiclient.CancelStorageOperationRequestOptions{PathParams: &apiclient.CancelStorageOperationPath{OperationID: args[0]}})
 
-		if err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"cancellation requested for %s (%s)\n", operation.ID, operation.State)
-		return nil
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+				"cancellation requested for %s (%s)\n", operation.ID, operation.State)
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -186,40 +179,38 @@ func jobsControlCommand(action string) *cobra.Command {
 					return usageError(fmt.Errorf("concurrency must be an integer: %w", err))
 				}
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			control, err := c.API().GetLaneControl(cmd.Context(),
-				&apiclient.GetLaneControlRequestOptions{
-					PathParams: &apiclient.GetLaneControlPath{Lane: lane},
-				})
-			if err != nil {
-				return err
-			}
-			request := api.SetLaneControlRequest{
-				Paused: control.Paused, Concurrency: control.Concurrency,
-			}
-			if action == "concurrency" {
-				request.Concurrency = limit
-			} else {
-				request.Paused = action == "pause"
-			}
-			ifMatch := strconv.FormatInt(control.Revision, 10)
-			updated, err := c.API().SetLaneControl(cmd.Context(),
-				&apiclient.SetLaneControlRequestOptions{
-					PathParams: &apiclient.SetLaneControlPath{Lane: lane}, Body: &request,
-					Header: &apiclient.SetLaneControlHeaders{IfMatch: ifMatch},
-				})
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s paused=%t concurrency=%d\n",
-				updated.Lane, updated.Paused, updated.Concurrency)
-			if err != nil {
-				return fmt.Errorf("writing lane control: %w", err)
-			}
-			return nil
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				control, err := c.API().GetLaneControl(ctx,
+					&apiclient.GetLaneControlRequestOptions{
+						PathParams: &apiclient.GetLaneControlPath{Lane: lane},
+					})
+				if err != nil {
+					return err
+				}
+				request := api.SetLaneControlRequest{
+					Paused: control.Paused, Concurrency: control.Concurrency,
+				}
+				if action == "concurrency" {
+					request.Concurrency = limit
+				} else {
+					request.Paused = action == "pause"
+				}
+				ifMatch := strconv.FormatInt(control.Revision, 10)
+				updated, err := c.API().SetLaneControl(ctx,
+					&apiclient.SetLaneControlRequestOptions{
+						PathParams: &apiclient.SetLaneControlPath{Lane: lane}, Body: &request,
+						Header: &apiclient.SetLaneControlHeaders{IfMatch: ifMatch},
+					})
+				if err != nil {
+					return err
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s paused=%t concurrency=%d\n",
+					updated.Lane, updated.Paused, updated.Concurrency)
+				if err != nil {
+					return fmt.Errorf("writing lane control: %w", err)
+				}
+				return nil
+			})(cmd, args)
 		},
 	}
 }

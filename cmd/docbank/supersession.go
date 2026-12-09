@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -39,46 +40,44 @@ var supersedeCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		resolveSuccessor := successor.resolve
-		resolvePredecessor := predecessor.resolve
-		if supersessionRemove {
-			resolveSuccessor = successor.resolveIncludingTrash
-			resolvePredecessor = predecessor.resolveIncludingTrash
-		}
-		next, err := resolveSuccessor(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		old, err := resolvePredecessor(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		var receipt api.ValidityReceipt
-		if supersessionRemove {
-			receipt, err = c.DeleteSupersession(cmd.Context(), next.ID, old.ID, old.Revision)
-		} else {
-			var note *string
-			if cmd.Flags().Changed("note") {
-				note = &supersessionNote
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			resolveSuccessor := successor.resolve
+			resolvePredecessor := predecessor.resolve
+			if supersessionRemove {
+				resolveSuccessor = successor.resolveIncludingTrash
+				resolvePredecessor = predecessor.resolveIncludingTrash
 			}
-			receipt, err = c.PutSupersession(cmd.Context(), next.ID, old.ID, old.Revision, note)
-		}
-		if err != nil {
-			return err
-		}
-		status := "unchanged"
-		if receipt.Changed {
-			status = "updated"
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Document validity %s: %s\n", status, formatNodeSelector(receipt.Node.ID))
-		if err != nil {
-			return fmt.Errorf("writing document validity update: %w", err)
-		}
-		return nil
+			next, err := resolveSuccessor(ctx, c)
+			if err != nil {
+				return err
+			}
+			old, err := resolvePredecessor(ctx, c)
+			if err != nil {
+				return err
+			}
+			var receipt api.ValidityReceipt
+			if supersessionRemove {
+				receipt, err = c.DeleteSupersession(ctx, next.ID, old.ID, old.Revision)
+			} else {
+				var note *string
+				if cmd.Flags().Changed("note") {
+					note = &supersessionNote
+				}
+				receipt, err = c.PutSupersession(ctx, next.ID, old.ID, old.Revision, note)
+			}
+			if err != nil {
+				return err
+			}
+			status := "unchanged"
+			if receipt.Changed {
+				status = "updated"
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Document validity %s: %s\n", status, formatNodeSelector(receipt.Node.ID))
+			if err != nil {
+				return fmt.Errorf("writing document validity update: %w", err)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -101,48 +100,46 @@ var effectiveCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		resolve := selector.resolve
-		if effectiveClear {
-			resolve = selector.resolveIncludingTrash
-		}
-		node, err := resolve(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		var receipt api.ValidityReceipt
-		if effectiveClear {
-			receipt, err = c.DeleteEffectiveWindow(cmd.Context(), node.ID, node.Revision)
-		} else {
-			var view api.NodeValidity
-			view, err = c.NodeValidity(cmd.Context(), node.ID, "")
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			resolve := selector.resolve
+			if effectiveClear {
+				resolve = selector.resolveIncludingTrash
+			}
+			node, err := resolve(ctx, c)
 			if err != nil {
 				return err
 			}
-			window := document.EffectiveWindow{From: effectiveFrom, To: effectiveTo}
-			if !cmd.Flags().Changed("from") {
-				window.From = view.EffectiveFrom
+			var receipt api.ValidityReceipt
+			if effectiveClear {
+				receipt, err = c.DeleteEffectiveWindow(ctx, node.ID, node.Revision)
+			} else {
+				var view api.NodeValidity
+				view, err = c.NodeValidity(ctx, node.ID, "")
+				if err != nil {
+					return err
+				}
+				window := document.EffectiveWindow{From: effectiveFrom, To: effectiveTo}
+				if !cmd.Flags().Changed("from") {
+					window.From = view.EffectiveFrom
+				}
+				if !cmd.Flags().Changed("to") {
+					window.To = view.EffectiveTo
+				}
+				receipt, err = c.PutEffectiveWindow(ctx, node.ID, view.Node.Revision, api.EffectiveWindowRequest{EffectiveFrom: window.From, EffectiveTo: window.To})
 			}
-			if !cmd.Flags().Changed("to") {
-				window.To = view.EffectiveTo
+			if err != nil {
+				return err
 			}
-			receipt, err = c.PutEffectiveWindow(cmd.Context(), node.ID, view.Node.Revision, api.EffectiveWindowRequest{EffectiveFrom: window.From, EffectiveTo: window.To})
-		}
-		if err != nil {
-			return err
-		}
-		status := "unchanged"
-		if receipt.Changed {
-			status = "updated"
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Effective window %s: %s\n", status, formatNodeSelector(receipt.Node.ID))
-		if err != nil {
-			return fmt.Errorf("writing effective window update: %w", err)
-		}
-		return nil
+			status := "unchanged"
+			if receipt.Changed {
+				status = "updated"
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Effective window %s: %s\n", status, formatNodeSelector(receipt.Node.ID))
+			if err != nil {
+				return fmt.Errorf("writing effective window update: %w", err)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -151,37 +148,25 @@ var validityCmd = &cobra.Command{
 	Short:   "Show whether a document is in force on a date",
 	Example: `  docbank document validity /leases/old.pdf --as-of 2024-06-01 --json`,
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		selector, err := parseNodeSelector(args[0])
-		if err != nil {
-			return err
-		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		node, err := selector.resolve(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		view, err := c.NodeValidity(cmd.Context(), node.ID, validityAsOf)
+	RunE: oneShot(func(ctx context.Context, c nodeCall) error {
+		view, err := c.NodeValidity(ctx, c.node.ID, validityAsOf)
 		if err != nil {
 			return err
 		}
 		if validityJSON {
-			return json.MarshalWrite(cmd.OutOrStdout(), view)
+			return json.MarshalWrite(c.cmd.OutOrStdout(), view)
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (as of %s)\n", strconv.QuoteToASCII(view.Node.Path), humanValidityState(view.State), view.AsOf)
+		_, err = fmt.Fprintf(c.cmd.OutOrStdout(), "%s: %s (as of %s)\n", strconv.QuoteToASCII(view.Node.Path), humanValidityState(view.State), view.AsOf)
 		if err != nil {
 			return fmt.Errorf("writing document validity: %w", err)
 		}
 		if view.EffectiveFrom != "" || view.EffectiveTo != "" {
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "Effective window: %s through %s (inclusive; blank ends are open)\n", view.EffectiveFrom, view.EffectiveTo); err != nil {
+			if _, err = fmt.Fprintf(c.cmd.OutOrStdout(), "Effective window: %s through %s (inclusive; blank ends are open)\n", view.EffectiveFrom, view.EffectiveTo); err != nil {
 				return fmt.Errorf("writing document validity: %w", err)
 			}
 		}
 		if view.Undated {
-			if _, err = fmt.Fprintln(cmd.OutOrStdout(), "A successor has no effective start date."); err != nil {
+			if _, err = fmt.Fprintln(c.cmd.OutOrStdout(), "A successor has no effective start date."); err != nil {
 				return fmt.Errorf("writing document validity: %w", err)
 			}
 		}
@@ -190,7 +175,7 @@ var validityCmd = &cobra.Command{
 			if link.Note != "" {
 				note = " " + strconv.QuoteToASCII(link.Note)
 			}
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "Replaces: %s%s\n", formatNodeSelector(link.PredecessorID), note); err != nil {
+			if _, err = fmt.Fprintf(c.cmd.OutOrStdout(), "Replaces: %s%s\n", formatNodeSelector(link.PredecessorID), note); err != nil {
 				return fmt.Errorf("writing document validity: %w", err)
 			}
 		}
@@ -199,12 +184,12 @@ var validityCmd = &cobra.Command{
 			if link.Note != "" {
 				note = " " + strconv.QuoteToASCII(link.Note)
 			}
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "Successor: %s%s\n", formatNodeSelector(link.SuccessorID), note); err != nil {
+			if _, err = fmt.Fprintf(c.cmd.OutOrStdout(), "Successor: %s%s\n", formatNodeSelector(link.SuccessorID), note); err != nil {
 				return fmt.Errorf("writing document validity: %w", err)
 			}
 		}
 		return nil
-	},
+	}),
 }
 
 func humanValidityState(state string) string {

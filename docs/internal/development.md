@@ -111,6 +111,8 @@ Debuggers need a source mapping for trimmed binaries:
 | `internal/home` | vault layout, privacy, and portable vault/tree locking | data operations |
 | `internal/config` | strict config parsing and security validation | runtime discovery |
 | `document/mistral` | Mistral OCR, capability evidence, unit limits, and the optional office render-to-PDF route | generic format detection, office conversion, or storage authority |
+| `internal/components` | fx constructors the daemon and the embedded vault both run: vault root, catalog, blob storage, upload directory, processing jobs | anything only one host runs |
+| `internal/jobs` | job declarations, unique names, busy and error reports, and `Settle`, over a `lifecycle.Workers` group | starting, joining, or panic recovery of goroutines |
 | `cmd/docbank` | Cobra ergonomics and human output | store business logic |
 | `docbank` | lifecycle and bounded public operations for one exclusively owned embedded vault | standalone CLI paths or a second storage implementation |
 
@@ -209,7 +211,13 @@ canonical path stays discoverable and legacy successful stdout stays compatible.
 1. Add the transactional store operation and tests for its behavior.
 2. Add the API route and wire types.
 3. Choose the operation's side of the maintenance gate.
-4. Add the internal client call, then the CLI command.
+4. Add the internal client call, then the CLI command. Wrap the command body
+   in `oneShot` and take the parameter type that names what it needs:
+   `daemonCall` for a daemon connection, `nodeCall` for the node its first
+   argument names, `vaultCall` for the home directory alone. The graph in
+   `cmd/docbank/cli_graph.go` dials only when the body asks for a connection
+   and releases it when the body returns. Dial by hand only when the command
+   must connect under a context of its own or connects more than once.
 5. Generate and inspect OpenAPI.
 6. Update the public reference and agent guidance.
 7. Check that the CLI still reaches the vault only through HTTP.
@@ -2570,6 +2578,11 @@ Exercise foreground, detached, auto-start, restart, mismatch replacement,
 concurrent starters, PID reuse, graceful stop, idle timeout, and both Windows
 architectures. Keep status/stop discovery permissive and all starter paths
 convergent.
+
+Follow the [startup and shutdown structure](daemon-api-design.md#startup-and-shutdown-structure)
+for where a component, a background job, or a time limit belongs. Measure
+spawn-to-first-response and signal-to-exit with standalone runs against an
+isolated `DOCBANK_HOME`; do not assert on elapsed time in a test.
 
 ### Add a configured provider adapter
 

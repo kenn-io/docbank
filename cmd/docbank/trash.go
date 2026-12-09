@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"text/tabwriter"
 
@@ -31,24 +32,20 @@ var trashListCmd = &cobra.Command{
 	Use:     "list",
 	Short:   "List restorable trashed nodes",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		roots, err := c.API().ListTrash(cmd.Context(), &apiclient.ListTrashRequestOptions{})
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		roots, err := c.API().ListTrash(ctx, &apiclient.ListTrashRequestOptions{})
 
 		if err != nil {
 			return err
 		}
 		if trashListJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), trashListing{Items: roots.Items})
+			return writeCLIJSON(c.cmd.OutOrStdout(), trashListing{Items: roots.Items})
 		}
 		if len(roots.Items) == 0 {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "trash is empty")
+			_, _ = fmt.Fprintln(c.cmd.OutOrStdout(), "trash is empty")
 			return nil
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+		w := tabwriter.NewWriter(c.cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 		_, _ = fmt.Fprintln(w, "SELECTOR\tTRASHED AT\tNAME")
 		for _, n := range roots.Items {
 			trashedAt, err := formatHumanTimestamp(n.TrashedAt)
@@ -59,7 +56,7 @@ var trashListCmd = &cobra.Command{
 				formatNodeSelector(n.ID), trashedAt, n.Name)
 		}
 		return w.Flush()
-	},
+	}),
 }
 
 var (
@@ -81,35 +78,33 @@ space then requires repack.`,
 		if _, err := api.ParseAge(trashOlderThan); err != nil {
 			return usageError(err)
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		rep, err := c.API().EmptyTrash(cmd.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: new(trashOlderThan), Run: new(trashRun)}})
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			rep, err := c.API().EmptyTrash(ctx, &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: new(trashOlderThan), Run: new(trashRun)}})
 
-		if err != nil {
-			return err
-		}
-		if trashEmptyJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), rep)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d trashed root(s) eligible for permanent deletion\n",
-			rep.CandidateRoots)
-		if rep.RetainedRoots > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "retained %d trashed root(s) referenced by email publications or photo checkouts\n", rep.RetainedRoots)
-		}
-		if rep.HeldRoots > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"held %d trashed root(s) whose photo companions are live, newer, or retained\n", rep.HeldRoots)
-		}
-		if !rep.Run {
-			if rep.CandidateRoots > 0 {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "dry run — pass --run to delete")
+			if err != nil {
+				return err
 			}
+			if trashEmptyJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), rep)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d trashed root(s) eligible for permanent deletion\n",
+				rep.CandidateRoots)
+			if rep.RetainedRoots > 0 {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "retained %d trashed root(s) referenced by email publications or photo checkouts\n", rep.RetainedRoots)
+			}
+			if rep.HeldRoots > 0 {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"held %d trashed root(s) whose photo companions are live, newer, or retained\n", rep.HeldRoots)
+			}
+			if !rep.Run {
+				if rep.CandidateRoots > 0 {
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "dry run — pass --run to delete")
+				}
+				return nil
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "deleted %d trashed root(s)\n", rep.Deleted)
 			return nil
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "deleted %d trashed root(s)\n", rep.Deleted)
-		return nil
+		})(cmd, args)
 	},
 }
 

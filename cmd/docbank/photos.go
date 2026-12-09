@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -51,19 +52,15 @@ var photoCreateCmd = &cobra.Command{
 	Use:     "create <path-or-id>",
 	Short:   "Create an asset for one file",
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, node, err := photoNode(cmd, args[0])
-		if err != nil {
-			return err
-		}
-		asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
-			return c.CreatePhotoAsset(cmd.Context(), node.ID, photoRole, photoKind, cookie)
+	RunE: oneShot(func(ctx context.Context, c nodeCall) error {
+		asset, err := withPhotoHidden(c.cmd, c.Connection, func(cookie string) (api.PhotoAsset, error) {
+			return c.CreatePhotoAsset(ctx, c.node.ID, photoRole, photoKind, cookie)
 		})
 		if err != nil {
 			return err
 		}
-		return writeCLIJSON(cmd.OutOrStdout(), asset)
-	},
+		return writeCLIJSON(c.cmd.OutOrStdout(), asset)
+	}),
 }
 
 var photoInspectCmd = &cobra.Command{
@@ -72,33 +69,25 @@ var photoInspectCmd = &cobra.Command{
 	Short:   "Inspect one asset by its ID or by a member file",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		var (
-			c     *daemonconn.Connection
-			asset api.PhotoAsset
-			err   error
-		)
 		if strings.HasPrefix(args[0], nodeIDSelectorPrefix) || strings.HasPrefix(args[0], "/") {
-			var selector nodeSelector
-			if selector, err = parseNodeSelector(args[0]); err != nil {
-				return err
-			}
-			if c, err = daemonconn.Ensure(cmd.Context()); err != nil {
-				return err
-			}
 			// Read-only: a stable ID may still name a trashed member file.
-			var node api.Node
-			if node, err = selector.resolveIncludingTrash(cmd.Context(), c); err == nil {
-				asset, err = withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
-					return c.PhotoAssetForNode(cmd.Context(), node.ID, cookie)
+			return oneShot(func(ctx context.Context, c nodeIncludingTrashCall) error {
+				asset, err := withPhotoHidden(c.cmd, c.Connection, func(cookie string) (api.PhotoAsset, error) {
+					return c.PhotoAssetForNode(ctx, c.node.ID, cookie)
 				})
+				if err != nil {
+					return err
+				}
+				return writeCLIJSON(c.cmd.OutOrStdout(), asset)
+			})(cmd, args)
+		}
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) { return c.PhotoAsset(ctx, args[0], cookie) })
+			if err != nil {
+				return err
 			}
-		} else if c, err = daemonconn.Ensure(cmd.Context()); err == nil {
-			asset, err = withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) { return c.PhotoAsset(cmd.Context(), args[0], cookie) })
-		}
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), asset)
+			return writeCLIJSON(cmd.OutOrStdout(), asset)
+		})(cmd, args)
 	},
 }
 
@@ -111,23 +100,29 @@ var photoAttachCmd = &cobra.Command{
 		if err := checkPhotoRevisionFlag(cmd); err != nil {
 			return err
 		}
-		c, node, err := photoNode(cmd, args[1])
+		selector, err := parseNodeSelector(args[1])
 		if err != nil {
 			return err
 		}
-		var sidecarOf *string
-		if photoSidecarOf != "" {
-			sidecarOf = &photoSidecarOf
-		}
-		asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
-			return withPhotoRevision(cmd, photoAssetRevision(cmd, c, args[0], cookie), func(revision *int64) (api.PhotoAsset, error) {
-				return c.AttachPhotoFile(cmd.Context(), args[0], *revision, node.ID, photoRole, sidecarOf, cookie)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			node, err := selector.resolve(ctx, c)
+			if err != nil {
+				return err
+			}
+			var sidecarOf *string
+			if photoSidecarOf != "" {
+				sidecarOf = &photoSidecarOf
+			}
+			asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
+				return withPhotoRevision(cmd, photoAssetRevision(cmd, c, args[0], cookie), func(revision *int64) (api.PhotoAsset, error) {
+					return c.AttachPhotoFile(ctx, args[0], *revision, node.ID, photoRole, sidecarOf, cookie)
+				})
 			})
-		})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), asset)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), asset)
+		})(cmd, args)
 	},
 }
 
@@ -140,19 +135,17 @@ var photoDetachCmd = &cobra.Command{
 		if err := checkPhotoRevisionFlag(cmd); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
-			return withPhotoRevision(cmd, photoAssetRevision(cmd, c, args[0], cookie), func(revision *int64) (api.PhotoAsset, error) {
-				return c.DetachPhotoFile(cmd.Context(), args[0], *revision, args[1], photoClearDependentSidecars, cookie)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
+				return withPhotoRevision(cmd, photoAssetRevision(cmd, c, args[0], cookie), func(revision *int64) (api.PhotoAsset, error) {
+					return c.DetachPhotoFile(ctx, args[0], *revision, args[1], photoClearDependentSidecars, cookie)
+				})
 			})
-		})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), asset)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), asset)
+		})(cmd, args)
 	},
 }
 
@@ -166,19 +159,17 @@ var photoTrashCmd = &cobra.Command{
 		if err := checkPhotoRevisionFlag(cmd); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
-			return withPhotoRevision(cmd, photoAssetRevision(cmd, c, args[0], cookie), func(revision *int64) (api.PhotoAsset, error) {
-				return c.TrashPhotoAsset(cmd.Context(), args[0], *revision, cookie)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
+				return withPhotoRevision(cmd, photoAssetRevision(cmd, c, args[0], cookie), func(revision *int64) (api.PhotoAsset, error) {
+					return c.TrashPhotoAsset(ctx, args[0], *revision, cookie)
+				})
 			})
-		})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), asset)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), asset)
+		})(cmd, args)
 	},
 }
 
@@ -191,19 +182,17 @@ var photoExcludeCmd = &cobra.Command{
 		if err := checkPhotoRevisionFlag(cmd); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
-			return withPhotoRevision(cmd, photoAssetRevision(cmd, c, args[0], cookie), func(revision *int64) (api.PhotoAsset, error) {
-				return c.ExcludePhotoAsset(cmd.Context(), args[0], *revision, photoExcluded, cookie)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
+				return withPhotoRevision(cmd, photoAssetRevision(cmd, c, args[0], cookie), func(revision *int64) (api.PhotoAsset, error) {
+					return c.ExcludePhotoAsset(ctx, args[0], *revision, photoExcluded, cookie)
+				})
 			})
-		})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), asset)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), asset)
+		})(cmd, args)
 	},
 }
 
@@ -216,29 +205,27 @@ var photoPromoteCmd = &cobra.Command{
 		if err := checkPhotoRevisionFlag(cmd); err != nil {
 			return err
 		}
-		c, node, err := photoNode(cmd, args[0])
-		if err != nil {
-			return err
-		}
-		asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
-			current := func() (*int64, error) {
-				asset, err := c.PhotoAssetForNode(cmd.Context(), node.ID, cookie)
-				if errors.Is(err, store.ErrNotFound) {
-					return nil, nil //nolint:nilnil // an unowned node has no asset yet, so promotion sends no revision
+		return oneShot(func(ctx context.Context, c nodeCall) error {
+			asset, err := withPhotoHidden(cmd, c.Connection, func(cookie string) (api.PhotoAsset, error) {
+				current := func() (*int64, error) {
+					asset, err := c.PhotoAssetForNode(ctx, c.node.ID, cookie)
+					if errors.Is(err, store.ErrNotFound) {
+						return nil, nil
+					}
+					if err != nil {
+						return nil, err
+					}
+					return &asset.Revision, nil
 				}
-				if err != nil {
-					return nil, err
-				}
-				return &asset.Revision, nil
-			}
-			return withPhotoRevision(cmd, current, func(revision *int64) (api.PhotoAsset, error) {
-				return c.PromotePhotoNode(cmd.Context(), node.ID, revision, photoRole, photoKind, cookie)
+				return withPhotoRevision(cmd, current, func(revision *int64) (api.PhotoAsset, error) {
+					return c.PromotePhotoNode(ctx, c.node.ID, revision, photoRole, photoKind, cookie)
+				})
 			})
-		})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), asset)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), asset)
+		})(cmd, args)
 	},
 }
 
@@ -251,23 +238,21 @@ var photoDisplayCmd = &cobra.Command{
 		if err := checkPhotoRevisionFlag(cmd); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		var fileID *string
-		if len(args) == 2 {
-			fileID = &args[1]
-		}
-		asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
-			return withPhotoRevision(cmd, photoAssetRevision(cmd, c, args[0], cookie), func(revision *int64) (api.PhotoAsset, error) {
-				return c.SetPhotoDisplay(cmd.Context(), args[0], *revision, fileID, cookie)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			var fileID *string
+			if len(args) == 2 {
+				fileID = &args[1]
+			}
+			asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
+				return withPhotoRevision(cmd, photoAssetRevision(cmd, c, args[0], cookie), func(revision *int64) (api.PhotoAsset, error) {
+					return c.SetPhotoDisplay(ctx, args[0], *revision, fileID, cookie)
+				})
 			})
-		})
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), asset)
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), asset)
+		})(cmd, args)
 	},
 }
 
@@ -289,17 +274,13 @@ var photoSettingsShowCmd = &cobra.Command{
 	Short:   "Show stored photo settings",
 	Long:    `An absent Hidden lifetime override uses five minutes.`,
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		settings, err := c.PhotoSettings(ctx)
 		if err != nil {
 			return err
 		}
-		settings, err := c.PhotoSettings(cmd.Context())
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), settings)
-	},
+		return writeCLIJSON(c.cmd.OutOrStdout(), settings)
+	}),
 }
 
 var photoSettingsSetCmd = &cobra.Command{
@@ -357,40 +338,22 @@ func writePhotoSettings(cmd *cobra.Command, request api.SetPhotoSettingsRequest)
 		}
 		request.BurstGapSeconds = &value
 	}
-	c, err := daemonconn.Ensure(cmd.Context())
-	if err != nil {
-		return err
-	}
-	current := func() (*int64, error) {
-		settings, err := c.PhotoSettings(cmd.Context())
-		if err != nil {
-			return nil, err
+	return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+		current := func() (*int64, error) {
+			settings, err := c.PhotoSettings(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return &settings.Revision, nil
 		}
-		return &settings.Revision, nil
-	}
-	settings, err := withPhotoRevision(cmd, current, func(revision *int64) (api.PhotoSettings, error) {
-		return c.SetPhotoSettings(cmd.Context(), *revision, request)
-	})
-	if err != nil {
-		return err
-	}
-	return writeCLIJSON(cmd.OutOrStdout(), settings)
-}
-
-func photoNode(cmd *cobra.Command, raw string) (*daemonconn.Connection, api.Node, error) {
-	selector, err := parseNodeSelector(raw)
-	if err != nil {
-		return nil, api.Node{}, err
-	}
-	c, err := daemonconn.Ensure(cmd.Context())
-	if err != nil {
-		return nil, api.Node{}, err
-	}
-	node, err := selector.resolve(cmd.Context(), c)
-	if err != nil {
-		return nil, api.Node{}, err
-	}
-	return c, node, nil
+		settings, err := withPhotoRevision(cmd, current, func(revision *int64) (api.PhotoSettings, error) {
+			return c.SetPhotoSettings(ctx, *revision, request)
+		})
+		if err != nil {
+			return err
+		}
+		return writeCLIJSON(cmd.OutOrStdout(), settings)
+	})(cmd, cmd.Flags().Args())
 }
 
 func checkPhotoRevisionFlag(cmd *cobra.Command) error {

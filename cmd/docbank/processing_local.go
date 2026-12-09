@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -23,7 +22,7 @@ func newProcessingLocalCommand() *cobra.Command {
 	var dryRun, jsonOutput bool
 	cmd := &cobra.Command{Use: "local", Short: "Set up vault-wide text indexing or an embedding server", Args: cobra.NoArgs,
 		Example: "  docbank processing local --server local",
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if server != "auto" && server != "local" {
 				return usageError(errors.New("--server must be auto or local"))
 			}
@@ -41,26 +40,26 @@ func newProcessingLocalCommand() *cobra.Command {
 			if dryRun {
 				return reportLocalTextLanes(cmd, api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions})
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
+			// A model download can outlast the daemon's idle exit, so the
+			// plan and the apply each run against their own connection.
+			var plan *api.LocalTextPlan
+			err := oneShot(func(ctx context.Context, c *daemonconn.Connection) (err error) {
+				plan, err = c.API().PlanLocalText(ctx, &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions}})
+				if err != nil {
+					return err
+				}
+				return writeLocalTextPlan(cmd, *plan)
+			})(cmd, args)
 			if err != nil {
-				return err
-			}
-			closeClient := sync.OnceValue(c.Close)
-			defer func() { _ = closeClient() }()
-			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions}})
-			if err != nil {
-				return err
-			}
-			if err := writeLocalTextPlan(cmd, *plan); err != nil {
-				return err
-			}
-			if err := closeClient(); err != nil {
 				return err
 			}
 			if err := installLocalText(cmd, plan.Managed); err != nil {
 				return err
 			}
-			if err := applyLocalText(cmd.Context(), *plan); err != nil {
+			err = oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				return applyLocalText(ctx, c, *plan)
+			})(cmd, args)
+			if err != nil {
 				if code, _ := daemonconn.ProblemCode(err); plan.Target != nil && code == "embedding_runtime_unavailable" {
 					return withHint(err, fmt.Sprintf("The embedding server choice was not saved. Your current setup stays active. Check that %s is running and reachable from this computer, then run this command again.", plan.Target.EmbeddingServer))
 				}
@@ -116,18 +115,12 @@ func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) 
 	}{true, result.Lanes, result.Reason})
 }
 
-// applyLocalText acquires a fresh proven connection after any download.
-func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (retErr error) {
-	c, err := daemonconn.Ensure(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { retErr = errors.Join(retErr, c.Close()) }()
+func applyLocalText(ctx context.Context, c *daemonconn.Connection, plan api.LocalTextPlan) error {
 	body := &api.LocalTextApplyRequest{Server: plan.Server, PlanFingerprint: plan.Fingerprint, Consent: true}
 	if plan.Target != nil {
 		body.EmbeddingServer, body.EmbeddingModel, body.EmbeddingDimensions = plan.Target.EmbeddingServer, plan.Target.EmbeddingModel, plan.Target.EmbeddingDimensions
 	}
-	_, err = c.API().ApplyLocalText(ctx, &apiclient.ApplyLocalTextRequestOptions{Body: body})
+	_, err := c.API().ApplyLocalText(ctx, &apiclient.ApplyLocalTextRequestOptions{Body: body})
 	return err
 }
 

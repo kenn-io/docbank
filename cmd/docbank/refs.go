@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -38,51 +39,49 @@ var referencesCmd = &cobra.Command{
 		if referencesOffset < 0 {
 			return usageError(errors.New("--offset must not be negative"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		page, err := c.ContentReferences(
-			cmd.Context(), args[0], referencesLimit, referencesOffset,
-		)
-		if err != nil {
-			return err
-		}
-		if referencesJSON {
-			enc := jsontext.NewEncoder(cmd.OutOrStdout())
-			if err := json.MarshalEncode(enc, page); err != nil {
-				return fmt.Errorf("writing content-reference JSON: %w", err)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			page, err := c.ContentReferences(
+				ctx, args[0], referencesLimit, referencesOffset,
+			)
+			if err != nil {
+				return err
+			}
+			if referencesJSON {
+				enc := jsontext.NewEncoder(cmd.OutOrStdout())
+				if err := json.MarshalEncode(enc, page); err != nil {
+					return fmt.Errorf("writing content-reference JSON: %w", err)
+				}
+				return nil
+			}
+			if len(page.Items) == 0 {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no document versions found for this content hash on this page")
+				return nil
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "VERSION\tNODE SELECTOR\tNODE REV\tCURRENT\tSTATE\tSIZE\tRECORDED\tPATH")
+			for _, ref := range page.Items {
+				current := "no"
+				if ref.IsCurrent {
+					current = "yes"
+				}
+				state, path := "live", ref.Path
+				if ref.Node.TrashedAt != "" {
+					state, path = "trashed", "-"
+				}
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\n",
+					ref.Version.ID, formatNodeSelector(ref.Node.ID), ref.Version.NodeRevision, current,
+					state, ref.Version.Size, ref.Version.RecordedAt, path)
+			}
+			if err := w.Flush(); err != nil {
+				return fmt.Errorf("writing content references: %w", err)
+			}
+			if referencesOffset+len(page.Items) < page.Total {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"showing %d-%d of %d (use --offset to continue)\n",
+					referencesOffset+1, referencesOffset+len(page.Items), page.Total)
 			}
 			return nil
-		}
-		if len(page.Items) == 0 {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no document versions found for this content hash on this page")
-			return nil
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "VERSION\tNODE SELECTOR\tNODE REV\tCURRENT\tSTATE\tSIZE\tRECORDED\tPATH")
-		for _, ref := range page.Items {
-			current := "no"
-			if ref.IsCurrent {
-				current = "yes"
-			}
-			state, path := "live", ref.Path
-			if ref.Node.TrashedAt != "" {
-				state, path = "trashed", "-"
-			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\n",
-				ref.Version.ID, formatNodeSelector(ref.Node.ID), ref.Version.NodeRevision, current,
-				state, ref.Version.Size, ref.Version.RecordedAt, path)
-		}
-		if err := w.Flush(); err != nil {
-			return fmt.Errorf("writing content references: %w", err)
-		}
-		if referencesOffset+len(page.Items) < page.Total {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"showing %d-%d of %d (use --offset to continue)\n",
-				referencesOffset+1, referencesOffset+len(page.Items), page.Total)
-		}
-		return nil
+		})(cmd, args)
 	},
 }
 

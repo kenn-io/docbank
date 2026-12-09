@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -41,11 +42,9 @@ var renditionGetCmd = &cobra.Command{
 		if !canonicalSHA256(args[0]) {
 			return usageError(errors.New("attachment ID must be lowercase SHA-256"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		return runRenditionGet(cmd, c, args[0], renditionMaxBytes)
+		return oneShot(func(_ context.Context, c *daemonconn.Connection) error {
+			return runRenditionGet(cmd, c, args[0], renditionMaxBytes)
+		})(cmd, args)
 	},
 }
 

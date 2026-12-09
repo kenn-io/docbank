@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -29,20 +30,18 @@ func newReportDownloadCommand() *cobra.Command {
 		if _, err := prepareGetDestination(output, overwrite); err != nil {
 			return usageError(err)
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if err := downloadReportPacket(cmd.Context(), connection, id, output, overwrite); err != nil {
-			return reportDeliveryError(id, output, err)
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(),
-			"%s · export %s · internally verified; source evidence not checked offline\n", output, id)
-		if err != nil {
-			return fmt.Errorf("report %s verified file is saved at %q; writing report output: %w",
-				id, output, err)
-		}
-		return nil
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			if err := downloadReportPacket(ctx, connection, id, output, overwrite); err != nil {
+				return reportDeliveryError(id, output, err)
+			}
+			_, err := fmt.Fprintf(cmd.OutOrStdout(),
+				"%s · export %s · internally verified; source evidence not checked offline\n", output, id)
+			if err != nil {
+				return fmt.Errorf("report %s verified file is saved at %q; writing report output: %w",
+					id, output, err)
+			}
+			return nil
+		})(cmd, args)
 	}
 	return cmd
 }

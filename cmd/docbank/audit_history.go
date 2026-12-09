@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -60,13 +61,21 @@ var auditHistoryCmd = &cobra.Command{
 				path = selector.path
 			}
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if scopeSet {
-			page, err := c.AuditScopeHistory(
-				cmd.Context(), auditHistoryScope, auditHistoryLimit, auditHistoryCursor,
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			if scopeSet {
+				page, err := c.AuditScopeHistory(
+					ctx, auditHistoryScope, auditHistoryLimit, auditHistoryCursor,
+				)
+				if err != nil {
+					return err
+				}
+				if auditHistoryJSON {
+					return writeAuditJSON(cmd.OutOrStdout(), page)
+				}
+				return writeAuditScopeHistory(cmd.OutOrStdout(), page)
+			}
+			page, err := c.AuditHistory(
+				ctx, path, nodeID, auditHistoryLimit, auditHistoryCursor,
 			)
 			if err != nil {
 				return err
@@ -74,18 +83,8 @@ var auditHistoryCmd = &cobra.Command{
 			if auditHistoryJSON {
 				return writeAuditJSON(cmd.OutOrStdout(), page)
 			}
-			return writeAuditScopeHistory(cmd.OutOrStdout(), page)
-		}
-		page, err := c.AuditHistory(
-			cmd.Context(), path, nodeID, auditHistoryLimit, auditHistoryCursor,
-		)
-		if err != nil {
-			return err
-		}
-		if auditHistoryJSON {
-			return writeAuditJSON(cmd.OutOrStdout(), page)
-		}
-		return writeAuditHistory(cmd.OutOrStdout(), page)
+			return writeAuditHistory(cmd.OutOrStdout(), page)
+		})(cmd, args)
 	},
 }
 

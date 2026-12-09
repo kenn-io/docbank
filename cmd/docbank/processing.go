@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -47,13 +48,9 @@ var processingProfilesCmd = &cobra.Command{
 	Use:     "profiles",
 	Short:   "List processing profiles this daemon can execute",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		return runProcessingProfiles(cmd, c, processingProfilesJSON)
-	},
+	RunE: oneShot(func(_ context.Context, c daemonCall) error {
+		return runProcessingProfiles(c.cmd, c.Connection, processingProfilesJSON)
+	}),
 }
 
 var processingPlanCmd = &cobra.Command{
@@ -65,11 +62,9 @@ var processingPlanCmd = &cobra.Command{
 		if processingPlanProfile == "" {
 			return usageError(errors.New("--profile is required; list profiles with \"docbank processing profiles\""))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		return runProcessingPlan(cmd, c, args[0], processingPlanProfile, processingPlanJSON)
+		return oneShot(func(_ context.Context, c *daemonconn.Connection) error {
+			return runProcessingPlan(cmd, c, args[0], processingPlanProfile, processingPlanJSON)
+		})(cmd, args)
 	},
 }
 
@@ -88,12 +83,10 @@ var processingBuildCmd = &cobra.Command{
 		if processingBuildJSON && processingBuildNDJSON {
 			return usageError(errors.New("--json and --ndjson are mutually exclusive"))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		return runProcessingBuild(cmd, c, args[0], processingBuildProfile,
-			processingBuildFingerprint, processingBuildConsent, processingBuildJSON, processingBuildNDJSON)
+		return oneShot(func(_ context.Context, c *daemonconn.Connection) error {
+			return runProcessingBuild(cmd, c, args[0], processingBuildProfile,
+				processingBuildFingerprint, processingBuildConsent, processingBuildJSON, processingBuildNDJSON)
+		})(cmd, args)
 	},
 }
 
@@ -106,11 +99,9 @@ var processingStatusCmd = &cobra.Command{
 		if !canonicalSHA256(args[0]) {
 			return usageError(errors.New("job ID must be lowercase SHA-256; the job ID is printed by \"docbank processing build\""))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		return runProcessingStatus(cmd, c, args[0], processingStatusJSON)
+		return oneShot(func(_ context.Context, c *daemonconn.Connection) error {
+			return runProcessingStatus(cmd, c, args[0], processingStatusJSON)
+		})(cmd, args)
 	},
 }
 

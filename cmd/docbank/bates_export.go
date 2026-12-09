@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -45,24 +46,22 @@ func newBatesExportRunCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			artifact, err := connection.API().PublishBatesExport(cmd.Context(), &apiclient.PublishBatesExportRequestOptions{
-				Body: &api.BatesExportRequest{AllocationID: allocationID.String(), Recipe: recipe}})
-			if err != nil {
-				return err
-			}
-			if asJSON {
-				return writeCLIJSON(cmd.OutOrStdout(), artifact)
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Bates export %s verified · %d pages · SHA-256 %s\n",
-				artifact.AllocationID, artifact.PageCount, artifact.BlobSHA256)
-			if err != nil {
-				return fmt.Errorf("writing Bates export: %w", err)
-			}
-			return nil
+			return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+				artifact, err := connection.API().PublishBatesExport(ctx, &apiclient.PublishBatesExportRequestOptions{
+					Body: &api.BatesExportRequest{AllocationID: allocationID.String(), Recipe: recipe}})
+				if err != nil {
+					return err
+				}
+				if asJSON {
+					return writeCLIJSON(cmd.OutOrStdout(), artifact)
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Bates export %s verified · %d pages · SHA-256 %s\n",
+					artifact.AllocationID, artifact.PageCount, artifact.BlobSHA256)
+				if err != nil {
+					return fmt.Errorf("writing Bates export: %w", err)
+				}
+				return nil
+			})(cmd, args)
 		}}
 	command.Flags().StringVar(&recipePath, "recipe", "", "path to the canonical Bates stamp recipe JSON")
 	command.Flags().BoolVar(&asJSON, "json", false, "print JSON to stdout")
@@ -76,25 +75,21 @@ func newBatesExportStatusCommand() *cobra.Command {
 		Use:     "status <allocation-id>",
 		Short:   "Read one verified Bates export",
 		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			artifact, err := connection.BatesExport(cmd.Context(), args[0])
+		RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+			artifact, err := c.BatesExport(ctx, c.args[0])
 			if err != nil {
 				return err
 			}
 			if asJSON {
-				return writeCLIJSON(cmd.OutOrStdout(), artifact)
+				return writeCLIJSON(c.cmd.OutOrStdout(), artifact)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s · %d pages · SHA-256 %s\n",
+			_, err = fmt.Fprintf(c.cmd.OutOrStdout(), "%s %s · %d pages · SHA-256 %s\n",
 				artifact.AllocationID, artifact.State, artifact.PageCount, artifact.BlobSHA256)
 			if err != nil {
 				return fmt.Errorf("writing Bates export status: %w", err)
 			}
 			return nil
-		}}
+		})}
 	command.Flags().BoolVar(&asJSON, "json", false, "print JSON to stdout")
 	return command
 }
@@ -108,36 +103,34 @@ func newBatesExportHistoryCommand() *cobra.Command {
 		Use:     "history",
 		Short:   "List verified Bates export history",
 		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if limit < 1 || limit > 250 {
 				return usageError(errors.New("--limit must be between 1 and 250"))
 			}
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			pageLimit := int64(limit)
-			page, err := connection.API().ListBatesExports(cmd.Context(), &apiclient.ListBatesExportsRequestOptions{
-				Query: &apiclient.ListBatesExportsQuery{After: &after, Limit: &pageLimit}})
-			if err != nil {
-				return err
-			}
-			if asJSON {
-				return writeCLIJSON(cmd.OutOrStdout(), page)
-			}
-			for _, artifact := range page.Items {
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s · %d pages · SHA-256 %s\n",
-					artifact.AllocationID, artifact.State, artifact.PageCount, artifact.BlobSHA256); err != nil {
-					return fmt.Errorf("writing Bates export history: %w", err)
+			return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+				pageLimit := int64(limit)
+				page, err := connection.API().ListBatesExports(ctx, &apiclient.ListBatesExportsRequestOptions{
+					Query: &apiclient.ListBatesExportsQuery{After: &after, Limit: &pageLimit}})
+				if err != nil {
+					return err
 				}
-			}
-			if page.NextAfter != "" {
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "next_after: %s\n", page.NextAfter)
-			}
-			if err != nil {
-				return fmt.Errorf("writing Bates export history cursor: %w", err)
-			}
-			return nil
+				if asJSON {
+					return writeCLIJSON(cmd.OutOrStdout(), page)
+				}
+				for _, artifact := range page.Items {
+					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s · %d pages · SHA-256 %s\n",
+						artifact.AllocationID, artifact.State, artifact.PageCount, artifact.BlobSHA256); err != nil {
+						return fmt.Errorf("writing Bates export history: %w", err)
+					}
+				}
+				if page.NextAfter != "" {
+					_, err = fmt.Fprintf(cmd.OutOrStdout(), "next_after: %s\n", page.NextAfter)
+				}
+				if err != nil {
+					return fmt.Errorf("writing Bates export history cursor: %w", err)
+				}
+				return nil
+			})(cmd, args)
 		}}
 	command.Flags().StringVar(&after, "after", "", "continue after an artifact ID")
 	command.Flags().IntVar(&limit, "limit", 100, "maximum exports to list (1-250)")
@@ -153,7 +146,7 @@ func newBatesExportDownloadCommand() *cobra.Command {
 		Use:     "download <allocation-id> <local-file>",
 		Short:   "Download a hash-checked Bates export",
 		Args:    cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if !daemonconn.IsCanonicalUUIDv4(args[0]) {
 				return usageError(errors.New("allocation must be a canonical lowercase UUIDv4"))
 			}
@@ -176,63 +169,60 @@ func newBatesExportDownloadCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = connection.Close() }()
-			artifact, err := connection.BatesExport(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			data, verified, err := connection.DownloadBatesExport(cmd.Context(), artifact, review)
-			if err != nil {
-				return redactionCLIError(err)
-			}
-			staging, err := makePrivateStagingDirAt(filepath.Dir(destination), "docbank-bates-export-")
-			if err != nil {
-				return err
-			}
-			defer func() { retErr = errors.Join(retErr, staging.removeAll()) }()
-			file, path, err := staging.createFile(filepath.Base(destination))
-			if err != nil {
-				return err
-			}
-			_, writeErr := file.Write(data)
-			if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
-				return err
-			}
-			if err := publishGetFile(path, destination, overwrite); err != nil {
-				return err
-			}
-			if asJSON {
-				err := writeCLIJSON(cmd.OutOrStdout(), struct {
-					daemonconn.BatesDownloadResult
+			return oneShot(func(ctx context.Context, connection *daemonconn.Connection) (retErr error) {
+				artifact, err := connection.BatesExport(ctx, args[0])
+				if err != nil {
+					return err
+				}
+				data, verified, err := connection.DownloadBatesExport(ctx, artifact, review)
+				if err != nil {
+					return redactionCLIError(err)
+				}
+				staging, err := makePrivateStagingDirAt(filepath.Dir(destination), "docbank-bates-export-")
+				if err != nil {
+					return err
+				}
+				defer func() { retErr = errors.Join(retErr, staging.removeAll()) }()
+				file, path, err := staging.createFile(filepath.Base(destination))
+				if err != nil {
+					return err
+				}
+				_, writeErr := file.Write(data)
+				if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
+					return err
+				}
+				if err := publishGetFile(path, destination, overwrite); err != nil {
+					return err
+				}
+				if asJSON {
+					err := writeCLIJSON(cmd.OutOrStdout(), struct {
+						daemonconn.BatesDownloadResult
 
-					Destination string `json:"destination"`
-					State       string `json:"state"`
-				}{verified, destination, "published"})
+						Destination string `json:"destination"`
+						State       string `json:"state"`
+					}{verified, destination, "published"})
+					if err != nil {
+						return fmt.Errorf("verified PDF is saved at %q: %w", destination, err)
+					}
+					return nil
+				}
+				claim := "Stamped labels verified."
+				switch verified.Verification {
+				case "recorded_bytes_and_numbers":
+					claim = "Recorded PDF bytes and numbering metadata verified; masks, approved text and rendered numbers were not rechecked."
+				case "masks_text_and_numbers":
+					claim = "PDF masks, text and numbers match the supplied review and reservation metadata."
+				}
+				if _, err = fmt.Fprintln(cmd.OutOrStdout(), claim); err != nil {
+					return fmt.Errorf("verified PDF is saved at %q: %w", destination, err)
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · %d pages · SHA-256 %s\n",
+					destination, artifact.PageCount, artifact.BlobSHA256)
 				if err != nil {
 					return fmt.Errorf("verified PDF is saved at %q: %w", destination, err)
 				}
 				return nil
-			}
-			claim := "Stamped labels verified."
-			switch verified.Verification {
-			case "recorded_bytes_and_numbers":
-				claim = "Recorded PDF bytes and numbering metadata verified; masks, approved text and rendered numbers were not rechecked."
-			case "masks_text_and_numbers":
-				claim = "PDF masks, text and numbers match the supplied review and reservation metadata."
-			}
-			if _, err = fmt.Fprintln(cmd.OutOrStdout(), claim); err != nil {
-				return fmt.Errorf("verified PDF is saved at %q: %w", destination, err)
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · %d pages · SHA-256 %s\n",
-				destination, artifact.PageCount, artifact.BlobSHA256)
-			if err != nil {
-				return fmt.Errorf("verified PDF is saved at %q: %w", destination, err)
-			}
-			return nil
+			})(cmd, args)
 		}}
 	command.Flags().BoolVar(&asJSON, "json", false, "print JSON saved identity and verification scope")
 	command.Flags().StringVar(&prepPath, "preparation", "", "preparation file for full numbered-PDF verification")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -32,12 +33,9 @@ func newProcessingCoverageCommand() *cobra.Command {
 		if err := validateInspectionSelection(args[0], profile); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = c.Close() }()
-		return runProcessingCoverage(cmd, c, args[0], profile, asJSON)
+		return oneShot(func(_ context.Context, c *daemonconn.Connection) error {
+			return runProcessingCoverage(cmd, c, args[0], profile, asJSON)
+		})(cmd, args)
 	}
 	return cmd
 }

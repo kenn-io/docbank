@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
@@ -21,22 +22,20 @@ file was last modified. Scope matches photo browsing in the web app.
 Output: JSON with one capture_day facet. total includes photos with neither
 date, which are also counted in missing.`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := query.Parse([]byte(raw)); err != nil {
 				return usageError(err)
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			timeline, err := c.PhotoTimeline(cmd.Context(), api.PhotoTimelineRequest{
-				Query:    api.QueryPayload(raw),
-				Coverage: api.WorkspaceQueryCoverage{Configuration: coverage, ProfileFingerprint: profile},
-			})
-			if err != nil {
-				return err
-			}
-			return writeCLIJSON(cmd.OutOrStdout(), timeline)
+			return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+				timeline, err := c.PhotoTimeline(ctx, api.PhotoTimelineRequest{
+					Query:    api.QueryPayload(raw),
+					Coverage: api.WorkspaceQueryCoverage{Configuration: coverage, ProfileFingerprint: profile},
+				})
+				if err != nil {
+					return err
+				}
+				return writeCLIJSON(cmd.OutOrStdout(), timeline)
+			})(cmd, args)
 		},
 	}
 	command.Flags().StringVar(&raw, "query", "{}", "strict QueryV1 JSON selecting the photos to count")

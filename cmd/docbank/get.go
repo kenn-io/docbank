@@ -63,84 +63,82 @@ func runGet(cmd *cobra.Command, rawSelector, rawOutput string) (retErr error) {
 			return err
 		}
 	}
-	c, err := daemonconn.Ensure(cmd.Context())
-	if err != nil {
-		return err
-	}
-	published := false
-	defer func() {
-		if !published && !errors.Is(retErr, os.ErrExist) {
-			reportFailure(cmd, c, "open", retErr, false)
-		}
-	}()
-	progressOutput := cmd.ErrOrStderr()
-	if getJSON {
-		progressOutput = io.Discard
-	}
-	renderer := newBackupProgressRenderer(progressOutput, mode)
-	defer renderer.finish()
-
-	staging, err := makePrivateStagingDirAt(filepath.Dir(outputPath), "docbank-get-")
-	if err != nil {
-		return fmt.Errorf("creating private download staging: %w", err)
-	}
-	defer func() {
-		if cleanupErr := staging.removeAll(); cleanupErr != nil {
-			if published {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-					"warning: downloaded file is complete, but staging cleanup failed: %v\n",
-					cleanupErr)
-				return
+	return oneShot(func(ctx context.Context, c *daemonconn.Connection) (retErr error) {
+		published := false
+		defer func() {
+			if !published && !errors.Is(retErr, os.ErrExist) {
+				reportFailure(cmd, c, "open", retErr, false)
 			}
-			retErr = errors.Join(retErr,
-				fmt.Errorf("removing private download staging: %w", cleanupErr))
+		}()
+		progressOutput := cmd.ErrOrStderr()
+		if getJSON {
+			progressOutput = io.Discard
 		}
-	}()
+		renderer := newBackupProgressRenderer(progressOutput, mode)
+		defer renderer.finish()
 
-	node, err := selector.resolveIncludingTrash(cmd.Context(), c)
-	if err != nil {
-		return err
-	}
-	if node.Kind != "file" {
-		return fmt.Errorf("%q: %w", rawSelector, store.ErrNotFile)
-	}
-	stream, err := c.VersionContent(cmd.Context(), node.CurrentVersionID)
-	if err != nil {
-		return err
-	}
-	if err := validateGetStreamAuthority(stream, node); err != nil {
-		_ = stream.Close()
-		return err
-	}
-	written, err := stageAndPublishGet(cmd.Context(), staging, stream, node.Size,
-		outputPath, getOverwrite, renderer)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("destination %s already exists; pass --overwrite to replace it: %w",
-				strconv.Quote(outputPath), os.ErrExist)
+		staging, err := makePrivateStagingDirAt(filepath.Dir(outputPath), "docbank-get-")
+		if err != nil {
+			return fmt.Errorf("creating private download staging: %w", err)
 		}
-		if errors.Is(err, daemonconn.ErrIntegrity) {
-			return integrityError(fmt.Errorf("downloading %q: %w", rawSelector, err))
-		}
-		return err
-	}
-	reportAction(cmd, c, "document_opened", "", "", false)
-	published = true
+		defer func() {
+			if cleanupErr := staging.removeAll(); cleanupErr != nil {
+				if published {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+						"warning: downloaded file is complete, but staging cleanup failed: %v\n",
+						cleanupErr)
+					return
+				}
+				retErr = errors.Join(retErr,
+					fmt.Errorf("removing private download staging: %w", cleanupErr))
+			}
+		}()
 
-	receipt := getReceipt{
-		NodeID: node.ID, VersionID: node.CurrentVersionID, BlobHash: node.BlobHash,
-		Size: written, Output: outputPath,
-	}
-	if getJSON {
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
-	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "downloaded %s version %s to %s (%s, sha256 %s)\n",
-		formatNodeSelector(node.ID), node.CurrentVersionID, strconv.Quote(outputPath),
-		formatBackupBytes(written), node.BlobHash)
-	if err != nil {
-		return fmt.Errorf("writing download receipt: %w", err)
-	}
-	return nil
+		node, err := selector.resolveIncludingTrash(ctx, c)
+		if err != nil {
+			return err
+		}
+		if node.Kind != "file" {
+			return fmt.Errorf("%q: %w", rawSelector, store.ErrNotFile)
+		}
+		stream, err := c.VersionContent(ctx, node.CurrentVersionID)
+		if err != nil {
+			return err
+		}
+		if err := validateGetStreamAuthority(stream, node); err != nil {
+			_ = stream.Close()
+			return err
+		}
+		written, err := stageAndPublishGet(ctx, staging, stream, node.Size,
+			outputPath, getOverwrite, renderer)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return fmt.Errorf("destination %s already exists; pass --overwrite to replace it: %w",
+					strconv.Quote(outputPath), os.ErrExist)
+			}
+			if errors.Is(err, daemonconn.ErrIntegrity) {
+				return integrityError(fmt.Errorf("downloading %q: %w", rawSelector, err))
+			}
+			return err
+		}
+		reportAction(cmd, c, "document_opened", "", "", false)
+		published = true
+
+		receipt := getReceipt{
+			NodeID: node.ID, VersionID: node.CurrentVersionID, BlobHash: node.BlobHash,
+			Size: written, Output: outputPath,
+		}
+		if getJSON {
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "downloaded %s version %s to %s (%s, sha256 %s)\n",
+			formatNodeSelector(node.ID), node.CurrentVersionID, strconv.Quote(outputPath),
+			formatBackupBytes(written), node.BlobHash)
+		if err != nil {
+			return fmt.Errorf("writing download receipt: %w", err)
+		}
+		return nil
+	})(cmd, cmd.Flags().Args())
 }
 
 func stageAndPublishGet(

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -46,7 +47,7 @@ Exit 1 if any file failed (each failure is listed).`,
 	Use:     "add <path>...",
 	Short:   "Import files, folders, or a URL into the vault",
 	Args:    cobra.MinimumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		urlMode := false
 		for _, arg := range args {
 			urlMode = urlMode || isURLSource(arg)
@@ -91,59 +92,58 @@ Exit 1 if any file failed (each failure is listed).`,
 			}
 		}
 		opts := daemonconn.IngestOptions{Include: addInclude, Exclude: addExclude, Replace: addReplace}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if addPreflight {
-			rep, err := c.API().PreflightIngest(cmd.Context(), &apiclient.PreflightIngestRequestOptions{Body: &apiclient.PreflightIngestBody{Paths: abs, Include: addInclude, Exclude: addExclude}})
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) (retErr error) {
+			if addPreflight {
+				rep, err := c.API().PreflightIngest(ctx, &apiclient.PreflightIngestRequestOptions{Body: &apiclient.PreflightIngestBody{Paths: abs, Include: addInclude, Exclude: addExclude}})
 
+				if err != nil {
+					return err
+				}
+				if addJSON {
+					enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
+					if err := json.MarshalEncode(enc, rep); err != nil {
+						return fmt.Errorf("encoding preflight report: %w", err)
+					}
+				} else {
+					printIngestPreflight(cmd, *rep)
+				}
+				if rep.Errors > 0 || rep.Rejected.Files > 0 {
+					return fmt.Errorf("preflight found %d error(s) and %d file(s) above the ingest limit",
+						rep.Errors, rep.Rejected.Files)
+				}
+				return nil
+			}
+			defer func() {
+				if !isClosedOutputPipe(retErr) {
+					reportFailure(cmd, c, "add", retErr, false)
+				}
+			}()
+			var rep api.IngestReport
+			var err error
+			if addJSON {
+				response, requestErr := c.API().Ingest(ctx, &apiclient.IngestRequestOptions{Body: &apiclient.IngestBody{Paths: abs, Dest: addDest, Include: opts.Include, Exclude: opts.Exclude, Replace: opts.Replace, CollectionLabel: opts.CollectionLabel}})
+				err = requestErr
+				if err == nil {
+					rep = *response
+				}
+
+			} else {
+				renderer := newIngestProgressRenderer(cmd.ErrOrStderr(), mode)
+				defer renderer.finish()
+				rep, err = c.IngestStream(ctx, abs, addDest, opts, renderer.handle)
+			}
 			if err != nil {
 				return err
 			}
-			if addJSON {
-				enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
-				if err := json.MarshalEncode(enc, rep); err != nil {
-					return fmt.Errorf("encoding preflight report: %w", err)
-				}
-			} else {
-				printIngestPreflight(cmd, *rep)
+			if rep.Added > 0 {
+				reportAction(cmd, c, "document_added", "", "", false)
 			}
-			if rep.Errors > 0 || rep.Rejected.Files > 0 {
-				return fmt.Errorf("preflight found %d error(s) and %d file(s) above the ingest limit",
-					rep.Errors, rep.Rejected.Files)
+			if len(rep.Failed) > 0 {
+				retErr = withHint(fmt.Errorf("%d file(s) failed to import", len(rep.Failed)),
+					`inspect the failed paths in the report, fix them and retry "docbank document add <local-path>"; identical content at the same name is skipped`)
 			}
-			return nil
-		}
-		defer func() {
-			if !isClosedOutputPipe(retErr) {
-				reportFailure(cmd, c, "add", retErr, false)
-			}
-		}()
-		var rep api.IngestReport
-		if addJSON {
-			response, requestErr := c.API().Ingest(cmd.Context(), &apiclient.IngestRequestOptions{Body: &apiclient.IngestBody{Paths: abs, Dest: addDest, Include: opts.Include, Exclude: opts.Exclude, Replace: opts.Replace, CollectionLabel: opts.CollectionLabel}})
-			err = requestErr
-			if err == nil {
-				rep = *response
-			}
-
-		} else {
-			renderer := newIngestProgressRenderer(cmd.ErrOrStderr(), mode)
-			defer renderer.finish()
-			rep, err = c.IngestStream(cmd.Context(), abs, addDest, opts, renderer.handle)
-		}
-		if err != nil {
-			return err
-		}
-		if rep.Added > 0 {
-			reportAction(cmd, c, "document_added", "", "", false)
-		}
-		if len(rep.Failed) > 0 {
-			retErr = withHint(fmt.Errorf("%d file(s) failed to import", len(rep.Failed)),
-				`inspect the failed paths in the report, fix them and retry "docbank document add <local-path>"; identical content at the same name is skipped`)
-		}
-		return writeAddReport(cmd, rep, retErr)
+			return writeAddReport(cmd, rep, retErr)
+		})(cmd, args)
 	},
 }
 

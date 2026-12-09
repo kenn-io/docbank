@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -31,25 +32,24 @@ and does not confirm release.`,
 		if !daemonconn.IsTermReportID(id) {
 			return usageError(errors.New("report ID must be 48 lowercase hexadecimal characters"))
 		}
-		connection, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if err := connection.ReleaseTermReport(cmd.Context(), id); err != nil {
-			return err
-		}
-		if jsonOutput {
-			err = writeCLIJSON(cmd.OutOrStdout(), struct {
-				ReportID string `json:"report_id"`
-				Released bool   `json:"released"`
-			}{ReportID: id, Released: true})
-		} else {
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "released report %s\n", id)
-		}
-		if err != nil {
-			return fmt.Errorf("report %s was released; writing release result: %w", id, err)
-		}
-		return nil
+		return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+			if err := connection.ReleaseTermReport(ctx, id); err != nil {
+				return err
+			}
+			var err error
+			if jsonOutput {
+				err = writeCLIJSON(cmd.OutOrStdout(), struct {
+					ReportID string `json:"report_id"`
+					Released bool   `json:"released"`
+				}{ReportID: id, Released: true})
+			} else {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "released report %s\n", id)
+			}
+			if err != nil {
+				return fmt.Errorf("report %s was released; writing release result: %w", id, err)
+			}
+			return nil
+		})(cmd, args)
 	}
 	return cmd
 }

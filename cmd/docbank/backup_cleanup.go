@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -34,22 +35,20 @@ var backupForgetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		report, err := c.API().ForgetBackupSnapshots(cmd.Context(), &apiclient.ForgetBackupSnapshotsRequestOptions{Body: &apiclient.ForgetBackupSnapshotsBody{
-			Repo: new(repo), SnapshotIds: args, DryRun: new(backupForgetDryRun), AllowEmpty: new(backupForgetAllowEmpty), ForceUnlock: new(backupForgetForceUnlock),
-		}})
-		if err != nil {
-			if partial, ok := errors.AsType[*daemonconn.BackupCleanupError](err); ok && partial.Forget != nil {
-				if outputErr := writeBackupForgetReport(cmd.OutOrStdout(), *partial.Forget, backupForgetDryRun, backupForgetJSON); outputErr != nil {
-					return errors.Join(err, outputErr)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			report, err := c.API().ForgetBackupSnapshots(ctx, &apiclient.ForgetBackupSnapshotsRequestOptions{Body: &apiclient.ForgetBackupSnapshotsBody{
+				Repo: new(repo), SnapshotIds: args, DryRun: new(backupForgetDryRun), AllowEmpty: new(backupForgetAllowEmpty), ForceUnlock: new(backupForgetForceUnlock),
+			}})
+			if err != nil {
+				if partial, ok := errors.AsType[*daemonconn.BackupCleanupError](err); ok && partial.Forget != nil {
+					if outputErr := writeBackupForgetReport(cmd.OutOrStdout(), *partial.Forget, backupForgetDryRun, backupForgetJSON); outputErr != nil {
+						return errors.Join(err, outputErr)
+					}
 				}
+				return err
 			}
-			return err
-		}
-		return writeBackupForgetReport(cmd.OutOrStdout(), *report, backupForgetDryRun, backupForgetJSON)
+			return writeBackupForgetReport(cmd.OutOrStdout(), *report, backupForgetDryRun, backupForgetJSON)
+		})(cmd, args)
 	},
 }
 
@@ -58,27 +57,25 @@ var backupPruneCmd = &cobra.Command{
 	Short:   "Reclaim unused backup storage",
 	Example: "  docbank backup prune --repo ~/backup --dry-run\n  docbank backup prune --repo ~/backup --json",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		repo, err := absoluteBackupRepo(backupPruneRepo)
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		report, err := c.API().PruneBackupRepository(cmd.Context(), &apiclient.PruneBackupRepositoryRequestOptions{Body: &apiclient.PruneBackupRepositoryBody{
-			Repo: new(repo), DryRun: new(backupPruneDryRun), ForceUnlock: new(backupPruneForceUnlock),
-		}})
-		if err != nil {
-			if partial, ok := errors.AsType[*daemonconn.BackupCleanupError](err); ok && partial.Prune != nil {
-				if outputErr := writeBackupPruneReport(cmd.OutOrStdout(), *partial.Prune, backupPruneDryRun, backupPruneJSON); outputErr != nil {
-					return errors.Join(err, outputErr)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			report, err := c.API().PruneBackupRepository(ctx, &apiclient.PruneBackupRepositoryRequestOptions{Body: &apiclient.PruneBackupRepositoryBody{
+				Repo: new(repo), DryRun: new(backupPruneDryRun), ForceUnlock: new(backupPruneForceUnlock),
+			}})
+			if err != nil {
+				if partial, ok := errors.AsType[*daemonconn.BackupCleanupError](err); ok && partial.Prune != nil {
+					if outputErr := writeBackupPruneReport(cmd.OutOrStdout(), *partial.Prune, backupPruneDryRun, backupPruneJSON); outputErr != nil {
+						return errors.Join(err, outputErr)
+					}
 				}
+				return err
 			}
-			return err
-		}
-		return writeBackupPruneReport(cmd.OutOrStdout(), *report, backupPruneDryRun, backupPruneJSON)
+			return writeBackupPruneReport(cmd.OutOrStdout(), *report, backupPruneDryRun, backupPruneJSON)
+		})(cmd, args)
 	},
 }
 

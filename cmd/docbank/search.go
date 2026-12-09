@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -68,7 +69,7 @@ var searchCmd = &cobra.Command{
 	GroupID: groupSearch,
 	Use:     "search [<query>...]",
 	Short:   "Find files and folders by name, text, tag, type, folder, or date",
-	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if searchAgent && searchJSON {
 			return usageError(errors.New("--agent and --json are mutually exclusive"))
 		}
@@ -112,11 +113,9 @@ var searchCmd = &cobra.Command{
 			if searchVersion != "" && !daemonconn.IsCanonicalUUIDv4(searchVersion) {
 				return usageError(errors.New("--version must be a canonical UUIDv4"))
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			return runSimilarSearch(cmd, c, selector, searchVersion, options)
+			return oneShot(func(_ context.Context, c *daemonconn.Connection) error {
+				return runSimilarSearch(cmd, c, selector, searchVersion, options)
+			})(cmd, args)
 		}
 		if cmd.Flags().Changed("version") {
 			return usageError(errors.New("--version requires --similar-to"))
@@ -140,11 +139,9 @@ var searchCmd = &cobra.Command{
 			if err := validateDocumentSearchOptions(strings.Join(args, " "), options); err != nil {
 				return err
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
-				return err
-			}
-			return runDocumentSearch(cmd, c, strings.Join(args, " "), options)
+			return oneShot(func(_ context.Context, c *daemonconn.Connection) error {
+				return runDocumentSearch(cmd, c, strings.Join(args, " "), options)
+			})(cmd, args)
 		}
 		if searchLimit < 1 || searchLimit > maxSearchLimit {
 			return usageError(fmt.Errorf("--limit must be between 1 and %d", maxSearchLimit))
@@ -171,107 +168,105 @@ var searchCmd = &cobra.Command{
 				return err
 			}
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if !isClosedOutputPipe(retErr) {
-				reportFailure(cmd, c, "search", retErr, searchAgent)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) (retErr error) {
+			defer func() {
+				if !isClosedOutputPipe(retErr) {
+					reportFailure(cmd, c, "search", retErr, searchAgent)
+				}
+			}()
+			opts := daemonconn.SearchOptions{
+				PDFFilter:     searchPDFFilter,
+				SourcePresent: searchSourcePresent,
+				Fuzzy:         searchFuzzy,
+				MIMEType:      mimeType, ModifiedSince: modifiedSince, ModifiedBefore: modifiedBefore,
 			}
-		}()
-		opts := daemonconn.SearchOptions{
-			PDFFilter:     searchPDFFilter,
-			SourcePresent: searchSourcePresent,
-			Fuzzy:         searchFuzzy,
-			MIMEType:      mimeType, ModifiedSince: modifiedSince, ModifiedBefore: modifiedBefore,
-		}
-		var tagName string
-		if searchTag != "" {
-			tag, resolveErr := resolveTag(cmd, c, searchTag)
-			if resolveErr != nil {
-				return resolveErr
+			var tagName string
+			if searchTag != "" {
+				tag, resolveErr := resolveTag(cmd, c, searchTag)
+				if resolveErr != nil {
+					return resolveErr
+				}
+				opts.TagID = tag.ID
+				tagName = tag.Name
 			}
-			opts.TagID = tag.ID
-			tagName = tag.Name
-		}
-		var underPath string
-		if searchUnder != "" {
-			opts.UnderNodeID = underSelector.id
-			opts.UnderPath = underSelector.path
-			underPath = underSelector.path
-		}
-		query := strings.Join(args, " ")
-		var automatic automaticSearchOutcome
-		if !cmd.Flags().Changed("mode") {
-			automatic, err = tryAutomaticSearch(cmd.Context(), c, query, searchLimit, opts, searchAsOf)
+			var underPath string
+			if searchUnder != "" {
+				opts.UnderNodeID = underSelector.id
+				opts.UnderPath = underSelector.path
+				underPath = underSelector.path
+			}
+			query := strings.Join(args, " ")
+			var automatic automaticSearchOutcome
+			if !cmd.Flags().Changed("mode") {
+				automatic, err = tryAutomaticSearch(ctx, c, query, searchLimit, opts, searchAsOf)
+				if err != nil {
+					return err
+				}
+			}
+			if searchAsOf != "" && automatic.report == nil {
+				if automatic.err != nil {
+					return automatic.err
+				}
+				if automatic.reason != "" {
+					return fmt.Errorf("automatic search failed: %s", automatic.reason)
+				}
+				return usageError(errors.New("--as-of requires automatic hybrid search or explicit processing search"))
+			}
+			// Lexical search runs after query embedding, so folder hits added to a
+			// hybrid report are as current as its revalidated results.
+			rep, err := c.SearchWithOptions(ctx, query, searchLimit, opts)
 			if err != nil {
 				return err
 			}
-		}
-		if searchAsOf != "" && automatic.report == nil {
-			if automatic.err != nil {
-				return automatic.err
+			searchType := "text"
+			if automatic.report != nil {
+				searchType = automatic.report.ActualMode
 			}
-			if automatic.reason != "" {
-				return fmt.Errorf("automatic search failed: %s", automatic.reason)
+			empty := len(rep.Hits) == 0
+			if automatic.report != nil {
+				empty = len(automatic.report.Results) == 0 && !slices.ContainsFunc(rep.Hits, func(hit api.SearchHit) bool { return hit.Node.Kind == "dir" })
 			}
-			return usageError(errors.New("--as-of requires automatic hybrid search or explicit processing search"))
-		}
-		// Lexical search runs after query embedding, so folder hits added to a
-		// hybrid report are as current as its revalidated results.
-		rep, err := c.SearchWithOptions(cmd.Context(), query, searchLimit, opts)
-		if err != nil {
-			return err
-		}
-		searchType := "text"
-		if automatic.report != nil {
-			searchType = automatic.report.ActualMode
-		}
-		empty := len(rep.Hits) == 0
-		if automatic.report != nil {
-			empty = len(automatic.report.Results) == 0 && !slices.ContainsFunc(rep.Hits, func(hit api.SearchHit) bool { return hit.Node.Kind == "dir" })
-		}
-		defer func() {
-			if retErr == nil {
-				reportSearch(cmd, c, searchType, empty, searchAgent)
+			defer func() {
+				if retErr == nil {
+					reportSearch(cmd, c, searchType, empty, searchAgent)
+				}
+			}()
+			var hints []searchHint
+			if empty && strings.TrimSpace(query) != "" {
+				coverageOpts := opts
+				if coverageOpts.UnderPath != "" {
+					// Keep diagnostics on the directory selected by the search receipt.
+					coverageOpts.UnderPath = ""
+					coverageOpts.UnderNodeID = rep.UnderNodeID
+				}
+				coverage, coverageErr := c.SearchTextCoverage(ctx, coverageOpts)
+				if coverageErr != nil {
+					slog.DebugContext(ctx, "search text coverage unavailable", "error", coverageErr)
+				}
+				scoped := opts.SourcePresent || opts.PDFFilter != "" || opts.TagID != "" ||
+					opts.MIMEType != "" || opts.UnderNodeID != 0 || opts.UnderPath != "" || opts.ModifiedSince != "" || opts.ModifiedBefore != ""
+				fuzzyRan := opts.Fuzzy && (rep.Fuzzy == nil || rep.Fuzzy.Status != store.FuzzyStatusNotRun)
+				hints = emptySearchHints(query, coverage, automatic.report == nil, scoped, fuzzyRan)
 			}
-		}()
-		var hints []searchHint
-		if empty && strings.TrimSpace(query) != "" {
-			coverageOpts := opts
-			if coverageOpts.UnderPath != "" {
-				// Keep diagnostics on the directory selected by the search receipt.
-				coverageOpts.UnderPath = ""
-				coverageOpts.UnderNodeID = rep.UnderNodeID
+			defer func() {
+				if retErr == nil && !searchJSON {
+					retErr = writeSearchHints(cmd, hints)
+				}
+			}()
+			if automatic.report != nil {
+				return writeAutomaticSearch(cmd, query, *automatic.report, rep, hints)
 			}
-			coverage, coverageErr := c.SearchTextCoverage(cmd.Context(), coverageOpts)
-			if coverageErr != nil {
-				slog.DebugContext(cmd.Context(), "search text coverage unavailable", "error", coverageErr)
+			if err := writeSearchDegradation(cmd, automatic); err != nil {
+				return err
 			}
-			scoped := opts.SourcePresent || opts.PDFFilter != "" || opts.TagID != "" ||
-				opts.MIMEType != "" || opts.UnderNodeID != 0 || opts.UnderPath != "" || opts.ModifiedSince != "" || opts.ModifiedBefore != ""
-			fuzzyRan := opts.Fuzzy && (rep.Fuzzy == nil || rep.Fuzzy.Status != store.FuzzyStatusNotRun)
-			hints = emptySearchHints(query, coverage, automatic.report == nil, scoped, fuzzyRan)
-		}
-		defer func() {
-			if retErr == nil && !searchJSON {
-				retErr = writeSearchHints(cmd, hints)
+			if searchJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), lexicalSearchJSON{SearchReport: rep, Hints: hints})
 			}
-		}()
-		if automatic.report != nil {
-			return writeAutomaticSearch(cmd, query, *automatic.report, rep, hints)
-		}
-		if err := writeSearchDegradation(cmd, automatic); err != nil {
-			return err
-		}
-		if searchJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), lexicalSearchJSON{SearchReport: rep, Hints: hints})
-		}
-		if searchAgent {
-			return writeLexicalSearchAgent(cmd, query, rep, automatic)
-		}
-		return writeSearchReport(cmd, rep, tagName, underPath)
+			if searchAgent {
+				return writeLexicalSearchAgent(cmd, query, rep, automatic)
+			}
+			return writeSearchReport(cmd, rep, tagName, underPath)
+		})(cmd, args)
 	},
 }
 

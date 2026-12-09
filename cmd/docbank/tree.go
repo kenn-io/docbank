@@ -82,36 +82,33 @@ var treeCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		ctx := cmd.Context()
-		root, err := selector.resolve(ctx, c)
-		if err != nil {
-			return err
-		}
-		if root.Kind != "dir" {
-			return fmt.Errorf("%s: %w", raw, store.ErrNotDir)
-		}
-		walker := treeWalker{
-			daemonconn: c, maxDepth: treeDepth, maxEntries: treeMaxEntries,
-			items: []treeEntry{}, omissions: []treeOmission{},
-		}
-		if treeAll {
-			walker.maxDepth, walker.maxEntries = 0, 0
-		}
-		if err := walker.walk(ctx, root.Path, root.ID, 1); err != nil {
-			return err
-		}
-		listing := treeListing{
-			Root: root, Items: walker.items, Truncated: len(walker.omissions) > 0,
-			Omissions: walker.omissions,
-		}
-		if treeJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), listing)
-		}
-		return writeTree(cmd.OutOrStdout(), listing)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			root, err := selector.resolve(ctx, c)
+			if err != nil {
+				return err
+			}
+			if root.Kind != "dir" {
+				return fmt.Errorf("%s: %w", raw, store.ErrNotDir)
+			}
+			walker := treeWalker{
+				daemonconn: c, maxDepth: treeDepth, maxEntries: treeMaxEntries,
+				items: []treeEntry{}, omissions: []treeOmission{},
+			}
+			if treeAll {
+				walker.maxDepth, walker.maxEntries = 0, 0
+			}
+			if err := walker.walk(ctx, root.Path, root.ID, 1); err != nil {
+				return err
+			}
+			listing := treeListing{
+				Root: root, Items: walker.items, Truncated: len(walker.omissions) > 0,
+				Omissions: walker.omissions,
+			}
+			if treeJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), listing)
+			}
+			return writeTree(cmd.OutOrStdout(), listing)
+		})(cmd, args)
 	},
 }
 

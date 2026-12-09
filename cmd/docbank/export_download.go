@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -50,34 +51,32 @@ func downloadNativeExport(cmd *cobra.Command, args []string) (retErr error) {
 			retErr = fmt.Errorf("verified export is already saved at %q: %w", destination, retErr)
 		}
 	}()
-	connection, err := daemonconn.Ensure(cmd.Context())
-	if err != nil {
-		return err
-	}
-	receipt, err := connection.DownloadExportArchiveTo(cmd.Context(), args[0], stage.File)
-	if err != nil {
-		return err
-	}
-	if err := errors.Join(stage.File.Sync(), stage.File.Close()); err != nil {
-		return err
-	}
-	published, err = filepublish.Publish(stage.Path(), destination, exportOverwrite)
-	if err != nil {
-		return err
-	}
-	if err := stage.Cleanup(); err != nil {
-		return err
-	}
-	if exportJSON {
-		return writeCLIJSON(cmd.OutOrStdout(), receipt)
-	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(),
-		"verified export saved to %s · %d bytes · SHA-256 %s\n"+
-			"Run docbank export release %s when the retained archive is no longer needed; "+
-			"release frees its shared job slot.\n",
-		destination, receipt.Size, receipt.SHA256, args[0])
-	if err != nil {
-		return fmt.Errorf("writing export receipt: %w", err)
-	}
-	return nil
+	return oneShot(func(ctx context.Context, connection *daemonconn.Connection) error {
+		receipt, err := connection.DownloadExportArchiveTo(ctx, args[0], stage.File)
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(stage.File.Sync(), stage.File.Close()); err != nil {
+			return err
+		}
+		published, err = filepublish.Publish(stage.Path(), destination, exportOverwrite)
+		if err != nil {
+			return err
+		}
+		if err := stage.Cleanup(); err != nil {
+			return err
+		}
+		if exportJSON {
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(),
+			"verified export saved to %s · %d bytes · SHA-256 %s\n"+
+				"Run docbank export release %s when the retained archive is no longer needed; "+
+				"release frees its shared job slot.\n",
+			destination, receipt.Size, receipt.SHA256, args[0])
+		if err != nil {
+			return fmt.Errorf("writing export receipt: %w", err)
+		}
+		return nil
+	})(cmd, args)
 }

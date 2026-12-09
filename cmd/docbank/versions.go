@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -58,46 +59,36 @@ var versionsListCmd = &cobra.Command{
 		if versionsOffset < 0 {
 			return usageError(errors.New("--offset must not be negative"))
 		}
-		selector, err := parseNodeSelector(args[0])
-		if err != nil {
-			return err
-		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		node, err := selector.resolveIncludingTrash(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		page, err := c.API().ListContentVersions(cmd.Context(), &apiclient.ListContentVersionsRequestOptions{PathParams: &apiclient.ListContentVersionsPath{ID: node.ID}, Query: &apiclient.ListContentVersionsQuery{Limit: new(int64(versionsLimit)), Offset: new(int64(versionsOffset))}})
+		return oneShot(func(ctx context.Context, c nodeIncludingTrashCall) error {
+			page, err := c.API().ListContentVersions(ctx, &apiclient.ListContentVersionsRequestOptions{PathParams: &apiclient.ListContentVersionsPath{ID: c.node.ID}, Query: &apiclient.ListContentVersionsQuery{Limit: new(int64(versionsLimit)), Offset: new(int64(versionsOffset))}})
 
-		if err != nil {
-			return err
-		}
-		if versionsJSON {
-			return writeVersionJSON(cmd.OutOrStdout(), page)
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "VERSION\tNODE REV\tSIZE\tRECORDED\tKIND\tCURRENT")
-		for _, version := range page.Items {
-			current := ""
-			if version.ID == node.CurrentVersionID {
-				current = "yes"
+			if err != nil {
+				return err
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\t%s\n",
-				version.ID, version.NodeRevision, version.Size, version.RecordedAt,
-				version.TransitionKind, current)
-		}
-		if err := w.Flush(); err != nil {
-			return fmt.Errorf("writing content versions: %w", err)
-		}
-		if versionsOffset+len(page.Items) < page.Total {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"showing %d-%d of %d (use --offset to continue)\n",
-				versionsOffset+1, versionsOffset+len(page.Items), page.Total)
-		}
-		return nil
+			if versionsJSON {
+				return writeVersionJSON(cmd.OutOrStdout(), page)
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "VERSION\tNODE REV\tSIZE\tRECORDED\tKIND\tCURRENT")
+			for _, version := range page.Items {
+				current := ""
+				if version.ID == c.node.CurrentVersionID {
+					current = "yes"
+				}
+				_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\t%s\n",
+					version.ID, version.NodeRevision, version.Size, version.RecordedAt,
+					version.TransitionKind, current)
+			}
+			if err := w.Flush(); err != nil {
+				return fmt.Errorf("writing content versions: %w", err)
+			}
+			if versionsOffset+len(page.Items) < page.Total {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"showing %d-%d of %d (use --offset to continue)\n",
+					versionsOffset+1, versionsOffset+len(page.Items), page.Total)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -110,36 +101,34 @@ var versionsShowCmd = &cobra.Command{
 		if err := validateVersionID(args[0]); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		version, err := c.API().GetContentVersion(cmd.Context(), &apiclient.GetContentVersionRequestOptions{PathParams: &apiclient.GetContentVersionPath{VersionID: args[0]}})
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			version, err := c.API().GetContentVersion(ctx, &apiclient.GetContentVersionRequestOptions{PathParams: &apiclient.GetContentVersionPath{VersionID: args[0]}})
 
-		if err != nil {
-			return err
-		}
-		if versionJSON {
-			return writeVersionJSON(cmd.OutOrStdout(), version)
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintf(w, "Version:\t%s\n", version.ID)
-		_, _ = fmt.Fprintf(w, "Node:\t%d\n", version.NodeID)
-		_, _ = fmt.Fprintf(w, "Node revision:\t%d\n", version.NodeRevision)
-		_, _ = fmt.Fprintf(w, "Recorded:\t%s\n", version.RecordedAt)
-		_, _ = fmt.Fprintf(w, "Kind:\t%s\n", version.TransitionKind)
-		_, _ = fmt.Fprintf(w, "Blob:\t%s\n", version.BlobHash)
-		if version.MD5 != "" {
-			_, _ = fmt.Fprintf(w, "MD5:\t%s\n", version.MD5)
-		}
-		_, _ = fmt.Fprintf(w, "Size:\t%d\n", version.Size)
-		if version.MimeType != "" {
-			_, _ = fmt.Fprintf(w, "Media type:\t%s\n", version.MimeType)
-		}
-		if version.SourceVersionID != nil {
-			_, _ = fmt.Fprintf(w, "Source version:\t%s\n", *version.SourceVersionID)
-		}
-		return w.Flush()
+			if err != nil {
+				return err
+			}
+			if versionJSON {
+				return writeVersionJSON(cmd.OutOrStdout(), version)
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+			_, _ = fmt.Fprintf(w, "Version:\t%s\n", version.ID)
+			_, _ = fmt.Fprintf(w, "Node:\t%d\n", version.NodeID)
+			_, _ = fmt.Fprintf(w, "Node revision:\t%d\n", version.NodeRevision)
+			_, _ = fmt.Fprintf(w, "Recorded:\t%s\n", version.RecordedAt)
+			_, _ = fmt.Fprintf(w, "Kind:\t%s\n", version.TransitionKind)
+			_, _ = fmt.Fprintf(w, "Blob:\t%s\n", version.BlobHash)
+			if version.MD5 != "" {
+				_, _ = fmt.Fprintf(w, "MD5:\t%s\n", version.MD5)
+			}
+			_, _ = fmt.Fprintf(w, "Size:\t%d\n", version.Size)
+			if version.MimeType != "" {
+				_, _ = fmt.Fprintf(w, "Media type:\t%s\n", version.MimeType)
+			}
+			if version.SourceVersionID != nil {
+				_, _ = fmt.Fprintf(w, "Source version:\t%s\n", *version.SourceVersionID)
+			}
+			return w.Flush()
+		})(cmd, args)
 	},
 }
 
@@ -152,19 +141,17 @@ var versionsCatCmd = &cobra.Command{
 		if err := validateVersionID(args[0]); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		stream, err := c.VersionContent(cmd.Context(), args[0])
-		if err != nil {
-			return err
-		}
-		defer func() { _ = stream.Close() }()
-		if _, err := stream.CopyVerified(cmd.OutOrStdout()); err != nil {
-			return fmt.Errorf("streaming content version %s: %w", args[0], err)
-		}
-		return nil
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			stream, err := c.VersionContent(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			defer func() { _ = stream.Close() }()
+			if _, err := stream.CopyVerified(cmd.OutOrStdout()); err != nil {
+				return fmt.Errorf("streaming content version %s: %w", args[0], err)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 
@@ -188,29 +175,19 @@ storage repack for dead packed space. The default is a dry run.`,
 		if _, err := api.ParseVersionPruneRequest(request); err != nil {
 			return usageError(err)
 		}
-		selector, err := parseNodeSelector(args[0])
-		if err != nil {
-			return err
-		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		node, err := selector.resolve(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		report, err := c.PruneContentVersions(
-			cmd.Context(), node.ID, node.Revision, request,
-		)
-		if err != nil {
-			return fmt.Errorf("pruning versions of %q: %w", args[0], err)
-		}
-		if pruneJSON {
-			return writeVersionJSON(cmd.OutOrStdout(), report)
-		}
-		writeVersionPruneReport(cmd, report)
-		return nil
+		return oneShot(func(ctx context.Context, c nodeCall) error {
+			report, err := c.PruneContentVersions(
+				ctx, c.node.ID, c.node.Revision, request,
+			)
+			if err != nil {
+				return fmt.Errorf("pruning versions of %q: %w", args[0], err)
+			}
+			if pruneJSON {
+				return writeVersionJSON(cmd.OutOrStdout(), report)
+			}
+			writeVersionPruneReport(cmd, report)
+			return nil
+		})(cmd, args)
 	},
 }
 

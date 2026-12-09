@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"text/tabwriter"
 
@@ -33,35 +34,33 @@ var lsCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		dir, err := selector.resolve(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		kids, err := c.Children(cmd.Context(), dir.ID)
-		if err != nil {
-			return err
-		}
-		if lsJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), directoryListing{
-				Directory: dir,
-				Items:     kids,
-			})
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "SELECTOR\tKIND\tSIZE\tMODIFIED\tNAME")
-		for _, k := range kids {
-			modifiedAt, err := formatHumanTimestamp(k.ModifiedAt)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			dir, err := selector.resolve(ctx, c)
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n",
-				formatNodeSelector(k.ID), k.Kind, k.Size, modifiedAt, k.Name)
-		}
-		return w.Flush()
+			kids, err := c.Children(ctx, dir.ID)
+			if err != nil {
+				return err
+			}
+			if lsJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), directoryListing{
+					Directory: dir,
+					Items:     kids,
+				})
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "SELECTOR\tKIND\tSIZE\tMODIFIED\tNAME")
+			for _, k := range kids {
+				modifiedAt, err := formatHumanTimestamp(k.ModifiedAt)
+				if err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n",
+					formatNodeSelector(k.ID), k.Kind, k.Size, modifiedAt, k.Name)
+			}
+			return w.Flush()
+		})(cmd, args)
 	},
 }
 

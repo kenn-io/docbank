@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 
@@ -30,36 +31,34 @@ and storage repack as separate explicit maintenance steps.`,
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		var n *api.Node
-		if selector.isID() {
-			current, resolveErr := selector.resolve(cmd.Context(), c)
-			if resolveErr != nil {
-				return resolveErr
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			var n *api.Node
+			if selector.isID() {
+				current, resolveErr := selector.resolve(ctx, c)
+				if resolveErr != nil {
+					return resolveErr
+				}
+				n, err = c.API().TrashNode(ctx, &apiclient.TrashNodeRequestOptions{PathParams: &apiclient.TrashNodePath{ID: current.ID}, Header: &apiclient.TrashNodeHeaders{IfMatch: strconv.Quote(strconv.FormatInt(current.Revision, 10))}})
+
+			} else {
+				n, err = c.API().TrashPath(ctx, &apiclient.TrashPathRequestOptions{Body: &apiclient.TrashPathBody{Path: selector.path}})
+
 			}
-			n, err = c.API().TrashNode(cmd.Context(), &apiclient.TrashNodeRequestOptions{PathParams: &apiclient.TrashNodePath{ID: current.ID}, Header: &apiclient.TrashNodeHeaders{IfMatch: strconv.Quote(strconv.FormatInt(current.Revision, 10))}})
-
-		} else {
-			n, err = c.API().TrashPath(cmd.Context(), &apiclient.TrashPathRequestOptions{Body: &apiclient.TrashPathBody{Path: selector.path}})
-
-		}
-		if err != nil {
-			return err
-		}
-		if rmJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), n)
-		}
-		restore := "docbank document restore"
-		if cmd.Annotations[legacyCommandReplacement] != "" {
-			restore = "docbank restore"
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"trashed [%s] %s (restore with: %s %s)\n",
-			formatNodeSelector(n.ID), n.Path, restore, formatNodeSelector(n.ID))
-		return nil
+			if err != nil {
+				return err
+			}
+			if rmJSON {
+				return writeCLIJSON(cmd.OutOrStdout(), n)
+			}
+			restore := "docbank document restore"
+			if cmd.Annotations[legacyCommandReplacement] != "" {
+				restore = "docbank restore"
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+				"trashed [%s] %s (restore with: %s %s)\n",
+				formatNodeSelector(n.ID), n.Path, restore, formatNodeSelector(n.ID))
+			return nil
+		})(cmd, args)
 	},
 }
 

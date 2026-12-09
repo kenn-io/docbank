@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,7 +11,6 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/daemonconn"
 )
 
 var statJSON bool
@@ -25,24 +25,12 @@ commands ask for (JSON field current_version_id).`,
 	Use:     "stat <path-or-id>",
 	Short:   "Inspect one document or directory",
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		selector, err := parseNodeSelector(args[0])
-		if err != nil {
-			return err
-		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		node, err := selector.resolveIncludingTrash(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
+	RunE: oneShot(func(_ context.Context, c nodeIncludingTrashCall) error {
 		if statJSON {
-			return writeCLIJSON(cmd.OutOrStdout(), node)
+			return writeCLIJSON(c.cmd.OutOrStdout(), c.node)
 		}
-		return writeNodeStat(cmd, node)
-	},
+		return writeNodeStat(c.cmd, c.node)
+	}),
 }
 
 func writeNodeStat(cmd *cobra.Command, node api.Node) error {

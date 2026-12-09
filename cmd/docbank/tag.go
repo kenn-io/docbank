@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -45,41 +46,39 @@ var tagListCmd = &cobra.Command{
 	Use:     "list",
 	Short:   "List tag definitions",
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := validateTagPagination(tagListLimit, tagListOffset); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		page, err := c.Tags(cmd.Context(), tagListLimit, tagListOffset)
-		if err != nil {
-			return err
-		}
-		if tagListJSON {
-			return writeTagJSON(cmd.OutOrStdout(), page)
-		}
-		if len(page.Items) == 0 {
-			if page.Total == 0 {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no tags")
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-					"no tags at offset %d (%d total)\n", page.Offset, page.Total)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			page, err := c.Tags(ctx, tagListLimit, tagListOffset)
+			if err != nil {
+				return err
 			}
+			if tagListJSON {
+				return writeTagJSON(cmd.OutOrStdout(), page)
+			}
+			if len(page.Items) == 0 {
+				if page.Total == 0 {
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no tags")
+				} else {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+						"no tags at offset %d (%d total)\n", page.Offset, page.Total)
+				}
+				return nil
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "ID\tNAME\tREVISION\tASSIGNMENTS")
+			for _, tag := range page.Items {
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\n",
+					tag.ID, tag.Name, tag.Revision, tag.AssignmentCount)
+			}
+			if err := w.Flush(); err != nil {
+				return fmt.Errorf("writing tags: %w", err)
+			}
+			writeTagContinuation(cmd.OutOrStdout(), tagListOffset, len(page.Items), page.Total)
 			return nil
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "ID\tNAME\tREVISION\tASSIGNMENTS")
-		for _, tag := range page.Items {
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\n",
-				tag.ID, tag.Name, tag.Revision, tag.AssignmentCount)
-		}
-		if err := w.Flush(); err != nil {
-			return fmt.Errorf("writing tags: %w", err)
-		}
-		writeTagContinuation(cmd.OutOrStdout(), tagListOffset, len(page.Items), page.Total)
-		return nil
+		})(cmd, args)
 	},
 }
 
@@ -88,20 +87,16 @@ var tagShowCmd = &cobra.Command{
 	Use:     "show <name-or-id>",
 	Short:   "Inspect one tag",
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		tag, err := resolveTag(cmd, c, args[0])
+	RunE: oneShot(func(_ context.Context, c daemonCall) error {
+		tag, err := resolveTag(c.cmd, c.Connection, c.args[0])
 		if err != nil {
 			return err
 		}
 		if tagShowJSON {
-			return writeTagJSON(cmd.OutOrStdout(), tag)
+			return writeTagJSON(c.cmd.OutOrStdout(), tag)
 		}
-		return writeTag(cmd.OutOrStdout(), tag)
-	},
+		return writeTag(c.cmd.OutOrStdout(), tag)
+	}),
 }
 
 var tagCreateCmd = &cobra.Command{
@@ -109,21 +104,17 @@ var tagCreateCmd = &cobra.Command{
 	Use:     "create <name>",
 	Short:   "Define a tag with a new stable ID",
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		tag, err := c.CreateTag(cmd.Context(), args[0])
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		tag, err := c.CreateTag(ctx, c.args[0])
 		if err != nil {
 			return err
 		}
 		if tagCreateJSON {
-			return writeTagJSON(cmd.OutOrStdout(), tag)
+			return writeTagJSON(c.cmd.OutOrStdout(), tag)
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "created tag %q (%s)\n", tag.Name, tag.ID)
+		_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "created tag %q (%s)\n", tag.Name, tag.ID)
 		return nil
-	},
+	}),
 }
 
 var tagRenameCmd = &cobra.Command{
@@ -131,26 +122,22 @@ var tagRenameCmd = &cobra.Command{
 	Use:     "rename <name-or-id> <new-name>",
 	Short:   "Rename a tag without changing its stable ID",
 	Args:    cobra.ExactArgs(2),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		current, err := resolveTag(c.cmd, c.Connection, c.args[0])
 		if err != nil {
 			return err
 		}
-		current, err := resolveTag(cmd, c, args[0])
-		if err != nil {
-			return err
-		}
-		tag, err := c.RenameTag(cmd.Context(), current.ID, current.Revision, args[1])
+		tag, err := c.RenameTag(ctx, current.ID, current.Revision, c.args[1])
 		if err != nil {
 			return err
 		}
 		if tagRenameJSON {
-			return writeTagJSON(cmd.OutOrStdout(), tag)
+			return writeTagJSON(c.cmd.OutOrStdout(), tag)
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "renamed tag %q to %q (%s)\n",
+		_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "renamed tag %q to %q (%s)\n",
 			current.Name, tag.Name, tag.ID)
 		return nil
-	},
+	}),
 }
 
 var tagDeleteCmd = &cobra.Command{
@@ -158,26 +145,22 @@ var tagDeleteCmd = &cobra.Command{
 	Use:     "delete <name-or-id>",
 	Short:   "Delete a tag and all of its assignments",
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		tag, err := resolveTag(c.cmd, c.Connection, c.args[0])
 		if err != nil {
 			return err
 		}
-		tag, err := resolveTag(cmd, c, args[0])
-		if err != nil {
-			return err
-		}
-		receipt, err := c.DeleteTag(cmd.Context(), tag.ID, tag.Revision)
+		receipt, err := c.DeleteTag(ctx, tag.ID, tag.Revision)
 		if err != nil {
 			return err
 		}
 		if tagDeleteJSON {
-			return writeTagJSON(cmd.OutOrStdout(), receipt)
+			return writeTagJSON(c.cmd.OutOrStdout(), receipt)
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "deleted tag %q (%s); removed %d assignments\n",
+		_, _ = fmt.Fprintf(c.cmd.OutOrStdout(), "deleted tag %q (%s); removed %d assignments\n",
 			receipt.Tag.Name, receipt.Tag.ID, receipt.RemovedAssignments)
 		return nil
-	},
+	}),
 }
 
 var tagAssignCmd = &cobra.Command{
@@ -209,46 +192,44 @@ var tagNodesCmd = &cobra.Command{
 		if err := validateTagPagination(tagNodesLimit, tagNodesOffset); err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		tag, err := resolveTag(cmd, c, args[0])
-		if err != nil {
-			return err
-		}
-		page, err := c.TaggedNodes(cmd.Context(), tag.ID, tagNodesLimit, tagNodesOffset)
-		if err != nil {
-			return err
-		}
-		if tagNodesJSON {
-			return writeTagJSON(cmd.OutOrStdout(), page)
-		}
-		if len(page.Items) == 0 {
-			if page.Total == 0 {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "no nodes carry tag %q\n", tag.Name)
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-					"no nodes for tag %q at offset %d (%d total)\n",
-					tag.Name, page.Offset, page.Total)
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			tag, err := resolveTag(cmd, c, args[0])
+			if err != nil {
+				return err
 			}
+			page, err := c.TaggedNodes(ctx, tag.ID, tagNodesLimit, tagNodesOffset)
+			if err != nil {
+				return err
+			}
+			if tagNodesJSON {
+				return writeTagJSON(cmd.OutOrStdout(), page)
+			}
+			if len(page.Items) == 0 {
+				if page.Total == 0 {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "no nodes carry tag %q\n", tag.Name)
+				} else {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+						"no nodes for tag %q at offset %d (%d total)\n",
+						tag.Name, page.Offset, page.Total)
+				}
+				return nil
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "SELECTOR\tREVISION\tSTATE\tPATH")
+			for _, item := range page.Items {
+				state, path := "live", item.Path
+				if item.Node.TrashedAt != "" {
+					state, path = "trashed", "-"
+				}
+				_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\n",
+					formatNodeSelector(item.Node.ID), item.Node.Revision, state, path)
+			}
+			if err := w.Flush(); err != nil {
+				return fmt.Errorf("writing tagged nodes: %w", err)
+			}
+			writeTagContinuation(cmd.OutOrStdout(), tagNodesOffset, len(page.Items), page.Total)
 			return nil
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "SELECTOR\tREVISION\tSTATE\tPATH")
-		for _, item := range page.Items {
-			state, path := "live", item.Path
-			if item.Node.TrashedAt != "" {
-				state, path = "trashed", "-"
-			}
-			_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\n",
-				formatNodeSelector(item.Node.ID), item.Node.Revision, state, path)
-		}
-		if err := w.Flush(); err != nil {
-			return fmt.Errorf("writing tagged nodes: %w", err)
-		}
-		writeTagContinuation(cmd.OutOrStdout(), tagNodesOffset, len(page.Items), page.Total)
-		return nil
+		})(cmd, args)
 	},
 }
 
@@ -259,55 +240,53 @@ func changeTagAssignmentCLI(
 	if err != nil {
 		return err
 	}
-	c, err := daemonconn.Ensure(cmd.Context())
-	if err != nil {
-		return err
-	}
-	tag, err := resolveTag(cmd, c, tagSelector)
-	if err != nil {
-		return err
-	}
-	var receipt api.TagAssignmentReceipt
-	if nodeSelector.isID() {
-		node, resolveErr := nodeSelector.resolve(cmd.Context(), c)
-		if resolveErr != nil {
-			return resolveErr
+	return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+		tag, err := resolveTag(cmd, c, tagSelector)
+		if err != nil {
+			return err
 		}
-		if assign {
-			receipt, err = c.AssignTag(
-				cmd.Context(), tag.ID, node.ID, node.Revision,
-			)
+		var receipt api.TagAssignmentReceipt
+		if nodeSelector.isID() {
+			node, resolveErr := nodeSelector.resolve(ctx, c)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			if assign {
+				receipt, err = c.AssignTag(
+					ctx, tag.ID, node.ID, node.Revision,
+				)
+			} else {
+				receipt, err = c.UnassignTag(
+					ctx, tag.ID, node.ID, node.Revision,
+				)
+			}
+		} else if assign {
+			receipt, err = c.AssignTagPath(ctx, tag.ID, nodeSelector.path)
 		} else {
-			receipt, err = c.UnassignTag(
-				cmd.Context(), tag.ID, node.ID, node.Revision,
-			)
+			receipt, err = c.UnassignTagPath(ctx, tag.ID, nodeSelector.path)
 		}
-	} else if assign {
-		receipt, err = c.AssignTagPath(cmd.Context(), tag.ID, nodeSelector.path)
-	} else {
-		receipt, err = c.UnassignTagPath(cmd.Context(), tag.ID, nodeSelector.path)
-	}
-	if err != nil {
-		return err
-	}
-	if jsonOutput {
-		return writeTagJSON(cmd.OutOrStdout(), receipt)
-	}
-	verb := "assigned"
-	preposition := "to"
-	if !assign {
-		verb = "unassigned"
-		preposition = "from"
-	}
-	if !receipt.Changed {
-		verb = "already assigned"
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return writeTagJSON(cmd.OutOrStdout(), receipt)
+		}
+		verb := "assigned"
+		preposition := "to"
 		if !assign {
-			verb = "already unassigned"
+			verb = "unassigned"
+			preposition = "from"
 		}
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s tag %q %s %s (revision %d)\n",
-		verb, receipt.Tag.Name, preposition, receipt.Node.Path, receipt.Node.Revision)
-	return nil
+		if !receipt.Changed {
+			verb = "already assigned"
+			if !assign {
+				verb = "already unassigned"
+			}
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s tag %q %s %s (revision %d)\n",
+			verb, receipt.Tag.Name, preposition, receipt.Node.Path, receipt.Node.Revision)
+		return nil
+	})(cmd, cmd.Flags().Args())
 }
 
 func resolveTag(cmd *cobra.Command, c *daemonconn.Connection, selector string) (api.Tag, error) {

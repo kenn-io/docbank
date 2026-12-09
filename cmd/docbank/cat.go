@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 
@@ -27,38 +28,36 @@ Office files use "docbank rendition window"; for an older version use
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		n, err := selector.resolveIncludingTrash(cmd.Context(), c)
-		if err != nil {
-			reportFailure(cmd, c, "open", err, false)
-			return err
-		}
-		if n.Kind == "dir" {
-			err := fmt.Errorf("%q: %w", args[0], store.ErrNotFile)
-			reportFailure(cmd, c, "open", err, false)
-			return err
-		}
-		// Read the immutable version selected by Stat. A concurrent replacement
-		// may advance the node, but it cannot make this stream silently switch
-		// to different bytes.
-		rc, err := c.VersionContent(cmd.Context(), n.CurrentVersionID)
-		if err != nil {
-			reportFailure(cmd, c, "open", err, false)
-			return err
-		}
-		defer func() { _ = rc.Close() }()
-		output := &catOutput{Writer: cmd.OutOrStdout()}
-		if _, err := rc.CopyVerified(output); err != nil {
-			if !isClosedOutputPipe(output.err) {
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			n, err := selector.resolveIncludingTrash(ctx, c)
+			if err != nil {
 				reportFailure(cmd, c, "open", err, false)
+				return err
 			}
-			return fmt.Errorf("streaming %q: %w", args[0], err)
-		}
-		reportAction(cmd, c, "document_opened", "", "", false)
-		return nil
+			if n.Kind == "dir" {
+				err := fmt.Errorf("%q: %w", args[0], store.ErrNotFile)
+				reportFailure(cmd, c, "open", err, false)
+				return err
+			}
+			// Read the immutable version selected by Stat. A concurrent replacement
+			// may advance the node, but it cannot make this stream silently switch
+			// to different bytes.
+			rc, err := c.VersionContent(ctx, n.CurrentVersionID)
+			if err != nil {
+				reportFailure(cmd, c, "open", err, false)
+				return err
+			}
+			defer func() { _ = rc.Close() }()
+			output := &catOutput{Writer: cmd.OutOrStdout()}
+			if _, err := rc.CopyVerified(output); err != nil {
+				if !isClosedOutputPipe(output.err) {
+					reportFailure(cmd, c, "open", err, false)
+				}
+				return fmt.Errorf("streaming %q: %w", args[0], err)
+			}
+			reportAction(cmd, c, "document_opened", "", "", false)
+			return nil
+		})(cmd, args)
 	},
 }
 

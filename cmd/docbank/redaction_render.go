@@ -47,23 +47,20 @@ func newRedactionRenderCommand() *cobra.Command {
 			if inside {
 				return usageError(errors.New("redaction destination must be outside the Docbank data directory"))
 			}
-			connection, err := daemonconn.Ensure(cmd.Context())
-			if err != nil {
+			return oneShot(func(_ context.Context, connection *daemonconn.Connection) error {
+				request := processing.RedactionRenderRequest{Preparation: inputs.Preparation, Masks: inputs.Masks, ReviewSHA256: review.SHA256}
+				if allocation != "" {
+					request.AllocationID = uuid.MustParse(allocation)
+				}
+				err := redactionCLIError(publishRedaction(cmd, destination, overwrite, asJSON, func(ctx context.Context, file *os.File) (processing.RedactionArchive, error) {
+					return connection.RenderNativePDFTo(ctx, request, file)
+				}))
+				code, _ := daemonconn.ProblemCode(err)
+				if err != nil && allocation != "" && code != "redaction_review_changed" && code != "redaction_verifier_version" && code != "not_found" {
+					return fmt.Errorf("numbered render for allocation %s failed; retry with the same allocation and review: %w", allocation, err)
+				}
 				return err
-			}
-			defer func() { _ = connection.Close() }()
-			request := processing.RedactionRenderRequest{Preparation: inputs.Preparation, Masks: inputs.Masks, ReviewSHA256: review.SHA256}
-			if allocation != "" {
-				request.AllocationID = uuid.MustParse(allocation)
-			}
-			err = redactionCLIError(publishRedaction(cmd, destination, overwrite, asJSON, func(ctx context.Context, file *os.File) (processing.RedactionArchive, error) {
-				return connection.RenderNativePDFTo(ctx, request, file)
-			}))
-			code, _ := daemonconn.ProblemCode(err)
-			if err != nil && allocation != "" && code != "redaction_review_changed" && code != "redaction_verifier_version" && code != "not_found" {
-				return fmt.Errorf("numbered render for allocation %s failed; retry with the same allocation and review: %w", allocation, err)
-			}
-			return err
+			})(cmd, args)
 		}}
 	cmd.Flags().StringVar(&allocation, "allocation", "", "reserved numbered delivery UUID; retries reuse its retained result")
 	cmd.Flags().BoolVar(&overwrite, "overwrite", false, "replace an existing output file")

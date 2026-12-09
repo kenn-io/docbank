@@ -94,40 +94,38 @@ var putCmd = &cobra.Command{
 		// Keep the potentially long local pass outside the daemon lifecycle.
 		// Inspect the target only when the upload is ready to begin so an idle
 		// daemon cannot disappear while the source is being hashed.
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		target, err := targetSelector.resolve(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		if target.Kind != "file" {
-			return fmt.Errorf("%q: %w", args[1], store.ErrNotFile)
-		}
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			target, err := targetSelector.resolve(ctx, c)
+			if err != nil {
+				return err
+			}
+			if target.Kind != "file" {
+				return fmt.Errorf("%q: %w", args[1], store.ErrNotFile)
+			}
 
-		uploadReader := newPutProgressReader(cmd.Context(), source, size, "upload", renderer, putJSON)
-		receipt, err := c.ReplaceContent(cmd.Context(), target.ID, target.Revision, mimeType,
-			hex.EncodeToString(hash.Sum(nil)), size, uploadReader)
-		if err != nil {
-			return fmt.Errorf("replacing %q: %w", args[1], err)
-		}
-		uploadReader.finish()
-		if putJSON {
-			enc := jsontext.NewEncoder(cmd.OutOrStdout())
-			if err := json.MarshalEncode(enc, receipt); err != nil {
+			uploadReader := newPutProgressReader(ctx, source, size, "upload", renderer, putJSON)
+			receipt, err := c.ReplaceContent(ctx, target.ID, target.Revision, mimeType,
+				hex.EncodeToString(hash.Sum(nil)), size, uploadReader)
+			if err != nil {
+				return fmt.Errorf("replacing %q: %w", args[1], err)
+			}
+			uploadReader.finish()
+			if putJSON {
+				enc := jsontext.NewEncoder(cmd.OutOrStdout())
+				if err := json.MarshalEncode(enc, receipt); err != nil {
+					return fmt.Errorf("writing replacement receipt: %w", err)
+				}
+				return nil
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(),
+				"updated %s to version %s (revision %d, %s, sha256 %s)\n",
+				target.Path, receipt.Version.ID, receipt.Node.Revision,
+				formatBackupBytes(receipt.ComputedSize), receipt.ComputedHash)
+			if err != nil {
 				return fmt.Errorf("writing replacement receipt: %w", err)
 			}
 			return nil
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(),
-			"updated %s to version %s (revision %d, %s, sha256 %s)\n",
-			target.Path, receipt.Version.ID, receipt.Node.Revision,
-			formatBackupBytes(receipt.ComputedSize), receipt.ComputedHash)
-		if err != nil {
-			return fmt.Errorf("writing replacement receipt: %w", err)
-		}
-		return nil
+		})(cmd, args)
 	},
 }
 

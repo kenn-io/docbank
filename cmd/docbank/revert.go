@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -27,34 +28,32 @@ var revertCmd = &cobra.Command{
 			return usageError(fmt.Errorf(
 				"reversion source %q must be a canonical UUIDv4", args[1]))
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
-		target, err := selector.resolve(cmd.Context(), c)
-		if err != nil {
-			return err
-		}
-		if target.Kind != "file" {
-			return fmt.Errorf("%q: %w", args[0], store.ErrNotFile)
-		}
-		receipt, err := c.RevertContent(
-			cmd.Context(), target.ID, target.Revision, args[1],
-		)
-		if err != nil {
-			return fmt.Errorf("reverting %q: %w", args[0], err)
-		}
-		if revertJSON {
-			return writeVersionJSON(cmd.OutOrStdout(), receipt)
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(),
-			"reverted %s to source version %s as new version %s (revision %d, %s, sha256 %s)\n",
-			target.Path, receipt.SourceVersion.ID, receipt.Version.ID, receipt.Node.Revision,
-			formatBackupBytes(receipt.Version.Size), receipt.Version.BlobHash)
-		if err != nil {
-			return fmt.Errorf("writing reversion receipt: %w", err)
-		}
-		return nil
+		return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+			target, err := selector.resolve(ctx, c)
+			if err != nil {
+				return err
+			}
+			if target.Kind != "file" {
+				return fmt.Errorf("%q: %w", args[0], store.ErrNotFile)
+			}
+			receipt, err := c.RevertContent(
+				ctx, target.ID, target.Revision, args[1],
+			)
+			if err != nil {
+				return fmt.Errorf("reverting %q: %w", args[0], err)
+			}
+			if revertJSON {
+				return writeVersionJSON(cmd.OutOrStdout(), receipt)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(),
+				"reverted %s to source version %s as new version %s (revision %d, %s, sha256 %s)\n",
+				target.Path, receipt.SourceVersion.ID, receipt.Version.ID, receipt.Node.Revision,
+				formatBackupBytes(receipt.Version.Size), receipt.Version.BlobHash)
+			if err != nil {
+				return fmt.Errorf("writing reversion receipt: %w", err)
+			}
+			return nil
+		})(cmd, args)
 	},
 }
 

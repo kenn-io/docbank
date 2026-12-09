@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -29,17 +30,13 @@ The repository path stays in config.toml. Output: JSON.`,
 var backupScheduleShowCmd = &cobra.Command{
 	Use: "show", Short: "Show overrides and the schedule in force", Args: cobra.NoArgs,
 	Example: `  docbank backup schedule show`,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
+	RunE: oneShot(func(ctx context.Context, c daemonCall) error {
+		schedule, err := c.BackupSchedule(ctx)
 		if err != nil {
 			return err
 		}
-		schedule, err := c.BackupSchedule(cmd.Context())
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), schedule)
-	},
+		return writeCLIJSON(c.cmd.OutOrStdout(), schedule)
+	}),
 }
 
 var backupScheduleSetCmd = &cobra.Command{
@@ -96,28 +93,26 @@ func writeBackupSchedule(cmd *cobra.Command, request api.SetBackupScheduleReques
 	if explicit && backupScheduleRevision < 1 {
 		return usageError(errors.New("--revision must be a positive integer"))
 	}
-	c, err := daemonconn.Ensure(cmd.Context())
-	if err != nil {
-		return err
-	}
-	for attempt := 0; ; attempt++ {
-		revision := backupScheduleRevision
-		if !explicit {
-			current, err := c.BackupSchedule(cmd.Context())
+	return oneShot(func(ctx context.Context, c *daemonconn.Connection) error {
+		for attempt := 0; ; attempt++ {
+			revision := backupScheduleRevision
+			if !explicit {
+				current, err := c.BackupSchedule(ctx)
+				if err != nil {
+					return err
+				}
+				revision = current.Revision
+			}
+			schedule, err := c.SetBackupSchedule(ctx, revision, request)
+			if !explicit && attempt == 0 && errors.Is(err, store.ErrStaleRevision) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
-			revision = current.Revision
+			return writeCLIJSON(cmd.OutOrStdout(), schedule)
 		}
-		schedule, err := c.SetBackupSchedule(cmd.Context(), revision, request)
-		if !explicit && attempt == 0 && errors.Is(err, store.ErrStaleRevision) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		return writeCLIJSON(cmd.OutOrStdout(), schedule)
-	}
+	})(cmd, cmd.Flags().Args())
 }
 
 func init() {
