@@ -220,7 +220,7 @@ func TestPhotoStackGroupRouteBoundsExplicitIDs(t *testing.T) {
 	// The route enforces its body bound at that price: 50 IDs fit a bound sized
 	// for 50, and a 51st does not.
 	const smallIDs = 50
-	limit := smallIDs*perID + 64
+	limit := smallIDs*perID + 24 // the request framing, `{"asset_ids":[]}`, is 16
 	ts, _ := newTestServer(t, func(d *api.Deps) { d.PhotoGroupBodyBytes = limit })
 	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	res, body := do(t, ts, http.MethodPost, "/api/v1/photos/stacks/group", browser, map[string]any{"asset_ids": ids(smallIDs)})
