@@ -416,6 +416,20 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+      - name: Qualify similar documents in Chromium
+        run: make similar-documents-browser-test
+
+      - name: Upload Playwright similar-documents results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: playwright-similar-documents-attempt-${{ github.run_attempt }}
+          path: |
+            frontend/test-results/playwright/similar-documents.json
+            bin/similar-documents-proof/
+          retention-days: 14
+          if-no-files-found: ignore
+
   test:
     needs: changes
     if: &go-changed ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
