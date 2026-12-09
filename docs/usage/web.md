@@ -1445,7 +1445,8 @@ dedicated browser origin disappear when that daemon stops. Run `docbank web`
 again to create a fresh origin and session against the ownership-proven daemon.
 
 Closing the browser tab does not stop the daemon or revoke other sessions. If
-you want the current tab to lose access right away, use the lock button. To
+you want the current tab to lose access right away, use the lock button in a
+`docbank web` tab, or close the embedded view in a host app. To
 stop the daemon, run `docbank daemon stop`; all browser sessions end when the
 daemon stops.
 

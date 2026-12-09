@@ -79,14 +79,7 @@ it("offers no Lock web session in a host-embedded tab signed in by a fragment se
 
 it("keeps Lock web session in a themed host that does not mark an embedded view", async () => {
   vi.unstubAllGlobals();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
+  stubResizeObserver();
   vi.stubGlobal("__KIT_UI_HOST_THEME__", "quiet");
   history.replaceState(null, "", "/#web_session=synthetic&web_upload_secret=proof");
   render(App);
@@ -96,14 +89,7 @@ it("keeps Lock web session in a themed host that does not mark an embedded view"
 
 it("keeps Lock web session on the hosted vault page outside a marked host view", async () => {
   vi.unstubAllGlobals();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
+  stubResizeObserver();
   history.replaceState(
     null,
     "",
