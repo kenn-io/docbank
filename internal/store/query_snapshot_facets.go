@@ -804,9 +804,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	// The set legs and the others spend separate budgets, so an over-budget set
-	// leaves the other facets available.
-	var bytes, setBytes, projected, setProjected int64
+	var bytes, projected int64
 	var group int64
 	for rows.Next() {
 		group++
@@ -855,14 +853,14 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		case "totals":
 			set := observations[compiledSetField]
 			set.total, set.missing = count, missing
-			setProjected += missing
-			setBytes += 36 * missing
+			projected += missing
+			bytes += 36 * missing
 		case "set":
 			set := observations[compiledSetField]
 			set.counts[setID] += count
 			set.preferLabel(compiledSetField, setID, setName)
-			setProjected += count
-			setBytes += count * int64(36+len(setID)+len(setName))
+			projected += count
+			bytes += count * int64(36+len(setID)+len(setName))
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -871,25 +869,22 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	// Charge the asset ID once, even when two legs read the same assets.
-	var assets int64
-	for dimension, observation := range observations {
-		if dimension != compiledSetField {
+	if !slices.Contains(dimensions, compiledSetField) {
+		// Charge the asset ID once, even when two legs read the same assets.
+		var assets int64
+		for _, observation := range observations {
 			assets = max(assets, observation.total)
 		}
+		bytes += 36 * assets
+		projected = assets
 	}
-	bytes += 36 * assets
-	projected = assets
+	exceeded := projected > options.FacetMemberLimit || bytes > options.MaxSerializedBytes
 	result := make([]SnapshotFacet, 0, len(dimensions))
 	for _, dimension := range dimensions {
 		observation := observations[dimension]
-		spent, memberCount := bytes, projected
-		if dimension == compiledSetField {
-			spent, memberCount = setBytes, setProjected
-		}
-		if memberCount > options.FacetMemberLimit || spent > options.MaxSerializedBytes || observation.limited {
+		if exceeded || observation.limited {
 			reason := "member_budget_exceeded"
-			if spent > options.MaxSerializedBytes {
+			if bytes > options.MaxSerializedBytes {
 				reason = "byte_budget_exceeded"
 			}
 			result = append(result, unavailableSnapshotFacet(dimension, reason))
