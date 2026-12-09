@@ -91,8 +91,8 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 		}
 	}
 	// Explorer's "Copy as path" wraps the folder in quotes.
-	if quoted := strings.TrimSpace(value.Source); len(quoted) >= 2 && quoted[0] == '"' && quoted[len(quoted)-1] == '"' {
-		value.Source = quoted[1 : len(quoted)-1]
+	if s := strings.TrimSpace(value.Source); strings.Count(s, `"`) == 2 && strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) {
+		value.Source = s[1 : len(s)-1]
 	}
 	if action == "update" {
 		// Settings displays resolved paths, but an unchanged source should keep

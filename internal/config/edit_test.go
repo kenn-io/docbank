@@ -219,6 +219,11 @@ func TestWatchSettingsQuotedSource(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, source, parsed.Watches[0].Source)
 
+	// A multi-select paste is not one folder and must not save as one source.
+	edit.Source = "\"" + source + "\" \"" + source + "2\""
+	_, _, err = PrepareWatchSettings(root, "add", "multi", edit)
+	require.Error(t, err)
+
 	if runtime.GOOS == "windows" {
 		return // Windows drops trailing spaces from path names.
 	}
