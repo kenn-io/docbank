@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -218,6 +219,9 @@ func TestWatchSettingsQuotedSource(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, source, parsed.Watches[0].Source)
 
+	if runtime.GOOS == "windows" {
+		return // Windows drops trailing spaces from path names.
+	}
 	spaced := filepath.Join(t.TempDir(), "trailing") + " "
 	edit.Source = spaced
 	_, cfg, err = PrepareWatchSettings(root, "add", "trailing", edit)
