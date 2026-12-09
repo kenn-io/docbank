@@ -1569,20 +1569,49 @@ type LexicalGenerationRoot struct {
 type LexicalGenerationLease struct {
 	Generation LexicalGeneration
 	store      *Store
+	snapshot   bool
 	released   bool
 }
 
-// lexicalGenerationReaders tracks live reader leases per store. The mutex
-// guards only the map and is held briefly, never while waiting on SQLite.
-// Ordering against collection comes from the store transaction: a standalone lease
-// is pinned inside a write transaction, so it serializes with the
-// publication or purge that snapshots pins and deletes generations, and a
-// read-bound lease is pinned inside the read snapshot it serves.
+type lexicalReaderState struct {
+	readers    map[string]int // Active reader leases (AcquireLexicalGeneration, in-flight reads).
+	snapshots  map[string]int // Cached query snapshot leases; yield to explicit PurgeDerivatives.
+	collectors map[*sql.Tx]struct{}
+}
+
+// lexicalGenerationReaders tracks live reader leases, cached snapshot leases,
+// and in-flight collection transactions per store. The mutex guards only these
+// maps and is held briefly, never while waiting on SQLite. Ordering against
+// collection comes from three paths: a standalone lease is pinned inside a
+// storage write transaction, a request-scoped read-bound lease is pinned inside
+// the read snapshot it serves, and a retained snapshot lease tracks whether any
+// collector overlapped its read-to-pin window and confirms retention under a
+// serialized read transaction when one did. Cached snapshot leases block
+// routine supersession and GC but yield to explicit derivative purges.
 var lexicalGenerationReaders = struct {
 	sync.Mutex
 
-	stores map[*Store]map[string]int
-}{stores: make(map[*Store]map[string]int)}
+	stores map[*Store]*lexicalReaderState
+}{stores: make(map[*Store]*lexicalReaderState)}
+
+func lexicalReaderStateLocked(s *Store) *lexicalReaderState {
+	state := lexicalGenerationReaders.stores[s]
+	if state == nil {
+		state = &lexicalReaderState{
+			readers:    make(map[string]int),
+			snapshots:  make(map[string]int),
+			collectors: make(map[*sql.Tx]struct{}),
+		}
+		lexicalGenerationReaders.stores[s] = state
+	}
+	return state
+}
+
+func pruneLexicalReaderStateLocked(s *Store, state *lexicalReaderState) {
+	if state != nil && len(state.readers) == 0 && len(state.snapshots) == 0 && len(state.collectors) == 0 {
+		delete(lexicalGenerationReaders.stores, s)
+	}
+}
 
 // RecordRenditionBlob grants catalog authority to one verified Docbank blob
 // receipt without creating a document version or conferring visibility.
@@ -2027,7 +2056,7 @@ func (s *Store) collectSupersededLexicalGenerationsTx(
 	if err != nil {
 		return 0, err
 	}
-	pinned := s.pinnedLexicalGenerationIDs()
+	pinned := s.beginLexicalCollection(tx, true)
 	removed := 0
 	for _, generationID := range candidates {
 		if removed == lexicalCollectionBatch {
@@ -2044,16 +2073,69 @@ func (s *Store) collectSupersededLexicalGenerationsTx(
 	return removed, nil
 }
 
-func (s *Store) pinnedLexicalGenerationIDs() map[string]struct{} {
+func (s *Store) beginLexicalCollection(tx *sql.Tx, includeSnapshots bool) map[string]struct{} {
 	lexicalGenerationReaders.Lock()
 	defer lexicalGenerationReaders.Unlock()
-	pinned := make(map[string]struct{})
-	for generationID, readers := range lexicalGenerationReaders.stores[s] {
+	state := lexicalReaderStateLocked(s)
+	if _, active := state.collectors[tx]; !active {
+		state.collectors[tx] = struct{}{}
+		s.activeLexicalCollectors.Add(1)
+	}
+	s.lexicalCollectSeq++
+	return pinnedLexicalGenerationIDsLocked(state, includeSnapshots)
+}
+
+func pinnedLexicalGenerationIDsLocked(state *lexicalReaderState, includeSnapshots bool) map[string]struct{} {
+	pinned := make(map[string]struct{}, len(state.readers)+len(state.snapshots))
+	for generationID, readers := range state.readers {
 		if readers > 0 {
 			pinned[generationID] = struct{}{}
 		}
 	}
+	if includeSnapshots {
+		for generationID, snapshots := range state.snapshots {
+			if snapshots > 0 {
+				pinned[generationID] = struct{}{}
+			}
+		}
+	}
 	return pinned
+}
+
+func (s *Store) finishLexicalCollection(tx *sql.Tx) {
+	if s.activeLexicalCollectors.Load() == 0 {
+		return
+	}
+	lexicalGenerationReaders.Lock()
+	defer lexicalGenerationReaders.Unlock()
+	state := lexicalGenerationReaders.stores[s]
+	if state == nil {
+		return
+	}
+	if _, active := state.collectors[tx]; !active {
+		return
+	}
+	delete(state.collectors, tx)
+	s.activeLexicalCollectors.Add(-1)
+	s.lexicalCollectSeq++
+	pruneLexicalReaderStateLocked(s, state)
+}
+
+func (s *Store) lexicalCollectionState() (bool, uint64) {
+	lexicalGenerationReaders.Lock()
+	defer lexicalGenerationReaders.Unlock()
+	state := lexicalGenerationReaders.stores[s]
+	return state != nil && len(state.collectors) > 0, s.lexicalCollectSeq
+}
+
+func (s *Store) pinnedLexicalGenerationIDs() map[string]struct{} {
+	lexicalGenerationReaders.Lock()
+	defer lexicalGenerationReaders.Unlock()
+	state := lexicalGenerationReaders.stores[s]
+	if state == nil {
+		return make(map[string]struct{})
+	}
+	return pinnedLexicalGenerationIDsLocked(state, true)
 }
 
 func readLexicalManifestRowsTx(
@@ -2323,6 +2405,19 @@ func (s *Store) AcquireLexicalGeneration(ctx context.Context) (*LexicalGeneratio
 	return lease, nil
 }
 
+func (s *Store) pinLexicalGeneration(generation LexicalGeneration, snapshot bool) (*LexicalGenerationLease, bool, uint64) {
+	lexicalGenerationReaders.Lock()
+	defer lexicalGenerationReaders.Unlock()
+	state := lexicalReaderStateLocked(s)
+	if snapshot {
+		state.snapshots[generation.ID]++
+	} else {
+		state.readers[generation.ID]++
+	}
+	return &LexicalGenerationLease{Generation: generation, store: s, snapshot: snapshot},
+		len(state.collectors) > 0, s.lexicalCollectSeq
+}
+
 func (s *Store) acquireLexicalGeneration(
 	ctx context.Context, queryer rowQuerier,
 ) (*LexicalGenerationLease, error) {
@@ -2330,23 +2425,24 @@ func (s *Store) acquireLexicalGeneration(
 	if err != nil {
 		return nil, err
 	}
-	lexicalGenerationReaders.Lock()
-	defer lexicalGenerationReaders.Unlock()
-	readers := lexicalGenerationReaders.stores[s]
-	if readers == nil {
-		readers = make(map[string]int)
-		lexicalGenerationReaders.stores[s] = readers
-	}
-	readers[generation.ID]++
-	return &LexicalGenerationLease{Generation: generation, store: s}, nil
+	lease, _, _ := s.pinLexicalGeneration(generation, false)
+	return lease, nil
 }
 
 func (s *Store) withLexicalGenerationRead(
 	ctx context.Context, fn func(queryer metadataQuerier, generation LexicalGeneration) error,
-) (retErr error) {
+) error {
+	_, _, err := s.withLexicalGenerationReadLease(ctx, false, fn)
+	return err
+}
+
+func (s *Store) withLexicalGenerationReadLease(
+	ctx context.Context, retainLease bool,
+	fn func(queryer metadataQuerier, generation LexicalGeneration) error,
+) (retLease *LexicalGenerationLease, needsConfirm bool, retErr error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("acquiring lexical generation connection: %w", err)
+		return nil, false, fmt.Errorf("acquiring lexical generation connection: %w", err)
 	}
 	active := false
 	var lease *LexicalGenerationLease
@@ -2356,44 +2452,71 @@ func (s *Store) withLexicalGenerationRead(
 			_, err := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 			retErr = errors.Join(retErr, err)
 		}
-		if lease != nil {
-			retErr = errors.Join(retErr, lease.Release())
-		}
 		retErr = errors.Join(retErr, conn.Close())
+		if lease != nil && (retLease == nil || retErr != nil) {
+			retErr = errors.Join(retErr, lease.Release())
+			retLease = nil
+			needsConfirm = false
+		}
 	}()
+	var activeBefore bool
+	var seqBefore uint64
+	if retainLease {
+		activeBefore, seqBefore = s.lexicalCollectionState()
+	}
 	begin := "BEGIN DEFERRED"
 	if s.postgresSchema != "" {
 		begin = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
 	}
 	if _, err := conn.ExecContext(ctx, begin); err != nil {
-		return fmt.Errorf("starting lexical generation read: %w", err)
+		return nil, false, fmt.Errorf("starting lexical generation read: %w", err)
 	}
 	active = true
-	lease, err = s.acquireLexicalGeneration(ctx, conn)
+	generation, err := readActiveLexicalGeneration(ctx, conn)
 	if errors.Is(err, ErrNotFound) {
 		generationID, generationErr := collectionGenerationTx(ctx, conn)
 		if generationErr != nil {
-			return generationErr
+			return nil, false, generationErr
 		}
 		if generationID != "" {
-			return errors.New("lexical generation changed inside one read snapshot")
+			return nil, false, errors.New("lexical generation changed inside one read snapshot")
 		}
-		lease = nil
 	} else if err != nil {
-		return err
-	}
-	var generation LexicalGeneration
-	if lease != nil {
-		generation = lease.Generation
+		return nil, false, err
+	} else {
+		if retainLease && s.beforeLexicalPinHook != nil {
+			s.beforeLexicalPinHook()
+		}
+		var activeAfter bool
+		var seqAfter uint64
+		lease, activeAfter, seqAfter = s.pinLexicalGeneration(generation, retainLease)
+		needsConfirm = retainLease && (activeBefore || activeAfter || seqBefore != seqAfter)
 	}
 	if err := fn(conn, generation); err != nil {
-		return err
+		return nil, false, err
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return fmt.Errorf("committing lexical generation read: %w", err)
+		return nil, false, fmt.Errorf("committing lexical generation read: %w", err)
 	}
 	active = false
-	return nil
+	if retainLease {
+		retLease = lease
+	}
+	return retLease, needsConfirm, nil
+}
+
+// confirmLexicalGenerationRetained serializes against storage writers after a
+// read-bound lease is pinned in memory, proving the generation still exists and
+// therefore cannot be collected until the caller releases its lease.
+func (s *Store) confirmLexicalGenerationRetained(ctx context.Context, generationID string) (bool, error) {
+	var exists bool
+	err := s.withSerializedReadTx(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx,
+			`SELECT EXISTS(SELECT 1 FROM rendition_lexical_generations WHERE generation_id=$1)`,
+			generationID,
+		).Scan(&exists)
+	})
+	return exists, err
 }
 
 // Release removes this lease's generation root. Repeated release is safe.
@@ -2407,26 +2530,41 @@ func (l *LexicalGenerationLease) Release() error {
 		return nil
 	}
 	l.released = true
-	readers := lexicalGenerationReaders.stores[l.store]
-	readers[l.Generation.ID]--
-	if readers[l.Generation.ID] == 0 {
-		delete(readers, l.Generation.ID)
+	state := lexicalGenerationReaders.stores[l.store]
+	if state == nil {
+		return nil
 	}
-	if len(readers) == 0 {
-		delete(lexicalGenerationReaders.stores, l.store)
+	counts := state.readers
+	if l.snapshot {
+		counts = state.snapshots
 	}
+	counts[l.Generation.ID]--
+	if counts[l.Generation.ID] == 0 {
+		delete(counts, l.Generation.ID)
+	}
+	pruneLexicalReaderStateLocked(l.store, state)
 	return nil
 }
 
 // LeasedLexicalGenerationRoots returns a deterministic snapshot of exact
-// generations pinned by this store's current readers.
+// generations pinned by this store's current readers and cached snapshots.
 func (s *Store) LeasedLexicalGenerationRoots() []LexicalGenerationRoot {
 	lexicalGenerationReaders.Lock()
 	defer lexicalGenerationReaders.Unlock()
 
-	readers := lexicalGenerationReaders.stores[s]
-	roots := make([]LexicalGenerationRoot, 0, len(readers))
-	for generationID, readerCount := range readers {
+	state := lexicalGenerationReaders.stores[s]
+	if state == nil {
+		return nil
+	}
+	combined := make(map[string]int, len(state.readers)+len(state.snapshots))
+	for generationID, readerCount := range state.readers {
+		combined[generationID] += readerCount
+	}
+	for generationID, snapshotCount := range state.snapshots {
+		combined[generationID] += snapshotCount
+	}
+	roots := make([]LexicalGenerationRoot, 0, len(combined))
+	for generationID, readerCount := range combined {
 		roots = append(roots, LexicalGenerationRoot{
 			GenerationID: generationID,
 			ReaderCount:  readerCount,

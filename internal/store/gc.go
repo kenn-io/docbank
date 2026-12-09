@@ -562,7 +562,7 @@ func (s *Store) PurgeDerivatives(
 			generation.headed = false
 		}
 
-		pinned := s.pinnedLexicalGenerationIDs()
+		pinned := s.beginLexicalCollection(tx, collectGarbage)
 		for _, generation := range generations {
 			if !collectGarbage && !generation.targetsExcluded {
 				continue

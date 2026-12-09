@@ -2924,6 +2924,10 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t, newPostgresQueryStore)
 		}},
+		{"DocumentSnapshotLexicalGenerationPinning", func(t *testing.T) { t.Helper(); checkQuerySnapshotLexicalGenerationPinning(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkQuerySnapshotLexicalGenerationPinning(t, newPostgresQueryStore)
+		}},
 		{"DocumentSnapshotSavedFacets", func(t *testing.T) { t.Helper(); checkDocumentSnapshotSavedFacets(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentSnapshotSavedFacets(t, newPostgresQueryStore) }},
 		{"DocumentSnapshotLexicalTerms", func(t *testing.T) { t.Helper(); checkDocumentSnapshotLexicalTerms(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentSnapshotLexicalTerms(t, newPostgresQueryStore) }},
 		{"DocumentSnapshotLexicalNUL", nil, checkDocumentSnapshotLexicalNULPostgres},
