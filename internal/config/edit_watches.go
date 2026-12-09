@@ -90,6 +90,10 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 			}
 		}
 	}
+	// Explorer's "Copy as path" wraps the folder in quotes.
+	if n := len(value.Source); n >= 2 && value.Source[0] == '"' && value.Source[n-1] == '"' {
+		value.Source = value.Source[1 : n-1]
+	}
 	if action == "update" {
 		// Settings displays resolved paths, but an unchanged source should keep
 		// the portable spelling from the file.

@@ -192,10 +192,29 @@ func TestWatchSettingsPreservePortableSource(t *testing.T) {
 	require.Equal(t, "~/imports", parsed.Watches[0].Source)
 	require.Equal(t, filepath.Join(home, "imports"), cfg.Watches[0].Source)
 	require.NoError(t, PublishWindowSettings(root, candidate))
+	edit.Source = `"` + filepath.Join(home, "imports") + `"`
+	candidate, _, err = PrepareWatchSettings(root, "update", "inbox", edit)
+	require.NoError(t, err)
+	parsed, err = parseBytes(root, candidate)
+	require.NoError(t, err)
+	require.Equal(t, "~/imports", parsed.Watches[0].Source)
 	edit.Source = filepath.Join(home, "other")
 	candidate, _, err = PrepareWatchSettings(root, "update", "inbox", edit)
 	require.NoError(t, err)
 	parsed, err = parseBytes(root, candidate)
 	require.NoError(t, err)
 	require.Equal(t, edit.Source, parsed.Watches[0].Source)
+}
+
+func TestWatchSettingsQuotedSource(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), nil, 0o600))
+	source := filepath.Join(t.TempDir(), "my scans")
+	edit := WatchSettings{Source: `"` + source + `"`, Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
+	candidate, cfg, err := PrepareWatchSettings(root, "add", "scans", edit)
+	require.NoError(t, err)
+	require.Equal(t, source, cfg.Watches[0].Source)
+	parsed, err := parseBytes(root, candidate)
+	require.NoError(t, err)
+	require.Equal(t, source, parsed.Watches[0].Source)
 }
