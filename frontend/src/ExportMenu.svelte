@@ -15,10 +15,9 @@
 
 <Menu align="end">
   <MenuTrigger ariaLabel="Export"
-    ><DownloadIcon size="14" aria-hidden="true" />Export<ChevronDownIcon
-      size="14"
-      aria-hidden="true"
-    /></MenuTrigger
+    ><DownloadIcon size="14" aria-hidden="true" /><span class="export-label"
+      ><span class="export-label-text">Export</span></span
+    ><ChevronDownIcon size="14" aria-hidden="true" /></MenuTrigger
   >
   <MenuContent ariaLabel="Export">
     <div class="export-options">
@@ -41,6 +40,18 @@
 </Menu>
 
 <style>
+  /* Matches kit-ui Button's label box so this text sits on the same baseline
+   * as the Advanced button beside it. */
+  .export-label {
+    display: inline-flex;
+    align-items: center;
+    block-size: 1lh;
+  }
+  .export-label-text {
+    display: block;
+    text-box-trim: trim-both;
+    text-box-edge: ex alphabetic;
+  }
   .export-options {
     display: grid;
   }

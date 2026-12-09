@@ -1853,7 +1853,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       times: 1,
     });
     await recovery.getByRole("button", { name: "Reload photo" }).click();
-    await expect(recoveryAlert.locator("span")).toHaveCount(3);
+    await expect(recoveryAlert.locator(":scope > span")).toHaveCount(3);
     failRetainedFit = false;
     await recovery.getByRole("button", { name: "Retry preview", exact: true }).click();
     await expect(recovery.getByText("Fit preview", { exact: true })).toBeVisible({
@@ -1862,7 +1862,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     await expect(recoveryAlert).toContainText("This photo is no longer in the refreshed result.");
     await expect(recoveryAlert).toContainText("Failed to fetch");
     await recovery.getByRole("button", { name: "Reload photo" }).click();
-    await expect(recoveryAlert.locator("span")).toHaveCount(1);
+    await expect(recoveryAlert.locator(":scope > span")).toHaveCount(1);
     await writeFile(
       path.join(output!, "browserproof.json"),
       JSON.stringify(

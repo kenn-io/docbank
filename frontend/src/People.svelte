@@ -317,19 +317,17 @@
             <Button
               disabled={people.faceSetup.busy}
               label={people.faceSetup.busy ? "Restarting…" : "Restart and turn on"}
+              children={people.faceSetup.busy ? spinner : undefined}
               onclick={() => void people.faceSetup.turnOn(true)}
-            >
-              {#if people.faceSetup.busy}<Spinner size={14} />{/if}
-            </Button>
+            />
           {/if}
         {:else}
           <Button
             disabled={people.faceSetup.busy}
             label={people.faceSetup.busy ? "Turning on…" : "Turn on"}
+            children={people.faceSetup.busy ? spinner : undefined}
             onclick={() => void people.faceSetup.turnOn()}
-          >
-            {#if people.faceSetup.busy}<Spinner size={14} />{/if}
-          </Button>
+          />
         {/if}
       {/if}
       {#if people.faceSetup.error}<p role="alert">
@@ -659,6 +657,8 @@
     </div>
   </Modal>
 {/if}
+
+{#snippet spinner()}<Spinner size={14} />{/snippet}
 
 <style>
   .suggestions {

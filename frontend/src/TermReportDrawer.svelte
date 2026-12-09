@@ -759,9 +759,9 @@
             <Button
               disabled={busy}
               label={busy ? "Refreshing…" : "Refresh selection"}
+              children={busy ? spinner : undefined}
               onclick={() => void refreshSelection()}
-              >{#if busy}<Spinner size={14} />{/if}</Button
-            >
+            />
           </div>
         {/if}
       </section>
@@ -1011,6 +1011,8 @@
   {/snippet}
   {@render reportBody()}
 </DrawerShell>
+
+{#snippet spinner()}<Spinner size={14} />{/snippet}
 
 <style>
   .terms {

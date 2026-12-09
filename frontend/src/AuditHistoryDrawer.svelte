@@ -167,10 +167,9 @@
             size="sm"
             disabled={loadingOlder}
             label="Load older events"
+            children={loadingOlder ? spinner : undefined}
             onclick={() => void loadPage(page?.next_cursor ?? "", true)}
-          >
-            {#if loadingOlder}<Spinner size={14} />{/if}
-          </Button>
+          />
         {/if}
       {/if}
     </section>
@@ -424,6 +423,8 @@
     {/if}
   </Card>
 {/snippet}
+
+{#snippet spinner()}<Spinner size={14} />{/snippet}
 
 <style>
   .history-path {
