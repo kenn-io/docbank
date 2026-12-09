@@ -202,21 +202,6 @@ trust_boundary = "local_process"
       .toBe(true);
     baseURL = "http://" + record!.address;
     const headers = { "X-Api-Key": record!.metadata.api_key! };
-    const browser = await generated.createWebSession({ headers });
-    const session = browser.token;
-    const webURL =
-      browser.url +
-      "#" +
-      new URLSearchParams({ web_session: session, web_upload_secret: browser.upload_secret });
-    await page.goto(webURL);
-    const command = page.locator(".kit-copy-command__text");
-    await expect(command).toBeVisible();
-    const commandFont = await command.evaluate((element) => getComputedStyle(element).fontFamily);
-    const codeFont = await page
-      .locator(".prompt-text code")
-      .first()
-      .evaluate((element) => getComputedStyle(element).fontFamily);
-    expect(commandFont).toBe(codeFont);
     for (const [name, text] of [
       ["source.txt", "Synthetic solar panel maintenance."],
       ["solar-guide.txt", "Synthetic solar panel cleaning."],
@@ -234,6 +219,26 @@ trust_boundary = "local_process"
         { headers },
       );
     }
+    const browser = await generated.createWebSession({ headers });
+    const session = browser.token;
+    const webURL =
+      browser.url +
+      "#" +
+      new URLSearchParams({ web_session: session, web_upload_secret: browser.upload_secret });
+    await page.goto(webURL);
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Protected folders", exact: true }).click();
+    const command = page.locator(".kit-copy-command__text");
+    await expect(command).toBeVisible();
+    const fonts = await command.evaluate((element) => {
+      const reference = document.createElement("span");
+      reference.style.fontFamily = "var(--font-mono)";
+      element.parentElement!.append(reference);
+      const result = [getComputedStyle(element).fontFamily, getComputedStyle(reference).fontFamily];
+      reference.remove();
+      return result;
+    });
+    expect(fonts[0]).toBe(fonts[1]);
     await page.goto(webURL);
     await page.getByRole("button", { name: "Find documents similar to source.txt" }).waitFor();
     const row = page.getByRole("row").filter({ hasText: "source.txt" });
@@ -286,7 +291,6 @@ trust_boundary = "local_process"
         return bounds.height ? [bounds.top + bounds.height / 2 - rowCenter] : [];
       });
     });
-    await page.screenshot({ path: path.join(output!, "web-search-row-alignment.png") });
     expect(resultOffsets.length).toBeGreaterThanOrEqual(7);
     for (const offset of resultOffsets) expect(Math.abs(offset)).toBeLessThanOrEqual(2);
     await search.fill("");
