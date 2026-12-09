@@ -5,7 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -54,8 +54,7 @@ func TestDaemonStartReportsDevelopmentSchemaWithMarkerInPath(t *testing.T) {
 	child := exec.CommandContext(t.Context(), buildDocbank(t), "daemon", "start")
 	output, err := child.CombinedOutput()
 	require.Error(t, err)
-	escapedRoot := strings.NewReplacer("\r", `\r`, "\n", `\n`).Replace(root)
-	require.Contains(t, string(output), `development schema version 40 was never released; move the contents of the vault folder "`+escapedRoot+`" aside, then start Docbank again`)
+	require.Contains(t, string(output), `development schema version 40 was never released; move the contents of the vault folder (escaped) `+strconv.Quote(root)+` aside, then start Docbank again`)
 	require.NotContains(t, string(output), "hint:")
 }
 

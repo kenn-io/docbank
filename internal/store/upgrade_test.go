@@ -268,6 +268,16 @@ func TestUpgradeReleasedSchemasCreateEmptyPhotoAuthority(t *testing.T) {
 	}
 }
 
+func TestDevelopmentSchemaRecoveryDistinguishesEscapedPaths(t *testing.T) {
+	newline := filepath.Join("vault\nname", "docbank.db")
+	literal := filepath.Join(`vault\nname`, "docbank.db")
+	newlineErr := withDevelopmentSchemaRecovery(newline, ErrUnsupportedDevelopmentSchema)
+	literalErr := withDevelopmentSchemaRecovery(literal, ErrUnsupportedDevelopmentSchema)
+	require.NotEqual(t, newlineErr.Error(), literalErr.Error())
+	require.ErrorContains(t, newlineErr, `(escaped) "vault\nname"`)
+	require.ErrorContains(t, literalErr, `"`+filepath.Dir(literal)+`"`)
+}
+
 func TestOpenRejectsUnreleasedSchemaWithoutCutover(t *testing.T) {
 	t.Parallel()
 	for _, test := range v090UpgradeDrivers() {
