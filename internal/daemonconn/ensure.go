@@ -635,7 +635,9 @@ func daemonStartFailure(output *os.File, summary string) error {
 	}
 	detail, cause := parseDaemonStartOutput(string(data))
 	message := summary
-	if errors.Is(cause, ErrDaemonConfigInvalid) {
+	if errors.Is(cause, store.ErrUnsupportedDevelopmentSchema) && detail != "" {
+		message = strings.TrimPrefix(detail, "error: ")
+	} else if errors.Is(cause, ErrDaemonConfigInvalid) {
 		if start := strings.Index(detail, ErrDaemonConfigInvalid.Error()+":"); start >= 0 {
 			message = detail[start:]
 		}

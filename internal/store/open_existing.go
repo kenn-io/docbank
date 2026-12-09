@@ -47,7 +47,7 @@ func OpenExisting(ctx context.Context, path string, driver docsqlite.Driver, scr
 	}()
 	schema, err := classifyDatabaseSchema(ctx, driver, db, scratchDir)
 	if err != nil {
-		return nil, withDevelopmentSchemaRecovery(path, err)
+		return nil, developmentSchemaRecovery(path, err, false)
 	}
 	if !schema.current {
 		return nil, fmt.Errorf("database requires initialization or upgrade: %w", ErrNeedsOwner)

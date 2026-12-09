@@ -30,7 +30,8 @@ func TestDaemonStartReportsUnsupportedDevelopmentSchema(t *testing.T) {
 	require.Error(t, err)
 	canonical, err := home.CanonicalRoot(root)
 	require.NoError(t, err)
-	require.Contains(t, string(output), `development schema version 40 was never released; move the contents of the vault folder "`+canonical+`" aside, then start Docbank again`)
+	require.Contains(t, string(output), `development schema version 40 was never released; move the contents of the vault folder "`+canonical+`" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again`)
+	require.NotContains(t, string(output), "daemon exited before becoming ready")
 	require.NotContains(t, string(output), "hint:")
 }
 

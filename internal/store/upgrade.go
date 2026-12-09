@@ -266,8 +266,16 @@ func InspectReleasedSchemaUpgrade(
 }
 
 func withDevelopmentSchemaRecovery(path string, err error) error {
+	return developmentSchemaRecovery(path, err, true)
+}
+
+func developmentSchemaRecovery(path string, err error, start bool) error {
 	if errors.Is(err, ErrUnsupportedDevelopmentSchema) {
-		return fmt.Errorf("%w; move the contents of the vault folder \"%s\" aside, then start Docbank again", err, filepath.Dir(path))
+		message := fmt.Sprintf("move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings", filepath.Dir(path))
+		if start {
+			message += ". Start Docbank again"
+		}
+		return fmt.Errorf("%w; %s", err, message)
 	}
 	return err
 }

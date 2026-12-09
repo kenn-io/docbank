@@ -272,7 +272,7 @@ func TestDevelopmentSchemaRecoveryMessage(t *testing.T) {
 	t.Parallel()
 	folder := `C:\vault\archive`
 	err := withDevelopmentSchemaRecovery(filepath.Join(folder, "docbank.db"), ErrUnsupportedDevelopmentSchema)
-	require.EqualError(t, err, `was never released; move the contents of the vault folder "`+folder+`" aside, then start Docbank again`)
+	require.EqualError(t, err, `was never released; move the contents of the vault folder "`+folder+`" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again`)
 }
 
 func TestOpenRejectsUnreleasedSchemaWithoutCutover(t *testing.T) {
