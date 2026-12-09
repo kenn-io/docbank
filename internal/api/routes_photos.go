@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 
@@ -9,25 +10,12 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-// PhotoStackGroupLimits bounds one explicit-ID grouping request. The defaults
-// fit a full Cull run: a quoted UUID plus its comma is 39 bytes, so
-// defaultPhotoStackGroupMaxIDs fit defaultPhotoStackGroupBodyBytes, and the
-// response repeats each ID at most once. Tests shrink them.
-type PhotoStackGroupLimits struct {
-	MaxIDs    int
-	BodyBytes int64
-}
-
-const (
-	defaultPhotoStackGroupMaxIDs    = 250_000 // keep in step with GroupPhotoStacksRequest's maxItems
-	defaultPhotoStackGroupBodyBytes = 16 << 20
-)
+// defaultPhotoStackGroupBodyBytes fits a full Cull run: the request schema's
+// maxItems IDs at 39 bytes each, with the response repeating each ID once.
+const defaultPhotoStackGroupBodyBytes = 16 << 20
 
 func registerPhotoRoutes(api huma.API, d Deps, g *gate) {
-	groupLimits := PhotoStackGroupLimits{MaxIDs: defaultPhotoStackGroupMaxIDs, BodyBytes: defaultPhotoStackGroupBodyBytes}
-	if d.PhotoStackGroupLimits != nil {
-		groupLimits = *d.PhotoStackGroupLimits
-	}
+	groupBodyBytes := cmp.Or(d.PhotoGroupBodyBytes, defaultPhotoStackGroupBodyBytes)
 	huma.Register(api, huma.Operation{
 		OperationID: "trashPhotoAsset", Method: http.MethodPost,
 		Path: "/api/v1/photos/assets/{asset_id}/trash", Summary: "Move every photo asset member to recoverable trash",
@@ -255,17 +243,14 @@ func registerPhotoRoutes(api huma.API, d Deps, g *gate) {
 		})
 		return out, err
 	})
-	// The body limit applies before parsing; the response stays below it
-	// because each submitted ID appears once.
+	// A Cull run can hold 250,000 photos. The body limit applies before
+	// parsing; the response stays below it because each submitted ID appears once.
 	// Reading a body that size can outlast Huma's five-second default on a
 	// slow link, so the read shares the handler's request timeout.
 	huma.Register(api, huma.Operation{
 		OperationID: "groupPhotoStacks", Method: http.MethodPost, Path: "/api/v1/photos/stacks/group",
-		Summary: "Group explicit photos into bursts", MaxBodyBytes: groupLimits.BodyBytes, BodyReadTimeout: requestTimeout,
+		Summary: "Group explicit photos into bursts", MaxBodyBytes: groupBodyBytes, BodyReadTimeout: requestTimeout,
 	}, func(ctx context.Context, in *struct{ Body GroupPhotoStacksRequest }) (*struct{ Body GroupPhotoStacksResponse }, error) {
-		if len(in.Body.AssetIDs) > groupLimits.MaxIDs {
-			return nil, NewError(http.StatusUnprocessableEntity, "validation", "Too many asset_ids")
-		}
 		groups, unavailable, gap, incomplete, err := d.Store.PhotoStackGroups(ctx, in.Body.AssetIDs, in.Body.Hidden, processing.SourceMetadataExtractorFingerprint)
 		if err != nil {
 			return nil, FromStoreError(err)

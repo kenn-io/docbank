@@ -14,8 +14,5 @@ func SetBeforeUploadVerification(g *OperationGate, hook func()) {
 	g.beforeUploadVerification = hook
 }
 
-// Production grouping bounds.
-const (
-	PhotoStackGroupMaxIDs    = defaultPhotoStackGroupMaxIDs
-	PhotoStackGroupBodyBytes = defaultPhotoStackGroupBodyBytes
-)
+// PhotoStackGroupBodyBytes is the production grouping body bound.
+const PhotoStackGroupBodyBytes = defaultPhotoStackGroupBodyBytes

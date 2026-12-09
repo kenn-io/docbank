@@ -68,20 +68,20 @@ type Deps struct {
 	Cfg                   config.Config
 	Logger                *slog.Logger // nil → slog.Default()
 	StartedAt             time.Time
-	ShutdownToken         string                 // "" disables the shutdown route
-	Shutdown              func()                 // called (async) by the shutdown route
-	Tracker               *ActivityTracker       // nil → no idle tracking
-	BackupScheduleWake    chan struct{}          // shared one-slot signal for committed schedule changes
-	Jobs                  *jobs.Supervisor       // nil → no registered background jobs
-	Gate                  *OperationGate         // nil → a server-private gate
-	VerifyPage            VerifyPageFunc         // nil → shared bounded maintenance service
-	RepackPage            RepackPageFunc         // nil → shared bounded maintenance service
-	PhotoStackGroupLimits *PhotoStackGroupLimits // nil → the Cull-run bounds
-	EnsureEmail           EnsureEmailFunc        // required only by POST /versions/{id}/email
-	WebLoginEnabled       bool                   // true only for a configured API key
-	APIAddress            string                 // concrete loopback backend authority
-	WebURL                string                 // fresh per-daemon loopback origin; empty disables browser sessions
-	BlobRegistry          *blob.Registry         // nil keeps storage-registry routes read-only to the primary
+	ShutdownToken         string           // "" disables the shutdown route
+	Shutdown              func()           // called (async) by the shutdown route
+	Tracker               *ActivityTracker // nil → no idle tracking
+	BackupScheduleWake    chan struct{}    // shared one-slot signal for committed schedule changes
+	Jobs                  *jobs.Supervisor // nil → no registered background jobs
+	Gate                  *OperationGate   // nil → a server-private gate
+	VerifyPage            VerifyPageFunc   // nil → shared bounded maintenance service
+	RepackPage            RepackPageFunc   // nil → shared bounded maintenance service
+	EnsureEmail           EnsureEmailFunc  // required only by POST /versions/{id}/email
+	WebLoginEnabled       bool             // true only for a configured API key
+	APIAddress            string           // concrete loopback backend authority
+	WebURL                string           // fresh per-daemon loopback origin; empty disables browser sessions
+	BlobRegistry          *blob.Registry   // nil keeps storage-registry routes read-only to the primary
+	PhotoGroupBodyBytes   int64            // 0 → the 16 MiB bound that fits a full Cull run
 	Processing            *processing.Service
 	PDFText               *processing.PDFTextRunner
 	RequestEmailPDF       func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error)

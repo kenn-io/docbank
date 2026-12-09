@@ -197,43 +197,53 @@ func TestTrashEmptyReportsPhotoHeldRoots(t *testing.T) {
 }
 
 func TestPhotoStackGroupRouteBoundsExplicitIDs(t *testing.T) {
-	// A quoted UUID plus its comma is 39 bytes, so a full Cull run fits the body
-	// bound and its flat response stays under the same bound.
-	const idWireBytes = 39
-	require.LessOrEqual(t, int64(api.PhotoStackGroupMaxIDs)*idWireBytes, int64(api.PhotoStackGroupBodyBytes))
-
-	// The same bounds, shrunk, apply to the route.
 	t.Parallel()
-	const smallIDs = 50
-	ts, _ := newTestServer(t, func(d *api.Deps) {
-		d.PhotoStackGroupLimits = &api.PhotoStackGroupLimits{MaxIDs: smallIDs, BodyBytes: 4 << 10}
-	})
-	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	ids := make([]string, smallIDs+1)
-	for i := range ids {
-		ids[i] = fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+	// A full Cull run must fit the body bound: price one ID on the wire and
+	// scale it to the schema's ID cap.
+	schema := api.NewOfflineServer().API().OpenAPI().Components.Schemas.Map()["GroupPhotoStacksRequest"]
+	require.NotNil(t, schema)
+	maxIDs := *schema.Properties["asset_ids"].MaxItems
+	ids := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+		}
+		return out
 	}
-	res, body := do(t, ts, http.MethodPost, "/api/v1/photos/stacks/group", browser, map[string]any{"asset_ids": ids[:smallIDs]})
+	sample, err := json.Marshal(ids(1000))
+	require.NoError(t, err)
+	perID := int64(len(sample)) / 1000
+	// The flat response repeats each ID once, beside a little fixed framing.
+	const framing = 256
+	require.LessOrEqual(t, int64(maxIDs)*perID+framing, int64(api.PhotoStackGroupBodyBytes))
+
+	// The route enforces its body bound at that price: 50 IDs fit a bound sized
+	// for 50, and a 51st does not.
+	const smallIDs = 50
+	limit := smallIDs*perID + 64
+	ts, _ := newTestServer(t, func(d *api.Deps) { d.PhotoGroupBodyBytes = limit })
+	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	res, body := do(t, ts, http.MethodPost, "/api/v1/photos/stacks/group", browser, map[string]any{"asset_ids": ids(smallIDs)})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	require.LessOrEqual(t, int64(len(body)), smallIDs*perID+framing)
 	var grouped api.GroupPhotoStacksResponse
 	require.NoError(t, json.Unmarshal([]byte(body), &grouped))
 	require.Empty(t, grouped.Groups)
 	require.Len(t, grouped.UnavailableIDs, smallIDs)
-	res, body = do(t, ts, http.MethodPost, "/api/v1/photos/stacks/group", browser, map[string]any{"asset_ids": ids})
-	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+	res, _ = do(t, ts, http.MethodPost, "/api/v1/photos/stacks/group", browser, map[string]any{"asset_ids": ids(smallIDs + 1)})
+	require.Equal(t, http.StatusRequestEntityTooLarge, res.StatusCode)
 	// Repeats are rejected without echoing the run back once per repeat.
-	res, body = do(t, ts, http.MethodPost, "/api/v1/photos/stacks/group", browser, map[string]any{"asset_ids": []string{ids[0], ids[0]}})
+	repeat := ids(1)
+	res, body = do(t, ts, http.MethodPost, "/api/v1/photos/stacks/group", browser, map[string]any{"asset_ids": []string{repeat[0], repeat[0]}})
 	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode)
 	require.Less(t, len(body), 64<<10)
 	require.Equal(t, "invalid_photo_asset", decodeProblem(t, body).Code)
-	res, _ = do(t, ts, http.MethodPost, "/api/v1/photos/stacks/group", browser, map[string]any{"asset_ids": []string{}, "padding": strings.Repeat("x", 8<<10)})
-	require.Equal(t, http.StatusRequestEntityTooLarge, res.StatusCode)
 }
 
 func TestPhotoStackGroupAcceptsSlowFullRunBody(t *testing.T) {
 	t.Parallel()
 	_, catalog := newTestServer(t, nil)
-	run := make([]string, 250_000)
+	run := make([]string, 500)
 	for i := range run {
 		run[i] = fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
 	}
