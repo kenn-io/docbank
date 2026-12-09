@@ -71,7 +71,7 @@ body .kit-copy-command.kit-copy-command {
   font-family: var(--font-mono);
 }
 
-body .kit-copy-command .kit-copy-command__text:not(.kit-copy-command__text--nowrap) {
+body .kit-copy-command .kit-copy-command__text {
   padding-left: 2ch;
   text-indent: -2ch;
 }
