@@ -247,9 +247,7 @@ func InspectReleasedSchemaUpgrade(
 	}
 	kind, classifyErr := classifyDatabaseSchema(ctx, driver, db, "")
 	closeErr := db.Close()
-	if errors.Is(classifyErr, ErrUnsupportedDevelopmentSchema) {
-		classifyErr = fmt.Errorf("%w; move the vault folder \"%s\" aside, then start Docbank again", classifyErr, filepath.Dir(path))
-	}
+	classifyErr = withDevelopmentSchemaRecovery(path, classifyErr)
 	if classifyErr != nil || closeErr != nil {
 		return ReleasedSchemaUpgradeStatus{}, errors.Join(classifyErr, closeErr)
 	}
@@ -265,6 +263,13 @@ func InspectReleasedSchemaUpgrade(
 	default:
 		return ReleasedSchemaUpgradeStatus{}, errors.New("opening database: unsupported schema")
 	}
+}
+
+func withDevelopmentSchemaRecovery(path string, err error) error {
+	if errors.Is(err, ErrUnsupportedDevelopmentSchema) {
+		return fmt.Errorf("%w; move the contents of the vault folder \"%s\" aside, then start Docbank again", err, filepath.Dir(path))
+	}
+	return err
 }
 
 func inspectInterruptedUpgrade(path string) (bool, error) {

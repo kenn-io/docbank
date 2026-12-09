@@ -138,12 +138,12 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 	}
 	if !opts.SkipReleasedSchemaUpgrade {
 		if err := prepareReleasedSchemaUpgrade(ctx, path, driver); err != nil {
-			return nil, err
+			return nil, withDevelopmentSchemaRecovery(path, err)
 		}
 	}
 	s, err := openCurrentStoreWithOptions(ctx, path, driver, nil, opts.DeferBackgroundMaintenance)
 	if err != nil {
-		return nil, err
+		return nil, withDevelopmentSchemaRecovery(path, err)
 	}
 	if !opts.DeferBackgroundMaintenance {
 		if _, err := s.MigrateLegacyPlainText(ctx); err != nil {

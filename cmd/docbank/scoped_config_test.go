@@ -27,7 +27,7 @@ func TestDaemonStartReportsUnsupportedDevelopmentSchema(t *testing.T) {
 	child := exec.CommandContext(t.Context(), buildDocbank(t), "daemon", "start")
 	output, err := child.CombinedOutput()
 	require.Error(t, err)
-	require.Contains(t, string(output), `development schema version 40 was never released; move the vault folder "`+root+`" aside, then start Docbank again`)
+	require.Contains(t, string(output), `development schema version 40 was never released; move the contents of the vault folder "`+root+`" aside, then start Docbank again`)
 	require.NotContains(t, string(output), "hint:")
 	require.NotContains(t, string(output), "daemon status")
 	require.NotContains(t, string(output), "recreate")
