@@ -590,17 +590,13 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 	return matchedPopulation(compiled, generation, profile)
 }
 
-// photoBrowseProfile returns the processing profile a configured coverage binds.
-func photoBrowseProfile(coverage CoverageSelection) *string {
-	if coverage.Configuration == photoBrowseConfiguredCoverage {
-		return &coverage.ProfileFingerprint
-	}
-	return nil
-}
-
 func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
 	if !compiled.Query.Filters.CollapseDuplicates {
-		predicate, err := compiled.bind(generation, photoBrowseProfile(coverage))
+		var profile *string
+		if coverage.Configuration == photoBrowseConfiguredCoverage {
+			profile = &coverage.ProfileFingerprint
+		}
+		predicate, err := compiled.bind(generation, profile)
 		if err != nil {
 			return compiledQueryFragment{}, err
 		}

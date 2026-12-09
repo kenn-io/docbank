@@ -115,7 +115,7 @@ func TestPhotoFacetsShareOneMatch(t *testing.T) {
 	close(release)
 	matches := 0
 	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
-		if strings.Contains(statement, "m AS MATERIALIZED (") {
+		if strings.HasPrefix(statement, "WITH m AS MATERIALIZED") {
 			matches++
 		}
 	}})
