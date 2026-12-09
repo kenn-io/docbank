@@ -200,14 +200,14 @@ func TestPhotoStackGroupRouteBoundsExplicitIDs(t *testing.T) {
 	// A quoted UUID plus its comma is 39 bytes, so a full Cull run fits the body
 	// bound and its flat response stays under the same bound.
 	const idWireBytes = 39
-	maxIDs, bodyBytes := api.PhotoStackGroupLimits()
-	require.LessOrEqual(t, int64(maxIDs)*idWireBytes, bodyBytes)
+	require.LessOrEqual(t, int64(api.PhotoStackGroupMaxIDs)*idWireBytes, int64(api.PhotoStackGroupBodyBytes))
 
-	// The same bounds, shrunk, apply to the route. This test is not parallel
-	// because it swaps package-wide limits before the server registers them.
+	// The same bounds, shrunk, apply to the route.
+	t.Parallel()
 	const smallIDs = 50
-	t.Cleanup(api.SetPhotoStackGroupLimits(smallIDs, 4<<10))
-	ts, _ := newTestServer(t, nil)
+	ts, _ := newTestServer(t, func(d *api.Deps) {
+		d.PhotoStackGroupLimits = &api.PhotoStackGroupLimits{MaxIDs: smallIDs, BodyBytes: 4 << 10}
+	})
 	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	ids := make([]string, smallIDs+1)
 	for i := range ids {
