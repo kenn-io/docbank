@@ -4,9 +4,9 @@ import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 import { expectReadableTones } from "./tone-contrast.js";
 
-test("keeps tag errors readable in both themes", async ({ page }) => {
+test("tag trigger border matches the field edge token", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "tag-error-"));
+  const workspace = await mkdtemp(path.join(repository, ".superpowers", "tag-border-"));
   const fixture = photoFixture(workspace);
   try {
     const source = path.join(workspace, "synthetic.txt");
@@ -26,6 +26,20 @@ test("keeps tag errors readable in both themes", async ({ page }) => {
       return result;
     });
     expect(geometry[0]).toBe(geometry[1]);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("keeps tag errors readable in both themes", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const workspace = await mkdtemp(path.join(repository, ".superpowers", "tag-error-"));
+  const fixture = photoFixture(workspace);
+  try {
+    const source = path.join(workspace, "synthetic.txt");
+    await writeFile(source, "Synthetic document\n");
+    await fixture.run("add", source, "--dest", "/");
+    await page.goto(await fixture.run("web", "--no-browser"));
     await page.getByRole("combobox", { name: /^Browse or filter by tag:/ }).click();
     await page.getByRole("button", { name: "Manage tags", exact: true }).click();
     const catalog = page.getByRole("dialog", { name: "Manage tag definitions" });
