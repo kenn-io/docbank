@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 
 	"github.com/klippa-app/go-pdfium"
 	"github.com/klippa-app/go-pdfium/enums"
 	"github.com/klippa-app/go-pdfium/references"
 	"github.com/klippa-app/go-pdfium/requests"
+	"github.com/klippa-app/go-pdfium/structs"
 
 	"go.kenn.io/docbank/document"
 )
@@ -20,13 +22,33 @@ import (
 // filled bars up to two points thick.
 const maxNativeRuleBreadth = 20000
 
+// maxNativeFrameStrokeWidth is the widest effective page-space stroke, in PDF
+// points, allowed on a thin stroked rectangular frame (matching the 1 pt limit
+// of single stroked lines).
+const maxNativeFrameStrokeWidth = 1.0
+
+// minNativeFrameSpan is the shortest longer-side span, in point/10000 (24 pt =
+// 1/3 inch), required for a closed stroked rectangular frame. Smaller closed
+// squares (such as checkboxes or body-size 0/O glyphs) stay unordered gaps.
+const minNativeFrameSpan = 240000
+
+// minNativeFrameHalfPad is the minimum half-width, in point/10000 (0.12 pt,
+// half of one 300 DPI pixel), used for a hairline frame edge box so zero-width
+// strokes keep a nonzero strip for the pixel proof.
+const minNativeFrameHalfPad = 1200
+
 // nativeRule is a path candidate whose visibility can be checked independently:
-// either a thin horizontal or vertical rule (table border, underline, or
-// horizontal rule) or an opaque-white filled background rectangle. Fill and
-// stroke record how the path was painted so the visibility proof can restore it.
+// a thin horizontal or vertical rule (table border, underline, or horizontal
+// rule), a thin stroked rectangular frame (such as an email warning box or
+// bordered callout), or an opaque-white filled background rectangle. Fill and
+// stroke record how the path was painted so the visibility proof can restore
+// it. boxes holds the thin allowed-ink strips checked by acceptNativeRules
+// when non-empty; bounds is the full object box returned if the proof refuses
+// the candidate.
 type nativeRule struct {
 	object references.FPDF_PAGEOBJECT
 	bounds [4]int64
+	boxes  [][4]int64
 	fill   enums.FPDF_FILLMODE
 	stroke bool
 }
@@ -42,10 +64,12 @@ const (
 // classifyNativePath checks whether a path object qualifies for one of the two
 // bounded path proofs:
 //
-//   - nativePathRule: one thin horizontal or vertical line inside a box at most
-//     maxNativeRuleBreadth across, either an unclosed undashed stroke with no
-//     fill (as LibreOffice and LaTeX draw borders) or a filled axis-aligned
-//     rectangle with no stroke (as browsers and word processors draw them).
+//   - nativePathRule: one thin horizontal or vertical line (unclosed undashed
+//     stroke with no fill, or filled axis-aligned rectangle with no stroke,
+//     both within maxNativeRuleBreadth across), or a closed, undashed,
+//     axis-aligned stroked rectangle with no fill, effective stroke width at
+//     most 1 pt on both axes, and longer side at least 24 pt (verified against
+//     its four thin edge strips only, never its interior).
 //   - nativePathInvisible: a thicker filled axis-aligned rectangle with no
 //     stroke, no transparency or non-normal blend mode, and opaque-white fill
 //     (as browsers emit behind shaded cells with printBackground off, or PDF
@@ -65,9 +89,6 @@ func classifyNativePath(instance pdfium.Pdfium, object references.FPDF_PAGEOBJEC
 	}
 	thin := min(bounds[2]-bounds[0], bounds[3]-bounds[1]) <= maxNativeRuleBreadth
 	if stroked {
-		if !thin {
-			return rule, nativePathOther, nil
-		}
 		dashes, err := instance.FPDFPageObj_GetDashCount(&requests.FPDFPageObj_GetDashCount{PageObject: object})
 		if err != nil {
 			return rule, nativePathOther, fmt.Errorf("read native path dashes: %w", err)
@@ -76,7 +97,7 @@ func classifyNativePath(instance pdfium.Pdfium, object references.FPDF_PAGEOBJEC
 			return rule, nativePathOther, nil
 		}
 	}
-	points, ok, err := nativePolyline(instance, object, stroked)
+	points, lastClosed, ok, err := nativePolyline(instance, object)
 	if err != nil || !ok {
 		return rule, nativePathOther, err
 	}
@@ -84,42 +105,44 @@ func classifyNativePath(instance pdfium.Pdfium, object references.FPDF_PAGEOBJEC
 	if err != nil {
 		return rule, nativePathOther, fmt.Errorf("read native path matrix: %w", err)
 	}
-	// axis reports which page axis the edge from a to b runs along: 0 for
-	// horizontal, 1 for vertical, and -1 for a point or a slant.
-	axis := func(a, b [2]float32) int {
-		m := matrix.Matrix
-		dx, dy := float64(b[0]-a[0]), float64(b[1]-a[1])
-		pageX := float64(m.A)*dx + float64(m.C)*dy
-		pageY := float64(m.B)*dx + float64(m.D)*dy
-		switch {
-		case pageX != 0 && pageY == 0:
-			return 0
-		case pageX == 0 && pageY != 0:
-			return 1
+	if stroked && len(points) == 2 {
+		if !thin || lastClosed {
+			return rule, nativePathOther, nil
 		}
-		return -1
-	}
-	if stroked {
-		if len(points) == 2 && axis(points[0], points[1]) >= 0 {
+		if nativeEdgeAxis(matrix.Matrix, points[0], points[1]) >= 0 {
 			return rule, nativePathRule, nil
 		}
 		return rule, nativePathOther, nil
 	}
-	// A filled rectangle: four edges that alternate between the two page axes.
-	// A path that returns to its start repeats the first point.
-	if len(points) == 5 && points[4] == points[0] {
-		points = points[:4]
-	}
-	if len(points) != 4 {
+	rectPoints, isRect := nativeAxisAlignedRect(matrix.Matrix, points, stroked, lastClosed)
+	if !isRect {
 		return rule, nativePathOther, nil
 	}
-	previous := axis(points[3], points[0])
-	for index := range points {
-		current := axis(points[index], points[(index+1)%4])
-		if current < 0 || current == previous {
+	if stroked {
+		// Closed stroked rectangular frame: require <= 1 pt effective stroke on
+		// both axes, >= 24 pt longer side, and verify ink against its four thin
+		// edge strips only.
+		width, err := instance.FPDFPageObj_GetStrokeWidth(&requests.FPDFPageObj_GetStrokeWidth{PageObject: object})
+		if err != nil {
+			return rule, nativePathOther, fmt.Errorf("read native path stroke width: %w", err)
+		}
+		strokeWidth := float64(width.StrokeWidth)
+		if math.IsNaN(strokeWidth) || math.IsInf(strokeWidth, 0) || strokeWidth < 0 {
 			return rule, nativePathOther, nil
 		}
-		previous = current
+		m := matrix.Matrix
+		strokeX := strokeWidth * math.Hypot(float64(m.A), float64(m.C))
+		strokeY := strokeWidth * math.Hypot(float64(m.B), float64(m.D))
+		if math.IsNaN(strokeX) || math.IsInf(strokeX, 0) || strokeX > maxNativeFrameStrokeWidth ||
+			math.IsNaN(strokeY) || math.IsInf(strokeY, 0) || strokeY > maxNativeFrameStrokeWidth {
+			return rule, nativePathOther, nil
+		}
+		edges, ok, err := nativeFrameEdgeBoxes(m, rectPoints, strokeX, strokeY)
+		if err != nil || !ok {
+			return rule, nativePathOther, err
+		}
+		rule.boxes = edges
+		return rule, nativePathRule, nil
 	}
 	if thin {
 		return rule, nativePathRule, nil
@@ -143,55 +166,140 @@ func classifyNativePath(instance pdfium.Pdfium, object references.FPDF_PAGEOBJEC
 	return rule, nativePathOther, nil
 }
 
-// nativePolyline returns the points of a path made of one move followed by at
-// most four straight lines. Unclosed rejects a path that closes itself.
-func nativePolyline(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, unclosed bool) ([][2]float32, bool, error) {
-	count, err := instance.FPDFPath_CountSegments(&requests.FPDFPath_CountSegments{PageObject: object})
-	if err != nil {
-		return nil, false, fmt.Errorf("count native path segments: %w", err)
+// nativeEdgeAxis reports which page axis the edge from a to b runs along: 0 for
+// horizontal, 1 for vertical, and -1 for a point or a slant.
+func nativeEdgeAxis(m structs.FPDF_FS_MATRIX, a, b [2]float32) int {
+	dx, dy := float64(b[0]-a[0]), float64(b[1]-a[1])
+	pageX := float64(m.A)*dx + float64(m.C)*dy
+	pageY := float64(m.B)*dx + float64(m.D)*dy
+	switch {
+	case pageX != 0 && pageY == 0:
+		return 0
+	case pageX == 0 && pageY != 0:
+		return 1
 	}
-	if count.Count < 2 || count.Count > 5 {
+	return -1
+}
+
+// nativeAxisAlignedRect verifies four edges that alternate between horizontal
+// and vertical in page space. Stroked frames must be closed (either five points
+// returning to the start, or four points with the final segment closed).
+func nativeAxisAlignedRect(m structs.FPDF_FS_MATRIX, points [][2]float32, requireClosed, lastClosed bool) ([][2]float32, bool) {
+	returned := len(points) == 5 && points[4] == points[0]
+	if returned {
+		points = points[:4]
+	}
+	if len(points) != 4 {
+		return nil, false
+	}
+	if requireClosed && !returned && !lastClosed {
+		return nil, false
+	}
+	previous := nativeEdgeAxis(m, points[3], points[0])
+	for index := range points {
+		current := nativeEdgeAxis(m, points[index], points[(index+1)%4])
+		if current < 0 || current == previous {
+			return nil, false
+		}
+		previous = current
+	}
+	return points, true
+}
+
+func nativeFrameEdgeBoxes(m structs.FPDF_FS_MATRIX, points [][2]float32, strokeX, strokeY float64) ([][4]int64, bool, error) {
+	var minX, minY, maxX, maxY float64
+	for index, point := range points {
+		px := float64(m.A)*float64(point[0]) + float64(m.C)*float64(point[1]) + float64(m.E)
+		py := float64(m.B)*float64(point[0]) + float64(m.D)*float64(point[1]) + float64(m.F)
+		if index == 0 {
+			minX, maxX, minY, maxY = px, px, py, py
+		} else {
+			minX, maxX = min(minX, px), max(maxX, px)
+			minY, maxY = min(minY, py), max(maxY, py)
+		}
+	}
+	qLeft, err := quantizePoint(minX)
+	if err != nil {
+		return nil, false, err
+	}
+	qBottom, err := quantizePoint(minY)
+	if err != nil {
+		return nil, false, err
+	}
+	qRight, err := quantizePoint(maxX)
+	if err != nil {
+		return nil, false, err
+	}
+	qTop, err := quantizePoint(maxY)
+	if err != nil {
+		return nil, false, err
+	}
+	if max(qRight-qLeft, qTop-qBottom) < minNativeFrameSpan {
 		return nil, false, nil
 	}
+	padX := max(int64(math.Ceil(strokeX*5000)), minNativeFrameHalfPad)
+	padY := max(int64(math.Ceil(strokeY*5000)), minNativeFrameHalfPad)
+	return [][4]int64{
+		{qLeft - padX, qBottom - padY, qRight + padX, qBottom + padY},
+		{qLeft - padX, qTop - padY, qRight + padX, qTop + padY},
+		{qLeft - padX, qBottom - padY, qLeft + padX, qTop + padY},
+		{qRight - padX, qBottom - padY, qRight + padX, qTop + padY},
+	}, true, nil
+}
+
+// nativePolyline returns the points of a path made of one move followed by at
+// most four straight lines, rejecting any subpath closed before the last
+// segment, along with whether the final segment closes the subpath.
+func nativePolyline(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) ([][2]float32, bool, bool, error) {
+	count, err := instance.FPDFPath_CountSegments(&requests.FPDFPath_CountSegments{PageObject: object})
+	if err != nil {
+		return nil, false, false, fmt.Errorf("count native path segments: %w", err)
+	}
+	if count.Count < 2 || count.Count > 5 {
+		return nil, false, false, nil
+	}
 	points := make([][2]float32, 0, count.Count)
+	lastClosed := false
 	for index := range count.Count {
 		segment, err := instance.FPDFPath_GetPathSegment(&requests.FPDFPath_GetPathSegment{PageObject: object, Index: index})
 		if err != nil {
-			return nil, false, fmt.Errorf("read native path segment: %w", err)
+			return nil, false, false, fmt.Errorf("read native path segment: %w", err)
 		}
 		kind, err := instance.FPDFPathSegment_GetType(&requests.FPDFPathSegment_GetType{PathSegment: segment.PathSegment})
 		if err != nil {
-			return nil, false, fmt.Errorf("read native path segment type: %w", err)
+			return nil, false, false, fmt.Errorf("read native path segment type: %w", err)
 		}
 		want := enums.FPDF_SEGMENT_LINETO
 		if index == 0 {
 			want = enums.FPDF_SEGMENT_MOVETO
 		}
 		if kind.Type != want {
-			return nil, false, nil
+			return nil, false, false, nil
 		}
-		if unclosed || index < count.Count-1 {
-			closed, err := instance.FPDFPathSegment_GetClose(&requests.FPDFPathSegment_GetClose{PathSegment: segment.PathSegment})
-			if err != nil {
-				return nil, false, fmt.Errorf("read native path segment close: %w", err)
-			}
+		closed, err := instance.FPDFPathSegment_GetClose(&requests.FPDFPathSegment_GetClose{PathSegment: segment.PathSegment})
+		if err != nil {
+			return nil, false, false, fmt.Errorf("read native path segment close: %w", err)
+		}
+		if index < count.Count-1 {
 			if closed.IsClose {
-				return nil, false, nil
+				return nil, false, false, nil
 			}
+		} else {
+			lastClosed = closed.IsClose
 		}
 		point, err := instance.FPDFPathSegment_GetPoint(&requests.FPDFPathSegment_GetPoint{PathSegment: segment.PathSegment})
 		if err != nil {
-			return nil, false, fmt.Errorf("read native path point: %w", err)
+			return nil, false, false, fmt.Errorf("read native path point: %w", err)
 		}
 		points = append(points, [2]float32{point.X, point.Y})
 	}
-	return points, true, nil
+	return points, lastClosed, true, nil
 }
 
 // acceptNativeRules hides every candidate rule, renders the page, and restores
 // them. The rules are accepted only when every changed pixel lies inside a
-// rule's own box, so each rule painted no more than one thin line. Otherwise
-// they are all returned for whole-page masks.
+// rule's thin allowed boxes, so each rule painted only thin lines or frame
+// edges. Otherwise they are all returned for whole-page masks.
 func acceptNativeRules(ctx context.Context, instance pdfium.Pdfium, documentRef references.FPDF_DOCUMENT, page requests.Page,
 	frame document.PageFrameV1, baseline image.Image, rules []nativeRule) (_ [][4]int64, resultErr error) {
 	if len(rules) == 0 {
@@ -201,12 +309,18 @@ func acceptNativeRules(ctx context.Context, instance pdfium.Pdfium, documentRef 
 	rects := make([]image.Rectangle, 0, len(rules))
 	for _, rule := range rules {
 		refused = append(refused, rule.bounds)
-		box, ok, err := nativePhysicalBounds(frame, rule.bounds)
-		if err != nil {
-			return nil, err
+		boxes := rule.boxes
+		if len(boxes) == 0 {
+			boxes = [][4]int64{rule.bounds}
 		}
-		if ok {
-			rects = append(rects, physicalPixelRect(baseline.Bounds(), frame, box, 1))
+		for _, allowed := range boxes {
+			box, ok, err := nativePhysicalBounds(frame, allowed)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				rects = append(rects, physicalPixelRect(baseline.Bounds(), frame, box, 1))
+			}
 		}
 	}
 	hidden := 0

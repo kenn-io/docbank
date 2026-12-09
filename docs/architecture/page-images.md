@@ -738,27 +738,36 @@ matrix and bounds, so objects sharing a key cannot show which one owns the
 observed characters, and each of them also needs a whole-page mask.
 
 Images, shadings, forms, and drawn paths are unordered gaps too, with two
-bounded exceptions: thin table rules and invisible white background rectangles.
+bounded exceptions: thin rules/frames and invisible white background rectangles.
 
-A thin rule is a path whose PDFium bounds are at most two points across and that
-takes one of two shapes. Office and LaTeX documents stroke one unclosed straight
-segment that is horizontal or vertical on the page, with no fill or dash
-pattern. Those bounds include the stroke width on both sides, so this admits
-strokes up to one point wide. Browsers, including Docbank's own email PDFs, fill
-a rectangle with no stroke: four straight edges that alternate between
-horizontal and vertical on the page, so bars up to two points thick qualify.
-Inspection hides every rule on the page and renders it once more. The page's
-rules are accepted only if every changed pixel lies inside some rule's
-one-pixel-bordered box. Otherwise every rule on that page stays an unordered
-gap. A diagonal, curve, dot, corner, other polygon, path that is both filled and
-stroked, or thicker line still needs a whole-page mask.
+A thin rule takes one of three shapes:
+
+- Office and LaTeX documents stroke one unclosed straight segment that is
+  horizontal or vertical on the page, with no fill or dash pattern and PDFium
+  bounds at most two points across (which includes the stroke width on both
+  sides, admitting strokes up to one point wide).
+- Browsers, including Docbank's own email PDFs, fill an axis-aligned rectangle
+  with no stroke and bounds at most two points across, so bars up to two points
+  thick qualify.
+- Browsers (including Docbank's email `.warning` boxes) and LaTeX also stroke a
+  closed, undashed, axis-aligned rectangle with no fill, effective stroke width
+  at most one point on both axes, and a longer side of at least 24 points
+  (keeping small checkboxes and body-size `0`/`O` squares refused).
+
+Inspection hides every rule on the page and renders it once more. For lines and
+bars, every changed pixel must lie inside some rule's one-pixel-bordered box;
+for stroked frames, every changed pixel must lie inside the frame's four thin
+edge strips (never its interior). Otherwise every rule on that page stays an
+unordered gap. A diagonal, curve, dot, corner, open three-sided frame, other
+polygon, path that is both filled and stroked, small stroked square, or thicker
+line still needs a whole-page mask.
 
 A rule on its own can read as a hyphen, a minus sign, a vertical bar, or the
-letter l or I, and several horizontal and vertical rules could be arranged to
-look like letters such as E, H, L, or T, or could change how a nearby letter
-looks, as a bar added to F makes it look like E. Such lines are not mapped text,
-so text review does not find them. They stay visible on the rendered page and in
-its preview.
+letter l or I, a stroked frame can form a box or large O/0, and several
+horizontal and vertical rules could be arranged to look like letters such as E,
+H, L, or T, or could change how a nearby letter looks, as a bar added to F
+makes it look like E. Such lines and frames are not mapped text, so text review
+does not find them. They stay visible on the rendered page and in its preview.
 
 An invisible background rectangle is a thicker filled axis-aligned rectangle
 with no stroke, no transparency or non-normal blend mode, and a solid
