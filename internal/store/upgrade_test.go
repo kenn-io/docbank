@@ -282,6 +282,12 @@ func TestDevelopmentSchemaRecoveryDistinguishesEscapedPaths(t *testing.T) {
 	require.ErrorContains(t, quotedErr, strconv.Quote(filepath.Dir(quoted)))
 }
 
+func TestDevelopmentSchemaRecoveryShowsWindowsPath(t *testing.T) {
+	folder := `C:\vault\archive`
+	err := withDevelopmentSchemaRecovery(filepath.Join(folder, "docbank.db"), ErrUnsupportedDevelopmentSchema)
+	require.ErrorContains(t, err, folder)
+}
+
 func TestOpenRejectsUnreleasedSchemaWithoutCutover(t *testing.T) {
 	t.Parallel()
 	for _, test := range v090UpgradeDrivers() {
