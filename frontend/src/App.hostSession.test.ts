@@ -23,7 +23,7 @@ beforeEach(() => {
   );
   vi.stubGlobal("__KIT_UI_HOST_THEME__", "quiet");
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = String(input);
+    const url = input instanceof Request ? input.url : String(input);
     if (url === "/api/daemon/web-auth") return Response.json({ enabled: true });
     if (url === "/api/daemon/web-auth/login")
       return Response.json({
@@ -70,7 +70,7 @@ it("keeps Sign out for a key sign-in in a host-embedded tab", async () => {
   expect(await screen.findByLabelText("API key")).toBeTruthy();
 });
 
-it("keeps the hosted vault page's session action for a key sign-in in a host-embedded tab", async () => {
+it("keeps Sign out on the hosted vault page for a key sign-in in a host-embedded tab", async () => {
   history.replaceState(null, "", `/vaults/work/${vaultUUID}`);
   render(App);
   await fireEvent.input(await screen.findByLabelText("API key"), {
@@ -78,6 +78,7 @@ it("keeps the hosted vault page's session action for a key sign-in in a host-emb
   });
   await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
   await screen.findByRole("button", { name: "Switch vault. Current vault: Team Vault" });
-  await fireEvent.click(await screen.findByRole("button", { name: "Lock web session" }));
+  expect(screen.queryByRole("button", { name: "Lock web session" })).toBeNull();
+  await fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
   expect(await screen.findByLabelText("API key")).toBeTruthy();
 });

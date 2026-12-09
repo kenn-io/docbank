@@ -719,8 +719,8 @@ are configured. Member lists and raw timeline inputs require the daemon API
 key.
 
 Closing the drawer stops its progress updates. In a tab `docbank web` opens,
-**Lock web session** revokes the session and cancels unfinished imports it owns. Cancellation keeps committed
-records and removes unfinished document entries as described in the
+**Lock web session** revokes the session and cancels unfinished imports it
+owns. Cancellation keeps committed records and removes unfinished document entries as described in the
 [package command reference](../cli-reference.md#docbank-package).
 
 ![A load-file ZIP preview before importing its documents and supplied text](https://docbank.ai/assets/generated/web-load-file-import.png)

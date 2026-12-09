@@ -4710,6 +4710,7 @@
               onbacktolocal={selectLocalVault}
               onrefreshvaults={() => void refreshHostedVaults()}
               onlock={keySession || !hostSignsIn ? () => void lock() : undefined}
+              lockLabel={keySession ? "Sign out" : "Lock web session"}
             />
           {/key}
         {/if}
