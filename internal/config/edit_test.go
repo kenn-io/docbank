@@ -210,7 +210,7 @@ func TestWatchSettingsQuotedSource(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), nil, 0o600))
 	source := filepath.Join(t.TempDir(), "my scans")
-	edit := WatchSettings{Source: `"` + source + `"`, Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
+	edit := WatchSettings{Source: " \t\"" + source + "\"\r\n", Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
 	candidate, cfg, err := PrepareWatchSettings(root, "add", "scans", edit)
 	require.NoError(t, err)
 	require.Equal(t, source, cfg.Watches[0].Source)

@@ -91,6 +91,7 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 		}
 	}
 	// Explorer's "Copy as path" wraps the folder in quotes.
+	value.Source = strings.TrimSpace(value.Source)
 	if n := len(value.Source); n >= 2 && value.Source[0] == '"' && value.Source[n-1] == '"' {
 		value.Source = value.Source[1 : n-1]
 	}

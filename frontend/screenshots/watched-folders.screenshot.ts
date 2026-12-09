@@ -18,7 +18,9 @@ test("folders added in Settings import their files after restart", async ({ page
   const priorPath = process.env.PATH;
   const priorLaunchFile = process.env.DOCBANK_TEST_LAUNCH_FILE;
   let helperPID = 0;
+  const plainSource = path.join(workspace, "plain");
   await mkdir(source, { recursive: true });
+  await mkdir(plainSource, { recursive: true });
   await mkdir(bin, { recursive: true });
   await writeFile(
     path.join(bin, "xdg-open"),
@@ -50,6 +52,11 @@ test("folders added in Settings import their files after restart", async ({ page
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByText("Restart required")).toBeVisible();
     expect(await readFile(configPath, "utf8")).toContain('"private\\nnotes"');
+    await page.getByRole("button", { name: "Add folder" }).click();
+    await page.getByLabel("Name").fill("plain");
+    await page.getByLabel("Source").fill(plainSource);
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Restart required")).toBeVisible();
     const restart = page.getByRole("button", { name: "Restart Docbank" }).click();
     await expect.poll(() => readFile(launchFile, "utf8").catch(() => "")).not.toBe("");
     const [launchURL, pid] = (await readFile(launchFile, "utf8")).trim().split("\n");
@@ -68,6 +75,12 @@ test("folders added in Settings import their files after restart", async ({ page
         timeout: 90_000,
       })
       .toContain('"name":"report.txt"');
+    await writeFile(path.join(plainSource, "plain.txt"), "Synthetic plain\n");
+    await expect
+      .poll(() => fixture.run("document", "stat", "/plain.txt", "--json").catch(() => ""), {
+        timeout: 90_000,
+      })
+      .toContain('"name":"plain.txt"');
     await handoff.getByRole("button", { name: "Refresh current view" }).click();
     await expect(
       handoff.getByRole("table", { name: "Documents" }).getByText("report.txt", { exact: true }),
