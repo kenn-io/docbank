@@ -936,7 +936,6 @@ func TestDevelopmentSchemaDiagnosticAtStartupAndToolCall(t *testing.T) {
 		"uri": canonicalTestRenditionURI(),
 	})))
 	assert.Equal(t, diagnostic.Error(), resourceErr.Message)
-
 }
 
 func TestHTTPDisconnectPropagatesCancellationIntoSDKHandler(t *testing.T) {

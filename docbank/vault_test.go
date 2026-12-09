@@ -33,6 +33,7 @@ import (
 )
 
 func TestVaultRecoversUnsupportedDevelopmentSchema(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	root := filepath.Join(parent, "vault with spaces")
 	require.NoError(t, os.Mkdir(root, 0700))

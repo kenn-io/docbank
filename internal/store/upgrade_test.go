@@ -269,6 +269,7 @@ func TestUpgradeReleasedSchemasCreateEmptyPhotoAuthority(t *testing.T) {
 }
 
 func TestDevelopmentSchemaRecoveryShowsWindowsPath(t *testing.T) {
+	t.Parallel()
 	folder := `C:\vault\archive`
 	err := withDevelopmentSchemaRecovery(filepath.Join(folder, "docbank.db"), ErrUnsupportedDevelopmentSchema)
 	require.ErrorContains(t, err, folder)
