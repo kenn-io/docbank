@@ -57,6 +57,7 @@
     ROOT_SCOPE,
     createShortcutManager,
     formatShortcutKeys,
+    getHostThemeName,
     overlayScrollbars,
     type MenuAlign,
     type SortDirection,
@@ -641,6 +642,8 @@
   );
   let keySignInEnabled = $state(false);
   let keySession = $state(false);
+  // A host that embeds and themes the page also signs it in, so the page has no session of its own to lock.
+  const hostSignsIn = getHostThemeName() !== null;
   let apiKey = $state("");
   let signInPending = $state(false);
   let disposeBrowserSession: (() => void) | undefined;
@@ -4706,7 +4709,7 @@
               onauthfailure={handleFailure}
               onbacktolocal={selectLocalVault}
               onrefreshvaults={() => void refreshHostedVaults()}
-              onlock={() => void lock()}
+              onlock={hostSignsIn ? undefined : () => void lock()}
             />
           {/key}
         {/if}
@@ -4841,12 +4844,14 @@
                 <SettingsIcon size="16" aria-hidden="true" />
               </IconAction>
               <ThemeToggle />
-              <IconAction
-                ariaLabel={keySession ? "Sign out" : "Lock web session"}
-                onclick={() => void lock()}
-              >
-                <LogOutIcon size="16" aria-hidden="true" />
-              </IconAction>
+              {#if keySession || !hostSignsIn}
+                <IconAction
+                  ariaLabel={keySession ? "Sign out" : "Lock web session"}
+                  onclick={() => void lock()}
+                >
+                  <LogOutIcon size="16" aria-hidden="true" />
+                </IconAction>
+              {/if}
             </div>
           {/snippet}
         </TopBar>
