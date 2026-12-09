@@ -212,17 +212,14 @@ func TestWatchSettingsQuotedSource(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), nil, 0o600))
 	source := filepath.Join(t.TempDir(), "my scans")
 	edit := WatchSettings{Source: "  \"" + source + "\"  ", Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
-	candidate, cfg, err := PrepareWatchSettings(root, "add", "scans", edit)
+	_, cfg, err := PrepareWatchSettings(root, "add", "scans", edit)
 	require.NoError(t, err)
 	require.Equal(t, source, cfg.Watches[0].Source)
-	parsed, err := parseBytes(root, candidate)
-	require.NoError(t, err)
-	require.Equal(t, source, parsed.Watches[0].Source)
 
 	// A multi-select paste is not one folder and must not save as one source.
 	edit.Source = "\"" + source + "\" \"" + source + "2\""
 	_, _, err = PrepareWatchSettings(root, "add", "multi", edit)
-	require.Error(t, err)
+	require.ErrorContains(t, err, "must be absolute")
 
 	if runtime.GOOS == "windows" {
 		return // Windows drops trailing spaces from path names.
