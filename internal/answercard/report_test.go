@@ -17,6 +17,45 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 )
 
+func writeVersionContent(w http.ResponseWriter, version string, data []byte) {
+	sum := sha256.Sum256(data)
+	w.Header().Set(api.ContentVersionHeader, version)
+	w.Header().Set(api.BlobHashHeader, hex.EncodeToString(sum[:]))
+	w.Header().Set(api.BlobSizeHeader, strconv.Itoa(len(data)))
+	w.Header().Set("Trailer", "Content-Digest")
+	_, _ = w.Write(data)
+	w.Header().Set("Content-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":")
+}
+
+func writeProblem(t *testing.T, w http.ResponseWriter, status int, code string) {
+	t.Helper()
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(map[string]any{"status": status, "code": code, "detail": "synthetic"}); err != nil {
+		t.Error(err)
+	}
+}
+
+func writeResolvedQuote(t *testing.T, w http.ResponseWriter, cite Citation, quote string) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(quote))
+	if err := json.NewEncoder(w).Encode(document.ResolvedTextCitation{
+		Citation: cite.TextCitation(), Text: quote, TextBytes: len(quote), TextSHA256: hex.EncodeToString(sum[:]),
+	}); err != nil {
+		t.Error(err)
+	}
+}
+
+func approveSample(t *testing.T, raw string) (Card, []byte, string) {
+	t.Helper()
+	card, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(strings.Replace(raw, "state: draft", "state: approved\napproved_hash: "+card.Hash(), 1))
+	sum := sha256.Sum256(data)
+	return card, data, hex.EncodeToString(sum[:])
+}
+
 func TestCheckReportsStalledDocumentListing(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,6 +67,7 @@ func TestCheckReportsStalledDocumentListing(t *testing.T) {
 			requests++
 			_ = json.NewEncoder(w).Encode(api.DocumentPage{
 				PathPrefix: "/answer-cards", Sort: "path", Direction: "asc", PageSize: 250,
+				Items:      []api.DocumentSummary{{NodeID: 1, ContentVersionID: "00000000-0000-4000-8000-000000000003", Path: "/answer-cards/a.bin", Name: "a.bin", MediaType: "application/octet-stream", ModifiedAt: "2026-01-01T00:00:00Z"}},
 				NextCursor: "same",
 			})
 		default:
@@ -297,6 +337,93 @@ func TestDeepObservationDeduplicatesQuoteUnavailable(t *testing.T) {
 			}
 			if len(got) != 1 || got[0].Citation != 0 || got[0].Reason != "quote_unavailable" {
 				t.Fatalf("want one quote_unavailable issue for citation 0, got %+v", got)
+			}
+		})
+	}
+}
+
+func TestCheckRunSkipsAndContinues(t *testing.T) {
+	card, err := Parse([]byte(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseApproved := strings.Replace(sample, "state: draft", "state: approved\napproved_hash: "+card.Hash(), 1)
+	aliasApproved := strings.Replace(baseApproved, "content_sha256: ", "content_sha256: &digest ", 1)
+	aliasApproved = strings.Replace(aliasApproved, "rendition_attachment_id: "+strings.Repeat("a", 64), "rendition_attachment_id: *digest", 1)
+	oversizedApproved := baseApproved + strings.Repeat("\n", MaxBytes-len(baseApproved)-8)
+
+	const cardVersion = "00000000-0000-4000-8000-000000000003"
+	for _, tc := range []struct {
+		name       string
+		data       string
+		nodeStatus int
+		putStatus  int
+		wantReason string
+		wantErr    bool
+	}{
+		{name: "get node not found", data: baseApproved, nodeStatus: http.StatusNotFound, wantReason: "stale_revision"},
+		{name: "get node forbidden aborts", data: baseApproved, nodeStatus: http.StatusForbidden, wantErr: true},
+		{name: "get node 500 aborts", data: baseApproved, nodeStatus: http.StatusInternalServerError, wantErr: true},
+		{name: "put not found continues", data: baseApproved, putStatus: http.StatusNotFound, wantReason: "stale_revision"},
+		{name: "unsafe YAML alias skipped", data: aliasApproved, wantReason: "rewrite_unsupported"},
+		{name: "rewrite over 64 KiB skipped", data: oversizedApproved, wantReason: "rewrite_too_large"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/info":
+					_ = json.NewEncoder(w).Encode(map[string]any{"vault_id": card.Citations[0].VaultUID.String()})
+				case "/api/v1/documents":
+					_ = json.NewEncoder(w).Encode(api.DocumentPage{
+						PathPrefix: "/answer-cards", Sort: "path", Direction: "asc", PageSize: 250,
+						Items: []api.DocumentSummary{
+							{NodeID: 1, ContentVersionID: cardVersion, Path: "/answer-cards/card.md", Name: "card.md", MediaType: "text/markdown; charset=utf-8", Size: int64(len(tc.data)), ModifiedAt: "2026-10-27T00:00:00Z"},
+							{NodeID: 2, ContentVersionID: "00000000-0000-4000-8000-000000000004", Path: "/answer-cards/later.bin", Name: "later.bin", MediaType: "application/octet-stream", ModifiedAt: "2026-10-27T00:00:00Z"},
+						},
+					})
+				case "/api/v1/versions/" + cardVersion + "/content":
+					writeVersionContent(w, cardVersion, []byte(tc.data))
+				case "/api/v1/nodes/42":
+					_ = json.NewEncoder(w).Encode(api.Node{ID: 42, Kind: "file", TrashedAt: "2026-10-27T00:00:00Z"})
+				case "/api/v1/nodes/1":
+					if tc.nodeStatus != 0 {
+						code := map[int]string{http.StatusNotFound: "not_found", http.StatusForbidden: "forbidden"}[tc.nodeStatus]
+						if code == "" {
+							code = "internal"
+						}
+						w.WriteHeader(tc.nodeStatus)
+						_ = json.NewEncoder(w).Encode(map[string]any{"status": tc.nodeStatus, "code": code, "detail": "synthetic"})
+						return
+					}
+					_ = json.NewEncoder(w).Encode(api.Node{ID: 1, Kind: "file", Path: "/answer-cards/card.md", CurrentVersionID: cardVersion, Revision: 4, MimeType: "text/markdown"})
+				case "/api/v1/nodes/1/content":
+					if tc.putStatus == 0 {
+						t.Errorf("unexpected PUT for %s", tc.name)
+						http.Error(w, "unexpected", http.StatusInternalServerError)
+						return
+					}
+					w.WriteHeader(tc.putStatus)
+					_ = json.NewEncoder(w).Encode(map[string]any{"status": tc.putStatus, "code": "not_found", "detail": "synthetic"})
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected", http.StatusInternalServerError)
+				}
+			}))
+			defer server.Close()
+
+			report, err := CheckRun(t.Context(), daemonconn.New(server.URL, "synthetic-key"), "/answer-cards", false)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("operational failure did not abort report")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Items) != 2 || report.Items[0].State != "stale" || report.Items[0].Reason != tc.wantReason || report.Items[1].State != "not_a_card" {
+				t.Fatalf("unexpected report: %+v", report.Items)
 			}
 		})
 	}

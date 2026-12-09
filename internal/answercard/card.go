@@ -20,7 +20,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const MaxBytes = 64 << 10
+const (
+	MaxBytes            = 64 << 10
+	MaxStaleReasonChars = 300
+)
 
 var ErrNotCard = errors.New("not an answer card")
 
@@ -77,23 +80,32 @@ type Result struct {
 	Citation int    `json:"citation,omitempty"`
 }
 
+// splitFrontmatter normalizes CRLF and splits YAML frontmatter from the
+// closing delimiter and body (rest starts with "\n---\n").
+func splitFrontmatter(data []byte) (front, rest string, err error) {
+	s := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if !strings.HasPrefix(s, "---\n") {
+		return "", "", ErrNotCard
+	}
+	end := strings.Index(s[4:], "\n---\n")
+	if end < 0 {
+		if hasMarker(s[4:]) {
+			return "", "", errors.New("unterminated card frontmatter")
+		}
+		return "", "", ErrNotCard
+	}
+	return s[4 : 4+end], s[4+end:], nil
+}
+
 func Parse(data []byte) (Card, error) {
 	var c Card
 	if len(data) > MaxBytes {
 		return c, errors.New("invalid or oversized card")
 	}
-	s := strings.ReplaceAll(string(data), "\r\n", "\n")
-	if !strings.HasPrefix(s, "---\n") {
-		return c, ErrNotCard
+	front, rest, err := splitFrontmatter(data)
+	if err != nil {
+		return c, err
 	}
-	end := strings.Index(s[4:], "\n---\n")
-	if end < 0 {
-		if hasMarker(s[4:]) {
-			return c, errors.New("unterminated card frontmatter")
-		}
-		return c, ErrNotCard
-	}
-	front := s[4 : 4+end]
 	// Inspect the marker before strict decoding, so unrelated frontmatter is ignored.
 	var frontmatter yaml.Node
 	if err := yaml.Unmarshal([]byte(front), &frontmatter); err != nil {
@@ -143,13 +155,13 @@ func Parse(data []byte) (Card, error) {
 	if !validPhrase(c.Question) {
 		return Card{}, errors.New("invalid question")
 	}
-	seen := map[string]bool{normalize(c.Question): true}
+	seen := map[string]bool{phrasingKey(c.Question): true}
 	alternates := make([]string, 0, len(c.Alternates))
 	for _, a := range c.Alternates {
 		if !validPhrase(a) {
 			return Card{}, errors.New("invalid alternate")
 		}
-		key := normalize(a)
+		key := phrasingKey(a)
 		if !seen[key] {
 			alternates = append(alternates, a)
 			seen[key] = true
@@ -159,7 +171,7 @@ func Parse(data []byte) (Card, error) {
 		return Card{}, errors.New("too many alternates")
 	}
 	c.Alternates = alternates
-	c.Answer = strings.TrimRightFunc(s[4+end+5:], unicode.IsSpace)
+	c.Answer = strings.TrimRightFunc(rest[5:], unicode.IsSpace)
 	if err := c.Validate(); err != nil {
 		return Card{}, err
 	}
@@ -221,19 +233,16 @@ func (c Card) Validate() error {
 	if c.Marker != 1 || !validPhrase(c.Question) || len(c.Alternates) > 20 || len(c.Citations) < 1 || len(c.Citations) > 16 || !utf8.ValidString(c.Answer) || utf8.RuneCountInString(c.Answer) < 1 || utf8.RuneCountInString(c.Answer) > 4000 {
 		return errors.New("invalid card content")
 	}
-	seen := map[string]bool{normalize(c.Question): true}
+	seen := map[string]bool{phrasingKey(c.Question): true}
 	for _, a := range c.Alternates {
-		if !validPhrase(a) {
-			return errors.New("invalid or duplicate alternate")
-		}
-		key := normalize(a)
-		if seen[key] {
+		key := phrasingKey(a)
+		if !validPhrase(a) || seen[key] {
 			return errors.New("invalid or duplicate alternate")
 		}
 		seen[key] = true
 	}
 	for _, cite := range c.Citations {
-		if document.ValidateTextCitation(cite.TextCitation()) != nil || cite.Quote == "" || !utf8.ValidString(cite.Quote) || utf8.RuneCountInString(cite.Quote) != cite.End-cite.Start {
+		if document.ValidateTextCitation(cite.TextCitation()) != nil || !utf8.ValidString(cite.Quote) || (cite.Quote != "" && utf8.RuneCountInString(cite.Quote) != cite.End-cite.Start) {
 			return errors.New("invalid citation")
 		}
 	}
@@ -243,7 +252,7 @@ func (c Card) Validate() error {
 	if c.State != "" && c.State != Draft && c.State != Approved && c.State != Stale {
 		return errors.New("invalid card state")
 	}
-	if c.State == Stale && (c.Stale == nil || c.Stale.Reason == "" || c.Stale.Citation < 0 || c.Stale.Citation >= len(c.Citations)) {
+	if c.State == Stale && (c.Stale == nil || c.Stale.Reason == "" || utf8.RuneCountInString(c.Stale.Reason) > MaxStaleReasonChars || c.Stale.Citation < 0 || c.Stale.Citation >= len(c.Citations)) {
 		return errors.New("invalid stale record")
 	}
 	return nil
@@ -253,12 +262,8 @@ func validPhrase(s string) bool {
 	if !utf8.ValidString(s) || n < 1 || n > 300 {
 		return false
 	}
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return true
-		}
-	}
-	return false
+	tokens, _ := scoreTokens(s)
+	return len(tokens) > 0
 }
 func normalize(s string) string {
 	var b strings.Builder
@@ -305,6 +310,11 @@ func (c Card) Effective(observations []Observation) Result {
 	}
 	if c.ApprovedHash != hash {
 		return Result{State: Draft, Reason: "edited_since_approval"}
+	}
+	for _, cite := range c.Citations {
+		if cite.Quote == "" {
+			return Result{State: Invalid, Reason: "unresolved quotation"}
+		}
 	}
 	for _, o := range observations {
 		if o.Reason != "" {

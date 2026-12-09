@@ -6,14 +6,27 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"path"
+	"strings"
+	"time"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/store"
 )
 
-const MaxFiles = 2000
-const MaxDownloadBytes = 32 << 20
+const (
+	MaxFiles         = 2000
+	MaxDownloadBytes = 32 << 20
+)
+
+var (
+	ErrCardLimit              = errors.New("card_limit")
+	errDocumentListingStalled = errors.New("Document listing stalled.") //nolint:revive,staticcheck // Printed verbatim to CLI users.
+	maxFiles                  = MaxFiles
+	maxDownloadBytes          = MaxDownloadBytes
+)
 
 type ReportItem struct {
 	Path           string        `json:"path"`
@@ -23,6 +36,7 @@ type ReportItem struct {
 	Citation       *int          `json:"citation,omitempty"`
 	CitationIssues []Observation `json:"citation_issues,omitempty"`
 }
+
 type Report struct {
 	Items []ReportItem `json:"items"`
 }
@@ -30,88 +44,163 @@ type Report struct {
 // Check reports cards under root. Any failed read aborts the report; only a
 // daemon's explicit not-found response is treated as deletion or pruning.
 func Check(ctx context.Context, c *daemonconn.Connection, root string, deep bool) (Report, error) {
+	return check(ctx, c, root, deep, false)
+}
+
+// CheckRun records newly observed stale states using a revision precondition.
+func CheckRun(ctx context.Context, c *daemonconn.Connection, root string, deep bool) (Report, error) {
+	return check(ctx, c, root, deep, true)
+}
+
+func shouldLatch(card Card, state Result) bool {
+	return card.State == Approved && card.Effective(nil).State == Approved && state.State == Stale
+}
+
+// NormalizeRoot normalizes a card folder prefix using the store catalog rules.
+func NormalizeRoot(root string) (string, error) {
+	if root == "" {
+		root = "/answer-cards"
+	}
+	normalized, err := store.NormalizeDocumentCatalogQuery(store.DocumentCatalogQuery{PathPrefix: root})
+	if err != nil {
+		return "", err
+	}
+	return normalized.PathPrefix, nil
+}
+
+// UnderRoot reports whether p is a clean path strictly inside root.
+func UnderRoot(p, root string) bool {
+	return strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/") && path.Clean(p) == p
+}
+
+func isCardMediaType(raw string) bool {
+	mediaType, _, err := mime.ParseMediaType(raw)
+	return err == nil && (mediaType == "text/markdown" || mediaType == "text/plain")
+}
+
+func sameVault(card Card, vaultID string) bool {
+	for _, cite := range card.Citations {
+		if cite.VaultUID.String() != vaultID {
+			return false
+		}
+	}
+	return true
+}
+
+func readVersionBytes(ctx context.Context, c *daemonconn.Connection, versionID string, expectedSize int64, expectedHash string) ([]byte, error) {
+	stream, err := c.VersionContent(ctx, versionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = stream.Close() }()
+	if stream.VersionID != versionID || stream.Size != expectedSize || (expectedHash != "" && stream.BlobHash != expectedHash) {
+		return nil, errors.New("card content identity changed")
+	}
+	var buf bytes.Buffer
+	if _, err := stream.CopyVerified(&buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func walkDocuments(ctx context.Context, c *daemonconn.Connection, root string, verifyUnderRoot bool, visit func(api.DocumentSummary) error) error {
+	query := api.DocumentQuery{PathPrefix: root, PageSize: 250}
+	count := 0
+	cursors := map[string]bool{}
+	for {
+		page, err := c.ListDocuments(ctx, query)
+		if err != nil {
+			return err
+		}
+		if len(page.Items) == 0 && page.NextCursor != "" {
+			return errDocumentListingStalled
+		}
+		for _, item := range page.Items {
+			count++
+			if count > maxFiles {
+				return fmt.Errorf("%w: too many files", ErrCardLimit)
+			}
+			if verifyUnderRoot && !UnderRoot(item.Path, root) {
+				return errors.New("card discovery outside root")
+			}
+			if err := visit(item); err != nil {
+				return err
+			}
+		}
+		if page.NextCursor == "" {
+			return nil
+		}
+		if cursors[page.NextCursor] {
+			return errDocumentListingStalled
+		}
+		cursors[page.NextCursor] = true
+		query.Cursor = page.NextCursor
+	}
+}
+
+func check(ctx context.Context, c *daemonconn.Connection, root string, deep, run bool) (Report, error) {
 	report := Report{Items: []ReportItem{}}
 	info, err := c.API().VaultInfo(ctx)
 	if err != nil {
 		return Report{}, err
 	}
-	query := api.DocumentQuery{PathPrefix: root, PageSize: 250}
-	count, total := 0, int64(0)
-	cursors := map[string]bool{}
-	for {
-		page, err := c.ListDocuments(ctx, query)
-		if err != nil {
-			return Report{}, err
+	total := int64(0)
+	err = walkDocuments(ctx, c, root, false, func(item api.DocumentSummary) error {
+		row := ReportItem{Path: item.Path, NodeID: item.NodeID, State: "not_a_card"}
+		if !isCardMediaType(item.MediaType) {
+			report.Items = append(report.Items, row)
+			return nil
 		}
-		for _, item := range page.Items {
-			count++
-			if count > MaxFiles {
-				return Report{}, errors.New("card_limit: too many files")
-			}
-			row := ReportItem{Path: item.Path, NodeID: item.NodeID, State: "not_a_card"}
-			mediaType, _, err := mime.ParseMediaType(item.MediaType)
-			if err != nil || mediaType != "text/markdown" && mediaType != "text/plain" {
-				report.Items = append(report.Items, row)
-				continue
-			}
-			if item.Size > MaxBytes {
-				row.State = "invalid"
-				row.Reason = "oversized"
-				report.Items = append(report.Items, row)
-				continue
-			}
-			total += item.Size
-			if total > MaxDownloadBytes {
-				return Report{}, errors.New("card_limit: download limit exceeded")
-			}
-			stream, err := c.VersionContent(ctx, item.ContentVersionID)
-			if err != nil {
-				return Report{}, err
-			}
-			if stream.Size != item.Size {
-				_ = stream.Close()
-				return Report{}, errors.New("card content identity changed")
-			}
-			var buf bytes.Buffer
-			_, err = stream.CopyVerified(&buf)
-			_ = stream.Close()
-			if err != nil {
-				return Report{}, err
-			}
-			card, err := Parse(buf.Bytes())
-			if errors.Is(err, ErrNotCard) {
-				report.Items = append(report.Items, row)
-				continue
-			}
-			if err != nil {
-				row.State = "invalid"
-				row.Reason = err.Error()
-				report.Items = append(report.Items, row)
-				continue
-			}
-			valid := true
-			for _, citation := range card.Citations {
-				if citation.VaultUID.String() != info.VaultID {
-					valid = false
-					break
-				}
-			}
-			if !valid {
-				row.State = "invalid"
-				row.Reason = "citation belongs to another vault"
-				report.Items = append(report.Items, row)
-				continue
-			}
+		if item.Size > MaxBytes {
+			row.State = "invalid"
+			row.Reason = "oversized"
+			report.Items = append(report.Items, row)
+			return nil
+		}
+		total += item.Size
+		if total > int64(maxDownloadBytes) {
+			return fmt.Errorf("%w: download limit exceeded", ErrCardLimit)
+		}
+		data, err := readVersionBytes(ctx, c, item.ContentVersionID, item.Size, "")
+		if err != nil {
+			return err
+		}
+		card, parseErr := Parse(data)
+		switch {
+		case errors.Is(parseErr, ErrNotCard):
+			report.Items = append(report.Items, row)
+			return nil
+		case parseErr != nil:
+			row.State = "invalid"
+			row.Reason = parseErr.Error()
+			report.Items = append(report.Items, row)
+		case !sameVault(card, info.VaultID):
+			row.State = "invalid"
+			row.Reason = "citation belongs to another vault"
+			report.Items = append(report.Items, row)
+		default:
 			state := card.Effective(nil)
 			if state.State == Approved || deep {
 				observations, err := observe(ctx, c, card, deep)
 				if err != nil {
-					return Report{}, fmt.Errorf("checking card %s: %w", item.Path, err)
+					return fmt.Errorf("checking card %s: %w", item.Path, err)
 				}
 				if deep {
 					row.CitationIssues = observations
 				}
 				state = card.Effective(observations)
+			}
+			if run && shouldLatch(card, state) {
+				skipReason, err := latchStale(ctx, c, item, card, data, state)
+				if err != nil {
+					return err
+				}
+				if skipReason != "" {
+					row.State = string(state.State)
+					row.Reason = skipReason
+					report.Items = append(report.Items, row)
+					return nil
+				}
 			}
 			row.State = string(state.State)
 			row.Reason = state.Reason
@@ -121,17 +210,44 @@ func Check(ctx context.Context, c *daemonconn.Connection, root string, deep bool
 			}
 			report.Items = append(report.Items, row)
 		}
-		if page.NextCursor == "" {
-			break
-		}
-		if cursors[page.NextCursor] {
-			return Report{}, errors.New("Document listing stalled.") //nolint:revive,staticcheck // Printed verbatim to CLI users.
-		}
-		cursors[page.NextCursor] = true
-		query.Cursor = page.NextCursor
+		return nil
+	})
+	if err != nil {
+		return Report{}, err
 	}
 	return report, nil
 }
+
+func latchStale(ctx context.Context, c *daemonconn.Connection, item api.DocumentSummary, card Card, data []byte, state Result) (string, error) {
+	node, err := c.API().GetNode(ctx, &apiclient.GetNodeRequestOptions{PathParams: &apiclient.GetNodePath{ID: item.NodeID}})
+	if err != nil {
+		if code, _ := daemonconn.ProblemCode(err); code == "not_found" {
+			return "stale_revision", nil
+		}
+		return "", err
+	}
+	if node.ID != item.NodeID || node.Path != item.Path || node.TrashedAt != "" || node.CurrentVersionID != item.ContentVersionID {
+		return "stale_revision", nil
+	}
+	stale := &StaleInfo{Reason: state.Reason, Citation: state.Citation, ObservedAt: time.Now().UTC().Format(time.RFC3339)}
+	out, err := rewriteCard(data, Stale, card.ApprovedHash, card.ApprovedAt, stale, nil)
+	switch {
+	case errors.Is(err, errUnsafeRewrite):
+		return "rewrite_unsupported", nil
+	case errors.Is(err, errRewriteTooLarge):
+		return "rewrite_too_large", nil
+	case err != nil:
+		return "", err
+	}
+	if err := writeCard(ctx, c, *node, out); err != nil {
+		if code, _ := daemonconn.ProblemCode(err); errors.Is(err, store.ErrStaleRevision) || code == "not_found" {
+			return "stale_revision", nil
+		}
+		return "", err
+	}
+	return "", nil
+}
+
 func observe(ctx context.Context, c *daemonconn.Connection, card Card, deep bool) ([]Observation, error) {
 	var result []Observation
 	for i, citation := range card.Citations {

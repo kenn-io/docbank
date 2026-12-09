@@ -173,8 +173,8 @@ func TestNormalizedDuplicatesAndLimits(t *testing.T) {
 	}{
 		{"Unicode duplicate", "question: Café\nalternates: [ＣＡＦÉ]", false},
 		{"punctuation duplicate", "question: hello world\nalternates: [hello-world]", false},
-		{"oversized question", "question: \"" + strings.Repeat(" ", 301) + "a\"", true},
-		{"oversized duplicate alternate", "question: When is renewal?\nalternates: [\"When is renewal?" + strings.Repeat(" ", 301) + "\"]", true},
+		{"oversized question", "question: \"" + strings.Repeat("x", 301) + "\"", true},
+		{"oversized alternate", "question: When is renewal?\nalternates: [\"" + strings.Repeat("x", 301) + "\"]", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := Parse([]byte(strings.Replace(sample, "question: When is renewal?", tc.replacement, 1)))
@@ -250,5 +250,75 @@ func TestCanonicalEncodingFailureCannotApprove(t *testing.T) {
 	}
 	if got := c.Effective(nil); got.State == Approved {
 		t.Fatal("failed encoding approved", got)
+	}
+}
+
+func TestEmptyQuoteNeedsApprovalResolution(t *testing.T) {
+	card, err := Parse([]byte(strings.Replace(sample, "quote: test", `quote: ""`, 1)))
+	if err != nil || card.Effective(nil).State != Draft {
+		t.Fatalf("draft with empty quote: %+v %v", card, err)
+	}
+	card.State, card.ApprovedHash = Approved, card.Hash()
+	if got := card.Effective(nil); got.State != Invalid {
+		t.Fatalf("unresolved quotation became approved: %+v", got)
+	}
+}
+
+func TestStaleReasonLengthAndNumericAlternates(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		valid        bool
+	}{
+		{"ASCII boundary", strings.Repeat("x", 300), true},
+		{"ASCII oversized", strings.Repeat("x", 301), false},
+		{"Unicode boundary", strings.Repeat("界", 300), true},
+		{"Unicode oversized", strings.Repeat("界", 301), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card, err := Parse([]byte(sample))
+			if err != nil {
+				t.Fatal(err)
+			}
+			card.State, card.Stale = Stale, &StaleInfo{Reason: tc.reason, Citation: 0}
+			if (card.Validate() == nil) != tc.valid {
+				t.Fatalf("Validate valid=%v mismatch", tc.valid)
+			}
+			front, err := yaml.Marshal(card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = Parse([]byte("---\n" + string(front) + "---\n" + card.Answer)); (err == nil) != tc.valid {
+				t.Fatalf("Parse valid=%v mismatch: %v", tc.valid, err)
+			}
+		})
+	}
+	for _, tc := range []struct{ question, alternate string }{
+		{"renewal 01/02/2026", "renewal 01-02-2026"},
+		{"rate .5 percent", "rate 5 percent"},
+		{"rate -.5 percent", "rate .5 percent"},
+	} {
+		c, err := Parse([]byte(sample))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Question, c.Alternates = tc.question, []string{tc.alternate}
+		if err := c.Validate(); err != nil {
+			t.Fatalf("distinct numeric alternate rejected: %v", err)
+		}
+		front, _ := yaml.Marshal(c)
+		parsed, err := Parse([]byte("---\n" + string(front) + "---\n" + c.Answer))
+		if err != nil || len(parsed.Alternates) != 1 || parsed.Alternates[0] != tc.alternate || parsed.Hash() != c.Hash() {
+			t.Fatalf("alternate roundtrip failed: %+v %v", parsed, err)
+		}
+		if score, phrase, _ := parsed.score(tc.alternate); score != 1 || phrase != tc.alternate {
+			t.Fatalf("explicit alternate did not match: %v %q", score, phrase)
+		}
+	}
+	for _, phrase := range []string{"the and", "!!!"} {
+		c, _ := Parse([]byte(sample))
+		c.Question = phrase
+		if c.Validate() == nil {
+			t.Fatalf("accepted unsearchable phrase %q", phrase)
+		}
 	}
 }
