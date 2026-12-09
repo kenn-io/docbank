@@ -913,17 +913,17 @@ func TestInvalidConfigDiagnosticAtStartupAndToolCall(t *testing.T) {
 
 func TestDevelopmentSchemaDiagnosticAtStartupAndToolCall(t *testing.T) {
 	diagnostic := fmt.Errorf("development schema version 40 %w; move the contents of the vault folder \"/example/vault\" aside, then start Docbank again", store.ErrUnsupportedDevelopmentSchema)
-	newLease := func() *daemonLease {
+	newLease := func(diagnostic error) *daemonLease {
 		return newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 			return nil, diagnostic
 		}, func(*daemonconn.Connection) error { return nil })
 	}
-	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
+	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease(diagnostic))
 	err := server.prepareHTTP(t.Context(), testMCPBearer)
 	require.ErrorIs(t, err, store.ErrUnsupportedDevelopmentSchema)
 	require.EqualError(t, err, diagnostic.Error())
 
-	server = newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
+	server = newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease(diagnostic))
 	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
 		"name": "get_vault_info", "arguments": map[string]any{},
 	})))
@@ -931,6 +931,18 @@ func TestDevelopmentSchemaDiagnosticAtStartupAndToolCall(t *testing.T) {
 	assert.Equal(t, "daemon_unavailable", content["code"])
 	assert.Equal(t, diagnostic.Error(), content["message"])
 	assert.NotContains(t, content["message"], "retry")
+
+	resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
+		"uri": canonicalTestRenditionURI(),
+	})))
+	assert.Equal(t, diagnostic.Error(), resourceErr.Message)
+
+	longDiagnostic := fmt.Errorf("development schema version 40 %w; move the contents of the vault folder \"/example/%s\" aside, then start Docbank again", store.ErrUnsupportedDevelopmentSchema, strings.Repeat("folder/", 180))
+	server = newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease(longDiagnostic))
+	toolErr := decodeWireError(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
+		"name": "get_vault_info", "arguments": map[string]any{},
+	})))
+	assert.Equal(t, longDiagnostic.Error(), toolErr.Message)
 }
 
 func TestHTTPDisconnectPropagatesCancellationIntoSDKHandler(t *testing.T) {

@@ -881,6 +881,9 @@ func domainErrorMessage(code string) string {
 }
 
 func sanitizedRPCError(err error) *jsonrpc.Error {
+	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
+		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
+	}
 	if versionErr, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
 		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: versionErr.Error()}
 	}
