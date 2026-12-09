@@ -91,10 +91,10 @@ func TestOpenExistingRefusesReleasedAndFresh(t *testing.T) {
 		require.NoError(t, db.Close())
 		_, err = OpenExisting(t.Context(), path, driver, scratchDir)
 		require.ErrorIs(t, err, ErrUnsupportedDevelopmentSchema)
-		require.ErrorContains(t, err, root)
-		require.ErrorContains(t, err, "keep the moved files, including config.toml")
-		require.ErrorContains(t, err, "A new vault will be empty and use default settings")
-		require.NotContains(t, err.Error(), "Start Docbank again")
+		require.ErrorContains(t, err, "development schema version 40 was never released")
+		require.NotContains(t, err.Error(), "aside")
+		require.NotContains(t, err.Error(), "default settings")
+		require.NotContains(t, err.Error(), "Docbank again")
 	})
 }
 
