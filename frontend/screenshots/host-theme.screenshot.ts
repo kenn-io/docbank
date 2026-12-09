@@ -30,6 +30,20 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     await expect.poll(activeNavBackground).toBe("rgb(29, 31, 40)");
     await expect.poll(bodyFontSize).toBe("14px");
 
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Protected folders", exact: true }).click();
+    const command = page.locator(".kit-copy-command__text");
+    await expect(command).toBeVisible();
+    const fonts = await command.evaluate((element) => {
+      const reference = document.createElement("span");
+      reference.style.fontFamily = "var(--font-mono)";
+      element.parentElement!.append(reference);
+      const result = [getComputedStyle(element).fontFamily, getComputedStyle(reference).fontFamily];
+      reference.remove();
+      return result;
+    });
+    expect(fonts[0]).toBe(fonts[1]);
+
     await page.evaluate(() => document.documentElement.classList.add("kit-type-touch"));
     await expect.poll(bodyFontSize).toBe("16px");
     await page.evaluate(() => document.documentElement.classList.remove("kit-type-touch"));
