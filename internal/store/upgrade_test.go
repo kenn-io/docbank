@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -274,8 +275,11 @@ func TestDevelopmentSchemaRecoveryDistinguishesEscapedPaths(t *testing.T) {
 	newlineErr := withDevelopmentSchemaRecovery(newline, ErrUnsupportedDevelopmentSchema)
 	literalErr := withDevelopmentSchemaRecovery(literal, ErrUnsupportedDevelopmentSchema)
 	require.NotEqual(t, newlineErr.Error(), literalErr.Error())
-	require.ErrorContains(t, newlineErr, `(escaped) "vault\nname"`)
-	require.ErrorContains(t, literalErr, `"`+filepath.Dir(literal)+`"`)
+	require.ErrorContains(t, newlineErr, strconv.Quote(filepath.Dir(newline)))
+	require.ErrorContains(t, literalErr, strconv.Quote(filepath.Dir(literal)))
+	quoted := filepath.Join(`vault "quoted"`, "docbank.db")
+	quotedErr := withDevelopmentSchemaRecovery(quoted, ErrUnsupportedDevelopmentSchema)
+	require.ErrorContains(t, quotedErr, strconv.Quote(filepath.Dir(quoted)))
 }
 
 func TestOpenRejectsUnreleasedSchemaWithoutCutover(t *testing.T) {
@@ -300,6 +304,7 @@ func TestOpenRejectsUnreleasedSchemaWithoutCutover(t *testing.T) {
 			}
 			require.ErrorIs(t, err, ErrUnsupportedDevelopmentSchema)
 			require.ErrorContains(t, err, fmt.Sprintf("development schema version %d was never released", unreleased))
+			require.ErrorContains(t, err, strconv.Quote(filepath.Dir(path)))
 		})
 	}
 }

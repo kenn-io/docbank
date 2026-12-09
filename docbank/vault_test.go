@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -54,7 +55,7 @@ func TestVaultRecoversUnsupportedDevelopmentSchema(t *testing.T) {
 	require.NoError(t, err)
 	_, err = New(t.Context(), Config{Root: alias})
 	require.ErrorIs(t, err, store.ErrUnsupportedDevelopmentSchema)
-	require.ErrorContains(t, err, `move the contents of the vault folder "`+canonicalRoot+`" aside, then start Docbank again`)
+	require.ErrorContains(t, err, `move the contents of the vault folder `+strconv.Quote(canonicalRoot)+` aside, then start Docbank again`)
 
 	backup := filepath.Join(parent, "moved contents")
 	require.NoError(t, os.Mkdir(backup, 0700))

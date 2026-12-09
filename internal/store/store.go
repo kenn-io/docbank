@@ -143,7 +143,7 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 	}
 	s, err := openCurrentStoreWithOptions(ctx, path, driver, nil, opts.DeferBackgroundMaintenance)
 	if err != nil {
-		return nil, withDevelopmentSchemaRecovery(path, err)
+		return nil, err
 	}
 	if !opts.DeferBackgroundMaintenance {
 		if _, err := s.MigrateLegacyPlainText(ctx); err != nil {
