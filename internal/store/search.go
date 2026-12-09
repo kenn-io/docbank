@@ -114,7 +114,7 @@ func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query stri
 		}
 		request.Query = *opts.PhotoLexicalQuery
 		request.Query.Mode = querypkg.ModeLexical
-		request.Query.Sort = querypkg.Sort{Field: sortRelevance, Direction: "desc"}
+		request.Query.Sort = querypkg.Sort{Field: "relevance", Direction: "desc"}
 		request.PageSize = min(limit+1, MaxPhotoMapPageSize)
 		request.Stacks = false
 		request.Recipes = nil

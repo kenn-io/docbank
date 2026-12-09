@@ -145,11 +145,8 @@ type SnapshotProjection struct {
 }
 
 type snapshotMaterializeOptions struct {
-	PhotoRanking     *PhotoRanking
-	MaterializeFacet func(context.Context, string) (SnapshotFacet, error)
-	// KeepPhotoMatch asks a photo facet pass to leave the page's matched
-	// photos in a connection-local table and to record that it did.
-	KeepPhotoMatch          *photoKeptMatch
+	PhotoRanking            *PhotoRanking
+	MaterializeFacet        func(context.Context, string) (SnapshotFacet, error)
 	MaxRows                 int64
 	MaxRowBytes             int64
 	MaxSerializedBytes      int64
@@ -161,14 +158,6 @@ type snapshotMaterializeOptions struct {
 	Charge                  func(rows, bytes int64) error
 	Photos                  bool
 	SavedQuery              *savedQuerySnapshotInput
-}
-
-// photoKeptMatch records that photoFacetMatchTable holds the photos the first
-// page matches.
-type photoKeptMatch struct {
-	Kept bool
-	// write runs a statement that changes the table; the facet pass sets it.
-	write func(statement string, args ...any) error
 }
 
 type savedQuerySnapshotInput struct {
@@ -311,7 +300,7 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 			}
 			execution := compiled
 			if options.PhotoRanking != nil {
-				execution.Query.Sort = query.Sort{Field: sortRelevance, Direction: "desc"}
+				execution.Query.Sort = query.Sort{Field: "relevance", Direction: "desc"}
 			}
 			if options.Photos && execution.Query.Sort.Field == "path" {
 				execution.Query.Sort.Field = "name"

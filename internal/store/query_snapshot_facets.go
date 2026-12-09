@@ -625,14 +625,6 @@ func raisePhotoScanPageCache(ctx context.Context, q metadataQuerier, postgres bo
 
 func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions, used *int64) ([]SnapshotFacet, error) {
 	options.FacetTimeout = options.BuildTimeout
-	if options.KeepPhotoMatch != nil {
-		// SQLite rolls back the whole read transaction when a write is
-		// interrupted, so the kept match is written under the request's
-		// context. The facet deadline takes effect at the next read.
-		options.KeepPhotoMatch.write = func(statement string, args ...any) error {
-			return execPhotoStatement(ctx, q, statement, args...)
-		}
-	}
 	results := make(map[string]SnapshotFacet)
 	options.MaterializeFacet = func(ctx context.Context, dimension string) (SnapshotFacet, error) {
 		if facet, ok := results[dimension]; ok {
@@ -655,22 +647,6 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 		return results[dimension], nil
 	}
 	return materializeSnapshotFacets(ctx, q, compiled, generation, coverage, dimensions, nil, options, used)
-}
-
-// photoFacetMatchTable is the connection-local table of the photos a first
-// page matches, keyed by asset row ID.
-const photoFacetMatchTable = "temp.photo_facet_match"
-
-// execPhotoStatement runs a statement that returns no rows on a read connection.
-func execPhotoStatement(ctx context.Context, q metadataQuerier, statement string, args ...any) (err error) {
-	rows, err := q.QueryContext(ctx, statement, args...)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, rows.Close()) }()
-	for rows.Next() {
-	}
-	return rows.Err()
 }
 
 func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions) ([]SnapshotFacet, error) {
@@ -698,45 +674,25 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	prefix := ""
 	var args []any
 	// Every leg reads the matched assets once from m and joins only what it adds.
-	asset, matchedFrom := `a.asset_id`, ""
+	asset := `a.asset_id`
 	if value.Text != "" || !reflect.DeepEqual(value.Filters, query.Filters{}) {
-		// Only the kept match is keyed by row ID, which PostgreSQL tables lack.
-		columns := ""
-		if !compiled.postgres {
-			columns = `a.rowid AS arowid,`
-		}
 		matched, bound, err := bindQueryPopulationForBackend(compiledQueryFragment{
-			sql:  `SELECT ` + columns + `a.asset_id,a.display_file_id AS file_id,n.current_version_id AS version_id FROM ` + from + where + ` AND ` + match.sql,
+			sql:  `SELECT a.asset_id,a.display_file_id AS file_id,n.current_version_id AS version_id FROM ` + from + where + ` AND ` + match.sql,
 			args: match.args, relations: match.relations,
 		}, coverage, generation, compiled.postgres)
 		if err != nil {
 			return nil, err
 		}
-		asset, matchedFrom = `m.asset_id`, `m`
-		if options.KeepPhotoMatch != nil && !compiled.postgres && reflect.DeepEqual(value.Filters, compiled.Query.Filters) {
-			// The first page and a later facet group match these same photos:
-			// keep them once.
-			if !options.KeepPhotoMatch.Kept {
-				if err := options.KeepPhotoMatch.write(`CREATE TEMP TABLE ` + photoFacetMatchTable + `(arowid INTEGER PRIMARY KEY,asset_id TEXT NOT NULL,file_id TEXT,version_id TEXT)`); err != nil {
-					return nil, err
-				}
-				if err := options.KeepPhotoMatch.write(`INSERT INTO `+photoFacetMatchTable+` `+matched, bound...); err != nil {
-					return nil, errors.Join(err, options.KeepPhotoMatch.write(`DROP TABLE `+photoFacetMatchTable))
-				}
-				options.KeepPhotoMatch.Kept = true
-			}
-			matchedFrom = photoFacetMatchTable + ` m`
-		} else {
-			prefix, args = `WITH m AS MATERIALIZED (`+matched+`) `, bound
-		}
+		prefix, args = `WITH m AS MATERIALIZED (`+matched+`) `, bound
+		asset = `m.asset_id`
 	}
 	// source returns the relations of one leg: the scope when nothing matched
 	// narrows it, else m plus the joins the leg reads.
 	source := func(scope, joins string) string {
-		if matchedFrom == "" {
+		if prefix == "" {
 			return from + photoJoins(scope, compiled.postgres) + where
 		}
-		return matchedFrom + photoJoins(joins, compiled.postgres)
+		return `m` + photoJoins(joins, compiled.postgres)
 	}
 	// Each leg groups only the requested values over its own one-to-one joins.
 	// Keep raw strings distinct here; the accumulator folds and deduplicates them.
@@ -804,9 +760,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	// The set legs and the others spend separate budgets, so an over-budget set
-	// leaves the other facets available.
-	var bytes, setBytes, projected, setProjected int64
+	var bytes, projected int64
 	var group int64
 	for rows.Next() {
 		group++
@@ -855,14 +809,14 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		case "totals":
 			set := observations[compiledSetField]
 			set.total, set.missing = count, missing
-			setProjected += missing
-			setBytes += 36 * missing
+			projected += missing
+			bytes += 36 * missing
 		case "set":
 			set := observations[compiledSetField]
 			set.counts[setID] += count
 			set.preferLabel(compiledSetField, setID, setName)
-			setProjected += count
-			setBytes += count * int64(36+len(setID)+len(setName))
+			projected += count
+			bytes += count * int64(36+len(setID)+len(setName))
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -871,25 +825,22 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	// Charge the asset ID once, even when two legs read the same assets.
-	var assets int64
-	for dimension, observation := range observations {
-		if dimension != compiledSetField {
+	if !slices.Contains(dimensions, compiledSetField) {
+		// Charge the asset ID once, even when two legs read the same assets.
+		var assets int64
+		for _, observation := range observations {
 			assets = max(assets, observation.total)
 		}
+		bytes += 36 * assets
+		projected = assets
 	}
-	bytes += 36 * assets
-	projected = assets
+	exceeded := projected > options.FacetMemberLimit || bytes > options.MaxSerializedBytes
 	result := make([]SnapshotFacet, 0, len(dimensions))
 	for _, dimension := range dimensions {
 		observation := observations[dimension]
-		spent, memberCount := bytes, projected
-		if dimension == compiledSetField {
-			spent, memberCount = setBytes, setProjected
-		}
-		if memberCount > options.FacetMemberLimit || spent > options.MaxSerializedBytes || observation.limited {
+		if exceeded || observation.limited {
 			reason := "member_budget_exceeded"
-			if spent > options.MaxSerializedBytes {
+			if bytes > options.MaxSerializedBytes {
 				reason = "byte_budget_exceeded"
 			}
 			result = append(result, unavailableSnapshotFacet(dimension, reason))
