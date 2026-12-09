@@ -57,7 +57,6 @@
     ROOT_SCOPE,
     createShortcutManager,
     formatShortcutKeys,
-    getHostThemeName,
     overlayScrollbars,
     type MenuAlign,
     type SortDirection,
@@ -642,8 +641,10 @@
   );
   let keySignInEnabled = $state(false);
   let keySession = $state(false);
-  // A host that embeds and themes the page also signs it in, so the page has no session of its own to lock.
-  const hostSignsIn = getHostThemeName() !== null;
+  // Kenn embeds the page and signs it in, so the page has no session of its own to lock.
+  const hostSignsIn =
+    (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
+    true;
   let apiKey = $state("");
   let signInPending = $state(false);
   let disposeBrowserSession: (() => void) | undefined;

@@ -21,7 +21,7 @@ beforeEach(() => {
       disconnect() {}
     },
   );
-  vi.stubGlobal("__KIT_UI_HOST_THEME__", "quiet");
+  vi.stubGlobal("__KENN_EMBEDDED_KENN_LINKS__", true);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url === "/api/daemon/web-auth") return Response.json({ enabled: true });
@@ -58,6 +58,43 @@ it("offers no Lock web session in a host-embedded tab signed in by a fragment se
   render(App);
   await screen.findByRole("button", { name: "Photos" });
   expect(screen.queryByRole("button", { name: "Lock web session" })).toBeNull();
+});
+
+it("keeps Lock web session in a themed host that does not embed Kenn", async () => {
+  vi.unstubAllGlobals();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("__KIT_UI_HOST_THEME__", "quiet");
+  history.replaceState(null, "", "/#web_session=synthetic&web_upload_secret=proof");
+  render(App);
+  await screen.findByRole("button", { name: "Photos" });
+  expect(screen.getByRole("button", { name: "Lock web session" })).toBeTruthy();
+});
+
+it("keeps Lock web session on the hosted vault page outside Kenn", async () => {
+  vi.unstubAllGlobals();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  history.replaceState(
+    null,
+    "",
+    `/vaults/work/${vaultUUID}#web_session=synthetic&web_upload_secret=proof`,
+  );
+  render(App);
+  await screen.findByRole("button", { name: "Switch vault. Current vault: Team Vault" });
+  expect(screen.getByRole("button", { name: "Lock web session" })).toBeTruthy();
 });
 
 it("keeps Sign out for a key sign-in in a host-embedded tab", async () => {

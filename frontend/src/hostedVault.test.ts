@@ -800,7 +800,7 @@ describe("App hosted route restoration and cross-vault isolation", () => {
       },
     );
 
-    vi.stubGlobal("__KIT_UI_HOST_THEME__", "quiet");
+    vi.stubGlobal("__KENN_EMBEDDED_KENN_LINKS__", true);
     render(App);
 
     const table = await screen.findByRole("table", { name: "Team Vault documents" });

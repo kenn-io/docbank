@@ -79,7 +79,7 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     await page.goto(await fixture.run("web", "--no-browser"));
     await expect.poll(background).toBe("rgb(247, 248, 250)");
     await expect(page.getByRole("button", { name: "Settings" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Lock web session" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Lock web session" })).toBeVisible();
     await page.emulateMedia({ colorScheme: "dark" });
     await expect.poll(background).toBe("rgb(21, 22, 24)");
 
