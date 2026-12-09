@@ -101,10 +101,18 @@ jobs:
       fail-fast: false
       matrix:
         version: [16, 18]
+        # Use pgvector images so vector-index tests can install the extension.
+        # Pin by version and digest so a moving tag cannot change pgvector
+        # under CI. The job name uses only the version, and a renovate.json
+        # custom manager updates these images.
+        include:
+          - version: 16
+            image: pgvector/pgvector:1.0.0-pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+          - version: 18
+            image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
     services:
       postgres:
-        # Use the pgvector image so PostgreSQL vector-index tests can install the vector extension.
-        image: pgvector/pgvector:0.8.7-pg${{ matrix.version }}
+        image: ${{ matrix.image }}
         env:
           POSTGRES_USER: docbank_test
           POSTGRES_PASSWORD: docbank_test
