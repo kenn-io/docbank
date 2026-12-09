@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 
+	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -128,7 +129,13 @@ func fromStorePhotoSettings(settings store.PhotoSettings) PhotoSettings {
 // so 250,000 copies of one ID could not be answered.
 type GroupPhotoStacksRequest struct {
 	Hidden   bool     `json:"hidden,omitempty"`
-	AssetIDs []string `json:"asset_ids" maxItems:"250000" doc:"Distinct photo asset IDs, such as a saved Cull run."`
+	AssetIDs []string `json:"asset_ids" doc:"Distinct photo asset IDs, such as a saved Cull run."`
+}
+
+// TransformSchema publishes the ID bound the route enforces.
+func (GroupPhotoStacksRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Properties["asset_ids"].MaxItems = new(photoStackGroupMaxIDs)
+	return schema
 }
 
 type GroupPhotoStacksResponse struct {

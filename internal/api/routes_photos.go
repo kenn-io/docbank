@@ -9,6 +9,15 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+// A Cull run holds up to photoStackGroupMaxIDs photos. Each ID is a quoted
+// UUID plus a comma, so a full run fits photoStackGroupBodyBytes, and the
+// response repeats each ID at most once. They are variables so a test can
+// shrink them.
+var (
+	photoStackGroupMaxIDs    = 250_000
+	photoStackGroupBodyBytes = int64(16 << 20)
+)
+
 func registerPhotoRoutes(api huma.API, d Deps, g *gate) {
 	huma.Register(api, huma.Operation{
 		OperationID: "trashPhotoAsset", Method: http.MethodPost,
@@ -237,13 +246,13 @@ func registerPhotoRoutes(api huma.API, d Deps, g *gate) {
 		})
 		return out, err
 	})
-	// A Cull run can hold 250,000 photos. The body limit applies before
-	// parsing; the response stays below it because each submitted ID appears once.
+	// The body limit applies before parsing; the response stays below it
+	// because each submitted ID appears once.
 	// Reading a body that size can outlast Huma's five-second default on a
 	// slow link, so the read shares the handler's request timeout.
 	huma.Register(api, huma.Operation{
 		OperationID: "groupPhotoStacks", Method: http.MethodPost, Path: "/api/v1/photos/stacks/group",
-		Summary: "Group explicit photos into bursts", MaxBodyBytes: 16 << 20, BodyReadTimeout: requestTimeout,
+		Summary: "Group explicit photos into bursts", MaxBodyBytes: photoStackGroupBodyBytes, BodyReadTimeout: requestTimeout,
 	}, func(ctx context.Context, in *struct{ Body GroupPhotoStacksRequest }) (*struct{ Body GroupPhotoStacksResponse }, error) {
 		groups, unavailable, gap, incomplete, err := d.Store.PhotoStackGroups(ctx, in.Body.AssetIDs, in.Body.Hidden, processing.SourceMetadataExtractorFingerprint)
 		if err != nil {
