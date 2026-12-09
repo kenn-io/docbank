@@ -1439,8 +1439,8 @@ receives the master API key. See the
 [HTTP API](../architecture/http-api.md) for the route and credential contracts.
 
 Choosing the lock button revokes the session in daemon memory and clears the
-page. A host app that embeds Docbank and signs the tab in owns that session, so
-that tab shows no lock button. Every remaining fragment browser session and its
+page. A host app that marks its embedded Docbank view and signs the tab in owns that
+session, so that tab shows no lock button. Every remaining fragment browser session and its
 dedicated browser origin disappear when that daemon stops. Run `docbank web`
 again to create a fresh origin and session against the ownership-proven daemon.
 

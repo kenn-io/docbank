@@ -12,7 +12,7 @@ const workProvider = {
   config_revision: configRev,
 };
 
-beforeEach(() => {
+function stubResizeObserver() {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -21,6 +21,13 @@ beforeEach(() => {
       disconnect() {}
     },
   );
+}
+
+let hostedRefused = false;
+
+beforeEach(() => {
+  hostedRefused = false;
+  stubResizeObserver();
   vi.stubGlobal("__KENN_EMBEDDED_KENN_LINKS__", true);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -31,6 +38,16 @@ beforeEach(() => {
         session: { token: "signed-in", upload_secret: "proof" },
       });
     if (url.endsWith("/api/v1/path?path=%2F")) return Response.json(root);
+    if (hostedRefused && url.startsWith("/api/v1/providers"))
+      return Response.json(
+        {
+          title: "Forbidden",
+          status: 403,
+          code: "hosted_browser_disabled",
+          detail: "Hosted vaults are only available from the local browser session",
+        },
+        { status: 403, headers: { "Content-Type": "application/problem+json" } },
+      );
     if (url === "/api/v1/providers") return Response.json({ providers: [workProvider] });
     if (url === "/api/v1/providers/work/vaults")
       return Response.json({
@@ -60,7 +77,7 @@ it("offers no Lock web session in a host-embedded tab signed in by a fragment se
   expect(screen.queryByRole("button", { name: "Lock web session" })).toBeNull();
 });
 
-it("keeps Lock web session in a themed host that does not embed Kenn", async () => {
+it("keeps Lock web session in a themed host that does not mark an embedded view", async () => {
   vi.unstubAllGlobals();
   vi.stubGlobal(
     "ResizeObserver",
@@ -77,7 +94,7 @@ it("keeps Lock web session in a themed host that does not embed Kenn", async () 
   expect(screen.getByRole("button", { name: "Lock web session" })).toBeTruthy();
 });
 
-it("keeps Lock web session on the hosted vault page outside Kenn", async () => {
+it("keeps Lock web session on the hosted vault page outside a marked host view", async () => {
   vi.unstubAllGlobals();
   vi.stubGlobal(
     "ResizeObserver",
@@ -107,14 +124,15 @@ it("keeps Sign out for a key sign-in in a host-embedded tab", async () => {
   expect(await screen.findByLabelText("API key")).toBeTruthy();
 });
 
-it("keeps Sign out on the hosted vault page for a key sign-in in a host-embedded tab", async () => {
+it("keeps Sign out on the hosted refusal page for a key sign-in in a host-embedded tab", async () => {
+  hostedRefused = true;
   history.replaceState(null, "", `/vaults/work/${vaultUUID}`);
   render(App);
   await fireEvent.input(await screen.findByLabelText("API key"), {
     target: { value: "synthetic-key" },
   });
   await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  await screen.findByRole("button", { name: "Switch vault. Current vault: Team Vault" });
+  await screen.findByText("Hosted vaults unavailable here");
   expect(screen.queryByRole("button", { name: "Lock web session" })).toBeNull();
   await fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
   expect(await screen.findByLabelText("API key")).toBeTruthy();

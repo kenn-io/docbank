@@ -641,7 +641,7 @@
   );
   let keySignInEnabled = $state(false);
   let keySession = $state(false);
-  // Kenn embeds the page and signs it in, so the page has no session of its own to lock.
+  // A host app that marks its embedded view also signs the tab in, so the page has no session of its own to lock.
   const hostSignsIn =
     (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
     true;
