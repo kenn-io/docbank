@@ -65,6 +65,21 @@ body .app-shell .kit-chip {
   font-weight: var(--font-weight-medium);
 }
 
+/* Copy commands use the app's code font. Some render in drawers outside
+ * .app-shell, so the doubled class lifts this over kit-ui's scoped rule. */
+body .kit-copy-command.kit-copy-command {
+  font-family: var(--font-mono);
+}
+
+body .kit-copy-command .kit-copy-command__text {
+  padding-left: 2ch;
+  text-indent: -2ch;
+}
+
+body .kit-copy-command .kit-copy-command__text span {
+  text-indent: 0;
+}
+
 /* Chips match the height of the small controls beside them. Drawers render
  * outside .app-shell, so this can't hang off it. */
 body .kit-chip.kit-chip--xs {
@@ -485,6 +500,10 @@ body .app-shell .browser tbody td {
   border-bottom-color: var(--border-muted);
   color: var(--text-secondary);
   font-size: var(--font-size-md);
+}
+
+body .app-shell .browser tbody tr > td {
+  vertical-align: middle;
 }
 
 body .app-shell .browser th:first-child,

@@ -4,6 +4,33 @@ import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 import { expectReadableTones } from "./tone-contrast.js";
 
+test("tag trigger border matches the field edge token", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const workspace = await mkdtemp(path.join(repository, ".superpowers", "tag-border-"));
+  const fixture = photoFixture(workspace);
+  try {
+    const source = path.join(workspace, "synthetic.txt");
+    await writeFile(source, "Synthetic document\n");
+    await fixture.run("add", source, "--dest", "/");
+    await page.goto(await fixture.run("web", "--no-browser"));
+    const trigger = page.getByRole("combobox", { name: /^Browse or filter by tag:/ });
+    const geometry = await trigger.evaluate((element) => {
+      const probe = document.createElement("div");
+      probe.style.cssText =
+        "position:absolute;visibility:hidden;border:var(--border-width) solid var(--edge-field, var(--border-control))";
+      element.parentElement?.append(probe);
+      const expected = getComputedStyle(probe);
+      const actual = getComputedStyle(element);
+      const result = [actual.borderTopColor, expected.borderTopColor];
+      probe.remove();
+      return result;
+    });
+    expect(geometry[0]).toBe(geometry[1]);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
 test("keeps tag errors readable in both themes", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const workspace = await mkdtemp(path.join(repository, ".superpowers", "tag-error-"));

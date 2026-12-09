@@ -478,7 +478,7 @@
     width: 100%;
     height: 26px;
     padding: 0 8px;
-    border: var(--border-width) solid var(--border-muted);
+    border: var(--border-width) solid var(--edge-field, var(--border-control));
     border-radius: var(--radius-sm);
     background: var(--bg-inset);
     color: var(--text-secondary);
