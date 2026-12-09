@@ -1353,7 +1353,8 @@
                   surface="solid"
                   disabled={!onadd}
                   title={uploadChannelError || undefined}
-                  onclick={onadd}><PlusIcon size="14" aria-hidden="true" />Add photos</Button
+                  label="Add photos"
+                  onclick={onadd}><PlusIcon size="14" aria-hidden="true" /></Button
                 >{/if}
               <Menu align="end">
                 <MenuTrigger ariaLabel="More photo actions"><EllipsisIcon size="16" /></MenuTrigger>

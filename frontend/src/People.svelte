@@ -316,14 +316,19 @@
             <p>Restarting the shared embedding helper can interrupt requests from other apps.</p>
             <Button
               disabled={people.faceSetup.busy}
+              label={people.faceSetup.busy ? "Restarting…" : "Restart and turn on"}
               onclick={() => void people.faceSetup.turnOn(true)}
             >
-              {#if people.faceSetup.busy}<Spinner size={14} />Restarting…{:else}Restart and turn on{/if}
+              {#if people.faceSetup.busy}<Spinner size={14} />{/if}
             </Button>
           {/if}
         {:else}
-          <Button disabled={people.faceSetup.busy} onclick={() => void people.faceSetup.turnOn()}>
-            {#if people.faceSetup.busy}<Spinner size={14} />Turning on…{:else}Turn on{/if}
+          <Button
+            disabled={people.faceSetup.busy}
+            label={people.faceSetup.busy ? "Turning on…" : "Turn on"}
+            onclick={() => void people.faceSetup.turnOn()}
+          >
+            {#if people.faceSetup.busy}<Spinner size={14} />{/if}
           </Button>
         {/if}
       {/if}

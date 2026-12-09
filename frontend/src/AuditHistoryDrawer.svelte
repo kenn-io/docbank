@@ -166,10 +166,10 @@
           <Button
             size="sm"
             disabled={loadingOlder}
+            label="Load older events"
             onclick={() => void loadPage(page?.next_cursor ?? "", true)}
           >
             {#if loadingOlder}<Spinner size={14} />{/if}
-            Load older events
           </Button>
         {/if}
       {/if}

@@ -226,8 +226,11 @@
   closeOnOverlayClick={!pending}
 >
   {#snippet actions()}
-    <Button size="sm" disabled={pending} onclick={() => fresh("highlight_set")}
-      ><PlusIcon size="14" aria-hidden="true" /> New highlight list</Button
+    <Button
+      size="sm"
+      disabled={pending}
+      label="New highlight list"
+      onclick={() => fresh("highlight_set")}><PlusIcon size="14" aria-hidden="true" /></Button
     >
     <IconButton
       size="sm"
@@ -340,9 +343,10 @@
                   <Button
                     size="sm"
                     disabled={pending || terms.length >= 64}
+                    label="Add term"
                     onclick={() => {
                       terms = [...terms, { text: "", color: "#ffcc00" }];
-                    }}><PlusIcon size="14" aria-hidden="true" /> Add term</Button
+                    }}><PlusIcon size="14" aria-hidden="true" /></Button
                   >
                 </div>
               </div>

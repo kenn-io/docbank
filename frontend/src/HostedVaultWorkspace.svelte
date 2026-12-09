@@ -676,10 +676,10 @@
                   size="sm"
                   tone="info"
                   disabled={Boolean(uploadChannelError) || !directory}
+                  label="Upload files"
                   onclick={() => openAddChoice("files")}
                 >
                   <FileUpIcon size="14" aria-hidden="true" />
-                  Upload files
                 </Button>
               </EmptyState>
             {:else}
@@ -795,10 +795,10 @@
                   size="sm"
                   surface="soft"
                   disabled={verifying}
+                  label={verifying ? "Verifying…" : "Verify"}
                   onclick={() => void verifySelected()}
                 >
                   <ShieldCheckIcon size="14" aria-hidden="true" />
-                  {verifying ? "Verifying…" : "Verify"}
                 </Button>
               {/if}
               {#if verification}

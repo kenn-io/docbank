@@ -4774,12 +4774,14 @@
                 <AppTooltip text={queryDraftChanged ? "Unapplied changes" : ""}>
                   <Button
                     size="sm"
+                    label="Advanced"
                     ariaExpanded={queryBarOpen && !docsPage}
                     onclick={() =>
                       queryBarOpen && !docsPage ? closeQueryEditor() : openQueryEditor()}
                   >
-                    <SlidersHorizontalIcon size="14" aria-hidden="true" />Advanced
-                    {#if queryDraftChanged}<span aria-hidden="true">•</span>{/if}
+                    <SlidersHorizontalIcon size="14" aria-hidden="true" />
+                    {#snippet trailing()}{#if queryDraftChanged}<span aria-hidden="true">•</span
+                        >{/if}{/snippet}
                   </Button>
                 </AppTooltip>
               </div>
@@ -5182,8 +5184,9 @@
                       size="sm"
                       disabled={snapshot.state.status !== "ready" ||
                         !snapshot.state.firstPage?.total}
+                      label="Tag all…"
                       onclick={() => openSnapshotActions("query")}
-                      ><TagIcon size={14} aria-hidden="true" /> Tag all…</Button
+                      ><TagIcon size={14} aria-hidden="true" /></Button
                     >
                     <Button size="sm" onclick={clearSearch}>Clear search</Button>
                   </div>

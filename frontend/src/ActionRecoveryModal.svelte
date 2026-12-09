@@ -210,8 +210,12 @@
 
     {#if !untouched && !finished && !running && action.state !== "sending"}
       <p class="privacy">
-        <Button size="sm" surface="soft" onclick={() => void saveCheckpoint()}
-          ><DownloadIcon size={14} aria-hidden="true" /> Save recovery file</Button
+        <Button
+          size="sm"
+          surface="soft"
+          label="Save recovery file"
+          onclick={() => void saveCheckpoint()}
+          ><DownloadIcon size={14} aria-hidden="true" /></Button
         >
         Contains private document IDs and hashes.
       </p>

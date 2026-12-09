@@ -593,8 +593,8 @@
         {/each}
       </div>
       <div class="tool-actions tool-actions--start">
-        <Button size="sm" disabled={draft.terms.length >= 128} onclick={addTerm}
-          ><PlusIcon size="14" aria-hidden="true" /> Add term</Button
+        <Button size="sm" disabled={draft.terms.length >= 128} label="Add term" onclick={addTerm}
+          ><PlusIcon size="14" aria-hidden="true" /></Button
         >
       </div>
     </section>
@@ -756,8 +756,11 @@
           </div>
         {:else}
           <div class="tool-actions tool-actions--start">
-            <Button disabled={busy} onclick={() => void refreshSelection()}
-              >{#if busy}<Spinner size={14} /> Refreshing…{:else}Refresh selection{/if}</Button
+            <Button
+              disabled={busy}
+              label={busy ? "Refreshing…" : "Refresh selection"}
+              onclick={() => void refreshSelection()}
+              >{#if busy}<Spinner size={14} />{/if}</Button
             >
           </div>
         {/if}

@@ -260,8 +260,9 @@
     <Button
       size="sm"
       disabled={!originalAllowed || busy || loader.quality === "original"}
+      label="View original"
       onclick={original}
-      >{#if busy}<Spinner size={14} />{/if}View original</Button
+      >{#if busy}<Spinner size={14} />{/if}</Button
     >
     {#if photo?.kind === "photo"}<Button
         size="sm"
