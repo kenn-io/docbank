@@ -552,16 +552,18 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 		switch report.Reranking.Outcome {
 		case "applied":
 			if report.Reranking.Cause != "" || report.Reranking.CandidateCount < 1 ||
+				(report.Reranking.ProfileID != "" && !validBoundedSearchIdentity(report.Reranking.ProfileID, 1024)) ||
 				slices.Contains(report.Degradations, "reranking_degraded") {
 				return errors.New("applied reranking receipt is malformed")
 			}
 		case "skipped":
-			if report.Reranking.Cause != "" || report.Reranking.CandidateCount != 0 ||
+			if report.Reranking.Cause != "" || report.Reranking.ProfileID != "" ||
+				report.Reranking.CandidateCount != 0 ||
 				len(report.Results) != 0 || slices.Contains(report.Degradations, "reranking_degraded") {
 				return errors.New("skipped reranking receipt is malformed")
 			}
 		case "degraded":
-			if !validRerankingCause(report.Reranking.Cause) ||
+			if report.Reranking.ProfileID != "" || !validRerankingCause(report.Reranking.Cause) ||
 				!slices.Contains(report.Degradations, "reranking_degraded") {
 				return errors.New("degraded reranking receipt is malformed")
 			}

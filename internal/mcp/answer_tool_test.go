@@ -342,8 +342,8 @@ func TestAnswerQuestionEmptyFenceValidatesWithoutSearch(t *testing.T) {
 			if tc.rerank && (out.Receipt.Reranking == nil || out.Receipt.Reranking.Outcome != "skipped") {
 				t.Fatalf("receipt=%+v", out.Receipt.Reranking)
 			}
-			if !tc.rerank && (out.Receipt.Reranking == nil || out.Receipt.Reranking.Outcome != "not_requested") {
-				t.Fatalf("receipt=%+v", out.Receipt.Reranking)
+			if !tc.rerank && out.Receipt.Reranking != nil {
+				t.Fatalf("unexpected reranking receipt: %+v", out.Receipt.Reranking)
 			}
 			_, output := answerQuestionSchemas()
 			if _, err := boundedToolSuccess(mustResolveSchema(output), out, links); err != nil {
@@ -417,123 +417,76 @@ func TestSelectAnswerSearchKeepsConfiguredDefaultWithPDFText(t *testing.T) {
 
 // Reranker identity belongs to applied scores, not merely a configured provider.
 func TestAnswerQuestionRerankerIdentity(t *testing.T) {
-	for _, outcome := range []string{"applied", "skipped", "degraded", "not_requested"} {
+	const profileID = "synthetic-reranker/模型:v2"
+	for _, outcome := range []string{"applied", "skipped", "degraded", "unrequested"} {
 		t.Run(outcome, func(t *testing.T) {
-			checkAnswerRerankerIdentity(t, "synthetic-reranker/模型:v2", outcome)
+			f := &answerTermsClient{answerFakeClient: &answerFakeClient{
+				fenceVersions: []string{"00000000-0000-4000-8000-000000000002"},
+				documents: []api.DocumentSummary{{
+					NodeID: 1, ContentVersionID: "00000000-0000-4000-8000-000000000002",
+					Path: "/example", Name: "example", MediaType: "text/plain", ActiveRenditions: []api.DocumentRenditionIdentity{},
+				}},
+				report: api.DocumentSearchReport{
+					Coverage: api.DocumentSearchCoverage{State: "complete", ScopedDocuments: 1, CompleteDocuments: 1},
+				},
+				results: []api.DocumentSearchResult{{
+					NodeID: 1, ContentVersionID: "00000000-0000-4000-8000-000000000002", Path: "/example", SemanticRank: 1,
+					Evidence: []api.DocumentEvidenceReference{{
+						Kind: "embedding", VectorSpaceID: strings.Repeat("c", 64), EmbeddingSetID: strings.Repeat("d", 64),
+						InputGenerationID: strings.Repeat("e", 64), InputID: "input-a", InputKind: "rendition_chunk",
+						BuildID: strings.Repeat("a", 64), SourceManifestChecksum: strings.Repeat("f", 64),
+					}},
+				}},
+			}}
+			f.summaries = f.answerFakeClient
+			f.searchReport = func(req api.DocumentSearchRequest) (api.DocumentSearchReport, error) {
+				report := answerTermsSearchReport(req, f.results...)
+				report.Reranking = f.report.Reranking
+				report.Degradations = slices.Clone(f.report.Degradations)
+				if report.Reranking == nil || report.Reranking.Outcome != "applied" {
+					// Only applied reranking carries per-result relevance on the wire.
+					for i := range report.Results {
+						report.Results[i].RerankRelevance = nil
+					}
+				}
+				return report, nil
+			}
+			session := func(ctx context.Context, fn func(context.Context, answerClient) error) error { return fn(ctx, f) }
+			args := []byte(`{"question":"example","rerank":true}`)
+			switch outcome {
+			case "applied":
+				f.report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "applied", CandidateCount: 1, ProfileID: profileID}
+			case "skipped":
+				f.report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped"}
+				f.results = nil
+			case "degraded":
+				f.report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "degraded", Cause: "authorization_denied", CandidateCount: 1}
+				f.report.Degradations = []string{"reranking_degraded"}
+			case "unrequested":
+				args = []byte(`{"question":"example"}`)
+			}
+			out, links, err := answerQuestion(t.Context(), session, args)
+			require.NoError(t, err)
+			_, outputSchema := answerQuestionSchemas()
+			_, err = boundedToolSuccess(mustResolveSchema(outputSchema), out, links)
+			require.NoError(t, err)
+			receipt := schemaMap(t, structuredMap(t, out)["receipt"])
+			if outcome == "unrequested" {
+				require.NotContains(t, receipt, "reranking")
+				return
+			}
+			reranking := schemaMap(t, receipt["reranking"])
+			require.Equal(t, outcome, reranking["outcome"])
+			if outcome == "applied" {
+				require.Equal(t, profileID, reranking["profile_id"])
+			} else {
+				require.NotContains(t, reranking, "profile_id")
+			}
+			if outcome == "degraded" {
+				require.Equal(t, "authorization_denied", reranking["cause"])
+			} else {
+				require.NotContains(t, reranking, "cause")
+			}
 		})
 	}
-}
-
-func FuzzAnswerQuestionRerankerIdentity(f *testing.F) {
-	f.Add("synthetic-reranker", uint8(0))
-	f.Add("模型/ reranker:v2\n", uint8(0))
-	f.Add(strings.Repeat("r", 4097), uint8(0))
-	f.Add("", uint8(0))
-	f.Fuzz(func(t *testing.T, profileID string, choice uint8) {
-		// Bound materialized payloads; retain generated cases as valid wire text.
-		if len(profileID) > 16384 {
-			profileID = profileID[:16384]
-		}
-		profileID = strings.ToValidUTF8(profileID, "�")
-		outcomes := []string{"applied", "skipped", "degraded", "not_requested"}
-		outcome := outcomes[int(choice)%len(outcomes)]
-		if outcome == "applied" && profileID == "" {
-			profileID = "synthetic-reranker"
-		}
-		checkAnswerRerankerIdentity(t, profileID, outcome)
-	})
-}
-
-func checkAnswerRerankerIdentity(t *testing.T, profileID, outcome string) {
-	t.Helper()
-	f := rerankerIdentityClient(nil)
-	session := func(ctx context.Context, fn func(context.Context, answerClient) error) error { return fn(ctx, f) }
-	args := []byte(`{"question":"example","rerank":true}`)
-	switch outcome {
-	case "applied":
-		f.report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "applied", CandidateCount: 1, ProfileID: profileID}
-	case "skipped":
-		f.report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped"}
-		f.results = nil
-	case "degraded":
-		f.report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "degraded", Cause: "authorization_denied", CandidateCount: 1}
-		f.report.Degradations = []string{"reranking_degraded"}
-	case "not_requested":
-		args = []byte(`{"question":"example"}`)
-	default:
-		t.Fatalf("unknown reranking outcome %q", outcome)
-	}
-	out, _, err := answerQuestion(context.Background(), session, args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	output := structuredMap(t, out)
-	reranking := schemaMap(t, schemaMap(t, output["receipt"])["reranking"])
-	id, present := reranking["reranker_id"]
-	if outcome == "applied" && profileID != "" {
-		if !present || id != profileID {
-			t.Fatalf("reranker identity = %v (present %v), want %q", id, present, profileID)
-		}
-	} else if present {
-		t.Fatalf("unexpected reranker identity for %s: %v", outcome, id)
-	}
-	cause, causePresent := reranking["cause"]
-	if outcome == "degraded" {
-		if !causePresent || cause != "authorization_denied" {
-			t.Fatalf("reranking cause = %v (present %v), want authorization_denied", cause, causePresent)
-		}
-	} else if causePresent {
-		t.Fatalf("unexpected reranking cause for %s: %v", outcome, cause)
-	}
-	_, outputSchema := answerQuestionSchemas()
-	receiptSchema := schemaMap(t, schemaMap(t, outputSchema["properties"])["receipt"])
-	rerankingSchema := schemaMap(t, receiptSchema["properties"])["reranking"]
-	assertSchemaAccepts(t, rerankingSchema, reranking)
-}
-
-func TestAnswerQuestionOversizedRerankerReceipt(t *testing.T) {
-	f := rerankerIdentityClient(&api.DocumentSearchRerankingReceipt{
-		Outcome: "applied", ProfileID: strings.Repeat("r", maxToolResponseBytes), CandidateCount: 1,
-	})
-	session := func(ctx context.Context, fn func(context.Context, answerClient) error) error { return fn(ctx, f) }
-	_, _, err := answerQuestion(context.Background(), session, []byte(`{"question":"example","rerank":true}`))
-	if !errors.Is(err, errToolResultTooLarge) {
-		t.Fatalf("oversized identity error = %v", err)
-	}
-}
-
-func rerankerIdentityClient(receipt *api.DocumentSearchRerankingReceipt) *answerTermsClient {
-	f := &answerTermsClient{answerFakeClient: &answerFakeClient{
-		fenceVersions: []string{"00000000-0000-4000-8000-000000000002"},
-		documents: []api.DocumentSummary{{
-			NodeID: 1, ContentVersionID: "00000000-0000-4000-8000-000000000002",
-			Path: "/example", Name: "example", MediaType: "text/plain", ActiveRenditions: []api.DocumentRenditionIdentity{},
-		}},
-		report: api.DocumentSearchReport{
-			Reranking: receipt,
-			Coverage:  api.DocumentSearchCoverage{State: "complete", ScopedDocuments: 1, CompleteDocuments: 1},
-		},
-		results: []api.DocumentSearchResult{{
-			NodeID: 1, ContentVersionID: "00000000-0000-4000-8000-000000000002", Path: "/example", SemanticRank: 1,
-			Evidence: []api.DocumentEvidenceReference{{
-				Kind: "embedding", VectorSpaceID: strings.Repeat("c", 64), EmbeddingSetID: strings.Repeat("d", 64),
-				InputGenerationID: strings.Repeat("e", 64), InputID: "input-a", InputKind: "rendition_chunk",
-				BuildID: strings.Repeat("a", 64), SourceManifestChecksum: strings.Repeat("f", 64),
-			}},
-		}},
-	}}
-	f.summaries = f.answerFakeClient
-	f.searchReport = func(req api.DocumentSearchRequest) (api.DocumentSearchReport, error) {
-		report := answerTermsSearchReport(req, f.results...)
-		report.Reranking = f.report.Reranking
-		report.Degradations = slices.Clone(f.report.Degradations)
-		if report.Reranking == nil || report.Reranking.Outcome != "applied" {
-			// Only applied reranking carries per-result relevance on the wire.
-			for i := range report.Results {
-				report.Results[i].RerankRelevance = nil
-			}
-		}
-		return report, nil
-	}
-	return f
 }

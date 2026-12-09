@@ -658,6 +658,17 @@ func TestProcessingClientValidatesRerankingReceiptAgainstRequest(t *testing.T) {
 		{name: "skipped with results", mutate: func(report *api.DocumentSearchReport) {
 			report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped", CandidateCount: 0}
 		}},
+		{name: "applied oversized profile_id", mutate: func(report *api.DocumentSearchReport) {
+			report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "applied", CandidateCount: 1, ProfileID: strings.Repeat("r", 1025)}
+		}},
+		{name: "skipped with profile_id", mutate: func(report *api.DocumentSearchReport) {
+			report.Results = nil
+			report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped", ProfileID: "synthetic-reranker"}
+		}},
+		{name: "degraded with profile_id", mutate: func(report *api.DocumentSearchReport) {
+			report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "degraded", Cause: "unavailable", CandidateCount: 1, ProfileID: "synthetic-reranker"}
+			report.Degradations = []string{"reranking_degraded"}
+		}},
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -688,7 +699,7 @@ func TestProcessingClientValidatesRerankingReceiptAgainstRequest(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, receipt := range []*api.DocumentSearchRerankingReceipt{
-		{Outcome: "applied", CandidateCount: 2},
+		{Outcome: "applied", CandidateCount: 2, ProfileID: "synthetic-reranker/v2"},
 		{Outcome: "applied", CandidateCount: 1000},
 		{Outcome: "degraded", Cause: "unavailable", CandidateCount: 1},
 		{Outcome: "skipped", CandidateCount: 0},
@@ -710,6 +721,7 @@ func TestProcessingClientValidatesRerankingReceiptAgainstRequest(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, receipt.Outcome, result.Reranking.Outcome)
 		assert.Equal(t, receipt.CandidateCount, result.Reranking.CandidateCount)
+		assert.Equal(t, receipt.ProfileID, result.Reranking.ProfileID)
 	}
 }
 

@@ -639,10 +639,11 @@ audit rather than exact reproduction. Search can send the question to a query
 embedding provider under the daemon's existing consent policy, and optional
 reranking can disclose excerpts under that policy. When present, `relevance`
 preserves the applied reranker's score on its own scale and is not necessarily
-normalized to 0–1. The applied reranking receipt names the profile in
-`receipt.reranking.reranker_id`; skipped, degraded, and unrequested reranking
-omit that identity. A degraded receipt includes its `cause` and adds
-`reranking_degraded` to `receipt.degradations`.
+normalized to 0–1. When reranking is requested, `receipt.reranking` uses the
+same receipt shape as `search_documents`: an applied receipt names the reranker
+in `receipt.reranking.profile_id`, skipped and degraded receipts omit
+`profile_id`, and unrequested calls omit `receipt.reranking`. A degraded receipt
+includes its `cause` and adds `reranking_degraded` to `receipt.degradations`.
 
 Omit `profile` for automatic profile and binding retries, including when a
 vector index is stale or a query provider fails. If every binding fails, lexical
