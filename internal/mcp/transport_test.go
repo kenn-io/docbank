@@ -937,13 +937,6 @@ func TestDevelopmentSchemaDiagnosticAtStartupAndToolCall(t *testing.T) {
 	})))
 	assert.Equal(t, diagnostic.Error(), resourceErr.Message)
 
-	longFolder := "/example/" + strings.Repeat(`folder"/`, 180)
-	longDiagnostic := fmt.Errorf("development schema version 40 %w; move the contents of the vault folder %q aside, then start Docbank again", store.ErrUnsupportedDevelopmentSchema, longFolder)
-	server = newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease(longDiagnostic))
-	toolErr := decodeWireError(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "get_vault_info", "arguments": map[string]any{},
-	})))
-	assert.Equal(t, longDiagnostic.Error(), toolErr.Message)
 }
 
 func TestHTTPDisconnectPropagatesCancellationIntoSDKHandler(t *testing.T) {

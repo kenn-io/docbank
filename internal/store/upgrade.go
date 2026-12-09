@@ -267,7 +267,7 @@ func InspectReleasedSchemaUpgrade(
 
 func withDevelopmentSchemaRecovery(path string, err error) error {
 	if errors.Is(err, ErrUnsupportedDevelopmentSchema) {
-		return fmt.Errorf("%w; move the contents of the vault folder %q aside, then start Docbank again", err, filepath.Dir(path))
+		return fmt.Errorf("%w; move the contents of the vault folder \"%s\" aside, then start Docbank again", err, filepath.Dir(path))
 	}
 	return err
 }

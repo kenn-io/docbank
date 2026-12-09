@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -94,7 +93,7 @@ func TestOpenExistingRefusesReleasedAndFresh(t *testing.T) {
 		require.NoError(t, err)
 		_, err = OpenExisting(t.Context(), path, driver, scratchDir)
 		require.ErrorIs(t, err, ErrUnsupportedDevelopmentSchema)
-		require.ErrorContains(t, err, `development schema version 40 was never released; move the contents of the vault folder `+strconv.Quote(root)+` aside, then start Docbank again`)
+		require.ErrorContains(t, err, `development schema version 40 was never released; move the contents of the vault folder `+`"`+root+`"`+` aside, then start Docbank again`)
 		after, err := os.ReadFile(path)
 		require.NoError(t, err)
 		require.Equal(t, before, after)

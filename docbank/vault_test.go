@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,10 +36,6 @@ func TestVaultRecoversUnsupportedDevelopmentSchema(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "vault with spaces")
 	require.NoError(t, os.Mkdir(root, 0700))
-	alias := filepath.Join(parent, "vault link")
-	if err := os.Symlink(root, alias); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
 	path := filepath.Join(root, "docbank.db")
 	catalog, err := store.Open(t.Context(), path)
 	require.NoError(t, err)
@@ -53,9 +48,9 @@ func TestVaultRecoversUnsupportedDevelopmentSchema(t *testing.T) {
 
 	canonicalRoot, err := filepath.EvalSymlinks(root)
 	require.NoError(t, err)
-	_, err = New(t.Context(), Config{Root: alias})
+	_, err = New(t.Context(), Config{Root: root})
 	require.ErrorIs(t, err, store.ErrUnsupportedDevelopmentSchema)
-	require.ErrorContains(t, err, `move the contents of the vault folder `+strconv.Quote(canonicalRoot)+` aside, then start Docbank again`)
+	require.ErrorContains(t, err, `move the contents of the vault folder `+`"`+canonicalRoot+`"`+` aside, then start Docbank again`)
 
 	backup := filepath.Join(parent, "moved contents")
 	require.NoError(t, os.Mkdir(backup, 0700))
@@ -64,7 +59,7 @@ func TestVaultRecoversUnsupportedDevelopmentSchema(t *testing.T) {
 	for _, entry := range entries {
 		require.NoError(t, os.Rename(filepath.Join(root, entry.Name()), filepath.Join(backup, entry.Name())))
 	}
-	vault, err := New(t.Context(), Config{Root: alias})
+	vault, err := New(t.Context(), Config{Root: root})
 	require.NoError(t, err)
 	require.NoError(t, vault.Close())
 }

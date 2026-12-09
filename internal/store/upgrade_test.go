@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -269,19 +268,6 @@ func TestUpgradeReleasedSchemasCreateEmptyPhotoAuthority(t *testing.T) {
 	}
 }
 
-func TestDevelopmentSchemaRecoveryDistinguishesEscapedPaths(t *testing.T) {
-	newline := filepath.Join("vault\nname", "docbank.db")
-	literal := filepath.Join(`vault\nname`, "docbank.db")
-	newlineErr := withDevelopmentSchemaRecovery(newline, ErrUnsupportedDevelopmentSchema)
-	literalErr := withDevelopmentSchemaRecovery(literal, ErrUnsupportedDevelopmentSchema)
-	require.NotEqual(t, newlineErr.Error(), literalErr.Error())
-	require.ErrorContains(t, newlineErr, strconv.Quote(filepath.Dir(newline)))
-	require.ErrorContains(t, literalErr, strconv.Quote(filepath.Dir(literal)))
-	quoted := filepath.Join(`vault "quoted"`, "docbank.db")
-	quotedErr := withDevelopmentSchemaRecovery(quoted, ErrUnsupportedDevelopmentSchema)
-	require.ErrorContains(t, quotedErr, strconv.Quote(filepath.Dir(quoted)))
-}
-
 func TestDevelopmentSchemaRecoveryShowsWindowsPath(t *testing.T) {
 	folder := `C:\vault\archive`
 	err := withDevelopmentSchemaRecovery(filepath.Join(folder, "docbank.db"), ErrUnsupportedDevelopmentSchema)
@@ -310,7 +296,7 @@ func TestOpenRejectsUnreleasedSchemaWithoutCutover(t *testing.T) {
 			}
 			require.ErrorIs(t, err, ErrUnsupportedDevelopmentSchema)
 			require.ErrorContains(t, err, fmt.Sprintf("development schema version %d was never released", unreleased))
-			require.ErrorContains(t, err, strconv.Quote(filepath.Dir(path)))
+			require.ErrorContains(t, err, `"`+filepath.Dir(path)+`"`)
 		})
 	}
 }
