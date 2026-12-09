@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/components"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
@@ -65,15 +66,26 @@ func (h *pageRuntimeHolder) Wait(ctx context.Context) *pagerender.Runtime {
 	}
 }
 
-func startPageRuntimeWorker(
+// provideVaultPageRuntime holds the page runtime the probe job qualifies. A
+// request may wait for it as soon as the daemon serves, which is before the
+// jobs start. A daemon that stops first never runs the probe, so the end of
+// the vault's lifetime releases the waiters with no runtime.
+func provideVaultPageRuntime(life *components.Lifetime, cfg daemonLoadedConfig) *pageRuntimeHolder {
+	holder := newPageRuntimeHolder(cfg.PageRuntime != nil)
+	context.AfterFunc(life.Run, holder.markReady)
+	return holder
+}
+
+// newPageRuntimeJobs declares the probe that qualifies a configured page
+// runtime. Once the runtime qualifies, the probe starts the page renderer.
+func newPageRuntimeJobs(
 	holder *pageRuntimeHolder, cfg config.Config, supervisor *jobs.Supervisor, catalog *store.Store,
 	blobs *blob.Store, gate *api.OperationGate, logger *slog.Logger,
-) error {
-	if holder == nil || cfg.PageRuntime == nil {
-		holder.markReady()
+) []jobs.Job {
+	if cfg.PageRuntime == nil {
 		return nil
 	}
-	if err := supervisor.StartWorker("probe:page-runtime", func(ctx context.Context) error {
+	return []jobs.Job{jobs.Worker("probe:page-runtime", func(ctx context.Context) error {
 		defer holder.markReady()
 		engine, err := pageRuntimeQualifyFunc(ctx, *cfg.PageRuntime)
 		if err != nil {
@@ -90,9 +102,5 @@ func startPageRuntimeWorker(
 			return err
 		}
 		return nil
-	}); err != nil {
-		holder.markReady()
-		return err
-	}
-	return nil
+	})}
 }

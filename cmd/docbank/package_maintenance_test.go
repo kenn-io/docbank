@@ -10,9 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -43,7 +41,7 @@ func TestRetentionMaintenanceExpiresRecordsHourly(t *testing.T) {
 		logger := slog.New(slog.DiscardHandler)
 		supervisor := jobs.New(t.Context(), logger)
 		defer func() { require.NoError(t, supervisor.Shutdown(context.Background())) }()
-		require.NoError(t, startProcessingJobs(supervisor, catalog, nil, t.TempDir(), processing.NewRenditionRuntimeRegistry(), api.NewOperationGate(), logger))
+		startDerivationJobs(t, supervisor, catalog, nil, t.TempDir(), logger)
 		synctest.Wait()
 		require.Positive(t, supervisor.WorkIdleFor(), "empty retention pass leaves the idle window running")
 		_, err = catalog.PackagePreflight(t.Context(), record.Owner, record.PreflightID)

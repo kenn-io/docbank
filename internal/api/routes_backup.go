@@ -53,7 +53,7 @@ type backupRestoreRequest struct {
 	StoreMap    string `json:"store_map,omitzero" doc:"Loopback-only server-local path to an owner-private TOML restore mapping file."`
 }
 
-func registerBackupRoutes(api huma.API, d Deps, g *gate) {
+func registerBackupRoutes(shutdown context.Context, api huma.API, d Deps, g *gate) {
 	registerBackupCleanupRoutes(api, d)
 	registerBackupScheduleRoutes(api, d, g)
 	type initOutput struct{ Body BackupRepository }
@@ -149,7 +149,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
 			hctx.SetHeader("Content-Type", "application/x-ndjson")
 			hctx.SetHeader("Cache-Control", "no-store")
-			runCtx, cancel := context.WithCancel(hctx.Context())
+			runCtx, cancel := streamContext(hctx.Context(), shutdown)
 			defer cancel()
 			stream := newEventStreamWriter[BackupCreateEvent](hctx.BodyWriter(), cancel)
 			snapshot, createErr := createBackupSnapshot(
@@ -163,7 +163,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 				return
 			}
 			if createErr != nil {
-				stream.send(BackupCreateEvent{Type: "error", Error: backupProblem(createErr)})
+				stream.send(BackupCreateEvent{Type: "error", Error: stoppedOr(shutdown, createErr, backupProblem(createErr))})
 				return
 			}
 			stream.send(BackupCreateEvent{Type: "result", Snapshot: &snapshot})
@@ -250,7 +250,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
 			hctx.SetHeader("Content-Type", "application/x-ndjson")
 			hctx.SetHeader("Cache-Control", "no-store")
-			runCtx, cancel := context.WithCancel(hctx.Context())
+			runCtx, cancel := streamContext(hctx.Context(), shutdown)
 			defer cancel()
 			stream := newEventStreamWriter[BackupVerifyEvent](hctx.BodyWriter(), cancel)
 			report, verifyErr := verifyBackupRepository(runCtx, repo, in.Body,
@@ -263,7 +263,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 				return
 			}
 			if verifyErr != nil {
-				stream.send(BackupVerifyEvent{Type: "error", Error: backupProblem(verifyErr)})
+				stream.send(BackupVerifyEvent{Type: "error", Error: stoppedOr(shutdown, verifyErr, backupProblem(verifyErr))})
 				return
 			}
 			stream.send(BackupVerifyEvent{Type: "result", Report: &report})
@@ -320,7 +320,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
 			hctx.SetHeader("Content-Type", "application/x-ndjson")
 			hctx.SetHeader("Cache-Control", "no-store")
-			runCtx, cancel := context.WithCancel(hctx.Context())
+			runCtx, cancel := streamContext(hctx.Context(), shutdown)
 			defer cancel()
 			stream := newEventStreamWriter[BackupRestoreEvent](hctx.BodyWriter(), cancel)
 			report, restoreErr := restoreBackupSnapshot(
@@ -335,7 +335,7 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 				return
 			}
 			if restoreErr != nil {
-				stream.send(BackupRestoreEvent{Type: "error", Error: backupProblem(restoreErr)})
+				stream.send(BackupRestoreEvent{Type: "error", Error: stoppedOr(shutdown, restoreErr, backupProblem(restoreErr))})
 				return
 			}
 			stream.send(BackupRestoreEvent{Type: "result", Report: &report})
@@ -567,10 +567,20 @@ func restoreBackupSnapshotWith(
 		restoreTargetCoordinator: coordinator,
 	}
 	defer func() {
-		if err := retainedCoordinator.Release(); err != nil {
-			retErr = errors.Join(retErr, NewError(http.StatusInternalServerError, "backup_failed",
-				fmt.Sprintf("releasing backup restore target coordination: %v", err)))
+		err := retainedCoordinator.Release()
+		if err == nil {
+			return
 		}
+		released := fmt.Errorf("releasing backup restore target coordination: %w", err)
+		problem := NewError(http.StatusInternalServerError, "backup_failed", released.Error())
+		if retErr != nil {
+			// One problem reaches the client, so it carries both failures.
+			restore := *backupProblem(retErr)
+			restore.Detail += "; " + released.Error()
+			problem = &restore
+		}
+		problem.cause = errors.Join(retErr, released)
+		retErr = problem
 	}()
 	result, err := run(ctx, repo, version.Version, backup.RestoreOptions{
 		SnapshotID: in.SnapshotID, TargetDir: target, Overwrite: true,
@@ -738,6 +748,55 @@ type eventStreamWriter[T any] struct {
 	writeErr error
 }
 
+// streamContext returns the context an open-ended response stream runs under.
+// It ends with the request and when the server begins to shut down. The work
+// behind a stream has no bound, so it does not get the grace period that lets
+// an ordinary request finish: it would only hold the shutdown for that long
+// and then be canceled anyway.
+func streamContext(request, shutdown context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(request)
+	if shutdown.Err() != nil {
+		// AfterFunc cancels in a goroutine of its own. A stream that starts
+		// after the shutdown began must not do any work before that runs.
+		cancel()
+	}
+	stop := context.AfterFunc(shutdown, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// stoppedOr is the terminal error of a stream that failed with err, which
+// problem describes. Work that the server's shutdown canceled is reported as
+// that, so a client can tell a daemon that stopped from one that failed. A
+// failure of the work's own keeps its problem even while the daemon stops:
+// running the request again would not clear it.
+func stoppedOr(shutdown context.Context, err error, problem *Error) *Error {
+	if shutdown.Err() != nil && onlyCanceled(err) {
+		return NewError(http.StatusServiceUnavailable, "unavailable",
+			"the daemon stopped before the request finished; run it again")
+	}
+	return problem
+}
+
+// onlyCanceled reports whether err is a cancellation and nothing else. Every
+// part of a joined error has to be one.
+func onlyCanceled(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, part := range joined.Unwrap() {
+			if !onlyCanceled(part) {
+				return false
+			}
+		}
+		return len(joined.Unwrap()) > 0
+	}
+	if inner := errors.Unwrap(err); inner != nil {
+		return onlyCanceled(inner)
+	}
+	return errors.Is(err, context.Canceled)
+}
+
 func newEventStreamWriter[T any](w io.Writer, cancel context.CancelFunc) *eventStreamWriter[T] {
 	return &eventStreamWriter[T]{
 		encoder: jsontext.NewEncoder(w), flusher: responseFlusher(w), cancel: cancel,
@@ -858,5 +917,7 @@ func backupProblem(err error) *Error {
 	if errors.Is(err, backupapp.ErrRepositoryClaimChanged) {
 		return NewError(http.StatusConflict, "backup_claim_changed", err.Error())
 	}
-	return NewError(http.StatusInternalServerError, "backup_failed", err.Error())
+	problem := NewError(http.StatusInternalServerError, "backup_failed", err.Error())
+	problem.cause = err
+	return problem
 }

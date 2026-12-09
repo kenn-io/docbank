@@ -32,11 +32,11 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/components"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -70,10 +70,7 @@ func TestProcessingBackfillsRegisterOnceAndPublishPhotoState(t *testing.T) {
 		require.NoError(t, supervisor.Shutdown(ctx))
 	})
 
-	require.NoError(t, startProcessingJobs(
-		supervisor, catalog, blobs, t.TempDir(), processing.NewRenditionRuntimeRegistry(),
-		api.NewOperationGate(), logger,
-	))
+	startDerivationJobs(t, supervisor, catalog, blobs, t.TempDir(), logger)
 	registered := map[string]int{}
 	for _, job := range supervisor.Snapshot() {
 		if job.Name == "derive:document-events" || job.Name == "derive:document-people" || job.Name == "derive:photo-quality" || job.Name == "extract:photo-sidecars" {
@@ -756,7 +753,8 @@ func TestCheckoutStartupMissingStoreWaitsUntilSeparated(t *testing.T) {
 		// Start the bubble's clock at the real time the checkout rows use.
 		time.Sleep(time.Until(now))
 		supervisor := jobs.New(t.Context(), nil)
-		require.NoError(t, startCheckoutStoreWaits(supervisor, registry, specs, cfg, catalog, slog.Default()))
+		require.NoError(t, supervisor.StartJobs(newCheckoutStoreWaitJobs(
+			components.BlobStores{Registry: registry, Attached: specs}, cfg, catalog, slog.Default())))
 		// A returning store stays held while checkout copies protect its parent,
 		// across many validation attempts.
 		require.NoError(t, os.Rename(parked, storePath))
@@ -777,4 +775,14 @@ func TestCheckoutStartupMissingStoreWaitsUntilSeparated(t *testing.T) {
 		require.Equal(t, blob.StoreOnline, registry.Observation(storeID).State)
 		require.NoError(t, supervisor.Shutdown(t.Context()))
 	})
+}
+
+// startDerivationJobs starts the daemon's derivation jobs the way a ready
+// daemon does: from their declarations.
+func startDerivationJobs(t *testing.T, supervisor *jobs.Supervisor, catalog *store.Store, blobs *blob.Store, spool string, logger *slog.Logger) {
+	t.Helper()
+	declared, err := newDerivationJobs(catalog, blobs,
+		components.RecoveredSpool{Directory: spool}, api.NewOperationGate(), logger)
+	require.NoError(t, err)
+	require.NoError(t, supervisor.StartJobs(declared))
 }

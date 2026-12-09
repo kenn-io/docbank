@@ -21,7 +21,7 @@ func postgresArchiveWorkerFixture(t *testing.T, gate processing.RenditionMutatio
 	root := t.TempDir()
 	s, err := store.OpenPostgres(t.Context(), connection, cfg, root)
 	require.NoError(t, err)
-	w, job := workerFixtureWithStore(t, gate, s, root)
+	w, job := workerFixtureWithStore(t, gate, s, root, "master")
 	return w, s, job, root
 }
 

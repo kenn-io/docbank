@@ -52,11 +52,12 @@ func workerFixture(t *testing.T, gate processing.RenditionMutationGate) (*proces
 	path := filepath.Join(root, "vault.db")
 	catalog, err := store.Open(t.Context(), path, driver)
 	require.NoError(t, err)
-	worker, job := workerFixtureWithStore(t, gate, catalog, root)
+	worker, job := workerFixtureWithStore(t, gate, catalog, root, "master")
 	return worker, catalog, job, driver, path
 }
 
-func workerFixtureWithStore(t *testing.T, gate processing.RenditionMutationGate, catalog *store.Store, root string) (*processing.ExportWorker, bundle.Job) {
+// workerFixtureWithStore queues one export that owner asked for.
+func workerFixtureWithStore(t *testing.T, gate processing.RenditionMutationGate, catalog *store.Store, root, owner string) (*processing.ExportWorker, bundle.Job) {
 	t.Helper()
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
 	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
@@ -66,11 +67,11 @@ func workerFixtureWithStore(t *testing.T, gate processing.RenditionMutationGate,
 	require.NoError(t, err)
 	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "synthetic.txt", hash, size, "text/plain")
 	require.NoError(t, err)
-	source, err := catalog.CreateExportSource(t.Context(), "master", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: hash, Size: size}}}, nil)
+	source, err := catalog.CreateExportSource(t.Context(), owner, bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: hash, Size: size}}}, nil)
 	require.NoError(t, err)
-	plan, err := catalog.CreateExportPlan(t.Context(), "master", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
+	plan, err := catalog.CreateExportPlan(t.Context(), owner, bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
 	require.NoError(t, err)
-	job, err := catalog.QueueExportJob(t.Context(), "master", bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
+	job, err := catalog.QueueExportJob(t.Context(), owner, bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
 	require.NoError(t, err)
 	worker, err := processing.NewExportWorker(catalog, blobs, root, gate)
 	require.NoError(t, err)
@@ -147,6 +148,33 @@ func TestWorkerStartupRemovesOnlyAbandonedPhotoStages(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The daemon cancels the exports of ended browser sessions before it takes a
+// request. The worker starts later, so a session's export that it finds queued
+// belongs to a session that is still open.
+func TestWorkerStartupKeepsABrowserSessionsQueuedExport(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		// Export deadlines are wall-clock timestamps; start the fake clock at now.
+		time.Sleep(time.Until(now))
+		root := t.TempDir()
+		catalog, err := store.Open(t.Context(), filepath.Join(root, "vault.db"))
+		require.NoError(t, err)
+		worker, job := workerFixtureWithStore(t, api.NewOperationGate(), catalog, root, "browser-session")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- worker.Run(ctx) }()
+		// Give the worker time to finish the job and go idle.
+		time.Sleep(time.Minute)
+		stored, err := catalog.ExportJob(ctx, "browser-session", job.ID)
+		require.NoError(t, err)
+		require.Equal(t, "completed", stored.State)
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
 }
 
 func TestWorkerRetriesCatalogContention(t *testing.T) {

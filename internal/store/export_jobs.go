@@ -361,8 +361,9 @@ func (s *Store) RequeueExportJobs(ctx context.Context) error {
 	})
 }
 
-// RevokeAbandonedExportSessions runs once at daemon startup, when browser
-// credentials from the preceding process can no longer authorize work.
+// RevokeAbandonedExportSessions runs once when the daemon opens the vault,
+// before it takes a request: browser credentials from the preceding process
+// can no longer authorize work, and no session of this process has queued any.
 func (s *Store) RevokeAbandonedExportSessions(ctx context.Context) error {
 	owners, err := pageMetadataKeys(ctx, s.db, `SELECT DISTINCT owner FROM export_jobs WHERE owner<>'master' AND state IN ('queued','running') LIMIT 8`)
 	if err != nil {

@@ -11,36 +11,28 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 	kitdaemon "go.kenn.io/kit/daemon"
 	kitlogging "go.kenn.io/kit/logging"
-	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/components"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
-	docmcp "go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
-	"go.kenn.io/docbank/internal/telemetry"
-	"go.kenn.io/docbank/internal/version"
 	docweb "go.kenn.io/docbank/internal/web"
 )
 
@@ -60,8 +52,6 @@ var daemonRunCmd = &cobra.Command{
 	},
 }
 
-type embeddingRuntimeReadiness interface{ Ready() bool }
-
 func settingsRestartLauncher(root string, start func(context.Context, kitdaemon.StartDetachedOptions) error) func(context.Context) (string, error) {
 	var started atomic.Bool
 	return func(ctx context.Context) (string, error) {
@@ -80,56 +70,6 @@ func settingsRestartLauncher(root string, start func(context.Context, kitdaemon.
 	}
 }
 
-type embeddingJobRunner interface {
-	Run(ctx context.Context) error
-}
-
-type embeddingJobStarter interface {
-	StartWorker(name string, run func(context.Context) error) error
-}
-
-// startEmbeddingWorkerIfReady preserves the daemon's normal supervisor-owned
-// cancellation and drain lifecycle. An empty runtime registry leaves durable
-// work untouched. A ready runtime must provide a real worker; configuration
-// failures are not converted into a no-op polling loop.
-func startEmbeddingWorkerIfReady(starter embeddingJobStarter, readiness embeddingRuntimeReadiness,
-	build func() (embeddingJobRunner, error),
-) error {
-	if readiness == nil || !readiness.Ready() {
-		return nil
-	}
-	worker, err := build()
-	if err != nil {
-		return err
-	}
-	if worker == nil {
-		return errors.New("embedding worker builder returned nil")
-	}
-	return starter.StartWorker("process:embeddings", worker.Run)
-}
-
-func startVectorIndexWorker(starter embeddingJobStarter,
-	build func() (embeddingJobRunner, error),
-) error {
-	worker, err := build()
-	if err != nil {
-		return err
-	}
-	if worker == nil {
-		return errors.New("vector index worker builder returned nil")
-	}
-	return starter.StartWorker("process:vector-indexes", worker.Run)
-}
-
-func vectorIndexRetryPolicy() func(error) bool {
-	return func(err error) bool {
-		if errors.Is(err, packstore.ErrPhysicalCorrupt) || errors.Is(err, packstore.ErrStoreFenced) {
-			return false
-		}
-		return true
-	}
-}
-
 func removeWebBootstrap(root string) {
 	if err := docweb.RemoveBootstrap(root); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -138,542 +78,6 @@ func removeWebBootstrap(root string) {
 
 func runServe(ctx context.Context) error {
 	return serveDaemon(ctx, nil)
-}
-
-// serveReady describes a daemon that is ready to serve. In-process tests use
-// it to wait for background work and to check idle shutdown without polling.
-type serveReady struct {
-	tracker *api.ActivityTracker
-	jobs    *jobs.Supervisor
-}
-
-// serveDaemon runs the daemon until ctx ends or a shutdown request arrives.
-// A non-nil ready runs once the runtime record, listeners, and supervised jobs
-// are in place, just before the HTTP servers start.
-func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
-	layout, err := home.Resolve()
-	if err != nil {
-		return err
-	}
-	root, lock, err := layout.OpenAndLockExclusive()
-	if err != nil {
-		return err
-	}
-	// This is deliberately the first cleanup registered after acquiring the
-	// vault. LIFO execution removes the runtime record only after supervised
-	// jobs, storage, the lock, and the held root have all finished cleanup.
-	var recPath string
-	defer func() {
-		if recPath != "" {
-			_ = os.Remove(recPath)
-		}
-	}()
-	defer func() { _ = root.Close() }()
-	defer func() { _ = lock.Release() }()
-	if err := docweb.RemoveBootstrap(layout.Root); err != nil {
-		return err
-	}
-	defer removeWebBootstrap(layout.Root)
-
-	if err := backupapp.RecoverInterruptedPrimaryHandoff(
-		ctx, layout.Root, store.DefaultSQLiteDriver(),
-	); err != nil {
-		return err
-	}
-	if err := layout.Ensure(); err != nil {
-		return err
-	}
-	cfg, err := config.Load(layout.Root)
-	if err != nil {
-		return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, err)
-	}
-	if err := cfg.Validate(); err != nil {
-		return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, err)
-	}
-
-	// An explicit enable requires the credential. The default enable hosts MCP
-	// only when the credential resolves and otherwise starts without it.
-	var mcpToken string
-	var mcpSkipped error
-	mcpEnabled := cfg.MCP.HTTP.Enabled != nil && *cfg.MCP.HTTP.Enabled
-	if mcpEnabled || cfg.MCPHTTPDefaultOn() {
-		// Resolve from the loaded config so environment overrides still apply.
-		mcpToken, err = resolveMCPHTTPBearer(cfg)
-		if err != nil && mcpEnabled {
-			return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, err)
-		}
-		mcpSkipped = err
-	}
-
-	background := os.Getenv(daemonconn.EnvBackgroundDaemon) == "1"
-	logger, closeLogger, err := buildServeLogger(layout, background)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		// Drain buffered stderr logs briefly without hanging shutdown on a wedged pipe.
-		drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		retErr = errors.Join(retErr, closeLogger(drainCtx))
-	}()
-	sigCtx, sigCancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
-	defer sigCancel()
-
-	// Embedded vaults can select this upload directory without owning our root.
-	spoolLock, err := home.TryLockProcessingSpool(layout.BlobTmpDir())
-	if err != nil {
-		return fmt.Errorf("owning processing upload directory: %w", err)
-	}
-	defer func() { retErr = errors.Join(retErr, spoolLock.Release()) }()
-
-	upgradeStatus, err := inspectReleasedSchemaUpgradeFunc(sigCtx, layout.DBPath())
-	if err != nil {
-		return err
-	}
-
-	telemetryReporter := telemetry.New(telemetry.Options{Dir: layout.Root, Version: version.Version, Commit: version.Commit, Logger: logger})
-	// Registered before the supervisor's drain defer so it runs after the heartbeat has finished.
-	defer func() {
-		if err := telemetryReporter.Close(); err != nil {
-			logger.Warn("telemetry close failed", "error", err)
-		}
-	}()
-
-	var vaultMu sync.Mutex
-	var activeVault *daemonVault
-	var startupSrv *api.Server
-	// Registered before the supervisor's drain defer so LIFO executes
-	// jobSupervisor.Shutdown before any vault storage or server resources close.
-	defer func() {
-		vaultMu.Lock()
-		v := activeVault
-		vaultMu.Unlock()
-		if v != nil {
-			v.close(ctx)
-		}
-		if startupSrv != nil {
-			startupSrv.Close()
-		}
-	}()
-
-	jobSupervisor := jobs.New(sigCtx, logger)
-	defer func() {
-		// The bounded drain runs after sigCtx ends, so it must not inherit that cancellation.
-		shutdownCtx, cancel := context.WithTimeout(
-			context.WithoutCancel(ctx), daemonconn.JobDrainTimeout)
-		defer cancel()
-		if err := jobSupervisor.Shutdown(shutdownCtx); err != nil {
-			retErr = errors.Join(retErr, err)
-		}
-	}()
-
-	listener, err := kitdaemon.Listen(ctx, kitdaemon.Endpoint{
-		Network: kitdaemon.NetworkTCP,
-		Address: net.JoinHostPort(cfg.Server.BindAddr, strconv.Itoa(cfg.Server.APIPort)),
-	})
-	if err != nil {
-		return fmt.Errorf("binding API listener: %w", err)
-	}
-	defer func() { _ = listener.Close() }()
-	localListener, addr, err := listenLocalDiscovery(ctx, listener)
-	if err != nil {
-		return fmt.Errorf("binding local API listener: %w", err)
-	}
-	if localListener != nil {
-		defer func() { _ = localListener.Close() }()
-	}
-
-	webListener, webURL, err := listenWebOrigin(
-		ctx, cfg.Web.Enabled && docweb.Available(),
-	)
-	if err != nil {
-		return err
-	}
-	if webListener != nil {
-		defer func() { _ = webListener.Close() }()
-	}
-	if cfg.Web.PublicOrigin != "" && webURL == "" {
-		logger.Warn("[web] public_origin ignored: this build has no web application assets; "+
-			"browser sign-in and the Host allowlist are disabled", "public_origin", cfg.Web.PublicOrigin)
-	}
-
-	shutdownToken, err := randomHex32()
-	if err != nil {
-		return fmt.Errorf("generating shutdown token: %w", err)
-	}
-
-	// The daemon always requires an API key. A configured key is used as-is;
-	// otherwise a fresh per-run key is generated and published only to
-	// same-user clients via the runtime record inside owner-private DOCBANK_HOME
-	// — never over the network, never logged.
-	webLoginEnabled := cfg.Server.APIKey != ""
-	apiKey := cfg.Server.APIKey
-	if apiKey == "" {
-		apiKey, err = randomHex32()
-		if err != nil {
-			return fmt.Errorf("generating ephemeral API key: %w", err)
-		}
-	}
-	cfg.Server.APIKey = apiKey
-
-	// Hosted MCP is served at /mcp on the API listener, or on its own loopback
-	// listener when [mcp.http] port differs from the API port.
-	var mcpHTTP *http.Server
-	var mcpListener net.Listener
-	var mcpHandler http.Handler
-	var drainMCP func(context.Context) error
-	mcpURL := ""
-	if mcpSkipped != nil {
-		if errors.Is(mcpSkipped, errMCPHTTPCredentialUnset) || errors.Is(mcpSkipped, errMCPHTTPCredentialUnavailable) {
-			logger.Info("docbank MCP HTTP not hosted; no MCP credential is set")
-		} else {
-			logger.Warn("docbank MCP HTTP not hosted", "error", mcpSkipped)
-		}
-	}
-	if mcpToken != "" {
-		connection := daemonconn.New("http://"+addr, apiKey)
-		defer func() { _ = connection.Close() }()
-		mcpServer := docmcp.NewServerWithConnection(connection, docmcp.ServerOptions{Logger: logger})
-		options := docmcp.HTTPOptions{
-			BearerToken: mcpToken, AllowedHosts: cfg.MCP.HTTP.AllowedHosts, PublicOrigin: cfg.MCP.HTTP.PublicOrigin, Logger: logger,
-		}
-		if cfg.MCPHTTPSharesAPIListener() {
-			handler, err := docmcp.PrepareHTTPHandler(context.WithoutCancel(ctx), mcpServer, cfg.Server.BindAddr, options)
-			if err != nil {
-				return fmt.Errorf("starting daemon MCP HTTP: %w", err)
-			}
-			gate := docmcp.NewRequestGate()
-			mcpHandler, drainMCP = gate.Wrap(handler), gate.Shutdown
-			mcpURL = "http://" + listener.Addr().String() + mcpHTTPPath
-		} else {
-			mcpHTTP, mcpListener, err = docmcp.ListenHTTP(context.WithoutCancel(ctx), mcpServer,
-				cfg.MCPHTTPListenAddr(), options)
-			if err != nil {
-				return fmt.Errorf("starting daemon MCP HTTP: %w", err)
-			}
-			defer func() { _ = mcpListener.Close() }()
-			drainMCP = drainHTTPServer(mcpHTTP)
-			mcpURL = "http://" + mcpListener.Addr().String() + mcpHTTPPath
-		}
-	}
-
-	tracker := api.NewActivityTracker()
-	var stopOnce sync.Once
-	stopCh := make(chan struct{})
-	stop := func() { stopOnce.Do(func() { close(stopCh) }) }
-	startedAt := time.Now()
-
-	registerVault := func(v *daemonVault) {
-		vaultMu.Lock()
-		activeVault = v
-		vaultMu.Unlock()
-	}
-
-	vaultParams := daemonVaultParams{
-		rootCtx:           ctx,
-		sigCtx:            sigCtx,
-		layout:            layout,
-		cfg:               cfg,
-		logger:            logger,
-		telemetryReporter: telemetryReporter,
-		jobSupervisor:     jobSupervisor,
-		tracker:           tracker,
-		startedAt:         startedAt,
-		shutdownToken:     shutdownToken,
-		stop:              stop,
-		webURL:            webURL,
-		webLoginEnabled:   webLoginEnabled,
-		apiAddr:           addr,
-		registerVault:     registerVault,
-	}
-
-	var startupErrMu sync.Mutex
-	var startupErr error
-	recordStartupErr := func(err error) {
-		if err == nil || errors.Is(err, context.Canceled) {
-			return
-		}
-		startupErrMu.Lock()
-		if startupErr == nil {
-			startupErr = err
-		}
-		startupErrMu.Unlock()
-	}
-
-	apiHandler := &swappableHandler{}
-	webHandler := &swappableHandler{}
-	var startDeferredMaintenance func() error
-	if !upgradeStatus.Needed {
-		vault, err := initializeDaemonVault(vaultParams)
-		if err != nil {
-			return err
-		}
-		apiHandler.Store(vault.srv.Handler())
-		webHandler.Store(vault.srv.LocalWebHandler())
-		startDeferredMaintenance = vault.startMaintenance
-	} else {
-		upgradeState := &daemonStartupStatus{}
-		startupSrv = api.NewStartupServer(api.StartupDeps{
-			Cfg:             cfg,
-			Logger:          logger,
-			StartedAt:       startedAt,
-			ShutdownToken:   shutdownToken,
-			Shutdown:        stop,
-			Tracker:         tracker,
-			Jobs:            jobSupervisor,
-			WebURL:          webURL,
-			WebLoginEnabled: webLoginEnabled,
-			APIAddress:      addr,
-			Status:          upgradeState.State,
-		})
-		apiHandler.Store(startupSrv.Handler())
-		webHandler.Store(startupSrv.Handler())
-		if err := jobSupervisor.StartWorker("maintenance:schema-upgrade", func(upgradeCtx context.Context) error {
-			logger.Info("starting background released-schema database upgrade",
-				"source_version", upgradeStatus.SourceVersion,
-				"source_release", upgradeStatus.SourceRelease,
-				"interrupted_recovery", upgradeStatus.Interrupted,
-			)
-			if err := prepareReleasedSchemaUpgradeFunc(upgradeCtx, layout.DBPath()); err != nil {
-				if upgradeCtx.Err() == nil {
-					upgradeState.Fail("vault_upgrade_failed", err)
-					recordStartupErr(err)
-					stop()
-				}
-				return err
-			}
-			initParams := vaultParams
-			initParams.sigCtx = upgradeCtx
-			vault, err := initializeDaemonVault(initParams)
-			if err != nil {
-				if upgradeCtx.Err() == nil {
-					upgradeState.Fail("vault_startup_failed", err)
-					recordStartupErr(err)
-					stop()
-				}
-				return err
-			}
-			apiHandler.Store(vault.srv.Handler())
-			webHandler.Store(vault.srv.LocalWebHandler())
-			if vault.startMaintenance != nil {
-				if err := vault.startMaintenance(); err != nil && !errors.Is(err, jobs.ErrClosed) {
-					logger.Warn("starting deferred store maintenance after upgrade failed", "error", err)
-				}
-			}
-			logger.Info("background released-schema database upgrade completed")
-			return nil
-		}); err != nil {
-			return fmt.Errorf("starting background schema upgrade: %w", err)
-		}
-	}
-
-	persistent := os.Getenv(daemonconn.EnvPersistentDaemon) == "true"
-	var idleTimeout time.Duration
-	if background && !persistent && cfg.Server.IdleTimeout.Std() > 0 && len(cfg.Watches) == 0 && cfg.Storage.PackInterval.Std() == 0 && drainMCP == nil {
-		idleTimeout = cfg.Server.IdleTimeout.Std()
-	}
-	rtStore := daemonconn.RuntimeStore(layout.Root)
-	webAddress := ""
-	if webListener != nil {
-		webAddress = webListener.Addr().String()
-	}
-	record := daemonconn.NewRecord(addr, apiKey, shutdownToken, webAddress)
-	if background {
-		record.Metadata[daemonconn.MetaIdleTimeout] = idleTimeout.String()
-	}
-	record.Metadata[daemonconn.MetaExplicitStart] = strconv.FormatBool(persistent)
-	if localListener != nil {
-		record.Metadata["network_address"] = listener.Addr().String()
-	}
-	recPath, err = rtStore.Write(record)
-	if err != nil {
-		return fmt.Errorf("writing daemon runtime record: %w", err)
-	}
-	if startDeferredMaintenance != nil {
-		if err := startDeferredMaintenance(); err != nil {
-			return err
-		}
-	}
-
-	newHTTPServer := func(handler http.Handler) *http.Server {
-		return &http.Server{
-			Handler:           handler,
-			ReadHeaderTimeout: 10 * time.Second,
-			BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
-		}
-	}
-	var mainHandler http.Handler = apiHandler
-	if mcpHandler != nil {
-		mainHandler = withMCPRoute(mainHandler, mcpHandler)
-	}
-	servers := []servingHTTP{{name: "API", server: newHTTPServer(mainHandler), listener: listener}}
-	if localListener != nil {
-		servers = append(servers,
-			servingHTTP{name: "local API", server: newHTTPServer(apiHandler), listener: localListener})
-	}
-	if webListener != nil {
-		servers = append(servers,
-			servingHTTP{name: "web", server: newHTTPServer(webHandler), listener: webListener})
-	}
-
-	if mcpHTTP != nil {
-		servers = append(servers, servingHTTP{name: "MCP HTTP", server: mcpHTTP, listener: mcpListener, drainedFirst: true})
-	}
-
-	if idleTimeout > 0 {
-		if err := jobSupervisor.Start("daemon.idle-timeout", func(ctx context.Context) error {
-			idleWatch(ctx, tracker, idleTimeout, logger, func(ctx context.Context) (bool, error) {
-				if startupMaintenanceRunning(jobSupervisor) {
-					return true, nil
-				}
-				vaultMu.Lock()
-				v := activeVault
-				vaultMu.Unlock()
-				if v == nil || v.pendingIdle == nil {
-					return false, nil
-				}
-				return v.pendingIdle(ctx)
-			}, jobSupervisor.WorkIdleFor, stop)
-			return nil
-		}); err != nil {
-			return fmt.Errorf("starting idle-timeout job: %w", err)
-		}
-	}
-
-	logger.Info("docbank daemon listening", "addr", listener.Addr().String(), "local_addr", addr, "pid", os.Getpid(), "background", background)
-	if webListener != nil {
-		logger.Info("docbank web application listening", "addr", webListener.Addr().String())
-	}
-
-	if mcpURL != "" {
-		logger.Info("docbank MCP HTTP listening", "url", mcpURL)
-	}
-	if ready != nil {
-		ready(serveReady{tracker: tracker, jobs: jobSupervisor})
-	}
-
-	serveErr := serveDaemonHTTP(sigCtx, stopCh, servers, drainMCP, func() {
-		logger.Info("docbank daemon shutting down")
-		jobSupervisor.Stop()
-	}, func(drainCtx context.Context) error {
-		var shutdownErr error
-		vaultMu.Lock()
-		v := activeVault
-		vaultMu.Unlock()
-		if v != nil && v.srv != nil {
-			shutdownErr = errors.Join(shutdownErr, v.srv.Shutdown(drainCtx))
-		}
-		if startupSrv != nil {
-			shutdownErr = errors.Join(shutdownErr, startupSrv.Shutdown(drainCtx))
-		}
-		return shutdownErr
-	})
-	startupErrMu.Lock()
-	bgErr := startupErr
-	startupErrMu.Unlock()
-	return errors.Join(serveErr, bgErr)
-}
-
-type servingHTTP struct {
-	name     string
-	server   *http.Server
-	listener net.Listener
-	// drainedFirst marks the dedicated MCP server, which drainMCP shuts down.
-	drainedFirst bool
-}
-
-const mcpHTTPPath = "/mcp"
-
-// drainHTTPServer shuts server down, force-closing it when ctx ends first so
-// stalled handlers see their request contexts canceled.
-func drainHTTPServer(server *http.Server) func(context.Context) error {
-	return func(ctx context.Context) error {
-		err := server.Shutdown(ctx)
-		if err != nil {
-			_ = server.Close()
-		}
-		return err
-	}
-}
-
-// withMCPRoute serves hosted MCP and its public icon aliases ahead of the API
-// middleware. The MCP transport applies its own bearer, Host, and Origin checks.
-func withMCPRoute(api, mcp http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case mcpHTTPPath, docmcp.OriginalDownloadPath, "/icon.png", "/favicon.ico":
-			mcp.ServeHTTP(w, r)
-			return
-		}
-		api.ServeHTTP(w, r)
-	})
-}
-
-// mcpDrainTimeout caps the MCP drain so API shutdown keeps the rest of the
-// shared drain deadline for processing, sessions, and its own listeners.
-const mcpDrainTimeout = daemonconn.HTTPDrainTimeout / 2
-
-// serveDaemonHTTP keeps the local API available until MCP reads have drained
-// or their share of the drain deadline expires. drainMCP is nil when the
-// daemon does not host MCP. All listeners share one deadline, including
-// session cleanup and forced closes.
-func serveDaemonHTTP(ctx context.Context, stopCh <-chan struct{}, servers []servingHTTP,
-	drainMCP func(context.Context) error, stopJobs func(), shutdownAPI func(context.Context) error,
-) error {
-	type serveResult struct {
-		name string
-		err  error
-	}
-	errCh := make(chan serveResult, len(servers))
-	for _, running := range servers {
-		go func() {
-			errCh <- serveResult{name: running.name, err: running.server.Serve(running.listener)}
-		}()
-	}
-
-	var serveErr error
-	select {
-	case result := <-errCh:
-		if !errors.Is(result.err, http.ErrServerClosed) {
-			serveErr = fmt.Errorf("daemon %s server: %w", result.name, result.err)
-		}
-	case <-ctx.Done():
-	case <-stopCh:
-	}
-	stopJobs()
-	// The bounded drain runs after ctx ends, so it must not inherit that cancellation.
-	shutdownCtx, cancel := context.WithTimeout(
-		context.WithoutCancel(ctx), daemonconn.HTTPDrainTimeout)
-	defer cancel()
-	// Drain MCP while its API-backed reads can still complete against the API.
-	// A stalled read has its request context canceled.
-	var shutdownErr error
-	if drainMCP != nil {
-		mcpCtx, cancelMCP := context.WithTimeout(shutdownCtx, mcpDrainTimeout)
-		err := drainMCP(mcpCtx)
-		cancelMCP()
-		if err != nil {
-			shutdownErr = fmt.Errorf("draining daemon MCP HTTP requests: %w", err)
-		}
-	}
-	shutdownErr = errors.Join(shutdownErr, shutdownAPI(shutdownCtx))
-	for _, running := range servers {
-		if running.drainedFirst {
-			continue
-		}
-		if err := running.server.Shutdown(shutdownCtx); err != nil {
-			_ = running.server.Close()
-			shutdownErr = errors.Join(shutdownErr,
-				fmt.Errorf("draining daemon %s requests: %w", running.name, err))
-		}
-	}
-	if shutdownErr != nil {
-		// A timed-out drain means handlers may still be running. Force-close
-		// their connections before the deferred store close and lock release,
-		// and report the shutdown as unclean rather than pretending success.
-		return errors.Join(serveErr, shutdownErr)
-	}
-	return serveErr
 }
 
 // listenLocalDiscovery ensures CLI and MCP requests use a loopback peer so
@@ -729,19 +133,12 @@ func daemonRepackPage(
 // never becomes due while the test reads the recorded failure.
 var renditionWorkerClock func() time.Time
 
-// startProcessingJobs registers the daemon jobs that derive data from stored
-// originals. The rendition worker starts only when a provider adapter is
-// bound, so `docbank jobs` never reports rendition work that cannot happen.
-func startProcessingJobs(
-	supervisor *jobs.Supervisor, s *store.Store, blobs *blob.Store,
-	spoolParent string,
-	runtimes *processing.RenditionRuntimeRegistry, gate *api.OperationGate, logger *slog.Logger,
-) error {
-	if runtimes.Ready() {
-		if err := startRenditionWorker(supervisor, s, blobs, runtimes, 0, gate, logger); err != nil {
-			return err
-		}
-	}
+// newDerivationJobs declares the daemon jobs that derive data from stored
+// originals.
+func newDerivationJobs(
+	s *store.Store, blobs *blob.Store, spool components.RecoveredSpool, gate *api.OperationGate, logger *slog.Logger,
+) ([]jobs.Job, error) {
+	spoolParent := spool.Directory
 	checksums := &processing.Backfill[store.BlobChecksumTarget]{
 		Name: "auxiliary-checksums", Page: 100, IdleDelay: time.Second, DrainOnce: true,
 		List:   s.MissingBlobChecksumTargetsAfter,
@@ -753,9 +150,6 @@ func startProcessingJobs(
 				ctx, s, blobs, []store.BlobChecksumTarget{target})
 			return err
 		},
-	}
-	if err := supervisor.StartWorker("maintenance:auxiliary-checksums", checksums.Run); err != nil {
-		return fmt.Errorf("starting auxiliary checksum backfill: %w", err)
 	}
 	metadata := &processing.Backfill[store.SourceMetadataTarget]{
 		Name: "source-metadata", Page: 10, IdleDelay: time.Second,
@@ -773,20 +167,10 @@ func startProcessingJobs(
 			return err
 		},
 	}
-	if err := supervisor.StartWorker("extract:source-metadata", metadata.Run); err != nil {
-		return fmt.Errorf("starting source metadata backfill: %w", err)
-	}
-	if err := supervisor.StartWorker("extract:photo-sidecars", newPhotoSidecarBackfill(s, blobs, gate, logger)); err != nil {
-		return fmt.Errorf("starting photo sidecar backfill: %w", err)
-	}
 	previews, err := newVisualPreviewBackfill(s, blobs, gate, logger)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := supervisor.StartWorker(store.VisualPreviewLane, previews.Run); err != nil {
-		return fmt.Errorf("starting visual preview backfill: %w", err)
-	}
-
 	quality := &processing.Backfill[store.PhotoVisualPreviewTarget]{
 		Name: "photo-quality", Page: 10, IdleDelay: time.Second,
 		WriteRevision: s.WriteRevision,
@@ -797,16 +181,13 @@ func startProcessingJobs(
 			return processing.EvaluatePhotoQuality(ctx, s, blobs, target)
 		},
 	}
-	if err := supervisor.StartWorker("derive:photo-quality", quality.Run); err != nil {
-		return fmt.Errorf("starting photo quality backfill: %w", err)
-	}
 	emailFingerprint, err := processing.EmailDecoderFingerprint()
 	if err != nil {
-		return fmt.Errorf("fingerprinting email decoder: %w", err)
+		return nil, fmt.Errorf("fingerprinting email decoder: %w", err)
 	}
 	emailBodyProfileFingerprint, err := processing.EmailBodyProfileFingerprint()
 	if err != nil {
-		return fmt.Errorf("fingerprinting email body profile: %w", err)
+		return nil, fmt.Errorf("fingerprinting email body profile: %w", err)
 	}
 	email := &processing.Backfill[store.EmailTarget]{
 		Name: "email", Page: 10, IdleDelay: time.Second,
@@ -826,20 +207,21 @@ func startProcessingJobs(
 			return processErr
 		},
 	}
-	if err := supervisor.StartWorker("extract:email", email.Run); err != nil {
-		return fmt.Errorf("starting email backfill: %w", err)
-	}
 	documentEvents := processing.NewDocumentEventBackfill(s, gate.MutateContext, logger)
 	documentEvents.WriteRevision = s.WriteRevision
-	if err := supervisor.StartWorker("derive:document-events", documentEvents.Run); err != nil {
-		return fmt.Errorf("starting document event backfill: %w", err)
-	}
 	documentPeople := processing.NewDocumentPeopleBackfill(s, gate.MutateContext, logger)
 	documentPeople.WriteRevision = s.WriteRevision
-	if err := supervisor.StartWorker("derive:document-people", documentPeople.Run); err != nil {
-		return fmt.Errorf("starting document people derivation: %w", err)
-	}
-	return startRetentionMaintenance(supervisor, s, gate, logger)
+	return []jobs.Job{
+		jobs.Worker("maintenance:auxiliary-checksums", checksums.Run),
+		jobs.Worker("extract:source-metadata", metadata.Run),
+		jobs.Worker("extract:photo-sidecars", newPhotoSidecarBackfill(s, blobs, gate, logger)),
+		jobs.Worker(store.VisualPreviewLane, previews.Run),
+		jobs.Worker("derive:photo-quality", quality.Run),
+		jobs.Worker("extract:email", email.Run),
+		jobs.Worker("derive:document-events", documentEvents.Run),
+		jobs.Worker("derive:document-people", documentPeople.Run),
+		newRetentionJob(s, gate, logger),
+	}, nil
 }
 
 // newPhotoSidecarBackfill processes originals whose live inputs differ from their receipt.
@@ -891,10 +273,9 @@ func newVisualPreviewBackfill(
 	}, nil
 }
 
-func startRetentionMaintenance(
-	supervisor *jobs.Supervisor, s *store.Store, gate *api.OperationGate, logger *slog.Logger,
-) error {
-	pruneRetention := func(ctx context.Context) error {
+// newRetentionJob expires package preflights and storage operations hourly.
+func newRetentionJob(s *store.Store, gate *api.OperationGate, logger *slog.Logger) jobs.Job {
+	return jobs.Worker("maintenance:retention", func(ctx context.Context) error {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
 		for {
@@ -920,11 +301,7 @@ func startRetentionMaintenance(
 			}
 			resume()
 		}
-	}
-	if err := supervisor.StartWorker("maintenance:retention", pruneRetention); err != nil {
-		return fmt.Errorf("starting retention maintenance: %w", err)
-	}
-	return nil
+	})
 }
 
 var errCheckoutPathOverlap = errors.New("configured path overlaps a checkout")
@@ -937,26 +314,28 @@ func validateConfiguredCheckoutStartup(ctx context.Context, cfg config.Config, s
 	if err != nil {
 		return nil, err
 	}
-	specs := make([]blob.StoreSpec, 0, len(stores))
-	for _, item := range stores {
-		if item.Role == "primary" {
-			continue
+	specs, err := components.SecondaryStores(ctx, stores)
+	if err != nil {
+		return nil, err
+	}
+	for i := range specs {
+		if reason := pending[specs[i].ID]; reason != nil {
+			specs[i].UnavailableReason = reason.Error()
 		}
-		spec := blob.StoreSpec{ID: item.ID, Kind: item.Kind, Role: item.Role, Lifecycle: item.Lifecycle, Binding: item.Binding, OwnershipEpoch: item.OwnershipEpoch}
-		if reason := pending[item.ID]; reason != nil {
-			spec.UnavailableReason = reason.Error()
-		}
-		specs = append(specs, spec)
 	}
 	return specs, nil
 }
 
-func startCheckoutStoreWaits(supervisor *jobs.Supervisor, registry *blob.Registry, specs []blob.StoreSpec, cfg config.Config, catalog *store.Store, logger *slog.Logger) error {
-	for _, spec := range specs {
+// newCheckoutStoreWaitJobs declares one job for each checkout store whose
+// startup validation is still pending. The job attaches the store once its
+// path validates.
+func newCheckoutStoreWaitJobs(stores components.BlobStores, cfg config.Config, catalog *store.Store, logger *slog.Logger) []jobs.Job {
+	var declared []jobs.Job
+	for _, spec := range stores.Attached {
 		if spec.UnavailableReason == "" {
 			continue
 		}
-		if err := supervisor.Start("checkout:startup:"+spec.ID, func(ctx context.Context) error {
+		declared = append(declared, jobs.Job{Name: "checkout:startup:" + spec.ID, Run: func(ctx context.Context) error {
 			if err := waitForCheckoutValidation(ctx, func(ctx context.Context) error {
 				binding := cfg.StoreBindings[spec.Binding]
 				if _, err := os.Stat(binding.Path); err != nil {
@@ -966,13 +345,11 @@ func startCheckoutStoreWaits(supervisor *jobs.Supervisor, registry *blob.Registr
 			}, logger); err != nil {
 				return err
 			}
-			registry.CompleteStartupCheck(ctx, spec.ID)
+			stores.Registry.CompleteStartupCheck(ctx, spec.ID)
 			return nil
-		}); err != nil {
-			return err
-		}
+		}})
 	}
-	return nil
+	return declared
 }
 
 func checkoutValidationPending(ctx context.Context, err error) bool {

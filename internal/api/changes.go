@@ -46,10 +46,8 @@ func registerChanges(shutdown context.Context, mux *http.ServeMux, api huma.API,
 		},
 	})
 	mux.HandleFunc("GET "+changesPath, func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithCancel(r.Context())
+		ctx, cancel := streamContext(r.Context(), shutdown)
 		defer cancel()
-		stop := context.AfterFunc(shutdown, cancel)
-		defer stop()
 		query, queryErr := url.ParseQuery(r.URL.RawQuery)
 		value := query.Get("follow")
 		if value == "" {
@@ -72,7 +70,7 @@ func registerChanges(shutdown context.Context, mux *http.ServeMux, api huma.API,
 		after := query.Get("after")
 		changes, head, err := d.Store.VaultChanges(ctx, after, max(limit, 1))
 		if err != nil {
-			writeError(w, changeProblem(err, head))
+			writeError(w, stoppedOr(shutdown, err, changeProblem(err, head)))
 			return
 		}
 		if limit == 0 {

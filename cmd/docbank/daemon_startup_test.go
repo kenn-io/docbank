@@ -14,18 +14,24 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/fx"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/document/emailpdf"
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/components"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
@@ -35,6 +41,7 @@ import (
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 	docsqlite "go.kenn.io/docbank/sqlite"
+	"go.kenn.io/kit/lifecycle"
 )
 
 func seedReleasedV090Vault(t *testing.T, root string) string {
@@ -275,8 +282,8 @@ func TestDaemonFailedInitDoesNotCloseStoreUnderRunningJobs(t *testing.T) {
 		SettleTime:      config.Duration(time.Second),
 		ScanInterval:    config.Duration(time.Second),
 	}}
-	// Configuration validation must pass so initialization opens the store and
-	// hits the executable-runtime check inside initializeDaemonVault.
+	// Configuration validation must pass so that building the vault opens the
+	// store and reaches the executable-runtime check.
 	require.NoError(t, cfg.Validate())
 
 	supervisor := jobs.New(t.Context(), nil)
@@ -288,27 +295,22 @@ func TestDaemonFailedInitDoesNotCloseStoreUnderRunningJobs(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	reporter := telemetry.New(telemetry.Options{Dir: layout.Root, Logger: logger})
 	t.Cleanup(func() { require.NoError(t, reporter.Close()) })
-	registered := false
-	_, err = initializeDaemonVault(daemonVaultParams{
-		rootCtx:           t.Context(),
-		sigCtx:            t.Context(),
-		layout:            layout,
-		cfg:               cfg,
-		logger:            logger,
-		telemetryReporter: reporter,
-		jobSupervisor:     supervisor,
-		tracker:           api.NewActivityTracker(),
-		startedAt:         time.Now(),
-		shutdownToken:     "test-token",
-		stop:              func() {},
-		apiAddr:           "127.0.0.1:0",
-		registerVault:     func(*daemonVault) { registered = true },
-	})
+	var vault *daemonVault
+	_, err = lifecycle.New(t.Context(), nil,
+		fx.Supply(
+			&components.Lifetime{Build: t.Context(), Run: t.Context(), Cancel: func() {}},
+			daemonVaultDir{layout}, components.Root{}, daemonLoadedConfig{cfg}, logger, reporter,
+			components.Spool{Directory: layout.BlobTmpDir(), EmailParent: layout.BlobTmpDir()},
+			supervisor, api.NewActivityTracker(),
+			daemonServing{startedAt: time.Now(), shutdownToken: "test-token", stop: func() {}, apiAddress: "127.0.0.1:0"},
+		),
+		daemonVaultComponents,
+		fx.Populate(&vault),
+	)
 	require.ErrorContains(t, err, `watch "inbox" profile "documents" has no executable runtime`)
-	assert.False(t, registered, "failed initialization must not hand off vault ownership")
-	assert.Empty(t, supervisor.Snapshot(), "failed initialization must not launch any supervised worker before closing storage")
+	assert.Nil(t, vault, "a vault that failed to build must not be handed to the daemon")
 
-	// Confirm the database was created during Phase 1 and cleanly closed on failure.
+	// The store was created while the vault was built and closed on failure.
 	reopened, err := store.Open(t.Context(), layout.DBPath())
 	require.NoError(t, err)
 	require.NoError(t, reopened.Close())
@@ -686,4 +688,117 @@ func TestDaemonDeferredStoreMaintenanceRunsInBackground(t *testing.T) {
 	legacyPending, err := reopened.LegacyPlainTextPending(t.Context())
 	require.NoError(t, err)
 	assert.False(t, legacyPending)
+}
+
+// Resuming durable work writes to the catalog, and store maintenance is a
+// declared job that can hold the SQLite writer for as long as an index build
+// takes.
+func TestVaultResumesDurableWorkBeforeItsDeclaredJobsStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		var resumed atomic.Bool
+		startedAfterResume := make(chan bool, 1)
+		host := &daemonVaultHost{jobs: supervisor, vault: &daemonVault{
+			jobs: []jobs.Job{jobs.Worker("synthetic.maintenance", func(ctx context.Context) error {
+				startedAfterResume <- resumed.Load()
+				<-ctx.Done()
+				return ctx.Err()
+			})},
+			resume: func(context.Context, *jobs.Supervisor) error {
+				// A job that was started already runs now, before the resume ends.
+				synctest.Wait()
+				resumed.Store(true)
+				return nil
+			},
+		}}
+
+		require.NoError(t, host.startJobs(t.Context()))
+
+		assert.True(t, <-startedAfterResume, "a declared job ran while durable work was still being resumed")
+		supervisor.Stop()
+		require.NoError(t, supervisor.Shutdown(t.Context()))
+	})
+}
+
+// endedSessionExport makes a vault in a fresh DOCBANK_HOME that holds one
+// queued export of a browser session that ended with its daemon.
+func endedSessionExport(t *testing.T) (layout home.Layout, owner, jobID string) {
+	t.Helper()
+	// The upload directory refuses a path through a symbolic link, and the
+	// macOS temporary directory is one.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Setenv("DOCBANK_HOME", dir)
+	layout = home.Layout{Root: dir}
+	require.NoError(t, layout.Ensure())
+	owner = "ended-browser-session"
+	s, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	node, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.txt", strings.Repeat("e", 64), 12, "text/plain")
+	require.NoError(t, err)
+	source, err := s.CreateExportSource(t.Context(), owner, bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
+	require.NoError(t, err)
+	plan, err := s.CreateExportPlan(t.Context(), owner, bundle.PlanRequest{
+		OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}},
+	})
+	require.NoError(t, err)
+	job, err := s.QueueExportJob(t.Context(), owner, bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	return layout, owner, job.ID
+}
+
+// A browser session ends with its daemon, so nothing can collect an export it
+// left behind. The next daemon cancels it while it opens the vault, before it
+// takes a request, while no new session's export can be mistaken for it.
+func TestOpeningTheVaultCancelsTheExportsOfEndedBrowserSessions(t *testing.T) {
+	layout, owner, jobID := endedSessionExport(t)
+	logger := slog.New(slog.DiscardHandler)
+	supervisor := jobs.New(t.Context(), logger)
+	reporter := telemetry.New(telemetry.Options{Dir: layout.Root, Logger: logger})
+	t.Cleanup(func() { require.NoError(t, reporter.Close()) })
+	cfg := config.Default()
+	cfg.Server.APIKey = "synthetic-api-key"
+
+	// The vault is built and never started: no request is served and no job
+	// runs, the export worker included.
+	// fx builds only what is asked for, so the test asks for the whole vault,
+	// as the daemon does.
+	var catalog *store.Store
+	var vault *daemonVault
+	app, err := lifecycle.New(t.Context(), nil,
+		fx.Supply(
+			&components.Lifetime{Build: t.Context(), Run: t.Context(), Cancel: func() {}},
+			daemonVaultDir{layout}, components.Root{}, daemonLoadedConfig{cfg}, logger, reporter,
+			components.Spool{Directory: layout.BlobTmpDir(), EmailParent: layout.BlobTmpDir()},
+			supervisor, api.NewActivityTracker(),
+			daemonServing{startedAt: time.Now(), shutdownToken: "test-token", stop: func() {}, apiAddress: "127.0.0.1:0"},
+		),
+		daemonVaultComponents,
+		fx.Populate(&catalog, &vault),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, app.Stop(context.WithoutCancel(t.Context()))) })
+
+	stored, err := catalog.ExportJob(t.Context(), owner, jobID)
+	require.NoError(t, err)
+	assert.Equal(t, "canceled", stored.State)
+	assert.Empty(t, supervisor.Snapshot(), "no job may have run")
+}
+
+// One export record that cannot be read must not cost the user every
+// document: before the daemon canceled these exports while it opened the
+// vault, such a record failed only the export job.
+func TestDaemonStartsWhenAnEndedSessionsExportCannotBeCanceled(t *testing.T) {
+	layout, _, jobID := endedSessionExport(t)
+	db, err := store.DefaultSQLiteDriver().Open(layout.DBPath(), docsqlite.OpenOptions{
+		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
+	})
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE export_jobs SET canonical_json='{"synthetic_unknown_member":true}' WHERE id=?`, jobID)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	// startServe fails the test when the daemon exits before it is ready.
+	startServe(t)
 }

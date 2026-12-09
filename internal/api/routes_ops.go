@@ -40,7 +40,7 @@ func (in *trashListInput) Resolve(ctx huma.Context) []error {
 	return nil
 }
 
-func registerOpsRoutes(api huma.API, d Deps, g *gate) {
+func registerOpsRoutes(shutdown context.Context, api huma.API, d Deps, g *gate) {
 	type storageStatusOutput struct{ Body StorageStatus }
 	huma.Register(api, huma.Operation{
 		OperationID: "storageStatus", Method: http.MethodGet, Path: "/api/v1/storage",
@@ -175,16 +175,19 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
 			hctx.SetHeader("Content-Type", "application/x-ndjson")
 			hctx.SetHeader("Cache-Control", "no-store")
-			runCtx, cancel := context.WithCancel(hctx.Context())
+			runCtx, cancel := streamContext(hctx.Context(), shutdown)
 			defer cancel()
 			stream := newEventStreamWriter[IngestEvent](hctx.BodyWriter(), cancel)
 			stream.send(IngestEvent{Type: "progress", Progress: &IngestProgress{Stage: "scan"}})
+			if g.beforeStreamIngest != nil {
+				g.beforeStreamIngest(runCtx)
+			}
 			preflight, scanErr := ingest.PreflightWithSelection(runCtx, in.Body.Paths, selection)
 			if stream.err() != nil {
 				return
 			}
 			if scanErr != nil {
-				stream.send(IngestEvent{Type: "error", Error: ingestProblem(scanErr)})
+				stream.send(IngestEvent{Type: "error", Error: stoppedOr(shutdown, scanErr, ingestProblem(scanErr))})
 				return
 			}
 			stream.send(IngestEvent{Type: "progress", Progress: &IngestProgress{
@@ -210,7 +213,7 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 				return
 			}
 			if ingestErr != nil {
-				stream.send(IngestEvent{Type: "error", Error: ingestProblem(ingestErr)})
+				stream.send(IngestEvent{Type: "error", Error: stoppedOr(shutdown, ingestErr, ingestProblem(ingestErr))})
 				return
 			}
 			stream.send(IngestEvent{Type: "result", Report: &report})

@@ -1,4 +1,10 @@
 // Package jobs supervises daemon-owned background work.
+//
+// A lifecycle.Workers group runs the jobs: it starts each one, recovers and
+// logs a panic or a failure, and joins them all at shutdown. The Supervisor
+// adds what docbank's jobs need on top: one shared context, unique names, the
+// status a client reads, the busy flag and error a running job reports, and
+// the parking that lets Settle drive polling workers.
 package jobs
 
 import (
@@ -6,12 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"go.kenn.io/kit/lifecycle"
 )
 
 var (
@@ -41,8 +48,24 @@ type Snapshot struct {
 	ErrorSummary string
 }
 
+// state is what the Supervisor keeps for one job.
 type state struct {
-	Snapshot
+	name string
+	// workerName is the job's name in the worker group. It is the job's own
+	// name, except for a transient job.
+	workerName string
+	// done is set once the job's function has returned or panicked. status,
+	// finishedAt and failure are set with it, in one step, so that a caller
+	// Settle has released reads the job's final status.
+	done       bool
+	status     Status
+	startedAt  time.Time
+	finishedAt time.Time
+	failure    string
+	// busy, reported and summary are what the running job last reported.
+	busy     bool
+	reported string
+	summary  string
 
 	transient bool
 	working   bool
@@ -150,17 +173,14 @@ func ReportErrorSummary(ctx context.Context, err error, summary string) {
 // jobs and cancels the shared root; Shutdown additionally waits for every job
 // to return before the daemon closes resources they may use.
 type Supervisor struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	logger *slog.Logger
+	ctx     context.Context
+	cancel  context.CancelFunc
+	workers *lifecycle.Workers
 
+	// mu is taken before the worker group's own lock, never after it.
 	mu       sync.Mutex
 	jobs     map[string]*state
-	active   int
 	lastWork time.Time
-	stopping bool
-	done     chan struct{}
-	doneOnce sync.Once
 
 	// round counts Settle rounds. roundFound records that a worker found work
 	// since the current round began.
@@ -174,12 +194,11 @@ func New(parent context.Context, logger *slog.Logger) *Supervisor {
 	if parent == nil {
 		panic("jobs: nil parent context")
 	}
-	if logger == nil {
-		logger = slog.Default()
-	}
 	ctx, cancel := context.WithCancel(parent)
+	workers := lifecycle.NewWorkers()
+	workers.SetLogger(logger)
 	return &Supervisor{
-		ctx: ctx, cancel: cancel, logger: logger, jobs: make(map[string]*state), done: make(chan struct{}),
+		ctx: ctx, cancel: cancel, workers: workers, jobs: make(map[string]*state),
 		changed: make(chan struct{}),
 	}
 }
@@ -199,6 +218,7 @@ func (s *Supervisor) StartWorker(name string, run func(context.Context) error) e
 
 // StartTransient registers a job only until its runner returns. Shutdown still
 // cancels and waits for it, but completed requests do not remain in Snapshot.
+// The name is the kind of job, a colon, and what makes this run unique.
 func (s *Supervisor) StartTransient(name string, run func(context.Context) error) error {
 	return s.start(name, run, true, false)
 }
@@ -209,44 +229,81 @@ func (s *Supervisor) start(name string, run func(context.Context) error, transie
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopping || s.ctx.Err() != nil {
+	if s.ctx.Err() != nil {
 		return ErrClosed
 	}
 	if _, exists := s.jobs[name]; exists {
 		return fmt.Errorf("job %q: %w", name, ErrDuplicate)
 	}
 	job := &state{
-		Name: name, Status: StatusRunning, Busy: true, StartedAt: time.Now().UTC(),
-		transient: transient, worker: worker}
+		name: name, workerName: name, status: StatusRunning, startedAt: time.Now(),
+		busy: true, transient: transient, worker: worker,
+	}
+	if transient {
+		job.workerName = s.pooledNameLocked(name)
+	}
+	if !s.workers.GoErr(job.workerName, func() error { return s.run(job, run) }) {
+		return ErrClosed
+	}
 	s.jobs[name] = job
-	s.active++
-	go s.run(job, run)
 	return nil
 }
 
-func (s *Supervisor) run(job *state, run func(context.Context) error) {
-	var runErr error
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			runErr = fmt.Errorf("panic: %v", recovered)
-			s.logger.Error("background job panicked", "job", job.Name,
-				"panic", recovered, "stack", string(debug.Stack()))
+// pooledNameLocked returns the name a transient job runs under in the worker
+// group. The group keeps a record for every name it has run, and a transient
+// job's own name is unique to one request, so its records would grow for as
+// long as the daemon runs. The job's kind with the lowest free number is
+// reused, which bounds the records by how many transient jobs run at once.
+func (s *Supervisor) pooledNameLocked(name string) string {
+	kind := name
+	if i := strings.LastIndexByte(name, ':'); i > 0 {
+		kind = name[:i]
+	}
+	taken := make(map[string]struct{})
+	for _, job := range s.jobs {
+		if job.transient {
+			taken[job.workerName] = struct{}{}
 		}
-		s.finish(job, runErr)
+	}
+	for n := 1; ; n++ {
+		// "#" is not a job name character, so a pooled name is no job's own.
+		pooled := fmt.Sprintf("%s#%d", kind, n)
+		if _, used := taken[pooled]; !used {
+			return pooled
+		}
+	}
+}
+
+// run is the function the worker group runs for a job. A panic in the job
+// passes through it to the group, which recovers and logs it.
+func (s *Supervisor) run(job *state, run func(context.Context) error) (err error) {
+	defer func() {
+		value := recover()
+		s.finished(job, err, value)
+		if value == nil {
+			return
+		}
+		if job.transient {
+			// The group logs a failure under the pooled name. The job's own
+			// name says which request failed, so a panic carries it too.
+			value = fmt.Sprintf("%s: %v", job.name, value)
+		}
+		// The stack the group records still starts where the job panicked.
+		panic(value)
 	}()
 	ctx := context.WithValue(s.ctx, reportErrorKey{}, func(err error, summary string) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		job.Error, job.ErrorSummary = "", ""
+		job.reported, job.summary = "", ""
 		if err != nil {
-			job.Error = boundedError(err)
-			job.ErrorSummary = summary
+			job.reported = boundedError(err)
+			job.summary = summary
 		}
 	})
 	ctx = context.WithValue(ctx, reportBusyKey{}, func(busy, completed bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		job.Busy = busy
+		job.busy = busy
 		if job.working && !busy && completed {
 			s.lastWork = time.Now()
 		}
@@ -267,7 +324,40 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 			job.retryPending = pending
 		})
 	}
-	runErr = run(ctx)
+	err = run(ctx)
+	switch {
+	case err == nil && s.ctx.Err() != nil:
+		// A job that returns once the shared context has ended was cancelled,
+		// whether or not the join has begun.
+		return context.Canceled
+	case err != nil && job.transient:
+		// Named for the same reason as a panic above.
+		return fmt.Errorf("%s: %w", job.name, err)
+	}
+	return err
+}
+
+// finished records how the job ended: err is what its function returned, and
+// panicked is what it panicked with, or nil.
+func (s *Supervisor) finished(job *state, err error, panicked any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	job.done, job.busy, job.wake = true, false, nil
+	job.finishedAt = time.Now()
+	switch {
+	case panicked != nil:
+		job.status, job.failure = StatusFailed, boundedError(fmt.Errorf("panic: %v", panicked))
+	case err == nil:
+		job.status = StatusCompleted
+	case errors.Is(err, context.Canceled):
+		job.status = StatusCancelled
+	default:
+		job.status, job.failure = StatusFailed, boundedError(err)
+	}
+	if job.transient {
+		delete(s.jobs, job.name)
+	}
+	s.notifyLocked()
 }
 
 // WorkIdleFor reports how long no job has reported active work.
@@ -275,7 +365,7 @@ func (s *Supervisor) WorkIdleFor() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, job := range s.jobs {
-		if job.Status == StatusRunning && job.working {
+		if !job.done && job.working {
 			return 0
 		}
 	}
@@ -329,8 +419,8 @@ func (s *Supervisor) PendingRetries() []string {
 	defer s.mu.Unlock()
 	var names []string
 	for _, job := range s.jobs {
-		if job.worker && job.Status == StatusRunning && job.retryPending {
-			names = append(names, job.Name)
+		if job.worker && !job.done && job.retryPending {
+			names = append(names, job.name)
 		}
 	}
 	sort.Strings(names)
@@ -352,7 +442,7 @@ func (s *Supervisor) Settle(ctx context.Context) error {
 		for {
 			settled := true
 			for _, job := range s.jobs {
-				if !job.worker || job.Status != StatusRunning {
+				if !job.worker || job.done {
 					continue
 				}
 				switch {
@@ -378,8 +468,8 @@ func (s *Supervisor) Settle(ctx context.Context) error {
 				s.mu.Lock()
 				var polling []string
 				for _, job := range s.jobs {
-					if job.worker && job.Status == StatusRunning && job.wake == nil {
-						polling = append(polling, job.Name)
+					if job.worker && !job.done && job.wake == nil {
+						polling = append(polling, job.name)
 					}
 				}
 				sort.Strings(polling)
@@ -394,59 +484,22 @@ func (s *Supervisor) Settle(ctx context.Context) error {
 	}
 }
 
-func (s *Supervisor) finish(job *state, runErr error) {
-	now := time.Now().UTC()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	job.FinishedAt = &now
-	job.Busy = false
-	switch {
-	case runErr == nil && s.ctx.Err() == nil:
-		job.Status = StatusCompleted
-	case runErr == nil || errors.Is(runErr, context.Canceled):
-		job.Status = StatusCancelled
-	default:
-		job.Status = StatusFailed
-		job.Error = boundedError(runErr)
-		job.ErrorSummary = ""
-		s.logger.Error("background job failed", "job", job.Name, "error", runErr)
-	}
-	if job.transient {
-		delete(s.jobs, job.Name)
-	}
-	job.wake = nil
-	s.notifyLocked()
-	s.active--
-	if s.stopping && s.active == 0 {
-		s.doneOnce.Do(func() { close(s.done) })
-	}
-}
+// Stop requests cancellation without waiting. No job starts after it.
+func (s *Supervisor) Stop() { s.cancel() }
 
-// Stop requests cancellation without waiting.
-func (s *Supervisor) Stop() {
-	s.mu.Lock()
-	if !s.stopping {
-		s.stopping = true
-		s.cancel()
-	}
-	if s.active == 0 {
-		s.doneOnce.Do(func() { close(s.done) })
-	}
-	s.mu.Unlock()
-}
-
-// Shutdown stops the supervisor and waits for every registered job.
+// Shutdown stops the supervisor and waits for every registered job. When ctx
+// ends first, the error names the jobs still running: the caller must not
+// release what they may be using. A transient job is named by its kind and a
+// number.
 func (s *Supervisor) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("jobs: nil shutdown context")
 	}
 	s.Stop()
-	select {
-	case <-s.done:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("waiting for background jobs: %w", ctx.Err())
+	if err := s.workers.Wait(ctx); err != nil {
+		return fmt.Errorf("waiting for background jobs: %w", err)
 	}
+	return nil
 }
 
 // Snapshot returns every registered job sorted by stable name.
@@ -455,10 +508,16 @@ func (s *Supervisor) Snapshot() []Snapshot {
 	defer s.mu.Unlock()
 	out := make([]Snapshot, 0, len(s.jobs))
 	for _, job := range s.jobs {
-		snapshot := job.Snapshot
-		if job.FinishedAt != nil {
-			finished := *job.FinishedAt
+		snapshot := Snapshot{
+			Name: job.name, Status: job.status, Busy: job.busy,
+			StartedAt: job.startedAt.UTC(), Error: job.reported, ErrorSummary: job.summary,
+		}
+		if job.done {
+			finished := job.finishedAt.UTC()
 			snapshot.FinishedAt = &finished
+		}
+		if job.status == StatusFailed {
+			snapshot.Error, snapshot.ErrorSummary = job.failure, ""
 		}
 		out = append(out, snapshot)
 	}

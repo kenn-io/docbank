@@ -70,7 +70,7 @@ func registerStoragePlacementRoutes(api huma.API, d Deps, g *gate) {
 		runner := blob.PlacementRunner{
 			Metadata: d.Store, Blobs: d.Blobs, Commit: g.PhysicalMutate,
 		}
-		if err := runner.Start(d.Jobs, operation.ID); err != nil {
+		if err := runner.Start(d.Jobs, operation.ID); !operationJobRuns(err) {
 			return nil, NewError(http.StatusServiceUnavailable,
 				"storage_job_unavailable",
 				fmt.Sprintf("placement is queued but could not start: %v", err))
@@ -135,7 +135,7 @@ func registerStoragePlacementRoutes(api huma.API, d Deps, g *gate) {
 		runner := blob.PlacementRunner{
 			Metadata: d.Store, Blobs: d.Blobs, Commit: g.PhysicalMutate,
 		}
-		if err := runner.Start(d.Jobs, operation.ID); err != nil {
+		if err := runner.Start(d.Jobs, operation.ID); !operationJobRuns(err) {
 			return nil, NewError(http.StatusServiceUnavailable,
 				"storage_job_unavailable",
 				fmt.Sprintf("evacuation is queued but could not start: %v", err))
@@ -214,7 +214,7 @@ func registerStorageRecoveryRoutes(
 		runner := blob.PlacementRunner{
 			Metadata: d.Store, Blobs: d.Blobs, Commit: g.PhysicalMutate,
 		}
-		if err := runner.Start(d.Jobs, operation.ID); err != nil {
+		if err := runner.Start(d.Jobs, operation.ID); !operationJobRuns(err) {
 			return nil, NewError(http.StatusServiceUnavailable,
 				"storage_job_unavailable",
 				fmt.Sprintf("%s is queued but could not start: %v", kind, err))

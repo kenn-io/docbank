@@ -1,15 +1,24 @@
 package api
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/kit/backup"
+
+	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/jobs"
 )
 
 func TestBackupRestoreCoordinatorExcludesRestoreAndDaemon(t *testing.T) { //nolint:paralleltest // locks the per-user target-lock registry that every docbank process shares
@@ -196,4 +205,124 @@ func assertRestoreTargetActive(t *testing.T, err error) {
 	var problem *Error
 	require.ErrorAs(t, err, &problem)
 	assert.Equal(t, "backup_restore_target_active", problem.Code)
+}
+
+// A backup or restore stream that starts after the shutdown began must not do
+// any work. context.AfterFunc cancels in a goroutine of its own, which can run
+// after the work has finished.
+func TestStreamThatStartsAfterShutdownBeganIsCanceledAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		shutdown, begin := context.WithCancel(t.Context())
+		begin()
+
+		ctx, cancel := streamContext(t.Context(), shutdown)
+		defer cancel()
+
+		// No other goroutine has run since streamContext returned.
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+	})
+}
+
+// A stream that the shutdown canceled says so, and the client runs it again.
+// A failure of the work's own must keep its message even while the daemon
+// stops, because running the request again would not clear it.
+func TestStreamErrorDuringShutdownKeepsAFailureOfItsOwn(t *testing.T) {
+	t.Parallel()
+	running := t.Context()
+	stopping, begin := context.WithCancel(t.Context())
+	begin()
+	canceled := fmt.Errorf("restoring snapshot: %w", context.Canceled)
+	for _, tt := range []struct {
+		name     string
+		shutdown context.Context
+		err      error
+		code     string
+		detail   string
+	}{
+		{name: "canceled_by_the_shutdown", shutdown: stopping, err: canceled, code: "unavailable", detail: "the daemon stopped before the request finished; run it again"},
+		{name: "canceled_backup_problem", shutdown: stopping, err: backupProblem(canceled), code: "unavailable", detail: "the daemon stopped before the request finished; run it again"},
+		{name: "canceled_by_the_client", shutdown: running, err: canceled, code: "backup_failed", detail: "restoring snapshot: context canceled"},
+		{name: "failure_during_the_shutdown", shutdown: stopping, err: errors.New("synthetic restore failure"), code: "backup_failed", detail: "synthetic restore failure"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			problem := stoppedOr(tt.shutdown, tt.err, backupProblem(tt.err))
+			assert.Equal(t, tt.code, problem.Code)
+			assert.Equal(t, tt.detail, problem.Detail)
+		})
+	}
+}
+
+// The store, restore-target and backup mappings each turn an unclassified
+// failure into a generic problem. A cancellation must still be recognized
+// after any of them, or a stream the shutdown ended reads as a daemon fault.
+func TestMappedCancellationIsStillReportedAsAStoppedDaemon(t *testing.T) {
+	t.Parallel()
+	stopping, begin := context.WithCancel(t.Context())
+	begin()
+	canceled := fmt.Errorf("importing content: %w", context.Canceled)
+	for name, mapped := range map[string]error{
+		"store":          FromStoreError(canceled),
+		"restore_target": restoreTargetProblem("preparing backup restore target", canceled),
+		"backup":         backupProblem(canceled),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			problem := stoppedOr(stopping, mapped, ingestProblem(mapped))
+			assert.Equal(t, "unavailable", problem.Code)
+		})
+	}
+}
+
+// failingReleaseCoordinator is a restore target whose release fails.
+type failingReleaseCoordinator struct{ restoreTargetCoordinator }
+
+func (failingReleaseCoordinator) Prepare(context.Context) error { return nil }
+
+func (failingReleaseCoordinator) ReleasePreparation() error {
+	return errors.New("synthetic release failure")
+}
+
+// A restore that the shutdown canceled, and whose target then could not be
+// released, has a failure of its own. The client must see it: running the
+// restore again would not clear it.
+func TestRestoreCanceledByShutdownKeepsItsFailedRelease(t *testing.T) {
+	t.Parallel()
+	stopping, begin := context.WithCancel(t.Context())
+	begin()
+	canceledRestore := func(context.Context, *backup.Repo, string, backup.RestoreOptions) (*backup.RestoreResult, error) {
+		return nil, fmt.Errorf("restoring snapshot: %w", context.Canceled)
+	}
+
+	_, err := restoreBackupSnapshotWith(
+		stopping, nil, t.TempDir(), backupRestoreRequest{}, failingReleaseCoordinator{}, nil, canceledRestore, nil)
+
+	problem := stoppedOr(stopping, err, backupProblem(err))
+	assert.Equal(t, "backup_failed", problem.Code)
+	assert.Equal(t, "restoring snapshot: context canceled; releasing backup restore target coordination: synthetic release failure", problem.Detail)
+}
+
+// Startup recovery can register the job of an operation that a request has
+// just stored. The request then finds its job running and must not fail.
+func TestRequestAcceptsAnOperationJobThatRecoveryStarted(t *testing.T) {
+	t.Parallel()
+	supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+	t.Cleanup(func() {
+		supervisor.Stop()
+		require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
+	})
+	const operationID = "synthetic-operation"
+	runner := blob.PlacementRunner{}
+	// Recovery registers the operation's job first. It waits for its context.
+	require.NoError(t, supervisor.StartWorker("storage:"+operationID, func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}))
+
+	assert.True(t, operationJobRuns(runner.Start(supervisor, operationID)), "the request's own job is already running")
+
+	supervisor.Stop()
+	require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
+	assert.False(t, operationJobRuns(runner.Start(supervisor, operationID)), "a supervisor that stopped runs no job")
 }

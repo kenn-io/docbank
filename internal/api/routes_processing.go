@@ -452,10 +452,18 @@ type processingStartResult struct {
 	err error
 }
 
+// errProcessingRunEnded is the result of a processing run that panicked. The
+// client sees the general processing failure; the daemon log has the panic.
+var errProcessingRunEnded = errors.New("document processing ended before it reported a result")
+
 func startProcessingRun(ctx context.Context, d Deps, request processing.StartRequest,
 	started chan<- processing.Job, done chan<- processingStartResult,
 ) error {
 	run := func(runCtx context.Context) error {
+		// Sent from a defer. The supervisor recovers a panic in this run, and
+		// the request that waits for the result must still be answered.
+		result := processingStartResult{err: errProcessingRunEnded}
+		defer func() { done <- result }()
 		jobs.ReportBusy(runCtx, false)
 		runCtx, cancel := context.WithCancel(runCtx)
 		defer cancel()
@@ -470,7 +478,7 @@ func startProcessingRun(ctx context.Context, d Deps, request processing.StartReq
 			}
 		})
 		logPDFPasswordsFailure(ctx, d, err)
-		done <- processingStartResult{job: job, err: err}
+		result = processingStartResult{job: job, err: err}
 		return err
 	}
 	if d.Jobs == nil {

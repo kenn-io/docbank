@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -97,11 +98,126 @@ func TestSupervisorShutdownHonorsDeadline(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 		defer cancel()
-		require.ErrorIs(t, s.Shutdown(ctx), context.DeadlineExceeded)
+		err := s.Shutdown(ctx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "workers did not stop: stuck")
 		close(release)
 		released = true
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
+}
+
+func TestJobThatReturnsCleanlyAfterStopIsCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		require.NoError(t, s.Start("watch:inbox", func(ctx context.Context) error {
+			<-ctx.Done()
+			return nil
+		}))
+		// Stop cancels the job without joining it, so the worker group has not
+		// begun to stop when the job returns.
+		s.Stop()
+		synctest.Wait()
+		job := s.Snapshot()[0]
+		assert.Equal(t, StatusCancelled, job.Status)
+		assert.NotNil(t, job.FinishedAt)
+		assert.Empty(t, job.Error)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+func TestTransientJobsReuseTheNamesTheyAreJoinedUnder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		finish := func(context.Context) error { return nil }
+		require.NoError(t, s.StartTransient("process:browser:first", finish))
+		require.NoError(t, s.StartTransient("process:browser:second", finish))
+		synctest.Wait()
+		require.Empty(t, s.Snapshot(), "a finished transient job leaves the snapshot")
+
+		release := make(chan struct{})
+		stuck := func(context.Context) error {
+			<-release
+			return nil
+		}
+		require.NoError(t, s.StartTransient("process:browser:third", stuck))
+		require.NoError(t, s.StartTransient("process:browser:fourth", stuck))
+		synctest.Wait()
+		running := s.Snapshot()
+		require.Len(t, running, 2)
+		assert.Equal(t, "process:browser:fourth", running[0].Name)
+		assert.Equal(t, "process:browser:third", running[1].Name)
+		assert.Equal(t, StatusRunning, running[0].Status)
+		assert.False(t, running[0].StartedAt.IsZero())
+
+		// Four jobs ran and two run now, so two names are in use: the first
+		// two were given back when their jobs finished.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		err := s.Shutdown(ctx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "workers did not stop: process:browser#1, process:browser#2: ")
+		close(release)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+func TestFailedTransientJobIsLoggedUnderItsOwnName(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logged bytes.Buffer
+		s := New(t.Context(), slog.New(slog.NewTextHandler(&logged, nil)))
+		require.NoError(t, s.StartTransient("process:browser:first", func(context.Context) error {
+			return errors.New("synthetic failure")
+		}))
+		synctest.Wait()
+		require.NoError(t, s.Shutdown(t.Context()))
+		assert.Contains(t, logged.String(), "process:browser:first: synthetic failure")
+	})
+}
+
+// A declaration that cannot start stops the ones after it. Which jobs did
+// start therefore shows the order they were started in.
+func TestStartJobsStartsDeclarationsInNameOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		wait := func(ctx context.Context) error { <-ctx.Done(); return nil }
+		declared := []Job{Worker("watch:c", wait), {Name: "probe:b"}, Worker("extract:a", wait)}
+		require.ErrorIs(t, s.StartJobs(declared), ErrInvalid)
+		synctest.Wait()
+		names := []string{}
+		for _, job := range s.Snapshot() {
+			names = append(names, job.Name)
+		}
+		assert.Equal(t, []string{"extract:a"}, names, "only the job named before the one that cannot start has started")
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+func TestStartJobsStartsWorkersAndPlainJobs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		wait := func(ctx context.Context) error { <-ctx.Done(); return nil }
+		declared := []Job{Worker("watch:b", wait), {Name: "probe:c", Run: wait}, Worker("extract:a", wait)}
+		require.NoError(t, s.StartJobs(declared))
+		synctest.Wait()
+
+		// Only the declared workers take part in Settle. Neither parks, so
+		// Settle names both and leaves out the plain job.
+		settleCtx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		err := s.Settle(settleCtx)
+		require.ErrorContains(t, err, "still polling: extract:a, watch:b")
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+func TestStartJobsNamesTheJobThatCouldNotStart(t *testing.T) {
+	s := New(t.Context(), discardLogger())
+	run := func(context.Context) error { return nil }
+	err := s.StartJobs([]Job{{Name: "watch:inbox", Run: run}, {Name: "watch:inbox", Run: run}})
+	require.ErrorIs(t, err, ErrDuplicate)
+	require.ErrorContains(t, err, "starting background job watch:inbox")
+	require.NoError(t, s.Shutdown(t.Context()))
 }
 
 func discardLogger() *slog.Logger {
@@ -196,6 +312,55 @@ func TestSupervisorReportsErrorSummary(t *testing.T) {
 			}
 		}
 		close(step)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+// The worker group logs a transient job under a pooled name. A panic must
+// still say which request it belongs to.
+func TestPanickedTransientJobIsLoggedUnderItsOwnName(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logged bytes.Buffer
+		s := New(t.Context(), slog.New(slog.NewTextHandler(&logged, nil)))
+		require.NoError(t, s.StartTransient("process:browser:first", func(context.Context) error {
+			panic("synthetic panic")
+		}))
+		synctest.Wait()
+		require.NoError(t, s.Shutdown(t.Context()))
+		assert.Contains(t, logged.String(), "process:browser:first: synthetic panic")
+		assert.Contains(t, logged.String(), "TestPanickedTransientJobIsLoggedUnderItsOwnName",
+			"the stack must still name where the job panicked")
+	})
+}
+
+// logWrite is a log destination that runs a function for each record.
+type logWrite func()
+
+func (write logWrite) Write(p []byte) (int, error) {
+	write()
+	return len(p), nil
+}
+
+// The worker group logs a failure before it records it. A caller that Settle
+// has released must read the job's final status all the same, however long
+// that log write takes.
+func TestSettledJobHasItsFinalStatus(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		written := make(chan struct{})
+		// The log write does not return until the test has read the status.
+		s := New(t.Context(), slog.New(slog.NewTextHandler(logWrite(func() { <-written }), nil)))
+		require.NoError(t, s.StartWorker("probe:a", func(context.Context) error {
+			return errors.New("synthetic failure")
+		}))
+		require.NoError(t, s.Settle(t.Context()))
+
+		jobs := s.Snapshot()
+		require.Len(t, jobs, 1)
+		assert.Equal(t, StatusFailed, jobs[0].Status)
+		assert.Equal(t, "synthetic failure", jobs[0].Error)
+		assert.NotNil(t, jobs[0].FinishedAt)
+
+		close(written)
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }

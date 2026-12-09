@@ -483,3 +483,45 @@ func TestBackupCleanupReportsAndConflicts(t *testing.T) {
 	require.Equal(t, http.StatusConflict, resp.StatusCode, body)
 	assert.Contains(t, body, `"code":"backup_snapshot_required"`)
 }
+
+func TestBackupStreamsReportAStoppedDaemon(t *testing.T) { //nolint:paralleltest // a restore locks the per-user target-lock registry that every docbank process shares
+	for _, tt := range []struct {
+		name, path string
+		body       func(snapshotID, target string) map[string]any
+	}{
+		{name: "create", path: "/api/v1/backup/snapshots/stream", body: func(string, string) map[string]any {
+			return map[string]any{"tag": "streamed", "jobs": 1}
+		}},
+		{name: "verify", path: "/api/v1/backup/verify/stream", body: func(string, string) map[string]any {
+			return map[string]any{"all": true, "quick": true}
+		}},
+		{name: "restore", path: "/api/v1/backup/restore/stream", body: func(snapshotID, target string) map[string]any {
+			return map[string]any{"target": target, "snapshot_id": snapshotID, "jobs": 1}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repoPath := filepath.Join(t.TempDir(), "repo")
+			ts, s := newTestServer(t, func(d *api.Deps) { d.Cfg.Backup.Repo = repoPath })
+			createFileWithContent(t, ts, s, "/stream.txt", "visible work")
+			resp, body := do(t, ts, http.MethodPost, "/api/v1/backup/init", nil, map[string]any{})
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+			resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil, map[string]any{"tag": "first", "jobs": 1})
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+			var snapshot api.BackupSnapshot
+			require.NoError(t, json.Unmarshal([]byte(body), &snapshot))
+			require.NoError(t, s.Server.Shutdown(t.Context()))
+
+			resp, body = do(t, ts, http.MethodPost, tt.path, nil, tt.body(snapshot.ID, filepath.Join(t.TempDir(), "restored")))
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+			lines := strings.Split(strings.TrimSpace(body), "\n")
+			var terminal struct {
+				Type  string     `json:"type"`
+				Error *api.Error `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &terminal))
+			require.Equal(t, "error", terminal.Type, body)
+			require.NotNil(t, terminal.Error)
+			assert.Equal(t, "unavailable", terminal.Error.Code, "work the shutdown ended must not read as work that failed")
+		})
+	}
+}

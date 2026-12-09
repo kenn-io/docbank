@@ -62,9 +62,6 @@ func NewExportWorker(catalog *store.Store, blobs *blob.Store, root string, gate 
 
 func (w *ExportWorker) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
-	if err := w.retryCatalogMutation(ctx, func() error { return w.catalog.RevokeAbandonedExportSessions(ctx) }); err != nil {
-		return err
-	}
 	if err := w.retryCatalogMutation(ctx, func() error { return w.catalog.RequeueExportJobs(ctx) }); err != nil {
 		return err
 	}

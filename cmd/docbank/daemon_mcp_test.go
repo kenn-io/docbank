@@ -337,6 +337,25 @@ func TestDaemonMCPHTTPDisablesBackgroundIdleTimeout(t *testing.T) {
 // The drain tests serve over in-memory listeners inside synctest bubbles, so
 // the drain deadlines run on fake time.
 
+// runDaemonHTTP serves until stop closes, a listener fails, or ctx ends, and
+// then drains under the daemon's shutdown deadline, as the daemon's start and
+// stop hooks do.
+func runDaemonHTTP(ctx context.Context, stop <-chan struct{}, servers []servingHTTP,
+	drainMCP func(context.Context) error, stopJobs func(), shutdownAPI func(context.Context) error,
+) error {
+	serving := newDaemonHTTP(servers, drainMCP, stopJobs, shutdownAPI)
+	failed := make(chan struct{})
+	serving.serve(sync.OnceFunc(func() { close(failed) }))
+	select {
+	case <-stop:
+	case <-failed:
+	case <-ctx.Done():
+	}
+	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), daemonconn.ShutdownTimeout)
+	defer cancel()
+	return serving.drain(drainCtx)
+}
+
 func TestDaemonMCPHTTPDrainKeepsAPIAvailable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		apiListener, mcpListener := newMemListener(), newMemListener()
@@ -363,7 +382,7 @@ func TestDaemonMCPHTTPDrainKeepsAPIAvailable(t *testing.T) {
 		})}
 		stop, done := make(chan struct{}), make(chan error, 1)
 		go func() {
-			done <- serveDaemonHTTP(t.Context(), stop, []servingHTTP{
+			done <- runDaemonHTTP(t.Context(), stop, []servingHTTP{
 				{name: "API", server: apiHTTP, listener: apiListener},
 				{name: "MCP HTTP", server: mcpHTTP, listener: mcpListener, drainedFirst: true},
 			}, drainHTTPServer(mcpHTTP), func() {}, func(context.Context) error { return nil })
@@ -437,7 +456,7 @@ func TestDaemonMCPHTTPSharedDrainKeepsAPIAvailable(t *testing.T) {
 		t.Cleanup(func() { _ = server.Close(); client.CloseIdleConnections() })
 		stop, done := make(chan struct{}), make(chan error, 1)
 		go func() {
-			done <- serveDaemonHTTP(t.Context(), stop, []servingHTTP{{name: "API", server: server, listener: listener}},
+			done <- runDaemonHTTP(t.Context(), stop, []servingHTTP{{name: "API", server: server, listener: listener}},
 				gate.Shutdown, func() {}, func(context.Context) error { return nil })
 		}()
 		result := make(chan string, 1)
@@ -487,7 +506,7 @@ func TestDaemonMCPHTTPSharedDrainIsBounded(t *testing.T) {
 		stop, done := make(chan struct{}), make(chan error, 1)
 		var apiShutdownErr error
 		go func() {
-			done <- serveDaemonHTTP(t.Context(), stop, []servingHTTP{{name: "API", server: server, listener: listener}},
+			done <- runDaemonHTTP(t.Context(), stop, []servingHTTP{{name: "API", server: server, listener: listener}},
 				gate.Shutdown, func() {}, func(ctx context.Context) error {
 					// The gate must cancel the stalled read before the API deadline.
 					select {
@@ -541,7 +560,7 @@ func TestDaemonMCPHTTPDrainIsBoundedAndClosesActiveRequests(t *testing.T) {
 		stop, done := make(chan struct{}), make(chan error, 1)
 		var apiShutdownErr error
 		go func() {
-			done <- serveDaemonHTTP(t.Context(), stop,
+			done <- runDaemonHTTP(t.Context(), stop,
 				[]servingHTTP{{name: "MCP HTTP", server: server, listener: listener, drainedFirst: true}},
 				drainHTTPServer(server), func() { close(jobsStopped) },
 				func(ctx context.Context) error { apiShutdownErr = ctx.Err(); return nil })
@@ -572,7 +591,7 @@ func TestDaemonMCPHTTPServeFailurePropagatesAndDrainsAPI(t *testing.T) {
 		listener, apiListener := newMemListener(), newMemListener()
 		require.NoError(t, listener.Close())
 		mcpHTTP, apiHTTP := &http.Server{ReadHeaderTimeout: 10 * time.Second}, &http.Server{ReadHeaderTimeout: 10 * time.Second}
-		err := serveDaemonHTTP(t.Context(), nil, []servingHTTP{
+		err := runDaemonHTTP(t.Context(), nil, []servingHTTP{
 			{name: "API", server: apiHTTP, listener: apiListener},
 			{name: "MCP HTTP", server: mcpHTTP, listener: listener, drainedFirst: true},
 		}, drainHTTPServer(mcpHTTP), func() {}, func(context.Context) error { return nil })
@@ -615,4 +634,81 @@ environment_variable = "SYNTHETIC_MCP_BEARER"
 	assert.Equal(t, http.StatusUnauthorized, response.StatusCode)
 	stop()
 	assertDaemonMCPCleanedUp(t, root, record.Address, address)
+}
+
+func TestDaemonHTTPDrainCancelsAndJoinsHandlersTheServerNoLongerTracks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		listener := newMemListener()
+		client := listener.client()
+		started, returned := make(chan struct{}), make(chan struct{})
+		// net/http stops waiting for a hijacked connection, so Shutdown returns
+		// while this handler still runs.
+		server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if !assert.NoError(t, err) {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			close(started)
+			<-r.Context().Done()
+			close(returned)
+		})}
+		t.Cleanup(func() { _ = server.Close(); client.CloseIdleConnections() })
+		stop, done := make(chan struct{}), make(chan error, 1)
+		go func() {
+			done <- runDaemonHTTP(t.Context(), stop, []servingHTTP{{name: "API", server: server, listener: listener}},
+				nil, func() {}, func(context.Context) error { return nil })
+		}()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://daemon/", nil)
+		require.NoError(t, err)
+		go func() {
+			response, err := client.Do(request)
+			if err == nil {
+				_ = response.Body.Close()
+			}
+		}()
+		<-started
+		close(stop)
+		require.NoError(t, <-done)
+		select {
+		case <-returned:
+		default:
+			require.FailNow(t, "drain returned while a request handler was still running")
+		}
+	})
+}
+
+func TestDaemonHTTPDrainNamesAHandlerThatOutlivesTheShutdownDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		listener := newMemListener()
+		client := listener.client()
+		started, release := make(chan struct{}), make(chan struct{})
+		server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			close(started)
+			// The handler ignores its canceled context.
+			<-release
+		})}
+		t.Cleanup(func() { _ = server.Close(); client.CloseIdleConnections() })
+		stop, done := make(chan struct{}), make(chan error, 1)
+		go func() {
+			done <- runDaemonHTTP(t.Context(), stop, []servingHTTP{{name: "API", server: server, listener: listener}},
+				nil, func() {}, func(context.Context) error { return nil })
+		}()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://daemon/", nil)
+		require.NoError(t, err)
+		go func() {
+			response, err := client.Do(request)
+			if err == nil {
+				_ = response.Body.Close()
+			}
+		}()
+		<-started
+		begun := time.Now()
+		close(stop)
+		err = <-done
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "daemon request handlers did not stop: API")
+		assert.Equal(t, daemonconn.ShutdownTimeout, time.Since(begun), "the drain waits for the handler until the shutdown deadline, not only the request grace period")
+		close(release)
+	})
 }
