@@ -649,6 +649,21 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 	return materializeSnapshotFacets(ctx, q, compiled, generation, coverage, dimensions, nil, options, used)
 }
 
+// photoFacetMatchTable is the connection-local table of the photos a first
+// page matches, keyed by asset row ID.
+const photoFacetMatchTable = "temp.photo_facet_match"
+
+// execPhotoStatement runs a statement that returns no rows on a read connection.
+func execPhotoStatement(ctx context.Context, q metadataQuerier, statement string, args ...any) error {
+	rows, err := q.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+	}
+	return errors.Join(rows.Err(), rows.Close())
+}
+
 func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions) ([]SnapshotFacet, error) {
 	value := queryWithoutSnapshotFacet(compiled.Query, dimensions[0])
 	resolved, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: compiled.photoHidden}).compile(ctx, value, queryResolver{q: q, postgres: compiled.postgres})
@@ -674,25 +689,42 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	prefix := ""
 	var args []any
 	// Every leg reads the matched assets once from m and joins only what it adds.
-	asset := `a.asset_id`
+	asset, matchedFrom := `a.asset_id`, ""
 	if value.Text != "" || !reflect.DeepEqual(value.Filters, query.Filters{}) {
 		matched, bound, err := bindQueryPopulationForBackend(compiledQueryFragment{
-			sql:  `SELECT a.asset_id,a.display_file_id AS file_id,n.current_version_id AS version_id FROM ` + from + where + ` AND ` + match.sql,
+			sql:  `SELECT a.rowid AS arowid,a.asset_id,a.display_file_id AS file_id,n.current_version_id AS version_id FROM ` + from + where + ` AND ` + match.sql,
 			args: match.args, relations: match.relations,
 		}, coverage, generation, compiled.postgres)
 		if err != nil {
 			return nil, err
 		}
-		prefix, args = `WITH m AS MATERIALIZED (`+matched+`) `, bound
-		asset = `m.asset_id`
+		asset, matchedFrom = `m.asset_id`, `m`
+		if options.KeepPhotoMatch != nil && !compiled.postgres && reflect.DeepEqual(value.Filters, compiled.Query.Filters) {
+			// The first page matches these same photos: keep them for its query.
+			for _, statement := range []string{
+				`DROP TABLE IF EXISTS ` + photoFacetMatchTable,
+				`CREATE TEMP TABLE ` + photoFacetMatchTable + `(arowid INTEGER PRIMARY KEY,asset_id TEXT NOT NULL,file_id TEXT,version_id TEXT)`,
+			} {
+				if err := execPhotoStatement(ctx, q, statement); err != nil {
+					return nil, err
+				}
+			}
+			if err := execPhotoStatement(ctx, q, `INSERT INTO `+photoFacetMatchTable+` `+matched, bound...); err != nil {
+				return nil, err
+			}
+			options.KeepPhotoMatch.Kept = true
+			matchedFrom = photoFacetMatchTable + ` m`
+		} else {
+			prefix, args = `WITH m AS MATERIALIZED (`+matched+`) `, bound
+		}
 	}
 	// source returns the relations of one leg: the scope when nothing matched
 	// narrows it, else m plus the joins the leg reads.
 	source := func(scope, joins string) string {
-		if prefix == "" {
+		if matchedFrom == "" {
 			return from + photoJoins(scope, compiled.postgres) + where
 		}
-		return `m` + photoJoins(joins, compiled.postgres)
+		return matchedFrom + photoJoins(joins, compiled.postgres)
 	}
 	// Each leg groups only the requested values over its own one-to-one joins.
 	// Keep raw strings distinct here; the accumulator folds and deduplicates them.

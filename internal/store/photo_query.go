@@ -251,7 +251,19 @@ func (s *Store) ListPhotoAssets(
 			defer raisePhotoScanPageCache(ctx, q, postgres)()
 		}
 		if boundary == nil && len(dimensions) > 0 {
-			page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, defaultSnapshotMaterializeOptions(), new(int64))
+			options := defaultSnapshotMaterializeOptions()
+			kept := new(photoKeptMatch)
+			if len(request.assetIDs) == 0 && !photoXMPQueueRestricted(compiled.Query) {
+				options.KeepPhotoMatch = kept
+			}
+			page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, options, new(int64))
+			if kept.Kept {
+				defer func() {
+					_ = execPhotoStatement(context.WithoutCancel(ctx), q, `DROP TABLE IF EXISTS `+photoFacetMatchTable)
+				}()
+				// The facet pass already matched the page's photos: read them back.
+				scope.match = compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM ` + photoFacetMatchTable + ` kept WHERE kept.arowid=a.rowid)`}
+			}
 			if err != nil {
 				return err
 			}

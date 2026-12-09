@@ -115,7 +115,7 @@ func TestPhotoFacetsShareOneMatch(t *testing.T) {
 	close(release)
 	matches := 0
 	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
-		if strings.HasPrefix(statement, "WITH m AS MATERIALIZED") {
+		if strings.HasPrefix(statement, "WITH m AS MATERIALIZED") || strings.HasPrefix(statement, "INSERT INTO "+photoFacetMatchTable) {
 			matches++
 		}
 	}})
@@ -138,6 +138,20 @@ func TestPhotoFacetsShareOneMatch(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.matches, matches)
 			require.Len(t, together.Facets, len(all))
+			// The page read back from the facet pass equals the page matched alone.
+			request.Facets = nil
+			plain, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			require.Equal(t, plain.Total, together.Total)
+			ids := func(page PhotoBrowsePage) (ids []string) {
+				for _, item := range page.Items {
+					ids = append(ids, item.AssetID)
+				}
+				return ids
+			}
+			require.Equal(t, ids(plain), ids(together))
+			require.Equal(t, plain.Next != nil, together.Next != nil)
+			request.Facets = all
 			for i, dimension := range all {
 				request.Facets = []string{dimension}
 				alone, err := s.ListPhotoAssets(t.Context(), request, nil)
