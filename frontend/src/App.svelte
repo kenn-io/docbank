@@ -645,6 +645,8 @@
   const hostSignsIn =
     (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
     true;
+  const showSessionAction = $derived(keySession || !hostSignsIn);
+  const sessionActionLabel = $derived(keySession ? "Sign out" : "Lock web session");
   let apiKey = $state("");
   let signInPending = $state(false);
   let disposeBrowserSession: (() => void) | undefined;
@@ -4710,8 +4712,8 @@
               onauthfailure={handleFailure}
               onbacktolocal={selectLocalVault}
               onrefreshvaults={() => void refreshHostedVaults()}
-              onlock={keySession || !hostSignsIn ? () => void lock() : undefined}
-              lockLabel={keySession ? "Sign out" : "Lock web session"}
+              onlock={showSessionAction ? () => void lock() : undefined}
+              lockLabel={sessionActionLabel}
             />
           {/key}
         {/if}
@@ -4846,11 +4848,8 @@
                 <SettingsIcon size="16" aria-hidden="true" />
               </IconAction>
               <ThemeToggle />
-              {#if keySession || !hostSignsIn}
-                <IconAction
-                  ariaLabel={keySession ? "Sign out" : "Lock web session"}
-                  onclick={() => void lock()}
-                >
+              {#if showSessionAction}
+                <IconAction ariaLabel={sessionActionLabel} onclick={() => void lock()}>
                   <LogOutIcon size="16" aria-hidden="true" />
                 </IconAction>
               {/if}
