@@ -330,27 +330,3 @@ func TestSavedQueryCurrentSchemaRejectsMissingAuthorityTable(t *testing.T) {
 		}
 	}
 }
-
-func TestSavedQuerySchemaRejectsPriorUnreleasedLayout(t *testing.T) {
-	t.Parallel()
-	for _, test := range v090UpgradeDrivers() {
-		for _, version := range []int{6, 7, 8, 9, 10} {
-			t.Run(fmt.Sprintf("%s/v%d", test.name, version), func(t *testing.T) {
-				dbPath := filepath.Join(t.TempDir(), "docbank.db")
-				s, err := Open(t.Context(), dbPath, test.driver)
-				require.NoError(t, err)
-				_, err = s.db.ExecContext(t.Context(), `DROP TABLE collection_labels`)
-				require.NoError(t, err)
-				_, err = s.db.ExecContext(t.Context(), `UPDATE vault_metadata SET schema_version=? WHERE singleton=1`, version)
-				require.NoError(t, err)
-				require.NoError(t, s.Close())
-
-				reopened, err := Open(t.Context(), dbPath, test.driver)
-				if reopened != nil {
-					require.NoError(t, reopened.Close())
-				}
-				require.ErrorContains(t, err, fmt.Sprintf("schema version %d has no supported JSONL cutover", version))
-			})
-		}
-	}
-}

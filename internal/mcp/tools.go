@@ -468,6 +468,9 @@ type searchProfileError struct{ code, message string }
 func (e *searchProfileError) Error() string { return e.message }
 
 func domainToolError(err error) (*sdkmcp.CallToolResult, bool) {
+	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
+		return toolErrorResult(toolErrorOutput{Code: "daemon_unavailable", Message: err.Error()})
+	}
 	if versionErr, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
 		return toolErrorResult(toolErrorOutput{Code: "daemon_version_order", Message: versionErr.Error()})
 	}
@@ -878,6 +881,9 @@ func domainErrorMessage(code string) string {
 }
 
 func sanitizedRPCError(err error) *jsonrpc.Error {
+	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
+		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
+	}
 	if versionErr, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
 		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: versionErr.Error()}
 	}

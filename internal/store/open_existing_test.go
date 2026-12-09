@@ -78,6 +78,24 @@ func TestOpenExistingRefusesReleasedAndFresh(t *testing.T) {
 		require.ErrorContains(t, err, "newer than binary")
 		require.NotErrorIs(t, err, ErrNeedsOwner)
 	})
+	t.Run("development schema", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, "docbank.db")
+		owner, err := Open(t.Context(), path, driver)
+		require.NoError(t, err)
+		require.NoError(t, owner.Close())
+		db, err := driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+		require.NoError(t, err)
+		_, err = db.ExecContext(t.Context(), "UPDATE vault_metadata SET schema_version = 40")
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+		_, err = OpenExisting(t.Context(), path, driver, scratchDir)
+		require.ErrorIs(t, err, ErrUnsupportedDevelopmentSchema)
+		require.ErrorContains(t, err, "development schema version 40 was never released")
+		require.NotContains(t, err.Error(), "aside")
+		require.NotContains(t, err.Error(), "default settings")
+		require.NotContains(t, err.Error(), "Docbank again")
+	})
 }
 
 func TestOpenExistingScratchUsesProvidedDirectory(t *testing.T) {
