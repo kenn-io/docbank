@@ -13,6 +13,3 @@ func SetAfterUploadVerification(g *OperationGate, hook func()) {
 func SetBeforeUploadVerification(g *OperationGate, hook func()) {
 	g.beforeUploadVerification = hook
 }
-
-// PhotoStackGroupBodyBytes is the production grouping body bound.
-const PhotoStackGroupBodyBytes = defaultPhotoStackGroupBodyBytes

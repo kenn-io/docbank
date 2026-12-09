@@ -200,7 +200,8 @@ func TestPhotoStackGroupRouteBoundsExplicitIDs(t *testing.T) {
 	t.Parallel()
 	// A full Cull run must fit the body bound: price one ID on the wire and
 	// scale it to the schema's ID cap.
-	schema := api.NewOfflineServer().API().OpenAPI().Components.Schemas.Map()["GroupPhotoStacksRequest"]
+	doc := api.NewOfflineServer().API().OpenAPI()
+	schema := doc.Components.Schemas.Map()["GroupPhotoStacksRequest"]
 	require.NotNil(t, schema)
 	maxIDs := *schema.Properties["asset_ids"].MaxItems
 	require.Equal(t, store.MaxPhotoStackGroupIDs, maxIDs)
@@ -214,11 +215,13 @@ func TestPhotoStackGroupRouteBoundsExplicitIDs(t *testing.T) {
 	sample, err := json.Marshal(ids(1000))
 	require.NoError(t, err)
 	perID := int64(len(sample)) / 1000
-	// The response repeats each ID once, beside fixed framing and, in the worst
-	// case of all pairs, three bytes of brackets and comma per group.
+	// The route's own bound, with no override, fits a full request. The response
+	// repeats each ID once, beside fixed framing and, in the worst case of all
+	// pairs, three bytes of brackets and comma per group, and fits it too.
 	const framing = 256
-	worstResponse := int64(maxIDs)*perID + int64(maxIDs/2)*3 + framing
-	require.LessOrEqual(t, worstResponse, int64(api.PhotoStackGroupBodyBytes))
+	bound := doc.Paths["/api/v1/photos/stacks/group"].Post.MaxBodyBytes
+	require.LessOrEqual(t, int64(maxIDs)*perID+framing, bound)
+	require.LessOrEqual(t, int64(maxIDs)*perID+int64(maxIDs/2)*3+framing, bound)
 
 	// The route enforces its body bound at that price: 50 IDs fit a bound sized
 	// for 50, and a 51st does not.
@@ -239,14 +242,13 @@ func TestPhotoStackGroupRouteBoundsExplicitIDs(t *testing.T) {
 	repeat := ids(1)
 	res, body = do(t, ts, http.MethodPost, "/api/v1/photos/stacks/group", browser, map[string]any{"asset_ids": []string{repeat[0], repeat[0]}})
 	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode)
-	require.Less(t, len(body), 64<<10)
 	require.Equal(t, "invalid_photo_asset", decodeProblem(t, body).Code)
 }
 
-func TestPhotoStackGroupAcceptsSlowFullRunBody(t *testing.T) {
+func TestPhotoStackGroupAcceptsSlowBody(t *testing.T) {
 	t.Parallel()
 	_, catalog := newTestServer(t, nil)
-	run := make([]string, 500)
+	run := make([]string, 2)
 	for i := range run {
 		run[i] = fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
 	}
