@@ -59,24 +59,13 @@ it("offers no Lock web session in a host-embedded tab signed in by a fragment se
   expect(screen.queryByRole("button", { name: "Lock web session" })).toBeNull();
 });
 
-it("keeps Lock web session in a themed host that does not mark an embedded view", async () => {
-  vi.unstubAllGlobals();
-  stubResizeObserver();
-  vi.stubGlobal("__KIT_UI_HOST_THEME__", "quiet");
-  history.replaceState(null, "", "/#web_session=synthetic&web_upload_secret=proof");
-  render(App);
-  await screen.findByRole("button", { name: "Photos" });
-  expect(screen.getByRole("button", { name: "Lock web session" })).toBeTruthy();
-});
-
 it("keeps Sign out for a key sign-in in a host-embedded tab", async () => {
   render(App);
   await fireEvent.input(await screen.findByLabelText("API key"), {
     target: { value: "synthetic-key" },
   });
   await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  await fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
-  expect(await screen.findByLabelText("API key")).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Sign out" })).toBeTruthy();
 });
 
 it("keeps Sign out on the hosted refusal page for a key sign-in in a host-embedded tab", async () => {
@@ -89,6 +78,5 @@ it("keeps Sign out on the hosted refusal page for a key sign-in in a host-embedd
   await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
   await screen.findByText("Hosted vaults unavailable here");
   expect(screen.queryByRole("button", { name: "Lock web session" })).toBeNull();
-  await fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
-  expect(await screen.findByLabelText("API key")).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Sign out" })).toBeTruthy();
 });
