@@ -30,6 +30,20 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
     await expect.poll(activeNavBackground).toBe("rgb(29, 31, 40)");
     await expect.poll(bodyFontSize).toBe("14px");
 
+    await page.setViewportSize({ width: 390, height: 960 });
+    const wrappedCommand = page.locator(".kit-copy-command__text");
+    await expect(wrappedCommand).toBeVisible();
+    const indent = await wrappedCommand.evaluate((element) => {
+      const words = [...element.querySelectorAll("span")];
+      const first = words[0]!.getBoundingClientRect();
+      const next = words
+        .map((word) => word.getBoundingClientRect())
+        .find((rect) => rect.top > first.top);
+      return next ? next.left - first.left : 0;
+    });
+    expect(indent).toBeGreaterThan(10);
+    await page.setViewportSize({ width: 1440, height: 960 });
+
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("button", { name: "Protected folders", exact: true }).click();
     const command = page.locator(".kit-copy-command__text");
@@ -43,7 +57,6 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
       return result;
     });
     expect(fonts[0]).toBe(fonts[1]);
-
     await page.evaluate(() => document.documentElement.classList.add("kit-type-touch"));
     await expect.poll(bodyFontSize).toBe("16px");
     await page.evaluate(() => document.documentElement.classList.remove("kit-type-touch"));
