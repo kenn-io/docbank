@@ -359,6 +359,7 @@ func TestSearcherRerankingUsesConfiguredExcerptBoundAndSkipsEmptyResults(t *test
 		require.NoError(t, err)
 		require.Len(t, report.Receipts, 1)
 		assert.Equal(t, 1, report.Receipts[0].CandidateCount)
+		assert.Equal(t, "reranking", report.Receipts[0].ProfileID)
 		assert.Equal(t, "abcdefg", reranker.candidates[0].Excerpt)
 		assert.Equal(t, 7, authorizer.operations[0].ExcerptBytes)
 	})
@@ -379,6 +380,7 @@ func TestSearcherRerankingUsesConfiguredExcerptBoundAndSkipsEmptyResults(t *test
 		require.Len(t, report.Receipts, 1)
 		assert.Equal(t, ProviderOutcomeSkipped, report.Receipts[0].Outcome)
 		assert.Zero(t, report.Receipts[0].CandidateCount)
+		assert.Empty(t, report.Receipts[0].ProfileID)
 	})
 	t.Logf("configured=7 skipped=%s invalid=-1,4097 legacy=%d", ProviderOutcomeSkipped, maxRerankingExcerptBytes)
 }

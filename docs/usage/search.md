@@ -165,7 +165,8 @@ above; search does not grant consent itself.
 Human output shows the reranking outcome and candidate count, while `--json`
 includes a `reranking` receipt whether or not you pass `--explain`. In the
 receipt, `applied` means reranking succeeded, `skipped` means there were no
-candidates, and `degraded` means reranking failed. Under the configured
+candidates, and `degraded` means reranking failed. Applied receipts include the
+reranker's `profile_id`; skipped and degraded receipts omit it. Under the configured
 `degrade` failure policy, search still applies validity ordering before the
 final result limit; under `fail_closed`, it returns `reranking_failed` instead.
 For the receipt fields and degradation causes, see the

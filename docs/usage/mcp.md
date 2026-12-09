@@ -478,7 +478,9 @@ the query and bounded candidate excerpts to the provider only under your
 existing reranking consent grant. `search_documents` reports
 `openWorldHint: true` because a reranked search can send the query and excerpts
 to a provider. The optional `reranking` receipt reports `applied`, `skipped`, or
-`degraded`, the candidate count, and any failure cause. When the receipt is
+`degraded`, the candidate count, and any failure cause. An applied receipt
+includes `profile_id`, the identity of the reranker that produced the scores;
+skipped and degraded receipts omit it. When the receipt is
 `applied`, `candidate_count` counts the reranked pool before validity ordering
 and the final result limit, so it can exceed the returned hit count. Returned
 reranked hits include `rerank_relevance` equal to their `score`, including zero;
@@ -637,7 +639,11 @@ audit rather than exact reproduction. Search can send the question to a query
 embedding provider under the daemon's existing consent policy, and optional
 reranking can disclose excerpts under that policy. When present, `relevance`
 preserves the applied reranker's score on its own scale and is not necessarily
-normalized to 0–1.
+normalized to 0–1. When reranking is requested, `receipt.reranking` uses the
+same receipt shape as `search_documents`: an applied receipt names the reranker
+in `receipt.reranking.profile_id`, skipped and degraded receipts omit
+`profile_id`, and unrequested calls omit `receipt.reranking`. A degraded receipt
+includes its `cause` and adds `reranking_degraded` to `receipt.degradations`.
 
 Omit `profile` for automatic profile and binding retries, including when a
 vector index is stale or a query provider fails. If every binding fails, lexical
