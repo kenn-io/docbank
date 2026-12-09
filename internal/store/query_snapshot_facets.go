@@ -606,14 +606,14 @@ func finalizeSnapshotFacetValues(
 const photoScanPageCacheKiB = 64 << 10
 
 // raisePhotoScanPageCache lifts the page cache of the connection running
-// the first page and returns the function that restores it. A cache the
-// operator already sized larger, and PostgreSQL, stay as they are.
+// the first page and returns the function that restores it. PostgreSQL stays
+// as it is.
 func raisePhotoScanPageCache(ctx context.Context, q metadataQuerier, postgres bool) func() {
 	if postgres {
 		return func() {}
 	}
 	var previous, applied int64
-	if err := q.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&previous); err != nil || previous >= 0 || -previous >= photoScanPageCacheKiB {
+	if err := q.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&previous); err != nil {
 		return func() {}
 	}
 	// Assigning the pragma returns no row, so the scan's error carries nothing.
@@ -641,7 +641,7 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 		filters := queryWithoutSnapshotFacet(compiled.Query, dimension).Filters
 		var shared []string
 		for _, candidate := range dimensions {
-			if slices.Contains(photoFacetDimensions, candidate) && reflect.DeepEqual(filters, queryWithoutSnapshotFacet(compiled.Query, candidate).Filters) {
+			if slices.Contains(photoFacetDimensions, candidate) && (candidate == compiledSetField) == (dimension == compiledSetField) && reflect.DeepEqual(filters, queryWithoutSnapshotFacet(compiled.Query, candidate).Filters) {
 				shared = append(shared, candidate)
 			}
 		}
@@ -714,14 +714,17 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		}
 		asset, matchedFrom = `m.asset_id`, `m`
 		if options.KeepPhotoMatch != nil && !compiled.postgres && reflect.DeepEqual(value.Filters, compiled.Query.Filters) {
-			// The first page matches these same photos: keep them for its query.
-			if err := options.KeepPhotoMatch.write(`CREATE TEMP TABLE ` + photoFacetMatchTable + `(arowid INTEGER PRIMARY KEY,asset_id TEXT NOT NULL,file_id TEXT,version_id TEXT)`); err != nil {
-				return nil, err
+			// The first page and a later facet group match these same photos:
+			// keep them once.
+			if !options.KeepPhotoMatch.Kept {
+				if err := options.KeepPhotoMatch.write(`CREATE TEMP TABLE ` + photoFacetMatchTable + `(arowid INTEGER PRIMARY KEY,asset_id TEXT NOT NULL,file_id TEXT,version_id TEXT)`); err != nil {
+					return nil, err
+				}
+				if err := options.KeepPhotoMatch.write(`INSERT INTO `+photoFacetMatchTable+` `+matched, bound...); err != nil {
+					return nil, errors.Join(err, options.KeepPhotoMatch.write(`DROP TABLE `+photoFacetMatchTable))
+				}
+				options.KeepPhotoMatch.Kept = true
 			}
-			if err := options.KeepPhotoMatch.write(`INSERT INTO `+photoFacetMatchTable+` `+matched, bound...); err != nil {
-				return nil, errors.Join(err, options.KeepPhotoMatch.write(`DROP TABLE `+photoFacetMatchTable))
-			}
-			options.KeepPhotoMatch.Kept = true
 			matchedFrom = photoFacetMatchTable + ` m`
 		} else {
 			prefix, args = `WITH m AS MATERIALIZED (`+matched+`) `, bound

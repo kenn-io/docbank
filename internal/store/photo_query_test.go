@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -196,6 +197,39 @@ func TestPhotoFacetDeadlineCannotInterruptKeptMatch(t *testing.T) {
 		return execPhotoStatement(t.Context(), q, `DROP TABLE `+photoFacetMatchTable)
 	}))
 	require.Equal(t, []bool{false, false}, writes)
+}
+
+// stalledPhotoSets holds the set count until its deadline passes.
+type stalledPhotoSets struct{ metadataQuerier }
+
+func (q stalledPhotoSets) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
+	if strings.Contains(statement, "photo_set_members") {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return q.metadataQuerier.QueryContext(ctx, statement, args...)
+}
+
+func TestPhotoSetTimeoutKeepsOtherFacets(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := newTestStore(t)
+		browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
+		compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, `{"text":"shared"}`))
+		dimensions := []string{"camera", "lens", "year", "location", "set"}
+		require.NoError(t, s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, generation LexicalGeneration) error {
+			options := defaultSnapshotMaterializeOptions()
+			options.KeepPhotoMatch = new(photoKeptMatch)
+			facets, err := materializePhotoFacets(t.Context(), stalledPhotoSets{q}, compiled, generation.ID, CoverageSelection{}, dimensions, options, new(int64))
+			require.NoError(t, err)
+			require.Len(t, facets, len(dimensions))
+			for _, facet := range facets[:4] {
+				require.True(t, facet.Available, facet.Dimension)
+			}
+			require.Equal(t, "time_budget_exceeded", facets[4].Reason)
+			return execPhotoStatement(t.Context(), q, `DROP TABLE `+photoFacetMatchTable)
+		}))
+	})
 }
 
 func TestPhotoFacetMatchKeptOnlyForSortedPages(t *testing.T) {
