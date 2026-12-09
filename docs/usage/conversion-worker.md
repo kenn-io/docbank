@@ -215,11 +215,18 @@ failed, or unacknowledged outputs until their disposition is clear, and never
 delete originals to free the worker spool.
 
 On shutdown, the worker drains or cancels active HTTP handlers and joins the
-conversion runner before releasing spool ownership. File publication uses the
-repository's portable atomic-file and private-file operations. If a durability
-error occurs, the worker stops admission rather than reporting success; reopen
-the spool to reconcile it. Power-loss guarantees inherit the filesystem and
-platform's directory-sync semantics.
+conversion runner before releasing spool ownership. Shutdown has ten seconds
+in total. Requests in flight get the first eight to finish, and then the
+worker closes their connections. If a request or the conversion runner is
+still running after ten seconds, the worker reports that it did not stop and
+exits with status 1 without releasing the spool. The operating system
+releases the spool when the process exits. Start the worker again on the same
+spool; as after a crash, it can repeat a conversion.
+
+File publication uses the repository's portable atomic-file and private-file
+operations. If a durability error occurs, the worker stops admission rather
+than reporting success; reopen the spool to reconcile it. Power-loss
+guarantees inherit the filesystem and platform's directory-sync semantics.
 
 ## Protocol and pilot boundary
 
