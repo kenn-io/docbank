@@ -82,7 +82,7 @@ var readToolDefinitions = []toolDefinition{
 	{name: "get_vault_info", title: "Get vault info", description: "Summarize the selected vault without exposing its host path.", schemas: getVaultInfoSchemas},
 	{name: "list_changes", title: "List changes", description: "Without a cursor, return an empty page and the current checkpoint. Save next_cursor before scanning documents, then resume from it. Later calls return up to 500 changes; repeat while has_more is true.", schemas: listChangesSchemas},
 	{name: "list_documents", title: "List documents", description: "Page through current, live documents with bounded stable ordering.", schemas: listDocumentsSchemas},
-	{name: "answer_question", openWorld: true, title: "Answer question", description: "Return matched evidence and coverage without synthesizing an answer. Content passages require every prepared word and exact quoted phrase in one segment; common words may be dropped and regular word forms match. Use key terms. Open sources to verify excerpts. coverage_complete includes embedding coverage and PDF pages without text. OCR can read scanned pages. Page gaps are bounded; narrow the scope or call get_processing_coverage with specific content_version_ids to list more. INCOMPLETE_COVERAGE can also reflect missing passage text or omitted evidence.", schemas: answerQuestionSchemas},
+	{name: "answer_question", openWorld: true, title: "Answer question", description: "Return matched evidence and coverage without synthesizing an answer. Content passages require every prepared word and exact quoted phrase in one segment; common words may be dropped and regular word forms match. Use key terms, or pass terms to search separately. Open sources to verify excerpts. coverage_complete includes embedding coverage and PDF pages without text. OCR can read scanned pages. Page gaps are bounded; narrow the scope or call get_processing_coverage with specific content_version_ids to list more. INCOMPLETE_COVERAGE can also reflect missing passage text or omitted evidence.", schemas: answerQuestionSchemas},
 	{name: "search_documents", title: "Search documents", description: "Search current live documents matching metadata filters, or an exact list of up to 4,096 versions, and report coverage. Omit profile to use answer_question's profile selection; results name the profile used. Skipped reasons can include failure codes and setup guidance. With no profile, auto may send query text to a query-capable provider under existing query-text consent and falls back to lexical results when search by meaning is unavailable. Opt-in reranking sends the query and bounded candidate excerpts to the configured provider under the profile's consent.", schemas: searchDocumentsSchemas, openWorld: true},
 	findConflictsTool,
 	{name: "get_document", title: "Get document", description: "Read metadata for one exact current document identity.", schemas: getDocumentSchemas},
@@ -360,6 +360,14 @@ func validToolSemantics(name string, arguments map[string]any) bool {
 		if strings.TrimSpace(question) == "" {
 			return false
 		}
+		if terms, ok := arguments["terms"].([]any); ok {
+			for _, term := range terms {
+				value, _ := term.(string)
+				if strings.TrimSpace(value) != value {
+					return false
+				}
+			}
+		}
 		fallthrough
 	case "search_documents", "find_conflicts":
 		if name == "search_documents" && !validOptionalCalendarDate(arguments, "as_of") {
@@ -460,6 +468,9 @@ type searchProfileError struct{ code, message string }
 func (e *searchProfileError) Error() string { return e.message }
 
 func domainToolError(err error) (*sdkmcp.CallToolResult, bool) {
+	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
+		return toolErrorResult(toolErrorOutput{Code: "daemon_unavailable", Message: err.Error()})
+	}
 	if versionErr, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
 		return toolErrorResult(toolErrorOutput{Code: "daemon_version_order", Message: versionErr.Error()})
 	}
@@ -872,6 +883,9 @@ func domainErrorMessage(code string) string {
 }
 
 func sanitizedRPCError(err error) *jsonrpc.Error {
+	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
+		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
+	}
 	if versionErr, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
 		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: versionErr.Error()}
 	}

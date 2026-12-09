@@ -66,6 +66,9 @@ type Store struct {
 	maxAuditEvidenceScopes   int // Test override; zero uses MaxAuditEvidenceScopes.
 	maxPhotoAuthoredTargets  int // Test override; zero uses maxBatchTagTargets.
 	photoSelectChunkSize     int // Test override; zero uses photoSelectionChunkSize.
+	activeLexicalCollectors  atomic.Int32
+	lexicalCollectSeq        uint64 // Guarded by lexicalGenerationReaders.Mutex.
+	beforeLexicalPinHook     func() // Test hook invoked between reading and pinning a retained lexical generation.
 }
 
 // currentStorageSchemaVersion identifies the canonical SQLite layout created
@@ -137,7 +140,7 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 	}
 	if !opts.SkipReleasedSchemaUpgrade {
 		if err := prepareReleasedSchemaUpgrade(ctx, path, driver); err != nil {
-			return nil, err
+			return nil, withDevelopmentSchemaRecovery(path, err)
 		}
 	}
 	s, err := openCurrentStoreWithOptions(ctx, path, driver, nil, opts.DeferBackgroundMaintenance)
@@ -542,7 +545,7 @@ func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) (retErr 
 // use withLogicalTx so audited vaults fail closed unless that mutation has an
 // explicit audit implementation in Go.
 func (s *Store) withStorageTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	return s.storageTx(ctx, true, fn)
+	return s.storageTx(ctx, true, true, fn)
 }
 
 // isStorageWriterTx reports whether q is an active *sql.Tx created by
@@ -560,10 +563,16 @@ func (s *Store) isStorageWriterTx(q metadataQuerier) bool {
 
 // withBookkeepingTx keeps search reader leases from waking embedding discovery.
 func (s *Store) withBookkeepingTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	return s.storageTx(ctx, false, fn)
+	return s.storageTx(ctx, false, true, fn)
 }
 
-func (s *Store) storageTx(ctx context.Context, counts bool, fn func(tx *sql.Tx) error) (retErr error) {
+// withSerializedReadTx runs a read-only check serialized with storage writers
+// without bumping writeRevision or emitting Photos invalidations.
+func (s *Store) withSerializedReadTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	return s.storageTx(ctx, false, false, fn)
+}
+
+func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn func(tx *sql.Tx) error) (retErr error) {
 	defer func() {
 		// Cancellation may roll back or drop a driver connection before the
 		// callback or Commit observes it. Preserve cancellation alongside
@@ -600,6 +609,9 @@ func (s *Store) storageTx(ctx context.Context, counts bool, fn func(tx *sql.Tx) 
 	if err != nil {
 		return fmt.Errorf("%w: %w", errBeginTx, err)
 	}
+	// Deferred before rollback so lexical collection finishes only after tx
+	// commits or rolls back.
+	defer s.finishLexicalCollection(tx)
 	rollbackDone := make(chan struct{})
 	var rollbackErr error
 	stopRollback := context.AfterFunc(ctx, func() {
@@ -630,12 +642,12 @@ func (s *Store) storageTx(ctx context.Context, counts bool, fn func(tx *sql.Tx) 
 	}
 	// PostgreSQL uses the existing broad post-commit invalidation. SQLite's
 	// temporary triggers can narrow that signal to tables Photos reads.
-	capture, dropped := s.postgresSchema == "" && s.hasPhotoSubscribers(), false
+	capture, dropped := notifyPhotos && s.postgresSchema == "" && s.hasPhotoSubscribers(), false
 	if capture {
 		if capture, err = s.photoEvents.beginPhotoCapture(ctx, tx); err != nil {
 			return err
 		}
-	} else if s.photoEvents.installed.Load() {
+	} else if notifyPhotos && s.photoEvents.installed.Load() {
 		dropped = s.photoEvents.dropPhotoCapture(ctx, tx)
 	}
 	var before int64
@@ -677,7 +689,7 @@ func (s *Store) storageTx(ctx context.Context, counts bool, fn func(tx *sql.Tx) 
 	if dropped {
 		s.photoEvents.installed.Store(false)
 	}
-	if changed || !capture && s.hasPhotoSubscribers() {
+	if notifyPhotos && (changed || !capture && s.hasPhotoSubscribers()) {
 		s.publishPhotoChange()
 	}
 	return nil

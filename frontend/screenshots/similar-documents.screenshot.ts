@@ -245,6 +245,29 @@ trust_boundary = "local_process"
       const body = await started.text();
       if (!started.ok || !body.includes('"state":"completed"')) throw Error(body);
     }
+    const search = page.getByRole("searchbox", { name: "Search documents" });
+    await search.fill("maintenance");
+    await search.press("Enter");
+    const result = page.getByRole("row").filter({ hasText: "source.txt" });
+    await expect(result.locator(".excerpt")).toBeVisible();
+    const resultOffsets = await result.evaluate((element) => {
+      const rowBounds = element.getBoundingClientRect();
+      const rowCenter = rowBounds.top + rowBounds.height / 2;
+      return [...element.querySelectorAll("td")].flatMap((cell) => {
+        const target = cell.querySelector(
+          ".kit-checkbox__box, .result-name > :first-child, .search-evidence, button",
+        );
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const bounds = target?.getBoundingClientRect() ?? range.getBoundingClientRect();
+        return bounds.height ? [bounds.top + bounds.height / 2 - rowCenter] : [];
+      });
+    });
+    expect(resultOffsets.length).toBeGreaterThanOrEqual(7);
+    for (const offset of resultOffsets) expect(Math.abs(offset)).toBeLessThanOrEqual(2);
+    await page.screenshot({ path: path.join(output!, "web-search-row-alignment.png") });
+    await search.fill("");
+    await search.press("Enter");
     calls = 0;
     const action = page.getByRole("button", { name: "Find documents similar to source.txt" });
     for (const width of [1440, 1280, 768, 400]) {

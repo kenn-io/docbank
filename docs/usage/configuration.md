@@ -110,8 +110,9 @@ evidence. Its plan
 discloses the destination before consent, and provider responses do not become
 portable policy. Set the rendition's `max_transcript_chars` independently of
 each processing profile's `max_document_chars`. If no processing profile selects
-a runtime, that runtime stays staged. v3 requires provider-host FFmpeg and fresh
-consent. Size upload, response, and timeout bounds for the video; embedded PNG
+a runtime, that runtime stays staged. Use `docbank-docling-asr/v4` to add
+qualified AAC MOV files. v3 and v4 each require provider-host FFmpeg and their
+own consent. Size upload, response, and timeout bounds for the video; embedded PNG
 frames count against the 512 MiB response ceiling at their base64-encoded size.
 For disclosure-fingerprint calculation and the restriction on sharing a
 descriptor across deployments, see the

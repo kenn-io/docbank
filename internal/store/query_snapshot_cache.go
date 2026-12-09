@@ -108,6 +108,7 @@ type cachedQuerySnapshot struct {
 	used            uint64
 	bytes           int64
 	serializedBytes int64
+	lexicalLease    *LexicalGenerationLease
 }
 
 type querySnapshotBuild struct {
@@ -219,6 +220,9 @@ func (s *QuerySnapshotService) Create(
 	published := false
 	defer func() {
 		prepared.cancel()
+		if !published && prepared.cached != nil {
+			_ = prepared.cached.lexicalLease.Release()
+		}
 		s.finishBuild(prepared.build, published)
 	}()
 	if err := s.publishBuild(prepared.build, prepared.cached); err != nil {
@@ -270,6 +274,9 @@ func (s *QuerySnapshotService) RunSaved(
 	published := false
 	defer func() {
 		prepared.cancel()
+		if !published && prepared.cached != nil {
+			_ = prepared.cached.lexicalLease.Release()
+		}
 		s.finishBuild(prepared.build, published)
 	}()
 	if err := s.beginSavedRunFinalization(prepared); err != nil {
@@ -340,8 +347,10 @@ func (s *QuerySnapshotService) prepareSnapshot(
 		return preparedQuerySnapshot{}, err
 	}
 	handedOff := false
+	var lexicalLease *LexicalGenerationLease
 	defer func() {
 		if !handedOff {
+			_ = lexicalLease.Release()
 			cancel()
 			s.finishBuild(build, false)
 		}
@@ -357,26 +366,46 @@ func (s *QuerySnapshotService) prepareSnapshot(
 	}
 	options.Now = s.now
 	options.SavedQuery = saved
-	var chargedRows, chargedBytes int64
-	options.Charge = func(rows, bytes int64) error {
-		if err := buildCtx.Err(); err != nil {
-			return err
-		}
-		chargedRows += rows
-		chargedBytes += bytes
-		if chargedRows > build.reservedRows || chargedBytes > build.reservedBytes {
-			if err := s.chargeBuild(build, max(0, chargedRows-build.reservedRows), max(0, chargedBytes-build.reservedBytes)); err != nil {
+	var projection SnapshotProjection
+	const maxPinAttempts = 4
+	for attempt := range maxPinAttempts {
+		var chargedRows, chargedBytes int64
+		options.Charge = func(rows, bytes int64) error {
+			if err := buildCtx.Err(); err != nil {
 				return err
 			}
+			chargedRows += rows
+			chargedBytes += bytes
+			if chargedRows > build.reservedRows || chargedBytes > build.reservedBytes {
+				if err := s.chargeBuild(build, max(0, chargedRows-build.reservedRows), max(0, chargedBytes-build.reservedBytes)); err != nil {
+					return err
+				}
+			}
+			if s.chargeHook != nil {
+				return s.chargeHook(buildCtx, owner, rows, bytes)
+			}
+			return nil
 		}
-		if s.chargeHook != nil {
-			return s.chargeHook(buildCtx, owner, rows, bytes)
+		var needsConfirm bool
+		projection, lexicalLease, needsConfirm, err = s.store.materializeNormalizedQuerySnapshot(buildCtx, normalized, options, !request.FacetsOnly)
+		if err != nil {
+			return preparedQuerySnapshot{}, err
 		}
-		return nil
-	}
-	projection, err := s.store.materializeNormalizedQuerySnapshot(buildCtx, normalized, options)
-	if err != nil {
-		return preparedQuerySnapshot{}, err
+		if lexicalLease == nil || !needsConfirm {
+			break
+		}
+		retained, confirmErr := s.store.confirmLexicalGenerationRetained(buildCtx, lexicalLease.Generation.ID)
+		if confirmErr != nil {
+			return preparedQuerySnapshot{}, confirmErr
+		}
+		if retained {
+			break
+		}
+		_ = lexicalLease.Release()
+		lexicalLease = nil
+		if attempt == maxPinAttempts-1 {
+			return preparedQuerySnapshot{}, fmt.Errorf("%w: query snapshot lexical generation was collected before pinning", ErrSnapshotBusy)
+		}
 	}
 	if err := buildCtx.Err(); err != nil {
 		return preparedQuerySnapshot{}, err
@@ -418,6 +447,7 @@ func (s *QuerySnapshotService) prepareSnapshot(
 		id: build.snapshotID, owner: owner, metadata: metadata, rows: encodedRows,
 		created: now, lastUsed: now, bytes: actualBytes,
 		serializedBytes: projection.SerializedBytes,
+		lexicalLease:    lexicalLease,
 	}
 	page, err := s.renderPage(cached, 0)
 	if err != nil {
@@ -944,6 +974,7 @@ func (s *QuerySnapshotService) removeSnapshotLocked(id string) {
 	s.cachedRows -= int64(len(cached.rows))
 	s.cachedBytes -= cached.bytes
 	s.releaseOwnerHandleLocked(cached.owner)
+	_ = cached.lexicalLease.Release()
 }
 
 func (s *QuerySnapshotService) releaseOwnerHandleLocked(owner string) {

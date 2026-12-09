@@ -737,6 +737,42 @@ text that neither the map nor any gap covers. An object's key is only its
 matrix and bounds, so objects sharing a key cannot show which one owns the
 observed characters, and each of them also needs a whole-page mask.
 
+Images, shadings, forms, and drawn paths are unordered gaps too, with two
+bounded exceptions: thin table rules and invisible white background rectangles.
+
+A thin rule is a path whose PDFium bounds are at most two points across and that
+takes one of two shapes. Office and LaTeX documents stroke one unclosed straight
+segment that is horizontal or vertical on the page, with no fill or dash
+pattern. Those bounds include the stroke width on both sides, so this admits
+strokes up to one point wide. Browsers, including Docbank's own email PDFs, fill
+a rectangle with no stroke: four straight edges that alternate between
+horizontal and vertical on the page, so bars up to two points thick qualify.
+Inspection hides every rule on the page and renders it once more. The page's
+rules are accepted only if every changed pixel lies inside some rule's
+one-pixel-bordered box. Otherwise every rule on that page stays an unordered
+gap. A diagonal, curve, dot, corner, other polygon, path that is both filled and
+stroked, or thicker line still needs a whole-page mask.
+
+A rule on its own can read as a hyphen, a minus sign, a vertical bar, or the
+letter l or I, and several horizontal and vertical rules could be arranged to
+look like letters such as E, H, L, or T, or could change how a nearby letter
+looks, as a bar added to F makes it look like E. Such lines are not mapped text,
+so text review does not find them. They stay visible on the rendered page and in
+its preview.
+
+An invisible background rectangle is a thicker filled axis-aligned rectangle
+with no stroke, no transparency or non-normal blend mode, and a solid
+opaque-white fill (such as the white cell fills browsers emit when printing
+shaded tables without background graphics, or full-page white fills emitted by
+PDF writers). After thin rules are restored, inspection hides every candidate
+white rectangle on the page and renders once more while all text, thin rules,
+and other objects remain visible. The candidates are accepted only when the
+rendered page is pixel-for-pixel identical to the baseline image, proving they
+paint no visible pixels and conceal no visible content. If even one pixel
+changes, every candidate on that page stays an unordered gap. Shaded or colored
+backgrounds, patterns, transparent fills, and non-normal blend modes still need
+a whole-page mask.
+
 The pixel path samples the outward-rounded whitespace box without an extra
 border. Sampling never rounds inward to discard boundary pixels, which could
 miss small visible glyphs falsely mapped to whitespace. Kerning, serifs and

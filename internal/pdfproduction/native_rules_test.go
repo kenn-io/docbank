@@ -1,0 +1,300 @@
+package pdfproduction
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/klippa-app/go-pdfium"
+	"github.com/klippa-app/go-pdfium/requests"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/redaction"
+	"go.kenn.io/docbank/internal/redactiontest"
+)
+
+const rulesFont = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+
+func TestAlignThinRulesAllowWordMasks(t *testing.T) {
+	for name, rules := range map[string]string{
+		// One-point and hairline borders, one drawn under a translation.
+		"stroked": "1 w 72 750 m 300 750 l S 0.4 w 72 710 m 300 710 l S 72 710 m 72 750 l S 300 710 m 300 750 l S " +
+			"q 1 0 0 1 150 0 cm 0.1 w 0 710 m 0 750 l S Q",
+		// Borders as browsers draw them: closed rectangles in a flipped
+		// pixel space, plus an underline and a two-point bar.
+		"filled": "q 0.75 0 0 -0.75 72 760 cm 0 0 m 304 0 l 304 1 l 0 1 l 0 0 l h f 0 0 m 1 0 l 1 60 l 0 60 l h f Q " +
+			"80 715 90 0.75 re f 72 705 228 2 re f",
+		// Invisible opaque-white background rectangles (page fill, Chromium
+		// printBackground=false shaded cells, DeviceGray, DeviceCMYK, 90-degree rotation)
+		// combined with thin table borders.
+		"invisible_white_backgrounds": "1 1 1 rg 0 0 612 792 re f " +
+			"1 g 72 680 220 40 re f " +
+			"0 0 0 0 k 72 630 220 40 re f " +
+			"q 0.75 0 0 -0.75 72 760 cm 1 1 1 rg 9 9 268 24 re f 0 0 0 rg 8 8 270 1 re f Q " +
+			"q 0 1 -1 0 612 0 cm 1 1 1 rg 650 300 40 120 re f Q",
+	} {
+		t.Run(name, func(t *testing.T) {
+			content := rules + " 0 0 0 rg BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET"
+			m := alignNativeFixture(t, redactiontest.FontPDF(content, rulesFont, ""), "SECRET KEEP")
+			require.Empty(t, m.Gaps)
+			secret := strings.Index(m.Text, "SECRET")
+			require.GreaterOrEqual(t, secret, 0)
+			var boxes []redaction.Box
+			for _, atom := range m.Atoms {
+				if atom.Span.Start >= int64(secret) && atom.Span.End <= int64(secret+len("SECRET")) {
+					boxes = append(boxes, atom.Boxes...)
+				}
+			}
+			decision := redaction.Decision{
+				ID:       "00000000-0000-4000-8000-000000000002",
+				MemberID: "00000000-0000-4000-8000-000000000003",
+				Action:   "redact",
+				Selector: redaction.Selector{Kind: "rectangle", MapSHA256: m.SHA256, Boxes: boxes},
+			}
+			resolved, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{decision}, QualifiedRecipe())
+			require.NoError(t, err)
+			keep := int64(strings.Index(m.Text, "KEEP"))
+			require.Len(t, resolved.Removed, 1)
+			require.LessOrEqual(t, resolved.Removed[0].Start, int64(secret))
+			require.GreaterOrEqual(t, resolved.Removed[0].End, int64(secret+len("SECRET")))
+			require.LessOrEqual(t, resolved.Removed[0].End, keep, "KEEP stays readable")
+		})
+	}
+}
+
+func TestAlignOtherPathsStillNeedPageMask(t *testing.T) {
+	for name, path := range map[string]string{
+		"thick filled bar":        "72 700 228 2.5 re f",
+		"filled and stroked":      "0.5 w 72 700 228 1 re B",
+		"filled bevel":            "72 700 m 73 700 l 73 702 l 72 701 l f",
+		"filled triangle":         "72 700 m 300 700 l 300 701 l f",
+		"filled slant":            "72 700 m 300 700.5 l 300 701.5 l 72 701 l f",
+		"filled zigzag":           "72 700 m 300 700 l 300 701 l 300 702 l f",
+		"stroke and fill":         "0.5 w 72 700 m 300 700 l B",
+		"thick line":              "3 w 72 700 m 300 700 l S",
+		"diagonal":                "0.2 w 72 700 m 300 700.5 l S",
+		"dashed":                  "0.5 w [2 2] 0 d 72 700 m 300 700 l S",
+		"curve":                   "0.5 w 72 700 m 100 700 200 700 300 700 c S",
+		"closed":                  "0.5 w 72 700 m 300 700 l h S",
+		"corner":                  "0.5 w 72 700 m 300 700 l 300 650 l S",
+		"dot":                     "1 w 1 J 72 700 m 72 700 l S",
+		"rotated thick":           "q 0 1 -1 0 0 0 cm 3 w 700 -72 m 700 -300 l S Q",
+		"skewed into a slant":     "q 1 0.002 0 1 0 0 cm 0.2 w 72 600 m 300 600 l S Q",
+		"shaded light gray rect":  "0.9333 0.9333 0.9333 rg 72 650 228 24 re f",
+		"almost white rect":       "0.99 0.99 0.99 rg 72 650 228 24 re f",
+		"white filled and stroke": "1 1 1 rg 0 0 0 RG 0.5 w 72 650 228 24 re B",
+		"white triangle":          "1 1 1 rg 72 650 m 300 650 l 300 690 l f",
+		"white slanted rect":      "1 1 1 rg 72 650 m 300 651 l 300 691 l 72 690 l f",
+		"early closed subpath":    "1 1 1 rg 72 650 m 300 650 l h 300 690 l 72 690 l f",
+		"white covering thinbar":  "0 0 0 rg 72 660 228 1 re f 1 1 1 rg 120 650 40 24 re f",
+		"white covering text":     "BT /F1 24 Tf 80 650 Td (HIDDEN) Tj ET 1 1 1 rg 72 640 160 40 re f",
+	} {
+		t.Run(name, func(t *testing.T) {
+			content := "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET " + path
+			m := alignNativeFixture(t, redactiontest.FontPDF(content, rulesFont, ""), "SECRET KEEP")
+			unordered := 0
+			for _, gap := range m.Gaps {
+				if gap.Unordered {
+					unordered++
+				}
+			}
+			require.Equal(t, 1, unordered)
+		})
+	}
+}
+
+func pdfWithResources(content, resources string, extra ...string) []byte {
+	stream := fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content)
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> %s >> /Contents 5 0 R >>", resources),
+		rulesFont,
+		stream,
+	}
+	objects = append(objects, extra...)
+	var pdf strings.Builder
+	pdf.WriteString("%PDF-1.4\n")
+	offsets := make([]int, len(objects))
+	for i, obj := range objects {
+		offsets[i] = pdf.Len()
+		fmt.Fprintf(&pdf, "%d 0 obj\n%s\nendobj\n", i+1, obj)
+	}
+	xref := pdf.Len()
+	fmt.Fprintf(&pdf, "xref\n0 %d\n0000000000 65535 f \n", len(objects)+1)
+	for _, offset := range offsets {
+		fmt.Fprintf(&pdf, "%010d 00000 n \n", offset)
+	}
+	fmt.Fprintf(&pdf, "trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
+	return []byte(pdf.String())
+}
+
+func TestAlignInvisibleWhiteRectsRejectTransparencyBlendAndPattern(t *testing.T) {
+	// Two overlapping /BM /Difference white rectangles cancel out visually on a
+	// white page, so blend-mode rejection must keep both as unordered gaps.
+	for _, tc := range []struct {
+		name      string
+		content   string
+		resources string
+		extra     []string
+		wantGaps  int
+	}{
+		{
+			name:      "non-normal multiply blend",
+			content:   "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET q /G1 gs 1 1 1 rg 72 650 200 30 re f Q",
+			resources: "/ExtGState << /G1 6 0 R >>",
+			extra:     []string{"<< /Type /ExtGState /BM /Multiply /ca 1 /CA 1 >>"},
+			wantGaps:  1,
+		},
+		{
+			name:      "canceling difference blend",
+			content:   "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET q /G1 gs 1 1 1 rg 72 650 200 30 re f 72 650 200 30 re f Q",
+			resources: "/ExtGState << /G1 6 0 R >>",
+			extra:     []string{"<< /Type /ExtGState /BM /Difference /ca 1 /CA 1 >>"},
+			wantGaps:  1,
+		},
+		{
+			name:      "transparent white fill",
+			content:   "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET q /G1 gs 1 1 1 rg 72 650 200 30 re f Q",
+			resources: "/ExtGState << /G1 6 0 R >>",
+			extra:     []string{"<< /Type /ExtGState /ca 0 /CA 1 >>"},
+			wantGaps:  1,
+		},
+		{
+			name:      "tiling pattern fill",
+			content:   "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET /Pattern cs /P1 scn 72 650 200 30 re f",
+			resources: "/Pattern << /P1 6 0 R >>",
+			extra: []string{
+				"<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >> /Length 17 >>\nstream\n1 1 1 rg 0 0 10 10 re f\nendstream",
+			},
+			wantGaps: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := pdfWithResources(tc.content, tc.resources, tc.extra...)
+			m := alignNativeFixture(t, data, "SECRET KEEP")
+			unordered := 0
+			for _, gap := range m.Gaps {
+				if gap.Unordered {
+					unordered++
+				}
+			}
+			require.Equal(t, tc.wantGaps, unordered)
+		})
+	}
+}
+
+func TestNativeInvisibleRectsFallBackTogetherAndRestore(t *testing.T) {
+	// First white rectangle is invisible on white; second covers part of a thin
+	// black bar. Both must be refused together and restored cleanly.
+	content := "0 0 0 rg 72 660 228 1 re f 1 1 1 rg 72 700 100 30 re f 120 650 40 24 re f"
+	data := redactiontest.FontPDF(content, rulesFont, "")
+	frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+		SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
+	require.NoError(t, err)
+	engine, err := NewPDFium(QualifiedRecipe())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, engine.Close()) }()
+	native, ok := engine.(*pdfiumEngine)
+	require.True(t, ok)
+	err = native.withInstanceContext(t.Context(), func(ctx context.Context, p pdfium.Pdfium) error {
+		doc, err := p.OpenDocument(&requests.OpenDocument{File: &data})
+		require.NoError(t, err)
+		defer func() {
+			_, err := p.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+			require.NoError(t, err)
+		}()
+		loaded, err := p.FPDF_LoadPage(&requests.FPDF_LoadPage{Document: doc.Document, Index: 0})
+		require.NoError(t, err)
+		defer func() {
+			_, err := p.FPDF_ClosePage(&requests.FPDF_ClosePage{Page: loaded.Page})
+			require.NoError(t, err)
+		}()
+		page := requests.Page{ByReference: &loaded.Page}
+		inv, err := nativePageObjects(ctx, p, page)
+		require.NoError(t, err)
+		require.Len(t, inv.rules, 1)
+		require.Len(t, inv.invisibleRects, 2)
+		baseline, cleanup, err := renderNativePage(p, doc.Document, page, frame)
+		require.NoError(t, err)
+		defer cleanup()
+
+		// Only the first white rectangle on its own changes zero pixels.
+		refusedFirst, err := acceptNativeInvisibleRects(ctx, p, doc.Document, page, frame, baseline, inv.invisibleRects[:1])
+		require.NoError(t, err)
+		require.Empty(t, refusedFirst)
+
+		// Together with the covering rectangle, both fall back as gaps.
+		refusedAll, err := acceptNativeInvisibleRects(ctx, p, doc.Document, page, frame, baseline, inv.invisibleRects)
+		require.NoError(t, err)
+		require.Equal(t, [][4]int64{inv.invisibleRects[0].bounds, inv.invisibleRects[1].bounds}, refusedAll)
+
+		// Both rectangles are restored cleanly so the covering rectangle still hides the bar.
+		restored, restoredCleanup, err := renderNativePage(p, doc.Document, page, frame)
+		require.NoError(t, err)
+		defer restoredCleanup()
+		equal, err := nativeImagesEqual(ctx, baseline, restored)
+		require.NoError(t, err)
+		require.True(t, equal, "the proof restores every invisible rectangle")
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestNativeRulesFallBackTogetherWhenInkEscapesTheirBoxes(t *testing.T) {
+	data := redactiontest.FontPDF("0.4 w 72 750 m 300 750 l S 72 650 228 0.75 re f", rulesFont, "")
+	frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+		SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
+	require.NoError(t, err)
+	engine, err := NewPDFium(QualifiedRecipe())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, engine.Close()) }()
+	native, ok := engine.(*pdfiumEngine)
+	require.True(t, ok)
+	err = native.withInstanceContext(t.Context(), func(ctx context.Context, p pdfium.Pdfium) error {
+		doc, err := p.OpenDocument(&requests.OpenDocument{File: &data})
+		require.NoError(t, err)
+		defer func() {
+			_, err := p.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+			require.NoError(t, err)
+		}()
+		loaded, err := p.FPDF_LoadPage(&requests.FPDF_LoadPage{Document: doc.Document, Index: 0})
+		require.NoError(t, err)
+		defer func() {
+			_, err := p.FPDF_ClosePage(&requests.FPDF_ClosePage{Page: loaded.Page})
+			require.NoError(t, err)
+		}()
+		page := requests.Page{ByReference: &loaded.Page}
+		inv, err := nativePageObjects(ctx, p, page)
+		require.NoError(t, err)
+		rules := inv.rules
+		require.Len(t, rules, 2)
+		baseline, cleanup, err := renderNativePage(p, doc.Document, page, frame)
+		require.NoError(t, err)
+		defer cleanup()
+
+		refused, err := acceptNativeRules(ctx, p, doc.Document, page, frame, baseline, rules)
+		require.NoError(t, err)
+		require.Empty(t, refused)
+
+		// A box that misses half of the second rule's ink proves nothing
+		// about either rule.
+		short := slices.Clone(rules)
+		short[1].bounds[2] = short[1].bounds[0] + 1000000
+		refused, err = acceptNativeRules(ctx, p, doc.Document, page, frame, baseline, short)
+		require.NoError(t, err)
+		require.Equal(t, [][4]int64{short[0].bounds, short[1].bounds}, refused)
+
+		restored, restoredCleanup, err := renderNativePage(p, doc.Document, page, frame)
+		require.NoError(t, err)
+		defer restoredCleanup()
+		equal, err := nativeImagesEqual(ctx, baseline, restored)
+		require.NoError(t, err)
+		require.True(t, equal, "the proof restores every rule")
+		return nil
+	})
+	require.NoError(t, err)
+}

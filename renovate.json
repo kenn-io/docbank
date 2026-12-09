@@ -119,6 +119,17 @@
       "datasourceTemplate": "npm",
       "depNameTemplate": "vercel",
       "versioningTemplate": "semver"
+    },
+    {
+      "description": [
+        "The PostgreSQL job picks its service image from a matrix include, which the github-actions manager does not read."
+      ],
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": [
+        "- version: \\d+\\n\\s+image: (?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ]
 }

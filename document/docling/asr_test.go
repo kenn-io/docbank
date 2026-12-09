@@ -280,7 +280,7 @@ func TestDoclingASRClientRequestsAudioAndBuildsTranscriptArtifact(t *testing.T) 
 		{name: "M4A withheld filename", allowM4A: true, mediaType: "audio/mp4", filename: "synthetic.m4a", taskID: "asr-m4a", source: mediatest.AACM4A(), providerEnd: 0.03, wantEnd: 30, withholdFilename: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			fixture := newASRFixtureWithOptions(t, testCase.mediaType, testCase.filename, testCase.source, testCase.allowM4A, testCase.allowMP4)
+			fixture := newASRFixtureWithOptions(t, testCase.mediaType, testCase.filename, testCase.source, testCase.allowM4A, testCase.allowMP4, false)
 			fixture.authorization.DiscloseFilename = !testCase.withholdFilename
 			submittedMetadata := fixture.metadata
 			if testCase.withholdFilename {
@@ -426,13 +426,16 @@ func (fixture asrFixture) upload() document.AuthorizedUpload {
 
 func newASRFixture(t *testing.T, mediaType, filename string, source []byte, overrides ...document.RenditionDescriptor) asrFixture {
 	t.Helper()
-	return newASRFixtureWithOptions(t, mediaType, filename, source, mediaType == "audio/mp4", mediaType == "video/mp4", overrides...)
+	return newASRFixtureWithOptions(t, mediaType, filename, source,
+		mediaType == "audio/mp4", mediaType == "video/mp4", mediaType == "video/quicktime", overrides...)
 }
 
-func newASRFixtureWithOptions(t *testing.T, mediaType, filename string, source []byte, allowM4A, allowMP4 bool, overrides ...document.RenditionDescriptor) asrFixture {
+func newASRFixtureWithOptions(t *testing.T, mediaType, filename string, source []byte, allowM4A, allowMP4, allowMOV bool, overrides ...document.RenditionDescriptor) asrFixture {
 	t.Helper()
 	policyFingerprint, err := ASRPolicyFingerprint(100_000)
-	if allowMP4 {
+	if allowMOV {
+		policyFingerprint, err = ASRQuickTimePolicyFingerprint(100_000)
+	} else if allowMP4 {
 		policyFingerprint, err = ASRVideoPolicyFingerprint(100_000)
 	} else if allowM4A {
 		policyFingerprint, err = ASRM4APolicyFingerprint(100_000)
@@ -442,14 +445,17 @@ func newASRFixtureWithOptions(t *testing.T, mediaType, filename string, source [
 		{MediaFamily: "audio", MediaType: "audio/mpeg", InputKind: document.RenditionInputOriginalFile},
 		{MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile},
 	}
-	if allowM4A || allowMP4 {
+	if allowM4A || allowMP4 || allowMOV {
 		formats = append(formats, document.RenditionFormatCapability{MediaFamily: "audio", MediaType: "audio/mp4", InputKind: document.RenditionInputOriginalFile})
 	}
-	if allowMP4 {
+	if allowMP4 || allowMOV {
 		formats = append(formats, document.RenditionFormatCapability{MediaFamily: "video", MediaType: "video/mp4", InputKind: document.RenditionInputOriginalFile})
 	}
+	if allowMOV {
+		formats = append(formats, document.RenditionFormatCapability{MediaFamily: "video", MediaType: "video/quicktime", InputKind: document.RenditionInputOriginalFile})
+	}
 	family := "audio"
-	if mediaType == "video/mp4" {
+	if strings.HasPrefix(mediaType, "video/") {
 		family = "video"
 	}
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
@@ -462,7 +468,7 @@ func newASRFixtureWithOptions(t *testing.T, mediaType, filename string, source [
 	})
 	require.NoError(t, err)
 	maxSourceBytes, maxDurationMS := int64(1<<20), int64(10_000)
-	if mediaType == "video/mp4" {
+	if strings.HasPrefix(mediaType, "video/") {
 		maxSourceBytes = max(maxSourceBytes, int64(len(source)))
 		maxDurationMS = (24 * time.Hour).Milliseconds()
 	}
@@ -484,9 +490,10 @@ func newASRFixtureWithOptions(t *testing.T, mediaType, filename string, source [
 		ExpectedBytes: metadata.ByteLength, ExpectedSHA256: metadata.SHA256,
 		DescriptorFingerprint: descriptor.Fingerprint,
 		ProfileFingerprint:    strings.Repeat("5", 64), DisclosureFingerprint: strings.Repeat("6", 64),
-		InputKind:       document.RenditionInputOriginalFile,
-		VideoAudioTrack: mediaType == "video/mp4",
-		MaxSourceBytes:  maxSourceBytes, MaxExpandedBytes: 1, MaxEntryBytes: 1 << 20, MaxEntries: 100_000,
+		InputKind:           document.RenditionInputOriginalFile,
+		VideoAudioTrack:     mediaType == "video/mp4",
+		QuickTimeAudioTrack: mediaType == "video/quicktime",
+		MaxSourceBytes:      maxSourceBytes, MaxExpandedBytes: 1, MaxEntryBytes: 1 << 20, MaxEntries: 100_000,
 		MaxNestingDepth: 1, MaxTextLines: 1, MaxCharacters: 1, MaxRecords: 1, MaxPages: 1,
 		MaxSlides: 1, MaxSheets: 1, MaxCells: 1, MaxSpineItems: 1, MaxResources: 1,
 		MaxDurationMS: maxDurationMS,
@@ -518,7 +525,7 @@ func newASRClient(t *testing.T, origin string, descriptor document.RenditionDesc
 		RequestTimeout: time.Second, TotalTimeout: 2 * time.Second,
 		MaxPollAttempts:  4,
 		MaxResponseBytes: 1 << 20, MaxDocumentBytes: 1 << 20,
-		MaxTranscriptChars: 100_000, AllowM4A: len(descriptor.SupportedFormats) == 3, AllowMP4: len(descriptor.SupportedFormats) == 4,
+		MaxTranscriptChars: 100_000, AllowM4A: len(descriptor.SupportedFormats) == 3, AllowMP4: len(descriptor.SupportedFormats) == 4, AllowMOV: len(descriptor.SupportedFormats) == 5,
 	}, nil, http.DefaultClient)
 	require.NoError(t, err)
 	return client
@@ -536,6 +543,7 @@ func assertDoclingASRSubmission(
 	require.NoError(t, err)
 	assert.Equal(t, "files", file.FormName())
 	assert.Equal(t, metadata.Filename, file.FileName())
+	assert.Equal(t, metadata.MediaType, file.Header.Get("Content-Type"))
 	gotSource, err := io.ReadAll(file)
 	require.NoError(t, err)
 	assert.Equal(t, source, gotSource)
@@ -551,7 +559,7 @@ func assertDoclingASRSubmission(
 		fields[part.FormName()] = append(fields[part.FormName()], string(value))
 	}
 	fromFormat := "audio"
-	if metadata.MediaType == "video/mp4" {
+	if metadata.MediaFamily == "video" {
 		fromFormat = "video"
 	}
 	assert.Equal(t, map[string][]string{
@@ -731,6 +739,40 @@ func TestDoclingASRVideoRejectsVisualOnlyCapability(t *testing.T) {
 	providerErr, ok := errors.AsType[*document.RenditionProviderError](err)
 	require.True(t, ok)
 	require.ErrorContains(t, providerErr.Unwrap(), "Docling ASR video sound-track capability does not match the upload")
+}
+
+func TestDoclingASRQuickTimeUploadAndTiming(t *testing.T) {
+	fixture := newASRFixture(t, "video/quicktime", "synthetic.mov", mediatest.H264AACMOV())
+	v3 := newASRFixture(t, "video/mp4", "synthetic.mp4", mediatest.H264AACMP4())
+	require.NotEqual(t, v3.descriptor.PolicyFingerprint, fixture.descriptor.PolicyFingerprint)
+	_, err := NewASR(ASRProfile{Origin: "http://127.0.0.1", Descriptor: fixture.descriptor,
+		MaxTranscriptChars: 100_000, AllowMP4: true}, nil, http.DefaultClient)
+	require.ErrorContains(t, err, "does not match the qualified deployment")
+
+	fixture.authorization.DiscloseFilename = false
+	sent := fixture.metadata
+	sent.Filename = "document.mov"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == convertPath {
+			assertDoclingASRSubmission(t, r, sent, fixture.source)
+			writeJSON(t, w, doclingTask("quicktime", "success"))
+			return
+		}
+		result := asrResultResponse(t, sent.Filename, fixture.metadata.SHA256, "1.10.0", 0.625)
+		asrAssertType[map[string]any](t, asrJSONContent(t, result)["origin"])["mimetype"] = sent.MediaType
+		writeJSON(t, w, result)
+	}))
+	t.Cleanup(server.Close)
+	client := newASRClient(t, server.URL, fixture.descriptor)
+	result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+	require.NoError(t, err)
+	require.Equal(t, "video", result.Evidence.Family)
+	require.Len(t, result.Artifacts, 1)
+	artifact, err := mediatranscript.Unmarshal(result.Artifacts[0].Payload)
+	require.NoError(t, err)
+	require.Empty(t, artifact.ProviderVersion)
+	require.Len(t, artifact.Segments, 1)
+	require.EqualValues(t, 625, artifact.Segments[0].EndMS)
 }
 
 func TestDoclingASRRejectsDelayedMP4SoundBeforeUpload(t *testing.T) {

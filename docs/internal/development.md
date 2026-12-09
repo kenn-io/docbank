@@ -2530,7 +2530,7 @@ docker run --detach --rm --name docbank-pg-test \
   --tmpfs /pgdata --env PGDATA=/pgdata/data \
   --env POSTGRES_USER=docbank_test \
   --env POSTGRES_PASSWORD=docbank_test \
-  --env POSTGRES_DB=docbank_test pgvector/pgvector:0.8.7-pg16
+  --env POSTGRES_DB=docbank_test pgvector/pgvector:1.0.0-pg16
 docker exec docbank-pg-test pg_isready -h 127.0.0.1 -U docbank_test -d docbank_test
 ```
 
@@ -2544,9 +2544,10 @@ docker rm --force docbank-pg-test
 The temporary-memory data directory matches CI and avoids filesystem-sync
 delays when tests repeatedly create and drop databases. Always remove the
 disposable server after the run, including after a failure.
-Use `pgvector/pgvector:0.8.7-pg18` in the first command to check the other CI
-version. The image is PostgreSQL with the pgvector extension, which the vector
-index tests need. The tests
+CI runs PostgreSQL 16 and 18 from the pgvector images pinned in
+`.github/workflows/ci.yml` (which include the pgvector extension that the
+vector index tests need). To match a CI job exactly, use that job's image in
+the first command instead of `pgvector/pgvector:1.0.0-pg16`. The tests
 create and drop a database per test and use separate real owner/runtime logins;
 the test administrator needs database, role and event-trigger creation for the
 rollback fixtures. These are test privileges, not runtime requirements.

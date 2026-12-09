@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/kit/selfupdate"
 
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 )
 
@@ -141,12 +142,13 @@ func TestUpdateInstallsFromFakeRelease(t *testing.T) {
 func TestUpdateCoordinatesDaemonUnderLaunchLock(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		for _, installFails := range []bool{false, true} {
-			t.Run(fmt.Sprintf("explicit=%t/installFails=%t", explicit, installFails), func(t *testing.T) { coordinateDaemonUpdate(t, explicit, installFails) })
+			t.Run(fmt.Sprintf("explicit=%t/installFails=%t", explicit, installFails), func(t *testing.T) { coordinateDaemonUpdate(t, explicit, installFails, false) })
 		}
 	}
+	t.Run("restart fails on development schema", func(t *testing.T) { coordinateDaemonUpdate(t, false, false, true) })
 }
 
-func coordinateDaemonUpdate(t *testing.T, explicit, installFails bool) {
+func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails bool) {
 	t.Helper()
 	ts, _ := fakeReleaseServer(t, "9.9.9")
 	c := newFakeClient(t, ts, "0.0.1")
@@ -188,12 +190,18 @@ func coordinateDaemonUpdate(t *testing.T, explicit, installFails bool) {
 				require.Contains(t, string(got), "9.9.9", "restart should happen after install")
 			}
 			order = append(order, "start")
+			if restartFails {
+				return fmt.Errorf("move vault aside: %w", store.ErrUnsupportedDevelopmentSchema)
+			}
 			return nil
 		},
 	})
 	if installFails {
 		require.ErrorContains(t, err, "installing")
 		assert.Contains(t, out.String(), "install failed; restarted previous daemon")
+	} else if restartFails {
+		require.ErrorIs(t, err, store.ErrUnsupportedDevelopmentSchema)
+		assert.NotContains(t, err.Error(), "docbank daemon start")
 	} else {
 		require.NoError(t, err, out.String())
 		assert.Contains(t, out.String(), "daemon restarted")
