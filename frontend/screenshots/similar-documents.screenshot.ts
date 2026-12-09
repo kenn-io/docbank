@@ -293,6 +293,9 @@ trust_boundary = "local_process"
     });
     expect(resultOffsets.length).toBeGreaterThanOrEqual(7);
     for (const offset of resultOffsets) expect(Math.abs(offset)).toBeLessThanOrEqual(2);
+    if (process.env.DOCBANK_SIMILAR_ROW_SCREENSHOT === "1") {
+      await page.screenshot({ path: path.join(output!, "web-search-row-alignment.png") });
+    }
     await search.fill("");
     await search.press("Enter");
     calls = 0;

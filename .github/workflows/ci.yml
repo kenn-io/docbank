@@ -377,7 +377,7 @@ jobs:
           kit-retry 3 5 node frontend/node_modules/@playwright/test/cli.js install chromium
 
       - name: Qualify browser workflow with both SQLite builds
-        run: make report-export-browser-test theme-contrast-browser-test
+        run: make report-export-browser-test theme-contrast-browser-test similar-documents-browser-test
 
       - name: Upload Playwright report-export results
         if: always()
@@ -415,9 +415,6 @@ jobs:
           path: frontend/test-results/playwright/photo-tabs.json
           retention-days: 14
           if-no-files-found: ignore
-
-      - name: Qualify similar documents in Chromium
-        run: make similar-documents-browser-test
 
       - name: Upload Playwright similar-documents results
         if: always()

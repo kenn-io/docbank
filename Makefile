@@ -185,7 +185,7 @@ photo-tabs-browser-test: frontend
 
 .PHONY: similar-documents-browser-test
 similar-documents-browser-test: build
-	DOCBANK_PLAYWRIGHT_SUITE=similar-documents DOCBANK_SIMILAR_SCREENSHOT_DIR="$${DOCBANK_SIMILAR_SCREENSHOT_DIR:-$(CURDIR)/bin/similar-documents-proof}" node frontend/node_modules/@playwright/test/cli.js test similar-documents.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium
+	DOCBANK_PLAYWRIGHT_SUITE=similar-documents DOCBANK_SIMILAR_ROW_SCREENSHOT=1 DOCBANK_SIMILAR_SCREENSHOT_DIR="$${DOCBANK_SIMILAR_SCREENSHOT_DIR:-$(CURDIR)/bin/similar-documents-proof}" node frontend/node_modules/@playwright/test/cli.js test similar-documents.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium
 
 # With DOCS_SCREENSHOTS_OUTPUT set, capture the published docs-assets set into
 # $(DOCS_SCREENSHOTS_OUTPUT)/assets using only Docker on the host.
