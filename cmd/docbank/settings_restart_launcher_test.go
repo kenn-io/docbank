@@ -16,7 +16,7 @@ func TestSettingsRestartStartsOnlyOneChild(t *testing.T) {
 		args       []string
 	}{
 		{true, []string{"daemon", "restart", "--open-web"}},
-		{false, []string{"daemon", "restart"}},
+		{false, []string{"daemon", "restart", "--keep-lifetime"}},
 	} {
 		calls := 0
 		launch := settingsRestartLauncher("synthetic-root", func(_ context.Context, opts kitdaemon.StartDetachedOptions) error {

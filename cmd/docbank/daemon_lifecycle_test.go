@@ -603,6 +603,11 @@ func TestDaemonLifetimeTransitions(t *testing.T) {
 	assert.Equal(t, false, status["explicit_start"])
 	assert.Equal(t, "30m0s", status["idle_timeout"])
 
+	run(bin, "daemon", "restart", "--keep-lifetime")
+	require.NoError(t, json.Unmarshal([]byte(run(bin, "daemon", "status", "--json")), &status))
+	assert.Equal(t, false, status["explicit_start"])
+	assert.Equal(t, "30m0s", status["idle_timeout"])
+
 	run(bin, "daemon", "restart")
 	assert.Contains(t, run(bin, "daemon", "status"), "Stays running until docbank daemon stop")
 	require.NoError(t, json.Unmarshal([]byte(run(bin, "daemon", "status", "--json")), &status))

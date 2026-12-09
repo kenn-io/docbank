@@ -1154,10 +1154,11 @@ other changes take effect immediately.
   the next unlock of **Hidden** lasts.
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
-  the change. As with search by meaning, a host app that embeds Docbank brings
-  its view back after the restart instead of opening a new window. Removing a folder leaves its archived documents in place. A reused
+  the change. Removing a folder leaves its archived documents in place. A reused
   watch name keeps adding versions to its archived documents, as
-  [Watched inboxes](../configuration.md#watched-inboxes) explains.
+  [Watched inboxes](../configuration.md#watched-inboxes) explains. As with
+  search by meaning, a host app that embeds Docbank brings its view back after
+  the restart instead of opening a new window.
 
 Only a browser on Docbank's own computer can change the backup folder, manage
 watched folders, or trigger **Restart Docbank**. Such a browser can create a

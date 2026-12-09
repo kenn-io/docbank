@@ -71,6 +71,8 @@ func settingsRestartLauncher(root string, start func(context.Context, kitdaemon.
 		args := []string{"daemon", "restart"}
 		if openWindow {
 			args = append(args, "--open-web")
+		} else {
+			args = append(args, "--keep-lifetime")
 		}
 		err := start(ctx, kitdaemon.StartDetachedOptions{
 			Args: args,
