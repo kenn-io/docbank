@@ -27,6 +27,8 @@ type actionCall struct {
 }
 
 type fakeBackend struct {
+	connectErr                error
+	connects                  int
 	actions                   []actionCall
 	screenErr                 error
 	screens                   []string
@@ -230,6 +232,11 @@ func newFakeBackend() *fakeBackend {
 		processingJob:    api.ProcessingJob{ID: strings.Repeat("e", 64), AttachmentID: strings.Repeat("f", 64), ContentVersionID: readme.CurrentVersionID},
 		processingStatus: api.ProcessingStatus{JobID: strings.Repeat("e", 64), State: "completed", Phase: "published"},
 	}
+}
+
+func (f *fakeBackend) Connect(context.Context) error {
+	f.connects++
+	return f.connectErr
 }
 
 func (f *fakeBackend) Stat(_ context.Context, path string) (api.Node, error) {
@@ -570,7 +577,7 @@ func (f *fakeBackend) AuditHistory(
 
 func TestModelNavigatesSearchesAndReturnsToTree(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	assert.Equal(t, maxBrowserItems, backend.childLimit)
@@ -610,7 +617,7 @@ func TestModelNavigatesSearchesAndReturnsToTree(t *testing.T) {
 
 func TestModelConfirmsRevisionBoundTrashAndRestore(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.width, model.height = 100, 16
@@ -660,7 +667,7 @@ func TestPhotoRestoreConfirmationScope(t *testing.T) {
 	for _, width := range []int{100, 50} {
 		for _, kind := range []string{"photo", "folder"} {
 			t.Run(fmt.Sprintf("%s/%d", kind, width), func(t *testing.T) {
-				model, err := New(t.Context(), newFakeBackend())
+				model, err := newConnected(t.Context(), newFakeBackend())
 				require.NoError(t, err)
 				model.width, model.height = width, 30
 				node := api.Node{ID: 42, Name: "capture.jpg", Kind: nodeKindFile, Revision: 3, PhotoAssetID: "photo", PhotoFileCount: 2}
@@ -686,7 +693,7 @@ func TestPhotoRestoreInvalidatesTrashBeforeFailedRefresh(t *testing.T) {
 	photo := api.Node{ID: 42, Name: "capture.jpg", Kind: nodeKindFile, Revision: 3, PhotoAssetID: "photo", PhotoFileCount: 2}
 	folder := api.Node{ID: 43, Name: "Companions", Kind: nodeKindDir, Revision: 2}
 	backend.trash = api.TrashPage{Items: []api.Node{photo, folder}, Total: 2}
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 100, 30
 	model, load := updateModel(t, model, runeKey('T'))
@@ -724,7 +731,7 @@ func TestPhotoRestoreInvalidatesTrashBeforeFailedRefresh(t *testing.T) {
 
 func TestModelCancelsTrashConfirmationWithoutMutation(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 
@@ -740,7 +747,7 @@ func TestTrashWaitsForNavigationAndUsesAuthoritativeReceiptPath(t *testing.T) {
 	backend.search.Hits = []api.SearchHit{{
 		Node: backend.nodes["/docs"], Path: "/docs", Match: "name",
 	}}
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(
 		0, navigationInitial, model.requestID,
@@ -803,7 +810,7 @@ func TestUnconfirmedMutationsInvalidateAuthority(t *testing.T) {
 		backend.mutationReceiptErr = NewMutationUnconfirmedError(
 			"trash", errors.New("receipt was truncated"),
 		)
-		model, err := New(t.Context(), backend)
+		model, err := newConnected(t.Context(), backend)
 		require.NoError(t, err)
 		model = runModelCommand(t, model, model.loadDirectory(
 			0, navigationInitial, model.requestID,
@@ -842,7 +849,7 @@ func TestUnconfirmedMutationsInvalidateAuthority(t *testing.T) {
 		backend.mutationReceiptErr = NewMutationUnconfirmedError(
 			"restore", errors.New("receipt was truncated"),
 		)
-		model, err := New(t.Context(), backend)
+		model, err := newConnected(t.Context(), backend)
 		require.NoError(t, err)
 		model = runModelCommand(t, model, model.loadDirectory(
 			0, navigationInitial, model.requestID,
@@ -872,7 +879,7 @@ func TestUnconfirmedMutationsInvalidateAuthority(t *testing.T) {
 
 func TestTrashOverlayDoesNotCancelUnderlyingLoad(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	underlyingRequestID := model.requestID
 	delayedDirectory := model.loadDirectory(0, navigationInitial, underlyingRequestID)
@@ -901,7 +908,7 @@ func TestTrashOverlayDoesNotCancelUnderlyingLoad(t *testing.T) {
 }
 
 func TestTrashHelpShortcutOpensHelp(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model, _ = updateModel(t, model, runeKey('T'))
 	model, _ = updateModel(t, model, runeKey('?'))
@@ -912,7 +919,7 @@ func TestTrashHelpShortcutOpensHelp(t *testing.T) {
 func TestSuccessfulTrashPreservesBackAndSearchNavigation(t *testing.T) {
 	t.Run("nested directory", func(t *testing.T) {
 		backend := newFakeBackend()
-		model, err := New(t.Context(), backend)
+		model, err := newConnected(t.Context(), backend)
 		require.NoError(t, err)
 		model = runModelCommand(t, model, model.loadDirectory(
 			0, navigationInitial, model.requestID,
@@ -938,7 +945,7 @@ func TestSuccessfulTrashPreservesBackAndSearchNavigation(t *testing.T) {
 
 	t.Run("search results", func(t *testing.T) {
 		backend := newFakeBackend()
-		model, err := New(t.Context(), backend)
+		model, err := newConnected(t.Context(), backend)
 		require.NoError(t, err)
 		model = runModelCommand(t, model, model.loadDirectory(
 			0, navigationInitial, model.requestID,
@@ -970,7 +977,7 @@ func TestTrashAncestorFromSearchFallsBackToLiveParent(t *testing.T) {
 	backend.search.Hits = []api.SearchHit{{
 		Node: backend.nodes["/docs"], Path: "/docs", Match: "name",
 	}}
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(
 		0, navigationInitial, model.requestID,
@@ -1002,7 +1009,7 @@ func TestTrashAncestorFromSearchFallsBackToLiveParent(t *testing.T) {
 
 func TestModelPreservesViewStateAcrossNavigation(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.cursor = 1
@@ -1022,7 +1029,7 @@ func TestModelPreservesViewStateAcrossNavigation(t *testing.T) {
 
 func TestModelBrowsesAuditedHistoryAndReturnsToTree(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 120, 24
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
@@ -1079,7 +1086,7 @@ func TestHistoryDetailShowsCompleteAttachmentTransition(t *testing.T) {
 		},
 	}}
 	backend.history[""] = page
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 100, 24
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
@@ -1107,7 +1114,7 @@ func TestHistoryDetailShowsPhotoDecisions(t *testing.T) {
 		Before: &api.AuditAttachmentState{Photo: &before}, After: &api.AuditAttachmentState{Photo: &after},
 	}}}
 	backend.history[""] = page
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 100, 60
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
@@ -1146,7 +1153,7 @@ func TestHistoryPathsRemainTerminalSafe(t *testing.T) {
 func TestModelReportsUnauditedNodePlainly(t *testing.T) {
 	backend := newFakeBackend()
 	backend.historyErr = store.ErrAuditNotEnrolled
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 100, 20
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
@@ -1174,7 +1181,7 @@ func TestHistoryPaginatesOlderAndNewerWithoutLosingTreeState(t *testing.T) {
 			RecordedAt: "2026-07-22T12:00:00Z", Origin: "cli",
 		}},
 	}
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 100, 20
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
@@ -1208,7 +1215,7 @@ func TestHistoryPaginationKeepsInitialTimelineTotal(t *testing.T) {
 	older.Items = older.Items[:1]
 	backend.history["older"] = older
 
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 100, 20
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
@@ -1231,7 +1238,7 @@ func TestOlderHistoryLoadErrorRemainsVisibleWithCachedEvents(t *testing.T) {
 	first.NextCursor = "older"
 	backend.history[""] = first
 
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 100, 20
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
@@ -1255,7 +1262,7 @@ func TestOlderHistoryLoadErrorRemainsVisibleWithCachedEvents(t *testing.T) {
 
 func TestClosingHistoryInvalidatesDelayedResponse(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.selectNode(3)
@@ -1288,7 +1295,7 @@ func TestNewerHistoryNavigationInvalidatesDelayedOlderPage(t *testing.T) {
 	oldest.NextCursor = ""
 	backend.history["oldest"] = oldest
 
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.selectNode(3)
@@ -1319,7 +1326,7 @@ func TestHistoryInspectionInvalidatesDelayedOlderPage(t *testing.T) {
 	backend.history[""] = first
 	backend.history["older"] = first
 
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.selectNode(3)
@@ -1346,7 +1353,7 @@ func TestHistoryInspectionInvalidatesDelayedOlderPage(t *testing.T) {
 
 func TestInitialHistoryLoadSurvivesNavigationKeys(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.selectNode(3)
@@ -1372,7 +1379,7 @@ func TestInitialHistoryLoadSurvivesNavigationKeys(t *testing.T) {
 
 func TestBackIgnoresDelayedDirectoryRefresh(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 
@@ -1396,7 +1403,7 @@ func TestBackIgnoresDelayedDirectoryRefresh(t *testing.T) {
 
 func TestLeavingSearchIgnoresDelayedRefresh(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 
@@ -1423,7 +1430,7 @@ func TestLeavingSearchIgnoresDelayedRefresh(t *testing.T) {
 
 func TestDirectoryLoadsFollowStableNodeIdentity(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 
@@ -1447,7 +1454,7 @@ func TestDirectoryLoadsFollowStableNodeIdentity(t *testing.T) {
 
 func TestOpeningDirectoryFromSearchResetsRelevanceSort(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.mode = modeSearch
 	model.sortField = sortByRelevance
@@ -1466,7 +1473,7 @@ func TestOpeningDirectoryFromSearchResetsRelevanceSort(t *testing.T) {
 
 func TestNarrowLayoutKeepsSelectionVisible(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 52, 12
 	model.directory = backend.nodes["/"]
@@ -1489,7 +1496,7 @@ func TestNarrowLayoutKeepsSelectionVisible(t *testing.T) {
 }
 
 func TestAnalyticalTableSortsWithoutChangingSelection(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model.width, model.height = 100, 12
 	model.directory = newFakeBackend().nodes["/"]
@@ -1526,7 +1533,7 @@ func TestAnalyticalTableSortsWithoutChangingSelection(t *testing.T) {
 }
 
 func TestSearchKeepsRelevanceUntilSortChanges(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model.mode = modeSearch
 	model.sortField = sortByRelevance
@@ -1564,7 +1571,7 @@ func TestSearchKeepsRelevanceUntilSortChanges(t *testing.T) {
 
 func TestExpandedDetailExposesCompleteAuthority(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.width, model.height = 80, 12
@@ -1602,7 +1609,7 @@ func TestExpandedDetailExposesCompleteAuthority(t *testing.T) {
 
 func TestProcessingRunErrorPreservesCoverage(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.processingOpen = true
 	model.processingProfiles = backend.profiles
@@ -1622,7 +1629,7 @@ func TestProcessingStatusDoesNotCrossRuns(t *testing.T) {
 		t.Run(nextID[:1], func(t *testing.T) {
 			backend := newFakeBackend()
 			backend.plan.ConsentRequired = false
-			model, err := New(t.Context(), backend)
+			model, err := newConnected(t.Context(), backend)
 			require.NoError(t, err)
 			model.processingOpen = true
 			model.processingPlan = &backend.plan
@@ -1655,7 +1662,7 @@ func TestProcessingRerunClearsPreviousJob(t *testing.T) {
 		t.Run(strconv.FormatBool(consent), func(t *testing.T) {
 			backend := newFakeBackend()
 			backend.plan.ConsentRequired = consent
-			model, err := New(t.Context(), backend)
+			model, err := newConnected(t.Context(), backend)
 			require.NoError(t, err)
 			model.processingOpen = true
 			model.processingPlan = &backend.plan
@@ -1685,7 +1692,7 @@ func TestProcessingRerunClearsPreviousJob(t *testing.T) {
 func TestProcessingCloseStopsPendingRunSpinner(t *testing.T) {
 	backend := newFakeBackend()
 	backend.plan.ConsentRequired = false
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.processingOpen, model.loading = true, false
 	model.processingPlan = &backend.plan
@@ -1700,7 +1707,7 @@ func TestProcessingCloseStopsPendingRunSpinner(t *testing.T) {
 
 func TestProcessingRunRefreshesCoverage(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.processingOpen = true
 	model.processingPlan = &backend.plan
@@ -1719,7 +1726,7 @@ func TestProcessingRunRefreshesCoverage(t *testing.T) {
 
 func TestProcessingBuildWaitsForInitialCoverage(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.processingOpen, model.processingLoading = true, true
 	model.processingPlan = &backend.plan
@@ -1737,7 +1744,7 @@ func TestProcessingShowsDisclosedFilename(t *testing.T) {
 	backend := newFakeBackend()
 	backend.plan.Flow[0].DiscloseFilename = true
 	backend.plan.Flow[0].Filename = "Quarterly report.txt"
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 100, 40
 	model.processingOpen = true
@@ -1750,7 +1757,7 @@ func TestProcessingShowsDisclosedFilename(t *testing.T) {
 
 func TestProcessingLatestSearchWins(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.processingOpen = true
 	model.processingPlan = &backend.plan
@@ -1769,7 +1776,7 @@ func TestProcessingLatestSearchWins(t *testing.T) {
 
 func TestSimilarActionCapturesScopeAndRejectsStaleResponses(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.rows = []row{{node: api.Node{ID: backend.plan.Selector.NodeID, Kind: "file", CurrentVersionID: backend.plan.Selector.ContentVersionID}}}
 	model, _ = updateModel(t, model, runeKey('S'))
@@ -1796,7 +1803,7 @@ func TestSimilarActionCapturesScopeAndRejectsStaleResponses(t *testing.T) {
 
 func TestProcessingLatestRenditionWins(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.processingOpen = true
 	model.processingPlan = &backend.plan
@@ -1814,7 +1821,7 @@ func TestProcessingViewEscapesDocumentTerminalControls(t *testing.T) {
 	name, err := store.NormalizeName("résumé" + controls + ".txt")
 	require.NoError(t, err)
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 120, 100
 	model.processingOpen = true
@@ -1840,7 +1847,7 @@ func TestProcessingViewEscapesDocumentTerminalControls(t *testing.T) {
 
 func TestProcessingRenditionRewrapsOnResize(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.processingOpen = true
 	model.processingProfiles = backend.profiles
@@ -1856,7 +1863,7 @@ func TestProcessingRenditionRewrapsOnResize(t *testing.T) {
 
 func BenchmarkProcessingRenditionScroll(b *testing.B) {
 	backend := newFakeBackend()
-	model, err := New(b.Context(), backend)
+	model, err := newConnected(b.Context(), backend)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -1887,7 +1894,7 @@ func TestProcessingPreviewFailureDiscardsPreviousPlan(t *testing.T) {
 		t.Run(string(action), func(t *testing.T) {
 			backend := newFakeBackend()
 			backend.profiles = append(backend.profiles, api.ProcessingProfileSummary{Name: "hosted"})
-			model, err := New(t.Context(), backend)
+			model, err := newConnected(t.Context(), backend)
 			require.NoError(t, err)
 			model.processingOpen = true
 			model.processingProfiles = backend.profiles
@@ -1906,7 +1913,7 @@ func TestProcessingPreviewFailureDiscardsPreviousPlan(t *testing.T) {
 
 func TestProcessingInterruptedStartRetainsAcceptedJob(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.processingOpen = true
 	model.processingProfiles = backend.profiles
@@ -1925,7 +1932,7 @@ func TestProcessingInterruptedStartRetainsAcceptedJob(t *testing.T) {
 
 func TestProcessingFailedStatusReadDiscardsPreviousStatus(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.processingOpen = true
 	model.processingProfiles = backend.profiles
@@ -1951,7 +1958,7 @@ func TestProcessingFailedStatusReadDiscardsPreviousStatus(t *testing.T) {
 
 func TestProcessingViewShowsPrivateFlowAndIndependentCoverage(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.width, model.height = 100, 22
@@ -2000,7 +2007,7 @@ func TestProcessingViewMakesHostedRebuildAndDegradedProvenanceExplicit(t *testin
 		Degradations: []string{"degraded_provenance"},
 		Results:      []api.DocumentSearchResult{{Rank: 1, Path: "/README.txt", Evidence: []api.DocumentEvidenceReference{{Kind: "direct_file"}}}},
 	}
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.width, model.height = 100, 22
@@ -2044,7 +2051,7 @@ func TestProcessingViewSelectsProfilesAndShowsRunStatusAndRendition(t *testing.T
 		},
 	}
 	backend.rendition = Rendition{Markdown: "# Synthetic rendition\n", BuildID: strings.Repeat("b", 64), ArtifactID: strings.Repeat("c", 64), SHA256: strings.Repeat("d", 64), Completeness: "degraded_provenance", Warnings: []string{"degraded_provenance"}}
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.width, model.height = 100, 30
@@ -2086,7 +2093,7 @@ func TestProcessingRunExposesDurableJobBeforeBlockedTerminalStatus(t *testing.T)
 		backend := newFakeBackend()
 		terminalRelease := make(chan struct{})
 		backend.processingTerminalRelease = terminalRelease
-		model, err := New(t.Context(), backend)
+		model, err := newConnected(t.Context(), backend)
 		require.NoError(t, err)
 		model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 		model.cursor = 1
@@ -2126,7 +2133,7 @@ func TestClosingProcessingViewCancelsBlockedTerminalStatus(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		backend := newFakeBackend()
 		backend.processingTerminalRelease = make(chan struct{})
-		model, err := New(t.Context(), backend)
+		model, err := newConnected(t.Context(), backend)
 		require.NoError(t, err)
 		model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 		model.cursor = 1
@@ -2158,7 +2165,7 @@ func TestProcessingBuildRequiresExplicitConsentConfirmation(t *testing.T) {
 	backend.plan.Flow = []api.ProcessingFlowHop{{
 		Capability: "embedding", ProviderID: "hosted-embed", TrustBoundary: "hosted_provider", InputClasses: []string{"original_file"},
 	}}
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.width, model.height, model.cursor = 100, 30, 1
@@ -2181,7 +2188,7 @@ func TestProcessingBuildRequiresExplicitConsentConfirmation(t *testing.T) {
 
 func TestProcessingConsentFitsStandardTerminal(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 80, 24
 	model.processingConfirmation = &backend.plan
@@ -2195,7 +2202,7 @@ func TestProcessingConsentFitsStandardTerminal(t *testing.T) {
 
 func TestProcessingBuildConsentConfirmationCancelsWithoutStarting(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.cursor = 1
@@ -2215,7 +2222,7 @@ func TestProcessingBuildConsentConfirmationCancelsWithoutStarting(t *testing.T) 
 
 func TestProcessingBuildConsentConfirmationStartsOnlyAfterEnter(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.cursor = 1
@@ -2239,7 +2246,7 @@ func TestProcessingBuildWithActiveConsentStartsWithoutConfirmation(t *testing.T)
 	backend := newFakeBackend()
 	backend.plan.ConsentRequired = false
 	backend.plan.ConsentState = "active"
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.cursor = 1
@@ -2258,7 +2265,7 @@ func TestProcessingBuildWithActiveConsentStartsWithoutConfirmation(t *testing.T)
 
 func TestProcessingRefreshInvalidatesInFlightSearch(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.cursor = 1
@@ -2292,7 +2299,7 @@ func TestProcessingProfileSwitchInvalidatesSearchState(t *testing.T) {
 	backend.profiles = append(backend.profiles, api.ProcessingProfileSummary{
 		Name: "hosted", Fingerprint: strings.Repeat("c", 64), EmbeddingBindings: []string{"direct-file"},
 	})
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.cursor = 1
@@ -2322,7 +2329,7 @@ func TestProcessingProfileSwitchInvalidatesSearchState(t *testing.T) {
 
 func TestProcessingRefreshReloadsExistingJobStatus(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.cursor = 1
@@ -2352,7 +2359,7 @@ func TestProcessingViewScrollsToBoundedSearchResults(t *testing.T) {
 		ActualMode: "lexical", Coverage: api.DocumentSearchCoverage{State: "complete"},
 		Results: []api.DocumentSearchResult{{Rank: 1, Path: "/README.txt", Excerpt: "Synthetic retained evidence", Evidence: []api.DocumentEvidenceReference{{Kind: "lexical_segment"}}}},
 	}
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.width, model.height = 100, 12
@@ -2375,7 +2382,7 @@ func TestProcessingViewScrollsToBoundedSearchResults(t *testing.T) {
 
 func TestProcessingSearchRestoresDocumentSearchPromptOnClose(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.cursor = 1
@@ -2390,7 +2397,7 @@ func TestProcessingSearchRestoresDocumentSearchPromptOnClose(t *testing.T) {
 }
 
 func TestClosingDetailInvalidatesDelayedTags(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.cursor = 1
@@ -2409,7 +2416,7 @@ func TestClosingDetailInvalidatesDelayedTags(t *testing.T) {
 
 func TestDetailSnapshotSurvivesDelayedRefresh(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.cursor = 1
@@ -2445,7 +2452,7 @@ func TestDetailSnapshotSurvivesDelayedRefresh(t *testing.T) {
 
 func TestDetailRejectsTagsAfterNodeRevisionChanges(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.cursor = 1
@@ -2465,7 +2472,7 @@ func TestDetailRejectsTagsAfterNodeRevisionChanges(t *testing.T) {
 
 func TestJobsViewShowsLifecycleAndCompleteFailure(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.width, model.height = 100, 14
@@ -2510,7 +2517,7 @@ func TestJobsViewShowsLifecycleAndCompleteFailure(t *testing.T) {
 }
 
 func TestClosingJobsInvalidatesDelayedLoad(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 
 	model, delayed := updateModel(t, model, runeKey('J'))
@@ -2527,7 +2534,7 @@ func TestClosingJobsInvalidatesDelayedLoad(t *testing.T) {
 
 func TestOperationsViewShowsStorageAndRecoveryPoints(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
 	model.width, model.height = 100, 20
@@ -2553,7 +2560,7 @@ func TestOperationsViewShowsStorageAndRecoveryPoints(t *testing.T) {
 
 func TestOperationsStorageRendersWhileBackupsAreLoading(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 100, 20
 
@@ -2573,7 +2580,7 @@ func TestOperationsStorageRendersWhileBackupsAreLoading(t *testing.T) {
 
 func TestOperationsEndReachesLastLineWithNotice(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.width, model.height = 100, 10
 	model.notice = "Trash changes applied"
@@ -2591,7 +2598,7 @@ func TestOperationsEndReachesLastLineWithNotice(t *testing.T) {
 }
 
 func TestClosingOperationsInvalidatesDelayedLoad(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 
 	model, delayed := updateModel(t, model, runeKey('O'))
@@ -2608,7 +2615,7 @@ func TestClosingOperationsInvalidatesDelayedLoad(t *testing.T) {
 }
 
 func TestHelpAndSpinnerAreVisible(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model.width, model.height = 80, 20
 
@@ -2630,7 +2637,7 @@ func TestHelpAndSpinnerAreVisible(t *testing.T) {
 }
 
 func TestChromeAdaptsWithoutDroppingPrimaryContext(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
+	model, err := newConnected(t.Context(), newFakeBackend())
 	require.NoError(t, err)
 	model.width, model.height = 32, 12
 	model.directory = newFakeBackend().nodes["/"]
@@ -2668,7 +2675,7 @@ func TestFitHintsDropsLowestPriorityFirst(t *testing.T) {
 
 func TestModelIgnoresStaleLoadsAndShowsCurrentErrors(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.requestID = 4
 	stale, _ := updateModel(t, model, directoryLoadedMsg{
@@ -2686,7 +2693,7 @@ func TestModelIgnoresStaleLoadsAndShowsCurrentErrors(t *testing.T) {
 
 func TestViewEscapesTerminalTextAndFitsResponsiveLayouts(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	bad := api.Node{
 		ID: 9, Kind: "file", Name: "bad\n\x1b[31m.txt", Revision: 1,
@@ -2713,12 +2720,169 @@ func TestViewEscapesTerminalTextAndFitsResponsiveLayouts(t *testing.T) {
 	}
 }
 
+func TestFirstFrameDrawsBeforeTheDaemonAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := newFakeBackend()
+		model, err := New(t.Context(), backend)
+		require.NoError(t, err)
+		model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: 80, Height: 12})
+		assert.Zero(t, backend.connects, "the first frame must not wait on the daemon")
+		frame := ansi.Strip(model.View().Content)
+		assert.Contains(t, frame, "Connecting to the daemon")
+		assert.Contains(t, frame, "q quit")
+		assert.NotContains(t, frame, "r retry")
+		assert.Len(t, strings.Split(frame, "\n"), 12)
+
+		// Daemon-backed keys stay inert until the daemon answers.
+		for _, pressed := range []tea.KeyPressMsg{runeKey('/'), runeKey('T'), runeKey('r'), runeKey('?'), key(tea.KeyEnter)} {
+			var cmd tea.Cmd
+			model, cmd = updateModel(t, model, pressed)
+			assert.Nil(t, cmd, "key %q", pressed.String())
+		}
+		assert.Equal(t, frame, ansi.Strip(model.View().Content))
+
+		batch, ok := model.Init()().(tea.BatchMsg)
+		require.True(t, ok)
+		var answered []tea.Msg
+		for _, cmd := range batch {
+			answered = append(answered, cmd())
+		}
+		assert.Contains(t, answered, tea.Msg(connectedMsg{}))
+		assert.Equal(t, 1, backend.connects)
+		assert.Empty(t, backend.statPaths, "nothing loads before the daemon answers")
+		assert.Empty(t, backend.screens)
+		assert.Zero(t, backend.profileCalls)
+
+		model, cmd := updateModel(t, model, connectedMsg{})
+		model = runModelCommand(t, model, cmd)
+		assert.Equal(t, []string{"/"}, backend.statPaths)
+		assert.Equal(t, []string{"browse"}, backend.screens)
+		assert.Equal(t, 1, backend.profileCalls)
+		frame = ansi.Strip(model.View().Content)
+		assert.NotContains(t, frame, "Connecting")
+		assert.Contains(t, frame, "README.txt")
+	})
+}
+
+func TestFailedConnectionShowsTheErrorAndRetries(t *testing.T) {
+	const failure = "daemon config invalid: loading config.toml: unknown key \"synthetic_unknown_key\" (typo?)"
+	synctest.Test(t, func(t *testing.T) {
+		backend := newFakeBackend()
+		backend.connectErr = errors.New(failure)
+		model, err := New(t.Context(), backend)
+		require.NoError(t, err)
+		model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: 40, Height: 12})
+		model, cmd := updateModel(t, model, model.connect()())
+		assert.Nil(t, cmd)
+		assert.Empty(t, backend.statPaths, "nothing loads without a daemon")
+		frame := ansi.Strip(model.View().Content)
+		assert.Contains(t, frame, "Daemon unavailable")
+		assert.Contains(t, frame, "r retry │ q quit")
+		// The error wraps to the frame instead of being cut at its edge.
+		unwrapped := strings.ReplaceAll(strings.ReplaceAll(frame, "\n", ""), " ", "")
+		assert.Contains(t, unwrapped, strings.ReplaceAll(failure, " ", ""))
+		assert.NotContains(t, frame, "quit to see the full error", "an error that fits is not marked as cut off")
+		lines := strings.Split(frame, "\n")
+		assert.Len(t, lines, 12)
+		for index, line := range lines {
+			assert.LessOrEqual(t, lipgloss.Width(line), 40, "line %d exceeds the frame", index)
+		}
+
+		model, cmd = updateModel(t, model, runeKey('/'))
+		assert.Nil(t, cmd)
+		assert.False(t, model.searching)
+
+		backend.connectErr = nil
+		model, cmd = updateModel(t, model, runeKey('r'))
+		frame = ansi.Strip(model.View().Content)
+		assert.Contains(t, frame, "Connecting to the daemon")
+		assert.NotContains(t, frame, "Daemon unavailable")
+		model = runModelCommand(t, model, cmd)
+		assert.Equal(t, 2, backend.connects)
+		assert.NotContains(t, ansi.Strip(model.View().Content), "Connecting to the daemon")
+	})
+}
+
+// A daemon that exits while it starts can report many lines, and the last ones
+// often hold the cause. The screen has no scrolling, so it says where the rest is.
+func TestFailedConnectionMarksAnErrorCutOffByTheWindow(t *testing.T) {
+	backend := newFakeBackend()
+	backend.connectErr = errors.New("synthetic start failure\n" + strings.Repeat("synthetic detail\n", 18) + "synthetic root cause")
+	model, err := New(t.Context(), backend)
+	require.NoError(t, err)
+	model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: 40, Height: 12})
+	model, _ = updateModel(t, model, model.connect()())
+
+	lines := strings.Split(ansi.Strip(model.View().Content), "\n")
+
+	require.Len(t, lines, 12)
+	assert.Contains(t, lines[2], "synthetic start failure")
+	assert.Equal(t, "... quit to see the full error", strings.TrimSpace(lines[10]), "the last line above the footer says the error continues")
+	assert.Contains(t, lines[11], "r retry │ q quit")
+	assert.NotContains(t, strings.Join(lines, "\n"), "synthetic root cause")
+}
+
+// The command's exit status is the failure on screen. A retry takes it off the
+// screen when the key is pressed, before the retry has begun to connect, so a
+// quit right after it is not a failed connection.
+func TestRetryClearsTheConnectionFailureBeforeItConnects(t *testing.T) {
+	backend := newFakeBackend()
+	backend.connectErr = errors.New("synthetic daemon start failure")
+	model, err := New(t.Context(), backend)
+	require.NoError(t, err)
+	model, _ = updateModel(t, model, model.connect()())
+	require.ErrorIs(t, model.ConnectErr(), backend.connectErr)
+
+	// The returned command is the retry. It is not run.
+	model, cmd := updateModel(t, model, runeKey('r'))
+
+	require.NotNil(t, cmd)
+	require.NoError(t, model.ConnectErr())
+	assert.Equal(t, 1, backend.connects, "the retry must not have connected yet")
+}
+
+// Ending the program cancels a connect that is still running. Its error is
+// not a failure the user saw, so the command must not exit with it.
+func TestConnectInterruptedByTheEndOfTheProgramIsNotAFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	model, err := New(ctx, newFakeBackend())
+	require.NoError(t, err)
+	cancel()
+
+	model, _ = updateModel(t, model, connectedMsg{err: context.Canceled})
+
+	require.NoError(t, model.ConnectErr())
+}
+
+func TestFailedConnectionQuits(t *testing.T) {
+	backend := newFakeBackend()
+	backend.connectErr = errors.New("synthetic daemon start failure")
+	model, err := New(t.Context(), backend)
+	require.NoError(t, err)
+	model, _ = updateModel(t, model, model.connect()())
+	model, cmd := updateModel(t, model, runeKey('q'))
+	require.NotNil(t, cmd)
+	assert.Equal(t, tea.QuitMsg{}, cmd())
+	assert.True(t, model.quitting)
+}
+
 func TestNewRejectsMissingDependencies(t *testing.T) {
 	var nilContext context.Context
 	_, err := New(nilContext, newFakeBackend())
 	require.Error(t, err)
 	_, err = New(t.Context(), nil)
 	require.Error(t, err)
+}
+
+// newConnected returns the model as it stands once the daemon has answered,
+// with the initial load still pending.
+func newConnected(ctx context.Context, backend Backend) (Model, error) {
+	model, err := New(ctx, backend)
+	if err != nil {
+		return Model{}, err
+	}
+	model.connecting = false
+	return model, nil
 }
 
 func updateModel(t *testing.T, model Model, msg tea.Msg) (Model, tea.Cmd) {
@@ -2791,13 +2955,14 @@ func TestScreenReportingFollowsNavigationAndIgnoresPolling(t *testing.T) {
 	backend.screenErr = &ScreenRetryError{Err: errors.New("synthetic telemetry rejection"), At: retryAt}
 	model, err := New(t.Context(), backend)
 	require.NoError(t, err)
-	model = runModelCommand(t, model, model.Init())
+	model, cmd := updateModel(t, model, connectedMsg{})
+	model = runModelCommand(t, model, cmd)
 	expectedScreens := []string{"browse"}
 	assert.Equal(t, expectedScreens, backend.screens)
 	assert.Empty(t, model.reportedDay)
 	assert.Equal(t, retryAt, model.screenRetryAt)
 	backend.screenErr = nil
-	model, cmd := updateModel(t, model, runeKey('j'))
+	model, cmd = updateModel(t, model, runeKey('j'))
 	assert.Nil(t, cmd, "a key press within the retry delay must not resend")
 	assert.Equal(t, expectedScreens, backend.screens)
 	model, cmd = updateModel(t, model, runeKey('?'))
@@ -2867,7 +3032,7 @@ func TestVisibleScreensAreAllowlisted(t *testing.T) {
 
 func TestEnterOpenReportsDocumentOpened(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.rows = []row{{node: backend.nodes["/README.txt"]}}
 	model, command := updateModel(t, model, key(tea.KeyEnter))
@@ -2880,7 +3045,7 @@ func TestProfileDiscoveryPreservesPendingSearchAction(t *testing.T) {
 		t.Run(fmt.Sprint("pending=", pending), func(t *testing.T) {
 			backend := newFakeBackend()
 			backend.naturalSearch.ActualMode = "hybrid"
-			model, err := New(t.Context(), backend)
+			model, err := newConnected(t.Context(), backend)
 			require.NoError(t, err)
 			model.searching = true
 			model.searchInput.SetValue("report")
@@ -2942,7 +3107,7 @@ func TestSearchActionReportsSubmissionsAndKeepsRerunsSilent(t *testing.T) {
 				return out
 			}
 			runs := func() []actionCall { return only("search_run") }
-			model, err := New(t.Context(), backend)
+			model, err := newConnected(t.Context(), backend)
 			require.NoError(t, err)
 			model.naturalMode = tc.mode
 			model.naturalProfiles = backend.profiles
@@ -3009,7 +3174,7 @@ func TestSearchActionReportsSubmissionsAndKeepsRerunsSilent(t *testing.T) {
 
 func TestSimilarSearchReportsRunEmptyAndFailureOnlyForCurrentResults(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.processingOpen = true
 	model.processingRequestID = 5
@@ -3039,7 +3204,7 @@ func TestSimilarSearchReportsRunEmptyAndFailureOnlyForCurrentResults(t *testing.
 
 func TestEmptyArmedSearchReportsRunAndEmpty(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
+	model, err := newConnected(t.Context(), backend)
 	require.NoError(t, err)
 	model.requestID = 7
 	model.reportSearchID = 7
@@ -3061,7 +3226,7 @@ func TestProcessingSearchReportsOutcome(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := newFakeBackend()
-			model, err := New(t.Context(), backend)
+			model, err := newConnected(t.Context(), backend)
 			require.NoError(t, err)
 			model.processingOpen = true
 			model.processingRequestID, model.processingSearchID = 5, 2

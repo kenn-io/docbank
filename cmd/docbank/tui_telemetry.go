@@ -136,6 +136,12 @@ func (r *tuiTelemetry) failed(err error) error {
 	if err == nil {
 		return nil
 	}
+	// A report that its caller canceled says nothing about the daemon, so it
+	// starts no window. A quit cancels a screen report in flight, and the
+	// session report that follows must still be sent.
+	if errors.Is(err, context.Canceled) {
+		return &doctui.ScreenRetryError{Err: err, At: time.Now().Add(doctui.ScreenRetryDelay)}
+	}
 	r.failures++
 	r.retryAt = time.Now().Add(doctui.ScreenRetryDelay)
 	return &doctui.ScreenRetryError{Err: err, At: r.retryAt}

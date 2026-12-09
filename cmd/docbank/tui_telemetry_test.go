@@ -174,6 +174,37 @@ func TestTUITelemetryQueuedScreensRespectFailureBackoff(t *testing.T) {
 	assert.Equal(t, 1, backend.telemetry.failures, "queued screen and exit reports must preserve the remaining failure budget")
 }
 
+// A quit cancels a screen report that is in flight. That is no failure of
+// the daemon, so the session report that follows is still sent.
+func TestTUITelemetryCanceledReportStartsNoBackoff(t *testing.T) {
+	firstPOST := make(chan struct{})
+	release := make(chan struct{})
+	var requests atomic.Int32
+	setupFakeDaemon(t, func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			close(firstPOST)
+			// The daemon has not answered when the TUI quits.
+			<-release
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"status":"queued"}`))
+	})
+	t.Cleanup(func() { close(release) })
+	backend := &tuiDaemonBackend{}
+	ctx, quit := context.WithCancel(t.Context())
+	defer quit()
+	screenResult := make(chan error, 1)
+	go func() { screenResult <- backend.ReportScreen(ctx, "browse") }()
+	<-firstPOST
+	quit()
+	require.ErrorIs(t, <-screenResult, context.Canceled)
+
+	require.NoError(t, sendTUISessionEnded(t.Context(), &backend.telemetry, time.Minute))
+	assert.Equal(t, int32(2), requests.Load(), "the session report must reach the daemon")
+}
+
 func TestTUITelemetryNewUTCDayResetsBackoff(t *testing.T) {
 	withoutTimeLimit(t, &tuiTelemetryAttemptContext)
 	requests := setupTUITelemetryDaemon(t, "queued")

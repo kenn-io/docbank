@@ -57,6 +57,9 @@ const (
 // Backend is the bounded daemon surface needed by the TUI.
 // The CLI adapter uses generated API operations and receipt validation.
 type Backend interface {
+	// Connect reaches the daemon, starting one when none is running. The model
+	// calls it after the first frame and again when the user retries.
+	Connect(ctx context.Context) error
 	ReportScreen(ctx context.Context, screen string) error
 	ReportAction(ctx context.Context, event, searchType, kind string) error
 	Stat(ctx context.Context, path string) (api.Node, error)
@@ -306,6 +309,8 @@ type mutationCompletedMsg struct {
 
 type spinnerTickMsg struct{}
 
+type connectedMsg struct{ err error }
+
 type screenReportFailedMsg struct{ retryAt time.Time }
 
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -376,6 +381,9 @@ type Model struct {
 	screenRetryAt time.Time
 	ctx           context.Context
 	backend       Backend
+	// connecting holds until the daemon is first reached; nothing loads before.
+	connecting bool
+	connectErr error
 
 	mode      viewMode
 	directory api.Node
@@ -525,7 +533,8 @@ type Model struct {
 	styles styles
 }
 
-// New returns a model that will load the vault root on Init.
+// New returns a model that connects to the daemon on Init and then loads the
+// vault root. It does no I/O, so the first frame never waits on the daemon.
 func New(ctx context.Context, backend Backend) (Model, error) {
 	if ctx == nil || backend == nil {
 		return Model{}, errors.New("tui requires a context and daemon client")
@@ -536,7 +545,7 @@ func New(ctx context.Context, backend Backend) (Model, error) {
 	input.CharLimit = 512
 	input.SetWidth(48)
 	return Model{
-		ctx: ctx, backend: backend, loading: true,
+		ctx: ctx, backend: backend, connecting: true, loading: true,
 		reportedDay: time.Now().UTC().Format(time.DateOnly),
 		searchInput: input, styles: newStyles(true), requestID: 1,
 		spinnerActive: true, sortField: sortByName, naturalMode: naturalNames,
@@ -544,11 +553,54 @@ func New(ctx context.Context, backend Backend) (Model, error) {
 	}, nil
 }
 
-// Init starts the initial bounded root listing and asks the terminal for its
-// background color so the palette stays legible in light and dark themes.
+// Init connects to the daemon and asks the terminal for its background color
+// so the palette stays legible in light and dark themes.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(tea.RequestBackgroundColor,
-		m.reportScreen("browse"), m.loadDirectory(0, navigationInitial, m.requestID), m.loadNaturalProfiles(m.naturalProfilesRequest), spinnerTick())
+	return tea.Batch(tea.RequestBackgroundColor, m.connect(), spinnerTick())
+}
+
+func (m Model) connect() tea.Cmd {
+	ctx, backend := m.ctx, m.backend
+	return func() tea.Msg { return connectedMsg{err: backend.Connect(ctx)} }
+}
+
+// ConnectErr is the connection failure on screen. It is nil once the daemon
+// has answered and while a retry the user asked for is still running.
+func (m Model) ConnectErr() error { return m.connectErr }
+
+// applyConnected starts the initial bounded root listing once the daemon answers.
+func (m Model) applyConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
+	if !m.connecting {
+		return m, nil
+	}
+	if msg.err != nil {
+		// A connect that the end of the program interrupted is not a failure
+		// the user saw.
+		if m.ctx.Err() == nil {
+			m.connectErr = msg.err
+		}
+		return m, nil
+	}
+	m.connecting = false
+	return m, tea.Batch(
+		m.reportScreen("browse"), m.loadDirectory(0, navigationInitial, m.requestID),
+		m.loadNaturalProfiles(m.naturalProfilesRequest),
+	)
+}
+
+// updateConnectingKeys keeps every daemon-backed key inert until the daemon answers.
+func (m Model) updateConnectingKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", keyCtrlC:
+		m.quitting = true
+		return m, tea.Quit
+	case "r":
+		if m.connectErr != nil {
+			m.connectErr = nil
+			return m, tea.Batch(m.startSpinner(), m.connect())
+		}
+	}
+	return m, nil
 }
 
 // Update implements tea.Model. After each update it reports the visible screen
@@ -564,7 +616,7 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	screen, day := next.visibleScreen(), now.UTC().Format(time.DateOnly)
 	_, input := message.(tea.KeyPressMsg)
 	retry := input && next.reportedDay != day
-	if !next.quitting && !now.Before(next.screenRetryAt) && (screen != m.visibleScreen() || retry) {
+	if !next.quitting && !next.connecting && !now.Before(next.screenRetryAt) && (screen != m.visibleScreen() || retry) {
 		next.reportedDay = day
 		cmd = tea.Batch(cmd, next.reportScreen(screen))
 	}
@@ -573,6 +625,8 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
+	case connectedMsg:
+		return m.applyConnected(msg)
 	case screenReportFailedMsg:
 		m.reportedDay = ""
 		m.screenRetryAt = msg.retryAt
@@ -941,15 +995,18 @@ func (m Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.removeTrashedRows(target)
 		return m.reloadCurrent()
 	case spinnerTickMsg:
-		if !m.loading && !m.jobsLoading && !m.packagesLoading && !m.processingLoading && !m.processingStarting && !m.processingSearchBusy && !m.naturalRerankPending &&
+		if m.connectErr != nil || (!m.loading && !m.jobsLoading && !m.packagesLoading && !m.processingLoading && !m.processingStarting && !m.processingSearchBusy && !m.naturalRerankPending &&
 			!m.operationsInfoBusy && !m.operationsBackupBusy &&
-			!m.trashLoading && !m.mutationRunning {
+			!m.trashLoading && !m.mutationRunning) {
 			m.spinnerActive = false
 			return m, nil
 		}
 		m.spinnerFrame = (m.spinnerFrame + 1) % len(spinnerFrames)
 		return m, spinnerTick()
 	case tea.KeyPressMsg:
+		if m.connecting {
+			return m.updateConnectingKeys(msg)
+		}
 		if m.helpOpen {
 			m.helpOpen = false
 			return m, nil
