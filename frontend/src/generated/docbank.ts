@@ -4542,6 +4542,21 @@ export interface MissLogExpectedDocument {
   node_id: number;
 }
 
+export interface MissLogFilters {
+  /** @maxLength 32 */
+  corpus?: string;
+  /** @maxLength 128 */
+  mime_type?: string;
+  /** @maxLength 32 */
+  syntax?: string;
+  /** @maxLength 128 */
+  tag_id?: string;
+  /** @minimum 0 */
+  under_node_id?: number;
+  /** @maxLength 512 */
+  under_path?: string;
+}
+
 export type MissLogLabelVerdict = typeof MissLogLabelVerdict[keyof typeof MissLogLabelVerdict];
 
 
@@ -4595,25 +4610,12 @@ export const MissLogReceiptRequestedMode = {
   fuzzy: 'fuzzy',
 } as const;
 
-export type MissLogReceiptCoverage = {[key: string]: unknown};
-
-export type MissLogReceiptFilters = {[key: string]: unknown};
-
-export type MissLogReceiptReranking = {[key: string]: unknown};
-
 export interface MissLogReceipt {
   actual_mode: MissLogReceiptActualMode;
-  /** @maxLength 128 */
-  binding_id?: string;
-  coverage?: MissLogReceiptCoverage;
   created_at: string;
-  /** @maxItems 64 */
-  degradations?: string[];
-  /** @minimum 0 */
-  document_count?: number;
   /** @maxLength 128 */
   fence_fingerprint?: string;
-  filters?: MissLogReceiptFilters;
+  filters?: MissLogFilters;
   id: string;
   label?: MissLogLabel;
   /** @maxLength 128 */
@@ -4621,10 +4623,6 @@ export interface MissLogReceipt {
   /** @maxLength 32768 */
   query: string;
   requested_mode: MissLogReceiptRequestedMode;
-  reranking?: MissLogReceiptReranking;
-  truncated: boolean;
-  vault_uid: string;
-  version: number;
 }
 
 export interface MissLogPage {
@@ -4634,7 +4632,6 @@ export interface MissLogPage {
   limit: number;
   /** @maxLength 128 */
   next_before?: string;
-  offset: number;
 }
 
 export type MissLogRequestActualMode = typeof MissLogRequestActualMode[keyof typeof MissLogRequestActualMode];
@@ -4648,10 +4645,6 @@ export const MissLogRequestActualMode = {
   fuzzy: 'fuzzy',
 } as const;
 
-export type MissLogRequestCoverage = {[key: string]: unknown};
-
-export type MissLogRequestFilters = {[key: string]: unknown};
-
 export type MissLogRequestRequestedMode = typeof MissLogRequestRequestedMode[keyof typeof MissLogRequestRequestedMode];
 
 
@@ -4663,29 +4656,18 @@ export const MissLogRequestRequestedMode = {
   fuzzy: 'fuzzy',
 } as const;
 
-export type MissLogRequestReranking = {[key: string]: unknown};
-
 export interface MissLogRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   actual_mode: MissLogRequestActualMode;
   /** @maxLength 128 */
-  binding_id?: string;
-  coverage?: MissLogRequestCoverage;
-  /** @maxItems 64 */
-  degradations?: string[];
-  /** @minimum 0 */
-  document_count?: number;
-  /** @maxLength 128 */
   fence_fingerprint?: string;
-  filters?: MissLogRequestFilters;
+  filters?: MissLogFilters;
   /** @maxLength 128 */
   profile?: string;
   /** @maxLength 32768 */
   query: string;
   requested_mode: MissLogRequestRequestedMode;
-  reranking?: MissLogRequestReranking;
-  truncated: boolean;
 }
 
 export interface MkdirPathRequest {
@@ -10445,10 +10427,6 @@ export type ListMissLogParams = {
  * @maximum 100
  */
 limit?: number;
-/**
- * @minimum 0
- */
-offset?: number;
 /**
  * next_before from the previous page
  * @maxLength 128

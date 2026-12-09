@@ -2006,8 +2006,8 @@ and is incompatible with this policy.
 
 The operator can enable a local log of searches that return no hits. It is off
 by default. On a shared daemon, enabling it lets the operator read every
-caller's recorded queries. Records live in the vault's `miss-log/` directory,
-under its operator's control.
+caller's recorded queries. Records live as owner-private files in the vault's
+`miss-log/` directory.
 
 ```toml
 [miss_log]
@@ -2016,88 +2016,28 @@ retention_days = 90
 max_records = 5000
 ```
 
-The daemon reads `[miss_log]` only when it starts. After changing any of these
-settings, run `docbank daemon restart`: a running daemon keeps its earlier
-settings, so turning recording on records nothing until the restart.
+The daemon reads `[miss_log]` at startup; run `docbank daemon restart` after
+changing it. `retention_days` accepts 1–365 days and `max_records` accepts
+1–100000 unlabeled records (0 selects the default). Operator-labeled receipts
+are exempt from count pruning but still expire after `retention_days`.
 
-`retention_days` accepts 1–365 days, and `max_records` accepts 1–100000 records,
-whether recording is enabled or disabled. Zero selects the default of 90 days or
-5000 records. Negative values and values above these limits are rejected.
+The CLI, web app, TUI, and daemon-backed MCP (`search_documents`,
+`find_conflicts`, and `answer_question`) report submitted searches that show no
+results. Name and folder matches count as results. Errors, refreshes, saved
+searches, hidden photo searches, bare API calls, and embedded library calls
+create no record.
 
-The CLI, web app, TUI, and daemon-backed MCP report submitted searches that show
-no results, including searches with no documents in scope and web searches with
-advanced syntax or filters. MCP reports empty `search_documents`,
-`find_conflicts`, and `answer_question` searches. The daemon stores receipts
-reported by the client that showed the empty result. Name and folder matches
-count as results. Errors, refreshes, Run again, re-freezes, reranking requests,
-and in-document finds create no record. Running a saved search or opening a
-photo smart set, with or without query text, records nothing. Hidden photo
-searches, bare search API calls, and embedded library calls create no record.
+Not in the latest release yet: manage and export retained receipts with
+`docbank miss-log list`, `label <id>`, `export <file>`, `delete <id>`, and
+`purge`. Management requires the master API credential and stays available when
+recording is disabled. Browser sessions can only submit misses, and MCP has no
+miss-log management tools.
 
-Receipts preserve the query, time, vault, requested and actual modes, profile,
-search options, fence fingerprint or live filters, coverage the client had,
-truncation, degradations, and reranking. They replace explicit asset ID lists
-with an `asset_count` and an order-independent SHA-256 `asset_fingerprint`,
-including in nested filters. They omit document excerpts and source ID lists.
-Requests with a blank query and no filters left after this conversion create no
-record. The request body is capped at 64 KiB, and larger requests are refused. A
-failed write leaves the search usable and logs a fixed diagnostic.
+Labeling marks a retained miss as `missing` (requiring a live `--expected` node
+ID whose current version the daemon pins) or `none_in_vault`. `export` writes
+labeled misses as JSONL (`source_record_id`, `question`, `verdict`, and
+optional `expected`) to a new owner-only local file and prints only counts.
 
-Not in the latest release yet: use `docbank miss-log list`, `label <id>`,
-`delete <id>`, or `purge` to manage records through the daemon. These operations
-require the master API credential. List responses use `Cache-Control: no-store`.
-Browser sessions and MCP have no history management tools. Management remains
-available when recording is disabled. Lists exclude records older than
-`retention_days`, including on idle daemons. Startup and writes prune records by
-age and count. Disabling recording stops new receipts; existing receipts remain
-subject to retention and record limits.
-
-Labeling records the operator's judgment of one retained miss. `missing` means
-the vault holds a document the search should have found; it can name one live
-file, and the daemon pins that file's current content version. `none_in_vault`
-means the vault has no answer and takes no file. A label replaces any earlier
-one, and a receipt without a label is unreviewed. Labeling keeps the receipt's
-ID, time, query, and search context, and does not extend its retention. It
-cannot recreate a deleted, purged, or expired receipt.
-
-Not in the latest release yet: export labeled misses for human review with
-`docbank miss-log export eval <file>` or `docbank miss-log export cards <file>`.
-The CLI pages through retained receipts with the master credential and writes
-the file on its own computer. It stages the file privately and publishes it only
-after every page succeeds. It refuses an existing destination, even one created
-during the export, and a failed or cancelled export leaves nothing behind.
-
-The eval file is a reviewed-example CSV with the columns
-`source_record_id,question,verdict,expected_node_id,expected_content_version_id,scope_fingerprint`.
-The cards file is intake JSONL with `source_record_id`, `question`, `verdict`,
-and an optional `expected` object holding `node_id` and `content_version_id`.
-Both are inputs for review, not runnable evaluation cases or finished cards.
-`scope_fingerprint` is the recorded fence fingerprint, empty when the search
-used live filters. It can match searches over the same documents but cannot
-rebuild the search's scope, so the export never turns it into a replayable scope,
-evidence, or an answer.
-
-`none_in_vault` exports as a reviewed negative with no expected file. `missing`
-exports only when its pinned version is still the file's current live version; a
-newer version is never substituted. The command prints counts of exported
-receipts and of unlabeled receipts, missing expectations, empty questions, and
-unavailable or changed files, never question text. Each page continues after the
-last receipt read, so a deletion during the export hides no other receipt; a
-receipt deleted or expired before its page is read is left out. In the CSV, a
-question or fingerprint that starts with a tab, a carriage return, or, after any
-leading spaces and control characters, `=`, `+`, `-`, or `@` gets a leading
-apostrophe, so spreadsheet applications show it as text instead of running it as
-a formula. JSONL keeps question text unchanged. The file holds private query
-text and stays after its receipts are deleted.
-
-A daemon refuses to list or label receipts written by a newer file format
-version and leaves them on disk until retention removes them or the operator
-deletes them.
-
-The log is excluded from anonymous telemetry, logical backups, portable bundle
-metadata, imports, and federation. Backups carry no miss records, and an
-overwrite restore leaves the target's own records in place. Filesystem snapshots
-and copies of the vault directory can contain them. Deleting records is not
-secure erasure: snapshots and external copies can retain old bytes. Live GET
-filters describe the search at that time; they are not immutable replay scopes.
-An unlabeled miss does not establish that the answer is absent from the vault.
+The log stays out of telemetry, logical backups, and portable bundles. An
+overwrite restore leaves the target's own miss records in place. Filesystem
+snapshots and copies of the vault directory can still retain deleted records.

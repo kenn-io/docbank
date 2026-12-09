@@ -6254,7 +6254,6 @@ func (c *Client) ListMissLog(ctx context.Context, options *ListMissLogRequestOpt
 	queryEncoding := map[string]runtime.QueryEncoding{
 		"before": {Style: "form", Explode: &[]bool{false}[0]},
 		"limit":  {Style: "form", Explode: &[]bool{false}[0]},
-		"offset": {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/miss-log",
@@ -30868,8 +30867,7 @@ type GetMediaTranscriptQuery struct {
 }
 
 type ListMissLogQuery struct {
-	Limit  *int64 `json:"limit,omitempty"`
-	Offset *int64 `json:"offset,omitempty"`
+	Limit *int64 `json:"limit,omitempty"`
 
 	// Before next_before from the previous page
 	Before *string `json:"before,omitempty"`
@@ -33648,6 +33646,8 @@ type MergePersonRequest = api.MergePersonRequest
 type Message = mailbox.Message
 
 type MissLogExpectedDocument = api.MissLogExpectedDocument
+
+type MissLogFilters = api.MissLogFilters
 
 type MissLogLabel = api.MissLogLabel
 

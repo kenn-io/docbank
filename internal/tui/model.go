@@ -362,7 +362,6 @@ func (e *ScreenRetryError) Unwrap() error { return e.Err }
 // arrives, so later requests cannot discard or relabel it.
 type deferredSearchReport struct {
 	receipt             api.MissLogRequest
-	request             api.DocumentSearchRequest
 	requestID, searchID uint64
 	empty               bool
 }
@@ -374,7 +373,6 @@ type deferredSearchReport struct {
 //
 //nolint:recvcheck // intentional Bubble Tea value-model pattern
 type Model struct {
-	fallbackMiss  *api.MissLogRequest
 	reportedDay   string
 	screenRetryAt time.Time
 	ctx           context.Context
@@ -2099,7 +2097,6 @@ func (m Model) startSearch(query string) (Model, tea.Cmd) {
 	m.submittedSearchQuery, m.submittedSearchID = query, m.requestID
 	m.naturalRerankPending = false
 	m.naturalSearchNote = ""
-	m.fallbackMiss = nil
 	return m, tea.Batch(m.startSpinner(), m.loadSearch(query, m.requestID))
 }
 
@@ -2439,12 +2436,9 @@ func (m Model) applySearch(msg searchLoadedMsg) (tea.Model, tea.Cmd) {
 	m.clampSelection()
 	if m.reportSearchID == msg.requestID {
 		m.reportSearchID = 0
-		receipt := api.MissLogRequest{Query: msg.query, RequestedMode: "lexical", ActualMode: "lexical"}
-		if m.fallbackMiss != nil {
-			receipt = *m.fallbackMiss
-		}
-		receipt.Truncated = msg.report.Truncated
-		return m, m.reportSearch("text", len(msg.report.Hits) == 0, receipt)
+		return m, m.reportSearch("text", len(msg.report.Hits) == 0, api.MissLogRequest{
+			Query: msg.query, RequestedMode: naturalLexical, ActualMode: naturalLexical,
+		})
 	}
 	return m, nil
 }
@@ -2456,20 +2450,11 @@ func (m Model) applyNaturalSearchBase(msg naturalSearchBaseLoadedMsg) (tea.Model
 	m.loading = false
 	m.naturalRerankPending = false
 	if msg.err != nil {
-		requestedMode := msg.request.Mode
-		if requestedMode == "" {
-			requestedMode = msg.naturalMode
-		}
 		m.naturalMode = naturalNames
 		m.naturalRerank = false
 		m.naturalResultMode = ""
 		m.naturalSearchNote = "Natural-language search unavailable: " + msg.err.Error() + ". Showing Names and text."
 		m.loading = true
-		report := api.DocumentSearchReport{RequestedMode: requestedMode, ActualMode: naturalLexical, Degradations: []string{m.naturalSearchNote}}
-		receipt := api.DocumentSearchMiss(msg.query, msg.request.Profile, msg.request, report)
-		receipt.Coverage = nil
-		receipt.DocumentCount = nil
-		m.fallbackMiss = &receipt
 		return m, m.loadSearch(msg.query, msg.requestID)
 	}
 	m.applyNaturalRows(msg.query, msg.rows, msg.report.Truncated)
@@ -2490,15 +2475,20 @@ func (m Model) applyNaturalSearchBase(msg naturalSearchBaseLoadedMsg) (tea.Model
 		m.rerankReport = deferredSearchReport{
 			requestID: msg.requestID,
 			searchID:  msg.searchID,
-			request:   msg.request,
-			receipt:   api.DocumentSearchMiss(msg.query, msg.request.Profile, msg.request, msg.report),
-			empty:     len(m.rows) == 0,
+			receipt: api.MissLogRequest{
+				Query: msg.query, RequestedMode: msg.report.RequestedMode,
+				ActualMode: msg.report.ActualMode, Profile: msg.request.Profile,
+			},
+			empty: len(m.rows) == 0,
 		}
 		return m, tea.Batch(earlier, rerank)
 	}
 	if m.reportSearchID == msg.requestID && msg.report.ActualMode != "" {
 		m.reportSearchID = 0
-		return m, m.reportSearch(msg.report.ActualMode, len(m.rows) == 0, api.DocumentSearchMiss(msg.query, msg.request.Profile, msg.request, msg.report))
+		return m, m.reportSearch(msg.report.ActualMode, len(m.rows) == 0, api.MissLogRequest{
+			Query: msg.query, RequestedMode: msg.report.RequestedMode,
+			ActualMode: msg.report.ActualMode, Profile: msg.request.Profile,
+		})
 	}
 	return m, nil
 }
@@ -2507,18 +2497,6 @@ func (m Model) applyNaturalSearchRerank(msg naturalSearchRerankLoadedMsg) (tea.M
 	// A settled rerank reports its accepted search even when a later request superseded it.
 	var report tea.Cmd
 	pending := m.rerankReport
-	if msg.err != nil {
-		pending.receipt.Reranking = map[string]any{"outcome": "failed", "cause": msg.err.Error()}
-	} else if reranking := msg.report.Reranking; reranking != nil {
-		if pending.receipt.Reranking == nil {
-			pending.receipt.Reranking = make(map[string]any)
-		}
-		pending.receipt.Reranking["outcome"] = reranking.Outcome
-		if reranking.Cause != "" {
-			pending.receipt.Reranking["cause"] = reranking.Cause
-		}
-		pending.receipt.Reranking["candidate_count"] = reranking.CandidateCount
-	}
 	if pending.requestID == msg.requestID && pending.searchID == msg.searchID {
 		m.rerankReport = deferredSearchReport{}
 		report = m.reportSearch(pending.receipt.ActualMode, pending.empty, pending.receipt)
@@ -2545,7 +2523,8 @@ func (m Model) applyNaturalSearchRerank(msg naturalSearchRerankLoadedMsg) (tea.M
 		m.applyNaturalRows(m.searchQuery, msg.rows, msg.report.Truncated)
 		m.naturalSearchNote = naturalSearchReportNote(msg.report)
 		if report != nil {
-			receipt := api.DocumentSearchMiss(pending.receipt.Query, pending.receipt.Profile, pending.request, msg.report)
+			receipt := pending.receipt
+			receipt.ActualMode = msg.report.ActualMode
 			report = m.reportSearch(msg.report.ActualMode, len(m.rows) == 0, receipt)
 		}
 	}

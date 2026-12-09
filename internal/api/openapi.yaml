@@ -10406,6 +10406,33 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    MissLogFilters:
+      additionalProperties: false
+      properties:
+        corpus:
+          maxLength: 32
+          type: string
+        mime_type:
+          maxLength: 128
+          type: string
+        syntax:
+          maxLength: 32
+          type: string
+        tag_id:
+          maxLength: 128
+          type: string
+        under_node_id:
+          format: int64
+          minimum: 0
+          type: integer
+        under_path:
+          maxLength: 512
+          type: string
+      type: object
+      x-go-type: api.MissLogFilters
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
     MissLogLabel:
       additionalProperties: false
       properties:
@@ -10476,13 +10503,9 @@ components:
         next_before:
           maxLength: 128
           type: string
-        offset:
-          format: int64
-          type: integer
       required:
         - items
         - limit
-        - offset
       type: object
       x-go-type: api.MissLogPage
       x-go-type-import:
@@ -10499,31 +10522,14 @@ components:
             - hybrid
             - fuzzy
           type: string
-        binding_id:
-          maxLength: 128
-          type: string
-        coverage:
-          additionalProperties: {}
-          maxProperties: 32
-          type: object
         created_at:
           format: date-time
           type: string
-        degradations:
-          items:
-            type: string
-          maxItems: 64
-          type: array
-        document_count:
-          format: int64
-          minimum: 0
-          type: integer
         fence_fingerprint:
           maxLength: 128
           type: string
         filters:
-          additionalProperties: {}
-          type: object
+          $ref: "#/components/schemas/MissLogFilters"
         id:
           type: string
         label:
@@ -10542,26 +10548,12 @@ components:
             - hybrid
             - fuzzy
           type: string
-        reranking:
-          additionalProperties: {}
-          maxProperties: 8
-          type: object
-        truncated:
-          type: boolean
-        vault_uid:
-          type: string
-        version:
-          format: int64
-          type: integer
       required:
-        - version
         - id
         - created_at
-        - vault_uid
         - query
         - requested_mode
         - actual_mode
-        - truncated
       type: object
       x-go-type: api.MissLogReceipt
       x-go-type-import:
@@ -10585,28 +10577,11 @@ components:
             - hybrid
             - fuzzy
           type: string
-        binding_id:
-          maxLength: 128
-          type: string
-        coverage:
-          additionalProperties: {}
-          maxProperties: 32
-          type: object
-        degradations:
-          items:
-            type: string
-          maxItems: 64
-          type: array
-        document_count:
-          format: int64
-          minimum: 0
-          type: integer
         fence_fingerprint:
           maxLength: 128
           type: string
         filters:
-          additionalProperties: {}
-          type: object
+          $ref: "#/components/schemas/MissLogFilters"
         profile:
           maxLength: 128
           type: string
@@ -10621,17 +10596,10 @@ components:
             - hybrid
             - fuzzy
           type: string
-        reranking:
-          additionalProperties: {}
-          maxProperties: 8
-          type: object
-        truncated:
-          type: boolean
       required:
         - query
         - requested_mode
         - actual_mode
-        - truncated
       type: object
       x-go-type: api.MissLogRequest
       x-go-type-import:
@@ -28160,14 +28128,6 @@ paths:
             format: int64
             maximum: 100
             minimum: 1
-            type: integer
-        - explode: false
-          in: query
-          name: offset
-          schema:
-            default: 0
-            format: int64
-            minimum: 0
             type: integer
         - description: next_before from the previous page
           explode: false

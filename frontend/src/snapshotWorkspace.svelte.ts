@@ -73,18 +73,15 @@ export class SnapshotWorkspace {
     if (error) return { type: "failed", cause: error };
     if (status === "ready") {
       void this.refreshRetained();
-      const { text, ...filters } = query;
       return {
         type: "text",
         empty: page?.rows.length === 0,
         receipt: {
-          query: text,
+          query: query.text,
           requested_mode: query.mode,
           actual_mode: page?.query.mode ?? query.mode,
           profile: options.profile,
-          filters,
-          coverage: page?.coverage,
-          truncated: !!page?.next_cursor,
+          filters: { syntax: query.syntax },
         },
       };
     }

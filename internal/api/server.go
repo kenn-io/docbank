@@ -205,9 +205,9 @@ func NewServer(d Deps) *Server {
 	if d.StartedAt.IsZero() {
 		d.StartedAt = time.Now()
 	}
-	if d.MissLog == nil && d.Store != nil {
+	if d.MissLog == nil && d.Store != nil && d.VaultRoot != "" {
 		// The miss log belongs to the server lifetime rather than a request.
-		d.MissLog = NewMissLogService(context.Background(), d.VaultRoot, d.Store.VaultID(), d.Cfg.MissLog, d.Logger)
+		d.MissLog = NewMissLogService(context.Background(), d.VaultRoot, d.Cfg.MissLog, d.Logger)
 	}
 	mux := http.NewServeMux()
 	cfg := newHumaConfig()

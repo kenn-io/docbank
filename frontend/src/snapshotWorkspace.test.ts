@@ -157,7 +157,7 @@ it("shows a retained run instead of enumerating results for a new Tag all", asyn
   expect((await ActionJournal.peek(vaultID))?.action_id).toBe(actionID);
 });
 
-it("returns the search receipt with query filters and coverage", async () => {
+it("returns the compact search receipt on empty runs", async () => {
   const workspace = new SnapshotWorkspace(() => "session", vi.fn(), vi.fn());
   const query = parseQuery(JSON.stringify({ text: "report", filters: { size_min: 20 } }));
   vi.mocked(fetch).mockImplementation(async (input) =>
@@ -175,9 +175,7 @@ it("returns the search receipt with query filters and coverage", async () => {
       query: "report",
       requested_mode: "lexical",
       actual_mode: "lexical",
-      filters: { filters: { size_min: 20 } },
-      coverage: { configuration: "unconfigured" },
-      truncated: false,
+      filters: { syntax: "simple" },
     },
   });
 });

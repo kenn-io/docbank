@@ -15,13 +15,13 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/mcp"
+	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
 
 const (
 	defaultSearchLimit = 50
 	maxSearchLimit     = 1000
-	searchModeLexical  = "lexical"
 )
 
 var (
@@ -233,39 +233,34 @@ var searchCmd = &cobra.Command{
 		if automatic.report != nil {
 			empty = len(automatic.report.Results) == 0 && !slices.ContainsFunc(rep.Hits, func(hit api.SearchHit) bool { return hit.Node.Kind == "dir" })
 		}
-		var coverage api.SearchTextCoverage
-		var coverageErr error
 		defer func() {
 			if retErr == nil {
 				reportSearch(cmd, c, searchType, empty, searchAgent)
 				if empty {
-					filters := api.MissLogReceiptScope(rep)
-					for _, key := range []string{"hits", "limit", "truncated", "fuzzy"} {
-						delete(filters, key)
-					}
 					receipt := api.MissLogRequest{
 						Query:         query,
-						RequestedMode: searchModeLexical,
-						ActualMode:    searchModeLexical,
-						Truncated:     rep.Truncated,
-						Filters:       filters,
+						RequestedMode: "lexical",
+						ActualMode:    "lexical",
+						Filters: &api.MissLogFilters{
+							TagID:       rep.TagID,
+							MIMEType:    rep.MIMEType,
+							UnderPath:   rep.UnderPath,
+							UnderNodeID: rep.UnderNodeID,
+						},
 					}
 					if rep.Fuzzy != nil {
-						receipt.Coverage = map[string]any{"fuzzy": rep.Fuzzy}
+						receipt.RequestedMode = "fuzzy"
 						if rep.Fuzzy.Status != store.FuzzyStatusNotRun {
 							receipt.ActualMode = "fuzzy"
 						}
-						receipt.RequestedMode = "fuzzy"
 					}
-					if automatic.report != nil || automatic.receipt.Query != "" {
-						receipt = automatic.receipt
-						receipt.Truncated = receipt.Truncated || rep.Truncated
-					}
-					if coverageErr == nil && strings.TrimSpace(query) != "" {
-						if receipt.Coverage == nil {
-							receipt.Coverage = make(map[string]any)
-						}
-						receipt.Coverage["text"] = coverage
+					if automatic.report != nil {
+						receipt.RequestedMode = automatic.report.RequestedMode
+						receipt.ActualMode = automatic.report.ActualMode
+						receipt.Profile = automatic.profile
+					} else if automatic.reason != "" {
+						receipt.RequestedMode = "hybrid"
+						receipt.Profile = automatic.profile
 					}
 					c.RecordMiss(cmd.Context(), receipt)
 				}
@@ -279,7 +274,7 @@ var searchCmd = &cobra.Command{
 				coverageOpts.UnderPath = ""
 				coverageOpts.UnderNodeID = rep.UnderNodeID
 			}
-			coverage, coverageErr = c.SearchTextCoverage(cmd.Context(), coverageOpts)
+			coverage, coverageErr := c.SearchTextCoverage(cmd.Context(), coverageOpts)
 			if coverageErr != nil {
 				slog.DebugContext(cmd.Context(), "search text coverage unavailable", "error", coverageErr)
 			}
@@ -488,13 +483,12 @@ func runDocumentSearch(cmd *cobra.Command, c *daemonconn.Connection, query strin
 	if err != nil {
 		return err
 	}
-	searchRequest := api.DocumentSearchRequest{
+	report, err := c.SearchDocuments(cmd.Context(), api.DocumentSearchRequest{
 		AsOf:  options.AsOf,
 		Query: query, Mode: options.Mode, Limit: options.Limit, Profile: options.Profile,
 		BindingID: bindingID, Explain: options.Explain, Rerank: options.Rerank,
 		Fence: api.DocumentSourceFence{VaultUID: info.VaultID, ContentVersionIDs: options.ContentVersionIDs},
-	}
-	report, err := c.SearchDocuments(cmd.Context(), searchRequest)
+	})
 	if err != nil {
 		return err
 	}
@@ -502,7 +496,19 @@ func runDocumentSearch(cmd *cobra.Command, c *daemonconn.Connection, query strin
 		if retErr == nil {
 			reportSearch(cmd, c, report.ActualMode, len(report.Results) == 0, searchAgent)
 			if len(report.Results) == 0 {
-				c.RecordMiss(cmd.Context(), api.DocumentSearchMiss(query, options.Profile, searchRequest, report))
+				var fingerprint string
+				if len(options.ContentVersionIDs) > 0 {
+					fingerprint, _ = processing.SourceFenceFingerprint(processing.SourceFence{
+						VaultUID: info.VaultID, ContentVersionIDs: options.ContentVersionIDs,
+					})
+				}
+				c.RecordMiss(cmd.Context(), api.MissLogRequest{
+					Query:            query,
+					RequestedMode:    report.RequestedMode,
+					ActualMode:       report.ActualMode,
+					Profile:          options.Profile,
+					FenceFingerprint: fingerprint,
+				})
 			}
 		}
 	}()

@@ -72,7 +72,7 @@ func TestAnswerQuestionTermsRecoverLexicalPassage(t *testing.T) {
 	require.NoError(t, fixture.catalog.RecordExtraction(t.Context(), store.ExtractionResult{
 		BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "Lease renewal is 1 March.",
 	}))
-	f := &answerTermsClient{answerFakeClient: &answerFakeClient{fenceVersions: []string{member.VersionID}}, summaries: daemonDocumentClient{Connection: fixture.connection}}
+	f := &answerTermsClient{answerFakeClient: &answerFakeClient{fenceVersions: []string{member.VersionID}}, summaries: daemonDocumentClient{fixture.connection}}
 	embedding := api.DocumentEvidenceReference{Kind: "embedding", VectorSpaceID: strings.Repeat("c", 64), EmbeddingSetID: strings.Repeat("d", 64), InputGenerationID: strings.Repeat("e", 64), InputID: "input-a", InputKind: "rendition_chunk", BuildID: strings.Repeat("a", 64), SourceManifestChecksum: strings.Repeat("f", 64)}
 	f.searchReport = func(req api.DocumentSearchRequest) (api.DocumentSearchReport, error) {
 		if req.Mode == "hybrid" {
@@ -171,7 +171,7 @@ func TestAnswerQuestionTermsMerge(t *testing.T) {
 		{"later question passage is emitted at matching term turn", []int{0, 1, 2}, []int{2}, []int{3}, 3, false, true, 0, []string{"a", "c", "b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &answerTermsClient{answerFakeClient: &answerFakeClient{fenceVersions: versions}, summaries: daemonDocumentClient{Connection: fixture.connection}}
+			f := &answerTermsClient{answerFakeClient: &answerFakeClient{fenceVersions: versions}, summaries: daemonDocumentClient{fixture.connection}}
 			f.searchReport = func(req api.DocumentSearchRequest) (api.DocumentSearchReport, error) {
 				ids := tc.question
 				if req.Query == "first" {
@@ -261,7 +261,7 @@ func TestAnswerQuestionTermsRetainedReceipt(t *testing.T) {
 	leadMember := fixture.addFile(t, "index.txt", "Index")
 	for _, budget := range []int{2048, 4096} {
 		t.Run(strconv.Itoa(budget), func(t *testing.T) {
-			f := &answerTermsClient{answerFakeClient: &answerFakeClient{fenceVersions: []string{member.VersionID, leadMember.VersionID}}, summaries: daemonDocumentClient{Connection: fixture.connection}}
+			f := &answerTermsClient{answerFakeClient: &answerFakeClient{fenceVersions: []string{member.VersionID, leadMember.VersionID}}, summaries: daemonDocumentClient{fixture.connection}}
 			space := strings.Repeat("c", 64)
 			f.searchReport = func(req api.DocumentSearchRequest) (api.DocumentSearchReport, error) {
 				result := api.DocumentSearchResult{NodeID: member.NodeID, ContentVersionID: member.VersionID, Path: "/lease.txt", Excerpt: strings.Repeat("𐐀", 512), Evidence: []api.DocumentEvidenceReference{{Kind: "content_blob"}}}

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -291,7 +290,7 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 			fingerprint, err := processing.SourceFenceFingerprint(processing.SourceFence{VaultUID: fence.VaultUID, ContentVersionIDs: fence.ContentVersionIDs})
 			require.NoError(t, err)
 			var attempts []string
-			var misses []map[string]any
+			var misses []api.MissLogRequest
 			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v1/processing/source-fences/resolve":
@@ -327,11 +326,8 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 					}
 					writeDaemonJSON(t, w, report)
 				case "/api/v1/miss-log":
-					var miss map[string]any
-					if err := json.UnmarshalRead(r.Body, &miss); err != nil {
-						t.Error(err)
-						return
-					}
+					var miss api.MissLogRequest
+					assert.NoError(t, json.UnmarshalRead(r.Body, &miss))
 					misses = append(misses, miss)
 					w.WriteHeader(http.StatusNoContent)
 				default:
@@ -349,7 +345,6 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 				args["binding_id"] = tc.binding
 			}
 			output := exportCall(t, server, "answer_question", args)
-			server.DrainReceipts()
 			require.Equal(t, tc.wantAttempts, attempts)
 			if tc.wantProfile == "" {
 				require.Equal(t, tc.wantFailure, output["code"])
@@ -357,12 +352,7 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 				return
 			}
 			require.Len(t, misses, 1)
-			require.Equal(t, tc.wantProfile, misses[0]["profile"])
-			if tc.wantBinding == "" {
-				require.Empty(t, misses[0]["binding_id"])
-			} else {
-				require.Equal(t, tc.wantBinding, misses[0]["binding_id"])
-			}
+			require.Equal(t, tc.wantProfile, misses[0].Profile)
 			receipt := schemaMap(t, output["receipt"])
 			profile := schemaMap(t, receipt["profile"])
 			require.Equal(t, tc.wantProfile, profile["name"])
@@ -381,9 +371,6 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 			}
 			if tc.wantFailure != "" {
 				require.Equal(t, tc.wantFailure, output["semantic_failure"])
-				require.Equal(t, "hybrid", misses[0]["requested_mode"])
-				require.Equal(t, "lexical", misses[0]["actual_mode"])
-				require.Contains(t, misses[0]["degradations"], tc.wantFailure)
 			}
 		})
 	}
@@ -602,87 +589,5 @@ func TestSearchRerankRelevanceFollowsDemotedResults(t *testing.T) {
 		rel, ok := got["rerank_relevance"].(float64)
 		require.True(t, ok, "demoted hit %d must preserve numeric rerank_relevance", i)
 		require.InDelta(t, expectedScores[i], rel, 1e-9)
-	}
-}
-
-func TestAnswerQuestionRecordsOnlyFinalEmptyOutcome(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		cancelDuring string
-		stallReceipt bool
-		wantMiss     bool
-	}{
-		{name: "receipt keeps page coverage", wantMiss: true},
-		{name: "response does not wait for a stalled receipt", stallReceipt: true, wantMiss: true},
-		{name: "caller gives up during page coverage", cancelDuring: "/api/v1/coverage"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			fence := api.ResolvedDocumentSourceFence{VaultUID: testVaultID, ContentVersionIDs: []string{testVersionID}}
-			fingerprint, err := processing.SourceFenceFingerprint(processing.SourceFence{VaultUID: fence.VaultUID, ContentVersionIDs: fence.ContentVersionIDs})
-			require.NoError(t, err)
-			var requests []string
-			var miss []byte
-			stalled := make(chan struct{})
-			release := sync.OnceFunc(func() { close(stalled) })
-			defer release()
-			ctx, responses := countResponses(ctx)
-			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests = append(requests, r.URL.Path)
-				if r.URL.Path == tc.cancelDuring {
-					cancel()
-				}
-				switch r.URL.Path {
-				case "/api/v1/processing/source-fences/resolve":
-					writeDaemonJSON(t, w, api.DocumentSourceFenceResolution{Fence: fence, FenceFingerprint: fingerprint, ObservedScopeCount: 1})
-				case "/api/v1/processing/profiles":
-					writeDaemonJSON(t, w, []api.ProcessingProfileSummary{{Name: "z", Fingerprint: strings.Repeat("b", 64)}})
-				case "/api/v1/search":
-					writeDaemonJSON(t, w, api.DocumentSearchReport{RequestedMode: "lexical", ActualMode: "lexical",
-						Coverage: api.DocumentSearchCoverage{State: "complete", ScopedDocuments: 1, CompleteDocuments: 1}})
-				case "/api/v1/coverage":
-					writeDaemonJSON(t, w, api.CoverageReport{VaultUID: testVaultID, PageCoverage: "partial",
-						PagesWithoutText: []api.PageTextGap{{ContentVersionID: testVersionID, Pages: []int{2, 3}}}})
-				case "/api/v1/miss-log":
-					var buf bytes.Buffer
-					_, _ = buf.ReadFrom(r.Body)
-					miss = buf.Bytes()
-					if tc.stallReceipt {
-						<-stalled
-					}
-					w.WriteHeader(http.StatusNoContent)
-				default:
-					t.Errorf("unexpected request: %s", r.URL.Path)
-					http.NotFound(w, r)
-				}
-			}))
-			defer daemon.Close()
-
-			lease := exportTestLease(t, daemon.URL)
-			result, err := invokeReadTool(ctx, lease, "answer_question", map[string]any{"question": "synthetic question"})
-			release()
-			lease.receipts.Wait()
-			if !tc.wantMiss {
-				require.True(t, err != nil || result.IsError, "a failed answer must not succeed")
-				require.NotContains(t, requests, "/api/v1/miss-log")
-				return
-			}
-			require.NoError(t, err)
-			require.False(t, result.IsError, result)
-			require.EqualValues(t, len(requests), responses.Load())
-			output := structuredMap(t, result.StructuredContent)
-			require.Contains(t, output["coverage_reasons"], "pages_without_text")
-			require.Equal(t, "/api/v1/miss-log", requests[len(requests)-1])
-			require.Contains(t, requests, "/api/v1/coverage")
-			var receipt map[string]any
-			require.NoError(t, json.Unmarshal(miss, &receipt))
-			coverage := schemaMap(t, receipt["coverage"])
-			require.InDelta(t, 1, coverage["pdfs_without_text"], 0)
-			require.InDelta(t, 2, coverage["pages_without_text"], 0)
-			require.Equal(t, true, coverage["page_coverage_partial"])
-			require.Equal(t, false, coverage["page_coverage_unavailable"])
-			require.NotContains(t, string(miss), testVersionID)
-		})
 	}
 }

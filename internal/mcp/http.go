@@ -734,7 +734,6 @@ func ServeHTTP(ctx context.Context, server *Server, address string, options HTTP
 		return err
 	}
 	defer func() { _ = listener.Close() }()
-	defer server.DrainReceipts() // After the drain below, so no call adds one.
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- httpServer.Serve(listener) }()
 	select {

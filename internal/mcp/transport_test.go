@@ -24,7 +24,6 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/filepublish"
 	"go.kenn.io/docbank/internal/store"
@@ -1023,66 +1022,4 @@ func TestFixedConnectionHTTPRejectsEqualKeyBeforeBinding(t *testing.T) {
 	assert.NotContains(t, err.Error(), testMCPBearer)
 	_, err = server.daemon.acquire(t.Context())
 	require.ErrorIs(t, err, errDaemonCredentialReuse, "future acquisitions keep the fixed client's exclusion")
-}
-
-func TestStdioDrainsMissReceiptsBeforeReturning(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		entered, stalled := make(chan struct{}), make(chan struct{})
-		daemon := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/api/v1/processing/profiles":
-				writeReadToolProfiles(t, w)
-			case "/api/v1/search":
-				writeDaemonJSON(t, w, api.DocumentSearchReport{RequestedMode: "lexical", ActualMode: "lexical",
-					Coverage: api.DocumentSearchCoverage{State: "unknown"}, Degradations: []string{}, Results: []api.DocumentSearchResult{}})
-			case "/api/v1/miss-log":
-				close(entered)
-				<-stalled
-				w.WriteHeader(http.StatusNoContent)
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		defaultTransport := http.DefaultTransport
-		http.DefaultTransport = daemon.Client().Transport
-		t.Cleanup(func() { http.DefaultTransport = defaultTransport })
-		release := sync.OnceFunc(func() { close(stalled) })
-		t.Cleanup(release) // Before the daemon closes.
-		lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-			return daemonconn.New(daemon.URL, ""), nil
-		}, func(*daemonconn.Connection) error { return nil })
-		server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
-		request := requestFor("tools/call", map[string]any{"name": "search_documents", "arguments": map[string]any{
-			"query": "synthetic", "mode": "lexical", "profile": "local", "filters": map[string]any{}}})
-		input, clientWriter := io.Pipe()
-		clientReader, output := io.Pipe()
-		t.Cleanup(func() {
-			_ = clientWriter.Close()
-			_ = clientReader.Close()
-		})
-		ctx, responses := countResponses(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- ServeStdio(ctx, server, input, output, nil) }()
-		_, err := clientWriter.Write(append(request, '\n'))
-		require.NoError(t, err)
-		frame, err := bufio.NewReader(clientReader).ReadBytes('\n')
-		require.NoError(t, err)
-		require.Contains(t, string(frame), `"result"`)
-		require.NoError(t, clientWriter.Close())
-
-		synctest.Wait()
-		select {
-		case <-entered:
-		default:
-			t.Fatal("the receipt never reached the daemon")
-		}
-		select {
-		case err := <-done:
-			t.Fatalf("stdio returned while its receipt was in flight: %v", err)
-		default:
-		}
-		release()
-		require.NoError(t, <-done)
-		require.EqualValues(t, 3, responses.Load(), "profiles, search, and the receipt were answered")
-	})
 }

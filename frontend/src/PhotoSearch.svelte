@@ -49,20 +49,16 @@
       if (!explicit || !outcome) return;
       if (!text && !Object.values(submitted.filters).some(isFilterSet)) return;
       if (outcome.accepted) {
-        const fallbackReason = photos.fallbackReason;
-        const actualMode = fallbackReason ? "lexical" : ran.mode;
-        const searchType = actualMode === "lexical" ? "text" : actualMode;
-        if (text) reportSearch(session, searchType, outcome.empty);
+        const actualMode = photos.fallbackReason ? "lexical" : ran.mode;
+        if (text)
+          reportSearch(session, actualMode === "lexical" ? "text" : actualMode, outcome.empty);
         if (outcome.empty && !hidden) {
           void recordMiss(
             {
               query: text,
               requested_mode: ran.mode,
               actual_mode: actualMode,
-              filters: { ...ran.filters, syntax: ran.syntax, corpus: "photos", hidden },
-              degradations: fallbackReason ? [fallbackReason] : [],
-              coverage: { coverage_incomplete: photos.coverageIncomplete },
-              truncated: photos.truncated,
+              filters: { corpus: "photos", syntax: ran.syntax },
             },
             { session, signal: AbortSignal.timeout(1000) },
           ).catch(() => {});

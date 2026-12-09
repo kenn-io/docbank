@@ -2774,23 +2774,16 @@
             : "";
       loading = false;
       searchPending = false;
-      const receiptFor = (report: DocumentSearchReport): generated.MissLogRequest => ({
-        query,
-        profile: profile.name,
-        ...(baseRequest.binding_id ? { binding_id: baseRequest.binding_id } : {}),
-        requested_mode: report.requested_mode as generated.MissLogRequestRequestedMode,
-        actual_mode: report.actual_mode as generated.MissLogRequestActualMode,
-        ...(requestedTagID ? { filters: { tag_id: requestedTagID } } : {}),
-        document_count: report.coverage.scoped_documents,
-        coverage: { ...report.coverage },
-        truncated: report.truncated || nameReport.truncated,
-        degradations: report.degradations,
-        ...(report.reranking ? { reranking: { ...report.reranking } } : {}),
-      });
       // The base results are accepted, so the search counts however reranking ends.
       let outcome: { type: string; empty: boolean; receipt: generated.MissLogRequest } = {
         type: baseReport.actual_mode,
-        receipt: receiptFor(baseReport),
+        receipt: {
+          query,
+          profile: profile.name,
+          requested_mode: baseReport.requested_mode as generated.MissLogRequestRequestedMode,
+          actual_mode: baseReport.actual_mode as generated.MissLogRequestActualMode,
+          ...(requestedTagID ? { filters: { tag_id: requestedTagID } } : {}),
+        },
         empty: baseRows.length === 0 && nameRows.length === 0,
       };
       if (baseReport.results.length === 0 || !naturalSearchRerank(profile, mode, naturalRerank))
@@ -2810,7 +2803,6 @@
           !naturalRerank
         )
           return outcome;
-        if (reranked.reranking) outcome.receipt.reranking = { ...reranked.reranking };
         if (reranked.reranking?.outcome !== "applied") {
           naturalSearchNote = rerankingNote(
             reranked.reranking?.outcome ?? "failed",
@@ -2847,15 +2839,16 @@
         naturalSearchNote = rerankingNote("applied");
         outcome = {
           type: reranked.actual_mode,
-          receipt: receiptFor(reranked),
+          receipt: {
+            query,
+            profile: profile.name,
+            requested_mode: reranked.requested_mode as generated.MissLogRequestRequestedMode,
+            actual_mode: reranked.actual_mode as generated.MissLogRequestActualMode,
+            ...(requestedTagID ? { filters: { tag_id: requestedTagID } } : {}),
+          },
           empty: rerankedRows.length === 0 && nameRows.length === 0,
         };
       } catch (cause) {
-        outcome.receipt.reranking = {
-          outcome: "failed",
-          candidate_count: 0,
-          cause: cause instanceof Error ? cause.message : String(cause),
-        };
         if (cause instanceof APIError && cause.status === 401) {
           handleFailure(cause);
           return;
@@ -2885,7 +2878,6 @@
         naturalRerank = false;
         naturalRerankPending = false;
         try {
-          const mapped = naturalSearchRequest(mode, profile);
           const outcome = await runLegacySearch(
             query,
             requestedTagID,
@@ -2895,12 +2887,9 @@
             session,
             controller.signal,
             note,
-            mapped?.mode ?? "lexical",
+            naturalSearchRequest(mode, profile)?.mode ?? "lexical",
           );
-          if (outcome) {
-            outcome.receipt.profile = profile.name;
-            outcome.receipt.binding_id = mapped?.binding_id;
-          }
+          if (outcome) outcome.receipt.profile = profile.name;
           accepted = !!outcome;
           if (accepted && request === generation && requestedSort) applyResultSort(requestedSort);
           return outcome;
@@ -2978,9 +2967,7 @@
         query,
         requested_mode: requestedMode,
         actual_mode: "lexical",
-        ...(note ? { degradations: [note] } : {}),
         ...(requestedTagID ? { filters: { tag_id: requestedTagID } } : {}),
-        truncated: report.truncated,
       },
     };
   }

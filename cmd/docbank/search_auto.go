@@ -24,7 +24,7 @@ const (
 // not attempted. err keeps a failure that has no stable daemon problem code.
 type automaticSearchOutcome struct {
 	report  *api.DocumentSearchReport
-	receipt api.MissLogRequest
+	profile string
 	reason  string
 	err     error
 }
@@ -51,16 +51,7 @@ func tryAutomaticSearch(ctx context.Context, c *daemonconn.Connection, query str
 		if code, _ := daemonconn.ProblemCode(err); code == "processing_unavailable" {
 			return automaticSearchOutcome{}, nil
 		}
-		outcome, fallbackErr := automaticSearchFallback(ctx, err)
-		if fallbackErr == nil && outcome.reason != "" {
-			outcome.receipt = api.MissLogRequest{
-				Query:         query,
-				RequestedMode: "hybrid",
-				ActualMode:    searchModeLexical,
-				Degradations:  []string{outcome.reason},
-			}
-		}
-		return outcome, fallbackErr
+		return automaticSearchFallback(ctx, err)
 	}
 	candidates := daemonconn.AutomaticSearchCandidates(*profiles)
 	if len(candidates) == 0 {
@@ -69,28 +60,17 @@ func tryAutomaticSearch(ctx context.Context, c *daemonconn.Connection, query str
 	var first automaticSearchOutcome
 	var lastErr error
 	for _, candidate := range candidates {
-		request := api.DocumentSearchRequest{
-			Query: query, Mode: "hybrid", AsOf: asOf, Profile: candidate.Profile,
-			BindingID: candidate.Binding, Limit: limit, Scope: &api.DocumentSearchScope{Kind: "all_live"},
-		}
-		report, searchErr := c.SearchDocuments(ctx, request)
+		report, searchErr := c.SearchDocuments(ctx, api.DocumentSearchRequest{Query: query, Mode: "hybrid",
+			AsOf: asOf, Profile: candidate.Profile, BindingID: candidate.Binding, Limit: limit, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 		if searchErr == nil {
-			receipt := api.DocumentSearchMiss(query, candidate.Profile, request, report)
-			return automaticSearchOutcome{report: &report, receipt: receipt}, nil
+			return automaticSearchOutcome{report: &report, profile: candidate.Profile}, nil
 		}
 		lastErr = searchErr
 		outcome, err := automaticSearchFallback(ctx, searchErr)
 		if err != nil {
 			return automaticSearchOutcome{}, err
 		}
-		outcome.receipt = api.MissLogRequest{
-			Query:         query,
-			RequestedMode: "hybrid",
-			ActualMode:    searchModeLexical,
-			Profile:       candidate.Profile,
-			BindingID:     candidate.Binding,
-			Degradations:  []string{outcome.reason},
-		}
+		outcome.profile = candidate.Profile
 		if first.reason == "" {
 			first = outcome
 		}

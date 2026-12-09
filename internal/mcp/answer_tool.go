@@ -107,9 +107,7 @@ type answerClient interface {
 type answerReadSession func(context.Context, func(context.Context, answerClient) error) error
 
 func daemonAnswerSession(lease *daemonLease) answerReadSession {
-	return daemonClientSession(lease, func(c *daemonconn.Connection) answerClient {
-		return daemonDocumentClient{Connection: c, lease: lease}
-	})
+	return daemonClientSession(lease, func(c *daemonconn.Connection) answerClient { return daemonDocumentClient{c} })
 }
 
 func (c daemonDocumentClient) GetPDFPageCoverage(ctx context.Context, fence api.DocumentSourceFence) (api.CoverageReport, error) {
@@ -200,8 +198,6 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		documents    []api.DocumentSummary
 		pageCoverage api.CoverageReport
 	}
-	// Only a daemon-backed answer records a miss, and only once its empty
-	// outcome is final.
 	var daemon daemonDocumentClient
 	result, err := documentRead(ctx, session, func(ctx context.Context, c answerClient) (response, error) {
 		filters := input.Filters
@@ -446,26 +442,17 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		}
 		if envelope <= maxToolResponseBytes-(4<<10) {
 			if daemon.Connection != nil && len(result.hits) == 0 {
-				receipt := api.DocumentSearchMiss(input.Question, result.profile.Name, api.DocumentSearchRequest{
-					BindingID: result.binding,
-					Fence:     api.DocumentSourceFence{VaultUID: result.fence.Fence.VaultUID, ContentVersionIDs: result.fence.Fence.ContentVersionIDs},
-				}, result.report)
-				receipt.Truncated = receipt.Truncated || result.truncated
+				requestedMode := result.report.RequestedMode
 				if result.failure != "" {
-					receipt.RequestedMode, receipt.Degradations = "hybrid", slices.Concat(receipt.Degradations, []string{result.failure})
+					requestedMode = "hybrid"
 				}
-				if result.executed {
-					// Keep the answer's page coverage as counts, without source IDs.
-					pages := 0
-					for _, gap := range result.pageCoverage.PagesWithoutText {
-						pages += len(gap.Pages)
-					}
-					receipt.Coverage["pdfs_without_text"] = len(result.pageCoverage.PagesWithoutText)
-					receipt.Coverage["pages_without_text"] = pages
-					receipt.Coverage["page_coverage_unavailable"] = result.pageCoverage.PageCoverageUnavailable
-					receipt.Coverage["page_coverage_partial"] = result.pageCoverage.PageCoverage == "partial"
-				}
-				daemon.recordMiss(ctx, receipt)
+				daemon.RecordMiss(ctx, api.MissLogRequest{
+					Query:            input.Question,
+					RequestedMode:    requestedMode,
+					ActualMode:       result.report.ActualMode,
+					Profile:          result.profile.Name,
+					FenceFingerprint: result.fence.FenceFingerprint,
+				})
 			}
 			return out, links, nil
 		}

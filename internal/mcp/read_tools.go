@@ -535,9 +535,14 @@ func searchDocuments(
 			}
 		}
 		result.report.RequestedMode, result.profile = input.Mode, attempt.profile.Name
-		// Record the page the caller sees, after profile fallback and its guidance.
 		if daemon, ok := c.(daemonDocumentClient); ok && len(result.report.Results) == 0 {
-			daemon.recordMiss(ctx, api.DocumentSearchMiss(input.Query, result.request.Profile, result.request, result.report))
+			daemon.RecordMiss(ctx, api.MissLogRequest{
+				Query:            input.Query,
+				RequestedMode:    result.report.RequestedMode,
+				ActualMode:       result.report.ActualMode,
+				Profile:          result.profile,
+				FenceFingerprint: result.resolution.FenceFingerprint,
+			})
 		}
 		return result, nil
 	})
@@ -577,7 +582,6 @@ func searchDocuments(
 type documentSearchResponse struct {
 	problem    *searchProfileError
 	profile    string
-	request    api.DocumentSearchRequest
 	resolution api.DocumentSourceFenceResolution
 	vaultID    string
 	report     api.DocumentSearchReport
@@ -609,13 +613,13 @@ func runDocumentSearch(ctx context.Context, c documentClient, input searchDocume
 		return documentSearchResponse{}, callErr
 	}
 	if len(report.Results) == 0 {
-		return documentSearchResponse{request: request, resolution: resolution, vaultID: resolution.Fence.VaultUID, report: report, documents: []api.DocumentSummary{}}, nil
+		return documentSearchResponse{resolution: resolution, vaultID: resolution.Fence.VaultUID, report: report, documents: []api.DocumentSummary{}}, nil
 	}
 	documents, callErr := resolveSearchSummaries(ctx, c, report.Results)
 	if callErr != nil {
 		return documentSearchResponse{}, callErr
 	}
-	return documentSearchResponse{request: request, resolution: resolution, vaultID: report.Results[0].VaultUID, report: report, documents: documents}, nil
+	return documentSearchResponse{resolution: resolution, vaultID: report.Results[0].VaultUID, report: report, documents: documents}, nil
 }
 
 func encodeSearchEvidenceIDs(evidence []api.DocumentEvidenceReference) ([]string, error) {

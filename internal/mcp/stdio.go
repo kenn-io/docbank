@@ -48,7 +48,6 @@ func ServeStdio(
 	defer func() {
 		stop()
 		_ = connection.Close()
-		server.DrainReceipts()
 	}()
 	err := server.Run(ctx, connection)
 	switch {

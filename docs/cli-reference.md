@@ -2450,30 +2450,24 @@ background-spawned daemons, and `docbank mcp` diagnostics.
 
 ## Private search misses
 
-Enable recording with `[miss_log] enabled = true` in `config.toml`. Submitted
-empty searches from the CLI, web app, TUI, and daemon-backed MCP can be
-recorded. Recording is off by default and stores private query text that the
-daemon's operator can inspect and delete. The daemon reads `[miss_log]` only at
-startup, so run `docbank daemon restart` after changing it.
+Enable recording with `[miss_log] enabled = true` in `config.toml` and run
+`docbank daemon restart`. Submitted empty searches from the CLI, web app, TUI,
+and daemon-backed MCP are stored as private receipts under `miss-log/`.
 
 Not in the latest release yet.
 
 ```sh
-docbank miss-log list --limit 20 --offset 0
+docbank miss-log list --limit 20
 docbank miss-log label <record-id> --verdict missing --expected 42
 docbank miss-log label <record-id> --verdict none_in_vault
-docbank miss-log export eval ./reviewed-misses.csv
-docbank miss-log export cards ./card-intake.jsonl
+docbank miss-log export ./reviewed-misses.jsonl
 docbank miss-log delete <record-id>
 docbank miss-log purge
 ```
 
-`list` prints JSON. `label` records whether the vault held an answer: `missing`
-means it did (optionally naming the expected file's node ID, whose current
-version the daemon pins), and `none_in_vault` means it did not. A new label
-replaces the previous one and prints the stored label as JSON. `export` writes
-labeled misses to a new owner-only local file and prints only counts; it never
-overwrites an existing file. Management uses the master daemon credential and
-works even when recording is off. See the
-[configuration reference](configuration.md#private-search-miss-log) for
-retention, shared-daemon privacy, and backup exclusions.
+`list` prints JSON and accepts `--before <cursor>` to page older records.
+`label` marks a receipt as `missing` (requiring `--expected <node-id>`, whose
+current content version the daemon pins) or `none_in_vault`. `export` writes
+labeled receipts to a new owner-only JSONL file and prints only counts.
+Management uses the master daemon credential and works even when recording is
+off. See [Configuration](configuration.md#private-search-miss-log).
