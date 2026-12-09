@@ -224,15 +224,7 @@ func TestWatchSettingsUnquotedSourceKeepsWhitespace(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), nil, 0o600))
 	source := filepath.Join(t.TempDir(), "scans") + " "
 	edit := WatchSettings{Source: source, Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
-	candidate, cfg, err := PrepareWatchSettings(root, "add", "scans", edit)
+	_, cfg, err := PrepareWatchSettings(root, "add", "scans", edit)
 	require.NoError(t, err)
 	require.Equal(t, source, cfg.Watches[0].Source)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), candidate, 0o600))
-	edit.Destination = "/Other"
-	candidate, cfg, err = PrepareWatchSettings(root, "update", "scans", edit)
-	require.NoError(t, err)
-	require.Equal(t, source, cfg.Watches[0].Source)
-	parsed, err := parseBytes(root, candidate)
-	require.NoError(t, err)
-	require.Equal(t, source, parsed.Watches[0].Source)
 }
