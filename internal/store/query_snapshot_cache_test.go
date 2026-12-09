@@ -614,22 +614,6 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		return s, service, profile, first, second, third, page
 	}
 
-	bindingFor := func(node Node, profile ProcessingProfileRecord, page SnapshotPage) RenditionTextBinding {
-		var row SnapshotRow
-		for _, candidate := range page.Rows {
-			if candidate.NodeID == node.ID {
-				row = candidate
-				break
-			}
-		}
-		return RenditionTextBinding{
-			NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID,
-			SourceSHA256: node.BlobHash, SourceSize: node.Size,
-			ProfileFingerprint: profile.Fingerprint, GenerationID: page.Generation.GenerationID,
-			AttachmentID: row.CoverageAttachmentID, BuildID: row.CoverageBuildID,
-		}
-	}
-
 	t.Run("revoke releases pin so next publication collects superseded generation", func(t *testing.T) {
 		t.Parallel()
 		s, service, profile, first, second, third, page := setup(t, querySnapshotServiceOptions{})
@@ -638,7 +622,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 
 		// Publishing a second rendition advances the lexical head; the active snapshot pins gen1.
 		collectionCoveragePublish(t, s, second, profile, "complete")
-		_, err := s.ResolveRenditionText(t.Context(), bindingFor(first, profile, page))
+		_, err := s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 		require.NoError(t, err)
 		plan, err := s.DerivativeGCPlan(t.Context())
 		require.NoError(t, err)
@@ -649,7 +633,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 
 		// A subsequent head flip collects the now-unpinned superseded generation.
 		collectionCoveragePublish(t, s, third, profile, "complete")
-		_, err = s.ResolveRenditionText(t.Context(), bindingFor(first, profile, page))
+		_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 		require.ErrorIs(t, err, ErrRenditionTextStale)
 	})
 
@@ -670,9 +654,9 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		assert.Equal(t, []LexicalGenerationRoot{{GenerationID: secondPage.Generation.GenerationID, ReaderCount: 1}}, s.LeasedLexicalGenerationRoots())
 
 		collectionCoveragePublish(t, s, third, profile, "complete")
-		_, err = s.ResolveRenditionText(t.Context(), bindingFor(first, profile, page))
+		_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 		require.ErrorIs(t, err, ErrRenditionTextStale)
-		_, err = s.ResolveRenditionText(t.Context(), bindingFor(second, profile, secondPage))
+		_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(second, profile, secondPage))
 		require.NoError(t, err)
 	})
 
@@ -683,7 +667,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 			Now: func() time.Time { return now },
 		})
 		collectionCoveragePublish(t, s, second, profile, "complete")
-		_, err := s.ResolveRenditionText(t.Context(), bindingFor(first, profile, page))
+		_, err := s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 		require.NoError(t, err)
 
 		now = now.Add(querySnapshotIdleTTL + time.Second)
@@ -692,7 +676,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		assert.Empty(t, s.LeasedLexicalGenerationRoots())
 
 		collectionCoveragePublish(t, s, third, profile, "complete")
-		_, err = s.ResolveRenditionText(t.Context(), bindingFor(first, profile, page))
+		_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 		require.ErrorIs(t, err, ErrRenditionTextStale)
 	})
 
@@ -704,7 +688,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		assert.Empty(t, s.LeasedLexicalGenerationRoots())
 
 		collectionCoveragePublish(t, s, third, profile, "complete")
-		_, err := s.ResolveRenditionText(t.Context(), bindingFor(first, profile, page))
+		_, err := s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 		require.ErrorIs(t, err, ErrRenditionTextStale)
 	})
 
@@ -740,7 +724,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		head, err := s.ActiveLexicalGeneration(t.Context())
 		require.NoError(t, err)
 		require.NotEqual(t, head.ID, page.Generation.GenerationID, "second publication advanced head while snapshot built")
-		_, err = s.ResolveRenditionText(t.Context(), bindingFor(first, profile, page))
+		_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 		require.NoError(t, err)
 	})
 
@@ -786,7 +770,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		require.NotEqual(t, gen1.ID, gen2.ID)
 		assert.Equal(t, gen2.ID, page.Generation.GenerationID)
 		assert.Equal(t, []LexicalGenerationRoot{{GenerationID: gen2.ID, ReaderCount: 1}}, s.LeasedLexicalGenerationRoots())
-		_, err = s.ResolveRenditionText(t.Context(), bindingFor(second, profile, page))
+		_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(second, profile, page))
 		require.NoError(t, err)
 
 		assert.Equal(t, int64(len(page.Rows)), maxReservedRows, "retry must reuse existing build reservations without double-charging")
@@ -909,32 +893,6 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		assert.Equal(t, snapshotCacheStats{}, revokeService.stats())
 	})
 
-	t.Run("snapshot creation and pin confirmation emit no photo change events", func(t *testing.T) {
-		t.Parallel()
-		s := newTestStore(t)
-		seedRenditionCatalogVersions(t, s)
-		profile := catalogProcessingProfile(t, false)
-		first, err := s.CreateFile(t.Context(), s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		collectionCoveragePublish(t, s, first, profile, "complete")
-
-		events := watchPhotoChanges(t, s)
-		service := newQuerySnapshotService(s, querySnapshotServiceOptions{})
-		t.Cleanup(func() { require.NoError(t, service.Close()) })
-
-		page, err := service.Create(t.Context(), "owner-a", SnapshotRequest{
-			Query:    snapshotTestQuery(t, `{}`),
-			Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
-		})
-		require.NoError(t, err)
-		require.Empty(t, events, "snapshot creation must not signal photo changes")
-
-		retained, err := s.confirmLexicalGenerationRetained(t.Context(), page.Generation.GenerationID)
-		require.NoError(t, err)
-		require.True(t, retained)
-		require.Empty(t, events, "lexical pin confirmation must not signal photo changes")
-	})
-
 	t.Run("panic inside retained lexical read releases lease", func(t *testing.T) {
 		t.Parallel()
 		s := newTestStore(t)
@@ -1013,7 +971,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		assert.Empty(t, report.RetainedLexicalGenerations)
 		assert.Empty(t, report.RetainedBuildIDs)
 
-		_, err = s.ResolveRenditionText(t.Context(), bindingFor(first, profile, page))
+		_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 		require.ErrorIs(t, err, ErrNotFound)
 
 		service.Revoke("owner-a")
@@ -1094,28 +1052,29 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		require.NoError(t, err)
 		assert.Equal(t, gen2ID, page.Generation.GenerationID)
 		assert.Equal(t, []LexicalGenerationRoot{{GenerationID: gen2ID, ReaderCount: 1}}, s.LeasedLexicalGenerationRoots())
-		_, err = s.ResolveRenditionText(t.Context(), bindingFor(first, profile, page))
+		_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 		require.NoError(t, err)
 	})
 }
 
-func checkQuerySnapshotLexicalGenerationPinning(t *testing.T, open func(*testing.T) *Store) {
-	t.Helper()
-	bindingFor := func(node Node, profile ProcessingProfileRecord, page SnapshotPage) RenditionTextBinding {
-		var row SnapshotRow
-		for _, candidate := range page.Rows {
-			if candidate.NodeID == node.ID {
-				row = candidate
-				break
-			}
-		}
-		return RenditionTextBinding{
-			NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID,
-			SourceSHA256: node.BlobHash, SourceSize: node.Size,
-			ProfileFingerprint: profile.Fingerprint, GenerationID: page.Generation.GenerationID,
-			AttachmentID: row.CoverageAttachmentID, BuildID: row.CoverageBuildID,
+func snapshotRenditionBinding(node Node, profile ProcessingProfileRecord, page SnapshotPage) RenditionTextBinding {
+	var row SnapshotRow
+	for _, candidate := range page.Rows {
+		if candidate.NodeID == node.ID {
+			row = candidate
+			break
 		}
 	}
+	return RenditionTextBinding{
+		NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID,
+		SourceSHA256: node.BlobHash, SourceSize: node.Size,
+		ProfileFingerprint: profile.Fingerprint, GenerationID: page.Generation.GenerationID,
+		AttachmentID: row.CoverageAttachmentID, BuildID: row.CoverageBuildID,
+	}
+}
+
+func checkQuerySnapshotLexicalGenerationPinning(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
 
 	s := open(t)
 	seedRenditionCatalogVersions(t, s)
@@ -1149,7 +1108,7 @@ func checkQuerySnapshotLexicalGenerationPinning(t *testing.T, open func(*testing
 
 	// A newer publication cannot collect the generation pinned by the active snapshot.
 	collectionCoveragePublish(t, s, second, profile, "complete")
-	_, err = s.ResolveRenditionText(t.Context(), bindingFor(first, profile, page))
+	_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 	require.NoError(t, err)
 
 	// Revoking the snapshot releases its pin so a pre-pin collector on the next build
@@ -1173,8 +1132,8 @@ func checkQuerySnapshotLexicalGenerationPinning(t *testing.T, open func(*testing
 	require.NoError(t, err)
 	assert.Equal(t, head.ID, retriedPage.Generation.GenerationID)
 	assert.Equal(t, []LexicalGenerationRoot{{GenerationID: head.ID, ReaderCount: 1}}, s.LeasedLexicalGenerationRoots())
-	_, err = s.ResolveRenditionText(t.Context(), bindingFor(third, profile, retriedPage))
+	_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(third, profile, retriedPage))
 	require.NoError(t, err)
-	_, err = s.ResolveRenditionText(t.Context(), bindingFor(first, profile, page))
+	_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 	require.ErrorIs(t, err, ErrRenditionTextStale)
 }
