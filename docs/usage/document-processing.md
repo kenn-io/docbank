@@ -243,7 +243,10 @@ extra decimal precision (such as LibreOffice A4 exports) pass admission.
 Table borders, underlines and horizontal rules drawn as thin horizontal or
 vertical lines or bars no longer need a whole-page mask, so you can mask single
 words in LibreOffice and LaTeX documents with tables, in browser PDFs with
-tables, and in email PDFs that Docbank renders.
+tables, and in email PDFs that Docbank renders. Opaque-white background
+rectangles that change zero rendered pixels (such as browser table fills printed
+without background graphics or white page fills) also no longer need a
+whole-page mask; visible shaded cells still do.
 
 The entire PDF must fit within 64 MiB and 16 pages. Retained evidence is capped
 at 8 MiB and the full result at 15 MiB. Preparation work has a 60-second request
