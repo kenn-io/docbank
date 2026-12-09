@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -29,11 +28,11 @@ func TestCardsCheckReportsSourceChange(t *testing.T) {
 	source := writeSourceFile(t, "source.txt", "test")
 	_, err := runCLI(t, "add", source, "--dest", "/sources")
 	require.NoError(t, err)
-	c, err := daemonconn.Ensure(context.Background())
+	c, err := daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
-	info, err := c.API().VaultInfo(context.Background())
+	info, err := c.API().VaultInfo(t.Context())
 	require.NoError(t, err)
-	node, err := c.API().ResolvePath(context.Background(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/sources/source.txt"}})
+	node, err := c.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/sources/source.txt"}})
 	require.NoError(t, err)
 	digest := strings.Repeat("a", 64)
 	content := fmt.Sprintf(`---
@@ -62,7 +61,7 @@ Test answer.
 		_, err = runCLI(t, "add", file, "--dest", "/answer-cards")
 		require.NoError(t, err)
 	}
-	imported, err := c.API().ResolvePath(context.Background(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/answer-cards/card.txt"}})
+	imported, err := c.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/answer-cards/card.txt"}})
 	require.NoError(t, err)
 	require.Equal(t, "text/plain; charset=utf-8", imported.MimeType)
 	foreign := writeSourceFile(t, "foreign.md", strings.Replace(content, info.VaultID, "00000000-0000-4000-8000-000000000099", 1))
