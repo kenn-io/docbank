@@ -481,10 +481,14 @@ body .app-shell .breadcrumbs .kit-menu__trigger:hover {
 
 body .app-shell .browser tbody td {
   height: 44px;
-  padding-inline: 12px;
+  padding: 6px 12px;
   border-bottom-color: var(--border-muted);
   color: var(--text-secondary);
   font-size: var(--font-size-md);
+}
+
+body .app-shell .browser tbody tr > td {
+  vertical-align: middle;
 }
 
 body .app-shell .browser th:first-child,

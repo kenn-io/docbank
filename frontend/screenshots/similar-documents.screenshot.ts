@@ -265,19 +265,20 @@ trust_boundary = "local_process"
     const result = page.getByRole("row").filter({ hasText: "source.txt" });
     await expect(result.locator(".excerpt")).toBeVisible();
     const resultOffsets = await result.evaluate((element) => {
-      const title = element.querySelector(".result-name .title")!.getBoundingClientRect();
-      const titleCenter = title.top + title.height / 2;
+      const rowBounds = element.getBoundingClientRect();
+      const rowCenter = rowBounds.top + rowBounds.height / 2;
       return [...element.querySelectorAll("td")].flatMap((cell) => {
-        if (cell.querySelector(".result-name") || cell.classList.contains("col-match")) return [];
-        const target = cell.querySelector(".kit-checkbox__box, button");
+        const target = cell.querySelector(
+          ".kit-checkbox__box, .result-name > :first-child, .search-evidence, button",
+        );
         const range = document.createRange();
         range.selectNodeContents(cell);
         const bounds = target?.getBoundingClientRect() ?? range.getBoundingClientRect();
-        return bounds.height ? [bounds.top + bounds.height / 2 - titleCenter] : [];
+        return bounds.height ? [bounds.top + bounds.height / 2 - rowCenter] : [];
       });
     });
     await page.screenshot({ path: path.join(output!, "web-search-row-alignment.png") });
-    expect(resultOffsets.length).toBeGreaterThanOrEqual(5);
+    expect(resultOffsets.length).toBeGreaterThanOrEqual(7);
     for (const offset of resultOffsets) expect(Math.abs(offset)).toBeLessThanOrEqual(2);
     await search.fill("");
     await search.press("Enter");
