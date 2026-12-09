@@ -2,27 +2,18 @@ package answercard
 
 import (
 	"cmp"
-	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
-)
-
-const (
-	maxCachedVersions     = 4096
-	maxCacheBytes         = 8 << 20
-	MaxMatchResponseBytes = 512 << 10
 )
 
 type CardIdentity struct {
@@ -59,74 +50,9 @@ type MatchResult struct {
 	StaleCards []StaleCard `json:"stale_cards"`
 }
 
-type cachedCard struct {
-	key  string
-	data []byte
-}
-
-// Matcher caches only verified immutable bytes, scoped by vault and version.
-// Lifecycle, root membership, source identity and quotations are read live.
-type Matcher struct {
-	mu          sync.Mutex
-	entries     map[string]*list.Element
-	lru         list.List
-	bytes       int
-	maxVersions int // zero means maxCachedVersions
-	maxBytes    int // zero means maxCacheBytes
-}
-
-func NewMatcher() *Matcher { return &Matcher{entries: map[string]*list.Element{}} }
-
-func (m *Matcher) cached(key string) []byte {
-	if m == nil {
-		return nil
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if e := m.entries[key]; e != nil {
-		m.lru.MoveToFront(e)
-		return cachedCardValue(e).data
-	}
-	return nil
-}
-
-func (m *Matcher) remember(key string, data []byte) {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.entries == nil {
-		m.entries = map[string]*list.Element{}
-	}
-	if e := m.entries[key]; e != nil {
-		m.lru.MoveToFront(e)
-		return
-	}
-	m.entries[key] = m.lru.PushFront(cachedCard{key: key, data: data})
-	m.bytes += len(data)
-	maxEntries := cmp.Or(m.maxVersions, maxCachedVersions)
-	byteLimit := cmp.Or(m.maxBytes, maxCacheBytes)
-	for len(m.entries) > maxEntries || m.bytes > byteLimit {
-		e := m.lru.Back()
-		entry := cachedCardValue(e)
-		delete(m.entries, entry.key)
-		m.bytes -= len(entry.data)
-		m.lru.Remove(e)
-	}
-}
-
-func cachedCardValue(element *list.Element) cachedCard {
-	entry, ok := element.Value.(cachedCard)
-	if !ok {
-		panic("invalid answer card cache entry")
-	}
-	return entry
-}
-
 // Match discovers the complete bounded catalog before returning any answers.
 // Reads are sequential observations, not an atomic snapshot of the vault.
-func (m *Matcher) Match(ctx context.Context, c *daemonconn.Connection, question, root string, limit int) (MatchResult, error) {
+func Match(ctx context.Context, c *daemonconn.Connection, question, root string, limit int) (MatchResult, error) {
 	result := MatchResult{Status: "no_match", Matches: []MatchItem{}, StaleCards: []StaleCard{}}
 	if utf8.RuneCountInString(question) > 300 || !utf8.ValidString(question) || strings.TrimSpace(question) == "" {
 		return MatchResult{}, errors.New("invalid question")
@@ -171,18 +97,9 @@ func (m *Matcher) Match(ctx context.Context, c *daemonconn.Connection, question,
 		if total > int64(maxDownloadBytes) {
 			return fmt.Errorf("%w: download limit exceeded", ErrCardLimit)
 		}
-		key := info.VaultID + "/" + item.ContentVersionID
-		data := m.cached(key)
-		if data == nil {
-			var err error
-			data, err = readVersionBytes(ctx, c, item.ContentVersionID, item.Size, "")
-			if err != nil {
-				return err
-			}
-			m.remember(key, data)
-		}
-		if int64(len(data)) != item.Size {
-			return errors.New("cached card size mismatch")
+		data, err := readVersionBytes(ctx, c, item.ContentVersionID, item.Size, "")
+		if err != nil {
+			return err
 		}
 		card, parseErr := Parse(data)
 		switch {
@@ -223,18 +140,12 @@ func (m *Matcher) Match(ctx context.Context, c *daemonconn.Connection, question,
 		)
 	})
 	for _, candidate := range candidates {
-		observations, err := observe(ctx, c, candidate.card, true)
+		if len(result.Matches) >= limit {
+			break
+		}
+		observations, err := verifyCandidateSources(ctx, c, candidate.card)
 		if err != nil {
 			return MatchResult{}, err
-		}
-		// Retained quotations can resolve after replacement. Re-read the live
-		// sources after resolving them so a replacement during that read is
-		// excluded before the card identity is checked.
-		if len(observations) == 0 {
-			observations, err = observe(ctx, c, candidate.card, false)
-			if err != nil {
-				return MatchResult{}, err
-			}
 		}
 		state := candidate.card.Effective(observations)
 		if state.State != Approved {
@@ -247,7 +158,6 @@ func (m *Matcher) Match(ctx context.Context, c *daemonconn.Connection, question,
 		node, err := c.API().GetNode(ctx, &apiclient.GetNodeRequestOptions{PathParams: &apiclient.GetNodePath{ID: candidate.item.NodeID}})
 		if err != nil {
 			if code, _ := daemonconn.ProblemCode(err); code == "not_found" {
-				result.Excluded.Draft++
 				continue
 			}
 			return MatchResult{}, err
@@ -256,32 +166,47 @@ func (m *Matcher) Match(ctx context.Context, c *daemonconn.Connection, question,
 			return MatchResult{}, errors.New("card node identity mismatch")
 		}
 		if node.Kind != "file" || node.TrashedAt != "" || node.CurrentVersionID != candidate.item.ContentVersionID || !UnderRoot(node.Path, root) || node.Path != candidate.item.Path {
-			result.Excluded.Draft++
 			continue
 		}
 		if node.BlobHash != candidate.hash || node.Size != candidate.item.Size {
 			return MatchResult{}, errors.New("card content integrity mismatch")
 		}
-		if len(result.Matches) < limit {
-			result.Matches = append(result.Matches, MatchItem{
-				Card:            CardIdentity{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Path: node.Path},
-				Question:        candidate.card.Question,
-				MatchedPhrasing: candidate.phrase,
-				Score:           candidate.score,
-				Answer:          candidate.card.Answer,
-				Citations:       candidate.card.Citations,
-			})
-		}
+		result.Matches = append(result.Matches, MatchItem{
+			Card:            CardIdentity{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Path: node.Path},
+			Question:        candidate.card.Question,
+			MatchedPhrasing: candidate.phrase,
+			Score:           candidate.score,
+			Answer:          candidate.card.Answer,
+			Citations:       candidate.card.Citations,
+		})
 	}
 	if len(result.Matches) > 0 {
 		result.Status = "matched"
 	}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return MatchResult{}, err
-	}
-	if len(encoded) > MaxMatchResponseBytes {
-		return MatchResult{}, fmt.Errorf("%w: response limit exceeded", ErrCardLimit)
-	}
 	return result, nil
+}
+
+// verifyCandidateSources resolves retained quotations first and then reads
+// live source nodes once so a source replacement during quote resolution is
+// caught without issuing a second node read per citation.
+func verifyCandidateSources(ctx context.Context, c *daemonconn.Connection, card Card) ([]Observation, error) {
+	var quoteObs []Observation
+	for i, citation := range card.Citations {
+		resolved, err := c.ResolveTextCitation(ctx, citation.TextCitation())
+		if err != nil {
+			if code, _ := daemonconn.ProblemCode(err); code == "citation_unavailable" || code == "invalid_citation_range" {
+				quoteObs = append(quoteObs, Observation{Reason: "quote_unavailable", Citation: i})
+				continue
+			}
+			return nil, err
+		}
+		if resolved.Text != citation.Quote {
+			quoteObs = append(quoteObs, Observation{Reason: "quote_mismatch", Citation: i})
+		}
+	}
+	liveObs, err := observe(ctx, c, card, false)
+	if err != nil {
+		return nil, err
+	}
+	return deduplicateObservations(append(liveObs, quoteObs...)), nil
 }

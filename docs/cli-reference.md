@@ -591,13 +591,12 @@ sequential observations; a change after the final read remains possible.
 
 JSON returns `status` (`matched` or `no_match`), `matches`, `excluded` counts for
 stale, draft, invalid, and non-card files, and up to ten matching `stale_cards`
-with reasons. The `draft` count also includes matching candidates that disappear,
-move, become trashed, or change version during the final card check. Each match
-includes its card identity, question, matched phrasing,
-score, answer, and citations with quotes. Discovery scans at most 2,000 files
-and 32 MiB of text candidates. Results are limited to 512 KiB. Exceeding a bound
-fails with `card_limit`, without partial answers. Operational errors also fail
-the command. Matching never writes lifecycle fields.
+with reasons. Matching candidates that disappear, move, become trashed, or
+change version during the final card check are omitted. Each match includes its
+card identity, question, matched phrasing, score, answer, and citations with
+quotes. Discovery scans at most 2,000 files and 32 MiB of text candidates.
+Exceeding a bound fails with `card_limit`, without partial answers. Operational
+errors also fail the command. Matching never writes lifecycle fields.
 
 ## docbank document stat
 

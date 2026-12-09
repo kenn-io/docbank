@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -137,6 +139,23 @@ func TestMatchAnswerCardsDefaultReadTool(t *testing.T) {
 	encoded, err = json.Marshal(failure.StructuredContent)
 	require.NoError(t, err)
 	require.Contains(t, string(encoded), `"code":"card_limit"`)
+
+	// Blank questions and traversal roots must fail argument validation before
+	// acquiring or calling the daemon.
+	uncalledLease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+		t.Fatal("daemon should not be acquired for invalid arguments")
+		return nil, errors.New("unexpected daemon acquisition")
+	}, func(*daemonconn.Connection) error { return nil })
+	for _, raw := range []string{
+		`{"question":"   \t\n  "}`,
+		`{"question":"policy renewal","root":"/a/../b"}`,
+	} {
+		res, err := executeReadTool(t.Context(), uncalledLease, nil, "match_answer_cards", mustResolveSchema(tool.OutputSchema), []byte(raw))
+		require.Nil(t, res)
+		rpcErr, ok := errors.AsType[*jsonrpc.Error](err)
+		require.True(t, ok, "expected jsonrpc.Error for %s, got %T: %v", raw, err, err)
+		require.Equal(t, int64(jsonrpc.CodeInvalidParams), rpcErr.Code)
+	}
 }
 
 func TestMatchAnswerCardsPopulatedAndEnvelopeLimit(t *testing.T) {
@@ -183,11 +202,9 @@ func TestMatchAnswerCardsPopulatedAndEnvelopeLimit(t *testing.T) {
 	t.Run("rejects oversized MCP envelope", func(t *testing.T) {
 		card, raw := makeMCPTestCard(t, strings.Repeat(`"`, 16_000), strings.Repeat(`"`, 4_000), "")
 		s := startMCPCardDaemon(t, card, raw, 10)
-		matched, err := answercard.NewMatcher().Match(t.Context(), daemonconn.New(s.URL, "synthetic-key"), "When does the policy renew?", "/answer-cards", 10)
+		matched, err := answercard.Match(t.Context(), daemonconn.New(s.URL, "synthetic-key"), "When does the policy renew?", "/answer-cards", 10)
 		require.NoError(t, err)
-		encoded, err := json.Marshal(matched)
-		require.NoError(t, err)
-		require.Less(t, len(encoded), answercard.MaxMatchResponseBytes)
+		require.Len(t, matched.Matches, 10)
 		lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 			return daemonconn.New(s.URL, "synthetic-key"), nil
 		}, func(*daemonconn.Connection) error { return nil })

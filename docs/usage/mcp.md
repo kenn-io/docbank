@@ -746,12 +746,11 @@ independent evidence for an answer.
 
 This default read-only tool shares the [CLI matcher](../cli-reference.md#docbank-cards-match).
 Only approved, unchanged cards with current live sources and resolvable quotes
-can match. Results carry a private cache scope. The process caches at most
-4,096 immutable versions and 8 MiB of verified card bytes; source freshness and
-card identity are checked on every call. The cache never serves as evidence of
-freshness. Source checks are sequential observations, not an atomic snapshot.
-A `card_limit` failure returns no partial answers; narrow the root and retry.
-Approval remains an owner-directed [CLI operation](../cli-reference.md#docbank-cards-approve).
+can match. Results carry a private cache scope. Source freshness and card
+identity are checked live on every call as sequential observations, not an
+atomic snapshot. A `card_limit` failure returns no partial answers; narrow the
+root and retry. Approval remains an owner-directed
+[CLI operation](../cli-reference.md#docbank-cards-approve).
 
 ## Saved text citations
 

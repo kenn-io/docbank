@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"errors"
+	"strings"
+	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/answercard"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -28,15 +30,19 @@ func matchAnswerCards(ctx context.Context, lease *daemonLease, raw []byte) (matc
 	if err := decodeReadArguments(raw, &input); err != nil {
 		return matchAnswerCardsOutput{}, err
 	}
-	lease.mu.Lock()
-	if lease.answerCards == nil {
-		lease.answerCards = answercard.NewMatcher()
+	if !utf8.ValidString(input.Question) || utf8.RuneCountInString(input.Question) > 300 || strings.TrimSpace(input.Question) == "" {
+		return matchAnswerCardsOutput{}, invalidToolArgumentsError()
 	}
-	matcher := lease.answerCards
-	lease.mu.Unlock()
+	if input.Limit != 0 && (input.Limit < 1 || input.Limit > 10) {
+		return matchAnswerCardsOutput{}, invalidToolArgumentsError()
+	}
+	root, err := answercard.NormalizeRoot(input.Root)
+	if err != nil {
+		return matchAnswerCardsOutput{}, invalidToolArgumentsError()
+	}
 	var limitErr error
 	result, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (answercard.MatchResult, error) {
-		result, err := matcher.Match(ctx, c, input.Question, input.Root, input.Limit)
+		result, err := answercard.Match(ctx, c, input.Question, root, input.Limit)
 		if errors.Is(err, answercard.ErrCardLimit) {
 			limitErr = err
 			return result, nil

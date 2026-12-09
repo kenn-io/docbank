@@ -152,7 +152,7 @@ var cardsMatchCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		result, err := answercard.NewMatcher().Match(cmd.Context(), c, strings.Join(args, " "), cardsRoot, cardsMatchLimit)
+		result, err := answercard.Match(cmd.Context(), c, strings.Join(args, " "), cardsRoot, cardsMatchLimit)
 		if err != nil {
 			return err
 		}

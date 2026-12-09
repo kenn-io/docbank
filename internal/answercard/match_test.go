@@ -112,8 +112,8 @@ func TestMatchLiveRevalidation(t *testing.T) {
 				}
 			}))
 			defer s.Close()
-			m, c := NewMatcher(), daemonconn.New(s.URL, "synthetic-key")
-			got, err := m.Match(t.Context(), c, query, root, 3)
+			c := daemonconn.New(s.URL, "synthetic-key")
+			got, err := Match(t.Context(), c, query, root, 3)
 			if mode == "failure" {
 				if err == nil {
 					t.Fatal("expected fail closed")
@@ -133,97 +133,20 @@ func TestMatchLiveRevalidation(t *testing.T) {
 				if got.Status != "no_match" || len(got.Matches) != 0 {
 					t.Fatalf("unsafe match: %+v", got)
 				}
+				if (mode == "card deleted" || mode == "card moved" || mode == "card trashed" || mode == "card edited") && got.Excluded.Draft != 0 {
+					t.Fatalf("%s misclassified as draft: %+v", mode, got.Excluded)
+				}
 				return
 			}
 			if got.Status != "matched" || len(got.Matches) != 1 || got.Matches[0].Answer != card.Answer {
 				t.Fatalf("missing match: %+v", got)
 			}
-			if got, err = m.Match(t.Context(), c, card.Question, root, 3); err != nil || got.Status != "matched" || downloads != 1 {
-				t.Fatal(got, err, downloads)
-			}
 			for _, q := range []string{"unrelated library hours", card.Question + " 2025", "the and"} {
-				if got, err = m.Match(t.Context(), c, q, root, 3); err != nil || got.Status != "no_match" {
+				if got, err = Match(t.Context(), c, q, root, 3); err != nil || got.Status != "no_match" {
 					t.Fatal(q, got, err)
 				}
 			}
 		})
-	}
-}
-
-func TestMatcherCacheBoundsAndVaultSeparation(t *testing.T) {
-	m := &Matcher{maxBytes: 16}
-	for i := range 5 {
-		m.remember(fmt.Sprintf("vault-a/%d", i), make([]byte, 4))
-	}
-	if m.cached("vault-a/0") != nil || m.bytes > 16 {
-		t.Fatal("cache byte limit not enforced")
-	}
-	m = &Matcher{maxVersions: 4}
-	for i := range 5 {
-		m.remember(strconv.Itoa(i), []byte{1})
-	}
-	if m.cached("0") != nil || len(m.entries) > 4 {
-		t.Fatal("cache entry limit not enforced")
-	}
-
-	const (
-		vaultA  = "00000000-0000-4000-8000-000000000001"
-		vaultB  = "00000000-0000-4000-8000-000000000099"
-		version = "00000000-0000-4000-8000-000000000003"
-	)
-	type vaultCard struct {
-		card Card
-		data []byte
-		hash string
-	}
-	byVault := map[string]vaultCard{}
-	answers := map[string]string{vaultA: "First vault answer.", vaultB: "Second vault answer."}
-	for vaultID, answer := range answers {
-		raw := strings.Replace(strings.Replace(sample, "vault_uid: "+vaultA, "vault_uid: "+vaultID, 1), "Test answer.", answer, 1)
-		c, data, h := approveSample(t, raw)
-		byVault[vaultID] = vaultCard{c, data, h}
-	}
-	currentVault, infoCalls, downloads := "", 0, 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		v := byVault[currentVault]
-		switch r.URL.Path {
-		case "/api/v1/info":
-			infoCalls++
-			currentVault = vaultA
-			if infoCalls == 2 {
-				currentVault = vaultB
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"vault_id": currentVault})
-		case "/api/v1/documents":
-			_ = json.NewEncoder(w).Encode(api.DocumentPage{PathPrefix: "/answer-cards", Sort: "path", Direction: "asc", PageSize: 250,
-				Items: []api.DocumentSummary{{NodeID: 1, ContentVersionID: version, Path: "/answer-cards/card.md", Name: "card.md", MediaType: "text/markdown", Size: int64(len(v.data)), ModifiedAt: "2026-10-27T00:00:00Z"}}})
-		case "/api/v1/versions/" + version + "/content":
-			downloads++
-			writeVersionContent(w, version, v.data)
-		case "/api/v1/nodes/42":
-			cite := v.card.Citations[0]
-			_ = json.NewEncoder(w).Encode(api.Node{ID: cite.NodeID, Kind: "file", CurrentVersionID: cite.ContentVersionID.String(), BlobHash: cite.ContentSHA256})
-		case "/api/v1/text-citations/resolve":
-			writeResolvedQuote(t, w, v.card.Citations[0], v.card.Citations[0].Quote)
-		case "/api/v1/nodes/1":
-			_ = json.NewEncoder(w).Encode(api.Node{ID: 1, Kind: "file", Path: "/answer-cards/card.md", CurrentVersionID: version, BlobHash: v.hash, Size: int64(len(v.data))})
-		default:
-			t.Errorf("unexpected route %s", r.URL.Path)
-			http.Error(w, "unexpected", http.StatusInternalServerError)
-		}
-	}))
-	defer server.Close()
-
-	matcher, conn := NewMatcher(), daemonconn.New(server.URL, "synthetic-key")
-	for _, vaultID := range []string{vaultA, vaultB} {
-		got, err := matcher.Match(t.Context(), conn, "When is renewal?", "/answer-cards", 3)
-		if err != nil || got.Status != "matched" || len(got.Matches) != 1 || got.Matches[0].Answer != answers[vaultID] {
-			t.Fatalf("vault %s reused wrong card data: %+v %v", vaultID, got, err)
-		}
-	}
-	if downloads != 2 {
-		t.Fatalf("downloaded shared version ID %d times, want 2", downloads)
 	}
 }
 
@@ -269,7 +192,7 @@ func TestMatchDiscoveryLimits(t *testing.T) {
 				}
 			}))
 			defer s.Close()
-			got, err := NewMatcher().Match(t.Context(), daemonconn.New(s.URL, "synthetic-key"), "library hours", "/answer-cards", 3)
+			got, err := Match(t.Context(), daemonconn.New(s.URL, "synthetic-key"), "library hours", "/answer-cards", 3)
 			if err == nil || len(got.Matches) != 0 {
 				t.Fatal("discovery did not fail closed", got, err)
 			}
@@ -291,7 +214,7 @@ func TestMatchDiscoveryLimits(t *testing.T) {
 	}
 }
 
-func TestMatchRanksPagesAndLimit(t *testing.T) {
+func TestMatchRanksPagesAndStopsAtLimit(t *testing.T) {
 	base, _, _ := approveSample(t, sample)
 	type fixture struct {
 		node api.Node
@@ -315,7 +238,7 @@ func TestMatchRanksPagesAndLimit(t *testing.T) {
 			data,
 		}
 	}
-	pages := 0
+	pages, sourceReads := 0, 0
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -334,10 +257,14 @@ func TestMatchRanksPagesAndLimit(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(api.DocumentPage{PathPrefix: "/answer-cards", Sort: "path", Direction: "asc", PageSize: 250, Items: items, NextCursor: next})
 		case "/api/v1/nodes/42":
+			sourceReads++
 			_ = json.NewEncoder(w).Encode(api.Node{ID: 42, Kind: "file", CurrentVersionID: base.Citations[0].ContentVersionID.String(), BlobHash: base.Citations[0].ContentSHA256})
 		case "/api/v1/text-citations/resolve":
 			writeResolvedQuote(t, w, base.Citations[0], base.Citations[0].Quote)
 		default:
+			if r.URL.Path == "/api/v1/nodes/1" {
+				t.Errorf("revalidated extra candidate after reaching limit")
+			}
 			for _, f := range cards {
 				if r.URL.Path == fmt.Sprintf("/api/v1/nodes/%d", f.node.ID) {
 					_ = json.NewEncoder(w).Encode(f.node)
@@ -353,9 +280,12 @@ func TestMatchRanksPagesAndLimit(t *testing.T) {
 		}
 	}))
 	defer s.Close()
-	got, err := NewMatcher().Match(t.Context(), daemonconn.New(s.URL, "synthetic-key"), "policy renewal", "/answer-cards", 3)
+	got, err := Match(t.Context(), daemonconn.New(s.URL, "synthetic-key"), "policy renewal", "/answer-cards", 3)
 	if err != nil || pages != 2 || len(got.Matches) != 3 {
 		t.Fatal(pages, got, err)
+	}
+	if sourceReads != 3 {
+		t.Fatalf("expected 1 live source read per returned match (3), got %d", sourceReads)
 	}
 	for i, id := range []int64{4, 2, 3} {
 		if got.Matches[i].Card.NodeID != id {

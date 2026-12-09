@@ -30,23 +30,33 @@ func unsafeYAML(n *yaml.Node) bool {
 	return slices.ContainsFunc(n.Content, unsafeYAML)
 }
 
+func parseWritableFrontmatter(data []byte) (yaml.Node, string, error) {
+	front, rest, err := splitFrontmatter(data)
+	if err != nil {
+		return yaml.Node{}, "", err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(front), &doc); err != nil {
+		return yaml.Node{}, "", fmt.Errorf("decoding card frontmatter: %w", err)
+	}
+	// Aliases and merge keys make a targeted rewrite ambiguous.
+	if unsafeYAML(&doc) {
+		return yaml.Node{}, "", errUnsafeRewrite
+	}
+	return doc, rest, nil
+}
+
 // rewriteCard updates lifecycle fields (and citations when non-nil) while
 // preserving unknown-field refusal, comments, and the answer body.
 func rewriteCard(data []byte, state State, hash, at string, stale *StaleInfo, citations []Citation) ([]byte, error) {
 	if _, err := Parse(data); err != nil {
 		return nil, err
 	}
-	s := strings.ReplaceAll(string(data), "\r\n", "\n")
-	end := strings.Index(s[4:], "\n---\n") + 4
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(s[4:end]), &doc); err != nil {
-		return nil, fmt.Errorf("decoding card frontmatter: %w", err)
+	doc, rest, err := parseWritableFrontmatter(data)
+	if err != nil {
+		return nil, err
 	}
 	mapping := doc.Content[0]
-	// Aliases and merge keys make a targeted rewrite ambiguous.
-	if unsafeYAML(mapping) {
-		return nil, errUnsafeRewrite
-	}
 	set := func(key string, value any) error {
 		for i := 0; i < len(mapping.Content); i += 2 {
 			if mapping.Content[i].Value == key {
@@ -119,7 +129,7 @@ func rewriteCard(data []byte, state State, hash, at string, stale *StaleInfo, ci
 	if err := enc.Close(); err != nil {
 		return nil, fmt.Errorf("finishing card frontmatter: %w", err)
 	}
-	out := []byte("---\n" + strings.TrimSuffix(front.String(), "\n") + s[end:])
+	out := []byte("---\n" + strings.TrimSuffix(front.String(), "\n") + rest)
 	if len(out) > MaxBytes {
 		return nil, errRewriteTooLarge
 	}
@@ -150,14 +160,8 @@ func loadCard(ctx context.Context, c *daemonconn.Connection, node api.Node) (Car
 	if err != nil {
 		return Card{}, nil, fmt.Errorf("invalid_card: %w", err)
 	}
-	s := strings.ReplaceAll(string(data), "\r\n", "\n")
-	end := strings.Index(s[4:], "\n---\n") + 4
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(s[4:end]), &doc); err != nil {
-		return Card{}, nil, fmt.Errorf("decoding card frontmatter: %w", err)
-	}
-	if unsafeYAML(&doc) {
-		return Card{}, nil, errUnsafeRewrite
+	if _, _, err := parseWritableFrontmatter(data); err != nil {
+		return Card{}, nil, err
 	}
 	return card, data, nil
 }

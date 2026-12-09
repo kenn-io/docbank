@@ -80,23 +80,32 @@ type Result struct {
 	Citation int    `json:"citation,omitempty"`
 }
 
+// splitFrontmatter normalizes CRLF and splits YAML frontmatter from the
+// closing delimiter and body (rest starts with "\n---\n").
+func splitFrontmatter(data []byte) (front, rest string, err error) {
+	s := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if !strings.HasPrefix(s, "---\n") {
+		return "", "", ErrNotCard
+	}
+	end := strings.Index(s[4:], "\n---\n")
+	if end < 0 {
+		if hasMarker(s[4:]) {
+			return "", "", errors.New("unterminated card frontmatter")
+		}
+		return "", "", ErrNotCard
+	}
+	return s[4 : 4+end], s[4+end:], nil
+}
+
 func Parse(data []byte) (Card, error) {
 	var c Card
 	if len(data) > MaxBytes {
 		return c, errors.New("invalid or oversized card")
 	}
-	s := strings.ReplaceAll(string(data), "\r\n", "\n")
-	if !strings.HasPrefix(s, "---\n") {
-		return c, ErrNotCard
+	front, rest, err := splitFrontmatter(data)
+	if err != nil {
+		return c, err
 	}
-	end := strings.Index(s[4:], "\n---\n")
-	if end < 0 {
-		if hasMarker(s[4:]) {
-			return c, errors.New("unterminated card frontmatter")
-		}
-		return c, ErrNotCard
-	}
-	front := s[4 : 4+end]
 	// Inspect the marker before strict decoding, so unrelated frontmatter is ignored.
 	var frontmatter yaml.Node
 	if err := yaml.Unmarshal([]byte(front), &frontmatter); err != nil {
@@ -162,7 +171,7 @@ func Parse(data []byte) (Card, error) {
 		return Card{}, errors.New("too many alternates")
 	}
 	c.Alternates = alternates
-	c.Answer = strings.TrimRightFunc(s[4+end+5:], unicode.IsSpace)
+	c.Answer = strings.TrimRightFunc(rest[5:], unicode.IsSpace)
 	if err := c.Validate(); err != nil {
 		return Card{}, err
 	}
