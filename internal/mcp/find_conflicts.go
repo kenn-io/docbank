@@ -58,6 +58,7 @@ func findConflicts(ctx context.Context, lease *daemonLease, raw []byte) (findCon
 				ActualMode:       result.report.ActualMode,
 				Profile:          input.Profile,
 				FenceFingerprint: result.resolution.FenceFingerprint,
+				Filters:          missLogFiltersFromDocumentSearch(input.Filters, input.AsOf),
 			})
 			return result, nil
 		}

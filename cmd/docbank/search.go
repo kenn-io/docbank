@@ -250,6 +250,7 @@ var searchCmd = &cobra.Command{
 							ModifiedBefore: rep.ModifiedBefore,
 							PDFFilter:      rep.PDFFilter,
 							SourcePresent:  rep.SourcePresent,
+							AsOf:           searchAsOf,
 						},
 					}
 					if rep.Fuzzy != nil {
@@ -506,12 +507,17 @@ func runDocumentSearch(cmd *cobra.Command, c *daemonconn.Connection, query strin
 						VaultUID: info.VaultID, ContentVersionIDs: options.ContentVersionIDs,
 					})
 				}
+				var filters *api.MissLogFilters
+				if options.AsOf != "" {
+					filters = &api.MissLogFilters{AsOf: options.AsOf}
+				}
 				c.RecordMiss(cmd.Context(), api.MissLogRequest{
 					Query:            query,
 					RequestedMode:    report.RequestedMode,
 					ActualMode:       report.ActualMode,
 					Profile:          options.Profile,
 					FenceFingerprint: fingerprint,
+					Filters:          filters,
 				})
 			}
 		}

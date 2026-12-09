@@ -4543,6 +4543,13 @@ export interface MissLogExpectedDocument {
 }
 
 export interface MissLogFilters {
+  /**
+     * @maxItems 64
+     * @items.maxLength 64
+     */
+  active_fields?: string[];
+  /** @maxLength 32 */
+  as_of?: string;
   /** @maxLength 32 */
   corpus?: string;
   /** @maxLength 128 */
@@ -4553,6 +4560,8 @@ export interface MissLogFilters {
   modified_since?: string;
   /** @maxLength 256 */
   pdf_filter?: string;
+  /** @maxLength 128 */
+  scope_fingerprint?: string;
   source_present?: boolean;
   /** @maxLength 32 */
   syntax?: string;

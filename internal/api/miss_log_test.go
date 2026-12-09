@@ -39,6 +39,7 @@ func TestMissLogRecordingOptInAndPersistence(t *testing.T) {
 	svc := newTestMissLogService(t, root, true)
 	svc.Record(t.Context(), MissLogRequest{Query: " \n\t"})
 	svc.Record(t.Context(), MissLogRequest{Query: " \n\t", Filters: &MissLogFilters{}})
+	svc.Record(t.Context(), MissLogRequest{Query: " \n\t", Filters: &MissLogFilters{Corpus: "photos", Syntax: "simple"}})
 	svc.Record(t.Context(), MissLogRequest{RequestedMode: "lexical", ActualMode: "lexical", Filters: &MissLogFilters{TagID: "taxes"}})
 	svc.Record(t.Context(), MissLogRequest{
 		Query: "synthetic secret", RequestedMode: "hybrid", ActualMode: "lexical",
@@ -74,6 +75,8 @@ func TestMissLogRecordingOptInAndPersistence(t *testing.T) {
 		{ModifiedBefore: "2026-02-01T00:00:00.000000000Z"},
 		{PDFFilter: "pdf_encrypted:true"},
 		{SourcePresent: true},
+		{AsOf: "2026-01-15"},
+		{Corpus: "photos", Syntax: "simple", ActiveFields: []string{"cameras"}, ScopeFingerprint: "sha256:synthetic"},
 	} {
 		require.NoError(t, reopened.Purge(t.Context()))
 		reopened.Record(t.Context(), MissLogRequest{RequestedMode: "lexical", ActualMode: "lexical", Filters: filters})

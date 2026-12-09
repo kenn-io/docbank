@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -542,6 +544,7 @@ func searchDocuments(
 				ActualMode:       result.report.ActualMode,
 				Profile:          result.profile,
 				FenceFingerprint: result.resolution.FenceFingerprint,
+				Filters:          missLogFiltersFromDocumentSearch(input.Filters, input.AsOf),
 			})
 		}
 		return result, nil
@@ -646,6 +649,95 @@ func effectiveEmptySearchMode(mode string) string {
 		return mode
 	}
 	return "lexical"
+}
+
+func missLogFiltersFromDocumentSearch(filters *api.DocumentSourceFenceFilters, asOf string) *api.MissLogFilters {
+	var normalized api.DocumentSourceFenceFilters
+	if filters != nil {
+		normalized = *filters
+		if normalized.MIMEType != "" {
+			if canonical, err := store.NormalizeSearchMIMEType(normalized.MIMEType); err == nil {
+				normalized.MIMEType = canonical
+			}
+		}
+		if normalized.ModifiedSince != "" || normalized.ModifiedBefore != "" {
+			if since, before, err := store.NormalizeSearchTimeBounds(normalized.ModifiedSince, normalized.ModifiedBefore); err == nil {
+				normalized.ModifiedSince, normalized.ModifiedBefore = since, before
+			}
+		}
+	}
+	var active []string
+	if asOf != "" {
+		active = append(active, "as_of")
+	}
+	if normalized.MIMEType != "" {
+		active = append(active, "mime_type")
+	}
+	if normalized.ModifiedBefore != "" {
+		active = append(active, "modified_before")
+	}
+	if normalized.ModifiedSince != "" {
+		active = append(active, "modified_since")
+	}
+	if normalized.SourcePresent {
+		active = append(active, "source_present")
+	}
+	if normalized.TagID != "" {
+		active = append(active, "tag_id")
+	}
+	if normalized.UnderNodeID != 0 {
+		active = append(active, "under_node_id")
+	}
+	if normalized.UnderPath != "" {
+		active = append(active, "under_path")
+	}
+	if len(active) == 0 {
+		return nil
+	}
+	type fingerprintInput struct {
+		AsOf           string `json:"as_of,omitempty"`
+		MIMEType       string `json:"mime_type,omitempty"`
+		ModifiedBefore string `json:"modified_before,omitempty"`
+		ModifiedSince  string `json:"modified_since,omitempty"`
+		SourcePresent  bool   `json:"source_present,omitempty"`
+		TagID          string `json:"tag_id,omitempty"`
+		UnderNodeID    int64  `json:"under_node_id,omitempty"`
+		UnderPath      string `json:"under_path,omitempty"`
+	}
+	encoded, _ := json.Marshal(fingerprintInput{
+		AsOf:           asOf,
+		MIMEType:       normalized.MIMEType,
+		ModifiedBefore: normalized.ModifiedBefore,
+		ModifiedSince:  normalized.ModifiedSince,
+		SourcePresent:  normalized.SourcePresent,
+		TagID:          normalized.TagID,
+		UnderNodeID:    normalized.UnderNodeID,
+		UnderPath:      normalized.UnderPath,
+	})
+	sum := sha256.Sum256(encoded)
+	return &api.MissLogFilters{
+		TagID:            normalized.TagID,
+		MIMEType:         normalized.MIMEType,
+		UnderPath:        truncateRunes(normalized.UnderPath, 512),
+		UnderNodeID:      normalized.UnderNodeID,
+		ModifiedSince:    normalized.ModifiedSince,
+		ModifiedBefore:   normalized.ModifiedBefore,
+		SourcePresent:    normalized.SourcePresent,
+		AsOf:             asOf,
+		ActiveFields:     active,
+		ScopeFingerprint: "sha256:" + hex.EncodeToString(sum[:]),
+	}
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }
 
 type getDocumentInput struct {

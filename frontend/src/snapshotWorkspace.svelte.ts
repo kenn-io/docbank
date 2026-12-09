@@ -8,7 +8,7 @@ import { readActionVaultID } from "./actionRunner.js";
 import { SnapshotSession, type SnapshotState } from "./snapshotState.js";
 import { captureSnapshotTargets, type SnapshotOptions, type SnapshotRow } from "./snapshots.js";
 import type { SnapshotReceiptOverlays } from "./snapshotOverlays.js";
-import type { Query } from "./query.js";
+import { missLogFiltersFromQuery, type Query } from "./query.js";
 
 export type SnapshotActionScope = "selection" | "query";
 export interface SnapshotActionChoice {
@@ -73,6 +73,7 @@ export class SnapshotWorkspace {
     if (error) return { type: "failed", cause: error };
     if (status === "ready") {
       void this.refreshRetained();
+      const effective = page?.query ?? query;
       return {
         type: "text",
         empty: page?.rows.length === 0,
@@ -81,7 +82,7 @@ export class SnapshotWorkspace {
           requested_mode: query.mode,
           actual_mode: page?.query.mode ?? query.mode,
           profile: options.profile,
-          filters: { syntax: query.syntax },
+          filters: missLogFiltersFromQuery(effective),
         },
       };
     }

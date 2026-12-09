@@ -6,6 +6,7 @@
   import type { Photos } from "./photos.svelte.js";
   import { searchSyntaxOptions } from "./searchSyntax.js";
   import { isFilterSet, photoSearchSort } from "./photoSearch.js";
+  import { missLogFiltersFromQuery } from "./query.js";
 
   let { photos }: { photos: Photos } = $props();
   let search = $state(untrack(() => photos.query.text));
@@ -58,7 +59,7 @@
               query: text,
               requested_mode: ran.mode,
               actual_mode: actualMode,
-              filters: { corpus: "photos", syntax: ran.syntax },
+              filters: missLogFiltersFromQuery(ran, "photos"),
             },
             { session, signal: AbortSignal.timeout(1000) },
           ).catch(() => {});

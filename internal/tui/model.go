@@ -153,10 +153,12 @@ type directoryLoadedMsg struct {
 }
 
 type searchLoadedMsg struct {
-	requestID uint64
-	query     string
-	report    api.SearchReport
-	err       error
+	requestID     uint64
+	query         string
+	requestedMode string
+	profile       string
+	report        api.SearchReport
+	err           error
 }
 
 type naturalProfilesLoadedMsg struct {
@@ -2129,10 +2131,21 @@ func (m Model) loadSearch(query string, requestID uint64) tea.Cmd {
 	if m.naturalMode != naturalNames && m.selectedNaturalProfile() != nil {
 		return m.loadNaturalSearch(query, requestID)
 	}
+	return m.loadLexicalSearch(query, requestID, naturalLexical, "")
+}
+
+func (m Model) loadLexicalSearch(query string, requestID uint64, requestedMode, profile string) tea.Cmd {
 	ctx, backend := m.ctx, m.backend
 	return func() tea.Msg {
 		report, err := backend.Search(ctx, query, maxSearchItems)
-		return searchLoadedMsg{requestID: requestID, query: query, report: report, err: err}
+		return searchLoadedMsg{
+			requestID:     requestID,
+			query:         query,
+			requestedMode: requestedMode,
+			profile:       profile,
+			report:        report,
+			err:           err,
+		}
 	}
 }
 
@@ -2156,7 +2169,8 @@ func (m Model) loadNaturalSearch(query string, requestID uint64) tea.Cmd {
 		wireMode, binding, ok := naturalRequestMode(mode, profile)
 		if !ok {
 			return naturalSearchBaseLoadedMsg{requestID: requestID, searchID: searchID, query: query, naturalMode: mode,
-				err: fmt.Errorf("%s search requires an embedding binding", mode)}
+				request: api.DocumentSearchRequest{Mode: mode, Profile: profile.Name},
+				err:     fmt.Errorf("%s search requires an embedding binding", mode)}
 		}
 		request := api.DocumentSearchRequest{Query: query, Mode: wireMode, Limit: maxNaturalSearchItems,
 			Profile: profile.Name, BindingID: binding, Scope: &api.DocumentSearchScope{Kind: "all_live"}, Explain: true}
@@ -2436,8 +2450,12 @@ func (m Model) applySearch(msg searchLoadedMsg) (tea.Model, tea.Cmd) {
 	m.clampSelection()
 	if m.reportSearchID == msg.requestID {
 		m.reportSearchID = 0
+		requestedMode := msg.requestedMode
+		if requestedMode == "" || requestedMode == naturalNames {
+			requestedMode = naturalLexical
+		}
 		return m, m.reportSearch("text", len(msg.report.Hits) == 0, api.MissLogRequest{
-			Query: msg.query, RequestedMode: naturalLexical, ActualMode: naturalLexical,
+			Query: msg.query, RequestedMode: requestedMode, ActualMode: naturalLexical, Profile: msg.profile,
 		})
 	}
 	return m, nil
@@ -2450,12 +2468,25 @@ func (m Model) applyNaturalSearchBase(msg naturalSearchBaseLoadedMsg) (tea.Model
 	m.loading = false
 	m.naturalRerankPending = false
 	if msg.err != nil {
+		requestedMode := msg.request.Mode
+		if requestedMode == "" || requestedMode == naturalNames {
+			requestedMode = msg.naturalMode
+		}
+		if requestedMode == "" || requestedMode == naturalNames {
+			requestedMode = naturalLexical
+		}
+		profile := msg.request.Profile
+		if profile == "" {
+			if selected := m.selectedNaturalProfile(); selected != nil {
+				profile = selected.Name
+			}
+		}
 		m.naturalMode = naturalNames
 		m.naturalRerank = false
 		m.naturalResultMode = ""
 		m.naturalSearchNote = "Natural-language search unavailable: " + msg.err.Error() + ". Showing Names and text."
 		m.loading = true
-		return m, m.loadSearch(msg.query, msg.requestID)
+		return m, m.loadLexicalSearch(msg.query, msg.requestID, requestedMode, profile)
 	}
 	m.applyNaturalRows(msg.query, msg.rows, msg.report.Truncated)
 	m.naturalResultMode = msg.naturalMode

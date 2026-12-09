@@ -35,23 +35,30 @@ var ErrInvalidMissLogLabel = errors.New("invalid miss log label")
 
 // MissLogFilters holds compact typed filter context for a recorded miss.
 type MissLogFilters struct {
-	TagID          string `json:"tag_id,omitempty" maxLength:"128"`
-	MIMEType       string `json:"mime_type,omitempty" maxLength:"128"`
-	UnderPath      string `json:"under_path,omitempty" maxLength:"512"`
-	UnderNodeID    int64  `json:"under_node_id,omitempty" minimum:"0"`
-	ModifiedSince  string `json:"modified_since,omitempty" maxLength:"64"`
-	ModifiedBefore string `json:"modified_before,omitempty" maxLength:"64"`
-	PDFFilter      string `json:"pdf_filter,omitempty" maxLength:"256"`
-	SourcePresent  bool   `json:"source_present,omitempty"`
-	Corpus         string `json:"corpus,omitempty" maxLength:"32"`
-	Syntax         string `json:"syntax,omitempty" maxLength:"32"`
+	TagID            string   `json:"tag_id,omitempty" maxLength:"128"`
+	MIMEType         string   `json:"mime_type,omitempty" maxLength:"128"`
+	UnderPath        string   `json:"under_path,omitempty" maxLength:"512"`
+	UnderNodeID      int64    `json:"under_node_id,omitempty" minimum:"0"`
+	ModifiedSince    string   `json:"modified_since,omitempty" maxLength:"64"`
+	ModifiedBefore   string   `json:"modified_before,omitempty" maxLength:"64"`
+	PDFFilter        string   `json:"pdf_filter,omitempty" maxLength:"256"`
+	SourcePresent    bool     `json:"source_present,omitempty"`
+	AsOf             string   `json:"as_of,omitempty" maxLength:"32"`
+	Corpus           string   `json:"corpus,omitempty" maxLength:"32"`
+	Syntax           string   `json:"syntax,omitempty" maxLength:"32"`
+	ActiveFields     []string `json:"active_fields,omitempty" maxItems:"64" uniqueItems:"true" maxLength:"64"`
+	ScopeFingerprint string   `json:"scope_fingerprint,omitempty" maxLength:"128"`
 }
 
 func (f *MissLogFilters) isEmpty() bool {
-	return f == nil ||
-		f.TagID == "" && f.MIMEType == "" && f.UnderPath == "" && f.UnderNodeID == 0 &&
-			f.ModifiedSince == "" && f.ModifiedBefore == "" && f.PDFFilter == "" && !f.SourcePresent &&
-			f.Corpus == "" && f.Syntax == ""
+	return f == nil || !f.hasFilter() && f.Corpus == "" && f.Syntax == ""
+}
+
+func (f *MissLogFilters) hasFilter() bool {
+	return f != nil &&
+		(f.TagID != "" || f.MIMEType != "" || f.UnderPath != "" || f.UnderNodeID != 0 ||
+			f.ModifiedSince != "" || f.ModifiedBefore != "" || f.PDFFilter != "" || f.SourcePresent ||
+			f.AsOf != "" || len(f.ActiveFields) > 0 || f.ScopeFingerprint != "")
 }
 
 // MissLogRequest describes the empty result accepted by a submitting client.
@@ -169,7 +176,7 @@ func (s *MissLogService) Record(ctx context.Context, request MissLogRequest) {
 	if request.Filters.isEmpty() {
 		request.Filters = nil
 	}
-	if strings.TrimSpace(request.Query) == "" && request.Filters == nil {
+	if strings.TrimSpace(request.Query) == "" && !request.Filters.hasFilter() {
 		return
 	}
 	receipt := MissLogReceipt{

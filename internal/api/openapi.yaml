@@ -10409,6 +10409,16 @@ components:
     MissLogFilters:
       additionalProperties: false
       properties:
+        active_fields:
+          items:
+            maxLength: 64
+            type: string
+          maxItems: 64
+          type: array
+          uniqueItems: true
+        as_of:
+          maxLength: 32
+          type: string
         corpus:
           maxLength: 32
           type: string
@@ -10423,6 +10433,9 @@ components:
           type: string
         pdf_filter:
           maxLength: 256
+          type: string
+        scope_fingerprint:
+          maxLength: 128
           type: string
         source_present:
           type: boolean

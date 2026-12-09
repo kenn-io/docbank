@@ -227,6 +227,48 @@ it("reports Photos search outcomes for explicit submissions", async () => {
   expect(actions.reportSearch).not.toHaveBeenCalled();
   expect(actions.reportFailure).not.toHaveBeenCalled();
 
+  vi.mocked(generated.recordMiss).mockClear();
+  photos.query = {
+    ...photos.query,
+    text: "",
+    syntax: "simple",
+    filters: { cameras: ["Fuji"], rating_min: 4 },
+  };
+  await tick();
+  fetcher.mockResolvedValueOnce(Response.json({ items: [], total: 0, facets: [] }));
+  await fireEvent.submit(search.closest("form")!);
+  await waitFor(() => expect(generated.recordMiss).toHaveBeenCalledTimes(1));
+  const firstFiltered = vi.mocked(generated.recordMiss).mock.calls[0][0];
+  expect(firstFiltered).toMatchObject({
+    query: "",
+    requested_mode: "lexical",
+    actual_mode: "lexical",
+    filters: {
+      corpus: "photos",
+      syntax: "simple",
+      active_fields: ["cameras", "rating_min"],
+    },
+  });
+  expect(firstFiltered.filters?.scope_fingerprint).toMatch(/^sha256:[0-9a-f]{64}$/);
+
+  photos.query = {
+    ...photos.query,
+    text: "",
+    syntax: "simple",
+    filters: { cameras: ["Leica"], rating_min: 4 },
+  };
+  await tick();
+  fetcher.mockResolvedValueOnce(Response.json({ items: [], total: 0, facets: [] }));
+  await fireEvent.submit(search.closest("form")!);
+  await waitFor(() => expect(generated.recordMiss).toHaveBeenCalledTimes(2));
+  const secondFiltered = vi.mocked(generated.recordMiss).mock.calls[1][0];
+  expect(secondFiltered.filters?.scope_fingerprint).toMatch(/^sha256:[0-9a-f]{64}$/);
+  expect(secondFiltered.filters?.scope_fingerprint).not.toBe(
+    firstFiltered.filters?.scope_fingerprint,
+  );
+  photos.query = { ...photos.query, text: "", filters: {} };
+  await tick();
+
   fetcher.mockClear();
   await fireEvent.input(search, { target: { value: "q".repeat(8193) } });
   await fireEvent.submit(search.closest("form")!);

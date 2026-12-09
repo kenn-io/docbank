@@ -452,6 +452,7 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 					ActualMode:       result.report.ActualMode,
 					Profile:          result.profile.Name,
 					FenceFingerprint: result.fence.FenceFingerprint,
+					Filters:          missLogFiltersFromDocumentSearch(input.Filters, ""),
 				})
 			}
 			return out, links, nil
