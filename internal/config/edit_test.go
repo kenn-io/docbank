@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -192,10 +193,40 @@ func TestWatchSettingsPreservePortableSource(t *testing.T) {
 	require.Equal(t, "~/imports", parsed.Watches[0].Source)
 	require.Equal(t, filepath.Join(home, "imports"), cfg.Watches[0].Source)
 	require.NoError(t, PublishWindowSettings(root, candidate))
+	edit.Source = `"` + filepath.Join(home, "imports") + `"`
+	candidate, _, err = PrepareWatchSettings(root, "update", "inbox", edit)
+	require.NoError(t, err)
+	parsed, err = parseBytes(root, candidate)
+	require.NoError(t, err)
+	require.Equal(t, "~/imports", parsed.Watches[0].Source)
 	edit.Source = filepath.Join(home, "other")
 	candidate, _, err = PrepareWatchSettings(root, "update", "inbox", edit)
 	require.NoError(t, err)
 	parsed, err = parseBytes(root, candidate)
 	require.NoError(t, err)
 	require.Equal(t, edit.Source, parsed.Watches[0].Source)
+}
+
+func TestWatchSettingsQuotedSource(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), nil, 0o600))
+	source := filepath.Join(t.TempDir(), "my scans")
+	edit := WatchSettings{Source: "  \"" + source + "\"  ", Destination: "/Inbox", Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true}
+	_, cfg, err := PrepareWatchSettings(root, "add", "scans", edit)
+	require.NoError(t, err)
+	require.Equal(t, source, cfg.Watches[0].Source)
+
+	// A multi-select paste is not one folder and must not save as one source.
+	edit.Source = "\"" + source + "\" \"" + source + "2\""
+	_, _, err = PrepareWatchSettings(root, "add", "multi", edit)
+	require.ErrorContains(t, err, "must be absolute")
+
+	if runtime.GOOS == "windows" {
+		return // Windows drops trailing spaces from path names.
+	}
+	spaced := filepath.Join(t.TempDir(), "trailing") + " "
+	edit.Source = spaced
+	_, cfg, err = PrepareWatchSettings(root, "add", "trailing", edit)
+	require.NoError(t, err)
+	require.Equal(t, spaced, cfg.Watches[0].Source)
 }
