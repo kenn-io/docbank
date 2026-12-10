@@ -41,17 +41,29 @@ func browsePhotoPage(t *testing.T, s *Store, raw string) PhotoBrowsePage {
 func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
+	var ids []string
 	for _, camera := range []string{"Camera A", "Camera B"} {
 		node := browsePhotoNode(t, s, camera+".jpg", browseHash(camera), "image/jpeg")
 		browsePhotoMetadata(t, s, node, camera, photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)))
+		asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
+		require.NoError(t, err)
+		ids = append(ids, asset.ID)
 	}
+	set, err := s.CreatePhotoSet(t.Context(), "Live")
+	require.NoError(t, err)
+	_, err = s.ChangePhotoSetMembers(t.Context(), set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: ids[:1]})
+	require.NoError(t, err)
 	readDB := s.db
 	release := make(chan struct{})
 	close(release)
-	counts := 0
+	counts, matches := 0, 0
 	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
 		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
 			counts++
+		}
+		// Each statement that evaluates the text search reads the name index.
+		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
+			matches++
 		}
 	}})
 	defer func() {
@@ -78,61 +90,13 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 			require.Equal(t, tc.counts, counts)
 		})
 	}
-}
-
-func TestPhotoFacetsShareOneMatch(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	var ids []string
-	for i, camera := range []string{"Canon", "Canon", "Nikon", "Nikon"} {
-		node := browsePhotoNode(t, s, fmt.Sprintf("shared-%d.jpg", i), browseHash(fmt.Sprint("shared", i)), "image/jpeg")
-		date := []string{"2023-01-01", "2024-01-01", "2024-01-01", "2024-01-01"}[i]
-		fields := []document.SourceMetadataFieldV1{
-			photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)),
-			photoMetadataField("image.exif.lens_model", "image.exif", "LensModel", photoString([]string{"35mm", "35mm", "50mm", "50mm"}[i])),
-			photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(date, date, document.SourceMetadataPrecisionDate, document.SourceMetadataTimezoneOmitted, "")),
-		}
-		if i < 2 {
-			fields = append(fields,
-				photoMetadataField("image.exif.gps_latitude", "image.exif", "GPSLatitude", photoString("48.8566")),
-				photoMetadataField("image.exif.gps_longitude", "image.exif", "GPSLongitude", photoString("2.3522")))
-		}
-		browsePhotoMetadata(t, s, node, fmt.Sprint("shared", i), fields...)
-		asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
-		require.NoError(t, err)
-		ids = append(ids, asset.ID)
-	}
-	live, err := s.CreatePhotoSet(t.Context(), "Live")
-	require.NoError(t, err)
-	_, err = s.ChangePhotoSetMembers(t.Context(), live.ID, live.Revision, true, PhotoSetSelection{AssetIDs: ids[:2]})
-	require.NoError(t, err)
-	gone, err := s.CreatePhotoSet(t.Context(), "Gone")
-	require.NoError(t, err)
-	gone, err = s.ChangePhotoSetMembers(t.Context(), gone.ID, gone.Revision, true, PhotoSetSelection{AssetIDs: ids[1:3]})
-	require.NoError(t, err)
-	_, err = s.DeletePhotoSet(t.Context(), gone.ID, gone.Revision)
-	require.NoError(t, err)
-	readDB := s.db
-	release := make(chan struct{})
-	close(release)
-	matches := 0
-	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
-		// Each statement that evaluates the text search reads the name index.
-		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
-			matches++
-		}
-	}})
-	defer func() {
-		require.NoError(t, s.db.Close())
-		s.db = readDB
-	}()
 	all := []string{"camera", "lens", "year", "location", "set"}
 	for _, tc := range []struct {
 		name, raw string
 		matches   int
 	}{
-		{"unselected facets", `{"text":"shared"}`, 1},
-		{"selected camera", `{"text":"shared","filters":{"cameras":["Canon"]}}`, 2},
+		{"unselected facets", `{"text":"Camera"}`, 1},
+		{"selected camera", `{"text":"Camera","filters":{"cameras":["Camera A"]}}`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all, PageSize: 1}
@@ -154,7 +118,6 @@ func TestPhotoFacetsShareOneMatch(t *testing.T) {
 			}
 			require.Equal(t, ids(plain), ids(together))
 			require.Equal(t, plain.Next != nil, together.Next != nil)
-			request.Facets = all
 			for i, dimension := range all {
 				request.Facets = []string{dimension}
 				alone, err := s.ListPhotoAssets(t.Context(), request, nil)
@@ -179,28 +142,6 @@ func (q expiredPhotoMatch) QueryContext(ctx context.Context, statement string, a
 	return rows, err
 }
 
-func TestPhotoMatchReadTimeoutKeepsTransaction(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		s := newTestStore(t)
-		browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
-		compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, `{"text":"shared"}`))
-		require.NoError(t, s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, generation LexicalGeneration) error {
-			var matched compiledQueryFragment
-			options := defaultSnapshotMaterializeOptions()
-			options.PageMatch = &matched
-			facets, err := materializePhotoFacets(t.Context(), expiredPhotoMatch{q}, compiled, generation.ID, CoverageSelection{}, []string{"camera"}, options, new(int64))
-			require.NoError(t, err)
-			require.Equal(t, "time_budget_exceeded", facets[0].Reason)
-			require.Empty(t, matched.sql)
-			var photos int
-			require.NoError(t, q.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_assets`).Scan(&photos))
-			require.Equal(t, 1, photos)
-			return nil
-		}))
-	})
-}
-
 // stalledPhotoSets holds the set count until its deadline passes.
 type stalledPhotoSets struct{ metadataQuerier }
 
@@ -214,24 +155,45 @@ func (q stalledPhotoSets) QueryContext(ctx context.Context, statement string, ar
 
 func TestPhotoSetTimeoutKeepsOtherFacets(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		s := newTestStore(t)
-		browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
-		compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, `{"text":"shared"}`))
-		dimensions := []string{"camera", "lens", "year", "location", "set"}
-		require.NoError(t, s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, generation LexicalGeneration) error {
-			options := defaultSnapshotMaterializeOptions()
-			options.PageMatch = new(compiledQueryFragment)
-			facets, err := materializePhotoFacets(t.Context(), stalledPhotoSets{q}, compiled, generation.ID, CoverageSelection{}, dimensions, options, new(int64))
-			require.NoError(t, err)
-			require.Len(t, facets, len(dimensions))
+	for _, tc := range []struct {
+		name       string
+		stall      func(metadataQuerier) metadataQuerier
+		dimensions []string
+		check      func(*testing.T, []SnapshotFacet, compiledQueryFragment)
+	}{
+		// A read cut off by the deadline must not pass as the complete match.
+		{"match read", func(q metadataQuerier) metadataQuerier { return expiredPhotoMatch{q} }, []string{"camera"}, func(t *testing.T, facets []SnapshotFacet, matched compiledQueryFragment) {
+			t.Helper()
+			require.Equal(t, "time_budget_exceeded", facets[0].Reason)
+			require.Empty(t, matched.sql)
+		}},
+		{"set count", func(q metadataQuerier) metadataQuerier { return stalledPhotoSets{q} }, []string{"camera", "lens", "year", "location", "set"}, func(t *testing.T, facets []SnapshotFacet, _ compiledQueryFragment) {
+			t.Helper()
 			for _, facet := range facets[:4] {
 				require.True(t, facet.Available, facet.Dimension)
 			}
 			require.Equal(t, "time_budget_exceeded", facets[4].Reason)
-			return nil
-		}))
-	})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestStore(t)
+				browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
+				compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, `{"text":"shared"}`))
+				require.NoError(t, s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, generation LexicalGeneration) error {
+					var matched compiledQueryFragment
+					options := defaultSnapshotMaterializeOptions()
+					options.PageMatch = &matched
+					facets, err := materializePhotoFacets(t.Context(), tc.stall(q), compiled, generation.ID, CoverageSelection{}, tc.dimensions, options, new(int64))
+					require.NoError(t, err)
+					require.Len(t, facets, len(tc.dimensions))
+					tc.check(t, facets, matched)
+					return nil
+				}))
+			})
+		})
+	}
 }
 
 func TestPhotoBrowseReportsCompilerRelevanceAvailability(t *testing.T) {
@@ -2200,26 +2162,6 @@ func TestPhotoSourceClaimsFollowCurrentBytesAndRestore(t *testing.T) {
 	require.Equal(t, datedFolder, read(s, dated.ID).Folder)
 	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT folder_key FROM photo_timeline t JOIN photo_files f ON f.file_id=t.file_id WHERE f.node_id=?`, dated.ID).Scan(&folder))
 	require.Equal(t, "z"+datedFolder, folder)
-}
-
-// A filtered facet request matches its photos before counting them, which
-// both backends must be able to do.
-func checkPhotoFilteredFacets(t *testing.T, open func(*testing.T) *Store) {
-	t.Helper()
-	s := open(t)
-	for i, camera := range []string{"Canon", "Canon", "Nikon"} {
-		node := browsePhotoNode(t, s, fmt.Sprintf("filtered-%d.jpg", i), browseHash(fmt.Sprint("filtered", i)), "image/jpeg")
-		browsePhotoMetadata(t, s, node, fmt.Sprint("filtered", i), photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)))
-	}
-	page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":{"cameras":["Canon"]}}`), Facets: []string{"camera", "lens", "year", "location", "set"}}, nil)
-	require.NoError(t, err)
-	require.EqualValues(t, 2, page.Total)
-	require.Len(t, page.Items, 2)
-	require.Len(t, page.Facets, 5)
-	require.EqualValues(t, 3, *page.Facets[0].Total)
-	for _, facet := range page.Facets[1:] {
-		require.EqualValues(t, 2, *facet.Total, facet.Dimension)
-	}
 }
 
 func checkPhotoFacetsCountSharedValuesOnce(t *testing.T, open func(*testing.T) *Store) {

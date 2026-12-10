@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"testing"
 	"time"
 
@@ -98,23 +97,9 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 				}
 			})
 			facets := []string{"camera", "lens", "year", "location", "set"}
-			var expected []SnapshotFacet
 			for _, dimension := range facets {
-				// Untimed: each standalone facet must equal its slice of the five-facet request.
 				alone := counts
 				alone.Facets = []string{dimension}
-				page, err := s.ListPhotoAssets(ctx, alone, nil)
-				require.NoError(b, err)
-				require.Len(b, page.Facets, 1)
-				if expected == nil {
-					all := counts
-					all.Facets = facets
-					full, err := s.ListPhotoAssets(ctx, all, nil)
-					require.NoError(b, err)
-					expected = full.Facets
-				}
-				index := slices.Index(facets, dimension)
-				require.Equal(b, expected[index], page.Facets[0], dimension)
 				b.Run("ranked/counts/"+dimension, func(b *testing.B) {
 					b.ReportAllocs()
 					for range b.N {

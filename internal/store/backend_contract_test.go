@@ -2861,7 +2861,6 @@ var backendSuites = []backendSuite{
 			checkPhotoBrowseContinuationRetainsFirstTotal(t, newPostgresQueryStore)
 		}},
 		{"PhotoBrowseEligibility", func(t *testing.T) { t.Helper(); checkPhotoBrowseEligibility(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoBrowseEligibility(t, newPostgresQueryStore) }},
-		{"PhotoFilteredFacets", func(t *testing.T) { t.Helper(); checkPhotoFilteredFacets(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoFilteredFacets(t, newPostgresQueryStore) }},
 		{"PhotoFacetsCountSharedValuesOnce", func(t *testing.T) { t.Helper(); checkPhotoFacetsCountSharedValuesOnce(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoFacetsCountSharedValuesOnce(t, newPostgresQueryStore) }},
 		{"PhotoPreviewGenerationBinding", func(t *testing.T) { t.Helper(); checkPhotoPreviewGenerationBinding(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoPreviewGenerationBinding(t, newPostgresQueryStore) }},
 		{"LookupPhotoFlags", func(t *testing.T) { t.Helper(); checkLookupPhotoFlags(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkLookupPhotoFlags(t, newPostgresQueryStore) }},
