@@ -133,11 +133,13 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 				})
 			}
 			b.Run("ranked/first", func(b *testing.B) {
+				first := request
+				first.PageSize, first.Stacks = 250, true
 				b.ReportAllocs()
 				for range b.N {
-					page, err := s.ListPhotoAssets(ctx, request, nil)
+					page, err := s.ListPhotoAssets(ctx, first, nil)
 					require.NoError(b, err)
-					require.Len(b, page.Items, 50)
+					require.Len(b, page.Items, 250)
 					require.Equal(b, int64(assetCount), page.Total)
 					require.Empty(b, page.Facets)
 					require.Nil(b, page.Next)

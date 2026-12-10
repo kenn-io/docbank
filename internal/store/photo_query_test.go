@@ -1664,12 +1664,40 @@ func TestPhotoRankedCaptureTimeTies(t *testing.T) {
 		actual = append(actual, row.AssetID)
 	}
 	require.Equal(t, expected, actual)
+
 	_, err = s.TrashPhotoAsset(t.Context(), page.Items[0].AssetID, page.Items[0].Revision)
 	require.NoError(t, err)
+	request.PageSize = 10
 	page, err = s.ListPhotoAssets(t.Context(), request, nil)
 	require.NoError(t, err)
 	require.Equal(t, int64(3), page.Total)
 	require.Len(t, page.Items, 3)
+}
+
+func TestPhotoRankedTotalCountsMatchingPhotosOnce(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	// A photo matching only through its non-display file counts once; a hidden one doesn't count.
+	pair := albumAsset(t, s, "paired.jpg")
+	raw := browsePhotoNode(t, s, "Canon-paired.cr2", browseHash("paired-raw"), "application/octet-stream")
+	jpegFileID := pair.Files[0].ID
+	attached, err := s.AttachPhotoFile(t.Context(), pair.ID, pair.Revision, raw.ID, PhotoRoleRAW, nil)
+	require.NoError(t, err)
+	// RAW wins the default display; pin the JPEG so Canon lives only in a non-display file.
+	_, err = s.SetPhotoDisplay(t.Context(), pair.ID, attached.Revision, &jpegFileID)
+	require.NoError(t, err)
+	hidden := albumAsset(t, s, "Canon-hidden.jpg")
+	_, err = s.db.ExecContext(t.Context(), `UPDATE photo_assets SET hidden_at=? WHERE asset_id=?`, "2024-01-01T00:00:00Z", hidden.ID)
+	require.NoError(t, err)
+	plain := albumAsset(t, s, "Canon-plain.jpg")
+	for _, collapse := range []bool{false, true} {
+		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"Canon","sort":{"field":"relevance","direction":"desc"}}`), PageSize: 10}
+		request.Query.Filters.CollapseDuplicates = collapse
+		page, err := s.ListPhotoAssets(t.Context(), request, nil)
+		require.NoError(t, err)
+		require.Equal(t, int64(2), page.Total)
+		require.ElementsMatch(t, []string{pair.ID, plain.ID}, rowIDs(page.Items))
+	}
 }
 
 func ingestMtimePhoto(t *testing.T, s *Store, run IngestRun, name, mtime string) Node {
