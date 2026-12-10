@@ -109,22 +109,34 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.SetPhotoDisplay(t.Context(), pair.ID, pair.Revision, new(fileByRole(pair.Files, PhotoRoleImage).ID))
 	require.NoError(t, err)
+	// Two identical files, only the second in an album: with duplicates
+	// collapsed, the album filter changes which copy represents them.
+	browsePhotoNode(t, s, "twin one.jpg", browseHash("twin"), "image/jpeg")
+	second := browsePhotoNode(t, s, "twin two.jpg", browseHash("twin"), "image/jpeg")
+	twin, err := s.PhotoAssetForNode(t.Context(), second.ID)
+	require.NoError(t, err)
+	twins, err := s.CreatePhotoSet(t.Context(), "Twins")
+	require.NoError(t, err)
+	_, err = s.ChangePhotoSetMembers(t.Context(), twins.ID, twins.Revision, true, PhotoSetSelection{AssetIDs: []string{twin.ID}})
+	require.NoError(t, err)
 	all := []string{"camera", "lens", "year", "location", "set"}
 	for _, tc := range []struct {
 		name, raw string
 		total     int64
+		matches   int
 	}{
-		{"unselected facets", `{"text":"Camera"}`, 3},
-		{"selected camera", `{"text":"Camera","filters":{"cameras":["Camera A"]}}`, 2},
-		{"selected year", `{"text":"Camera","filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`, 1},
-		{"selected camera and album", `{"text":"Camera","filters":{"cameras":["Camera A"],"set_ids":["` + set.ID + `"]}}`, 1},
+		{"unselected facets", `{"text":"Camera"}`, 3, 1},
+		{"selected camera", `{"text":"Camera","filters":{"cameras":["Camera A"]}}`, 2, 1},
+		{"selected year", `{"text":"Camera","filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`, 1, 1},
+		{"selected camera and album", `{"text":"Camera","filters":{"cameras":["Camera A"],"set_ids":["` + set.ID + `"]}}`, 1, 1},
+		{"selected album, duplicates collapsed", `{"text":"twin","filters":{"set_ids":["` + twins.ID + `"],"collapse_duplicates":true}}`, 1, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all, PageSize: 1}
 			matches = 0
 			together, err := s.ListPhotoAssets(t.Context(), request, nil)
 			require.NoError(t, err)
-			require.Equal(t, 1, matches)
+			require.Equal(t, tc.matches, matches)
 			require.Equal(t, tc.total, together.Total)
 			require.Len(t, together.Facets, len(all))
 			// The page read from the facets' match equals the page matched alone.

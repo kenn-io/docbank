@@ -676,20 +676,16 @@ func listPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Qu
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	match, err := photoBrowseMatch(resolved, generation, coverage)
+	scope, err := (photoBrowseScope{coverage: coverage, generation: generation, hidden: hidden}).withCompiledMatch(resolved)
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	statement, args, err := bindQueryPopulationForBackend(compiledQueryFragment{
-		sql: `SELECT json_group_array(a.rowid) FROM ` + photoJoins(photoBrowseScopeFrom, false) +
-			` WHERE ` + photoBrowseLiveDisplay + ` AND ` + photoVisibilityPredicate(hidden) + ` AND ` + match.sql,
-		args: match.args, relations: match.relations,
-	}, coverage, generation, false)
+	statement, args, err := scope.bind(`SELECT json_group_array(a.rowid) FROM ` + photoJoins(photoBrowseScopeFrom, false) + ` WHERE ` + scope.where())
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
 	var listed string
-	if err := q.QueryRowContext(ctx, bindCompiledRead(statement, false), args...).Scan(&listed); err != nil {
+	if err := q.QueryRowContext(ctx, statement, args...).Scan(&listed); err != nil {
 		return compiledQueryFragment{}, err
 	}
 	return photoRowListMatch(listed), nil
