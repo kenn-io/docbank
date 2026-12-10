@@ -163,8 +163,9 @@ func runShards(ctx context.Context, names []string, splits []Split, deadline tim
 	for _, split := range splits {
 		subtests[split.Test] = split.Subtests
 	}
-	// Split tests start first: they are the package's largest. Each pattern
-	// selects one test, so idle children take the next one as they finish.
+	// Unshuffled, split tests start first: they are the package's largest.
+	// -test.shuffle mixes them with the rest. Each pattern selects one test, so
+	// idle children take the next one as they finish.
 	var patterns, plain []string
 	for _, name := range names {
 		if len(subtests[name]) == 0 {

@@ -68,8 +68,8 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
-	// Children take scenarios in order, so the longest start first and none
-	// runs alone at the end.
+	// Unshuffled, children take scenarios in order, so the longest start first
+	// and none runs alone at the end. -test.shuffle replaces this order.
 	slices.SortStableFunc(postgresScenarios, func(a, b string) int {
 		return compareBool(slowPostgresScenarios[b], slowPostgresScenarios[a])
 	})
