@@ -840,16 +840,9 @@ export class Photos {
     let signal = controller.signal;
     try {
       const first = !this.started;
-      // Two matches at once slow the page when the machine has one CPU.
-      const early =
-        first &&
-        !this.projection &&
-        this.query.mode === "lexical" &&
-        !this.countsHidden &&
-        (navigator.hardwareConcurrency ?? 2) > 1;
-      if (early) {
+      if (first && this.query.mode === "lexical") {
         this.needsFacets = true;
-        void this.retryFacets(true);
+        void this.retryFacets();
       }
       let pages = 0;
       do {
@@ -913,10 +906,8 @@ export class Photos {
       );
       if (first && !controller.signal.aborted) {
         if (this.fallbackReason && !this.timeline) void this.loadTimeline();
-        if (!early) {
-          this.needsFacets = true;
-          void this.retryFacets();
-        }
+        if (this.query.mode !== "lexical") this.needsFacets = true;
+        if (this.needsFacets && !this.facetsLoading) void this.retryFacets();
       }
       if (!controller.signal.aborted) return { accepted: true, empty: this.total === 0 };
     } catch (cause) {
@@ -1653,9 +1644,10 @@ export class Photos {
     return this.withoutCounts || !this.filtersOpen;
   }
 
-  async retryFacets(early = false) {
-    if (this.disposed || (!early && !this.started) || this.facetsLoading || this.countsHidden)
-      return;
+  // Lexical counts don't depend on the first page, so they may start while it loads.
+  async retryFacets() {
+    const ready = this.started || (this.loading && this.query.mode === "lexical");
+    if (this.disposed || !ready || this.facetsLoading || this.countsHidden) return;
     if (this.snapshotID || (this.query.mode !== "lexical" && !this.fallbackReason)) {
       this.needsFacets = false;
       return;

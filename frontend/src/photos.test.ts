@@ -2610,34 +2610,18 @@ it("publishes and pages rows before optional counts, and isolates count retry, c
 });
 
 describe("counts overlapping the first page", () => {
-  beforeEach(() => {
-    vi.stubGlobal("navigator", { ...navigator, hardwareConcurrency: 8 });
-  });
-
-  const stubOverlap = () => {
-    const pages: { finish: (value: Response) => void; fail: (cause: unknown) => void }[] = [];
-    const counts: { request: any; signal: AbortSignal; finish: (value: Response) => void }[] = [];
-    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
-      const request = JSON.parse(init.body as string);
-      if (request.page_size === 1)
-        return new Promise<Response>((finish) =>
-          counts.push({ request, signal: init.signal!, finish }),
-        );
-      return new Promise<Response>((finish, fail) => pages.push({ finish, fail }));
-    });
-    return { pages, counts };
-  };
+  const facetResponse = () => new Response(JSON.stringify({ facets: [facet] }));
 
   it("sends counts before the first page lands and sends them once", async () => {
-    const { pages, counts } = stubOverlap();
+    const { rows, counts } = stubDeferredPhotoFetch();
     const photos = new Photos("scope", vi.fn());
     photos.filtersOpen = true;
     const load = photos.loadMore();
     await vi.waitFor(() => expect(counts).toHaveLength(1));
     expect(photos.started).toBe(false);
-    counts[0].finish(new Response(JSON.stringify({ facets: [facet] })));
+    counts[0](facetResponse());
     await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
-    pages[0].finish(response([photo(1)]));
+    rows[0](response([photo(1)]));
     await load;
     expect(photos.items).toHaveLength(1);
     expect(photos.facets).toEqual([facet]);
@@ -2648,20 +2632,20 @@ describe("counts overlapping the first page", () => {
   it.each(["success", "error"])(
     "hides counts that finished before a failed first page (%s)",
     async (outcome) => {
-      const { pages, counts } = stubOverlap();
+      const { rowFails, counts } = stubDeferredPhotoFetch();
       const photos = new Photos("scope", vi.fn());
       photos.filtersOpen = true;
       const load = photos.loadMore();
       await vi.waitFor(() => expect(counts).toHaveLength(1));
-      counts[0].finish(
+      counts[0](
         outcome === "success"
-          ? new Response(JSON.stringify({ facets: [facet] }))
+          ? facetResponse()
           : new Response(JSON.stringify({ detail: "nope" }), { status: 503 }),
       );
       await vi.waitFor(() =>
         expect(outcome === "success" ? photos.facets.length : photos.facetsError).toBeTruthy(),
       );
-      pages[0].fail(new Error("page failed"));
+      rowFails[0](new Error("page failed"));
       await load;
       expect(photos.error).toBe("page failed");
       expect(photos.facets).toEqual([]);
@@ -2672,55 +2656,72 @@ describe("counts overlapping the first page", () => {
   );
 
   it("aborts pending counts when the first page fails", async () => {
-    const { pages, counts } = stubOverlap();
+    const { rowFails, counts, countSignals } = stubDeferredPhotoFetch();
     const photos = new Photos("scope", vi.fn());
     photos.filtersOpen = true;
     const load = photos.loadMore();
     await vi.waitFor(() => expect(counts).toHaveLength(1));
-    pages[0].fail(new Error("page failed"));
+    rowFails[0](new Error("page failed"));
     await load;
-    expect(counts[0].signal.aborted).toBe(true);
+    expect(countSignals[0].aborted).toBe(true);
     expect(photos.facetsLoading).toBe(false);
     photos.dispose();
   });
 
-  it("keeps counts after the page when Filters is closed or opened mid-page", async () => {
-    const { pages, counts } = stubOverlap();
+  it("starts counts when Filters opens while the first page loads", async () => {
+    const { rows, counts } = stubDeferredPhotoFetch();
     const photos = new Photos("scope", vi.fn());
     const load = photos.loadMore();
-    await vi.waitFor(() => expect(pages).toHaveLength(1));
+    await vi.waitFor(() => expect(rows).toHaveLength(1));
     expect(counts).toHaveLength(0);
-    photos.filtersOpen = true;
-    expect(counts).toHaveLength(0);
-    pages[0].finish(response([photo(1)]));
-    await load;
+    photos.toggleFilters();
     await vi.waitFor(() => expect(counts).toHaveLength(1));
+    rows[0](response([photo(1)]));
+    await load;
+    expect(counts).toHaveLength(1);
     photos.dispose();
   });
 
-  it("keeps counts after the page on a one-CPU machine", async () => {
-    vi.stubGlobal("navigator", { ...navigator, hardwareConcurrency: 1 });
-    const { pages, counts } = stubOverlap();
+  it("restarts counts a reload aborted before the first page landed", async () => {
+    const { rows, counts, countSignals } = stubDeferredPhotoFetch();
     const photos = new Photos("scope", vi.fn());
     photos.filtersOpen = true;
     const load = photos.loadMore();
-    await vi.waitFor(() => expect(pages).toHaveLength(1));
-    expect(counts).toHaveLength(0);
-    pages[0].finish(response([photo(1)]));
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    photos.reloadCounts();
+    await vi.waitFor(() => expect(counts).toHaveLength(2));
+    expect(countSignals[0].aborted).toBe(true);
+    counts[1](facetResponse());
+    rows[0](response([photo(1)]));
     await load;
+    await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
+    expect(counts).toHaveLength(2);
+    photos.dispose();
+  });
+
+  it("keeps counts after the page when Filters is closed", async () => {
+    const { rows, counts } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    const load = photos.loadMore();
+    await vi.waitFor(() => expect(rows).toHaveLength(1));
+    expect(counts).toHaveLength(0);
+    rows[0](response([photo(1)]));
+    await load;
+    expect(counts).toHaveLength(0);
+    photos.toggleFilters();
     await vi.waitFor(() => expect(counts).toHaveLength(1));
     photos.dispose();
   });
 
   it("keeps counts after the page for semantic searches", async () => {
-    const { pages, counts } = stubOverlap();
+    const { rows, counts } = stubDeferredPhotoFetch();
     const photos = new Photos("scope", vi.fn());
     photos.filtersOpen = true;
     photos.query = { ...photos.query, mode: "semantic" };
     const load = photos.loadMore();
-    await vi.waitFor(() => expect(pages).toHaveLength(1));
+    await vi.waitFor(() => expect(rows).toHaveLength(1));
     expect(counts).toHaveLength(0);
-    pages[0].finish(response([photo(1)]));
+    rows[0](response([photo(1)]));
     await load;
     expect(counts).toHaveLength(0);
     photos.dispose();
