@@ -747,6 +747,8 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
           )!;
           return { id: cell.dataset.asset!, offset: cell.getBoundingClientRect().top - top };
         });
+        // Coming back from Documents reads the timeline, then a live refresh reads it again.
+        let liveRefresh: Promise<unknown> | undefined;
         if (interrupting) {
           interrupted = true;
           let resumePage!: () => void;
@@ -785,6 +787,11 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
           });
           await page.getByRole("button", { name: "Documents", exact: true }).click();
           release();
+          let timelines = 0;
+          liveRefresh = page.waitForRequest(
+            (request) => request.url().endsWith("/photos/assets/timeline") && ++timelines === 2,
+            { timeout: 120_000 },
+          );
           await page.getByRole("button", { name: "Photos", exact: true }).click();
           await pending;
           await expect(page.getByTestId("photo-scroll")).toHaveCount(0);
@@ -821,7 +828,10 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
               element.closest(".photo-scroll")!.getBoundingClientRect().top,
           );
         expect(offset).toBeCloseTo(anchor.offset, 0);
-        if (interrupting) await waitForReturnRefresh(page);
+        if (interrupting) {
+          await liveRefresh;
+          await waitForPhotoRequests(page);
+        }
         const settled = listings;
         await page.waitForTimeout(300);
         expect(listings).toBe(settled);
@@ -2166,21 +2176,38 @@ async function openAndRefresh(page: Page, url: string) {
   page.off("request", collect);
 }
 
-// Coming back from Documents refreshes the list about a second later.
-async function waitForReturnRefresh(page: Page) {
-  await page.waitForTimeout(3000);
-}
+const pendingPhotoRequests = new WeakMap<Page, Set<import("@playwright/test").Request>>();
 
-// The event stream stays open, so Playwright's "networkidle" never arrives. This waits for half a
-// second without a photo request.
+test.beforeEach(({ page }) => {
+  const pending = new Set<import("@playwright/test").Request>();
+  pendingPhotoRequests.set(page, pending);
+  page.on("request", (request) => {
+    // A new document drops the old one's requests, which may never report an end.
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) pending.clear();
+    if (request.url().includes("/api/v1/photos/assets/")) pending.add(request);
+  });
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame() && frame.url() === "about:blank") pending.clear();
+  });
+  page.on("requestfinished", (request) => pending.delete(request));
+  page.on("requestfailed", (request) => pending.delete(request));
+});
+
+// The event stream stays open, so Playwright's "networkidle" never arrives. This waits until every
+// photo request has ended and half a second passes without a new one.
 async function waitForPhotoRequests(page: Page) {
+  const pending = pendingPhotoRequests.get(page)!;
   await expect
     .poll(
-      () =>
-        page.waitForRequest(/\/api\/v1\/photos\/assets\//, { timeout: 500 }).then(
-          () => false,
-          () => true,
-        ),
+      async () => {
+        const started = await page
+          .waitForRequest(/\/api\/v1\/photos\/assets\//, { timeout: 500 })
+          .then(
+            () => true,
+            () => false,
+          );
+        return !started && pending.size === 0;
+      },
       { timeout: 60_000 },
     )
     .toBe(true);
