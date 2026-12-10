@@ -838,14 +838,11 @@ export class Photos {
     this.loading = true;
     const controller = this.controller;
     let signal = controller.signal;
-    let earlyCounts = false;
     try {
       const first = !this.started;
-      // Sort changes keep their valid counts, so only a fresh search starts them early.
-      if (first && this.query.mode === "lexical" && !this.facets.length) {
+      if (first) {
         this.needsFacets = true;
         void this.retryFacets();
-        earlyCounts = this.facetsLoading;
       }
       let pages = 0;
       do {
@@ -909,20 +906,13 @@ export class Photos {
       );
       if (first && !controller.signal.aborted) {
         if (this.fallbackReason && !this.timeline) void this.loadTimeline();
-        if (this.query.mode !== "lexical") this.needsFacets = true;
-        if (this.needsFacets && !this.facetsLoading) void this.retryFacets();
+        if (this.needsFacets) void this.retryFacets();
       }
       if (!controller.signal.aborted) return { accepted: true, empty: this.total === 0 };
     } catch (cause) {
       if (controller.signal.aborted) return;
-      if (earlyCounts && !this.started) {
-        this.facetsController.abort();
-        this.facetsLoading = false;
-        this.facets = [];
-        this.facetsError = "";
-        this.facetsRetryable = true;
-        this.needsFacets = false;
-      }
+      this.facetsController.abort();
+      this.facetsLoading = false;
       const handled = this.authFailure(cause);
       this.expired =
         cause instanceof APIError &&
@@ -1649,7 +1639,8 @@ export class Photos {
 
   // Lexical counts don't depend on the first page, so they may start while it loads.
   async retryFacets() {
-    const ready = this.started || (this.loading && this.query.mode === "lexical");
+    const ready =
+      this.started || ((this.loading || Boolean(this.error)) && this.query.mode === "lexical");
     if (this.disposed || !ready || this.facetsLoading || this.countsHidden) return;
     if (this.snapshotID || (this.query.mode !== "lexical" && !this.fallbackReason)) {
       this.needsFacets = false;
