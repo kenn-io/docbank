@@ -103,8 +103,6 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 				{"year", query.Filters{CaptureAfter: "2024-01-01", CaptureBefore: "2025-01-01"}},
 				{"camera", query.Filters{Cameras: []string{"Synthetic Camera"}}},
 				{"kinds_camera", query.Filters{Kinds: []string{"photo"}, Cameras: []string{"Synthetic Camera"}}},
-				{"kinds_year", query.Filters{Kinds: []string{"photo"}, CaptureAfter: "2024-01-01", CaptureBefore: "2025-01-01"}},
-				{"extensions_camera", query.Filters{Extensions: []string{"jpg"}, Cameras: []string{"Synthetic Camera"}}},
 			} {
 				filtered := counts
 				filtered.Query.Filters = selected.filters

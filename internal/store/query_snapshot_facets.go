@@ -688,14 +688,13 @@ func listPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Qu
 
 // filtersNotIn returns the filters of value that applied does not already hold.
 func filtersNotIn(value, applied query.Filters) query.Filters {
-	result, held, source := value, reflect.ValueOf(applied), reflect.ValueOf(&value).Elem()
-	target := reflect.ValueOf(&result).Elem()
-	for i := range source.NumField() {
-		if reflect.DeepEqual(source.Field(i).Interface(), held.Field(i).Interface()) {
-			target.Field(i).SetZero()
+	fields, held := reflect.ValueOf(&value).Elem(), reflect.ValueOf(applied)
+	for i := range fields.NumField() {
+		if reflect.DeepEqual(fields.Field(i).Interface(), held.Field(i).Interface()) {
+			fields.Field(i).SetZero()
 		}
 	}
-	return result
+	return value
 }
 
 func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions) ([]SnapshotFacet, error) {
