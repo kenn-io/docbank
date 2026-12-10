@@ -35,6 +35,10 @@ func profileRenditionInput(profile configuredProfile) document.RenditionInputKin
 	return document.RenditionInputOriginalFile
 }
 
+// automaticVideoScope discloses vault-wide MP4 discovery and stays within the
+// 256-character estimate.scope limit even after the longest photo/face scope.
+const automaticVideoScope = "Granting consent automatically sends eligible MP4 originals throughout this vault."
+
 // photoDiscoveryScope discloses vault-wide photo processing and Hidden face inputs.
 func photoDiscoveryScope(profile configuredProfile) string {
 	if profile.hasFaces() {

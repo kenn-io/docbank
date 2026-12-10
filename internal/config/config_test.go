@@ -280,6 +280,61 @@ func TestProcessingProfileRejectsOriginalFileChunkPolicy(t *testing.T) {
 	require.ErrorContains(t, err, "original_file")
 }
 
+func TestAutomaticVideoDiscoveryPreservesProfileIdentity(t *testing.T) {
+	cfg := validProcessingConfig()
+	binding := cfg.EmbeddingProfiles["semantic"]
+	binding.InputKind, binding.Chunk, binding.MaxInputTokens = string(document.EmbeddingInputOriginalFile), EmbeddingChunkConfig{}, 0
+	cfg.EmbeddingProfiles["semantic"] = binding
+	resolved, err := cfg.ProcessingProfile("archive")
+	require.NoError(t, err)
+	manualJSON, manual, err := document.CanonicalProfile(resolved.Document)
+	require.NoError(t, err)
+	manualBinding := resolved.Document.Embeddings[0]
+
+	binding.AutoDiscoverVideo = true
+	resolved.Document.Embeddings[0] = embeddingDocumentBinding(manualBinding.Name, binding)
+	automaticJSON, automatic, err := document.CanonicalProfile(resolved.Document)
+	require.NoError(t, err)
+	require.JSONEq(t, string(manualJSON), string(automaticJSON))
+	require.Equal(t, manual, automatic)
+
+	cfg.EmbeddingProfiles["semantic"] = binding
+	_, err = cfg.ProcessingProfile("archive")
+	require.ErrorContains(t, err, "auto_discover_video requires an original_file Voyage runtime")
+}
+
+func TestAutomaticVideoDiscoveryBoundsMaxInputBytes(t *testing.T) {
+	binding := validProcessingConfig().EmbeddingProfiles["semantic"]
+	binding.InputKind, binding.Chunk, binding.MaxInputTokens = string(document.EmbeddingInputOriginalFile), EmbeddingChunkConfig{}, 0
+	binding.ModelInput = EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileNomic)}
+	binding.CompatibilityID = "nomic/search/v1"
+	binding.Runtime = &EmbeddingRuntimeConfig{
+		AdapterContract:     "docbank-voyage-embeddings/v1",
+		Endpoint:            "https://api.voyageai.com/v1",
+		CapabilityManifest:  filepath.Join(t.TempDir(), "voyage-capabilities.json"),
+		ModelRevision:       "voyage-multimodal-3.5",
+		RequestTimeout:      Duration(time.Second),
+		MaxRequestBytes:     1 << 20,
+		AllowedCIDRs:        []string{"192.0.2.0/24"},
+		SPKISHA256:          []string{strings.Repeat("a", 64)},
+		ProxyMode:           "disabled",
+		ConnectTimeout:      Duration(time.Second),
+		KeepAlive:           Duration(time.Second),
+		TLSHandshakeTimeout: Duration(time.Second),
+	}
+	binding.AutoDiscoverVideo = true
+
+	binding.MaxInputBytes = AutoDiscoverVideoMaxInputBytes + 1
+	err := validateEmbeddingProfileConfig(binding, "[embedding_profiles.semantic]")
+	require.EqualError(t, err, "[embedding_profiles.semantic] auto_discover_video requires max_input_bytes at or below 20000000")
+
+	binding.MaxInputBytes = AutoDiscoverVideoMaxInputBytes
+	require.NoError(t, validateEmbeddingProfileConfig(binding, "[embedding_profiles.semantic]"))
+
+	binding.AutoDiscoverVideo, binding.MaxInputBytes = false, AutoDiscoverVideoMaxInputBytes+1
+	require.NoError(t, validateEmbeddingProfileConfig(binding, "[embedding_profiles.semantic]"))
+}
+
 func TestRerankingConfigIsStrictAndStaysOutsidePortableProfile(t *testing.T) {
 	base := validProcessingConfig()
 	base.CredentialBindings = map[string]CredentialBindingConfig{
