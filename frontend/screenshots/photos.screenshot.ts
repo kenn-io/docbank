@@ -821,8 +821,7 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
               element.closest(".photo-scroll")!.getBoundingClientRect().top,
           );
         expect(offset).toBeCloseTo(anchor.offset, 0);
-        // Coming back from Documents refreshes the list once.
-        if (interrupting) await waitForOpeningRefresh(page);
+        if (interrupting) await waitForReturnRefresh(page);
         const settled = listings;
         await page.waitForTimeout(300);
         expect(listings).toBe(settled);
@@ -1439,8 +1438,12 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       .poll(() => scroll.evaluate((element) => element.scrollTop))
       .toBeCloseTo(aPosition, 0);
     await expect(aOpen).toBeFocused();
-    // Otherwise it clears the failed page below before the test can retry it.
-    await waitForOpeningRefresh(page);
+    // A late refresh would clear the failed page below before the test can retry it.
+    const pagingURL = new URL(await run("web", "--no-browser"));
+    pagingURL.pathname = "/photos";
+    await page.goto("about:blank");
+    await openAndRefresh(page, pagingURL.href);
+    await expect(scroll.locator("img").first()).toBeVisible();
     let releaseContinuation!: () => void;
     let continuationRequested!: () => void;
     const continuationHold = new Promise<void>((resolve) => (releaseContinuation = resolve));
@@ -1461,7 +1464,8 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     await expect(page.getByText("300 photos", { exact: true })).toBeVisible();
     await expect(page.locator(".photo-pill")).toBeVisible();
     const last = scroll.locator("[data-asset]").last();
-    await last.locator(".photo-image").dblclick();
+    // Enter, because a first click would open the metadata panel and move the grid.
+    await last.locator(".photo-image").press("Enter");
     const before = await page.locator(".caption strong").innerText();
     await page.keyboard.press("ArrowRight");
     releaseContinuation();
@@ -1651,14 +1655,13 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     const replacementListing = page.waitForResponse(
       (response) => response.url().endsWith("/photos/assets/query") && response.ok(),
     );
-    await page.goto(replacementURL.href);
+    // The refresh has to read the old version, before the replacement below.
+    await openAndRefresh(page, replacementURL.href);
     const replacementRow = (await (await replacementListing).json()).items[0];
     const replacementCell = scroll.locator(
       `[data-asset="${replacementRow.asset_id}"] .photo-image`,
     );
     await expect(scroll.locator("img").first()).toBeVisible();
-    // Otherwise it picks up the replacement below before the viewer asks for the old preview.
-    await waitForOpeningRefresh(page);
     await scroll.locator("[data-asset]").nth(1).getByRole("checkbox").click();
     await replacementCell.press("Enter");
     await expect(page.getByText("Fit preview", { exact: true })).toBeVisible({ timeout: 60_000 });
@@ -1798,12 +1801,11 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       (response) => response.url().endsWith("/photos/assets/query") && response.ok(),
     );
     await silencePhotoEvents(recovery);
-    await recovery.goto(recoveryURL.href);
+    await openAndRefresh(recovery, recoveryURL.href);
     const recoveryRows = (await (await recoveryListing).json()).items;
     const retained = recoveryRows[0],
       neighbor = recoveryRows[1];
     await expect(recovery.locator(`[data-asset="${retained.asset_id}"] img`)).toBeVisible();
-    await waitForOpeningRefresh(recovery);
     await recovery.route(
       `**/api/v1/photos/assets/${neighbor.asset_id}/previews/${neighbor.previews.grid.generation_id}`,
       (route) => route.abort("failed"),
@@ -1922,10 +1924,9 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     const stalePagingURL = new URL(await run("web", "--no-browser"));
     stalePagingURL.pathname = "/photos";
     await silencePhotoEvents(stalePaging);
-    await stalePaging.goto(stalePagingURL.href);
+    await openAndRefresh(stalePaging, stalePagingURL.href);
     await expect(stalePaging.getByText("300 photos", { exact: true })).toBeVisible();
     await expect(stalePaging.locator(".photo-pill")).toHaveCount(0);
-    await waitForOpeningRefresh(stalePaging);
     await stalePaging.route("**/api/v1/photos/assets/query", (route) => route.abort("failed"), {
       times: 1,
     });
@@ -2070,11 +2071,12 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     await touchContext.close();
     const displayURL = new URL(await run("web", "--no-browser"));
     displayURL.pathname = "/photos";
+    await page.goto("about:blank");
     const displayListing = page.waitForResponse(
       (response) => response.url().endsWith("/photos/assets/query") && response.ok(),
     );
-    await page.goto("about:blank");
-    await page.goto(displayURL.href);
+    // A late refresh would pick up the display change below and take away "Reload photo".
+    await openAndRefresh(page, displayURL.href);
     const displayRows = (await (await displayListing).json()).items,
       oldDisplay = displayRows[0],
       newDisplay = displayRows[2];
@@ -2144,8 +2146,28 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
   }
 });
 
-// Photos refreshes its list once more about a second after it opens.
-async function waitForOpeningRefresh(page: Page) {
+// Photos reads its timeline and list again about a second after it opens. This waits for that
+// second list read, so it cannot overtake whatever the test stages next. The timeline read marks
+// where it starts; the app may cancel that one, so nothing waits for it to finish.
+async function openAndRefresh(page: Page, url: string) {
+  let timelines = 0;
+  const refresh = new Set<import("@playwright/test").Request>();
+  const collect = (request: import("@playwright/test").Request) => {
+    if (request.url().endsWith("/photos/assets/timeline")) timelines++;
+    if (timelines > 1) refresh.add(request);
+  };
+  page.on("request", collect);
+  const listed = page.waitForEvent("requestfinished", {
+    predicate: (request) => refresh.has(request) && request.url().endsWith("/photos/assets/query"),
+    timeout: 60_000,
+  });
+  await page.goto(url);
+  await listed;
+  page.off("request", collect);
+}
+
+// Coming back from Documents refreshes the list about a second later.
+async function waitForReturnRefresh(page: Page) {
   await page.waitForTimeout(3000);
 }
 
