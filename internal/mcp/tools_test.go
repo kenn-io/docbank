@@ -42,8 +42,8 @@ func TestToolSchemas(t *testing.T) {
 // Budgets fit the current catalog exactly; a larger catalog needs a reviewed
 // raise.
 const (
-	defaultToolCatalogBudget  = 164_565
-	allWriteToolCatalogBudget = 262_648
+	defaultToolCatalogBudget  = 164_647
+	allWriteToolCatalogBudget = 262_730
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
@@ -267,6 +267,39 @@ func TestRegisteredToolsRejectUnknownArgumentsBeforeHandlers(t *testing.T) {
 	wireErr := decodeWireError(t, response)
 	assert.Equal(t, int64(jsonrpc.CodeInvalidParams), wireErr.Code)
 	assert.Equal(t, "invalid tool arguments", wireErr.Message)
+}
+
+func TestSearchDocumentsMissingScopeNamesSelectors(t *testing.T) {
+	const scopeMessage = "invalid tool arguments: search_documents needs filters ({} searches the whole vault) or content_version_ids"
+	versions := []any{"00000000-0000-4000-8000-000000000007"}
+	for _, tc := range []struct {
+		name      string
+		arguments map[string]any
+		message   string
+	}{
+		{name: "no scope", arguments: map[string]any{"query": "orchard planning", "profile": "local"}, message: scopeMessage},
+		{name: "no scope and invalid mode", arguments: map[string]any{"query": "orchard", "mode": "fuzzy"}, message: "invalid tool arguments"},
+		{name: "no scope and unknown field", arguments: map[string]any{"query": "orchard", "unknown": true}, message: "invalid tool arguments"},
+		{name: "no scope and blank query", arguments: map[string]any{"query": " "}, message: "invalid tool arguments"},
+		{name: "blank query", arguments: map[string]any{"query": " ", "filters": map[string]any{}}, message: "invalid tool arguments"},
+		{name: "both scopes", arguments: map[string]any{"query": "orchard", "filters": map[string]any{}, "content_version_ids": versions}, message: "invalid tool arguments"},
+		{name: "null filters", arguments: map[string]any{"query": "orchard", "filters": nil}, message: "invalid tool arguments"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wireErr := decodeWireError(t, callToolWire(t, "search_documents", tc.arguments))
+			assert.Equal(t, int64(jsonrpc.CodeInvalidParams), wireErr.Code)
+			assert.Equal(t, tc.message, wireErr.Message)
+		})
+	}
+
+	scoped := decodeResult(t, callToolWire(t, "search_documents", map[string]any{
+		"query": "orchard planning", "profile": "local", "filters": map[string]any{},
+	}))
+	assert.Equal(t, "daemon_unavailable", objectField(t, scoped, "structuredContent")["code"])
+
+	listed := decodeResult(t, exchangeRaw(t, newTestServer(), requestFor("tools/list", nil)))
+	description, _ := listedToolsByName(t, listed)["search_documents"]["description"].(string)
+	assert.Contains(t, description, "filters ({} searches the whole vault) or content_version_ids")
 }
 
 func TestRegisteredToolsEnforceDaemonIdentityAndTimeGrammars(t *testing.T) {
