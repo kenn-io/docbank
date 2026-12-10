@@ -51,6 +51,14 @@ func executeReadTool(
 	switch name {
 	case answerCardsTool.name:
 		output, err = matchAnswerCards(ctx, lease, raw)
+	case hostedVaultsTool.name:
+		output, err = listHostedVaults(ctx, lease, raw)
+	case hostedSearchTool.name:
+		output, err = searchHostedVault(ctx, lease, raw)
+	case hostedFolderTool.name:
+		output, err = listHostedFolder(ctx, lease, raw)
+	case hostedReadTool.name:
+		output, err = readHostedDocument(ctx, lease, raw)
 	case originalDownloadTool.name:
 		output, err = getOriginalDownloadURL(ctx, lease, raw)
 	case originalContentTool.name:

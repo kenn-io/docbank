@@ -142,6 +142,11 @@ func readToolFailure(logger *slog.Logger, name string, err error) (*sdkmcp.CallT
 			}
 		}
 	}
+	if isHostedTool(name) {
+		if hosted, ok := hostedToolErrorResult(err); ok {
+			return hosted, nil
+		}
+	}
 	if domain, ok := domainToolError(err); ok {
 		return domain, nil
 	}

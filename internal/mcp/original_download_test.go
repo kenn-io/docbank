@@ -207,7 +207,7 @@ func TestMCPOriginalDownloadURL(t *testing.T) {
 
 	for _, mount := range []string{"standalone", "dedicated-port"} {
 		t.Run(mount, func(t *testing.T) {
-			transportServer := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{},
+			transportServer := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{DisableHostedVaults: true},
 				newDaemonLeaseWith(f.lease.ensure, f.lease.close))
 			options := HTTPOptions{BearerToken: "synthetic-mcp-bearer", AllowedHosts: []string{"docbank:7341"}}
 			var handler http.Handler

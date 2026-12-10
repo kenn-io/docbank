@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"time"
 
@@ -70,6 +69,10 @@ type toolDefinition struct {
 
 	// nonIdempotent marks reads that issue a fresh capability on each call.
 	nonIdempotent bool
+}
+
+var hostedReadToolDefinitions = []toolDefinition{
+	hostedVaultsTool, hostedSearchTool, hostedFolderTool, hostedReadTool,
 }
 
 var readToolDefinitions = []toolDefinition{
@@ -202,7 +205,11 @@ var photoWriteToolDefinitions = []toolDefinition{
 }
 
 func toolCatalog(options ServerOptions) []*sdkmcp.Tool {
-	definitions := slices.Clone(readToolDefinitions)
+	var definitions []toolDefinition
+	if !options.DisableHostedVaults {
+		definitions = append(definitions, hostedReadToolDefinitions...)
+	}
+	definitions = append(definitions, readToolDefinitions...)
 	if options.AllowProcessing {
 		definitions = append(definitions, processingToolDefinition)
 	}
@@ -464,6 +471,9 @@ type toolErrorOutput struct {
 	Code               string `json:"code"`
 	Message            string `json:"message"`
 	ObservedScopeCount int    `json:"observed_scope_count,omitzero"`
+	// ApprovalURL is the page where a person approves this computer for a
+	// hosted vault.
+	ApprovalURL string `json:"approval_url,omitzero"`
 }
 
 type searchProfileError struct{ code, message string }
@@ -502,8 +512,12 @@ func domainToolErrorResult(code string, observed int) (*sdkmcp.CallToolResult, b
 }
 
 func toolErrorResult(output toolErrorOutput) (*sdkmcp.CallToolResult, bool) {
+	return toolErrorResultWithLimit(output, maxToolErrorBytes)
+}
+
+func toolErrorResultWithLimit(output toolErrorOutput, limit int) (*sdkmcp.CallToolResult, bool) {
 	encoded, marshalErr := json.Marshal(output)
-	if marshalErr != nil || len(encoded) > maxToolErrorBytes {
+	if marshalErr != nil || len(encoded) > limit {
 		return nil, false
 	}
 	return &sdkmcp.CallToolResult{

@@ -162,8 +162,15 @@ The hosting service serves only some of Docbank's API in a hosted vault:
 browsing, search, reading documents and versions, and uploads. A request for
 anything else gets the service's own "not found" answer.
 
+Agents on this computer can also use a hosted vault through Docbank's
+[MCP tools](mcp.md#tool-catalog) `list_hosted_vaults`, `search_hosted_vault`,
+`list_hosted_folder`, and `read_hosted_document`, over stdio or a direct
+loopback HTTP listener. They use this computer's approval like any other caller
+of the daemon.
+
 Refusals from the daemon are JSON problem documents with `status`, `code`, and
-`detail`. Answers from the vault itself pass through unchanged.
+`detail`, and carry the `Docbank-Hosted-Refusal: 1` header. The daemon strips
+that header from upstream vault answers, which otherwise pass through unchanged.
 
 | `code` | HTTP status | Meaning |
 | --- | --- | --- |

@@ -73,6 +73,9 @@ const (
 // MaxCredentialBytes bounds one credential.
 const MaxCredentialBytes = 4096
 
+// MaxApprovalURLBytes bounds the approval page address a helper returns.
+const MaxApprovalURLBytes = 2048
+
 // Status is the hosting service's decision, separate from the helper's exit code.
 type Status string
 
@@ -366,7 +369,7 @@ func ValidateApprovalURL(approvalURL, browserOrigin string) error {
 
 func validApprovalURL(approvalURL string) error {
 	parsed, err := url.Parse(approvalURL)
-	if err != nil || len(approvalURL) > 2048 || parsed.Scheme != "https" || parsed.Hostname() == "" ||
+	if err != nil || len(approvalURL) > MaxApprovalURLBytes || parsed.Scheme != "https" || parsed.Hostname() == "" ||
 		parsed.User != nil || parsed.Fragment != "" || parsed.Opaque != "" || strings.HasSuffix(approvalURL, "#") {
 		return ErrInvalidResponse
 	}
