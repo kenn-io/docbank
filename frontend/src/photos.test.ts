@@ -2629,7 +2629,7 @@ describe("counts overlapping the first page", () => {
     photos.dispose();
   });
 
-  it("aborts pending counts when the first page fails", async () => {
+  it("lets pending counts finish when the first page fails", async () => {
     const { rowFails, counts, countSignals } = stubDeferredPhotoFetch();
     const photos = new Photos("scope", vi.fn());
     photos.filtersOpen = true;
@@ -2637,8 +2637,44 @@ describe("counts overlapping the first page", () => {
     await vi.waitFor(() => expect(counts).toHaveLength(1));
     rowFails[0](new Error("page failed"));
     await load;
-    expect(countSignals[0].aborted).toBe(true);
-    expect(photos.facetsLoading).toBe(false);
+    expect(countSignals[0].aborted).toBe(false);
+    counts[0](facetResponse());
+    await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
+    photos.dispose();
+  });
+
+  it("keeps pending counts when a sort change's page fails", async () => {
+    const { rows, rowFails, counts, countSignals } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    photos.filtersOpen = true;
+    const first = photos.loadMore();
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    rows[0](response([photo(1)]));
+    await first;
+    const sorted = photos.setSort({ field: "import_time", direction: "desc" });
+    await vi.waitFor(() => expect(rowFails).toHaveLength(2));
+    rowFails[1](new Error("page failed"));
+    await sorted;
+    expect(countSignals[0].aborted).toBe(false);
+    expect(counts).toHaveLength(1);
+    photos.dispose();
+  });
+
+  it("does not refetch valid counts when Retry reloads a failed first page", async () => {
+    const { rows, rowFails, counts } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    photos.filtersOpen = true;
+    const load = photos.loadMore();
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    counts[0](facetResponse());
+    await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
+    rowFails[0](new Error("page failed"));
+    await load;
+    const retry = photos.retry();
+    await vi.waitFor(() => expect(rows).toHaveLength(2));
+    rows[1](response([photo(1)]));
+    await retry;
+    expect(counts).toHaveLength(1);
     photos.dispose();
   });
 
@@ -2680,7 +2716,7 @@ describe("counts overlapping the first page", () => {
     photos.dispose();
   });
 
-  it("aborts counts started by opening Filters when the first page then fails", async () => {
+  it("lets counts started by opening Filters finish when the first page then fails", async () => {
     const { rowFails, counts, countSignals } = stubDeferredPhotoFetch();
     const photos = new Photos("scope", vi.fn());
     const load = photos.loadMore();
@@ -2689,8 +2725,9 @@ describe("counts overlapping the first page", () => {
     await vi.waitFor(() => expect(counts).toHaveLength(1));
     rowFails[0](new Error("page failed"));
     await load;
-    expect(countSignals[0].aborted).toBe(true);
-    expect(photos.facets).toEqual([]);
+    expect(countSignals[0].aborted).toBe(false);
+    counts[0](facetResponse());
+    await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
     photos.dispose();
   });
 

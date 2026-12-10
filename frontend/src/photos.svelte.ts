@@ -434,7 +434,7 @@ export class Photos {
   private readonly lifetime = new AbortController();
   private controller = new AbortController();
   private facetsController = new AbortController();
-  private needsFacets = false;
+  private needsFacets = true;
   private rejectsController = new AbortController();
   private disposed = false;
 
@@ -790,7 +790,7 @@ export class Photos {
     this.cursor = undefined;
     this.relevanceAvailable = false;
     this.facetsError = "";
-    this.needsFacets = false;
+    this.needsFacets = true;
     this.started = false;
     this.error = "";
     this.expired = false;
@@ -840,10 +840,7 @@ export class Photos {
     let signal = controller.signal;
     try {
       const first = !this.started;
-      if (first) {
-        this.needsFacets = true;
-        void this.retryFacets();
-      }
+      if (first && this.needsFacets) void this.retryFacets();
       let pages = 0;
       do {
         signal = this.projection
@@ -911,10 +908,6 @@ export class Photos {
       if (!controller.signal.aborted) return { accepted: true, empty: this.total === 0 };
     } catch (cause) {
       if (controller.signal.aborted) return;
-      if (!this.started) {
-        this.facetsController.abort();
-        this.facetsLoading = false;
-      }
       const handled = this.authFailure(cause);
       this.expired =
         cause instanceof APIError &&
