@@ -840,6 +840,17 @@ export class Photos {
     let signal = controller.signal;
     try {
       const first = !this.started;
+      // Two matches at once slow the page when the machine has one CPU.
+      const early =
+        first &&
+        !this.projection &&
+        this.query.mode === "lexical" &&
+        !this.countsHidden &&
+        (navigator.hardwareConcurrency ?? 2) > 1;
+      if (early) {
+        this.needsFacets = true;
+        void this.retryFacets(true);
+      }
       let pages = 0;
       do {
         signal = this.projection
@@ -902,12 +913,22 @@ export class Photos {
       );
       if (first && !controller.signal.aborted) {
         if (this.fallbackReason && !this.timeline) void this.loadTimeline();
-        this.needsFacets = true;
-        void this.retryFacets();
+        if (!early) {
+          this.needsFacets = true;
+          void this.retryFacets();
+        }
       }
       if (!controller.signal.aborted) return { accepted: true, empty: this.total === 0 };
     } catch (cause) {
       if (controller.signal.aborted) return;
+      if (!this.started) {
+        this.facetsController.abort();
+        this.facetsLoading = false;
+        this.facets = [];
+        this.facetsError = "";
+        this.facetsRetryable = true;
+        this.needsFacets = false;
+      }
       const handled = this.authFailure(cause);
       this.expired =
         cause instanceof APIError &&
@@ -1632,8 +1653,9 @@ export class Photos {
     return this.withoutCounts || !this.filtersOpen;
   }
 
-  async retryFacets() {
-    if (this.disposed || !this.started || this.facetsLoading || this.countsHidden) return;
+  async retryFacets(early = false) {
+    if (this.disposed || (!early && !this.started) || this.facetsLoading || this.countsHidden)
+      return;
     if (this.snapshotID || (this.query.mode !== "lexical" && !this.fallbackReason)) {
       this.needsFacets = false;
       return;
