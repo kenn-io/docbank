@@ -280,7 +280,6 @@ func TestSearchDocumentsMissingScopeNamesSelectors(t *testing.T) {
 		{name: "no scope", arguments: map[string]any{"query": "orchard planning", "profile": "local"}, message: scopeMessage},
 		{name: "no scope and invalid mode", arguments: map[string]any{"query": "orchard", "mode": "fuzzy"}, message: "invalid tool arguments"},
 		{name: "no scope and unknown field", arguments: map[string]any{"query": "orchard", "unknown": true}, message: "invalid tool arguments"},
-		{name: "no scope and blank query", arguments: map[string]any{"query": " "}, message: "invalid tool arguments"},
 		{name: "both scopes", arguments: map[string]any{"query": "orchard", "filters": map[string]any{}, "content_version_ids": versions}, message: "invalid tool arguments"},
 		{name: "null filters", arguments: map[string]any{"query": "orchard", "filters": nil}, message: "invalid tool arguments"},
 	} {

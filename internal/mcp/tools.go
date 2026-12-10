@@ -338,7 +338,7 @@ func validateToolInputs(tools []*sdkmcp.Tool) func(sdkmcp.MethodHandler) sdkmcp.
 // rejectToolArguments returns the error for arguments the tool refuses, or nil
 // when they are valid. Daemon and embedded hosts share it.
 func rejectToolArguments(validator *jsonschema.Resolved, name string, arguments map[string]any) *jsonrpc.Error {
-	if validToolArguments(validator, name, arguments) {
+	if validator.Validate(&arguments) == nil && validToolSemantics(name, arguments) {
 		return nil
 	}
 	if missingSearchScope(validator, name, arguments) {
@@ -347,23 +347,17 @@ func rejectToolArguments(validator *jsonschema.Resolved, name string, arguments 
 	return invalidToolArgumentsError()
 }
 
-func validToolArguments(validator *jsonschema.Resolved, name string, arguments map[string]any) bool {
-	return validator.Validate(&arguments) == nil && validToolSemantics(name, arguments)
-}
-
 // missingSearchScope reports a search_documents call whose only problem is a
-// missing scope, so the error can name both selectors. A blank query is a
-// second problem, so it keeps the generic error.
+// missing scope, so the error can name both selectors.
 func missingSearchScope(validator *jsonschema.Resolved, name string, arguments map[string]any) bool {
 	_, filters := arguments["filters"]
 	_, versions := arguments["content_version_ids"]
-	query, _ := arguments["query"].(string)
-	if name != "search_documents" || filters || versions || strings.TrimSpace(query) == "" {
+	if name != "search_documents" || filters || versions {
 		return false
 	}
 	scoped := maps.Clone(arguments)
 	scoped["filters"] = map[string]any{}
-	return validToolArguments(validator, name, scoped)
+	return validator.Validate(&scoped) == nil && validToolSemantics(name, scoped)
 }
 
 func decodeToolArguments(raw jsontext.Value) (map[string]any, error) {
