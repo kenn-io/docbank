@@ -365,11 +365,13 @@ export function missLogFiltersFromQuery(value: Query, corpus?: "photos"): MissLo
     ...(corpus ? { corpus } : {}),
     syntax: canonical.syntax,
   };
-  if (filters.tag_ids?.length === 1) out.tag_id = filters.tag_ids[0];
-  if (filters.mime_types?.length === 1) out.mime_type = filters.mime_types[0];
+  if (filters.tag_ids?.length === 1) out.tag_id = truncateCodePoints(filters.tag_ids[0], 128);
+  if (filters.mime_types?.length === 1)
+    out.mime_type = truncateCodePoints(filters.mime_types[0], 128);
   if (filters.paths?.length === 1) out.under_path = truncateCodePoints(filters.paths[0], 512);
-  if (filters.modified_after) out.modified_since = filters.modified_after;
-  if (filters.modified_before) out.modified_before = filters.modified_before;
+  if (filters.modified_after) out.modified_since = truncateCodePoints(filters.modified_after, 64);
+  if (filters.modified_before)
+    out.modified_before = truncateCodePoints(filters.modified_before, 64);
   if (activeFields.length > 0) {
     out.active_fields = activeFields;
     out.scope_fingerprint = `sha256:${bytesToHex(sha256(utf8ToBytes(JSON.stringify(filters))))}`;

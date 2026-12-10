@@ -241,7 +241,7 @@ var searchCmd = &cobra.Command{
 						Query:         query,
 						RequestedMode: "lexical",
 						ActualMode:    "lexical",
-						Filters: &api.MissLogFilters{
+						Filters: api.BuildMissLogFilters(api.MissLogFilters{
 							TagID:          rep.TagID,
 							MIMEType:       rep.MIMEType,
 							UnderPath:      rep.UnderPath,
@@ -251,7 +251,7 @@ var searchCmd = &cobra.Command{
 							PDFFilter:      rep.PDFFilter,
 							SourcePresent:  rep.SourcePresent,
 							AsOf:           searchAsOf,
-						},
+						}),
 					}
 					if rep.Fuzzy != nil {
 						receipt.RequestedMode = "fuzzy"
@@ -507,17 +507,13 @@ func runDocumentSearch(cmd *cobra.Command, c *daemonconn.Connection, query strin
 						VaultUID: info.VaultID, ContentVersionIDs: options.ContentVersionIDs,
 					})
 				}
-				var filters *api.MissLogFilters
-				if options.AsOf != "" {
-					filters = &api.MissLogFilters{AsOf: options.AsOf}
-				}
 				c.RecordMiss(cmd.Context(), api.MissLogRequest{
 					Query:            query,
 					RequestedMode:    report.RequestedMode,
 					ActualMode:       report.ActualMode,
 					Profile:          options.Profile,
 					FenceFingerprint: fingerprint,
-					Filters:          filters,
+					Filters:          api.BuildMissLogFilters(api.MissLogFilters{AsOf: options.AsOf}),
 				})
 			}
 		}

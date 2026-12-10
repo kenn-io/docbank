@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -28,6 +30,15 @@ const (
 const (
 	missLogFileTimeLayout = "20060102T150405.000000000Z"
 	missLogPruneInterval  = time.Hour
+
+	missLogMaxTagID     = 128
+	missLogMaxMIMEType  = 128
+	missLogMaxUnderPath = 512
+	missLogMaxTimestamp = 64
+	missLogMaxPDFFilter = 256
+	missLogMaxAsOf      = 32
+	missLogMaxCorpus    = 32
+	missLogMaxSyntax    = 32
 )
 
 // ErrInvalidMissLogLabel reports a verdict and expectation that cannot go together.
@@ -59,6 +70,100 @@ func (f *MissLogFilters) hasFilter() bool {
 		(f.TagID != "" || f.MIMEType != "" || f.UnderPath != "" || f.UnderNodeID != 0 ||
 			f.ModifiedSince != "" || f.ModifiedBefore != "" || f.PDFFilter != "" || f.SourcePresent ||
 			f.AsOf != "" || len(f.ActiveFields) > 0 || f.ScopeFingerprint != "")
+}
+
+// BuildMissLogFilters returns a bounded copy of in whose string fields fit the
+// miss-log wire limits while preserving active_fields and a SHA-256
+// scope_fingerprint over the complete untruncated filter values. It returns nil
+// when no filter or corpus/syntax context is present.
+func BuildMissLogFilters(in MissLogFilters) *MissLogFilters {
+	var active []string
+	if in.AsOf != "" {
+		active = append(active, "as_of")
+	}
+	if in.MIMEType != "" {
+		active = append(active, "mime_type")
+	}
+	if in.ModifiedBefore != "" {
+		active = append(active, "modified_before")
+	}
+	if in.ModifiedSince != "" {
+		active = append(active, "modified_since")
+	}
+	if in.PDFFilter != "" {
+		active = append(active, "pdf_filter")
+	}
+	if in.SourcePresent {
+		active = append(active, "source_present")
+	}
+	if in.TagID != "" {
+		active = append(active, "tag_id")
+	}
+	if in.UnderNodeID != 0 {
+		active = append(active, "under_node_id")
+	}
+	if in.UnderPath != "" {
+		active = append(active, "under_path")
+	}
+	if len(active) == 0 && len(in.ActiveFields) == 0 && in.ScopeFingerprint == "" && in.Corpus == "" && in.Syntax == "" {
+		return nil
+	}
+	scopeFingerprint := in.ScopeFingerprint
+	if scopeFingerprint == "" && len(active) > 0 {
+		type fingerprintInput struct {
+			AsOf           string `json:"as_of,omitempty"`
+			MIMEType       string `json:"mime_type,omitempty"`
+			ModifiedBefore string `json:"modified_before,omitempty"`
+			ModifiedSince  string `json:"modified_since,omitempty"`
+			PDFFilter      string `json:"pdf_filter,omitempty"`
+			SourcePresent  bool   `json:"source_present,omitempty"`
+			TagID          string `json:"tag_id,omitempty"`
+			UnderNodeID    int64  `json:"under_node_id,omitempty"`
+			UnderPath      string `json:"under_path,omitempty"`
+		}
+		encoded, _ := json.Marshal(fingerprintInput{
+			AsOf:           in.AsOf,
+			MIMEType:       in.MIMEType,
+			ModifiedBefore: in.ModifiedBefore,
+			ModifiedSince:  in.ModifiedSince,
+			PDFFilter:      in.PDFFilter,
+			SourcePresent:  in.SourcePresent,
+			TagID:          in.TagID,
+			UnderNodeID:    in.UnderNodeID,
+			UnderPath:      in.UnderPath,
+		})
+		sum := sha256.Sum256(encoded)
+		scopeFingerprint = "sha256:" + hex.EncodeToString(sum[:])
+	}
+	if len(active) == 0 {
+		active = slices.Clone(in.ActiveFields)
+	}
+	return &MissLogFilters{
+		TagID:            truncateRunes(in.TagID, missLogMaxTagID),
+		MIMEType:         truncateRunes(in.MIMEType, missLogMaxMIMEType),
+		UnderPath:        truncateRunes(in.UnderPath, missLogMaxUnderPath),
+		UnderNodeID:      in.UnderNodeID,
+		ModifiedSince:    truncateRunes(in.ModifiedSince, missLogMaxTimestamp),
+		ModifiedBefore:   truncateRunes(in.ModifiedBefore, missLogMaxTimestamp),
+		PDFFilter:        truncateRunes(in.PDFFilter, missLogMaxPDFFilter),
+		SourcePresent:    in.SourcePresent,
+		AsOf:             truncateRunes(in.AsOf, missLogMaxAsOf),
+		Corpus:           truncateRunes(in.Corpus, missLogMaxCorpus),
+		Syntax:           truncateRunes(in.Syntax, missLogMaxSyntax),
+		ActiveFields:     active,
+		ScopeFingerprint: scopeFingerprint,
+	}
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }
 
 // MissLogRequest describes the empty result accepted by a submitting client.
