@@ -60,7 +60,7 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	readDB := s.db
 	release := make(chan struct{})
 	close(release)
-	counts, matches := 0, 0
+	counts, matches, rechecked := 0, 0, 0
 	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
 		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
 			counts++
@@ -68,6 +68,11 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		// Each statement that evaluates the text search reads the name index.
 		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
 			matches++
+		}
+		// A statement that reads the listed search matches has no reason to
+		// test the kind again.
+		if strings.Contains(statement, "json_each(?)") && strings.Contains(statement, "pa.kind=?") {
+			rechecked++
 		}
 	}})
 	defer func() {
@@ -116,14 +121,16 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		{"selected camera", `{"text":"Camera","filters":{"cameras":["Camera A"]}}`, 1},
 		{"selected year", `{"text":"Camera","filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`, 1},
 		{"selected camera and album", `{"text":"Camera","filters":{"cameras":["Camera A"],"set_ids":["` + set.ID + `"]}}`, 1},
+		{"kinds and camera", `{"text":"Camera","filters":{"kinds":["photo"],"cameras":["Camera A"]}}`, 1},
 		{"selected album, duplicates collapsed", `{"text":"twin","filters":{"set_ids":["` + twins.ID + `"],"collapse_duplicates":true}}`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all, PageSize: 1}
-			matches = 0
+			matches, rechecked = 0, 0
 			together, err := s.ListPhotoAssets(t.Context(), request, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.matches, matches)
+			require.Zero(t, rechecked)
 			require.Len(t, together.Facets, len(all))
 			// The page read from the facets' match equals the page matched alone.
 			request.Facets = nil

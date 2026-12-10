@@ -164,6 +164,8 @@ type snapshotMaterializeOptions struct {
 	// SearchMatch, when set, lists the photos the search text matches without
 	// the counted filters, so facet groups filter it instead of searching.
 	SearchMatch *compiledQueryFragment
+	// SearchFilters are the filters SearchMatch already applied.
+	SearchFilters query.Filters
 }
 
 type savedQuerySnapshotInput struct {

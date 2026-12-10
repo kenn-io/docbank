@@ -644,7 +644,7 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 			if err != nil {
 				return SnapshotFacet{}, err
 			}
-			options.SearchMatch = &match
+			options.SearchMatch, options.SearchFilters = &match, unpicked.Filters
 		}
 		filters := queryWithoutSnapshotFacet(compiled.Query, dimension).Filters
 		var shared []string
@@ -686,10 +686,26 @@ func listPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Qu
 	return compiledQueryFragment{sql: `a.rowid IN (SELECT value FROM json_each(?))`, args: []any{listed}}, nil
 }
 
+// filtersNotIn returns the filters of value that applied does not already hold.
+func filtersNotIn(value, applied query.Filters) query.Filters {
+	result, held, source := value, reflect.ValueOf(applied), reflect.ValueOf(&value).Elem()
+	target := reflect.ValueOf(&result).Elem()
+	for i := range source.NumField() {
+		if reflect.DeepEqual(source.Field(i).Interface(), held.Field(i).Interface()) {
+			target.Field(i).SetZero()
+		}
+	}
+	return result
+}
+
 func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions) ([]SnapshotFacet, error) {
 	value := queryWithoutSnapshotFacet(compiled.Query, dimensions[0])
+	// The page matches the group's original filters; the group tests only those
+	// the listed search has not applied.
+	pageFilters := value.Filters
 	if options.SearchMatch != nil {
 		value.Text = ""
+		value.Filters = filtersNotIn(value.Filters, options.SearchFilters)
 	}
 	memberFilters := value.Filters
 	memberFilters.Cameras, memberFilters.Lenses, memberFilters.Locations = nil, nil, nil
@@ -729,7 +745,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		columns := ""
 		if !compiled.postgres {
 			columns = `a.rowid AS arowid,`
-			if options.PageMatch != nil && reflect.DeepEqual(value.Filters, compiled.Query.Filters) {
+			if options.PageMatch != nil && reflect.DeepEqual(pageFilters, compiled.Query.Filters) {
 				if options.PageMatch.sql == "" {
 					listMatch = true
 				} else {
