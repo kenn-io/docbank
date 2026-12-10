@@ -2790,23 +2790,20 @@ Go-only jobs). Branch protection requires `CI gate` and the separate
 changes need no ruleset update.
 
 Go test jobs run `go test` through gotestsum, which the module pins as a Go
-tool. gotestsum reruns each failed test up to two more times. A test that passes
-on a rerun lets the job pass, and gotestsum lists it in
-`gotestsum/<suite>-reruns.txt`. Linux, pure-Go, and macOS jobs upload the
-`gotestsum/*.json` reports on every run and list the ten slowest tests per report
-in the job summary. Other Go jobs upload when a test fails or is rerun, or the
-job itself is a rerun attempt. Reports use the
-`gotestsum-<suite>-attempt-<n>` artifact name and stay for 14 days. A flaky test
-therefore stays visible after the job passes, and a passing rerun attempt can
-be matched with the earlier failure.
+tool. A failed test fails the job without a retry, because a retry runs the test
+alone and hides a failure that depends on test order. The untagged modernc
+restore test is not shuffled and still retries up to two more times. Go jobs
+upload the `gotestsum/*.json` reports on every run, and Linux, pure-Go, and macOS
+jobs list the ten slowest tests per report in the job summary. Reports use the
+`gotestsum-<suite>-attempt-<n>` artifact name and stay for 14 days.
 
 These jobs and `make test-pg` run tests in random order. A failed package names
 its seed as `(-test.shuffle <seed>)`, and the JSON report records every
 package's seed. To repeat the order, pass the seed to the failed package:
 `go test -tags fts5 -shuffle=<seed> -parallel=1 -timeout 60m ./internal/store`.
 `-parallel=1` runs the whole package in one process in the seeded order, which
-may group tests differently from the failed run. A rerun gets a new seed, so a
-test that fails only in some orders can pass on rerun.
+may group tests differently from the failed run. A job rerun gets a new seed, so
+a test that fails only in some orders can pass then.
 
 In CI, Vitest and Playwright also retry a failed test up to two more times and
 write JSON reports under `frontend/test-results/`. Each test step uploads its

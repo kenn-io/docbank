@@ -266,7 +266,7 @@ func TestRunShardsCPUList(t *testing.T) {
 // every test in one child, so the output shows the order.
 func TestRunShardsShuffle(t *testing.T) {
 	order := func(shuffle string) []string {
-		command := shardParentCommand(t, "-test.run=^TestShardChild(?:C|Split)$", "-test.shuffle="+shuffle,
+		command := shardParentCommand(t, "-test.run=^TestShardChild(?:Block|C|Split)$", "-test.shuffle="+shuffle,
 			"-test.parallel=1", "-test.v=true")
 		command.Env = append(command.Env, shardTestRecordEnv+"="+t.TempDir())
 		output, err := command.CombinedOutput()
@@ -277,7 +277,10 @@ func TestRunShardsShuffle(t *testing.T) {
 		}
 		var runs []string
 		for line := range strings.Lines(string(output)) {
-			if name, found := strings.CutPrefix(strings.TrimSpace(line), "=== RUN   TestShardChildSplit/"); found {
+			// A split subtest's run also starts its parent, which is not a
+			// queued test of its own.
+			name, found := strings.CutPrefix(strings.TrimSpace(line), "=== RUN   ")
+			if found && name != "TestShardChildSplit" {
 				runs = append(runs, name)
 			}
 		}
@@ -289,6 +292,16 @@ func TestRunShardsShuffle(t *testing.T) {
 	require.ElementsMatch(t, listed, shuffled)
 	require.NotEqual(t, listed, shuffled)
 	require.Equal(t, shuffled, order("1"))
+	// Ordinary tests mix with split ones rather than all running first or last.
+	var kinds strings.Builder
+	for _, name := range shuffled {
+		if strings.HasPrefix(name, "TestShardChildSplit/") {
+			kinds.WriteString("S")
+		} else {
+			kinds.WriteString("O")
+		}
+	}
+	require.Regexp(t, "S.*O.*S", kinds.String(), shuffled)
 }
 
 // TestRunShardsTimeout checks that a test still running at the package's
