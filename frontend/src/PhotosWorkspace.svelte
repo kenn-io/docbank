@@ -724,7 +724,10 @@
     const record = photos.viewerReturn!;
     await tick();
     if (photoID || photos.viewerReturn !== record) return;
+    await grid?.resize();
     if (record === localReturn) await restorePosition?.();
+    // History can reopen a photo after the grid was rebuilt, leaving only the saved offset.
+    else photos.scrollTop = record.scrollTop;
     await tick();
     if (record.control === "marker") {
       map?.focus(record.assetID);
@@ -813,7 +816,10 @@
       else open(id, event.currentTarget as HTMLElement);
     } else photos.select(id, event, orderedIDs);
   }
-  let grid = $state<{ preservePosition: () => () => Promise<void> }>();
+  let grid = $state<{
+    preservePosition: () => () => Promise<void>;
+    resize: () => Promise<void>;
+  }>();
   let rejectsOpen = $state(false);
   const preserve = () => grid?.preservePosition();
   const reread = (owner = photos) =>
@@ -2034,9 +2040,6 @@
     }
     .photos-workspace:has(.grid-inspector) {
       overflow: auto;
-    }
-    .library-grid:has(.grid-inspector) {
-      flex: none;
     }
     .photo-browser {
       flex-direction: column;

@@ -856,7 +856,9 @@
           { ...history.state, photoReturn: photos.viewerReturn },
           location.href,
         );
-      } else {
+      } else if (!showing || id !== photoID) {
+        // Back and Forward also fire hashchange. Reading the record again would replace the one
+        // just captured with a copy, which loses the grid position held with it.
         photos.viewerReturn = record?.contextID === photos.contextID ? record : undefined;
         if (photos.viewerReturn) photos.scrollTop = photos.viewerReturn.scrollTop;
       }
