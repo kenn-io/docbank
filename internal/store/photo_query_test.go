@@ -44,7 +44,11 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	var ids []string
 	for _, camera := range []string{"Camera A", "Camera B"} {
 		node := browsePhotoNode(t, s, camera+".jpg", browseHash(camera), "image/jpeg")
-		browsePhotoMetadata(t, s, node, camera, photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)))
+		fields := []document.SourceMetadataFieldV1{photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera))}
+		if camera == "Camera A" {
+			fields = append(fields, exifCapture("2024-01-01T12:00:00Z"))
+		}
+		browsePhotoMetadata(t, s, node, camera, fields...)
 		asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
 		require.NoError(t, err)
 		ids = append(ids, asset.ID)
@@ -56,7 +60,7 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	readDB := s.db
 	release := make(chan struct{})
 	close(release)
-	counts, matches := 0, 0
+	counts, matches, rechecked := 0, 0, 0
 	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
 		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
 			counts++
@@ -64,6 +68,11 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		// Each statement that evaluates the text search reads the name index.
 		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
 			matches++
+		}
+		// A statement that reads the listed search matches has no reason to
+		// test the kind again.
+		if strings.Contains(statement, "json_each(?)") && strings.Contains(statement, "pa.kind=?") {
+			rechecked++
 		}
 	}})
 	defer func() {
@@ -90,20 +99,39 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 			require.Equal(t, tc.counts, counts)
 		})
 	}
+	// A second Camera A photo, outside the album.
+	shot := browsePhotoNode(t, s, "shot.jpg", browseHash("shot"), "image/jpeg")
+	browsePhotoMetadata(t, s, shot, "shot", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Camera A")))
+	// Two identical files, only the second in an album: with duplicates
+	// collapsed, the album filter changes which copy represents them.
+	browsePhotoNode(t, s, "twin one.jpg", browseHash("twin"), "image/jpeg")
+	second := browsePhotoNode(t, s, "twin two.jpg", browseHash("twin"), "image/jpeg")
+	twin, err := s.PhotoAssetForNode(t.Context(), second.ID)
+	require.NoError(t, err)
+	twins, err := s.CreatePhotoSet(t.Context(), "Twins")
+	require.NoError(t, err)
+	_, err = s.ChangePhotoSetMembers(t.Context(), twins.ID, twins.Revision, true, PhotoSetSelection{AssetIDs: []string{twin.ID}})
+	require.NoError(t, err)
 	all := []string{"camera", "lens", "year", "location", "set"}
 	for _, tc := range []struct {
 		name, raw string
 		matches   int
 	}{
 		{"unselected facets", `{"text":"Camera"}`, 1},
-		{"selected camera", `{"text":"Camera","filters":{"cameras":["Camera A"]}}`, 2},
+		{"selected year", `{"text":"Camera","filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`, 1},
+		{"selected camera and album", `{"text":"Camera","filters":{"cameras":["Camera A"],"set_ids":["` + set.ID + `"]}}`, 1},
+		{"kinds and camera", `{"text":"Camera","filters":{"kinds":["photo"],"cameras":["Camera A"]}}`, 1},
+		{"selected album, duplicates collapsed", `{"text":"twin","filters":{"set_ids":["` + twins.ID + `"],"collapse_duplicates":true}}`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all, PageSize: 1}
-			matches = 0
+			matches, rechecked = 0, 0
 			together, err := s.ListPhotoAssets(t.Context(), request, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.matches, matches)
+			if strings.Contains(tc.raw, `"kinds"`) {
+				require.Zero(t, rechecked)
+			}
 			require.Len(t, together.Facets, len(all))
 			// The page read from the facets' match equals the page matched alone.
 			request.Facets = nil

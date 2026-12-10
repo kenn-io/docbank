@@ -83,6 +83,9 @@ type queryCompiler struct {
 	postgres             bool
 	photoDisplayMetadata bool
 	photoMetadataSet     bool
+	// photoDisplayNode says n is already the asset's display node, so version
+	// predicates read its current version without looking the display up.
+	photoDisplayNode     bool
 	photoMetadataDensity func(string) (bool, error)
 	pdfOnly              bool
 	photoHidden          bool

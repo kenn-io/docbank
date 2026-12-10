@@ -96,6 +96,28 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 					b.ReportMetric(float64(available), "available-facets")
 				}
 			})
+			for _, selected := range []struct {
+				name    string
+				filters query.Filters
+			}{
+				{"year", query.Filters{CaptureAfter: "2024-01-01", CaptureBefore: "2025-01-01"}},
+				{"camera", query.Filters{Cameras: []string{"Synthetic Camera"}}},
+				{"kinds_camera", query.Filters{Kinds: []string{"photo"}, Cameras: []string{"Synthetic Camera"}}},
+			} {
+				filtered := counts
+				filtered.Query.Filters = selected.filters
+				b.Run("ranked/counts/selected_"+selected.name, func(b *testing.B) {
+					b.ReportAllocs()
+					for range b.N {
+						page, err := s.ListPhotoAssets(ctx, filtered, nil)
+						require.NoError(b, err)
+						require.Len(b, page.Facets, 5)
+						for _, facet := range page.Facets {
+							require.True(b, facet.Available, facet.Dimension)
+						}
+					}
+				})
+			}
 			facets := []string{"camera", "lens", "year", "location", "set"}
 			for _, dimension := range facets {
 				alone := counts
