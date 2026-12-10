@@ -847,7 +847,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		return nil, err
 	}
 	// Only a completed read lists every matched photo.
-	if listMatch && ctx.Err() == nil {
+	if listMatch {
 		*options.PageMatch = compiledQueryFragment{sql: `a.rowid IN (SELECT value FROM json_each(?))`, args: []any{listed}}
 	}
 	if !slices.Contains(dimensions, compiledSetField) {
