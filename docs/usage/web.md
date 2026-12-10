@@ -718,9 +718,10 @@ and compact Map-projection rows include latitude and longitude when map tiles
 are configured. Member lists and raw timeline inputs require the daemon API
 key.
 
-Closing the drawer stops its progress updates. **Lock web session** revokes the
-session and cancels unfinished imports it owns. Cancellation keeps committed
-records and removes unfinished document entries as described in the
+Closing the drawer stops its progress updates. In a tab `docbank web` opens,
+**Lock web session** revokes the session and cancels unfinished imports it
+owns. Cancellation keeps committed records and removes unfinished document
+entries as described in the
 [package command reference](../cli-reference.md#docbank-package).
 
 ![A load-file ZIP preview before importing its documents and supplied text](https://docbank.ai/assets/generated/web-load-file-import.png)
@@ -1439,14 +1440,16 @@ receives the master API key. See the
 [HTTP API](../architecture/http-api.md) for the route and credential contracts.
 
 Choosing the lock button revokes the session in daemon memory and clears the
-page. Every remaining fragment browser session and its dedicated browser origin
-disappear when that daemon stops. Run `docbank web` again to create a fresh
-origin and session against the ownership-proven daemon.
+page. A host app that marks its embedded Docbank view and signs the tab in owns
+that session, so that tab shows no lock button. Every remaining fragment
+browser session and its dedicated browser origin disappear when that daemon
+stops. Run `docbank web` again to create a fresh origin and session against the
+ownership-proven daemon.
 
 Closing the browser tab does not stop the daemon or revoke other sessions. If
-you want the current tab to lose access right away, use the lock button. To
-stop the daemon, run `docbank daemon stop`; all browser sessions end when the
-daemon stops.
+you want the current tab to lose access right away, use the lock button in a
+`docbank web` tab. To stop the daemon, run `docbank daemon stop`; all browser
+sessions end when the daemon stops.
 
 The launch file stays beneath `$DOCBANK_HOME/web-launch/` with the same
 owner-only Unix permissions or Windows DACL as the runtime record. It is

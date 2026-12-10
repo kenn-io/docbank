@@ -75,6 +75,7 @@ afterEach(() => {
   vi.useRealTimers();
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   document.querySelectorAll('meta[name="docbank-base-path"]').forEach((el) => el.remove());
   window.history.replaceState(null, "", "/");
 });
@@ -799,10 +800,12 @@ describe("App hosted route restoration and cross-vault isolation", () => {
       },
     );
 
+    vi.stubGlobal("__KENN_EMBEDDED_KENN_LINKS__", true);
     render(App);
 
     const table = await screen.findByRole("table", { name: "Team Vault documents" });
     expect(within(table).getByText("hosted-only.txt")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Lock web session" })).toBeNull();
 
     // Unsupported #node fragment was stripped while preserving base_path + hosted vault path.
     expect(window.location.pathname).toBe(`/docs/vaults/work/${vaultUUID}`);

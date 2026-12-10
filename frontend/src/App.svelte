@@ -641,6 +641,12 @@
   );
   let keySignInEnabled = $state(false);
   let keySession = $state(false);
+  // A host app that marks its embedded view also signs the tab in, so the page has no session of its own to lock.
+  const hostSignsIn =
+    (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
+    true;
+  const showSessionAction = $derived(keySession || !hostSignsIn);
+  const sessionActionLabel = $derived(keySession ? "Sign out" : "Lock web session");
   let apiKey = $state("");
   let signInPending = $state(false);
   let disposeBrowserSession: (() => void) | undefined;
@@ -4748,7 +4754,8 @@
               onauthfailure={handleFailure}
               onbacktolocal={selectLocalVault}
               onrefreshvaults={() => void refreshHostedVaults()}
-              onlock={() => void lock()}
+              onlock={showSessionAction ? () => void lock() : undefined}
+              lockLabel={sessionActionLabel}
             />
           {/key}
         {/if}
@@ -4885,12 +4892,11 @@
                 <SettingsIcon size="16" aria-hidden="true" />
               </IconAction>
               <ThemeToggle />
-              <IconAction
-                ariaLabel={keySession ? "Sign out" : "Lock web session"}
-                onclick={() => void lock()}
-              >
-                <LogOutIcon size="16" aria-hidden="true" />
-              </IconAction>
+              {#if showSessionAction}
+                <IconAction ariaLabel={sessionActionLabel} onclick={() => void lock()}>
+                  <LogOutIcon size="16" aria-hidden="true" />
+                </IconAction>
+              {/if}
             </div>
           {/snippet}
         </TopBar>
