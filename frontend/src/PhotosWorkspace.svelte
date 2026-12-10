@@ -2053,7 +2053,7 @@
     }
     .photo-browser:has(.grid-inspector) .photo-results {
       flex: none;
-      height: 180px;
+      height: 60dvh;
       overflow: auto;
     }
     .photo-facets {

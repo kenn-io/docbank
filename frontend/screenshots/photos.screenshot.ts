@@ -489,9 +489,7 @@ test("closing a photo from the sidebar, then choosing a month, scrolls without f
           await expect(sort).toContainText("Captured");
           await expect(page.getByText("Sort by Captured, newest first.")).toHaveCount(0);
         }
-        // Enter, because on a phone the first click of a double-click opens the metadata panel,
-        // which shrinks the grid out from under the second.
-        await scroll.locator("[data-asset] .photo-image").first().press("Enter");
+        await scroll.locator("[data-asset] .photo-image").first().dblclick();
         await expect(page.getByRole("dialog", { name: /^Photo viewer/ })).toBeVisible();
         await entry(scope);
         await expect(page.getByRole("dialog", { name: /^Photo viewer/ })).toHaveCount(0);
@@ -1474,8 +1472,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     await expect(page.getByText("300 photos", { exact: true })).toBeVisible();
     await expect(page.locator(".photo-pill")).toBeVisible();
     const last = scroll.locator("[data-asset]").last();
-    // Enter, because a first click would open the metadata panel and move the grid.
-    await last.locator(".photo-image").press("Enter");
+    await last.locator(".photo-image").dblclick();
     const before = await page.locator(".caption strong").innerText();
     await page.keyboard.press("ArrowRight");
     releaseContinuation();
