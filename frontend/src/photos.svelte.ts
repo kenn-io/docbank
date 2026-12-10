@@ -911,8 +911,10 @@ export class Photos {
       if (!controller.signal.aborted) return { accepted: true, empty: this.total === 0 };
     } catch (cause) {
       if (controller.signal.aborted) return;
-      this.facetsController.abort();
-      this.facetsLoading = false;
+      if (!this.started) {
+        this.facetsController.abort();
+        this.facetsLoading = false;
+      }
       const handled = this.authFailure(cause);
       this.expired =
         cause instanceof APIError &&
