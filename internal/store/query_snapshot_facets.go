@@ -665,11 +665,6 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 	return materializeSnapshotFacets(ctx, q, compiled, generation, coverage, dimensions, nil, options, used)
 }
 
-// photoRowListMatch matches the photos in a JSON array of their SQLite row IDs.
-func photoRowListMatch(listed string) compiledQueryFragment {
-	return compiledQueryFragment{sql: `a.rowid IN (SELECT value FROM json_each(?))`, args: []any{listed}}
-}
-
 // listPhotoSearchMatch runs a SQLite photo search and lists what it matches.
 func listPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Query, hidden bool, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
 	resolved, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: hidden}).compile(ctx, value, queryResolver{q: q})
@@ -899,7 +894,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	}
 	// Only a completed read lists every matched photo.
 	if listMatch {
-		*options.PageMatch = photoRowListMatch(listed)
+		*options.PageMatch = compiledQueryFragment{sql: `a.rowid IN (SELECT value FROM json_each(?))`, args: []any{listed}}
 	}
 	if !slices.Contains(dimensions, compiledSetField) {
 		// Charge the asset ID once, even when two legs read the same assets.
