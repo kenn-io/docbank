@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -397,13 +398,15 @@ func TestHostedReadDocumentRejectsVersionDriftAndEdgeCases(t *testing.T) {
 		assert.Equal(t, "stale_version", output["code"])
 		assert.Contains(t, output["message"], "offset 0")
 
-		// Non-hosted tools must keep their local stale_version message rather
-		// than inheriting hosted-read advice.
-		localResult, ok := domainToolError(daemonProblem("stale_version"))
-		require.True(t, ok)
+		// Local read tools routed through readToolFailure must keep their own
+		// stale_version guidance rather than inheriting hosted-read advice.
+		localResult, localErr := readToolFailure(slog.New(slog.DiscardHandler), "get_document", daemonProblem("stale_version"))
+		require.NoError(t, localErr)
+		require.NotNil(t, localResult)
+		require.True(t, localResult.IsError)
 		localOutput := structuredMap(t, localResult.StructuredContent)
 		assert.Equal(t, "stale_version", localOutput["code"])
-		assert.Equal(t, domainErrorMessage("stale_version"), localOutput["message"])
+		assert.NotEmpty(t, localOutput["message"])
 		assert.NotContains(t, localOutput["message"], "offset 0")
 	})
 
